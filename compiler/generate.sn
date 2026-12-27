@@ -11,17 +11,24 @@ Spot = Slot(Int) | Fixed(Int) | Via(slot: Int, add: Int) | Far(Int)
 _At = (spot: Spot, type: Int)
 
 // What there is to write: a function, or one of the functions that every type gets when it needs them.
-_Work = Body(Int) | CopyOf(Int) | BoxOf(Int) | EqualOf(Int, Int) | StartOf(Int) | PassOn(Int) | TakenOut(type: Int, name: Int)
+_Work = Body(Int) | CopyOf(Int) | BoxOf(Int) | EqualOf(Int, Int) | StartOf(Int) | PassOn(Int) | TakenOut(type: Int, name: Int) | DropOf(Int) | DropBox(Int) | KeepOf(Int)
 _Job = (work: _Work, label: Int, names: tree.Span, args: tree.Span)
 _Inner = (function: Int, label: Int, level: Int)
-_Loop = (again: Int, out: Int, depth: Int)
+_Loop = (again: Int, out: Int, depth: Int, owned: Int, pushed: Int)
+// A value in the frame that has to be dropped. `nest` tells which conditions it stands under, and `fixed` that its place keeps this one value.
+_Owned = (slot: Int, type: Int, nest: Int, fixed: Bool)
+// A value on the stack that has to be dropped when the function is left before it is used.
+_Pushed = (depth: Int, type: Int)
+// A place that is looked into, and whether its parts may be taken.
+_Look = (at: _At, taken: Bool)
 _Table = (label: Int, entries: tree.Span)
 _Callee = (label: Int, function: Int)
 
 Generator = (
     c: check.Checker, code: x86.Code, jobs: List(_Job), known: table.Table, tables: List(_Table), known_tables: table.Table, sizes: List(Int), starts: List(Int)
     names: tree.Span, args: tree.Span, level: Int, slots: Int, most: Int, depth: Int, given: Int, result: Int
-    frame: List(Spot), shared: Int, inner: List(_Inner), loops: List(_Loop)
+    frame: List(Spot), shared: Int, sources: List(Int), owned: List(_Owned), pushed: List(_Pushed), nest: Int, nests: Int, owning: List(Int)
+    inner: List(_Inner), loops: List(_Loop)
 ) {
     // Types as they are here, with nothing left open.
     real! = (&var self, t: Int) -> Int { self.c.types.replace!(t, self.names, self.args) }
@@ -183,6 +190,161 @@ Generator = (
         self.store!(Slot(slot), type)
         _At(Slot(slot), type)
     }
+    // The same, for a value that nothing else owns.
+    held! = (&var self, type: Int) -> _At {
+        at = self.kept!(type)
+        if at.spot is Slot(slot) { self.own!(slot, type, False) }
+        at
+    }
+
+    // Owners. What is in `owned` is dropped on every way out of where it stands.
+    owns! = (&var self, type: Int) -> Bool {
+        t = self.c.types.plain(type)
+        loop self.owning.size() <= t { self.owning.push!(-1) }
+        if self.owning[t] < 0 { self.owning[t] := { self.c.types.owns!(t) => 1, 0 } }
+        self.owning[t] == 1
+    }
+    moves! = (&var self, type: Int) -> Bool { self.c.types.moves!(type) }
+    own! = (&var self, slot: Int, type: Int, fixed: Bool) { if self.owns!(type) { self.owned.push!(_Owned(slot, type, self.nest, fixed)) } }
+    // Code that may not run: what moves away in it has to be marked as gone.
+    maybe! = (&var self) -> Int {
+        before = self.nest
+        self.nests := self.nests + 1
+        self.nest := self.nests
+        before
+    }
+    disown! = (&var self, slot: Int) {
+        var i = self.owned.size() - 1
+        loop i >= 0 {
+            if self.owned[i].slot == slot and self.owned[i].type != types.unit_type { self.owned[i].type := types.unit_type, return }
+            i := i - 1
+        }
+    }
+    // Whether this is a whole name that moves away on every way from here on: then it is never dropped, and need not be emptied.
+    certain = (&self, slot: Int, type: Int) -> Bool {
+        loop o in &self.owned { if o.slot == slot and o.type == type and o.fixed and o.nest == self.nest { return True } }
+        False
+    }
+    is_whole = (&self, e: Int) -> Bool { self.kind(e) is tree.Name(_) and self.c.facts[e] is check.IsLocal(id) and self.c.locals[id].level == self.level }
+    cut! = (&var self, mark: Int) { loop self.owned.size() > mark { _ = self.owned.pop!() } }
+
+    // Loads a value for a new owner: it leaves its place, or is counted once more.
+    take! = (&var self, from: _At) {
+        if not self.owns!(from.type) { self.load!(from.spot, from.type), return }
+        if self.moves!(from.type) {
+            at = self.steady!(from)
+            self.load!(at.spot, at.type)
+            if at.spot is Slot(slot) and self.certain(slot, at.type) { self.disown!(slot) } else { self.clear!(at) }
+        } else {
+            self.load!(from.spot, from.type)
+            self.count_on_stack!(from.type, 0)
+        }
+    }
+    // Empties a place, so that dropping it does nothing. Leaves rax alone.
+    clear! = (&var self, at: _At) {
+        if not self.owns!(at.type) { return }
+        by_part = self.see(at.type) is { types.Tuple(_, _) => True, types.Known(d, _) => d > types.shared_decl, _ => False }
+        if not by_part or self.boxed!(at.type) { self.clear_word!(at.spot, 0), return }
+        if self.is_either(at.type) {
+            free = self.empty_case!(at.type)
+            if free >= 0 { self.clear_word!(at.spot, free) } else {
+                loop i in 0..self.size!(at.type) { self.clear_word!(self.moved_by(at.spot, i), 0) }
+            }
+            return
+        }
+        parts = cover.case_parts!(&var self.c.types, at.type, 0)
+        loop i in 0..parts.size() {
+            spot = self.moved_by(at.spot, self.part_at!(at.type, parts, i))
+            self.clear!(_At(spot, self.c.types.plain(self.c.types.at(parts, i))))
+        }
+    }
+    // An alternative that owns nothing, or -1.
+    empty_case! = (&var self, t: Int) -> Int {
+        loop number in 0..cover.case_count!(&var self.c.types, t) {
+            if not self.any_owns!(cover.case_parts!(&var self.c.types, t, number)) { return number }
+        }
+        -1
+    }
+    any_owns! = (&var self, all: tree.Span) -> Bool {
+        loop i in all.from..all.to { if self.owns!(self.c.types.links[i]) { return True } }
+        False
+    }
+    clear_word! = (&var self, spot: Spot, word: Int) {
+        spot is {
+            Slot(at) and word == 0 => self.op!(x86.clear_frame, at)
+            Slot(at) => { self.op!(x86.set_other, word), self.op!(x86.set_frame_other, at) }
+            Via(slot, more) => { self.op!(x86.set_other, word), self.op!(x86.get_third, slot), self.op!(x86.put_third, more) }
+            Fixed(_) | Far(_) => stop("a value cannot move out of this place")
+        }
+    }
+    // One more owner for the texts in a value on the stack, `up` words from the top.
+    count_on_stack! = (&var self, type: Int, up: Int) {
+        if not self.owns!(type) { return }
+        if self.c.types.plain(type) == types.text_type { self.op!(x86.get_stack, up * 8), self.op!(x86.count_text, 0), return }
+        if self.is_either(type) {
+            self.op!(x86.here, 0)
+            if up > 0 { self.op!(x86.plus, up * 8) }
+            self.op!(x86.call, self.wants!(KeepOf(type), tree.Span(0, 0), tree.Span(0, 0)))
+            return
+        }
+        parts = cover.case_parts!(&var self.c.types, type, 0)
+        loop i in 0..parts.size() { self.count_on_stack!(self.c.types.plain(self.c.types.at(parts, i)), up + self.part_at!(type, parts, i)) }
+    }
+    count_at! = (&var self, at: _At) {
+        if not self.owns!(at.type) { return }
+        self.address!(at.spot)
+        self.op!(x86.call, self.wants!(KeepOf(at.type), tree.Span(0, 0), tree.Span(0, 0)))
+    }
+    drop_at! = (&var self, at: _At) {
+        if not self.owns!(at.type) { return }
+        self.address!(at.spot)
+        self.op!(x86.call, self.wants!(DropOf(at.type), tree.Span(0, 0), tree.Span(0, 0)))
+    }
+    // Drops everything owned since these marks, around a value of this many words that was just worked out. The lists stay, since other ways may lead on.
+    leave! = (&var self, owned: Int, pushed: Int, size: Int) {
+        var some = self.pushed.size() > pushed
+        loop i in owned..self.owned.size() { if self.owned[i].type != types.unit_type { some := True } }
+        if not some { return }
+        if size == 1 { self.push!() }
+        var i = self.owned.size() - 1
+        loop i >= owned {
+            one = self.owned[i]
+            if one.type != types.unit_type { self.drop_at!(_At(Slot(one.slot), one.type)) }
+            i := i - 1
+        }
+        loop j in pushed..self.pushed.size() {
+            one = self.pushed[j]
+            self.op!(x86.here, 0)
+            self.drop_at!(_At(Far((self.depth - one.depth) * 8), one.type))
+        }
+        if size == 1 { self.pop!() }
+    }
+    // The end of a stretch: everything owned since the mark is gone.
+    end! = (&var self, mark: Int, size: Int) { self.leave!(mark, self.pushed.size(), size), self.cut!(mark) }
+    // A name that is the last thing a scope gives needs neither moving nor counting. Gives its place in `owned`, or -1.
+    given_away! = (&var self, e: Int, mark: Int) -> Int {
+        not self.is_whole(e) => -1
+        at = self.spot!(e)
+        self.real!(self.c.wanted[e]) != at.type or self.is_ref(at.type) => -1
+        Slot(slot) = at.spot else => -1
+        loop i in mark..self.owned.size() { if self.owned[i].slot == slot and self.owned[i].type == at.type { return i } }
+        -1
+    }
+    // Works a value out, leaves the scope since the mark with it, and goes on as if it had not.
+    value_out! = (&var self, e: Int, mark: Int, pushed: Int) {
+        i = self.given_away!(e, mark)
+        if i >= 0 {
+            one = self.owned[i]
+            self.load!(Slot(one.slot), one.type)
+            self.owned[i].type := types.unit_type
+            self.leave!(mark, pushed, self.size!(one.type))
+            self.owned[i] := one
+        } else {
+            self.value!(e)
+            if self.real!(self.c.typed[e]) != types.never_type { self.leave!(mark, pushed, self.size!(self.real!(self.c.wanted[e]))) }
+        }
+    }
+
     follow! = (&var self, start: _At, shared: Bool) -> _At {
         var at = start
         loop {
@@ -192,6 +354,18 @@ Generator = (
                 _ => return at
             }
         }
+    }
+    // Follows as far as the checker did. With a type parameter that is less far than its type would allow.
+    follow_to! = (&var self, start: _At, type: Int) -> _At {
+        var at = start
+        loop at.type != type {
+            self.see(at.type) is {
+                types.Ref(_, of) => at := _At(self.behind!(at.spot), self.c.types.plain(of))
+                types.Known(d, args) and d == types.shared_decl => at := _At(self.behind!(at.spot), self.c.types.plain(self.c.types.at(args, 0)))
+                _ => return at
+            }
+        }
+        at
     }
     // The parts of a value that is kept behind a pointer.
     opened! = (&var self, at: _At) -> _At { self.boxed!(at.type) => _At(self.behind!(at.spot), at.type), at }
@@ -225,7 +399,7 @@ Generator = (
             _ => {
                 raw = self.real!(self.c.typed[e])
                 self.raw!(e, raw)
-                self.kept!(raw)
+                self.held!(raw)
             }
         }
     }
@@ -303,7 +477,7 @@ Generator = (
         want = self.real!(self.c.wanted[e])
         if self.is_spot(e) {
             at = self.down!(self.spot!(e), want)
-            self.load!(at.spot, at.type)
+            self.take!(at)
             self.adapt!(at.type, want)
             return
         }
@@ -316,7 +490,7 @@ Generator = (
         if self.is_ref(raw) and not self.is_ref(want) {
             of = self.see(raw) is { types.Ref(_, t) => self.c.types.plain(t), _ => raw }
             at = self.down!(_At(Far(0), of), want)
-            self.load!(at.spot, at.type)
+            self.take!(at)
             self.adapt!(at.type, want)
         } else { self.adapt!(raw, want) }
     }
@@ -351,6 +525,16 @@ Generator = (
             }
         }
     }
+    // The same with the number of owners in front.
+    share! = (&var self, size: Int) {
+        self.push_number!(size * 8 + 8)
+        self.op!(x86.call, self.trap!("_allocate"))
+        self.drop!(1)
+        self.op!(x86.put_one, 0)
+        self.op!(x86.plus, 8)
+        loop i in 0..size { self.op!(x86.pop_at, i * 8) }
+        self.depth := self.depth - size
+    }
     // Moves words from the stack to memory of their own. The pointer is in rax.
     box! = (&var self, size: Int) {
         self.push_number!(size * 8)
@@ -364,11 +548,15 @@ Generator = (
         self.kind(e) is {
             tree.Number(n) | tree.Character(n) => self.number!(n)
             tree.Quote(parts) => self.quote!(parts)
-            tree.Block(_) => self.block!(e)
+            tree.Block(_) => self.block!(e, self.owned.size())
             tree.And(_, _) | tree.Or(_, _) | tree.Not(_) | tree.Fits(_, _) | tree.Parens(_) => {
                 fail = self.label!()
                 done = self.label!()
-                self.test!(e, fail)
+                mark = self.owned.size()
+                nest = self.maybe!()
+                self.test!(e, fail, mark)
+                self.end!(mark, 0)
+                self.nest := nest
                 self.number!(1)
                 self.op!(x86.jump, done)
                 self.put_label!(fail)
@@ -377,7 +565,7 @@ Generator = (
             }
             tree.Return(value) => {
                 before = self.depth
-                if value > 0 { self.value!(value) }
+                if value > 0 { self.value_out!(value, 0, 0) } else { self.leave!(0, 0, 0) }
                 self.give!()
                 self.depth := before
             }
@@ -397,9 +585,10 @@ Generator = (
             tree.Lend(_, of) => {
                 at = {
                     self.is_spot(of) => self.spot!(of)
-                    { self.value!(of), self.kept!(self.real!(self.c.wanted[of])) }
+                    { self.value!(of), self.held!(self.real!(self.c.wanted[of])) }
                 }
-                self.address!(self.follow!(at, True).spot)
+                target = self.see(type) is { types.Ref(_, inner) => self.c.types.plain(inner), _ => type }
+                self.address!(self.follow_to!(at, target).spot)
             }
             tree.Negate(a) => {
                 t = self.bare!(a)
@@ -425,6 +614,7 @@ Generator = (
     go! = (&var self, out: Bool) {
         around = self.loops[self.loops.size() - 1]
         before = self.depth
+        self.leave!(around.owned, around.pushed, 0)
         self.drop!(self.depth - around.depth)
         self.op!(x86.jump, { out => around.out, around.again })
         self.depth := before
@@ -456,13 +646,19 @@ Generator = (
             return
         }
         var count = 0
+        pushed = self.pushed.size()
         loop i in parts.from..parts.to {
             node = self.link(i)
             self.kind(node) is {
                 tree.Piece(s) => { if self.c.tree.strings[s].size() > 0 { self.fixed_text!(self.c.tree.strings[s]), count := count + 1 } }
-                _ => { self.shown!(node), count := count + 1 }
+                _ => {
+                    self.shown!(node)
+                    self.pushed.push!(_Pushed(self.depth, types.text_type))
+                    count := count + 1
+                }
             }
         }
+        self.used!(pushed)
         self.reserve!(2)
         self.op!(x86.here, 0)
         self.op!(x86.plus, 16)
@@ -474,6 +670,8 @@ Generator = (
         self.drop!(count * 2)
         self.load!(at.spot, types.text_type)
     }
+    // What was pushed since the mark now belongs to someone.
+    used! = (&var self, mark: Int) { loop self.pushed.size() > mark { _ = self.pushed.pop!() } }
     fixed_text! = (&var self, text: Text) {
         self.push_number!(text.size())
         self.push_number!(self.code.text!(text))
@@ -482,7 +680,7 @@ Generator = (
     shown! = (&var self, e: Int) {
         t = self.bare!(e)
         at = self.follow!(self.spot!(e), True)
-        if t == types.text_type { self.load!(at.spot, t) } else {
+        if t == types.text_type { self.take!(_At(at.spot, t)) } else {
             steady = self.steady!(at)
             self.reserve!(2)
             self.receive!(steady, self.c.words.text, tree.Span(0, 0))
@@ -508,13 +706,18 @@ Generator = (
         var straight = not (own_first and items.size() > 1)
         loop i in 0..order.size() { if self.c.types.at(order, i) != i { straight := False } }
         var kept: List(_At) = []
+        pushed = self.pushed.size()
         loop i in 0..items.size() {
             if self.kind(self.link(items.from + i)) is tree.Item(_, value) {
                 self.value!(value)
                 type = self.real!(self.c.wanted[value])
-                if straight { self.words!(self.size!(type)) } else { kept.push!(self.kept!(type)) }
+                if straight {
+                    self.words!(self.size!(type))
+                    if self.owns!(type) { self.pushed.push!(_Pushed(self.depth, type)) }
+                } else { kept.push!(self.held!(type)) }
             }
         }
+        self.used!(pushed)
         if not straight {
             loop i in 0..items.size() {
                 part = { own_first => { i + 1 == items.size() => 0, i + 1 }, i }
@@ -522,6 +725,7 @@ Generator = (
                 at = kept[j]
                 self.load!(at.spot, at.type)
                 self.words!(self.size!(at.type))
+                if self.owns!(at.type) and at.spot is Slot(slot) { self.disown!(slot) }
             }
         }
     }
@@ -530,14 +734,30 @@ Generator = (
         count = items.size()
         if count == 0 { loop _ in 0..3 { self.push_number!(0) }, return }
         stride = self.stride!(item)
+        // Items that own something wait on the stack, where leaving the function halfway finds them.
+        waits = self.owns!(item)
+        pushed = self.pushed.size()
+        if waits {
+            loop i in 0..count {
+                self.value!(self.link(items.from + i))
+                self.words!(self.size!(item))
+                self.pushed.push!(_Pushed(self.depth, item))
+            }
+            self.used!(pushed)
+        }
         self.push_number!(count * stride)
         self.op!(x86.call, self.trap!("_allocate"))
         self.drop!(1)
         slot = self.room!(1)
         self.op!(x86.set, slot)
         loop i in 0..count {
-            self.value!(self.link(items.from + i))
-            self.store!(Via(slot, i * stride), item)
+            if waits {
+                if self.size!(item) == 1 { self.pop!() }
+                self.store!(Via(slot, (count - 1 - i) * stride), item)
+            } else {
+                self.value!(self.link(items.from + i))
+                self.store!(Via(slot, i * stride), item)
+            }
         }
         self.push_number!(count)
         self.push!()
@@ -661,46 +881,121 @@ Generator = (
         }
     }
 
-    // Conditions. Goes on when it holds and to `fail` when not.
-    test! = (&var self, e: Int, fail: Int) {
+    // Conditions. Goes on when it holds and to `fail` when not, where everything owned since `mark` is dropped.
+    test! = (&var self, e: Int, fail: Int, mark: Int) {
+        start = self.owned.size()
         self.kind(e) is {
-            tree.And(a, b) => { self.test!(a, fail), self.test!(b, fail) }
-            tree.Parens(a) => self.test!(a, fail)
+            tree.And(a, b) => { self.test!(a, fail, mark), _ = self.maybe!(), self.test!(b, fail, mark) }
+            tree.Parens(a) => self.test!(a, fail, mark)
             tree.Not(a) => {
                 holds = self.label!()
-                self.test!(a, holds)
+                self.test!(a, holds, start)
+                self.leave!(mark, self.pushed.size(), 0)
+                self.cut!(start)
                 self.op!(x86.jump, fail)
                 self.put_label!(holds)
             }
             tree.Or(a, b) => {
                 other = self.label!()
                 holds = self.label!()
-                self.test!(a, other)
+                self.test!(a, other, start)
+                self.end!(start, 0)
                 self.op!(x86.jump, holds)
                 self.put_label!(other)
-                self.test!(b, fail)
+                _ = self.maybe!()
+                self.test!(b, fail, mark)
+                self.end!(start, 0)
                 self.put_label!(holds)
             }
             tree.Fits(value, _) => {
-                at = self.looked!(value)
-                if self.c.facts[e] is check.IsMatch(cell) { self.match!(cell, at, fail) }
+                look = self.looked!(value)
+                if self.c.facts[e] is check.IsMatch(cell) {
+                    if self.owned.size() == mark { self.match!(cell, look, fail), self.settle_names!(cell, look), return }
+                    miss = self.label!()
+                    fits = self.label!()
+                    self.match!(cell, look, miss)
+                    self.op!(x86.jump, fits)
+                    self.put_label!(miss)
+                    self.leave!(mark, self.pushed.size(), 0)
+                    self.op!(x86.jump, fail)
+                    self.put_label!(fits)
+                    self.settle_names!(cell, look)
+                }
             }
-            _ => { self.value!(e), self.op!(x86.jump_zero, fail) }
+            _ => {
+                self.value!(e)
+                self.end!(start, 1)
+                if self.owned.size() == mark { self.op!(x86.jump_zero, fail) } else {
+                    fits = self.label!()
+                    self.op!(x86.invert, 0)
+                    self.op!(x86.jump_zero, fits)
+                    self.leave!(mark, self.pushed.size(), 0)
+                    self.op!(x86.jump, fail)
+                    self.put_label!(fits)
+                }
+            }
         }
     }
     // The place of a value that is looked into.
-    looked! = (&var self, value: Int) -> _At {
+    looked! = (&var self, value: Int) -> _Look {
+        lent = self.kind(value) is tree.Lend(changes, of) and (changes or self.is_spot(of))
+        taken = not lent and not self.is_spot(value) and not self.is_ref(self.real!(self.c.wanted[value]))
         at = self.kind(value) is {
-            tree.Lend(changes, of) and (changes or self.is_spot(of)) => self.spot!(of)
+            tree.Lend(_, of) and lent => self.spot!(of)
             _ and self.is_spot(value) => self.spot!(value)
-            _ => { self.value!(value), self.kept!(self.real!(self.c.wanted[value])) }
+            _ => { self.value!(value), self.held!(self.real!(self.c.wanted[value])) }
         }
-        self.steady!(self.follow!(at, True))
+        wanted = self.real!(self.c.wanted[value])
+        _Look(self.steady!({ self.is_ref(wanted) => self.follow!(at, True), self.follow_to!(at, wanted) }), taken)
     }
-    match! = (&var self, cell: Int, at: _At, fail: Int) {
+    // Makes the names of a pattern owners, once it is certain that the pattern is chosen.
+    settle_names! = (&var self, cell: Int, look: _Look) {
+        if not self.names_own!(cell) { return }
+        self.c.cells[cell] is {
+            cover.Bound(first) => {
+                id = self.last_of(first)
+                type = self.real!(self.c.locals[id].type)
+                slot = self.frame[id] is { Slot(there) => there, _ => 0 }
+                source = { self.shared > 0 => _At(Via(self.sources[id], 0), type), look.at }
+                if look.taken and not self.is_ref(look.at.type) { self.clear!(self.steady!(source)) } else { self.count_at!(_At(Slot(slot), type)) }
+                self.own!(slot, type, True)
+            }
+            cover.Joined(ways) => {
+                self.shared := self.shared + 1
+                self.settle_names!(self.c.types.links[ways.from], look)
+                self.shared := self.shared - 1
+            }
+            cover.Taken(number, parts) => {
+                taken = look.taken and not self.is_ref(look.at.type)
+                inside = { self.shared > 0 => look.at, self.steady!(self.opened!(self.steady!(self.follow!(look.at, False)))) }
+                type = { self.shared > 0 => self.under(look.at.type), inside.type }
+                kinds = cover.case_parts!(&var self.c.types, type, number)
+                loop i in 0..parts.size() {
+                    spot = self.moved_by(inside.spot, self.part_at!(type, kinds, i))
+                    self.settle_names!(self.c.types.at(parts, i), _Look(_At(spot, self.c.types.plain(self.c.types.at(kinds, i))), taken))
+                }
+            }
+            _ => ()
+        }
+    }
+    under = (&self, type: Int) -> Int { self.c.types.bare(type) }
+    names_own! = (&var self, cell: Int) -> Bool {
+        self.c.cells[cell] is {
+            cover.Bound(first) => self.owns!(self.real!(self.c.locals[self.last_of(first)].type))
+            cover.Joined(ways) => self.names_own!(self.c.types.links[ways.from])
+            cover.Taken(_, parts) => {
+                loop i in parts.from..parts.to { if self.names_own!(self.c.types.links[i]) { return True } }
+                False
+            }
+            _ => False
+        }
+    }
+    match! = (&var self, cell: Int, look: _Look, fail: Int) {
+        at = look.at
+        taken = look.taken and not self.is_ref(at.type)
         self.c.cells[cell] is {
             cover.Whole => ()
-            cover.Bound(first) => self.bind!(first, at)
+            cover.Bound(first) => self.bind!(first, at, taken)
             cover.Exact(kind, value) => {
                 inside = self.steady!(self.follow!(at, False))
                 if kind == sign.quote {
@@ -727,7 +1022,7 @@ Generator = (
                 self.shared := self.shared + 1
                 loop i in ways.from..ways.to {
                     next = { i + 1 == ways.to => fail, self.label!() }
-                    self.match!(self.c.types.links[i], at, next)
+                    self.match!(self.c.types.links[i], look, next)
                     if i + 1 != ways.to { self.op!(x86.jump, fits), self.put_label!(next) }
                 }
                 self.shared := self.shared - 1
@@ -749,19 +1044,22 @@ Generator = (
                     next = self.c.types.at(parts, i)
                     if next != 0 {
                         spot = self.moved_by(inside.spot, self.part_at!(inside.type, kinds, i))
-                        self.match!(next, _At(spot, self.c.types.plain(self.c.types.at(kinds, i))), fail)
+                        self.match!(next, _Look(_At(spot, self.c.types.plain(self.c.types.at(kinds, i))), taken), fail)
                     }
                 }
             }
         }
     }
-    bind! = (&var self, first: Int, at: _At) {
+    bind! = (&var self, first: Int, from: _At, taken: Bool) {
+        at = self.steady!(from)
         id = self.last_of(first)
         type = self.real!(self.c.locals[id].type)
         // Joined patterns fill the same slot, which was made before them.
         slot = { self.shared > 0 and self.frame[id] is Slot(there) => there, self.home!(id) }
         if self.is_ref(type) and not self.is_ref(at.type) { self.address!(at.spot) } else { self.load!(at.spot, type) }
         self.store!(Slot(slot), type)
+        // Which of the joined patterns fits is only known now, so where the value came from has to be kept.
+        if self.shared > 0 and taken and self.owns!(type) { self.address!(at.spot), self.op!(x86.set, self.sources[id]) }
     }
     home! = (&var self, id: Int) -> Int {
         at = self.room!(self.size!(self.real!(self.c.locals[id].type)))
@@ -770,7 +1068,12 @@ Generator = (
     }
     homes! = (&var self, cell: Int) {
         self.c.cells[cell] is {
-            cover.Bound(first) => { _ = self.home!(self.last_of(first)) }
+            cover.Bound(first) => {
+                id = self.last_of(first)
+                _ = self.home!(id)
+                loop self.sources.size() <= id { self.sources.push!(0) }
+                self.sources[id] := self.room!(1)
+            }
             cover.Joined(ways) => self.homes!(self.c.types.links[ways.from])
             cover.Taken(_, parts) => { loop i in parts.from..parts.to { self.homes!(self.c.types.links[i]) } }
             _ => ()
@@ -778,21 +1081,28 @@ Generator = (
     }
 
     choose! = (&var self, value: Int, choices: tree.Span, type: Int) {
-        at = self.looked!(value)
+        look = self.looked!(value)
         done = self.label!()
         start = self.depth
+        nest = self.maybe!()
         loop i in choices.from..choices.to {
             node = self.link(i)
             if self.kind(node) is tree.Choice(_, test, result) {
                 next = self.label!()
-                if self.c.facts[node] is check.IsMatch(cell) { self.match!(cell, at, next) }
-                if test > 0 { self.test!(test, next) }
-                if self.kind(result) is tree.Change(place, new) { self.change!(place, new) } else { self.value!(result) }
+                mark = self.owned.size()
+                cell = self.c.facts[node] is { check.IsMatch(c) => c, _ => 0 }
+                self.match!(cell, look, next)
+                _ = self.maybe!()
+                if test > 0 { self.test!(test, next, mark) }
+                self.settle_names!(cell, look)
+                if self.kind(result) is tree.Change(place, new) { self.change!(place, new), self.leave!(mark, self.pushed.size(), 0) } else { self.value_out!(result, mark, self.pushed.size()) }
+                self.cut!(mark)
                 self.op!(x86.jump, done)
                 self.put_label!(next)
                 self.depth := start
             }
         }
+        self.nest := nest
         self.put_label!(done)
         self.settle!(start, type)
     }
@@ -803,92 +1113,163 @@ Generator = (
     }
 
     // Blocks and lines.
-    block! = (&var self, e: Int) {
+    // A block drops what is owned since the mark: its own names, and the parameters when it is a whole function.
+    block! = (&var self, e: Int, mark: Int) {
         type = self.real!(self.c.typed[e])
         lines = self.kind(e) is { tree.Block(all) => all, _ => tree.Span(0, 0) }
         start = self.depth
         slots = self.slots
         done = self.label!()
+        nest_before = self.nest
+        var ended = False
         loop i in lines.from..lines.to {
             line = self.link(i)
+            before = self.owned.size()
             self.kind(line) is {
                 tree.Arm(test, value) => {
                     next = self.label!()
-                    self.test!(test, next)
-                    self.value!(value)
+                    nest = self.maybe!()
+                    self.test!(test, next, before)
+                    self.value_out!(value, mark, self.pushed.size())
+                    self.cut!(before)
+                    self.nest := nest
+                    self.left_early!(mark)
                     self.op!(x86.jump, done)
                     self.put_label!(next)
                     self.depth := start
                 }
-                tree.Define(_, _, value, otherwise) => {
-                    fail = self.label!()
-                    self.value!(value)
-                    kept = self.kept!(self.real!(self.c.wanted[value]))
-                    if self.c.facts[line] is check.IsMatch(cell) { self.match!(cell, kept, fail) }
-                    if otherwise > 0 {
-                        fits = self.label!()
-                        self.op!(x86.jump, fits)
-                        self.put_label!(fail)
-                        self.value!(otherwise)
-                        self.op!(x86.jump, done)
-                        self.put_label!(fits)
-                        self.depth := start
-                    } else { self.put_label!(fail) }
+                tree.Define(_, _, value, otherwise) => self.define!(line, value, otherwise, mark, done)
+                tree.Variable(_, _, _) | tree.Change(_, _) | tree.If(_, _, _) | tree.Loop(_, _) | tree.Each(_, _, _) => self.line!(line)
+                _ => {
+                    ended := self.real!(self.c.typed[line]) == types.never_type
+                    if i + 1 == lines.to { ended := True, self.value_out!(line, mark, self.pushed.size()) } else { self.value!(line), self.end!(before, 0) }
                 }
-                _ => self.line!(line)
             }
         }
+        if not ended { self.leave!(mark, self.pushed.size(), 0) }
+        self.cut!(mark)
+        self.nest := nest_before
         self.put_label!(done)
         self.slots := slots
         self.settle!(start, type)
     }
+    // The rest of a block that an arm may have left does not always run. What the block itself owns is gone on that way, what stands around it is not.
+    left_early! = (&var self, mark: Int) {
+        before = self.maybe!()
+        loop i in mark..self.owned.size() { if self.owned[i].nest == before { self.owned[i].nest := self.nest } }
+    }
+    define! = (&var self, e: Int, value: Int, otherwise: Int, mark: Int, done: Int) {
+        before = self.owned.size()
+        start = self.depth
+        cell = self.c.facts[e] is { check.IsMatch(c) => c, _ => 0 }
+        self.value!(value)
+        kept = self.kept!(self.real!(self.c.wanted[value]))
+        slot = kept.spot is { Slot(there) => there, _ => 0 }
+        if self.c.cells[cell] is cover.Bound(id) {
+            self.end!(before, 0)
+            self.frame[id] := kept.spot
+            self.own!(slot, kept.type, True)
+            return
+        }
+        self.own!(slot, kept.type, False)
+        look = _Look(kept, not self.is_ref(kept.type))
+        fail = self.label!()
+        self.match!(cell, look, fail)
+        if otherwise > 0 {
+            fits = self.label!()
+            nest = self.maybe!()
+            self.op!(x86.jump, fits)
+            self.put_label!(fail)
+            other = self.owned.size()
+            self.value_out!(otherwise, mark, self.pushed.size())
+            self.cut!(other)
+            self.op!(x86.jump, done)
+            self.put_label!(fits)
+            self.depth := start
+            self.nest := nest
+            self.left_early!(mark)
+        } else { self.put_label!(fail) }
+        // The names stay, what they were taken out of ends with the line.
+        temporary = self.owned.size()
+        self.settle_names!(cell, look)
+        var stay: List(_Owned) = []
+        loop i in temporary..self.owned.size() { stay.push!(self.owned[i]) }
+        self.cut!(temporary)
+        self.end!(before, 0)
+        loop o in stay { self.owned.push!(o) }
+    }
     line! = (&var self, e: Int) {
+        mark = self.owned.size()
         self.kind(e) is {
             tree.Variable(_, _, value) => {
                 self.value!(value)
-                type = self.real!(self.c.wanted[value])
-                slot = self.room!(self.size!(type))
-                self.store!(Slot(slot), type)
-                if self.c.facts[e] is check.IsLocal(id) { self.frame[id] := Slot(slot) }
+                kept = self.kept!(self.real!(self.c.wanted[value]))
+                self.end!(mark, 0)
+                if self.c.facts[e] is check.IsLocal(id) { self.frame[id] := kept.spot }
+                if kept.spot is Slot(slot) { self.own!(slot, kept.type, False) }
             }
-            tree.Change(place, value) => self.change!(place, value)
+            tree.Change(place, value) => { self.change!(place, value), self.end!(mark, 0) }
             tree.If(test, body, other) => {
                 fail = self.label!()
                 start = self.depth
-                self.test!(test, fail)
-                self.block!(body)
+                nest = self.maybe!()
+                self.test!(test, fail, mark)
+                self.block!(body, self.owned.size())
+                self.end!(mark, 0)
                 self.depth := start
                 if other > 0 {
                     done = self.label!()
                     self.op!(x86.jump, done)
                     self.put_label!(fail)
-                    if self.kind(other) is tree.If(_, _, _) { self.line!(other) } else { self.block!(other) }
+                    _ = self.maybe!()
+                    if self.kind(other) is tree.If(_, _, _) { self.line!(other) } else { self.block!(other, self.owned.size()) }
                     self.put_label!(done)
                 } else { self.put_label!(fail) }
+                self.nest := nest
                 self.depth := start
             }
             tree.Loop(test, body) => {
                 again = self.label!()
                 out = self.label!()
+                nest = self.maybe!()
                 self.put_label!(again)
-                if test > 0 { self.test!(test, out) }
-                self.body!(body, again, out)
+                if test > 0 { self.test!(test, out, mark) }
+                self.body!(body, again, out, mark)
+                self.end!(mark, 0)
                 self.op!(x86.jump, again)
                 self.put_label!(out)
+                self.nest := nest
             }
-            tree.Each(_, over, body) => self.each!(e, over, body)
+            tree.Each(_, over, body) => {
+                nest = self.maybe!()
+                self.each!(e, over, body)
+                self.nest := nest
+                self.end!(mark, 0)
+            }
             _ => self.value!(e)
         }
     }
-    body! = (&var self, body: Int, again: Int, out: Int) {
-        self.loops.push!(_Loop(again, out, self.depth))
-        self.block!(body)
+    body! = (&var self, body: Int, again: Int, out: Int, mark: Int) {
+        self.loops.push!(_Loop(again, out, self.depth, mark, self.pushed.size()))
+        self.block!(body, self.owned.size())
         _ = self.loops.pop!()
     }
     change! = (&var self, place: Int, value: Int) {
         self.value!(value)
         type = self.real!(self.c.wanted[value])
         size = self.size!(type)
+        if self.owns!(type) {
+            // The new value may be made of the old one, so the old one goes last.
+            new = self.held!(type)
+            spot = self.spot!(place)
+            is_through = self.see(self.real!(self.c.typed[place])) is types.Ref(True, _)
+            at = self.steady!({ is_through => _At(self.behind!(spot.spot), type), _At(spot.spot, type) })
+            self.drop_at!(at)
+            self.load!(new.spot, type)
+            self.store!(at.spot, type)
+            if new.spot is Slot(slot) { self.disown!(slot) }
+            return
+        }
         first_type = self.real!(self.c.typed[place])
         through = self.see(first_type) is types.Ref(True, _)
         simple = self.c.facts[place] is check.IsLocal(id) and self.kind(place) is tree.Name(_) and self.c.locals[id].level == self.level
@@ -921,7 +1302,7 @@ Generator = (
             self.pop!()
             self.op!(x86.less, 0)
             self.op!(x86.jump_zero, out)
-            self.body!(body, again, out)
+            self.body!(body, again, out, self.owned.size())
             self.put_label!(again)
             self.step!(first)
             self.op!(x86.jump, top)
@@ -941,8 +1322,8 @@ Generator = (
         if item < 0 {
             // Anything with next!, asked until it has nothing more. A value that is only named is used up by the loop.
             at = {
-                by_reference => self.looked!(over)
-                { self.value!(over), self.kept!(bare) }
+                by_reference => self.looked!(over).at
+                { self.value!(over), self.held!(bare) }
             }
             option = self.option_of!(type)
             got = self.room!(size + 1)
@@ -955,12 +1336,17 @@ Generator = (
             self.op!(x86.jump_zero, out)
             self.load!(Slot(got + 8), type)
             self.store!(Slot(slot), type)
-            self.body!(body, again, out)
+            mark = self.owned.size()
+            _ = self.maybe!()
+            self.own!(slot, type, True)
+            self.body!(body, again, out, mark)
+            self.end!(mark, 0)
             self.op!(x86.jump, again)
             self.put_label!(out)
             return
         }
-        at = self.looked!(over)
+        look = self.looked!(over)
+        at = look.at
         count = self.room!(1)
         self.number!(0)
         self.op!(x86.set, count)
@@ -991,10 +1377,16 @@ Generator = (
         }
         self.item!(item)
         if self.is_ref(type) and not self.is_ref(item) { self.op!(x86.set, slot) } else {
-            self.load!(Far(0), type)
+            from = { self.owns!(type) => self.steady!(_At(Far(0), type)), _At(Far(0), type) }
+            self.load!(from.spot, type)
+            if look.taken { self.clear!(from) } else { self.count_on_stack!(type, 0) }
             self.store!(Slot(slot), type)
         }
-        self.body!(body, again, out)
+        mark = self.owned.size()
+        _ = self.maybe!()
+        self.own!(slot, type, True)
+        self.body!(body, again, out, mark)
+        self.end!(mark, 0)
         self.put_label!(again)
         self.step!(count)
         self.op!(x86.jump, top)
@@ -1011,7 +1403,7 @@ Generator = (
         type = self.bare!(of)
         self.value!(of)
         wanted = self.real!(self.c.wanted[of])
-        at = self.steady!(self.follow!(self.kept!(wanted), True))
+        at = self.steady!(self.follow!(self.held!(wanted), True))
         good = self.label!()
         self.load!(at.spot, types.int_type)
         self.op!(x86.jump_zero, good)
@@ -1023,15 +1415,16 @@ Generator = (
         self.reserve!(size - 1 - self.sum!(parts))
         if parts.size() > 0 {
             failure = self.c.types.plain(self.c.types.at(parts, 0))
-            self.load!(self.moved_by(at.spot, 1), failure)
+            self.take!(_At(self.moved_by(at.spot, 1), failure))
             self.words!(self.size!(failure))
         }
         self.push_number!(1)
         self.made!(gives, size)
+        self.leave!(0, 0, self.size!(gives))
         self.give!()
         self.depth := before
         self.put_label!(good)
-        self.load!(self.moved_by(at.spot, 1), self.c.types.plain(self.c.types.at(cover.case_parts!(&var self.c.types, type, 0), 0)))
+        self.take!(_At(self.moved_by(at.spot, 1), self.c.types.plain(self.c.types.at(cover.case_parts!(&var self.c.types, type, 0), 0))))
     }
 
     // Calls.
@@ -1059,7 +1452,7 @@ Generator = (
                     self.value!(value)
                     size = self.size!(self.real!(self.c.wanted[value]))
                     self.words!(size)
-                    self.box!(size)
+                    self.share!(size)
                 }
             }
             check.IsDot(name, own, order) => { if self.kind(of) is tree.Part(base, _) { self.dot!(base, name, own, order, items, type) } }
@@ -1137,15 +1530,16 @@ Generator = (
             self.push!()
             self.load!(self.moved_by(place.spot, 1), types.int_type)
             Some(number) = self.c.types.find_member(d, name) else => return
-            self.op!(x86.get_at, (number - self.c.types.decls[d].members.from + 1) * 8)
+            self.op!(x86.get_at, (number - self.c.types.decls[d].members.from + 2) * 8)
             self.op!(x86.call_value, 0)
             self.drop!(params + 1)
+            if m.how == tree.Takes { self.clear!(place) }
             return
         }
         var count = 1
         if m.how == tree.Takes {
             count := self.size!(at.type)
-            self.load!(at.spot, at.type)
+            self.take!(at)
             self.words!(count)
         } else { self.address!(at.spot), self.push!() }
         self.op!(x86.call, self.member_label!(at.type, m, own))
@@ -1169,9 +1563,15 @@ Generator = (
         if word == "heap" { self.number!(x86.free), return }
         if word == "read" { self.value!(nodes[0]), self.load!(Far(0), type), return }
         if word == "flip" { self.value!(nodes[0]), self.op!(x86.flip, 0), return }
-        if word == "stride" or word == "flat" {
+        if word == "stride" or word == "owns" {
             item = self.see(self.bare!(nodes[0])) is { types.Known(_, args) => self.c.types.plain(self.c.types.at(args, 0)), _ => 0 }
-            self.number!({ word == "stride" => self.stride!(item), self.c.types.moves!(item) => 0, 1 })
+            self.number!({ word == "stride" => self.stride!(item), self.owns!(item) => 1, 0 })
+            return
+        }
+        if word == "drop" {
+            item = self.see(self.real!(self.c.wanted[nodes[0]])) is { types.Ref(_, of) => self.c.types.plain(of), _ => 0 }
+            self.value!(nodes[0])
+            self.drop_at!(_At(Far(0), item))
             return
         }
         if word == "write" {
@@ -1240,10 +1640,10 @@ Generator = (
 
     // Copies, for everything that has one owner.
     copy! = (&var self, at: _At) {
-        if not self.c.types.moves!(at.type) { self.load!(at.spot, at.type), return }
+        if not self.moves!(at.type) { self.take!(at), return }
         size = self.size!(at.type)
         self.see(at.type) is {
-            types.Known(d, _) and d == types.shared_decl => self.load!(at.spot, at.type)
+            types.Known(d, _) and d == types.shared_decl => { self.load!(at.spot, at.type), self.op!(x86.count_shared, 0) }
             types.Known(d, args) and d == types.list_decl => {
                 place = self.steady!(at)
                 self.reserve!(3)
@@ -1290,6 +1690,9 @@ Generator = (
             StartOf(v) => [5, v, 0, 0, 0]
             PassOn(number) => [6, number, 0, 0, 0]
             TakenOut(type, name) => [7, type, name, 0, 0]
+            DropOf(type) => [8, type, 0, 0, 0]
+            DropBox(type) => [9, type, 0, 0, 0]
+            KeepOf(type) => [10, type, 0, 0, 0]
         }
         key = self.c.types.span!(&numbers).from
         if self.known.get(key) is Some(l) { return l }
@@ -1303,7 +1706,7 @@ Generator = (
         key = type * 1048576 + face
         if self.known_tables.get(key) is Some(l) { return l }
         none = tree.Span(0, 0)
-        var entries = [self.wants!(BoxOf(type), none, none)]
+        var entries = [self.wants!(BoxOf(type), none, none), self.wants!(DropBox(type), none, none)]
         members = self.c.types.decls[face].members
         loop i in members.from..members.to {
             name = self.c.types.members[i].name
@@ -1315,12 +1718,12 @@ Generator = (
         label
     }
     entry! = (&var self, type: Int, name: Int) -> Int {
-        if self.see(type) is types.Any(d, _) {
-            number = self.c.types.find_member(d, name) is { Some(i) => i - self.c.types.decls[d].members.from + 1, None => 0 }
-            return self.wants!(PassOn(number), tree.Span(0, 0), tree.Span(0, 0))
-        }
         Some(m) = self.c.member!(type, name) else => 0
         m.how == tree.Takes => self.wants!(TakenOut(type, name), tree.Span(0, 0), tree.Span(0, 0))
+        if self.see(type) is types.Any(d, _) {
+            number = self.c.types.find_member(d, name) is { Some(i) => i - self.c.types.decls[d].members.from + 2, None => 0 }
+            return self.wants!(PassOn(number), tree.Span(0, 0), tree.Span(0, 0))
+        }
         self.member_label!(type, m, tree.Span(0, 0))
     }
 
@@ -1379,12 +1782,34 @@ Generator = (
                 body = self.c.values[v].body
                 self.value!(body)
                 self.store!(Fixed(self.starts[v] + 8), self.real!(self.c.wanted[body]))
+                self.end!(0, 0)
                 self.number!(1)
                 self.op!(x86.store, self.starts[v])
                 self.put_label!(done)
                 self.close!(at)
             }
             TakenOut(type, name) => self.take_out!(type, name, job.label)
+            DropOf(type) => {
+                at = self.open!(job.label, 0, types.unit_type)
+                slot = self.room!(1)
+                self.op!(x86.set, slot)
+                self.drop_parts!(_At(Via(slot, 0), type))
+                self.close!(at)
+            }
+            DropBox(type) => {
+                at = self.open!(job.label, 1, types.unit_type)
+                self.drop_at!(_At(Via(16, 0), type))
+                self.op!(x86.get, 16)
+                self.free!(self.size!(type) * 8)
+                self.close!(at)
+            }
+            KeepOf(type) => {
+                at = self.open!(job.label, 0, types.unit_type)
+                slot = self.room!(1)
+                self.op!(x86.set, slot)
+                self.count_parts!(_At(Via(slot, 0), type))
+                self.close!(at)
+            }
             PassOn(number) => { self.put_label!(job.label), self.op!(x86.pass_on, number * 8) }
         }
     }
@@ -1394,20 +1819,113 @@ Generator = (
         (params, gives) = { self.see(m.type) is { types.Fun(all, result) => (self.sum!(all), result), _ => (0, types.unit_type) } }
         at = self.open!(label, params + 1, gives)
         size = self.size!(gives)
+        self.given := self.c.types.plain(gives)
         self.reserve!({ size > 1 => size, 0 })
         loop i in 0..params { self.op!(x86.push_frame, 16 + (params - i) * 8) }
         self.depth := self.depth + params
-        self.load!(Via(16, 0), type)
-        self.words!(self.size!(type))
-        self.op!(x86.call, self.member_label!(type, m, tree.Span(0, 0)))
-        self.drop!(params + self.size!(type))
+        self.receive!(_At(Via(16, 0), type), name, tree.Span(0, 0))
+        // What was in the box now belongs to the function, the box itself is done.
+        if size == 1 { self.push!() }
+        self.op!(x86.get, 16)
+        self.free!(self.size!(type) * 8)
+        if size == 1 { self.pop!() }
         self.close!(at)
+    }
+    // Gives back memory of this size, whose address is in rax.
+    free! = (&var self, size: Int) {
+        self.push!()
+        self.push_number!(size)
+        self.op!(x86.call, self.trap!("_free"))
+        self.drop!(2)
+    }
+    drop_parts! = (&var self, at: _At) {
+        self.see(at.type) is {
+            types.Known(d, args) and d == types.text_decl or d == types.list_decl => {
+                self.address!(at.spot)
+                self.push!()
+                self.op!(x86.call, { d == types.text_decl => self.trap!("_text_gone"), self.core!("_list_gone", args) })
+                self.drop!(1)
+            }
+            types.Known(d, args) and d == types.shared_decl => {
+                gone = self.label!()
+                last = self.label!()
+                self.load!(at.spot, types.int_type)
+                self.op!(x86.jump_zero, gone)
+                self.op!(x86.less_one, 0)
+                self.op!(x86.get_at, -8)
+                self.op!(x86.jump_zero, last)
+                self.op!(x86.jump, gone)
+                self.put_label!(last)
+                inside = self.steady!(_At(self.behind!(at.spot), self.c.types.plain(self.c.types.at(args, 0))))
+                self.drop_at!(inside)
+                self.load!(at.spot, types.int_type)
+                self.op!(x86.plus, -8)
+                self.free!(self.size!(inside.type) * 8 + 8)
+                self.put_label!(gone)
+            }
+            types.Any(_, _) => {
+                gone = self.label!()
+                self.load!(at.spot, types.int_type)
+                self.op!(x86.jump_zero, gone)
+                self.push!()
+                self.load!(self.moved_by(at.spot, 1), types.int_type)
+                self.op!(x86.get_at, 8)
+                self.op!(x86.call_value, 0)
+                self.drop!(1)
+                self.put_label!(gone)
+            }
+            _ and self.boxed!(at.type) => {
+                gone = self.label!()
+                self.load!(at.spot, types.int_type)
+                self.op!(x86.jump_zero, gone)
+                self.each_part!(self.steady!(self.opened!(at)), True)
+                self.load!(at.spot, types.int_type)
+                self.free!(self.content!(at.type) * 8)
+                self.put_label!(gone)
+            }
+            _ => self.each_part!(at, True)
+        }
+    }
+    count_parts! = (&var self, at: _At) {
+        if self.c.types.plain(at.type) == types.text_type {
+            self.load!(at.spot, at.type)
+            self.count_on_stack!(at.type, 0)
+            self.drop!(2)
+        } else { self.each_part!(at, False) }
+    }
+    // Drops or counts the parts that a value has now.
+    each_part! = (&var self, at: _At, drops: Bool) {
+        done = self.label!()
+        either = self.is_either(at.type)
+        loop number in 0..cover.case_count!(&var self.c.types, at.type) {
+            parts = cover.case_parts!(&var self.c.types, at.type, number)
+            if self.any_owns!(parts) {
+                next = self.label!()
+                if either {
+                    self.load!(at.spot, types.int_type)
+                    self.push!()
+                    self.number!(number)
+                    self.op!(x86.move, 0)
+                    self.pop!()
+                    self.op!(x86.equal, 0)
+                    self.op!(x86.jump_zero, next)
+                }
+                loop i in 0..parts.size() {
+                    one = _At(self.moved_by(at.spot, self.part_at!(at.type, parts, i)), self.c.types.plain(self.c.types.at(parts, i)))
+                    if drops { self.drop_at!(one) } else { self.count_at!(one) }
+                }
+                self.op!(x86.jump, done)
+                self.put_label!(next)
+            }
+        }
+        self.put_label!(done)
     }
     // Gives where the size of the frame has to be written.
     open! = (&var self, label: Int, params: Int, gives: Int) -> Int {
         self.slots := 0
         self.most := 0
         self.depth := 0
+        self.cut!(0)
         self.given := gives
         self.result := 16 + params * 8
         self.put_label!(label)
@@ -1433,9 +1951,10 @@ Generator = (
             id = self.c.types.at(params, part)
             next := next - self.param_size!(id) * 8
             self.frame[id] := Slot(next)
+            self.own!(next, self.real!(self.c.locals[id].type), True)
         }
         self.given := self.gives!(function)
-        self.block!(body)
+        self.block!(body, 0)
         self.close!(at)
     }
     param_size! = (&var self, id: Int) -> Int { self.size!(self.real!(self.c.locals[id].type)) }
@@ -1555,6 +2074,7 @@ begin = (checker: check.Checker) -> Generator {
     Generator(
         checker, x86.Code.new(), [], table.Table.new(), [], table.Table.new(), [], []
         none, none, 0, 0, 0, 0, 0, 0
-        [], 0, [], []
+        [], 0, [], [], [], 0, 0, []
+        [], []
     )
 }

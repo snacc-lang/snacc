@@ -2,7 +2,29 @@
 import os, re, subprocess, tempfile
 from pathlib import Path
 ROOT = Path(__file__).parent.parent
-CORE = {p.stem: p.read_text() for p in [ROOT / 'compiler/core.sn']}
+CORE = {'core': (ROOT / 'compiler/core.sn').read_text()}
+# The same runtime with a guard: every piece of memory remembers its size, is poisoned when it is given back and never used again.
+GUARD = '''
+_allocate = (count: Int) -> Int {
+    at = _give(count + 16)
+    raw.put(at, count)
+    raw.put(at + 8, 7777)
+    raw.put(raw.heap() + 1016, raw.word(raw.heap() + 1016) + count + 1)
+    at + 16
+}
+_free = (at: Int, count: Int) {
+    if raw.word(at - 8) != 7777 or raw.word(at - 16) != count { _end("memory was given back wrongly", "guard") }
+    raw.put(at - 8, 0)
+    loop i in 0..count / 8 { raw.put(at + i * 8, 0x5D5D5D5D5D5D5D5D) }
+    raw.put(raw.heap() + 1016, raw.word(raw.heap() + 1016) - count - 1)
+}
+'''
+def guarded(core):
+    for a, b in (('_allocate = (count', '_give = (count'), ('_free = (at', '_take = (at'), ('_Output = (_file: Int) {', '_Output = (_file: Int) {\n    live = (&self) -> Int { raw.word(raw.heap() + 1016) }')):
+        if core.count(a) != 1: raise ValueError(f'core.sn has no single {a!r} to guard')
+        core = core.replace(a, b)
+    return core + GUARD
+GUARDED = {'core': guarded(CORE['core'])}
 SECONDS = 20
 PICK = '''
 asked_number = (digits: List(Byte)) -> Int {
@@ -13,9 +35,9 @@ asked_number = (digits: List(Byte)) -> Int {
 '''
 
 
-def bundle(files):
+def bundle(files, core=CORE):
     """One input: main first, every other file after a line with its name."""
-    return (files['main'] + ''.join(f'\n--- {n}.sn\n{t}' for n, t in {**CORE, **files}.items() if n != 'main')).encode()
+    return (files['main'] + ''.join(f'\n--- {n}.sn\n{t}' for n, t in {**core, **files}.items() if n != 'main')).encode()
 def start(program, given=b''):
     return subprocess.run([program], input=given, capture_output=True, timeout=SECONDS)
 def code(error):
@@ -32,15 +54,15 @@ def judge(compiler, c):
         # Without a main of its own the file gets the small one. Otherwise it moves to a file of another name.
         own = re.search(r'^main = ', asked, re.M); at = 'tested.' if own else ''
         main = ('use tested\n' if own else asked + '\n') + PICK + 'main = (system: System) -> Int {\n    n = asked_number(system.input.read())\n' \
-            + f'    if n == {len(c.asks)} {{\n' + ''.join(f'        system.out.print({{ {at}ask_{i}() => "1", "0" }})\n' for i in equal) + '    }\n' \
+            + f'    if n == {len(c.asks)} {{\n' + ''.join(f'        holds_{i} = {at}ask_{i}()\n        before_{i} = system.out.live()\n        _ = {at}ask_{i}()\n        system.out.print({{ not holds_{i} => "0", system.out.live() == before_{i} => "1", "L" }})\n' for i in equal) + '    }\n' \
             + ''.join(f'    if n == {i} {{ {at}ask_{i}() }}\n' for i in stops) + '    0\n}\n'
-        wrong = built(compiler, {**c.files, 'main': main, **({'tested': asked} if own else {})}, lambda p: answers(p, c, equal, stops))
+        wrong = built(compiler, {**c.files, 'main': main, **({'tested': asked} if own else {})}, lambda p: answers(p, c, equal, stops), core=GUARDED)
         if wrong or c.prints is None: return wrong
     return built(compiler, c.files, (lambda p: printed(p, c)) if c.prints is not None else None, c)
 
 
-def built(compiler, files, then, c=None):
-    try: r = start(compiler, bundle(files))
+def built(compiler, files, then, c=None, core=CORE):
+    try: r = start(compiler, bundle(files, core))
     except subprocess.TimeoutExpired: return 'the compiler does not end'
     said = r.stderr.decode(errors='replace').strip()
     if r.returncode not in (0, 101): return f'the compiler ends with {r.returncode}: {said[:300]}'
@@ -65,6 +87,7 @@ def answers(program, c, equal, stops):
         r = start(program, str(len(c.asks)).encode())
         for k, i in enumerate(equal):
             if k >= len(r.stdout): return f'{c.asks[i][0]}: ends with {r.returncode}: {r.stderr.decode(errors="replace").strip()}'
+            if r.stdout[k:k + 1] == b'L': return f'{c.asks[i][0]}: memory is not given back'
             if r.stdout[k:k + 1] != b'1': return f'{c.asks[i][0]}: is not {c.asks[i][2]}'
         if r.returncode: return f'ends with {r.returncode}'
     for i in stops:
@@ -75,3 +98,27 @@ def printed(program, c):
     r = subprocess.run([program], input=b'', stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=SECONDS)    # both outputs, in the order they were written
     if r.stdout != c.prints: return f'prints {r.stdout!r}, not {c.prints!r}'
     if r.returncode != c.code: return f'exits with {r.returncode}, not {c.code}'
+
+
+GROWS = """main = (system: System) -> Int {
+    var last = ["", ""]
+    loop i in 0..3000000 {
+        t = "number {i}"
+        last := [t, "{t}{t}"]
+    }
+    system.out.print("{last[0]}\n")
+    0
+}
+"""
+def whole(compiler):
+    """What no single case shows: the compiler compiling itself with the guard, and a long program in little memory."""
+    files = {p.stem: p.read_text() for p in (ROOT / 'compiler').glob('*.sn') if p.stem != 'core'}
+    def again(p):
+        r = subprocess.run([p], input=bundle(files), capture_output=True, timeout=SECONDS)
+        if r.returncode: return f'ends with {r.returncode}: {r.stderr.decode(errors="replace")[:300]}'
+        if r.stdout != start(compiler, bundle(files)).stdout: return 'writes another program than without the guard'
+    def small(p):
+        r = subprocess.run(['prlimit', f'--as={64 << 20}', p], capture_output=True, timeout=SECONDS)
+        if r.returncode or r.stdout != b'number 2999999\n': return f'ends with {r.returncode}: {r.stderr!r}'
+    done = {'the compiler compiles itself with guarded memory': built(compiler, files, again, core=GUARDED), 'a long program in 64 MB': built(compiler, {'main': GROWS}, small)}
+    return [f'whole: {n}: {w}' for n, w in done.items() if w], len(done), len(done)

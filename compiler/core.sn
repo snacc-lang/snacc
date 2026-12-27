@@ -46,34 +46,89 @@ _end = (message: Text, code: Text) {
     _ = raw.system(60, 101, 0, 0, 0, 0, 0)
 }
 
-// Memory comes in large pieces and is given out from the front.
+// Memory. Small sizes are rounded to 16 bytes and middle ones to a power of two, and each size has a list of the pieces that were given back.
+// Large ones come from the system and go back to it.
 _allocate = (count: Int) -> Int {
+    count > 65536 => _ask(count)
+    size = _rounded(count)
+    list = _pieces(size)
+    piece = raw.word(list)
+    if piece != 0 {
+        raw.put(list, raw.word(piece))
+        return piece
+    }
     heap = raw.heap()
-    size = bits.both(count + 7, -8)
     if raw.word(heap) + size > raw.word(heap + 8) {
-        piece = bits.both(size + 1048576, -4096)
-        got = raw.system(9, 0, piece, 3, 34, -1, 0)
-        if got < 0 {
-            message = "stopped: there is no memory left [memory]\n"
-            _write(2, raw.word(raw.address(&message)), message.size())
-            _ = raw.system(60, 101, 0, 0, 0, 0, 0)
-        }
+        got = _ask(1048576)
         raw.put(heap, got)
-        raw.put(heap + 8, got + piece)
+        raw.put(heap + 8, got + 1048576)
     }
     at = raw.word(heap)
     raw.put(heap, at + size)
     at
 }
+_free = (at: Int, count: Int) {
+    if count > 65536 { _ = raw.system(11, at, bits.both(count + 4095, -4096), 0, 0, 0, 0) } else {
+        list = _pieces(_rounded(count))
+        raw.put(at, raw.word(list))
+        raw.put(list, at)
+    }
+}
+_rounded = (count: Int) -> Int {
+    count <= 512 => { count == 0 => 16, bits.both(count + 15, -16) }
+    var size = 1024
+    loop size < count { size := size * 2 }
+    size
+}
+_pieces = (size: Int) -> Int {
+    size <= 512 => raw.heap() + 8 + bits.shift_right(size, 1)
+    var list = raw.heap() + 272
+    var left = bits.shift_right(size, 10)
+    loop left > 0 {
+        list := list + 8
+        left := bits.shift_right(left, 1)
+    }
+    list
+}
+_ask = (count: Int) -> Int {
+    got = raw.system(9, 0, bits.both(count + 4095, -4096), 3, 34, -1, 0)
+    if got < 0 {
+        message = "stopped: there is no memory left [memory]\n"
+        _write(2, raw.word(raw.address(&message)), message.size())
+        _ = raw.system(60, 101, 0, 0, 0, 0, 0)
+    }
+    got
+}
 // Makes room for `more` items in a list.
 _room = (list: Int, stride: Int, more: Int) {
     size = raw.word(list + 8)
-    size + more <= raw.word(list + 16) => return
+    old = raw.word(list + 16)
+    size + more <= old => return
     count = size * 2 + more + 4
     to = _allocate(count * stride)
     raw.move(raw.word(list), to, size * stride)
+    if old > 0 { _free(raw.word(list), old * stride) }
     raw.put(list, to)
     raw.put(list + 16, count)
+}
+// Room for the bytes of a text. The number of its owners stands in front.
+_text = (size: Int) -> Int {
+    at = _allocate(size + 8)
+    raw.put(at, 1)
+    at + 8
+}
+// One owner less for the text that stands at this place. Texts of the program itself are never given back.
+_text_gone = (place: Int) {
+    at = raw.word(place)
+    at <= 268435456 => return
+    owners = raw.word(at - 8) - 1
+    if owners == 0 { _free(at - 8, raw.word(place + 8) + 8) } else { raw.put(at - 8, owners) }
+}
+_list_gone(T) = (list: &List(T)) {
+    at = raw.address(list)
+    raw.word(at) == 0 => return
+    if raw.owns(list) { loop i in 0..list.size() { raw.drop(&list[i]) } }
+    _free(raw.word(at), raw.word(at + 16) * raw.stride(list))
 }
 
 _int_text = (self: &Int) -> Text { _digits(self) }
@@ -81,16 +136,19 @@ _byte_text = (self: &Byte) -> Text { _digits(self.int()) }
 _digits = (n: Int) -> Text {
     // Counting down from zero, so that the lowest Int works too.
     var left = { n < 0 => n, -n }
-    end = _allocate(24) + 24
-    var at = end
+    var size = { n < 0 => 2, 1 }
+    var tens = left / 10
+    loop tens != 0 { size := size + 1, tens := tens / 10 }
+    to = _text(size)
+    var at = to + size
     loop {
         at := at - 1
         raw.write(at, ('0'.int() - left % 10).byte() is { Some(c) => c, None => '0' })
         left := left / 10
         left == 0 => break
     }
-    if n < 0 { at := at - 1, raw.write(at, '-') }
-    raw.text(at, end - at)
+    if n < 0 { raw.write(to, '-') }
+    raw.text(to, size)
 }
 _int_less = (self: &Int, other: &Int) -> Bool { self < other }
 _int_byte = (self: &Int) -> Option(Byte) {
@@ -109,7 +167,10 @@ _text_get = (self: &Text, at: Int) -> Option(Byte) {
 }
 _text_part = (self: &Text, from: Int, to: Int) -> Text {
     if from < 0 or to < from or to > self.size() { _outside() }
-    raw.text(raw.word(raw.address(self)) + from, to - from)
+    size = to - from
+    copy = _text(size)
+    raw.move(raw.word(raw.address(self)) + from, copy, size)
+    raw.text(copy, size)
 }
 _text_less = (self: &Text, other: &Text) -> Bool {
     var i = 0
@@ -126,16 +187,17 @@ _text_equal = (self: &Text, other: &Text) -> Bool {
 _text_is = (self: &Text, from: Int, size: Int) -> Bool {
     self.size() == size and raw.same(raw.word(raw.address(self)), from, size)
 }
-// One text out of several, which stand behind each other from the last to the first.
+// One text out of several, which stand behind each other from the last to the first and are used up.
 _join = (from: Int, count: Int) -> Text {
     var size = 0
     loop i in 0..count { size := size + raw.word(from + i * 16 + 8) }
-    to = _allocate(size)
+    to = _text(size)
     var at = to + size
     loop i in 0..count {
         piece = raw.word(from + i * 16 + 8)
         at := at - piece
         raw.move(raw.word(from + i * 16), at, piece)
+        _text_gone(from + i * 16)
     }
     raw.text(to, size)
 }
@@ -147,7 +209,7 @@ _list_get(T) = (self: &List(T), at: Int) -> Option(&T) {
 }
 _list_get_copy(T) = (self: &List(T), at: Int) -> Option(T) {
     at < 0 or at >= self.size() => None
-    Some(raw.read(&self[at]))
+    Some(self[at].copy())
 }
 _list_push!(T) = (self: &var List(T), item: T) {
     stride = raw.stride(self)
@@ -166,14 +228,14 @@ _list_pop!(T) = (self: &var List(T)) -> Option(T) {
 }
 _list_text = (self: &List(Byte)) -> Text {
     size = self.size()
-    to = _allocate(size)
+    to = _text(size)
     raw.move(raw.word(raw.address(self)), to, size)
     raw.text(to, size)
 }
 _list_copy(T) = (self: &List(T)) -> List(T) {
     var out: List(T) = []
     size = self.size()
-    if raw.flat(self) {
+    if not raw.owns(self) {
         list = raw.address(&out)
         _room(list, raw.stride(self), size)
         raw.move(raw.word(raw.address(self)), raw.word(list), size * raw.stride(self))

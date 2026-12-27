@@ -110,7 +110,7 @@ def main():
         few = [i for i in pieces if generated.PIECES[i][0] is not generated.programs] + [pieces[-1]]
         sys.exit(any(group([c])[0] for c in written) or examples()[0] or any(piece(i, '')[0] for i in few))
     with ProcessPoolExecutor() as pool:
-        jobs = [pool.submit(examples), pool.submit(group, chosen(written, pick)), *(pool.submit(piece, i, pick) for i in pieces)]; done = [j.result() for j in jobs]
+        jobs = [pool.submit(examples), pool.submit(group, chosen(written, pick)), *(pool.submit(piece, i, pick) for i in pieces)]; jobs += [pool.submit(native.whole, COMPILER)] if COMPILER else []; done = [j.result() for j in jobs]
     bad = [b for d in done for b in d[0]]
     # Every code the spec lists needs a case, and no case may use a code the spec does not list.
     listed = set(re.findall(r'^\| `([a-z_.]+)` \|', (ROOT / 'docs/spec/refusals.md').read_text(), re.M)); used = {c.refused for c in written if c.refused} | {a for c in written for _, k, a in c.asks if k == 'stops'}
