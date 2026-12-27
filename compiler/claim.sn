@@ -1,3 +1,5 @@
+use diagram
+use words
 use check
 use sign
 use tree
@@ -7,29 +9,200 @@ use types
 Outcome = Gives(Int) | Stops(Text)
 _Given = (local: Int, value: Int)
 
-// Tries a rule on values that are known to be hard. A rule that they show to be wrong is refused.
-try! = (c: &var check.Checker, rule_node: Int, locals: tree.Span, left: Int, right: Int) {
-    var given: List(_Given) = []
-    next!(c, rule_node, locals, &var given, left, right)
+// What one side gives for every input, and when it stops. `alive` is when it has not stopped yet.
+_Side = (result: List(Int), overflow: Int, zero: Int, shift: Int)
+_Proof = (w: words.Words, locals: tree.Span, alive: Int, overflow: Int, zero: Int, shift: Int) {
+    side! = (&var self, c: &check.Checker, e: Int) -> _Side {
+        self.alive := diagram.yes
+        self.overflow := diagram.no
+        self.zero := diagram.no
+        self.shift := diagram.no
+        result = self.work!(c, e)
+        _Side(result, self.overflow, self.zero, self.shift)
+    }
+    // The input that stands for a parameter. The bits of all parameters are mixed, which keeps sums small.
+    input! = (&var self, c: &check.Checker, i: Int) -> List(Int) {
+        type = c.types.plain(c.locals[c.types.at(self.locals, i)].type)
+        size = { type == types.int_type => 64, type == types.byte_type => 8, 1 }
+        var out: List(Int) = []
+        loop bit in 0..64 { out.push!({ bit < size => self.w.d.bit!(bit * 8 + i), diagram.no }) }
+        out
+    }
+    // Stops here when this holds, unless it stopped before.
+    fails! = (&var self, when: Int) -> Int {
+        now = self.w.d.both!(self.alive, when)
+        goes_on = self.w.d.not!(when)
+        self.alive := self.w.d.both!(self.alive, goes_on)
+        now
+    }
+    overflows! = (&var self, when: Int) { now = self.fails!(when), self.overflow := self.w.d.either!(self.overflow, now) }
+    truth = (question: Int) -> List(Int) {
+        var out = words.Words.number(0, 64)
+        out[0] := question
+        out
+    }
+    work! = (&var self, c: &check.Checker, e: Int) -> List(Int) {
+        c.kind(e) is {
+            tree.Number(n) | tree.Character(n) => words.Words.number(n, 64)
+            tree.Parens(a) => self.work!(c, a)
+            tree.Name(_) and c.facts[e] is check.IsLocal(id) => self.input!(c, c.types.find(self.locals, id))
+            tree.Name(_) | tree.Part(_, _) and c.facts[e] is check.IsValue(v, _) => self.work!(c, c.values[v].body)
+            tree.Capital(_) and c.facts[e] is check.IsMade(number, _) => words.Words.number(number, 64)
+            tree.Block(lines) and lines.size() == 1 => self.work!(c, c.link(lines.from))
+            tree.Not(a) => { x = self.work!(c, a), _Proof.truth(self.w.d.not!(x[0])) }
+            tree.And(a, b) => self.second!(c, a, b, True)
+            tree.Or(a, b) => self.second!(c, a, b, False)
+            tree.Negate(a) => {
+                zero = words.Words.number(0, 64)
+                x = self.work!(c, a)
+                self.minus!(&zero, &x)
+            }
+            tree.Operator(op, a, b) => {
+                x = self.work!(c, a)
+                y = self.work!(c, b)
+                out = self.operator!(op, &x, &y)
+                small = c.types.plain(c.wanted[a]) == types.byte_type and not sign.compares(op)
+                if small and op != sign.same and op != sign.differs { above = self.w.any!(&out, 8), self.overflows!(above) }
+                out
+            }
+            tree.Call(of, items) and c.facts[of] is check.IsNative(name) => {
+                var all: List(List(Int)) = []
+                loop i in items.from..items.to { if c.kind(c.link(i)) is tree.Item(_, value) { all.push!(self.work!(c, value)) } }
+                all.size() == 1 => self.w.flip!(&all[0])
+                self.native!(c.word(name), &all[0], &all[1])
+            }
+            _ => { _ = unread(c, e), [] }
+        }
+    }
+    // The second question is only asked when the first one leaves it open.
+    second! = (&var self, c: &check.Checker, a: Int, b: Int, all: Bool) -> List(Int) {
+        x = self.work!(c, a)
+        asks = { all => x[0], self.w.d.not!(x[0]) }
+        done = self.w.d.not!(asks)
+        before = self.alive
+        self.alive := self.w.d.both!(before, asks)
+        y = self.work!(c, b)
+        other = self.w.d.both!(before, done)
+        self.alive := self.w.d.either!(self.alive, other)
+        _Proof.truth({ all => self.w.d.both!(x[0], y[0]), self.w.d.either!(x[0], y[0]) })
+    }
+    minus! = (&var self, x: &List(Int), y: &List(Int)) -> List(Int) {
+        out = self.w.subtract!(x, y)
+        when = self.w.subtract_fails!(x, y, &out)
+        self.overflows!(when)
+        out
+    }
+    operator! = (&var self, op: Int, x: &List(Int), y: &List(Int)) -> List(Int) {
+        if op == sign.same or op == sign.differs {
+            apart = self.w.differs!(x, y)
+            return _Proof.truth({ op == sign.differs => apart, self.w.d.not!(apart) })
+        }
+        if sign.compares(op) {
+            swap = op == sign.more or op == sign.at_most
+            less = { swap => self.w.less!(y, x, True), self.w.less!(x, y, True) }
+            turned = op == sign.at_most or op == sign.at_least
+            return _Proof.truth({ turned => self.w.d.not!(less), less })
+        }
+        op == sign.plus => {
+            out = self.w.add!(x, y, diagram.no)
+            when = self.w.add_fails!(x, y, &out)
+            self.overflows!(when)
+            out
+        }
+        op == sign.minus => self.minus!(x, y)
+        op == sign.times => { made = self.w.multiply!(x, y), self.overflows!(made.fails), made.result.copy() }
+        there = self.w.any!(y, 0)
+        gone = self.w.d.not!(there)
+        now = self.fails!(gone)
+        self.zero := self.w.d.either!(self.zero, now)
+        // Dividing by -1 is turning the sign, which one number does not survive.
+        one = words.Words.number(-1, 64)
+        apart = self.w.differs!(y, &one)
+        turns = self.w.d.not!(apart)
+        zero = words.Words.number(0, 64)
+        turned = self.w.subtract!(&zero, x)
+        if op == sign.over {
+            lost = self.w.d.both!(x[63], turned[63])
+            when = self.w.d.both!(turns, lost)
+            self.overflows!(when)
+        }
+        turns == diagram.yes => { op == sign.over => turned, zero }
+        out = self.w.divide!(x, y, { op == sign.over => words.over, words.rest })
+        op == sign.over => self.w.choose!(turns, &turned, &out)
+        self.w.choose!(turns, &zero, &out)
+    }
+    native! = (&var self, name: Text, x: &List(Int), y: &List(Int)) -> List(Int) {
+        if name == "add" { return self.w.add!(x, y, diagram.no) }
+        if name == "subtract" { return self.w.subtract!(x, y) }
+        if name == "multiply" { made = self.w.multiply!(x, y), return made.result.copy() }
+        if name == "shift_left" or name == "shift_right" {
+            far = self.w.any!(y, 6)
+            now = self.fails!(far)
+            self.shift := self.w.d.either!(self.shift, now)
+            return self.w.shift!(x, y, name == "shift_left")
+        }
+        var out: List(Int) = []
+        loop i in 0..64 {
+            out.push!({
+                name == "both" => self.w.d.both!(x[i], y[i])
+                name == "either" => self.w.d.either!(x[i], y[i])
+                self.w.d.differ!(x[i], y[i])
+            })
+        }
+        out
+    }
 }
-next! = (c: &var check.Checker, rule_node: Int, locals: tree.Span, given: &var List(_Given), left: Int, right: Int) {
+
+// Proves that both sides of a rule are equal for every input, or refuses it.
+prove = (c: &check.Checker, rule_node: Int, locals: tree.Span, left: Int, right: Int) {
+    if locals.size() > 8 { stop(c.bad(rule_node, "rule.wrong", "a rule has at most 8 parameters")) }
+    var p = _Proof(words.Words.new(), locals, diagram.yes, diagram.no, diagram.no, diagram.no)
+    a = p.side!(c, left)
+    b = p.side!(c, right)
+    differ = p.w.differs!(&a.result, &b.result)
+    var apart = p.w.d.both!(p.alive, differ)
+    loop pair in [(a.overflow, b.overflow), (a.zero, b.zero), (a.shift, b.shift)] {
+        (x, y) = pair
+        one = p.w.d.differ!(x, y)
+        apart := p.w.d.either!(apart, one)
+    }
+    if p.w.d.full {
+        var tried: List(_Given) = []
+        search(c, rule_node, locals, &var tried, left, right)
+        stop(c.bad(rule_node, "rule.wrong", "this is too large to be proved"))
+    }
+    if apart == diagram.no { return }
+    var given: List(_Given) = []
+    ones = p.w.d.example(apart)
+    loop i in 0..locals.size() {
+        var value = 0
+        loop bit in ones { if bit < 512 and bit % 8 == i { value := bits.either(value, bits.shift_left(1, bit / 8)) } }
+        given.push!(_Given(c.types.at(locals, i), value))
+    }
+    x = outcome(c, &given, left)
+    y = outcome(c, &given, right)
+    refuse(c, rule_node, &given, x, y)
+    var tried: List(_Given) = []
+    search(c, rule_node, locals, &var tried, left, right)
+    stop(c.bad(rule_node, "rule.wrong", "this cannot be proved: it multiplies or divides unknown numbers"))
+}
+refuse = (c: &check.Checker, rule_node: Int, given: &List(_Given), x: Outcome, y: Outcome) {
+    if x != y { stop(c.bad(rule_node, "rule.wrong", "with {values(c, given)} the left {said(x)} and the right {said(y)}")) }
+}
+// Without a proof an example still says more: tries numbers that are often the hard ones, for the first three parameters.
+search = (c: &check.Checker, rule_node: Int, locals: tree.Span, given: &var List(_Given), left: Int, right: Int) {
     if given.size() == locals.size() {
-        a = outcome(c, given, left)
-        b = outcome(c, given, right)
-        if a != b { stop(c.bad(rule_node, "rule.wrong", "with {values(c, given)} the left {said(a)} and the right {said(b)}")) }
+        refuse(c, rule_node, given, outcome(c, given, left), outcome(c, given, right))
         return
     }
     local = c.types.at(locals, given.size())
-    type = c.types.plain(c.locals[local].type)
-    tried = {
-        type == types.int_type => [-9223372036854775808, -9223372036854775807, -256, -3, -2, -1, 0, 1, 2, 3, 7, 8, 255, 4294967296, 9223372036854775806, 9223372036854775807]
-        type == types.byte_type => [0, 1, 2, 3, 127, 128, 254, 255]
-        [0, 1]
-    }
-    loop value in tried {
-        given.push!(_Given(local, value))
-        next!(c, rule_node, locals, given, left, right)
-        _ = given.pop!()
+    whole = c.types.plain(c.locals[local].type) == types.int_type
+    loop value in [1, 0, 2, 3, 7, 64, 255, -1, -2, 4294967296, 9223372036854775807, -9223372036854775808] {
+        if (whole or value == 0 or value == 1) and (given.size() < 3 or value == 1) {
+            given.push!(_Given(local, value))
+            search(c, rule_node, locals, given, left, right)
+            _ = given.pop!()
+        }
     }
 }
 values = (c: &check.Checker, given: &List(_Given)) -> Text {

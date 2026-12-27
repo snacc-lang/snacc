@@ -1,5 +1,5 @@
 """Runs the snacc suite. Cases are described in tests/README.md. The judge is reference/ until the compiler can take over."""
-import os, re, sys, time
+import os, re, resource, sys, time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -9,6 +9,9 @@ import check, run, native
 COMPILER = os.environ.get('SNACC')     # a compiled compiler to judge instead of reference/
 from check import Refused
 STEPS = 300_000
+# The whole suite stays under 8 GB, whatever a program does: this many processes with this much each.
+WORKERS, MEMORY = min(8, os.cpu_count() or 1), 1 << 30
+def limited(): resource.setrlimit(resource.RLIMIT_AS, (MEMORY, MEMORY))
 
 
 @dataclass
@@ -109,7 +112,7 @@ def main():
         # One process, stopping at the first wrong case, with one piece of the random programs: for tests/sabotage.py, which runs many of these at once.
         few = [i for i in pieces if generated.PIECES[i][0] is not generated.programs] + [pieces[-1]]
         sys.exit(any(group([c])[0] for c in written) or examples()[0] or any(piece(i, '')[0] for i in few))
-    with ProcessPoolExecutor() as pool:
+    with ProcessPoolExecutor(WORKERS, initializer=limited) as pool:
         jobs = [pool.submit(examples), pool.submit(group, chosen(written, pick)), *(pool.submit(piece, i, pick) for i in pieces)]; jobs += [pool.submit(native.whole, COMPILER)] if COMPILER else []; done = [j.result() for j in jobs]
     bad = [b for d in done for b in d[0]]
     # Every code the spec lists needs a case, and no case may use a code the spec does not list.

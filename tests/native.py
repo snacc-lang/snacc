@@ -110,6 +110,23 @@ GROWS = """main = (system: System) -> Int {
     0
 }
 """
+# Only a proof tells these apart: the values that make them wrong are rare. The last one is true, but needs more than the prover knows.
+RULES = [('a == 123456789 => False', 'with a = 123456789, b = 0 the left gives 1 and the right gives 0'),
+    ('bits.differ(a, 77777) == 0 => a == 77778', 'with a = '),
+    ('a / b => b / a', 'with a = '),
+    ('bits.multiply(a, b) => bits.multiply(a, a)', 'with a = '),
+    ('a / 10 * 10 + a % 10 => a', ''), ('a % 8 => a - a / 8 * 8', ''), ('a * b => b * a', ''), ('a / -1 => -a', ''),
+    ('bits.multiply(a, 10) => bits.shift_left(bits.add(bits.shift_left(a, 2), a), 1)', ''),
+    ('bits.differ(a, b) => bits.subtract(bits.either(a, b), bits.both(a, b))', ''),
+    ('bits.add(bits.add(a, b), 9) => bits.add(a, bits.add(b, 9))', ''),
+    ('bits.multiply(a, bits.add(b, 1)) => bits.add(bits.multiply(a, b), a)', 'be proved [rule.wrong]')]
+def proofs(compiler):
+    for rule, said in RULES:
+        r = start(compiler, bundle({'main': f'rule (a: Int, b: Int) {{ {rule} }}\nmain = () {{ }}'})); why = r.stderr.decode()
+        if not said and r.returncode: return f'{rule}: {why}'
+        if said and (said not in why or '[rule.wrong]' not in why): return f'{rule}: ends with {r.returncode}: {why}, not with {said!r}'
+
+
 def whole(compiler):
     """What no single case shows: the compiler compiling itself with the guard, and a long program in little memory."""
     files = {p.stem: p.read_text() for p in (ROOT / 'compiler').glob('*.sn') if p.stem != 'core'}
@@ -120,5 +137,5 @@ def whole(compiler):
     def small(p):
         r = subprocess.run(['prlimit', f'--as={64 << 20}', p], capture_output=True, timeout=SECONDS)
         if r.returncode or r.stdout != b'number 2999999\n': return f'ends with {r.returncode}: {r.stderr!r}'
-    done = {'the compiler compiles itself with guarded memory': built(compiler, files, again, core=GUARDED), 'a long program in 64 MB': built(compiler, {'main': GROWS}, small)}
+    done = {'the compiler compiles itself with guarded memory': built(compiler, files, again, core=GUARDED), 'a long program in 64 MB': built(compiler, {'main': GROWS}, small), 'rules are proved': proofs(compiler)}
     return [f'whole: {n}: {w}' for n, w in done.items() if w], len(done), len(done)
