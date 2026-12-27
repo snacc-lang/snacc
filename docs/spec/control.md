@@ -1,0 +1,98 @@
+# Control
+
+## A block gives its last line
+```
+area = { side = 4, side * side }
+```
+
+A line that defines or changes something has the value `()`. A line whose value is not used is refused unless the value is `()`. Say `_ = f()` to drop it.
+
+## Arms choose a value
+**`condition => value`: if the condition holds, the block ends with that value.** Otherwise the next line runs.
+
+```
+sign = (n: Int) -> Int {
+    n > 0 => 1
+    n < 0 => -1
+    0
+}
+```
+
+This is also the short way to choose: `{ a < b => a, b }`. The last line must give the value for when no arm holds.
+
+In a block that has no value, an arm has nothing to give. It must say where it goes instead, with `return`, `break` or `continue`:
+
+```
+print_small = (system: System, n: Int) {
+    n > 9 => return
+    system.out.print("{n}\n")
+}
+```
+
+## `if` chooses an action
+```
+clamp = (n: Int) -> Int {
+    var out = n
+    if n < 0 { out := 0 } else if n > 9 { out := 9 }
+    out
+}
+```
+
+An `if` has no value. Values are chosen with arms.
+
+## `is` looks inside a value
+`value is pattern` is true when the shape fits. The new names can be used where the test is known to be true: later in the same `and`, after `=>`, and in the body of the `if` or `loop`. They do not come out of `not`, `or` or parentheses.
+
+With a block, `is` chooses. Choices are tried from the top and must cover every case.
+
+```
+describe = (n: Option(Int)) -> Text {
+    n is {
+        Some(0 | 1)       => "tiny"
+        Some(x) and x < 0 => "negative"
+        Some(_)           => "some"
+        None              => "none"
+    }
+}
+```
+
+- `|` joins patterns that bind the same names. `and` adds a condition.
+- The value after `=>` can be a change: `None => best := 0`.
+- A small name is always new, and a capital name is always an existing alternative or type. To compare with an existing value, use `==`.
+
+A definition whose pattern may not fit says what happens then, following the rule for arms:
+
+```
+first_or_zero = (xs: &List(Int)) -> Int {
+    Some(x) = xs.get(0) else => 0
+    x
+}
+```
+
+## `loop` repeats
+```
+count = (n: Int) -> Int {
+    var sum = 0
+    loop i in 0..n { sum := sum + i }
+    loop sum > 100 { sum := sum - 100 }
+    loop {
+        sum % 7 == 0 => break
+        sum := sum + 1
+    }
+    sum
+}
+```
+
+`loop x in y` goes through a list, a text, a range, or any value with `next!: (&var self) -> Option(T)`. `break` ends the innermost loop and `continue` starts its next round. A loop has no value.
+
+## Leaving
+`return value`, `break` and `continue` can stand wherever a value can, because nothing is ever done with it. A line after one of them in the same block is refused. A `loop` without a condition and without a `break` never ends either, so it can close a function that returns from inside it.
+
+## `?` passes a failure on
+`read(path)?` means exactly
+
+```
+read(path) is { Ok(v) => v, Err(e) => return Err(e) }
+```
+
+and on an `Option`, `Some(v) => v, None => return None`. It works for these two types, in a function that gives the same one.

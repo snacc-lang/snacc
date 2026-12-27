@@ -1,0 +1,49 @@
+# Moving, copying and references
+
+## Small values copy, large ones move
+- **Copied freely:** `Int`, `Byte`, `Bool`, `Text`, functions, `&` references, and groups and types made only of these.
+- **Moved:** `List`, `any`, types that contain themselves, and everything holding one of these. After `b = a` the value lives in `b`, and using `a` is refused.
+
+Definitions, `:=`, arguments, parts and results all move. `a.copy()` makes a second value and is always written out. A value is freed when the block holding it ends.
+
+A value moves out of a whole name only, never out of a part or an item: use `copy`, or a reference. A name moved inside a loop must get a new value before the round ends.
+
+## References
+`&x` lets someone read `x` without taking it. `&var x` lets them change it.
+
+```
+sum = (xs: &List(Int)) -> Int {
+    var total = 0
+    loop x in xs { total := total + x }
+    total
+}
+
+clear! = (xs: &var List(Int)) { xs := [] }
+
+demo = () -> Int {
+    var xs = [1, 2, 3]
+    before = sum(&xs)
+    clear!(&var xs)
+    before + sum(&xs)
+}
+```
+
+A function whose first parameter is a `&var` ends in `!`, with or without a dot.
+
+- **Reading a reference reads what it points at.** There is no symbol for following one.
+- `:=` on a name holding a `&var` changes what it points at.
+- `&var x` needs `x` to be a `var`, or a `&var` itself.
+- A `&var` used again is lent on: until the new one is gone, the old one rests.
+- References can be kept in names, parts and lists, and returned.
+
+## Looking inside
+`=` takes a value, also with a pattern on its left: `Pair(a, b) = pair` takes the pair apart. `is` and `loop` only look. When they look inside something that stays where it is, a part that would move becomes a reference to that part. Copied parts are copied. Looking inside `&var x` gives a `&var` reference to every part, so `loop x in &var xs { x := x + 1 }` changes the items.
+
+## The two rules
+1. **While a `&x` is alive, `x` cannot change or move. While a `&var x` is alive, `x` cannot be used at all.** Different parts, like `s.a` and `s.b`, do not disturb each other.
+2. **A reference cannot outlive what it points at.** A reference returned by a function may point at anything it was given a reference to, so all of that stays lent.
+
+A reference lives as long as the name that holds it. One that no name holds ends with its line.
+
+## Several owners
+`Shared(value)` can have many owners: `s.copy()` adds one and costs almost nothing. Its content can be read, not changed, and is freed with the last owner.

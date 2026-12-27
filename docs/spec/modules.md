@@ -1,0 +1,41 @@
+# Modules and conventions
+
+## Files
+A file is a module named after its path. `use json.reader` makes it available as `reader`:
+
+```
+use json.reader
+
+first = (source: Text) -> Option(reader.Token) { reader.next_token(source, 0) }
+```
+
+Everything in a file is visible to other files of its package, except names starting with `_`. Files may use each other in circles.
+
+## Packages
+A package is a folder with a `package.sn`. That file is what others see, and nothing else is:
+
+```
+use json.reader
+use json.writer
+
+Token = reader.Token
+write = writer.write
+```
+
+A package names the packages it uses, each pinned by the hash of its content. Building runs no code from a package. Packages cannot use each other in circles.
+
+## Conventions
+- `snacc format` has one layout and no options: 4 spaces, one item per line once a line is longer than 100.
+- Lints are on by default. A project can turn one off, with a reason, or add its own.
+- Names are whole words. The path gives the context, so `reader.Token`, not `reader.JsonToken`.
+- A function that makes a value of its type is `new`, or `from_...` when it converts.
+- A test is a function starting with `test_` in the same file.
+
+## The library
+| Part | Needs | Holds |
+|---|---|---|
+| `core` | nothing | numbers, `Bool`, `Option`, `Result`, `Text`, references, `bits` |
+| `core.heap` | memory | `List`, `any`, `Shared` |
+| `std` | a system | `map`, `set`, `text`, `math`, `random`, `time`, `file`, `net`, `process`, `test` |
+
+`core` and `core.heap` are specified in [library](library.md). `std` is ordinary snacc and has no privileges your code lacks. It is not specified yet.
