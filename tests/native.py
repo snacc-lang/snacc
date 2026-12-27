@@ -106,7 +106,7 @@ GROWS = """main = (system: System) -> Int {
         t = "number {i}"
         last := [t, "{t}{t}"]
     }
-    system.out.print("{last[0]}\n")
+    system.out.print("{last[0]}\\n")
     0
 }
 """
