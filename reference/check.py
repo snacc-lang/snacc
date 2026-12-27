@@ -474,7 +474,7 @@ class Body:
             else: got = t
             if moves(t):
                 if p.through or p.path: self.refuse('move.part', 'a value cannot move out of here; copy it or use a reference', e)
-                self.access(p, 'move', e); self.moved[p.root] = e.at; self.unloop(p.root, e)
+                self.access(p, 'move', e); self.moved[p.root] = e.at
             else: self.access(p, 'read', e)
             return got, list(p.lent) if keeps(t) else []
         t, lent = getattr(self, '_' + e.kind)(e, want); t = plain(t)
@@ -482,7 +482,6 @@ class Body:
             if isinstance(t, Ref) and not isinstance(want, (Ref, Var)) and not moves(t.of): t = plain(t.of); e.parts['read'] = True
             t = self.agree(t, want, e)
         return t, lent
-    def unloop(self, root, at): pass
     def look(self, e, want=None):
         if self.is_place(e): p = self.follow(self.place(e)); self.access(p, 'read', e); t = p.type
         else: t, _ = self.use(e, want); t = bare(t)
