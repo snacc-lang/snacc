@@ -159,7 +159,10 @@ class Parser:
             if self.eat('interface'):
                 def member(): m = self.now; name = self.need('small').value; self.need(':'); return Node('member', m.at, dict(name=name, type=self.type(own=True)))
                 self.need('{'); return Node('interface', t.at, dict(name=t.value, of=of, members=self.many('}', member)))
+            small = lambda what: self.refuse('name.case', f'{t.value} is {what}, so it is written in small letters', t.at)
+            if self.now.kind in ('number', 'character', 'text', '['): small('a value')
             type = self.type(); members = []
+            if type.kind == 'arrow': small('a function')
             if self.eat('{'): members = self.many('}', self.named)
             return Node('kind_of', t.at, dict(name=t.value, of=of, type=type, members=members))
         return self.named()

@@ -53,18 +53,14 @@ swap(T) = (pair: Pair(T)) -> Pair(T) {
 They are never passed: a call works them out from its values and from what is expected of it.
 
 ## Interfaces
-An interface names what a type can do. A type fits when it has those functions; nothing has to be declared.
+An interface names what a type can do. A type fits when it has those functions; nothing has to be declared. It is used in two ways: as a bound, `T: Area`, or as `any Area`.
 
 ```
 Area = interface { area: (&self) -> Int }
 
 Square = (side: Int) { area = (&self) -> Int { self.side * self.side } }
 Disc = (radius: Int) { area = (&self) -> Int { 3 * self.radius * self.radius } }
-```
 
-There are two ways to use one:
-
-```
 // One type at a time, decided when compiling.
 larger(T: Area) = (a: T, b: T) -> T { a.area() > b.area() => a, b }
 

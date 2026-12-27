@@ -91,7 +91,7 @@ count = (n: Int) -> Int {
 ## `?` passes a failure on
 `read(path)?` means exactly
 
-```
+```parts
 read(path) is { Ok(v) => v, Err(e) => return Err(e) }
 ```
 

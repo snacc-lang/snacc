@@ -28,6 +28,7 @@ A refused program does not run. Each message names the place, what is wrong and 
 | `name.unknown` | nothing has this name |
 | `name.private` | the name is private to another file |
 | `name.circle` | a value is defined by itself |
+| `rule.wrong` | the two sides of a rule can differ |
 | `use.unknown` | there is no such file |
 | `type.mismatch` | another type is needed |
 | `type.unclear` | the type cannot be worked out |

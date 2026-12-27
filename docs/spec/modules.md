@@ -3,7 +3,7 @@
 ## Files
 A file is a module named after its path. `use json.reader` makes it available as `reader`:
 
-```
+```parts
 use json.reader
 
 first = (source: Text) -> Option(reader.Token) { reader.next_token(source, 0) }
@@ -14,7 +14,7 @@ Everything in a file is visible to other files of its package, except names star
 ## Packages
 A package is a folder with a `package.sn`. That file is what others see, and nothing else is:
 
-```
+```parts
 use json.reader
 use json.writer
 

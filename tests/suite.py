@@ -12,7 +12,7 @@ STEPS = 300_000
 @dataclass
 class Case:
     name: str; files: dict; asks: list = field(default_factory=list)    # (expression, '=' or 'stops', answer)
-    refused: str = ''; line: int = 0; prints: bytes = None; where: str = ''; code: int = 0
+    refused: str = ''; line: int = 0; column: int = 0; prints: bytes = None; where: str = ''; code: int = 0
 
 
 def read(path):
@@ -27,7 +27,7 @@ def read(path):
                 i += 1; kind, _, answer = lines[i].partition(' ')
                 if kind not in ('=', 'stops'): raise ValueError(f'{path}: {name}: {lines[i]!r} is not an answer')
                 c.asks.append((l[3:], kind, answer))
-            elif l.startswith('refused '): c.refused = l[8:].strip()
+            elif l.startswith('refused '): c.refused, _, column = l[8:].strip().partition(' at '); c.column = int(column or 0)
             elif l.startswith('exits '): c.code = int(l[6:])
             elif l.strip() == 'prints':
                 c.prints = '\n'.join(lines[i + 1:]).strip('\n').encode() + b'\n'; break
@@ -46,10 +46,11 @@ def judge(c):
     """None when the case holds, else what went wrong."""
     files = dict(c.files)
     files['main'] += ''.join(f'\nask_{i} = () -> Bool {{ ({e}) == ({a}) }}' if k == '=' else f'\nask_{i} = () {{ _ = {e} }}' for i, (e, k, a) in enumerate(c.asks))
-    try: f = check.load(files)
+    try: f = check.load(files); run.disprove(f)
     except Refused as e:
         if c.refused != e.code: return f'refused: {e}'
-        return f'refused at line {e.at[0]}, not {c.line}: {e}' if c.line and e.at[0] != c.line else None
+        if c.line and e.at[0] != c.line: return f'refused at line {e.at[0]}, not {c.line}: {e}'
+        return f'refused at column {e.at[1]}, not {c.column}: {e}' if c.column and e.at[1] != c.column else None
     if c.refused: return f'accepted, but should be refused with {c.refused}'
     def one(name, args=()): w = run.World(STEPS); return run.at(run.Runner(w, f).call(w.of(f, name), [('', a) for a in args]))
     for i, (e, k, a) in enumerate(c.asks):
@@ -67,6 +68,19 @@ def judge(c):
         if (code if isinstance(code, int) else 0) != c.code: return f'exits with {code}, not {c.code}'
 
 
+def examples():
+    """Every example of the spec, as a file or as lines of a function. Those marked `parts` need files that are not shown, so they are only read."""
+    bad, count = [], 0
+    for path in sorted((ROOT / 'docs/spec').glob('*.md')):
+        text = path.read_text()
+        for m in re.finditer(r'^```(\w*)\n(.*?)^```', text, re.S | re.M):
+            if m[1] == 'grammar': continue
+            count += 1; errors = []
+            for source in (m[2], 'example = (system: System, source: Text) {\n' + m[2] + '\n}'):
+                try: check.syntax.parse(source) if m[1] == 'parts' else check.load({'main': source}); break
+                except Refused as e: errors.append(str(e))
+            else: bad.append(f'spec: {path.name}:{text[:m.start()].count(chr(10)) + 1}: ' + ', or in a function: '.join(errors))
+    return bad, count, count
 def group(cases):
     """Judges cases: what went wrong, how many programs, how many checks."""
     def go():
@@ -91,9 +105,9 @@ def main():
     if pick == '--one':
         # One process, stopping at the first wrong case, with one piece of the random programs: for tests/sabotage.py, which runs many of these at once.
         few = [i for i in pieces if generated.PIECES[i][0] is not generated.programs] + [pieces[-1]]
-        sys.exit(any(group([c])[0] for c in written) or any(piece(i, '')[0] for i in few))
+        sys.exit(any(group([c])[0] for c in written) or examples()[0] or any(piece(i, '')[0] for i in few))
     with ProcessPoolExecutor() as pool:
-        jobs = [pool.submit(group, chosen(written, pick)), *(pool.submit(piece, i, pick) for i in pieces)]; done = [j.result() for j in jobs]
+        jobs = [pool.submit(examples), pool.submit(group, chosen(written, pick)), *(pool.submit(piece, i, pick) for i in pieces)]; done = [j.result() for j in jobs]
     bad = [b for d in done for b in d[0]]
     # Every code the spec lists needs a case, and no case may use a code the spec does not list.
     listed = set(re.findall(r'^\| `([a-z_.]+)` \|', (ROOT / 'docs/spec/refusals.md').read_text(), re.M)); used = {c.refused for c in written if c.refused} | {a for c in written for _, k, a in c.asks if k == 'stops'}

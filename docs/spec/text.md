@@ -64,7 +64,7 @@ A separator is one or more new lines, or a comma with any new lines around it. `
 
 A line is read as an expression first. If `=`, `:=` or `=>` follows, that expression becomes the pattern, the place or the condition. So the reader never has to look ahead for them.
 
-```
+```grammar
 file        = (use | rule | kind | named),*
 use         = "use" name ("." name)*
 rule        = "rule" params block

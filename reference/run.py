@@ -1,5 +1,5 @@
 """Runs a checked snacc program by walking it: the judge of what a program means. It trusts reference/check.py."""
-import sys, threading
+import itertools, sys, threading
 from dataclasses import dataclass, field
 import check
 from check import Refused
@@ -168,7 +168,7 @@ class Runner:
             if not s: v = self.value(e, scope); return Cell(lambda: v, None)
             v = s.names[e.name]
             return v if isinstance(v, Cell) else Cell(lambda: s.names[e.name], lambda x: s.names.__setitem__(e.name, x))
-        if e.kind not in ('part', 'index'): v = self.value(e, scope); return v if isinstance(v, Cell) else Cell(lambda: v, None)
+        if e.kind not in ('part', 'index') or e.kind == 'part' and self.module(e.of, scope): v = self.value(e, scope); return v if isinstance(v, Cell) else Cell(lambda: v, None)
         outer = self.place(e.of, scope)
         c = self.item_cell(outer, at(self.value(e.which, scope))) if e.kind == 'index' else self.part_cell(outer, e.name)
         v = c.get(); return v if isinstance(v, Cell) else c
@@ -313,6 +313,20 @@ class Runner:
         except Return as r: return r.value
 
 
+TRIED = {'Int': [LOW, LOW + 1, -256, -3, -2, -1, 0, 1, 2, 3, 7, 8, 255, 1 << 32, HIGH - 1, HIGH], 'Byte': [Byte(n) for n in (0, 1, 2, 3, 127, 128, 254, 255)], 'Bool': [False, True]}
+def disprove(home):
+    """Refuses rules that a few hard values show to be wrong. Only the compiler proves the others."""
+    def outcome(e, scope):
+        try: return 'gives', at(Runner(World(), home).value(e, scope))
+        except Stop as s: return 'stops', s.code
+    for n in home.tree.items:
+        if n.kind != 'rule': continue
+        arm = n.body.lines[0]
+        for values in itertools.product(*[TRIED[p.type.path[-1]] for p in n.params]):
+            names = {p.name: v for p, v in zip(n.params, values)}; a, b = outcome(arm.test, Scope(None, dict(names))), outcome(arm.value, Scope(None, dict(names)))
+            if a != b: raise Refused('rule.wrong', f'with {", ".join(f"{k} = {show(v)}" for k, v in names.items())} the left {a[0]} {show(a[1]) if a[0] == "gives" else a[1]} and the right {b[0]} {show(b[1]) if b[0] == "gives" else b[1]}', n.at)
+
+
 class Output:
     def __init__(self, write): self.send = write
     def do(self, name, v): self.send(v if name == 'print' else bytes(v)); return UNIT
@@ -337,7 +351,7 @@ def main():
     from pathlib import Path
     path = Path(sys.argv[1]); files = {str(p.relative_to(path.parent).with_suffix('')): p.read_text() for p in path.parent.rglob('*.sn')}
     def go():
-        f = check.load(files, path.stem); s = system(sys.stdout.buffer.write, sys.stderr.buffer.write, sys.stdin.buffer.read)
+        f = check.load(files, path.stem); disprove(f); s = system(sys.stdout.buffer.write, sys.stderr.buffer.write, sys.stdin.buffer.read)
         return at(Runner(w := World(), f).call(w.of(f, 'main'), [('', s)]))
     try: code = deep(go)
     except Refused as e: sys.exit(f'{path}:{e}')

@@ -133,7 +133,7 @@ class Place:
 class File:
     def __init__(self, name, tree, load, core):
         self.name, self.tree, self.core = name, tree, core
-        self.kinds, self.alternatives, self.values, self.types, self.busy, self.uses = {}, {}, {}, {}, set(), {}
+        self.kinds, self.alternatives, self.values, self.types, self.busy, self.uses, self.owners = {}, {}, {}, {}, set(), {}, {}
         for n in tree.items:
             if n.kind == 'use': self.once(n.path[-1], n.at); self.uses[n.path[-1]] = load(n.path, n.at)
             elif n.kind == 'named': self.once(n.name, n.at); self.values[n.name] = n
@@ -285,7 +285,9 @@ class File:
             if n.kind != 'rule': continue
             b = Body(self, {}); t = self.signature(Node('function', n.at, dict(params=n.params, gives=None)), {}); arm = n.body.lines[0]
             b.push()
-            for p, x in zip(n.params, t.params): b.name(p.name, x, p.at)
+            for p, x in zip(n.params, t.params):
+                if x not in (Int, Byte) and not (isinstance(x, Named) and x.decl is CORE.kind('Bool')): raise Refused('type.mismatch', 'a rule is about Int, Byte and Bool', p.at)
+                b.name(p.name, x, p.at)
             left, _ = b.use(arm.test); b.use(arm.value, left); b.finish()
 
 
@@ -366,7 +368,7 @@ class Body:
     def agree(self, have, want, at):
         have, want = plain(have), plain(want)
         if isinstance(have, Never): return want
-        if isinstance(want, Any) and not isinstance(have, (Any, Var)): self.fits_interface(have, want.decl, want.args, at); return want
+        if isinstance(want, Any) and not isinstance(have, Var) and not (isinstance(have, Any) and have.decl is want.decl): self.fits_interface(have, want.decl, want.args, at); return want
         if isinstance(have, Ref) and isinstance(want, Ref) and have.var and not want.var: have = Ref(False, have.of)
         if self.same(have, want): return want
         hint = '; write &' if isinstance(want, Ref) and not isinstance(have, Ref) else ''
@@ -417,9 +419,17 @@ class Body:
         return [Loan(p.root or Local('', p.type, False, 1 << 30), p.path, var, p.through == '&var'), *p.lent]
 
     # Places.
-    def is_place(self, e): return e.kind == 'name' and self.find(e.name) is not None or e.kind in ('part', 'index') and self.is_place(e.of) and not isinstance(plain(self.place(e.of).type), Mod)
+    def kept(self, e):
+        """The place of a value that a file defines. It can be read and lent, and never moves."""
+        if e.kind == 'name' and not self.find(e.name): f, name = self.file, e.name
+        elif e.kind == 'part' and (f := self.module(e.of)) and not e.name.startswith('_'): name = e.name
+        else: return None
+        if name not in f.values or f.values[name].value.kind == 'function': return None
+        t, _ = f.value(name, e.at); return Place(t, f.owners.setdefault(name, Local(name, t, False, 0)), ('',))
+    def is_place(self, e): return self.kept(e) is not None or e.kind == 'name' and self.find(e.name) is not None or e.kind in ('part', 'index') and self.is_place(e.of) and not isinstance(plain(self.place(e.of).type), Mod)
     def place(self, e):
         if e.kind == 'name' and (l := self.find(e.name)): return Place(l.type, l, (), l.var, '', l.lent)
+        if (p := self.kept(e)): return p
         if e.kind in ('part', 'index'): return self.step(self.place(e.of), e)
         t, lent = self.use(e); return Place(t, None, (), False, '', lent)
     def follow(self, p):
@@ -937,8 +947,8 @@ class Body:
         elif k == 'define': return self.define(line)
         elif k == 'change':
             p = self.place(line.place) if self.is_place(line.place) else None
-            if p is None:
-                if line.place.kind == 'name' and not self.find(line.place.name) and line.place.name not in self.file.values: self.refuse('name.unknown', f'{line.place.name} is not defined', line.place)
+            if p is None or p.root and p.root.depth == 0:
+                if p is None and line.place.kind == 'name' and not self.find(line.place.name) and line.place.name not in self.file.values: self.refuse('name.unknown', f'{line.place.name} is not defined', line.place)
                 self.refuse('change.fixed', 'this cannot be changed', line.place)
             if isinstance(plain(p.type), Ref) and plain(p.type).var: p = self.follow(p)
             if not p.can: self.refuse('change.fixed', f'{p.root.name if p.root else "this"} is not a var', line.place)

@@ -23,24 +23,29 @@ def places(tree):
 
 
 def main():
+    with tempfile.TemporaryDirectory() as kept:
+        # A snapshot, so that editing while this runs changes nothing.
+        for d in ('reference', 'tests', 'docs'): shutil.copytree(ROOT / d, Path(kept) / d, ignore=shutil.ignore_patterns('__pycache__'))
+        measure(Path(kept))
+def measure(root):
     count, seed = int(sys.argv[1]), int(sys.argv[2]); spots = []
     for f in ('syntax.py', 'check.py', 'run.py'):
-        text = (ROOT / 'reference' / f).read_text(); skip = next((i for i, l in enumerate(text.split('\n'), 1) if l.startswith('def deep')), 1 << 30) if f == 'run.py' else 1 << 30
+        text = (root / 'reference' / f).read_text(); skip = next((i for i, l in enumerate(text.split('\n'), 1) if l.startswith('def deep')), 1 << 30) if f == 'run.py' else 1 << 30
         spots += [(f, i, line, kind) for i, (line, kind, _) in enumerate(places(ast.parse(text))) if line < skip]
-    began = time.time(); healthy = subprocess.run([sys.executable, ROOT / 'tests/suite.py', '--one'], capture_output=True, text=True)
+    began = time.time(); healthy = subprocess.run([sys.executable, root / 'tests/suite.py', '--one'], capture_output=True, text=True)
     if healthy.returncode: sys.exit('the suite fails without any break; fix that first\n' + healthy.stderr)
     if (took := time.time() - began) > LIMIT / 4: sys.exit(f'the suite takes {took:.0f} s, too close to the limit of {LIMIT} s to tell slow from broken')
     picked = random.Random(seed).sample(spots, min(count, len(spots)))
     def attempt(spot):
         f, i, line, kind = spot
         with tempfile.TemporaryDirectory() as where:
-            for d in ('reference', 'tests', 'docs'): shutil.copytree(ROOT / d, Path(where) / d, ignore=shutil.ignore_patterns('__pycache__'))
+            for d in ('reference', 'tests', 'docs'): shutil.copytree(root / d, Path(where) / d, ignore=shutil.ignore_patterns('__pycache__'))
             path = Path(where) / 'reference' / f; tree = ast.parse(path.read_text()); list(places(tree))[i][2](); path.write_text(ast.unparse(ast.fix_missing_locations(tree)))
             try: return subprocess.run([sys.executable, 'tests/suite.py', '--one'], cwd=where, capture_output=True, timeout=LIMIT).returncode != 0
             except subprocess.TimeoutExpired: return True
     with ThreadPoolExecutor(10) as pool: caught = list(pool.map(attempt, picked))
     for (f, _, line, kind), c in sorted(zip(picked, caught)):
-        if not c: print(f'{f}:{line}: {kind}: {(ROOT / "reference" / f).read_text().split(chr(10))[line - 1].strip()[:150]}')
+        if not c: print(f'{f}:{line}: {kind}: {(root / "reference" / f).read_text().split(chr(10))[line - 1].strip()[:150]}')
     print(f'{sum(caught)} of {len(caught)} breaks noticed, out of {len(spots)} possible')
 
 
