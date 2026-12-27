@@ -354,7 +354,7 @@ def main():
         f = check.load(files, path.stem); disprove(f); s = system(sys.stdout.buffer.write, sys.stderr.buffer.write, sys.stdin.buffer.read)
         return at(Runner(w := World(), f).call(w.of(f, 'main'), [('', s)]))
     try: code = deep(go)
-    except Refused as e: sys.exit(f'{path}:{e}')
+    except Refused as e: sys.exit(f'{path.parent / e.file}.sn:{e}')
     except Stop as e: sys.stdout.flush(); sys.stderr.write(f'stopped: {e.text} [{e.code}]\n'); sys.exit(101)
     sys.stdout.flush(); sys.exit(code if isinstance(code, int) else 0)
 

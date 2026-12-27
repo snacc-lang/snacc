@@ -1,0 +1,616 @@
+use lexer
+use sign
+use tree
+
+_What = Line | Value | ChoiceOf | Definition | FileItem | TypeName | ParamOf | ItemOf | PatternItem | TypeItem | OwnTypeItem | FaceMember
+
+Parser = (tree: tree.Tree, tokens: List(lexer.Token), i: Int, head: Bool) {
+    now = (&self) -> Int { self.tokens[self.i].kind }
+    ahead = (&self, n: Int) -> Int { self.tokens[self.i + n].kind }
+    value = (&self) -> Int { self.tokens[self.i].value }
+    at = (&self) -> Int { self.tokens[self.i].at }
+    is_self = (&self, n: Int) -> Bool { self.ahead(n) == sign.small and self.tree.name(self.tokens[self.i + n].value) == "self" }
+
+    next! = (&var self) -> lexer.Token {
+        token = self.tokens[self.i]
+        if token.kind != sign.end { self.i := self.i + 1 }
+        token
+    }
+    eat! = (&var self, kind: Int) -> Bool {
+        self.now() == kind => { _ = self.next!(), True }
+        False
+    }
+    need! = (&var self, kind: Int) -> lexer.Token {
+        self.now() == kind => self.next!()
+        stop(self.bad("grammar.expected", "expected {word(kind)}, found {word(self.now())}"))
+    }
+    bad = (&self, code: Text, why: Text) -> Text { self.tree.bad(self.at(), code, why) }
+    add! = (&var self, kind: tree.Kind, at: Int) -> Int { self.tree.add!(kind, at) }
+    kind = (&self, e: Int) -> tree.Kind { self.tree.nodes[e].kind }
+
+    lines! = (&var self) { loop self.now() == sign.line { _ = self.next!() } }
+
+    // Items separated by lines or commas, up to a closing sign.
+    many! = (&var self, shut: Int, what: _What) -> tree.Span {
+        var out: List(Int) = []
+        self.lines!()
+        head = self.head
+        self.head := False
+        loop not self.eat!(shut) {
+            if self.now() == sign.comma { stop(self.bad("grammar.expected", "nothing stands before this comma")) }
+            out.push!(self.one_of!(what))
+            if self.now() != shut {
+                by_line = self.now() == sign.line
+                if not by_line { _ = self.need!(sign.comma) }
+                self.lines!()
+                if by_line and self.eat!(sign.comma) { self.lines!() }
+            }
+        }
+        self.head := head
+        self.tree.span!(&out)
+    }
+
+    one_of! = (&var self, what: _What) -> Int {
+        what is {
+            Line => self.line!()
+            Value => self.expr!()
+            ChoiceOf => self.choice!()
+            Definition => self.named!()
+            FileItem => self.file_item!()
+            TypeName => self.type_param!()
+            ParamOf => self.param!()
+            ItemOf | PatternItem => self.item!(what)
+            TypeItem => self.type_item!(False)
+            OwnTypeItem => self.type_item!(True)
+            FaceMember => self.face_member!()
+        }
+    }
+
+    // Files.
+    file_item! = (&var self) -> Int {
+        at = self.at()
+        if self.eat!(sign.word_use) {
+            var path = [self.need!(sign.small).value]
+            loop self.eat!(sign.dot) { path.push!(self.need!(sign.small).value) }
+            return self.add!(tree.Use(self.tree.span!(&path)), at)
+        }
+        if self.eat!(sign.word_rule) {
+            params = self.params!()
+            body = self.block!()
+            good = self.kind(body) is tree.Block(lines) and lines.size() == 1 and self.kind(self.tree.links[lines.from]) is tree.Arm(_, _)
+            if not good { stop(self.tree.bad(at, "grammar.file", "a rule holds one arm: this => that")) }
+            return self.add!(tree.Rule(params, body), at)
+        }
+        self.now() == sign.big => self.type_of!(at)
+        self.named!()
+    }
+
+    type_of! = (&var self, at: Int) -> Int {
+        name = self.next!().value
+        of = self.params_of!()
+        _ = self.need!(sign.equals)
+        if self.eat!(sign.word_interface) {
+            _ = self.need!(sign.open_block)
+            return self.add!(tree.Interface(name, of, self.many!(sign.close_block, FaceMember)), at)
+        }
+        now = self.now()
+        if now == sign.number or now == sign.character or now == sign.quote or now == sign.open_list {
+            stop(self.tree.bad(at, "name.case", "{self.tree.name(name)} is a value, so it is written in small letters"))
+        }
+        type = self.type!(False)
+        if self.kind(type) is tree.Arrow(_, _) { stop(self.tree.bad(at, "name.case", "{self.tree.name(name)} is a function, so it is written in small letters")) }
+        members = { self.eat!(sign.open_block) => self.many!(sign.close_block, Definition), tree.Span(0, 0) }
+        self.add!(tree.TypeOf(name, of, type, members), at)
+    }
+
+    face_member! = (&var self) -> Int {
+        at = self.at()
+        name = self.need!(sign.small).value
+        _ = self.need!(sign.colon)
+        self.add!(tree.Member(name, self.type!(True)), at)
+    }
+
+    named! = (&var self) -> Int {
+        at = self.at()
+        if self.now() != sign.small { stop(self.bad("grammar.file", "only definitions stand here")) }
+        name = self.next!().value
+        of = self.params_of!()
+        type = { self.eat!(sign.colon) => self.type!(False), 0 }
+        if self.now() != sign.equals { stop(self.bad("grammar.file", "only definitions stand here")) }
+        _ = self.next!()
+        self.add!(tree.Named(name, of, type, self.expr!()), at)
+    }
+
+    params_of! = (&var self) -> tree.Span {
+        self.eat!(sign.open) => self.many!(sign.close, TypeName)
+        tree.Span(0, 0)
+    }
+    type_param! = (&var self) -> Int {
+        at = self.at()
+        name = self.need!(sign.big).value
+        bound = { self.eat!(sign.colon) => self.need!(sign.big).value, -1 }
+        self.add!(tree.TypeParam(name, bound), at)
+    }
+
+    // Blocks and their lines.
+    block! = (&var self) -> Int {
+        at = self.need!(sign.open_block).at
+        self.add!(tree.Block(self.many!(sign.close_block, Line)), at)
+    }
+
+    line! = (&var self) -> Int {
+        at = self.at()
+        if self.eat!(sign.word_var) {
+            name = self.need!(sign.small).value
+            type = { self.eat!(sign.colon) => self.type!(False), 0 }
+            _ = self.need!(sign.equals)
+            return self.add!(tree.Variable(name, type, self.expr!()), at)
+        }
+        if self.now() == sign.word_if { return self.branch!() }
+        if self.eat!(sign.word_loop) { return self.loop_line!(at) }
+        left = self.expr!()
+        if self.now() == sign.bar { stop(self.bad("grammar.expected", "| joins patterns inside is, or alternatives of a type")) }
+        if self.eat!(sign.then) { return self.add!(tree.Arm(left, self.expr!()), at) }
+        if self.now() == sign.becomes { return self.change!(left) }
+        var type = 0
+        if self.now() == sign.colon {
+            if not self.kind(left) is tree.Name(_) { stop(self.bad("grammar.pattern", "only a name can be given a type")) }
+            _ = self.next!()
+            type := self.type!(False)
+            if self.now() != sign.equals { _ = self.need!(sign.equals) }
+        }
+        if self.eat!(sign.equals) {
+            pattern = self.pattern_of!(left)
+            value = self.expr!()
+            otherwise = { self.eat!(sign.word_else) => { _ = self.need!(sign.then), self.expr!() }, 0 }
+            return self.add!(tree.Define(pattern, type, value, otherwise), at)
+        }
+        left
+    }
+
+    loop_line! = (&var self, at: Int) -> Int {
+        named = self.now() == sign.small or self.now() == sign.blank
+        if named and self.ahead(1) == sign.word_in {
+            name = self.next!().value
+            _ = self.next!()
+            over = self.condition!()
+            return self.add!(tree.Each(name, over, self.block!()), at)
+        }
+        test = { self.now() == sign.open_block => 0, self.condition!() }
+        self.add!(tree.Loop(test, self.block!()), at)
+    }
+
+    condition! = (&var self) -> Int {
+        if self.now() == sign.open_block { stop(self.bad("grammar.value", "a condition comes before the block")) }
+        self.head := True
+        e = self.expr!()
+        self.head := False
+        e
+    }
+
+    branch! = (&var self) -> Int {
+        at = self.need!(sign.word_if).at
+        test = self.condition!()
+        body = self.block!()
+        var other = 0
+        if self.eat!(sign.word_else) { other := { self.now() == sign.word_if => self.branch!(), self.block!() } }
+        self.add!(tree.If(test, body, other), at)
+    }
+
+    change! = (&var self, left: Int) -> Int {
+        self.place(left)
+        at = self.need!(sign.becomes).at
+        self.add!(tree.Change(left, self.expr!()), at)
+    }
+
+    // Refuses what is not a name or a part of one.
+    place = (&self, e: Int) {
+        self.kind(e) is {
+            tree.Name(_) => ()
+            tree.Part(of, _) | tree.Index(of, _) => self.place(of)
+            _ => stop(self.tree.bad(self.tree.nodes[e].at, "grammar.place", "only a name, or a part of one, can be changed or lent"))
+        }
+    }
+
+    // An expression that turned out to be the left side of a definition.
+    pattern_of! = (&var self, e: Int) -> Int {
+        at = self.tree.nodes[e].at
+        whole = self.kind(e)
+        whole is {
+            tree.Name(name) => self.add!(tree.Bind(name), at)
+            tree.Blank => e
+            tree.Number(n) => self.add!(tree.Literal(sign.number, n), at)
+            tree.Character(n) => self.add!(tree.Literal(sign.character, n), at)
+            tree.Group(items) => { inner = self.pattern_items!(items), self.add!(tree.Group(inner), at) }
+            tree.Call(of, items) and self.is_path(of) => {
+                path = self.path_of!(of)
+                inner = self.pattern_items!(items)
+                self.add!(tree.Shape(path, inner, False), at)
+            }
+            _ and self.is_path(e) => { path = self.path_of!(e), self.add!(tree.Shape(path, tree.Span(0, 0), True), at) }
+            _ => stop(self.tree.bad(at, "grammar.pattern", "this cannot stand left of ="))
+        }
+    }
+    pattern_items! = (&var self, items: tree.Span) -> tree.Span {
+        var out: List(Int) = []
+        loop i in items.from..items.to {
+            node = self.tree.links[i]
+            self.kind(node) is {
+                tree.Item(name, value) => {
+                    inner = self.pattern_of!(value)
+                    out.push!(self.add!(tree.Item(name, inner), self.tree.nodes[inner].at))
+                }
+                _ => ()
+            }
+        }
+        self.tree.span!(&out)
+    }
+
+    // Whether this is a capital name, perhaps of a module.
+    is_path = (&self, e: Int) -> Bool {
+        self.kind(e) is {
+            tree.Capital(_) => True
+            tree.Part(of, name) => self.tree.names.all[name] != "" and is_big(self.tree.name(name)) and self.is_modules(of)
+            _ => False
+        }
+    }
+    is_modules = (&self, e: Int) -> Bool {
+        self.kind(e) is { tree.Name(_) => True, tree.Part(of, _) => self.is_modules(of), _ => False }
+    }
+    path_of! = (&var self, e: Int) -> tree.Span {
+        var back: List(Int) = []
+        var now_at = e
+        loop {
+            self.kind(now_at) is {
+                tree.Part(of, name) => { back.push!(name), now_at := of }
+                tree.Name(name) | tree.Capital(name) => { back.push!(name), break }
+                _ => break
+            }
+        }
+        var out: List(Int) = []
+        loop i in 0..back.size() { out.push!(back[back.size() - 1 - i]) }
+        self.tree.span!(&out)
+    }
+
+    // Expressions, loosest first.
+    expr! = (&var self) -> Int {
+        at = self.at()
+        if self.eat!(sign.word_return) {
+            now = self.now()
+            ends = now == sign.comma or now == sign.line or now == sign.close_block or now == sign.close or now == sign.close_list or now == sign.end
+            return self.add!(tree.Return({ ends => 0, self.expr!() }), at)
+        }
+        self.eat!(sign.word_break) => self.add!(tree.Break, at)
+        self.eat!(sign.word_continue) => self.add!(tree.Continue, at)
+        self.either!()
+    }
+
+    either! = (&var self) -> Int {
+        var left = self.both!()
+        word_now = self.now()
+        loop self.now() == sign.word_and or self.now() == sign.word_or {
+            if self.now() != word_now { stop(self.bad("operator.and_or", "put parentheses around the part that belongs together")) }
+            at = self.next!().at
+            right = self.both!()
+            left := self.add!({ word_now == sign.word_and => tree.And(left, right), tree.Or(left, right) }, at)
+        }
+        left
+    }
+
+    both! = (&var self) -> Int {
+        at = self.at()
+        self.eat!(sign.word_not) => { inner = self.both!(), self.add!(tree.Not(inner), at) }
+        self.compare!()
+    }
+
+    compare! = (&var self) -> Int {
+        var left = self.range!()
+        at = self.at()
+        op = self.now()
+        if sign.compares(op) {
+            _ = self.next!()
+            left := self.add!(tree.Operator(op, left, self.range!()), at)
+        } else if self.eat!(sign.word_is) {
+            left := {
+                self.eat!(sign.open_block) => self.add!(tree.Choose(left, self.many!(sign.close_block, ChoiceOf)), at)
+                self.add!(tree.Fits(left, self.pattern!()), at)
+            }
+        }
+        if sign.compares(self.now()) or self.now() == sign.word_is { stop(self.bad("operator.chain", "compare two things at a time and join them with and")) }
+        left
+    }
+
+    choice! = (&var self) -> Int {
+        at = self.at()
+        pattern = self.pattern!()
+        test = { self.eat!(sign.word_and) => self.either!(), 0 }
+        _ = self.need!(sign.then)
+        value = self.expr!()
+        result = { self.now() == sign.becomes => self.change!(value), value }
+        self.add!(tree.Choice(pattern, test, result), at)
+    }
+
+    range! = (&var self) -> Int {
+        left = self.sum!()
+        at = self.at()
+        self.eat!(sign.upto) => self.add!(tree.Range(left, self.sum!()), at)
+        left
+    }
+
+    sum! = (&var self) -> Int {
+        var left = self.product!()
+        loop self.now() == sign.plus or self.now() == sign.minus {
+            token = self.next!()
+            left := self.add!(tree.Operator(token.kind, left, self.product!()), token.at)
+        }
+        left
+    }
+
+    product! = (&var self) -> Int {
+        var left = self.prefix!()
+        var seen = 0
+        loop self.now() == sign.times or self.now() == sign.over or self.now() == sign.rest {
+            token = self.next!()
+            if seen != 0 and (seen == sign.rest or token.kind == sign.rest) { stop(self.tree.bad(token.at, "operator.remainder", "put parentheses around the part that belongs together")) }
+            seen := token.kind
+            left := self.add!(tree.Operator(token.kind, left, self.prefix!()), token.at)
+        }
+        left
+    }
+
+    prefix! = (&var self) -> Int {
+        at = self.at()
+        if self.eat!(sign.minus) {
+            if self.now() == sign.number {
+                token = self.next!()
+                number = self.add!(tree.Number(bits.subtract(0, token.value)), token.at)
+                return self.postfix!(number)
+            }
+            return self.add!(tree.Negate(self.prefix!()), at)
+        }
+        if self.eat!(sign.lend) {
+            changes = self.eat!(sign.word_var)
+            of = self.prefix!()
+            if changes { self.place(of) }
+            return self.add!(tree.Lend(changes, of), at)
+        }
+        first = self.atom!()
+        self.postfix!(first)
+    }
+
+    postfix! = (&var self, first: Int) -> Int {
+        var e = first
+        loop {
+            at = self.at()
+            if self.eat!(sign.dot) {
+                if self.now() != sign.small and self.now() != sign.big { _ = self.need!(sign.small) }
+                e := self.add!(tree.Part(e, self.next!().value), at)
+            } else if self.eat!(sign.open_list) {
+                which = self.expr!()
+                self.lines!()
+                _ = self.need!(sign.close_list)
+                e := self.add!(tree.Index(e, which), at)
+            } else if self.now() == sign.open { e := self.add!(tree.Call(e, self.items!(ItemOf)), at) } else if self.eat!(sign.question) { e := self.add!(tree.Pass(e), at) } else { break }
+        }
+        e
+    }
+
+    // Values in parentheses, with or without names. The name of an item is -1 when it has none.
+    items! = (&var self, what: _What) -> tree.Span {
+        _ = self.need!(sign.open)
+        items = self.many!(sign.close, what)
+        var named_yet = False
+        loop i in items.from..items.to {
+            self.kind(self.tree.links[i]) is {
+                tree.Item(name, value) => {
+                    at = self.tree.nodes[value].at
+                    loop j in items.from..i {
+                        if name >= 0 and self.kind(self.tree.links[j]) is tree.Item(other, _) and other == name { stop(self.tree.bad(at, "group.twice", "a name is given twice")) }
+                    }
+                    if named_yet and name < 0 { stop(self.tree.bad(at, "group.order", "named parts come after unnamed ones")) }
+                    if name >= 0 { named_yet := True }
+                }
+                _ => ()
+            }
+        }
+        items
+    }
+    item! = (&var self, what: _What) -> Int {
+        at = self.at()
+        var name = -1
+        if self.now() == sign.small and self.ahead(1) == sign.equals { name := self.next!().value, _ = self.next!() }
+        value = { what is PatternItem => self.pattern!(), self.expr!() }
+        self.add!(tree.Item(name, value), at)
+    }
+
+    function_ahead = (&self) -> Bool {
+        a = self.ahead(1)
+        b = self.ahead(2)
+        a == sign.close => b == sign.arrow or (b == sign.open_block and not self.head)
+        a == sign.small or a == sign.blank => b == sign.colon or (self.is_self(1) and (b == sign.comma or b == sign.line or b == sign.close))
+        a == sign.lend => self.is_self(2) or (b == sign.word_var and self.is_self(3))
+        False
+    }
+    params! = (&var self) -> tree.Span { _ = self.need!(sign.open), self.many!(sign.close, ParamOf) }
+    param! = (&var self) -> Int {
+        at = self.at()
+        by_reference = self.eat!(sign.lend)
+        changes = by_reference and self.eat!(sign.word_var)
+        own = self.is_self(0)
+        name = { self.now() == sign.blank => self.next!().value, self.need!(sign.small).value }
+        if own and self.now() != sign.colon { return self.add!(tree.Param(name, 0, { changes => tree.Changes, by_reference => tree.Reads, tree.Takes }), at) }
+        if by_reference { stop(self.tree.bad(at, "grammar.expected", "the & belongs to the type: name: &Type")) }
+        _ = self.need!(sign.colon)
+        self.add!(tree.Param(name, self.type!(False), tree.Own), at)
+    }
+
+    atom! = (&var self) -> Int {
+        at = self.at()
+        now = self.now()
+        now == sign.open and self.function_ahead() => {
+            params = self.params!()
+            gives = { self.eat!(sign.arrow) => self.type!(False), 0 }
+            self.add!(tree.Function(params, gives, self.block!()), at)
+        }
+        now == sign.open => self.group!(at)
+        if now == sign.number and self.value() == -9223372036854775808 { stop(self.bad("text.number_size", "this number does not fit in an Int")) }
+        now == sign.number => self.add!(tree.Number(self.next!().value), at)
+        now == sign.character => self.add!(tree.Character(self.next!().value), at)
+        now == sign.small => self.add!(tree.Name(self.next!().value), at)
+        now == sign.big => self.add!(tree.Capital(self.next!().value), at)
+        self.eat!(sign.blank) => self.add!(tree.Blank, at)
+        now == sign.open_block => self.block!()
+        self.eat!(sign.open_list) => self.add!(tree.Items(self.many!(sign.close_list, Value)), at)
+        self.eat!(sign.quote) => self.quoted!(at)
+        stop(self.bad("grammar.value", "a value is needed here, found {word(now)}"))
+    }
+
+    group! = (&var self, at: Int) -> Int {
+        items = self.items!(ItemOf)
+        var with_names = 0
+        loop i in items.from..items.to {
+            if self.kind(self.tree.links[i]) is tree.Item(name, _) and name >= 0 { with_names := with_names + 1 }
+        }
+        if items.size() == 1 and with_names == 0 {
+            if self.kind(self.tree.links[items.from]) is tree.Item(_, value) {
+                // Names found in here stay in here.
+                self.kind(value) is { tree.Fits(_, _) | tree.And(_, _) => return self.add!(tree.Parens(value), at), _ => return value }
+            }
+        }
+        if with_names > 0 and with_names < items.size() { stop(self.tree.bad(at, "group.order", "name all parts of a group or none")) }
+        self.add!(tree.Group(items), at)
+    }
+
+    quoted! = (&var self, at: Int) -> Int {
+        var parts: List(Int) = []
+        loop not self.eat!(sign.unquote) {
+            if self.now() == sign.piece {
+                token = self.next!()
+                parts.push!(self.add!(tree.Piece(token.value), token.at))
+            } else { parts.push!(self.block!()) }
+        }
+        self.add!(tree.Quote(self.tree.span!(&parts)), at)
+    }
+
+    // Patterns.
+    pattern! = (&var self) -> Int {
+        at = self.at()
+        var ways = [self.simple!()]
+        loop self.eat!(sign.bar) { ways.push!(self.simple!()) }
+        ways.size() == 1 => ways[0]
+        self.add!(tree.Ways(self.tree.span!(&ways)), at)
+    }
+
+    simple! = (&var self) -> Int {
+        at = self.at()
+        now = self.now()
+        self.eat!(sign.blank) => self.add!(tree.Blank, at)
+        now == sign.small and self.ahead(1) != sign.dot => self.add!(tree.Bind(self.next!().value), at)
+        if self.eat!(sign.minus) {
+            value = self.need!(sign.number).value
+            return self.add!(tree.Literal(sign.number, bits.subtract(0, value)), at)
+        }
+        if now == sign.number and self.value() == -9223372036854775808 { stop(self.bad("text.number_size", "this number does not fit in an Int")) }
+        now == sign.number or now == sign.character => self.add!(tree.Literal(now, self.next!().value), at)
+        if self.eat!(sign.quote) {
+            value = self.next!().value
+            if not self.eat!(sign.unquote) { stop(self.tree.bad(at, "grammar.pattern", "a text in a pattern has no \{ \} part")) }
+            return self.add!(tree.Literal(sign.quote, value), at)
+        }
+        if now == sign.big or now == sign.small {
+            path = self.path!()
+            bare = self.now() != sign.open
+            items = { bare => tree.Span(0, 0), self.items!(PatternItem) }
+            return self.add!(tree.Shape(path, items, bare), at)
+        }
+        if now == sign.open {
+            items = self.items!(PatternItem)
+            if items.size() == 1 and self.kind(self.tree.links[items.from]) is tree.Item(name, value) and name < 0 { return value }
+            return self.add!(tree.Group(items), at)
+        }
+        stop(self.bad("grammar.pattern", "a pattern is needed here, found {word(now)}"))
+    }
+
+    path! = (&var self) -> tree.Span {
+        var out: List(Int) = []
+        loop self.now() == sign.small { out.push!(self.next!().value), _ = self.need!(sign.dot) }
+        out.push!(self.need!(sign.big).value)
+        self.tree.span!(&out)
+    }
+
+    // Types. `own` allows the self of an interface.
+    type! = (&var self, own: Bool) -> Int {
+        at = self.at()
+        first = self.single!(own)
+        if self.eat!(sign.arrow) {
+            Some(items) = self.types_in(first) else => stop(self.tree.bad(at, "grammar.type", "parameters stand in parentheses: (Int) -> Int"))
+            var params: List(Int) = []
+            loop i in items.from..items.to { if self.kind(self.tree.links[i]) is tree.Item(_, value) { params.push!(value) } }
+            given = self.tree.span!(&params)
+            return self.add!(tree.Arrow(given, self.type!(False)), at)
+        }
+        if self.now() != sign.bar {
+            if self.types_in(first) is Some(items) and items.size() == 1 and self.kind(self.tree.links[items.from]) is tree.Item(name, value) and name < 0 { return value }
+            return first
+        }
+        var kinds = [first]
+        loop self.eat!(sign.bar) { kinds.push!(self.single!(False)) }
+        loop k in kinds {
+            good = self.kind(k) is tree.NamedType(path, _, _) and path.size() == 1
+            if not good { stop(self.tree.bad(self.tree.nodes[k].at, "grammar.type", "an alternative is a capital name, with or without a group")) }
+        }
+        self.add!(tree.Either(self.tree.span!(&kinds)), at)
+    }
+    types_in = (&self, e: Int) -> Option(tree.Span) { self.kind(e) is { tree.GroupType(items) => Some(items), _ => None } }
+
+    single! = (&var self, own: Bool) -> Int {
+        at = self.at()
+        now = self.now()
+        own and self.is_self(0) => { _ = self.next!(), self.add!(tree.SelfType(tree.Takes), at) }
+        if self.eat!(sign.lend) {
+            changes = self.eat!(sign.word_var)
+            if own and self.is_self(0) { _ = self.next!(), return self.add!(tree.SelfType({ changes => tree.Changes, tree.Reads }), at) }
+            return self.add!(tree.RefType(changes, self.single!(False)), at)
+        }
+        self.eat!(sign.word_any) => self.add!(tree.AnyType(self.single!(False)), at)
+        if now == sign.big or now == sign.small {
+            path = self.path!()
+            bare = self.now() != sign.open
+            items = { bare => tree.Span(0, 0), self.type_items!(False) }
+            return self.add!(tree.NamedType(path, items, bare), at)
+        }
+        now == sign.open => self.add!(tree.GroupType(self.type_items!(own)), at)
+        stop(self.bad("grammar.type", "a type is needed here, found {word(now)}"))
+    }
+    type_items! = (&var self, own: Bool) -> tree.Span {
+        _ = self.need!(sign.open)
+        self.many!(sign.close, { own => OwnTypeItem, TypeItem })
+    }
+    type_item! = (&var self, own: Bool) -> Int {
+        at = self.at()
+        var name = -1
+        if self.now() == sign.small and self.ahead(1) == sign.colon { name := self.next!().value, _ = self.next!() }
+        self.add!(tree.Item(name, self.type!(own)), at)
+    }
+}
+
+is_big = (name: Text) -> Bool {
+    loop c in name { if c != '_' { return lexer.capital(c) } }
+    False
+}
+
+// What a token is called in a refusal.
+word = (kind: Int) -> Text {
+    kind == sign.small => "a small name"
+    kind == sign.big => "a capital name"
+    kind == sign.number => "a number"
+    kind == sign.character => "a character"
+    kind == sign.quote => "a text"
+    kind == sign.end => "the end of the file"
+    kind == sign.line => "the end of the line"
+    kind > 1000 => "a keyword"
+    var out: List(Byte) = []
+    if (kind % 256).byte() is Some(c) { out.push!(c) }
+    if (kind / 256).byte() is Some(c) and c > 0 { out.push!(c) }
+    out.text()
+}

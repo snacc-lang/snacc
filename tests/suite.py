@@ -1,10 +1,12 @@
 """Runs the snacc suite. Cases are described in tests/README.md. The judge is reference/ until the compiler can take over."""
-import re, sys, time
+import os, re, sys, time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 ROOT = Path(__file__).parent.parent; sys.path.insert(0, str(ROOT / 'reference'))
-import check, run
+sys.path.insert(0, str(ROOT / 'tests'))
+import check, run, native
+COMPILER = os.environ.get('SNACC')     # a compiled compiler to judge instead of reference/
 from check import Refused
 STEPS = 300_000
 
@@ -44,6 +46,7 @@ def read(path):
 
 def judge(c):
     """None when the case holds, else what went wrong."""
+    if COMPILER: return native.judge(COMPILER, c)
     files = dict(c.files)
     files['main'] += ''.join(f'\nask_{i} = () -> Bool {{ ({e}) == ({a}) }}' if k == '=' else f'\nask_{i} = () {{ _ = {e} }}' for i, (e, k, a) in enumerate(c.asks))
     try: f = check.load(files); run.disprove(f)

@@ -1,0 +1,77 @@
+"""Judges a case with a compiled compiler: `compiler(bundle) -> machine code`, then the machine code itself runs."""
+import os, re, subprocess, tempfile
+from pathlib import Path
+ROOT = Path(__file__).parent.parent
+CORE = {p.stem: p.read_text() for p in [ROOT / 'compiler/core.sn']}
+SECONDS = 20
+PICK = '''
+asked_number = (digits: List(Byte)) -> Int {
+    var n = 0
+    loop c in digits { n := n * 10 + (c - '0').int() }
+    n
+}
+'''
+
+
+def bundle(files):
+    """One input: main first, every other file after a line with its name."""
+    return (files['main'] + ''.join(f'\n--- {n}.sn\n{t}' for n, t in {**CORE, **files}.items() if n != 'main')).encode()
+def start(program, given=b''):
+    return subprocess.run([program], input=given, capture_output=True, timeout=SECONDS)
+def code(error):
+    """The code at the end of a refusal or of a stop."""
+    m = re.search(rb'\[([a-z_.]+)\]( \[stop\])?\s*$', error); return m[1].decode() if m else f'nothing it says: {error!r}'
+
+
+def judge(compiler, c):
+    """None when the case holds, else what went wrong."""
+    if c.asks and not c.refused:
+        # The questions go into the file itself, so that they see its private names; a small main picks one by number.
+        asked = c.files['main'] + ''.join(f'\nask_{i} = () -> Bool {{ ({e}) == ({a}) }}' if k == '=' else f'\nask_{i} = () {{ _ = {e} }}' for i, (e, k, a) in enumerate(c.asks))
+        equal = [i for i, (_, k, _) in enumerate(c.asks) if k == '=']; stops = [i for i, (_, k, _) in enumerate(c.asks) if k == 'stops']
+        # Without a main of its own the file gets the small one. Otherwise it moves to a file of another name.
+        own = re.search(r'^main = ', asked, re.M); at = 'tested.' if own else ''
+        main = ('use tested\n' if own else asked + '\n') + PICK + 'main = (system: System) -> Int {\n    n = asked_number(system.input.read())\n' \
+            + f'    if n == {len(c.asks)} {{\n' + ''.join(f'        system.out.print({{ {at}ask_{i}() => "1", "0" }})\n' for i in equal) + '    }\n' \
+            + ''.join(f'    if n == {i} {{ {at}ask_{i}() }}\n' for i in stops) + '    0\n}\n'
+        wrong = built(compiler, {**c.files, 'main': main, **({'tested': asked} if own else {})}, lambda p: answers(p, c, equal, stops))
+        if wrong or c.prints is None: return wrong
+    return built(compiler, c.files, (lambda p: printed(p, c)) if c.prints is not None else None, c)
+
+
+def built(compiler, files, then, c=None):
+    try: r = start(compiler, bundle(files))
+    except subprocess.TimeoutExpired: return 'the compiler does not end'
+    said = r.stderr.decode(errors='replace').strip()
+    if r.returncode not in (0, 101): return f'the compiler ends with {r.returncode}: {said[:300]}'
+    if c and c.refused:
+        if r.returncode == 0: return f'accepted, but should be refused with {c.refused}'
+        if code(r.stderr) != c.refused: return f'refused: {said}, not with {c.refused}'
+        m = re.match(r'stopped: \S+?\.sn:(\d+):(\d+): ', said)
+        if not m: return f'refused without a place: {said}'
+        if c.line and int(m[1]) != c.line: return f'refused at line {m[1]}, not {c.line}: {said}'
+        return f'refused at column {m[2]}, not {c.column}: {said}' if c.column and int(m[2]) != c.column else None
+    if r.returncode: return f'refused: {said}'
+    if not then: return None
+    fd, name = tempfile.mkstemp(dir='/dev/shm')
+    try:
+        os.write(fd, r.stdout); os.fchmod(fd, 0o700); os.close(fd); return then(name)
+    except subprocess.TimeoutExpired: return 'the program does not end'
+    finally: os.unlink(name)
+
+
+def answers(program, c, equal, stops):
+    if equal:
+        r = start(program, str(len(c.asks)).encode())
+        for k, i in enumerate(equal):
+            if k >= len(r.stdout): return f'{c.asks[i][0]}: ends with {r.returncode}: {r.stderr.decode(errors="replace").strip()}'
+            if r.stdout[k:k + 1] != b'1': return f'{c.asks[i][0]}: is not {c.asks[i][2]}'
+        if r.returncode: return f'ends with {r.returncode}'
+    for i in stops:
+        r = start(program, str(i).encode())
+        if r.returncode != 101: return f'{c.asks[i][0]}: ends with {r.returncode}, should stop with {c.asks[i][2]}'
+        if code(r.stderr) != c.asks[i][2]: return f'{c.asks[i][0]}: stops with {r.stderr!r}, not {c.asks[i][2]}'
+def printed(program, c):
+    r = subprocess.run([program], input=b'', stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=SECONDS)    # both outputs, in the order they were written
+    if r.stdout != c.prints: return f'prints {r.stdout!r}, not {c.prints!r}'
+    if r.returncode != c.code: return f'exits with {r.returncode}, not {c.code}'

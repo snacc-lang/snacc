@@ -1,0 +1,185 @@
+use names
+use sign
+use tree
+
+Token = (kind: Int, value: Int, at: Int)
+
+digit = (c: Byte) -> Bool { c >= '0' and c <= '9' }
+capital = (c: Byte) -> Bool { c >= 'A' and c <= 'Z' }
+letter = (c: Byte) -> Bool { capital(c) or (c >= 'a' and c <= 'z') }
+
+hex = (c: Byte) -> Int {
+    digit(c) => (c - '0').int()
+    c >= 'a' and c <= 'f' => (c - 'a').int() + 10
+    c >= 'A' and c <= 'F' => (c - 'A').int() + 10
+    16
+}
+
+Lexer = (input: Text, files: List(tree.File), names: names.Names, strings: List(Text), tokens: List(Token), at: Int, end: Int) {
+    bad = (&self, at: Int, code: Text, why: Text) -> Text { "{tree.place(self.input, &self.files, at)}: {why} [{code}]" }
+    see = (&self, ahead: Int) -> Byte { self.at + ahead < self.end => self.input[self.at + ahead], 0 }
+    add! = (&var self, kind: Int, value: Int, at: Int) { self.tokens.push!(Token(kind, value, at)) }
+
+    // Reads one file up to its end and gives where its tokens start.
+    file! = (&var self, file: tree.File) -> Int {
+        first = self.tokens.size()
+        self.at := file.from
+        self.end := file.to
+        loop self.at < self.end { self.token!(first) }
+        loop _ in 0..5 { self.add!(sign.end, 0, self.end) }
+        first
+    }
+
+    token! = (&var self, first: Int) {
+        c = self.see(0)
+        if c == '\n' {
+            if self.tokens.size() > first and not sign.goes_on(self.tokens[self.tokens.size() - 1].kind) { self.add!(sign.line, 0, self.at) }
+            self.at := self.at + 1
+        } else if c == ' ' or c == '\t' or c == '\x0D' { self.at := self.at + 1 } else if c == '/' and self.see(1) == '/' { loop self.at < self.end and self.see(0) != '\n' { self.at := self.at + 1 } } else if digit(c) { self.number!() } else if letter(c) or c == '_' { self.word!() } else if c == '\'' { self.character!() } else if c == '"' { self.quote!() } else { self.symbol!(c) }
+    }
+
+    in_word = (&self) -> Bool { c = self.see(0), letter(c) or digit(c) or c == '_' }
+
+    number! = (&var self) {
+        from = self.at
+        base = {
+            self.see(0) != '0' => 10
+            self.see(1) == 'x' => 16
+            self.see(1) == 'b' => 2
+            10
+        }
+        if base != 10 { self.at := self.at + 2 }
+        var value = 0
+        var last: Byte = '_'
+        loop self.in_word() {
+            c = self.see(0)
+            if c == '_' {
+                if last == '_' { stop(self.bad(from, "text.number", "this is not a number")) }
+            } else {
+                more = hex(c)
+                if more >= base { stop(self.bad(from, "text.number", "this is not a number")) }
+                value := self.grown(value, base, more, from)
+            }
+            last := c
+            self.at := self.at + 1
+        }
+        if last == '_' { stop(self.bad(from, "text.number", "this is not a number")) }
+        self.add!(sign.number, value, from)
+    }
+
+    // One more digit. 2 to the 63 wraps to the lowest Int, which only a minus in front makes right.
+    grown = (&self, value: Int, base: Int, digit_value: Int, at: Int) -> Int {
+        most = 9223372036854775807
+        value >= 0 and value <= (most - digit_value) / base => value * base + digit_value
+        next = bits.add(bits.multiply(value, base), digit_value)
+        value > 0 and value <= most / base + 1 and next == -9223372036854775808 => next
+        stop(self.bad(at, "text.number_size", "this number does not fit in an Int"))
+    }
+
+    word! = (&var self) {
+        from = self.at
+        loop self.in_word() { self.at := self.at + 1 }
+        if self.see(0) == '!' and self.see(1) != '=' { self.at := self.at + 1 }
+        word = self.input.part(from, self.at)
+        var start = 0
+        loop start < word.size() and word[start] == '_' { start := start + 1 }
+        is_big = start < word.size() and capital(word[start])
+        loop i in start..word.size() {
+            c = word[i]
+            wrong = { is_big => c == '_' or c == '!', capital(c) }
+            if wrong { stop(self.bad(from, "name.case", "kinds are written LikeThis, everything else like_this")) }
+        }
+        key = sign.keyword(word)
+        kind = { key > 0 => key, word == "_" => sign.blank, is_big => sign.big, sign.small }
+        self.add!(kind, self.names.id!(word), from)
+    }
+
+    character! = (&var self) {
+        self.at := self.at + 1
+        c = self.see(0)
+        if self.at >= self.end or c == '\n' or c == '\'' { stop(self.bad(self.at, "text.character", "a character is one byte between quotes")) }
+        value = { c == '\\' => self.escape!(), { self.at := self.at + 1, c } }
+        if self.see(0) != '\'' { stop(self.bad(self.at, "text.character", "a character is one byte between quotes")) }
+        self.at := self.at + 1
+        self.add!(sign.character, value.int(), self.at)
+    }
+
+    escape! = (&var self) -> Byte {
+        c = self.see(1)
+        if c == 'x' {
+            high = hex(self.see(2))
+            low = hex(self.see(3))
+            if high > 15 or low > 15 { stop(self.bad(self.at, "text.escape", "\\x needs two hex digits")) }
+            self.at := self.at + 4
+            return (high * 16 + low).byte() is { Some(value) => value, None => 0 }
+        }
+        value: Byte = c is {
+            'n' => 10
+            't' => 9
+            '"' | '\'' | '\\' | '\{' | '\}' => c
+            _ => stop(self.bad(self.at, "text.escape", "this escape does not exist"))
+        }
+        self.at := self.at + 2
+        value
+    }
+
+    // A text becomes a quote, pieces with the blocks between them, and an unquote.
+    quote! = (&var self) {
+        from = self.at
+        self.add!(sign.quote, 0, from)
+        self.at := self.at + 1
+        var run: List(Byte) = []
+        loop {
+            c = self.see(0)
+            if self.at >= self.end or c == '\n' { stop(self.bad(from, "text.unclosed", "this text does not end on its line")) }
+            c == '"' => break
+            if c == '\\' { run.push!(self.escape!()), continue }
+            if c == '}' { stop(self.bad(self.at, "text.brace", "a \} in a text is written \\\}")) }
+            if c == '{' {
+                self.piece!(&run)
+                run := []
+                self.inside!(from)
+                continue
+            }
+            run.push!(c)
+            self.at := self.at + 1
+        }
+        self.at := self.at + 1
+        self.piece!(&run)
+        self.add!(sign.unquote, 0, from)
+    }
+
+    piece! = (&var self, run: &List(Byte)) {
+        self.strings.push!(run.text())
+        self.add!(sign.piece, self.strings.size() - 1, self.at)
+    }
+
+    // The block between two pieces of a text.
+    inside! = (&var self, from: Int) {
+        var depth = 0
+        loop {
+            if self.at >= self.end or self.see(0) == '\n' { stop(self.bad(from, "text.unclosed", "this text does not end on its line")) }
+            count = self.tokens.size()
+            self.token!(count)
+            if self.tokens.size() == count { continue }
+            kind = self.tokens[self.tokens.size() - 1].kind
+            if kind == sign.open_block { depth := depth + 1 }
+            if kind == sign.close_block { depth := depth - 1 }
+            depth == 0 => break
+        }
+    }
+
+    symbol! = (&var self, c: Byte) {
+        both = c.int() + self.see(1).int() * 256
+        from = self.at
+        double = both == sign.becomes or both == sign.arrow or both == sign.then or both == sign.same or both == sign.differs or both == sign.at_most or both == sign.at_least or both == sign.upto
+        self.at := self.at + { double => 2, 1 }
+        if double { self.add!(both, 0, from), return }
+        known = c is {
+            '(' | ')' | '[' | ']' | '{' | '}' | ',' | '=' | ':' | '|' | '.' | '?' | '<' | '>' | '+' | '-' | '*' | '/' | '%' | '&' => True
+            _ => False
+        }
+        if not known { stop(self.bad(from, "text.symbol", "this symbol has no meaning in snacc")) }
+        self.add!(c.int(), 0, from)
+    }
+}

@@ -1,4 +1,5 @@
 """Decides whether a program is snacc: names, types, complete choices, moves and references, as docs/spec says."""
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import syntax
 from syntax import Node, Refused
@@ -657,6 +658,7 @@ class Body:
     def _kind(self, e, want): return self.alternative(self.file.owner(e.name), e.name, e)
     def alternative(self, d, name, at, items=None):
         if not d: self.refuse('name.unknown', f'{name} is not an alternative of any type here', at)
+        d.home.fill(d)
         name = name if name in d.kinds else d.name  # a second name of a record makes that record
         k = d.kinds[name]; at.parts.update(decl=d, real=name); vars = tuple(Var() for _ in d.of); t = Named(d, vars); by = {n: v for (n, _), v in zip(d.of, vars)}
         if k is None:
@@ -1035,6 +1037,13 @@ CORE = File('core', syntax.parse(PRELUDE), None, None)
 for d in CORE.kinds.values(): CORE.fill(d)
 
 
+@contextmanager
+def within(name):
+    """A refusal in here is about this file."""
+    try: yield
+    except Refused as e: e.file = getattr(e, 'file', name); raise
+
+
 def load(files, name='main', seen=None):
     """Reads and checks a file and everything it uses."""
     top = seen is None; seen = {} if top else seen
@@ -1044,7 +1053,8 @@ def load(files, name='main', seen=None):
             if key not in files: raise Refused('use.unknown', f'there is no file {key}.sn', at)
             return load(files, key, seen)
         f = File.__new__(File); seen[name] = f; f.uses = {}; f.values = {}; f.kinds = {}; f.alternatives = {}
-        f.__init__(name, syntax.parse(files[name]), used, CORE)
+        with within(name): f.__init__(name, syntax.parse(files[name]), used, CORE)
     if top:
-        for f in list(seen.values()): f.check()
+        for f in list(seen.values()):
+            with within(f.name): f.check()
     return seen[name]
