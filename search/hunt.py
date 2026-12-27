@@ -1,0 +1,210 @@
+"""Finds cheaper equivalents for a window of instructions: tested on concrete states, then proven."""
+from dataclasses import dataclass, replace
+from itertools import product
+import random
+import z3
+import machine as m
+from machine import A, C, SP, BP, S, H, F, CTL, LOG, TOP, FOUR, ONE
+
+ANY, BYTE, ZERO, SAME = range(4)
+
+
+@dataclass(frozen=True)
+class Kind:
+    code: tuple         # machine instructions, only the last one takes the value
+    takes: str          # what the value is: '', imm, wide, frame, abs, drop, jump
+    live: frozenset     # what later code may still read: a, c, f
+
+    @property
+    def tail(self): return self.code[-1].tail if self.code else 0
+    @property
+    def hex(self): return b''.join(i.code for i in self.code).hex().upper()
+
+
+@dataclass(frozen=True)
+class Find:
+    window: tuple
+    guards: tuple
+    parts: tuple        # (Kind, index of the instruction whose value it takes)
+    saved: tuple        # bytes, instructions, memory accesses
+
+
+def cost(code): return sum(i.size for i in code), sum(i.count for i in code), sum(i.touch for i in code)
+
+
+def bind(kinds):
+    return [replace(i, slot=n if i.tail else -1) for n, k in enumerate(kinds) for i in k.code]
+
+
+def values(kinds, guards, rng):
+    out = []
+    for k, g in zip(kinds, guards):
+        short = g == BYTE
+        if g == SAME: v = out[-1]
+        elif g == ZERO: v = 0
+        elif k.takes == 'frame': v = (rng.choice([-8 * rng.randint(1, 16), 8 * rng.randint(2, 15)]) if short else -8 * rng.randint(17, 28)) & m.M
+        elif k.takes == 'drop': v = 8 * rng.randint(1, 15) if short else 8 * rng.randint(16, 90)
+        elif k.takes == 'wide': v = rng.getrandbits(64)
+        elif short: v = rng.choice([1, 2, 3, 8, 63, 64, 127, rng.randint(0, 127)])
+        else: v = rng.choice([rng.randint(128, 2**31 - 1), 2**31 - 1, 0x401000 + rng.randint(0, 4096)])
+        out.append(v)
+    return out
+
+
+def begin(rng):
+    word = lambda: rng.choice([rng.getrandbits(64), rng.getrandbits(31), rng.randint(0, 200), m.M - rng.randint(0, 200)])
+    sp = 0x7FFF00000000 + 8 * rng.randint(0, 999)
+    return [word(), word(), sp, sp + 8 * 40, None, None, (word(), word()), None, (), 0]
+
+
+def returned(s): return s[CTL] is not None and isinstance(s[CTL][0], str)
+
+
+def run(D, s, code, vals):
+    for i in code:
+        s = m.step(D, s, i, vals)
+        if s is None or s[CTL] is not None and (s[CTL][0] is True or returned(s)): return s
+    return s
+
+
+def written(M):
+    while M: yield M[1]; M = M[0]
+
+
+def same(x, y, live):
+    """Concrete states agree on everything later code can see."""
+    if x[CTL] != y[CTL] or x[LOG] != y[LOG]: return False
+    ret = returned(x)
+    if ('a' in live or ret) and x[A] != y[A]: return False
+    if not ret and x[SP] != y[SP]: return False
+    if 'c' in live and x[C] != y[C]: return False
+    if 'f' in live:
+        if x[F] is None or y[F] is None: return False
+        if any(m.test(m.Ints, cc, x[F]) != m.test(m.Ints, cc, y[F]) for cc in ('e', 'l')): return False
+    floor = x[BP] if ret else x[SP]
+    for a in {*written(x[S]), *written(y[S])}:
+        if a >= floor and m.Ints.fill(x[S], a) != m.Ints.fill(y[S], a): return False
+    if x[H] is not y[H]:
+        for a in {a + i & m.M for M in (x[H], y[H]) for a in written(M) for i in range(8)}:
+            if m.Ints.byte(x[H], a) != m.Ints.byte(y[H], a): return False
+    return True
+
+
+def prove(kinds, guards, old, new, live):
+    B = lambda n: z3.BitVec(n, 64)
+    sp, bp = B('sp'), B('bp')
+    begin = [B('a'), B('c'), sp, bp, z3.Array('S', z3.BitVecSort(64), z3.BitVecSort(64)),
+             z3.Array('H', z3.BitVecSort(64), z3.BitVecSort(8)), (B('f'), B('g')), None, (), 0]
+    vals, pre = [], [sp & 7 == 0, bp & 7 == 0, z3.UGE(sp, 1 << 33), z3.ULE(sp, bp), z3.ULE(bp, 1 << 47)]
+    pops = sum(i.op == 'pop' for i in old)
+    for n, (k, g) in enumerate(zip(kinds, guards)):
+        v = B(f'v{n}'); vals.append(v)
+        if g == BYTE: pre.append(v == m.Terms.sext(v, 8))
+        if g == ZERO: pre.append(v == 0)
+        if g == SAME: pre.append(v == vals[-2])
+        if k.takes in ('imm', 'abs'): pre += [v >= 0, v < 1 << 31]
+        if k.takes == 'drop': pre += [v >= 8, v < 1 << 20, v & 7 == 0]
+        if k.takes == 'frame':
+            # Locals and parameters lie above every temporary the window touches.
+            pre += [v == m.Terms.sext(v, 32), v & 7 == 0, z3.UGE(bp + v, sp + 8 * pops), z3.ULE(bp + v, 1 << 48)]
+    x, y = run(m.Terms, begin, old, vals), run(m.Terms, begin, new, vals)
+    if x is None or y is None or (x[CTL] is None) != (y[CTL] is None) or len(x[LOG]) != len(y[LOG]): return False
+    ret = returned(x)
+    goal = [p == q for a, b in zip(x[LOG], y[LOG]) for p, q in zip(a, b)]
+    if x[CTL] is not None:
+        if x[CTL][1] != y[CTL][1] or ret != returned(y): return False
+        if not ret: goal.append(z3.BoolVal(True) if x[CTL][0] is True and y[CTL][0] is True else x[CTL][0] == y[CTL][0])
+    if 'a' in live or ret: goal.append(x[A] == y[A])
+    if 'c' in live: goal.append(x[C] == y[C])
+    if 'f' in live:
+        if x[F] is None or y[F] is None: return False
+        goal += [m.test(m.Terms, cc, x[F]) == m.test(m.Terms, cc, y[F]) for cc in ('e', 'l')]
+    if not ret: goal.append(x[SP] == y[SP])
+    k = B('k')
+    pre += [k & 7 == 0, z3.UGE(k, bp if ret else x[SP]), z3.ULE(k, 1 << 48)]
+    goal += [z3.Select(x[S], k) == z3.Select(y[S], k), z3.Select(x[H], B('j')) == z3.Select(y[H], B('j'))]
+    solver = z3.Solver(); solver.set('timeout', 4000)
+    solver.add(*pre, z3.Not(z3.And(*goal)))
+    return solver.check() == z3.unsat
+
+
+def split(code, kinds, live):
+    """Cut a sequence into instructions of the compiler's own list, or None if it takes more than two."""
+    cuts, part = [], []
+    for i in code:
+        part.append(i)
+        if i.tail: cuts.append(part); part = []
+    if part: cuts.append(part)
+    if len(cuts) > 2: return None
+    out = []
+    for n, part in enumerate(cuts):
+        after = set(live)
+        for i in reversed([i for p in cuts[n + 1:] for i in p]): after = after - i.writes | i.reads
+        slot = part[-1].slot
+        # What a value is follows from the instruction that brought it.
+        takes = '' if slot < 0 else kinds[slot].takes
+        out.append((Kind(tuple(replace(i, slot=-1) for i in part), takes, frozenset(after)), max(slot, 0)))
+    return tuple(out)
+
+
+PLAIN = list(m.plain())
+
+
+def hunt(job):
+    """The best proven replacements of one window, for every guard worth having."""
+    ids, kinds = job
+    halts = [n for n, k in enumerate(kinds) if k.code and k.code[-1].op in ('jmp', 'ret')]
+    if halts and halts[0] < len(kinds) - 1:
+        keep = kinds[:halts[0] + 1]
+        saved = tuple(a - b for a, b in zip(cost(bind(kinds)), cost(bind(keep))))
+        return [Find(ids, (ANY,) * len(ids), tuple((k, n) for n, k in enumerate(keep)), saved)] if len(keep) < 3 else []
+    old, live = bind(kinds), kinds[-1].live
+    if halts: live = frozenset(live | {'a'}) if kinds[-1].code[-1].op == 'ret' else live
+    budget = cost(old)
+    ops = {i.op for i in old} | {'mov', 'zero', 'test', 'cmp', 'push', 'pop'}
+    if ops & {'set'}: ops |= {'j'}
+    if 'loadb' not in ops: ops -= {'loadb'}
+    choice = []
+    for n, k in enumerate(kinds):
+        c = [ANY]
+        if k.takes in ('imm', 'frame', 'drop'): c.append(BYTE)
+        if k.takes == 'imm': c.append(ZERO)
+        if n and k.takes in ('frame', 'abs') and kinds[n - 1].takes == k.takes: c.append(SAME)
+        choice.append(c)
+    finds, bars = [], {}
+    for guards in product(*choice):
+        if sum(g in (ZERO, SAME) for g in guards) > 1: continue
+        # A guard has to beat every looser rule already found.
+        bar = min([budget] + [b for g, b in bars.items() if all(p in (ANY, q) for p, q in zip(g, guards))], key=sum)
+        rng = random.Random(7)
+        tests = [(begin(rng), values(kinds, guards, rng)) for _ in range(24)]
+        goals = [run(m.Ints, s, old, v) for s, v in tests]
+        if any(g is None for g in goals): continue
+        pool = [i for i in PLAIN if i.op in ops]
+        for n, (k, g) in enumerate(zip(kinds, guards)):
+            if k.takes and g not in (ZERO, SAME): pool += [i for i in m.valued(k.takes, n, g == BYTE) if i.op in ops]
+        s0, v0 = tests[0]
+        found = []
+
+        def grow(s, code, spent, slots):
+            if same(s, goals[0], live) and all(
+                    (e := run(m.Ints, t, code, v)) is not None and same(e, g, live) for (t, v), g in zip(tests[1:], goals[1:])):
+                found.append((sum(spent), len(found), code, spent))
+                return
+            if len(code) == 3 or s[CTL] is not None or slots == 2: return
+            for i in pool:
+                now = (spent[0] + i.size, spent[1] + i.count, spent[2] + i.touch)
+                if now[0] > bar[0] or now[1] > bar[1] or now[2] > bar[2] or now == bar: continue
+                t = m.step(m.Ints, s, i, v0)
+                if t is not None: grow(t, code + [i], now, slots + (i.tail > 0))
+
+        grow(s0, [], (0, 0, 0), 0)
+        kept = 0
+        for _, _, code, spent in sorted(found, key=lambda f: f[:2])[:12]:
+            parts = split(code, kinds, live)
+            if parts is None or not prove(kinds, guards, old, code, live): continue
+            finds.append(Find(ids, guards, parts, tuple(a - b for a, b in zip(budget, spent))))
+            bars.setdefault(guards, spent)
+            kept += 1
+            if kept == 2: break
+    return finds
