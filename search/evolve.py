@@ -23,7 +23,7 @@ SECONDS = int(os.environ.get('SECONDS', 3600))
 WORKERS = int(os.environ.get('WORKERS', 6))
 EVENT = os.environ.get('EVENT', '{}:u')
 # What the value after an instruction is.
-TAKES = dict(imm='imm', wide='wide', load='abs', store='abs', drop='drop', reserve='reserve', jump='jump', jump_zero='jump', jump_outside='jump',
+TAKES = dict(imm='imm', set_other='imm', wide='wide', load='abs', store='abs', drop='drop', reserve='reserve', jump='jump', jump_zero='jump', jump_outside='jump',
     add_checked='jump', subtract_checked='jump', multiply_checked='jump', negate_checked='jump', get_at='off', plus='off', push_at='off', pop_at='off',
     byte_at='off', compare_at='off', other_at='off', scale='off', put_through='off', put_byte_through='off', put_at='off', put_byte_at='off',
     **dict.fromkeys(('get', 'set', 'frame_address', 'get_other', 'push_frame', 'pop_frame', 'compare_frame', 'clear_frame'), 'frame'),
@@ -141,8 +141,8 @@ def main():
         if len(trial.rules) == len(table.rules): return 0
         try:
             got, s, i, c = generation(tool, trial, 'trial')
-            # Cycles decide, but one rule alone is smaller than their noise, so instructions stand in for it there.
-            pays = s * c < size * cycles * 1.002 and s * i < size * steps
+            # Bytes and instructions are exact, and cycles are not: they only catch what is far worse than it looks.
+            pays = s * i < size * steps and s * c < size * cycles * 1.01
         except Broken as e:
             pays = False
             if len(finds) == 1: print('  REFUSED', finds[0].window, finds[0].guards, [k.hex for k, _ in finds[0].parts], e, flush=True)

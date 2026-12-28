@@ -11,7 +11,7 @@ LIVE = dict(imm=A, wide=A, get=A, set=N, load=A, store=N, push=N, pop=AC, move=C
     equal=A, differs=A, less=A, at_most=A, more=A, at_least=A, frame_address=A, get_at=A, plus=A, get_other=AC, push_other=A, push_frame=N, push_at=A,
     pop_other=AC, pop_frame=A, pop_at=A, byte_at=A, add_checked=A, subtract_checked=A, multiply_checked=A, negate_checked=A, compare_frame=AF,
     jump_outside=AC, compare_at=ACF, other_at=AC, item_address=A, scale=AC, here=A, reserve=A, flip=A, put_through=N, put_byte_through=N, put_at=N,
-    put_byte_at=N, push_around=N, clear_frame=A,
+    put_byte_at=N, push_around=N, clear_frame=A, set_other=AC,
     get_register=A, set_register=N, get_other_register=AC, set_register_other=A, push_register=N, pop_register=A, compare_register=AF, clear_register=A)
 RUIN = {'a': '48C7C05D5D5D5D', 'c': '48C7C15D5D5D5D', 'f': '4885E4'}     # the flags last: moving leaves them alone
 # A jump may arrive somewhere else, so what is dead there is ruined before it.
