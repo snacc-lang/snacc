@@ -4,7 +4,7 @@ from .asks import HIGH, LOW, batches
 
 
 def characters():
-    good = {'n': 10, 't': 9, '"': 34, "'": 39, '\\': 92, '{': 123, '}': 125}
+    good = {'n': 10, 'r': 13, 't': 9, '"': 34, "'": 39, '\\': 92, '{': 123, '}': 125}
     for i in range(32, 127):
         c = chr(i)
         if c == 'x': continue

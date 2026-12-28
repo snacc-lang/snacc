@@ -43,7 +43,7 @@ What this does not promise: a program that is started has every right of the use
 | `read_all(from: &Reader)` | everything that comes, as `Result(List(u8), Error)` |
 | `lines(from: &Reader)` | goes through the lines: `for line in io.lines(&sys.stdin) { sys.stdout.print("{line?}\n") }` |
 | `Error` | `what`, the path or name it was about, and `kind` |
-| `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotEmpty`, `NotProgram`, `BadPath`, `Outside`, `OtherDisk`, `Busy`, `Full`, or `Other(number)` |
+| `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotEmpty`, `NotProgram`, `BadPath`, `Outside`, `OtherDisk`, `Busy`, `Full`, `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `Closed`, or `Other(number)` |
 
 ## std.fs
 | On a `Dir` | Gives |
@@ -72,6 +72,28 @@ settings := (dir: &fs.Reader) -> Result(str, io.Error) {
         Err(error) and error.kind == io.NotFound => Ok("")
         Err(error) => Err(error)
     }
+}
+```
+
+## std.net
+| Function | Gives |
+|---|---|
+| `sys.net.host(name, port)` | `Host`, the right to connect to this port of this machine and to nothing else |
+| `host.connect(timeout = 30 * time.second)` | `Result(Stream, io.Error)`; asks for the address of the name and tries each one, old and new |
+| `sys.net.listen(port, address = "127.0.0.1")` | `Result(Listener, io.Error)`; port 0 is any that is free. Others only reach it at an address that they know, and `"0.0.0.0"` is all of them |
+| `door.accept()`, `door.port()` | `Result(Stream, io.Error)`, the next one that connects; `Result(int, io.Error)` |
+
+A `Stream` is a `io.Reader` and a `io.Writer`. `finish()` says that nothing more will come from here, and `set_timeout(nanoseconds)` how long the other side may say nothing before that is `io.TimedOut`. It is closed when nobody has it any more. What goes through it is not encrypted.
+
+```parts
+use std.io
+use std.net
+
+ask := (host: &net.Host, what: str) -> Result(str) {
+    stream := host.connect()?
+    stream.write(&what.bytes())?
+    stream.finish()?
+    Ok(io.read_all(&stream)?.str())
 }
 ```
 

@@ -55,6 +55,7 @@ Only `main` gets the one `System`. Nobody can make or copy one. Everything outsi
 |---|---|---|
 | `stdin`, `stdout`, `stderr` | the streams | [std.io](system.md#stdio) |
 | `fs` | the directory from which every path leads anywhere | [std.fs](system.md#stdfs) |
+| `net` | other machines | [std.net](system.md#stdnet) |
 | `clock`, `random` | time, and what nobody can know before | [std.time](system.md#stdtime), [std.random](system.md#stdrandom) |
 | `process`, `env` | other programs, and the settings of the shell | [std.process](system.md#stdprocess) |
 

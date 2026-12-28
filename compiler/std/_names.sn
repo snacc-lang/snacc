@@ -1,0 +1,180 @@
+use std._linux
+use std._sockets
+use std.io
+use std.strings
+
+// Which machine a name means, as RFC 1035 has it: the numbers in the name itself, then `/etc/hosts`, then the servers in `/etc/resolv.conf`.
+_wait := 2000000000
+_tries := 2
+_port := 53
+_old := 1
+_new := 28
+
+addresses := (name: &str) -> Result(List(List(u8)), io.Kind) {
+    if address(name) is Some(one) { return Ok([one]) }
+    var out: List(List(u8)) = []
+    for words in _rows("/etc/hosts") {
+        for i in 1..words.len() { if _is_same(&words[i], name) and address(&words[0]) is Some(one) { out.push!(one) } }
+    }
+    out.len() > 0 => Ok(out)
+    for part in name.split('.') { if part.len() == 0 or part.len() > 63 { return Err(io.BadPath) } }
+    var servers: List(List(u8)) = []
+    for words in _rows("/etc/resolv.conf") { if words.len() > 1 and words[0] == "nameserver" and address(&words[1]) is Some(one) { servers.push!(one) } }
+    // Without any, there may still be one on this machine.
+    if servers.len() == 0 { servers.push!([127, 0, 0, 1]) }
+    var last := io.TimedOut
+    for _ in 0.._tries {
+        for server in &servers {
+            _both(name, server) is {
+                Ok(found) => return { found.len() == 0 => Err(io.UnknownHost), Ok(found) }
+                Err(kind) => last = kind
+            }
+        }
+    }
+    Err(last)
+}
+_both := (name: &str, server: &List(u8)) -> Result(List(List(u8)), io.Kind) {
+    var out := _asked(name, server, _old)?
+    out.extend!(&_asked(name, server, _new)?)
+    Ok(out)
+}
+_asked := (name: &str, server: &List(u8), kind: int) -> Result(List(List(u8)), io.Kind) {
+    question := _question(name, kind, &_linux.random(2))
+    socket := _sockets.open(server, False)?
+    _sockets.set_timeout(&socket, _wait)?
+    _sockets.connect(&socket, &_sockets.place(server, _port))?
+    _sockets.send(&socket, &question)?
+    while True {
+        var answer: List(u8) = []
+        _ = _linux.read(&var answer, socket.number, 65536)?
+        // An answer to something else that was asked before is no answer.
+        if answer.len() > 11 and answer[0] == question[0] and answer[1] == question[1] { return found(&answer, kind) }
+    }
+}
+_question := (name: &str, kind: int, number: &List(u8)) -> List(u8) {
+    var out := number.copy()
+    out.extend!(&[1, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+    for part in name.split('.') { out.push!(u8.truncate(part.len())), out.extend!(&part.bytes()) }
+    out.extend!(&[0, 0, u8.truncate(kind), 0, 1])
+    out
+}
+// The addresses in an answer, which nobody has to believe: whatever does not add up ends it.
+found := (answer: &List(u8), kind: int) -> Result(List(List(u8)), io.Kind) {
+    bits.both(answer[3], 15) is { 0 => (), 3 => return Ok([]), _ => return Err(io.Other(int(bits.both(answer[3], 15)))) }
+    var out: List(List(u8)) = []
+    // Behind the question.
+    var at := _after(answer, 12) + 4
+    for _ in 0.._two(answer, 6) {
+        at = _after(answer, at)
+        size := _two(answer, at + 8)
+        if at + 10 + size > answer.len() { return Ok(out) }
+        if _two(answer, at) == kind and size == { kind == _old => 4, 16 } {
+            var one: List(u8) = []
+            for i in 0..size { one.push!(answer[at + 10 + i]) }
+            out.push!(one)
+        }
+        at = at + 10 + size
+    }
+    Ok(out)
+}
+// Where a name in an answer ends: at a 0, or at two bytes that say where it goes on.
+_after := (answer: &List(u8), from: int) -> int {
+    var at := from
+    while at < answer.len() {
+        size := int(answer[at])
+        size == 0 => return at + 1
+        size >= 192 => return at + 2
+        at = at + size + 1
+    }
+    at
+}
+_two := (answer: &List(u8), at: int) -> int { at + 1 < answer.len() => int(answer[at]) * 256 + int(answer[at + 1]), 0 }
+
+// The words of each line of a file, without what stands behind a `#`. A file that is not there has none.
+_rows := (path: str) -> List(List(str)) {
+    var out: List(List(str)) = []
+    file := _linux.open(&None, &path, _linux.reading) is { Ok(it) => it, Err(_) => return out }
+    for line in _linux.read_all(file.number).or([]).str().split('\n') {
+        var words: List(str) = []
+        for part in line.split('#')[0].split(' ') { for word in part.split('\t') { if word != "" { words.push!(word) } } }
+        if words.len() > 0 { out.push!(words) }
+    }
+    out
+}
+_is_same := (a: &str, b: &str) -> bool {
+    if a.len() != b.len() { return False }
+    for i in 0..a.len() { if _small(a[i]) != _small(b[i]) { return False } }
+    True
+}
+_small := (c: u8) -> u8 { c >= 'A' and c <= 'Z' => c + 32, c }
+
+// An address that is written as one: `127.0.0.1`, or `::1` as RFC 4291 has it.
+address := (text: &str) -> Option(List(u8)) {
+    text.has(&":") => _long(text)
+    parts := text.split('.')
+    if parts.len() != 4 { return None }
+    var out: List(u8) = []
+    for part in &parts {
+        Some(n) := part.parse_int() else => return None
+        Some(one) := u8.from(n) else => return None
+        // `010` is 8 to some and 10 to others.
+        if part.len() > 1 and part[0] == '0' { return None }
+        out.push!(one)
+    }
+    Some(out)
+}
+_long := (text: &str) -> Option(List(u8)) {
+    text.find(&"::", 0) is {
+        Some(gap) => {
+            var out := _groups(&text.slice(0, gap))?
+            last := _groups(&text.slice(gap + 2, text.len()))?
+            if out.len() + last.len() > 14 { return None }
+            while out.len() + last.len() < 16 { out.push!(0) }
+            out.extend!(&last)
+            Some(out)
+        }
+        None => { out := _groups(text)?, { out.len() == 16 => Some(out), None } }
+    }
+}
+_groups := (text: &str) -> Option(List(u8)) {
+    var out: List(u8) = []
+    if text.len() == 0 { return Some(out) }
+    for group in text.split(':') {
+        if group.len() == 0 or group.len() > 4 { return None }
+        var n := 0
+        for c in &group { n = n * 16 + _digit(c)? }
+        out.push!(u8.truncate(n / 256))
+        out.push!(u8.truncate(n))
+    }
+    Some(out)
+}
+_digit := (c: u8) -> Option(int) {
+    if c >= '0' and c <= '9' { return Some(int(c) - int('0')) }
+    low := _small(c)
+    if low >= 'a' and low <= 'f' { return Some(int(low) - int('a') + 10) }
+    None
+}
+
+test "addresses" {
+    address(&"127.0.0.1") == Some([127, 0, 0, 1])
+    address(&"127.0.0") == None
+    address(&"127.0.0.256") == None
+    address(&"127.0.0.010") == None
+    address(&"::1") == Some([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])
+    address(&"2001:DB8::a:1") == Some([32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0, 1])
+    address(&"1:2:3:4:5:6:7") == None
+    address(&"1::2::3") == None
+    address(&"12345::") == None
+}
+test "an answer" {
+    head: List(u8) = [7, 7, 129, 128, 0, 1, 0, 2, 0, 0, 0, 0, 1, 'a', 0, 0, 1, 0, 1]
+    var answer := head.copy()
+    // Another name for it, and then where that is.
+    answer.extend!(&[192, 12, 0, 5, 0, 1, 0, 0, 0, 9, 0, 2, 1, 'b', 192, 12, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 10, 0, 0, 7])
+    found(&answer, _old) == Ok([[10, 0, 0, 7]])
+    found(&answer, _new) == Ok([])
+    // One that ends in the middle.
+    found(&head, _old) == Ok([])
+    var torn := answer.copy()
+    for _ in 0..answer.len() - 12 { _ = torn.pop!(), found(&torn, _old) is Ok(_) }
+}

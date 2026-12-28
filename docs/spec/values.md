@@ -60,7 +60,7 @@ both := (a: str, b: str) -> str { "{a}{b}" }
 
 There is no `+` for strings: `+` is arithmetic, and one way to write it is enough.
 
-Escapes are `\n \t \" \' \\ \{ \}` and `\xFF`, in strings and characters alike.
+Escapes are `\n \r \t \" \' \\ \{ \}` and `\xFF`, in strings and characters alike.
 
 ## Lists
 `List(T)` holds any number of `T`: `[1, 2, 3]`, `[]`. It grows with `xs.push!(4)`, and `xs.swap!(i, j)` lets two items change places. `xs[i]` counts from 0 and **panics** outside the list; `xs.get(i)` gives an `Option`.
