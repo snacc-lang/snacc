@@ -10,7 +10,18 @@ greet := (sys: System, name: str) { sys.stdout.print("hello {name}\n") }
 Without `->`, it gives `()`. Its type is written `(int, int) -> int`. Functions can call themselves and each other.
 
 ## Calls
-`add(1, 2)` or `add(a = 1, b = 2)`. Named values come after unnamed ones. Names work where the function itself is known; a function that was passed along has only its type, `(int, int) -> int`, and that has no names. Every parameter gets a value; there are no defaults and no two functions share a name.
+`add(1, 2)` or `add(a = 1, b = 2)`. Named values come after unnamed ones. Names work where the function itself is known; a function that was passed along has only its type, `(int, int) -> int`, and that has no names. No two functions share a name.
+
+A parameter can have a **default**, which is taken when a call leaves it out:
+
+```
+page := (title: str, width: int = 80, mark: str = "-") -> str { "{title} {width} {mark}" }
+wide := () -> str { page("snacc", width = 120) }
+```
+
+The default is worked out anew for each call that needs it, as if it were a function of its file. So it does not know the other parameters. A function written in a block has none, since it is a value like any other.
+
+A variant or a record with fields can stand where a function is wanted: `names.map(Some)`.
 
 ## The dot
 `x.name` looks in one order: a module's definition, then a field of the value, then a method of its type. A method is called on `x`: `c.twice()`. References are followed on the way.
@@ -42,4 +53,4 @@ main := (sys: System) -> int {
 }
 ```
 
-`main` gives the exit code.
+`main` gives the exit code, nothing, or a `Result`: see [errors](errors.md#main).

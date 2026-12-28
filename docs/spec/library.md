@@ -7,7 +7,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `int`, `i8` to `i64`, `u8` to `u64`, `str`, `List(T)` | see [values](values.md) |
 | `bool := True \| False` | the value of a condition |
 | `Option(T) := Some(T) \| None` | something that may be missing |
-| `Result(T, E) := Ok(T) \| Err(E)` | something that may fail, and why |
+| `Result(T = (), E = any Error) := Ok(T) \| Err(E)` | something that may fail, and why: [errors](errors.md) |
 | `Rc(T)` | a value with several owners |
 | `System` | what `main` is given |
 | `Ord` | interface: `less: (&self, other: &Self) -> bool` |
@@ -15,6 +15,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `Enum` | interface without functions: every type of variants fits it |
 | `Integer` | interface without functions: every type of [integers](values.md#integers) fits it, and what is bound by it counts and compares like one |
 | `Show` | interface: `str: (&self) -> str` |
+| `Error` | interface: `str: (&self) -> str` |
 | `Never` | what a function gives that does not come back |
 | `exit(code: int) -> Never` | ends the program with a code from 0 to 255 |
 | `panic(message: str) -> Never` | ends it with 101 and a message, for what should not happen |
@@ -26,6 +27,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `Rc(T)` | `s.value()`, a `&T` |
 | every integer | `n.str()`, `n.less(&m)`, and on the type `u16.from(n)`, `u16.truncate(n)`, `u16.least()`, `u16.most()` |
 | `bool` | `b.str()` |
+| `Option(T)`, `Result(T, E)` | [`or`, `map`, `map_err`, `context`, `ok`, `ok_or`](errors.md#handling-one) |
 | `str` | `t.str()`, `t.len()` in bytes, `t.get(i) -> Option(u8)`, `t[i]`, `t.slice(from, to)`, `t.bytes() -> List(u8)`, `t.less(&u)` byte by byte |
 | `List(T)` | `xs.len()`, `xs.get(i)`, `xs[i]`, `xs.push!(item)`, `xs.pop!() -> Option(T)`, `xs.swap!(one, other)`, `xs.pushed(item) -> List(T)`, which takes the list and gives it back one longer |
 | `List(u8)` | `xs.str() -> str` |

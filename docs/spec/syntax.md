@@ -60,7 +60,7 @@ From tightest to loosest:
 - Bit operations are functions with names: `bits.both(a, b)`.
 
 ## Grammar
-A separator is one or more new lines, or a comma with any new lines around it. `x,*` is any number of `x` with separators between them; one more is allowed at the end.
+`word` is any of the keywords. A separator is one or more new lines, or a comma with any new lines around it. `x,*` is any number of `x` with separators between them; one more is allowed at the end.
 
 A line is read as an expression first. If `:`, `:=`, `=` or `=>` follows, that expression becomes the pattern, the place or the condition. So the reader never has to look ahead for them.
 
@@ -72,10 +72,10 @@ init        = ":=" expr | ":" type "=" expr
 adds        = (name ".")* (Name | name) params_of? members
 typedef     = (Name | name) params_of? ":=" (interface | type members?)
 named       = name params_of? init
-params_of   = "(" (Name (":" bound ("+" bound)*)?),* ")"
+params_of   = "(" (Name (":" bound ("+" bound)*)? ("=" type)?),* ")"
 bound       = (name ".")* Name ("(" type,* ")")?
-members     = "{" named,* "}"
-interface   = "interface" "{" (name ":" type),* "}"
+members     = "{" ((name | word) params_of? init),* "}"
+interface   = "interface" "{" ((name | word) ":" type),* "}"
 
 block       = "{" line,* "}"
 line        = "var" name init
@@ -98,22 +98,22 @@ range       = sum (".." sum)?
 sum         = product (("+" | "-" | "+%" | "-%") product)*
 product     = prefix (("*" | "*%" | "/") prefix)* | prefix "%" prefix
 prefix      = ("-" | "&" "var"?) prefix | postfix
-postfix     = atom ("." (name | Name) | "[" expr "]" | tuple | "?")*
+postfix     = atom ("." (name | word | Name) | "[" expr "]" | tuple | "?")*
 atom        = number | character | string | "use" string | name | Name | tuple | block | list | function
 tuple       = "(" ((name "=")? expr),* ")"
 list        = "[" expr,* "]"
 function    = params ("->" type)? block
-params      = "(" ("&"? "var"? "self" | name ":" type),* ")"
+params      = "(" ("&"? "var"? "self" | name ":" type ("=" expr)?),* ")"
 
 pattern     = one ("|" one)*
 one         = name | "_" | "-"? number | character | string | (name ".")* Name patterns? | patterns
 patterns    = "(" ((name "=")? pattern),* ")"
 type        = variant ("|" variant)+ | types "->" type | single
 single      = "&" "var"? single | "any" single | (name ".")* (Name | name) types? | types
-types       = "(" ((name ":")? type),* ")"
+types       = "(" (type | name ":" type ("=" expr)?),* ")"
 variant     = Name types?
 ```
 
 - After `if`, `for ... in` and `while`, a `{` always opens the body. A condition that needs a block goes in parentheses.
-- A `(` opens a function when it holds a `:` or `self` first, or when it is `()` followed by `->` or `{`.
+- A `(` opens a function when it holds a `:` or a parameter `self` first, or when it is `()` followed by `->` or `{`.
 - A tuple with one unnamed field is that field: `(a + b)` is `a + b`.

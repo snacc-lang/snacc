@@ -38,7 +38,7 @@ A function whose first parameter is a `&var` ends in `!`, with or without a dot.
 - **A `&var` stands alone.** It is a parameter, a name or a result, never a field, an item or a `T`. So every value can be copied, and no copy is a second way to change something.
 
 ## Looking inside
-`:=` takes a value, also with a pattern on its left: `Pair(a, b) := pair` takes the pair apart. `is` and `for` only look. When they look inside something that stays where it is, a field that would move becomes a reference to that field. Copied parts are copied. Looking inside `&var x` gives a `&var` reference to every part, so `for x in &var xs { x = x + 1 }` changes the items.
+`:=` takes a value, also with a pattern on its left: `Pair(a, b) := pair` takes the pair apart. `is` and `for` only look. When they look inside something that stays where it is, a field that would move becomes a reference to that field. Copied parts are copied. A block is a value and not a name, so `{ x } is { Some(it) => it, None => other }` takes `x` apart for good. Looking inside `&var x` gives a `&var` reference to every part, so `for x in &var xs { x = x + 1 }` changes the items.
 
 ## The three rules
 1. **While a `&x` is alive, `x` cannot change or move. While a `&var x` is alive, `x` cannot be used at all.** Different fields, like `s.a` and `s.b`, do not disturb each other.

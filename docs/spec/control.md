@@ -98,12 +98,3 @@ first := (xs: &List(int)) -> int { xs.len() > 0 => xs[0], give_up("it is empty")
 ```
 
 Its block has to end in something that does not come back either. There is no value of the type `Never`, so it stands only behind `->`.
-
-## `?` passes a failure on
-`read(path)?` means exactly
-
-```parts
-read(path) is { Ok(v) => v, Err(e) => return Err(e) }
-```
-
-and on an `Option`, `Some(v) => v, None => return None`. It works for these two types, in a function that gives the same one.

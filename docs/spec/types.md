@@ -11,10 +11,12 @@ s := Circle(radius = 2)
 
 A type with its own tuple or variants is its own type: a `Point` is not the tuple `(x: int, y: int)`. `Name := Other` only gives a type a second name, which works everywhere the first does. If `Other` has type parameters, `Name` has them too. A variant belongs to one type, so its name is used once per file.
 
+A field can have a default, like a [parameter](functions.md#calls): with `Config := (port: int = 8080, host: str = "localhost")`, `Config(port = 80)` is enough, and so is `Config()`.
+
 A type can contain itself: `Tree := Leaf | Node(Tree, int, Tree)`.
 
 ## Methods
-A block after a type holds its functions. `self` is the value left of the dot.
+A word of the language can be the name of a method, since it stands behind a dot: `o.or(0)`. A block after a type holds its functions. `self` is the value left of the dot.
 
 ```
 Counter := (count: int) {
@@ -126,6 +128,8 @@ collect(T, I: Source(T)) := (from: I) -> List(T) {
     out
 }
 ```
+
+A type parameter of a type or an interface can have a default too: `Result(T = (), E = any Error)`. Those without one stand first. The type parameters of a function are inferred, so they have none.
 
 Two interfaces of one bound can name the same function. That is one function, since a type has every name once, so a type fits both or neither.
 

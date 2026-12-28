@@ -8,7 +8,8 @@ Draft 2. The compiler in `compiler/` is written in it and compiles itself. `refe
 | [string](string.md) | Names, casing, lines, symbols, keywords, operators, grammar |
 | [values](values.md) | Definitions, variables, numbers, string, lists, tuples |
 | [types](types.md) | Records, variants, functions on types, interfaces, type parameters |
-| [control](control.md) | Blocks, arms, `if`, `is`, `for`, `while`, leaving, `?` |
+| [control](control.md) | Blocks, arms, `if`, `is`, `for`, `while`, leaving |
+| [errors](errors.md) | What can fail: `Result`, `?`, saying more, `main` |
 | [functions](functions.md) | Functions, calls, `!`, surrounding names, the outside world |
 | [references](references.md) | Moving, copying, `&`, `&var`, `Rc` |
 | [testing](testing.md) | `test`, asserts, what a failed one says |
@@ -33,7 +34,7 @@ show := (token: Token) -> str {
 }
 
 // Reads the number starting at `from`. Gives its value and where it stops.
-number := (source: str, from: int) -> Option((value: int, panic: int)) {
+number := (source: str, from: int) -> Option((value: int, end: int)) {
     Some(first) := source.get(from) else => None
     not digit(first) => None
 
@@ -43,6 +44,6 @@ number := (source: str, from: int) -> Option((value: int, panic: int)) {
         value = value * 10 + (c - '0')
         at = at + 1
     }
-    Some((value = value, panic = at))
+    Some((value = value, end = at))
 }
 ```

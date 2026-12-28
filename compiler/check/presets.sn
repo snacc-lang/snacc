@@ -1,0 +1,152 @@
+use check
+use check.bodies
+use check.entries
+use check.values
+use check.why
+use tree
+
+// Defaults: what is taken when a parameter or a field is left out. Each one is a function of its file, with the type parameters of what it stands in, and a call that
+// leaves something out calls it as if that were written there.
+
+function := (c: &var check.Checker, file: int, of: tree.Span, body: int) { if c.kind(body) is tree.Function(parameters, _, _) { all(c, file, of, parameters) } }
+type := (c: &var check.Checker, file: int, of: tree.Span, node: int) {
+    c.kind(node) is {
+        tree.TupleType(items) => all(c, file, of, items)
+        tree.Enum(kinds) => { for i in kinds.from..kinds.to { if c.kind(c.link(i)) is tree.NamedType(_, items, _) { all(c, file, of, items) } } }
+        _ => ()
+    }
+}
+members := (c: &var check.Checker, file: int, of: tree.Span, inside: tree.Span) {
+    for i in inside.from..inside.to {
+        if c.kind(c.link(i)) is tree.Named(_, own, _, body) and c.kind(body) is tree.Function(parameters, _, _) {
+            var both: List(int) = []
+            for j in of.from..of.to { both.push!(c.link(j)) }
+            for j in own.from..own.to { both.push!(c.link(j)) }
+            all(c, file, { own.len() == 0 => of, c.tree.span!(&both) }, parameters)
+        }
+    }
+}
+all := (c: &var check.Checker, file: int, of: tree.Span, items: tree.Span) {
+    for i in items.from..items.to {
+        (name, type) := part(c, c.link(i))
+        if c.kind(type) is tree.Preset(_, value) {
+            _ = c.presets.set!(type, c.values.len())
+            node := c.node!(tree.Named(name, of, 0, value), type)
+            c.values.push!(check.Value(name, file, node, entries.parameter_names(c, of), of, value, -1, 0, -1))
+        }
+    }
+}
+// The name and the type of a parameter or a field.
+part := (c: &check.Checker, e: int) -> (int, int) {
+    c.kind(e) is {
+        tree.Parameter(name, type, _) => (name, type)
+        tree.Item(name, type) => (name, type)
+        _ => (-1, e)
+    }
+}
+// The type in front of what is taken for it.
+bare := (c: &check.Checker, type: int) -> int { c.kind(type) is { tree.Preset(of, _) => of, _ => type } }
+
+// The parameters of a function, or the fields of a variant, as they are written.
+of_function := (c: &check.Checker, body: int, skipped: int) -> tree.Span {
+    c.kind(body) is { tree.Function(parameters, _, _) => tree.Span(parameters.from + skipped, parameters.to), _ => tree.Span(0, 0) }
+}
+of_variant := (c: &check.Checker, declaration: int, number: int) -> tree.Span {
+    tree.TypeOf(_, _, type, _) := c.kind(c.types.declarations[declaration].node) else => tree.Span(0, 0)
+    c.kind(type) is {
+        tree.TupleType(items) => items
+        tree.Enum(kinds) => c.kind(c.link(kinds.from + number)) is { tree.NamedType(_, items, _) => items, _ => tree.Span(0, 0) }
+        _ => tree.Span(0, 0)
+    }
+}
+// What is given, and after it what is not but has something to take. The call is written anew with all of it.
+filled := (c: &var check.Checker, e: int, items: tree.Span, wanted: tree.Span, arguments: tree.Span) -> tree.Span {
+    all_items := completed(c, e, items, wanted)
+    for i in all_items.from..all_items.to {
+        if c.kind(c.link(i)) is tree.Item(_, value) and c.kind(value) is tree.Call(what, _) and c.kind(what) is tree.Default(v) { c.facts[what] = check.IsValue(v, arguments) }
+    }
+    all_items
+}
+// What was taken for something has the type parameters of whoever it was left out for.
+taken := (c: &var check.Checker, e: int, v: int) -> check.Got {
+    check.IsValue(_, arguments) := c.facts[e] else => values.value_used(c, e, v)
+    values.value_with(c, e, v, bodies.value_type(c, v), arguments)
+}
+completed := (c: &var check.Checker, e: int, items: tree.Span, wanted: tree.Span) -> tree.Span {
+    if items.len() >= wanted.len() { return items }
+    tree.Call(of, _) := c.kind(e) else => items
+    var out: List(int) = []
+    var unnamed := 0
+    var given: List(int) = []
+    for i in items.from..items.to {
+        out.push!(c.link(i))
+        if c.kind(c.link(i)) is tree.Item(name, _) { if name < 0 { unnamed = unnamed + 1 } else { given.push!(name) } }
+    }
+    var some := False
+    for i in wanted.from..wanted.to {
+        (_, type) := part(c, c.link(i))
+        if c.kind(type) is tree.Preset(_, _) { some = True }
+    }
+    if not some { return items }
+    for i in unnamed..wanted.len() {
+        (name, type) := part(c, c.link(wanted.from + i))
+        var there := False
+        for one in given { if one == name { there = True } }
+        var v := -1
+        if c.presets.get(&type) is Some(it) { v = it }
+        if not there and v < 0 {
+            r := c.tree.bad(c.tree.tail(e), "call.count", "{c.tree.str(c.tree.mark(of))} needs { name >= 0 => c.word(name), "one more value" }")
+            c.refuse(r.since(why.cause(c, c.link(wanted.from + i), "it has no default")))
+        }
+        if not there {
+            what := c.node!(tree.Default(v), e)
+            taken := c.node!(tree.Call(what, tree.Span(0, 0)), e)
+            out.push!(c.node!(tree.Item(name, taken), e))
+        }
+    }
+    if out.len() == items.len() { return items }
+    all_items := c.tree.span!(&out)
+    c.tree.nodes[e].kind = tree.Call(of, all_items)
+    all_items
+}
+
+// A variant as a function of its fields, for whoever takes a function: `f().map_err(Io)`. It is made of what the variant is written with.
+maker := (c: &var check.Checker, declaration: int, number: int, name: int) -> int {
+    if c.makers.get(&(declaration, number)) is Some(v) { return v }
+    d := c.types.declarations[declaration]
+    of := entries.type_parameters(c, declaration)
+    fields := of_variant(c, declaration, number)
+    var parameters: List(int) = []
+    var values: List(int) = []
+    for i in 0..fields.len() {
+        (_, type) := part(c, c.link(fields.from + i))
+        word := c.tree.names.id!("_{i}")
+        parameters.push!(c.node!(tree.Parameter(word, bare(c, type), tree.Own), type))
+        value := c.node!(tree.Name(word), type)
+        values.push!(c.node!(tree.Item(-1, value), type))
+    }
+    var arguments: List(int) = []
+    for i in of.from..of.to {
+        if c.kind(c.link(i)) is tree.TypeParameter(one, _, _) {
+            path := c.tree.span!(&[one])
+            type := c.node!(tree.NamedType(path, tree.Span(0, 0), True), d.node)
+            arguments.push!(c.node!(tree.Item(-1, type), d.node))
+        }
+    }
+    path := c.tree.span!(&[d.name])
+    given := c.tree.span!(&arguments)
+    gives := c.node!(tree.NamedType(path, given, arguments.len() == 0), d.node)
+    items := c.tree.span!(&values)
+    capital := c.node!(tree.Capital(name), d.node)
+    made := c.node!(tree.Call(capital, items), d.node)
+    line := c.tree.span!(&[made])
+    all_parameters := c.tree.span!(&parameters)
+    block := c.node!(tree.Block(line), d.node)
+    function_node := c.node!(tree.Function(all_parameters, gives, block), d.node)
+    v := c.values.len()
+    node := c.node!(tree.Named(name, of, 0, function_node), d.node)
+    c.values.push!(check.Value(name, d.file, node, entries.parameter_names(c, of), of, function_node, -1, 0, -1))
+    _ = c.makers.set!((declaration, number), v)
+    bodies.file_function(c, v)
+    v
+}
