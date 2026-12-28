@@ -1,0 +1,129 @@
+use x86
+
+// Words of the frame that hold one value: whoever has its address reaches all of them.
+Room = (at: Int, count: Int)
+
+_barred = -0x100000000
+// What a use in a loop counts, against one outside.
+_round = 8
+
+// For every instruction the one that does the same with a register, or -1 when it does not use one word of the frame.
+_twins = {
+    var out: List(Int) = []
+    loop _ in 0..x86.first_free { out.push!(-1) }
+    out[x86.get] := x86.get_register
+    out[x86.set] := x86.set_register
+    out[x86.get_other] := x86.get_other_register
+    out[x86.push_frame] := x86.push_register
+    out[x86.pop_frame] := x86.pop_register
+    out[x86.compare_frame] := x86.compare_register
+    out[x86.clear_frame] := x86.clear_register
+    out[x86.set_frame_other] := x86.set_register_other
+    out[x86.get_third] := x86.get_third_register
+    out
+}
+
+_Function = (kinds: List(Int), values: List(Int), most: Int, uses: List(Int)) {
+    // The number of a word: the frame first, then what the caller pushed.
+    word = (&self, at: Int) -> Int { at / 8 + self.most }
+    bar! = (&var self, at: Int, count: Int) {
+        first = self.word(at)
+        loop i in first..first + count { if i >= 0 and i < self.uses.size() { self.uses[i] := _barred } }
+    }
+    // How much a use counts at each instruction, by the loops around it.
+    weights = (&self) -> List(Int) {
+        size = self.kinds.size()
+        var low = -1
+        var high = 0
+        loop i in 0..size {
+            if self.kinds[i] == x86.label {
+                if low < 0 or self.values[i] < low { low := self.values[i] }
+                if self.values[i] > high { high := self.values[i] }
+            }
+        }
+        var places: List(Int) = []
+        loop _ in low..high + 1 { places.push!(-1) }
+        var rises: List(Int) = []
+        loop _ in 0..size + 1 { rises.push!(0) }
+        loop i in 0..size {
+            to = self.values[i]
+            if self.kinds[i] == x86.label { places[to - low] := i } else if self.kinds[i] == x86.jump or self.kinds[i] == x86.jump_zero {
+                if to >= low and to <= high {
+                    top = places[to - low]
+                    if top >= 0 { rises[top] := rises[top] + 1, rises[i + 1] := rises[i + 1] - 1 }
+                }
+            }
+        }
+        var depth = 0
+        var out: List(Int) = []
+        loop i in 0..size {
+            depth := depth + rises[i]
+            out.push!({ depth == 0 => 1, depth == 1 => _round, _round * _round })
+        }
+        out
+    }
+    // Which word each register takes.
+    choose! = (&var self) -> List(Int) {
+        var leaves = 0
+        loop kind in self.kinds { if kind == x86.leave { leaves := leaves + 1 } }
+        var out: List(Int) = []
+        loop out.size() < x86.registers.size() {
+            var best = -1
+            loop i in 0..self.uses.size() { if self.uses[i] > 2 + leaves and (best < 0 or self.uses[i] > self.uses[best]) { best := i } }
+            if best < 0 { break }
+            self.uses[best] := _barred
+            out.push!(best)
+        }
+        out
+    }
+}
+
+// Moves the most used words of a function's frame to registers. Whoever uses a register gives it back as it was.
+assign! = (code: &var x86.Code, rooms: &List(Room), most: Int, params: Int) {
+    var uses: List(Int) = []
+    loop _ in 0..most + 2 + params { uses.push!(0) }
+    var body = _Function(code.new_kinds.copy(), code.new_values.copy(), most, uses)
+    weights = body.weights()
+    loop i in 0..body.kinds.size() {
+        kind = body.kinds[i]
+        at = body.values[i]
+        // A function inside this one reads the names around it in the frame.
+        if kind == x86.push_around { return }
+        if kind == x86.set_around { body.bar!(-8, 1) } else if kind == x86.frame_address {
+            var known = False
+            loop room in rooms { if room.at <= at and at < room.at + room.count * 8 { body.bar!(room.at, room.count), known := True } }
+            // Without knowing how far the address reaches, everything stays.
+            if not known { return }
+        } else if _twins[kind] >= 0 {
+            word = body.word(at)
+            if word < body.uses.size() { body.uses[word] := body.uses[word] + weights[i] }
+        }
+    }
+    // The caller's frame and the way back stand between the frame and what was pushed.
+    body.bar!(0, 2)
+    chosen = body.choose!()
+    if chosen.size() == 0 { return }
+    var homes: List(Int) = []
+    loop _ in 0..body.uses.size() { homes.push!(-1) }
+    loop r in 0..chosen.size() { homes[chosen[r]] := r }
+    code.new_kinds := []
+    code.new_values := []
+    loop i in 0..body.kinds.size() {
+        kind = body.kinds[i]
+        at = body.values[i]
+        if kind == x86.leave {
+            code.op!(x86.unwind, (most + chosen.size()) * -8)
+            loop r in 0..chosen.size() { code.op!(x86.pop_register, chosen.size() - 1 - r) }
+        }
+        same = _twins[kind]
+        word = { same >= 0 => body.word(at), 0 }
+        if same >= 0 and word < homes.size() and homes[word] >= 0 { code.op!(same, homes[word]) } else { code.op!(kind, at) }
+        ready = kind == x86.set_around or (kind == x86.enter and body.kinds[i + 1] != x86.set_around)
+        if ready {
+            loop r in 0..chosen.size() { code.op!(x86.push_register, r) }
+            loop r in 0..chosen.size() {
+                if chosen[r] >= most { code.op!(x86.get_other, (chosen[r] - most) * 8), code.op!(x86.set_register_other, r) }
+            }
+        }
+    }
+}

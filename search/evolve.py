@@ -17,7 +17,7 @@ import native
 ROOT = Path(__file__).parent.parent
 FILES = {p.stem: p.read_text() for p in (ROOT / 'compiler').glob('*.sn')}
 FORMS = contract.numbers(FILES['x86'])
-FIRST, LAST = 100, 215          # numbers for learned instructions: each has to fit in a byte, 40 too high
+FIRST, LAST = 110, 215          # numbers for learned instructions: each has to fit in a byte, 40 too high
 WINDOWS, BATCH = 400, 24        # windows looked at in a round, and finds tried together
 SECONDS = int(os.environ.get('SECONDS', 3600))
 WORKERS = int(os.environ.get('WORKERS', 6))
@@ -26,7 +26,8 @@ EVENT = os.environ.get('EVENT', '{}:u')
 TAKES = dict(imm='imm', wide='wide', load='abs', store='abs', drop='drop', reserve='reserve', jump='jump', jump_zero='jump', jump_outside='jump',
     add_checked='jump', subtract_checked='jump', multiply_checked='jump', negate_checked='jump', get_at='off', plus='off', push_at='off', pop_at='off',
     byte_at='off', compare_at='off', other_at='off', scale='off', put_through='off', put_byte_through='off', put_at='off', put_byte_at='off',
-    **dict.fromkeys(('get', 'set', 'frame_address', 'get_other', 'push_frame', 'pop_frame', 'compare_frame', 'clear_frame'), 'frame'))
+    **dict.fromkeys(('get', 'set', 'frame_address', 'get_other', 'push_frame', 'pop_frame', 'compare_frame', 'clear_frame'), 'frame'),
+    **{name: 'reg' for name in contract.LIVE if 'register' in name})
 
 
 def read(code, takes):

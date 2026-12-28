@@ -5,7 +5,10 @@ import z3
 
 M = (1 << 64) - 1
 NOTHING, FOUR, EIGHT, JUMP, MARK, ONE = range(6)
-WIDTH = {NOTHING: 0, FOUR: 4, EIGHT: 8, JUMP: 4, MARK: 0, ONE: 1}
+SECOND, THIRD, FOURTH = 8, 9, 10      # a register in the last byte, and how far from the end its highest bit stands
+WIDTH = {NOTHING: 0, FOUR: 4, EIGHT: 8, JUMP: 4, MARK: 0, ONE: 1, SECOND: 0, THIRD: 0, FOURTH: 0}
+# Registers that last over calls stand in memory where no program can reach: an access there would fault.
+FILE, REGISTERS = 1 << 62, 5
 CC = {'e': 4, 'ne': 5, 'l': 12, 'ge': 13, 'le': 14, 'g': 15}          # those a `set` may use
 JUMPS = CC | {'o': 0, 'b': 2, 'ae': 3, 'be': 6, 'a': 7}
 ALU = {'add': 0, 'or': 1, 'and': 4, 'sub': 5, 'xor': 6, 'cmp': 7}
@@ -151,13 +154,14 @@ def step(D, s, i, vals):
         elif i.tail == FOUR: v = D.sext(v, 32)
     op = i.op
     if i.mem == 'frame': addr = D.wrap(s[BP] + v)
+    elif i.mem == 'reg': addr = D.wrap(FILE + v * 8)
     elif i.mem == 'abs': addr = v
     elif i.mem == 'ind': addr = s[AT[i.base]]
     elif i.mem == 'sib': addr = D.wrap(s[A] + s[C])
     elif i.mem == 'sib8': addr = D.wrap(s[C] + D.wrap(s[A] * 8))
     elif i.mem == 'disp': addr = D.wrap(s[AT[i.base]] + v)
     if op == 'lea': s[AT[i.dst]] = addr; return s
-    if i.mem: s[USED] = s[USED] + ((addr, op not in ('loadb', 'storeb'), None if i.mem == 'frame' else s[SP]),)
+    if i.mem and i.mem != 'reg': s[USED] = s[USED] + ((addr, op not in ('loadb', 'storeb'), None if i.mem == 'frame' else s[SP]),)
     if op == 'store': s[S] = D.store(s[S], addr, s[AT[i.src]]); return s
     if op == 'storeb': s[S] = D.put_byte(s[S], addr, s[AT[i.src]]); return s
     if op == 'loadb': s[AT[i.dst]] = D.byte(s[S], addr); return s
@@ -216,7 +220,7 @@ def ins(op, code, text, **k):
     writes = set() if op == 'cmp' or not dst else {dst}
     if op in ('quo', 'rem'): writes.add('a')
     if op in ('cmp', 'test', 'zero', 'drop', 'reserve', 'quo', 'rem', 'neg', 'shl', 'shr', 'imul', *ALU): writes.add('f')
-    touch = (1 if mem and op != 'lea' else 0) + (1 if op in ('push', 'pop', 'popm') else 0)
+    touch = (1 if mem and mem != 'reg' and op != 'lea' else 0) + (1 if op in ('push', 'pop', 'popm') else 0)
     return Ins(op, code, text, reads=frozenset(reads), writes=frozenset(writes), touch=touch, **k)
 
 
@@ -249,6 +253,19 @@ def touching(mem, base='', tail=NOTHING, slot=-1):
         if mem not in ('ind', 'abs'): yield ins('lea', b'\x48\x8D' + m(n), f'lea r{r}x, {at}', dst=r, **k)
     yield ins('push', b'\xFF' + m(6), f'push {at}', src='mem', **k)
     yield ins('popm', b'\x8F' + m(0), f'pop {at}', **k)
+
+
+def lasting(slot):
+    """Every instruction with a register that lasts over calls."""
+    k = dict(mem='reg', slot=slot)
+    for r, n in REG.items():
+        m = bytes([0xC0 | n << 3])
+        yield ins('mov', b'\x48\x8B' + m, f'mov r{r}x, R', dst=r, src='mem', tail=THIRD, **k)
+        yield ins('store', b'\x48\x89' + m, f'mov R, r{r}x', src=r, tail=THIRD, **k)
+        yield ins('imul', b'\x48\x0F\xAF' + m, f'imul r{r}x, R', dst=r, src='mem', tail=FOURTH, **k)
+        for op, x in ALU.items(): yield ins(op, bytes([0x48, x * 8 + 3]) + m, f'{op} r{r}x, R', dst=r, src='mem', tail=THIRD, **k)
+    yield ins('push', b'\x40\x50', 'push R', src='mem', tail=SECOND, **k)
+    yield ins('popm', b'\x40\x58', 'pop R', tail=SECOND, **k)
 
 
 def plain():
@@ -284,6 +301,7 @@ def valued(kind, slot, short):
     if kind == 'jump':
         yield ins('jmp', b'\xE9', 'jmp v', tail=JUMP, slot=slot)
         for cc, x in JUMPS.items(): yield ins('j', bytes([0x0F, 0x80 | x]), f'j{cc} v', cc=cc, tail=JUMP, slot=slot)
+    elif kind == 'reg': yield from lasting(slot)
     elif kind == 'frame': yield from touching('frame', '', tail, slot)
     elif kind == 'abs': yield from touching('abs', '', FOUR, slot)
     elif kind == 'drop': yield ins('drop', b'\x48\x83\xC4' if short else b'\x48\x81\xC4', 'add rsp, v', tail=tail, slot=slot)

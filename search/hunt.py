@@ -44,6 +44,7 @@ def values(kinds, guards, rng):
         elif g == ZERO: v = 0
         elif k.takes == 'frame': v = (rng.choice([-8 * rng.randint(1, 16), 8 * rng.randint(2, 15)]) if short else -8 * rng.randint(17, 28)) & m.M
         elif k.takes in ('drop', 'reserve'): v = 8 * rng.randint(1, 15) if short else 8 * rng.randint(16, 90)
+        elif k.takes == 'reg': v = rng.randrange(m.REGISTERS)
         elif k.takes == 'wide': v = rng.getrandbits(64)
         elif k.takes == 'off': v = (rng.choice([-8, 1, 8, 16, 24, 40, 64, -16]) if short else rng.choice([-4096, 136, 256, 1024, 40000])) & m.M
         elif short: v = rng.choice([1, 2, 3, 8, 63, 64, 127, rng.randint(0, 127)])
@@ -106,6 +107,7 @@ def prove(kinds, guards, old, new, live):
         if g == ZERO: pre.append(v == 0)
         if g == SAME: pre.append(v == vals[-2])
         if k.takes in ('imm', 'abs'): pre += [v >= 0, v < 1 << 31]
+        if k.takes == 'reg': pre += [z3.ULT(v, m.REGISTERS)]
         if k.takes == 'off': pre.append(v == m.Terms.sext(v, 32))
         if k.takes in ('drop', 'reserve'): pre += [v >= 8, v < 1 << 20, v & 7 == 0]
         if k.takes == 'frame':
@@ -116,9 +118,10 @@ def prove(kinds, guards, old, new, live):
     ret = returned(x)
     # What the old code does is known to be right: whole words are aligned, and no pointer goes under the stack.
     for addr, whole, low in x[USED]:
+        pre.append(z3.ULT(addr, m.FILE))
         if whole: pre.append(addr & 7 == 0)
         if low is not None: pre.append(z3.Or(z3.UGE(addr, low), z3.ULT(addr, sp - BELOW)))
-    goal = [addr & 7 == 0 for addr, whole, _ in y[USED] if whole]
+    goal = [addr & 7 == 0 for addr, whole, _ in y[USED] if whole] + [z3.ULT(addr, m.FILE) for addr, _, _ in y[USED]]
     goal += [p == q for a, b in zip(x[LOG], y[LOG]) for p, q in zip(a, b)]
     if x[CTL] is not None:
         if x[CTL][1] != y[CTL][1] or ret != returned(y): return False
@@ -161,6 +164,34 @@ def split(code, kinds, live):
 PLAIN = list(m.plain())
 
 
+def effects(i):
+    """What an instruction can put right: a, c, the stack pointer, memory, or where control goes."""
+    out = set(i.writes) & {'a', 'c'}
+    if i.op in ('push', 'pop', 'popm', 'drop', 'reserve'): out.add('s')
+    if i.op in ('push', 'popm', 'store', 'storeb'): out.add('m')
+    if i.op in ('j', 'jmp', 'ret'): out.add('t')
+    return frozenset(out)
+
+
+def lacking(s, goal, live):
+    """What still has to be put right to get to the goal, and how many words of memory."""
+    out, ret = set(), returned(goal)
+    if s[CTL] != goal[CTL]: out.add('t')
+    if ('a' in live or ret) and s[A] != goal[A]: out.add('a')
+    if 'c' in live and not ret and s[C] != goal[C]: out.add('c')
+    if not ret and s[SP] != goal[SP]: out.add('s')
+    floor = goal[BP] if ret else goal[SP]
+    words = sum(m.Ints.load(s[S], a) != m.Ints.load(goal[S], a) for a in {*written(s[S]), *written(goal[S])} if a >= floor)
+    if words: out.add('m')
+    return out, words
+
+
+def key(s, flags):
+    """Two states with the same key behave the same from here on."""
+    words = frozenset((a, w) for a in set(written(s[S])) if (w := m.Ints.load(s[S], a)) != m.slot(a))
+    return s[A], s[C], s[SP], s[CTL], s[LOG], words, *((s[F], s[O]) if flags else ())
+
+
 def hunt(job):
     """The best proven replacements of one window, for every guard worth having."""
     ids, kinds = job
@@ -180,36 +211,47 @@ def hunt(job):
         c = [ANY]
         if k.takes in ('imm', 'off', 'frame', 'drop', 'reserve'): c.append(BYTE)
         if k.takes in ('imm', 'off'): c.append(ZERO)
-        if n and k.takes in ('frame', 'abs') and kinds[n - 1].takes == k.takes: c.append(SAME)
+        if n and k.takes in ('frame', 'abs', 'reg') and kinds[n - 1].takes == k.takes: c.append(SAME)
         choice.append(c)
-    finds, bars = [], {}
+    finds, bars, does = [], {}, {}
     for guards in product(*choice):
         if sum(g in (ZERO, SAME) for g in guards) > 1: continue
         # A guard has to beat every looser rule already found.
         bar = min([budget] + [b for g, b in bars.items() if all(p in (ANY, q) for p, q in zip(g, guards))], key=sum)
         rng = random.Random(7)
         tests = [(begin(rng), values(kinds, guards, rng)) for _ in range(24)]
+        # The first one tells states apart, so nothing in it is small by chance.
+        tests[0][0][A], tests[0][0][C], tests[0][0][F] = rng.getrandbits(64), rng.getrandbits(64), (rng.getrandbits(64), rng.getrandbits(64))
         goals = [run(m.Ints, s, old, v) for s, v in tests]
         if any(g is None for g in goals): continue
         pool = [i for i in PLAIN if i.op in ops]
         for n, (k, g) in enumerate(zip(kinds, guards)):
             if k.takes and g not in (ZERO, SAME): pool += [i for i in m.valued(k.takes, n, g == BYTE) if i.op in ops]
         s0, v0 = tests[0]
-        found = []
-
-        def grow(s, code, spent, slots):
-            if same(s, goals[0], live) and all(
-                    (e := run(m.Ints, t, code, v)) is not None and same(e, g, live) for (t, v), g in zip(tests[1:], goals[1:])):
-                found.append((sum(spent), len(found), code, spent))
-                return
-            if len(code) == 3 or s[CTL] is not None or slots == 2: return
-            for i in pool:
-                now = (spent[0] + i.size, spent[1] + i.count, spent[2] + i.touch)
-                if now[0] > bar[0] or now[1] > bar[1] or now[2] > bar[2] or now == bar: continue
-                t = m.step(m.Ints, s, i, v0)
-                if t is not None: grow(t, code + [i], now, slots + (i.tail > 0))
-
-        grow(s0, [], (0, 0, 0), 0)
+        flags = 'f' in live or 'j' in ops or 'set' in ops
+        for i in pool: does.setdefault(i, effects(i))
+        found, level, seen = [], [(s0, (), (0, 0, 0), 0)], {}
+        if all(same(s, g, live) for (s, _), g in zip(tests, goals)): found.append((0, 0, (), (0, 0, 0)))
+        for left in (2, 1, 0):
+            following = {}
+            for s, code, spent, slots in level:
+                lacks, words = lacking(s, goals[0], live)
+                if words > left + 1: continue
+                for i in pool:
+                    # The last instruction has to put right everything that is left.
+                    if not left and not lacks <= does[i]: continue
+                    now = (spent[0] + i.size, spent[1] + i.count, spent[2] + i.touch)
+                    if now[0] > bar[0] or now[1] > bar[1] or now[2] > bar[2] or now == bar: continue
+                    t = m.step(m.Ints, s, i, v0)
+                    if t is None: continue
+                    longer = (*code, i)
+                    if same(t, goals[0], live):
+                        if all((e := run(m.Ints, u, longer, v)) is not None and same(e, g, live) for (u, v), g in zip(tests[1:], goals[1:])):
+                            found.append((sum(now), len(found), longer, now)); continue
+                    if not left or t[CTL] is not None or slots + (i.tail > 0) == 2: continue
+                    k = key(t, flags), slots + (i.tail > 0)
+                    if sum(now) < sum(seen.get(k, (1 << 30,))): seen[k] = now; following[k] = (t, longer, now, slots + (i.tail > 0))
+            level = list(following.values())
         kept = 0
         for _, _, code, spent in sorted(found, key=lambda f: f[:2])[:12]:
             parts = split(code, kinds, live)
