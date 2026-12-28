@@ -31,7 +31,7 @@ class Body(Agreement, Lending, Places, Values, Operators, Calls, Patterns, Cover
 
     def function(self, f, t, at):
         self.gives = t.gives; self.push()
-        for p, x in zip(f.params, t.params): self.name(p.name, x, p.at)
+        for p, x in zip(f.params, t.params): self.name(p.name, x, p.at, lent=self.outside(x))
         got, lent = self.block(f.body, t.gives, scope=False)
         self.leaves(lent, len(self.scopes), f.body.lines[-1] if f.body.lines else at); self.pop()
         if self.floor == 0: self.finish()

@@ -123,9 +123,9 @@ class Values:
             wish = plain(want.of) if isinstance(want, Ref) else None
             t, lent = getattr(self, '_' + e.of.kind)(e.of, wish); t = plain(t)
             # A Shared reads as what it holds, unless it is asked for itself.
-            if shared(t) and wish is not None and not shared(wish) and not isinstance(wish, Var): inside = self.follow(Place(t, None, (), False, '', lent)).type; return Ref(False, inside), [Loan(Local('', t, False, 1 << 30), (), False), *lent]
+            if shared(t) and wish is not None and not shared(wish) and not isinstance(wish, Var): inside = self.follow(Place(t, None, (), False, '', lent)).type; return Ref(False, inside), [Loan(Local('', t, False, 1 << 30, list(lent)), (), False), *lent]
             t, lent = self.agreed(e.of, t, lent, wish)
-            if not isinstance(plain(t), Ref): return Ref(False, t), [Loan(Local('', t, False, 1 << 30), (), False), *lent]
+            if not isinstance(plain(t), Ref): return Ref(False, t), [Loan(Local('', t, False, 1 << 30, list(lent)), (), False), *lent]
         p = self.place(e.of)
         # What is in a `Shared` only reads, but a name that holds one can be given another.
         whole = isinstance(want, Ref) and shared(want.of)

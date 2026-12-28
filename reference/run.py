@@ -40,7 +40,9 @@ def main():
     path = Path(sys.argv[1]); files = {str(p.relative_to(path.parent).with_suffix('')): p.read_text() for p in path.parent.rglob('*.sn')}
     def go():
         f = check.load(files, path.stem)
-        with check.within(path.stem): disprove(f)
+        with check.within(path.stem):
+            disprove(f)
+            if 'main' not in f.values: raise Refused('name.unknown', 'there is no main', (1, 1))
         s = system(sys.stdout.buffer.write, sys.stderr.buffer.write, sys.stdin.buffer.read)
         return at(Runner(w := World(), f).call(w.of(f, 'main'), [('', s)]))
     try: code = deep(go)

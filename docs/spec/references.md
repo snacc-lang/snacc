@@ -43,6 +43,10 @@ A function whose first parameter is a `&var` ends in `!`, with or without a dot.
 1. **While a `&x` is alive, `x` cannot change or move. While a `&var x` is alive, `x` cannot be used at all.** Different parts, like `s.a` and `s.b`, do not disturb each other.
 2. **A reference cannot outlive what it points at.** A reference returned by a function may point at anything it was given a reference to, so all of that stays lent.
 
+What a call is given may end up in anything else it is given to change. After `h.set!(&a)` the name `h` holds a reference to `a`, unless nothing in the type of `h` can hold one. The same goes for every name that `h` has a `&var` to. An `any`, a function and a type parameter can always hold a reference.
+
+What a round of a loop lends to a name outside is still lent in the next round.
+
 A reference lives as long as the name that holds it. One that no name holds ends with its line.
 
 Rule 1 holds inside one expression too. Things happen from left to right, and what was already looked at stays as it is until the whole expression is done:

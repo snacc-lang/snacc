@@ -50,14 +50,14 @@ class Calls:
         second = (self.module(e.of.of) if e.of.kind == 'part' else self.file).kind(name)
         if second and second.shape == 'alias' and second.members['='].args: self.agree(t, second.members['='], e)
         if isinstance(want, Named) and want.decl is d: self.same(t, want) if not holds(want, lambda x: isinstance(x, Any)) else [self.same(a, b) for a, b in zip(t.args, want.args)]
-        lent = self.arguments(names, [replace(x, by) for x in types], e.items, e); d.home.wish(self, d, by, e); self.settle()
+        lent = self.arguments(names, [replace(x, by) for x in types], e.items, e, called=False); d.home.wish(self, d, by, e); self.settle()
         return t, lent
 
     def _shared(self, e):
         if len(e.items) != 1: self.refuse('call.count', 'Shared takes one value', e)
         t, lent = self.use(e.items[0][1]); return Named(SHARED, (t,)), lent
 
-    def arguments(self, names, types, items, e, lender=None):
+    def arguments(self, names, types, items, e, called=True):
         """Checks what is passed and gives the loans that come along."""
         if len(items) != len(types):
             for n, x in items:
@@ -70,11 +70,9 @@ class Calls:
                 i = names.index(n)
             if i in seen: self.refuse('group.twice', f'{names[i]} is given twice', x)
             seen.add(i); t, lent = self.use(x, types[i])
+            if called: self.mix(loans, lent, x); self.stir(t, lent, x)
             loans = self.waits(loans, lent, x)
         self.pop()
-        for i, (n, x) in enumerate(items):
-            t = plain(types[names.index(n) if n else i])
-            if isinstance(t, Ref) and t.var and keeps(t.of) and x.kind == 'lend' and self.is_place(x.of): self.keep(self.place(x.of), [l for l in loans if l.root is not self.place(x.of).root], x)
         return loans
 
     def _call(self, e, want):
@@ -107,7 +105,7 @@ class Calls:
         p = self.place(f.of); t = plain(p.type)
         if f.name == 'copy' and not e.items:
             if single(bare(t)): self.refuse('type.copy', f'{show(bare(t))} cannot be copied: {why_single(bare(t))}', f)
-            self.access(p, 'read', f); return bare(t), list(p.lent) if keeps(bare(t)) else []
+            self.access(p, 'read', f); return bare(t), self.inside(self.follow(p), p.lent) if keeps(bare(t)) else []
         q = self.follow(p); t = plain(q.type); part = self.part_type(t, f.name)
         if part:
             if not isinstance(plain(part), Fun): self.refuse('call.function', f'{f.name} is not a function', e)
@@ -122,12 +120,15 @@ class Calls:
             if self.is_place(f.of): self.use(f.of, t if not isinstance(plain(p.type), Ref) else None) if not isinstance(plain(p.type), Ref) else self.refuse('move.part', 'this takes the value, and here is only a reference', f) if moves(t) else None
             if self.is_place(f.of):
                 for old in lent: self.clash(old, q.root, q.path, 'move' if moves(t) else 'read', f)
+            self.mix(lent, p.lent, f); self.stir(t, p.lent, f)
             return sig.gives, lent + list(p.lent) if keeps(sig.gives) else []
         if m.how == '&var' and q.root is None: self.refuse('grammar.place', 'only a name, or a part of one, can be changed', f)
         mine = self.lend(q, m.how == '&var', f)
         for old in lent:
-            for new in mine: self.clash(old, new.root, new.path, m.how, f)
-        if m.how == '&var' and keeps(t): self.keep(q, lent, f)
+            for new in mine: self.clash(old, new.root, new.path, '&var' if new.var else '&', f)
+        # What core does with a list is known: an item goes into it, and nothing else happens.
+        if not isinstance(t, Named) or t.decl.home: self.mix(lent, mine, f); self.stir(t, mine, f)
+        elif m.how == '&var': self.keep(q, lent, f)
         return sig.gives, lent + mine if keeps(sig.gives) else []
 
     def _pass(self, e, _):

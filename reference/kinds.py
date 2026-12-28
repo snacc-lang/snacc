@@ -107,4 +107,4 @@ def single(t):
     """Whether there can only be one of it: a `&var` is inside, or may be for all that is known. Behind a `Shared` a `&var` only reads."""
     return holds(t, lambda x: isinstance(x, Ref) and x.var or isinstance(x, Rigid) and not (x.bound and 'copy' in x.bound.members), stop=lambda x: isinstance(x, Named) and x.decl is SHARED)
 def why_single(t): return 'its bound has no copy' if isinstance(t, Rigid) else 'there is a &var inside, and that has one owner'
-def keeps(t): return holds(t, lambda x: isinstance(x, (Ref, Fun, Var)))
+def keeps(t): return holds(t, lambda x: isinstance(x, (Ref, Fun, Any, Rigid, Var)))

@@ -128,11 +128,17 @@ class Blocks:
                     if not m or m.how != '&var' or m.type.params or not isinstance(gives, Named) or gives.decl is not self.file.core.kind('Option'): self.refuse('type.mismatch', f'{show(t)} cannot be looped over', v)
                     if v.kind == 'lend' or self.is_place(v) and isinstance(plain(self.place(v).type), Ref): lent = self.lend(p, True, v)
                     elif self.is_place(v): _, lent = self.use(v)
-                    self.hidden(lent); item = gives.args[0]
+                    self.stir(t, lent, v); self.hidden(lent); item = gives.args[0]
                 self.name(line.name, item, line.name_at, lent=lent if keeps(item) and t != Text else ())
             state['before'] = dict(self.moved)
         elif line.test: self.test(line.test)
-        after = dict(self.moved); self.loops.append(state); t, _ = self.block(line.body, UNIT); self.loops.pop()
+        after = dict(self.moved); held = self.held(depth); self.loops.append(state); t, _ = self.block(line.body, UNIT)
+        # What a round lent is still lent in the next one, so the body has to be right with that too.
+        while (now := self.held(depth)) > held:
+            held = now; self.moved = dict(state['before']); self.placed.clear()
+            if line.kind == 'loop' and line.test: self.test(line.test)
+            after = dict(self.moved); t, _ = self.block(line.body, UNIT)
+        self.loops.pop()
         if not isinstance(plain(t), Never): self.round(state)
         self.moved = after
         for b in state['breaks']: self.moved.update({k: v for k, v in b.items() if k.depth <= depth})
