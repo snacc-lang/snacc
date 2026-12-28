@@ -19,7 +19,7 @@ _allocate = (count: Int) -> Int {
 _free = (at: Int, count: Int) {
     if raw.word(at - 8) != 7777 or raw.word(at - 16) != count { _end("memory was given back wrongly", "guard") }
     raw.put(at - 8, 0)
-    loop i in 0..count / 8 { raw.put(at + i * 8, 0x5D5D5D5D5D5D5D5D) }
+    for i in 0..count / 8 { raw.put(at + i * 8, 0x5D5D5D5D5D5D5D5D) }
     raw.put(raw.heap() + 1016, raw.word(raw.heap() + 1016) - count - 1)
 }
 '''
@@ -36,7 +36,7 @@ SECONDS = 20
 PICK = '''
 asked_number = (digits: List(Byte)) -> Int {
     var n = 0
-    loop c in digits { n := n * 10 + (c - '0').int() }
+    for c in digits { n := n * 10 + (c - '0').int() }
     n
 }
 '''
@@ -151,7 +151,7 @@ def printed(program, c):
 
 GROWS = """main = (system: System) -> Int {
     var last = ["", ""]
-    loop i in 0..3000000 {
+    for i in 0..3000000 {
         t = "number {i}"
         last := [t, "{t}{t}"]
     }
@@ -215,14 +215,14 @@ def placed(compiler):
 
 HUNGRY = """main = () {
     var all: List(Int) = []
-    loop { all.push!(1) }
+    while True { all.push!(1) }
 }
 """
 def hungry(compiler):
     """Memory that runs out says where it was asked for."""
     def run(p):
         r = subprocess.run(['prlimit', f'--as={64 << 20}', p], capture_output=True, timeout=SECONDS)
-        if r.returncode != 101 or r.stderr != b'stopped: there is no memory left [memory]\n  main.sn:3:21 in main\n': return f'ends with {r.returncode}: {r.stderr!r}'
+        if r.returncode != 101 or r.stderr != b'stopped: there is no memory left [memory]\n  main.sn:3:27 in main\n': return f'ends with {r.returncode}: {r.stderr!r}'
     return built(compiler, {'main': HUNGRY}, run)
 
 

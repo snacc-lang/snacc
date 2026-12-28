@@ -23,8 +23,8 @@ def lending():
 def moving():
     """A list used after each way of giving it away or lending it."""
     take = {'a definition': 'b = {x}', 'a change': 'other := {x}', 'an argument': '_ = eat({x})', 'a list': 'b = [{x}]', 'a group': 'b = ({x}, 1)', 'a type': 'b = Box({x})', 'taking apart': '(p, q) = ({x}, 1)'}
-    keep = {'copying': 'b = {x}.copy()', 'lending': '_ = size(&{x})', 'a call with a dot': '_ = {x}.size()', 'comparing': '_ = {x} == {x}', 'looping': 'loop i in {x} { _ = i }'}
-    shapes = {'': '{0}', 'in an if': 'if yes {{ {0} }}', 'in both branches': 'if yes {{ {0} }} else {{ {0} }}', 'in a loop': 'loop i in 0..2 {{ _ = i, {0} }}', 'then leaving': 'if yes {{ {0}, return 5 }}', 'then a new value': '{0}\n    x := [4]'}
+    keep = {'copying': 'b = {x}.copy()', 'lending': '_ = size(&{x})', 'a call with a dot': '_ = {x}.size()', 'comparing': '_ = {x} == {x}', 'looping': 'for i in {x} { _ = i }'}
+    shapes = {'': '{0}', 'in an if': 'if yes {{ {0} }}', 'in both branches': 'if yes {{ {0} }} else {{ {0} }}', 'in a loop': 'for i in 0..2 {{ _ = i, {0} }}', 'then leaving': 'if yes {{ {0}, return 5 }}', 'then a new value': '{0}\n    x := [4]'}
     pre = 'Box = (items: List(Int))\neat = (x: List(Int)) -> Int { x.size() }\nsize = (x: &List(Int)) -> Int { x.size() }\n'
     for (n, act), (s, shape) in itertools.product({**take, **keep}.items(), shapes.items()):
         gone = n in take; act = act.replace('{x}', 'x').replace('i in', 'j in').replace('_ = i', '_ = j') if n == 'looping' else act.replace('{x}', 'x')

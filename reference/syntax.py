@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from parse import Parser
 from parse.tree import Refused
 
-KEYWORDS = {'var', 'if', 'else', 'loop', 'break', 'continue', 'return', 'is', 'in', 'and', 'or', 'not', 'use', 'rule', 'interface', 'any', 'test'}
+KEYWORDS = {'var', 'if', 'else', 'for', 'while', 'break', 'continue', 'return', 'is', 'in', 'and', 'or', 'not', 'use', 'rule', 'interface', 'any', 'test'}
 SYMBOLS = [':=', '->', '=>', '==', '!=', '<=', '>=', '..', '=', ':', '|', '.', '?', '<', '>', '+', '-', '*', '/', '%',
            '&', '(', ')', '[', ']', '{', '}', ',']
 # A line that ends in one of these goes on.

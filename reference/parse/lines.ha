@@ -24,7 +24,8 @@ fn line(p: *parser) (*tree::node | tree::refused) = {
 		return tree::new(t, tree::variable { name = name, type_ = type_, value = expr(p)? });
 	};
 	if (now(p).kind == lex::kind::IF) return condition_line(p);
-	if (eat(p, lex::kind::LOOP)) return loop_line(p, t);
+	if (eat(p, lex::kind::FOR)) return for_line(p, t);
+	if (eat(p, lex::kind::WHILE)) return while_line(p, t);
 	let left = expr(p)?;
 	if (at(p, lex::kind::BAR)) {
 		return refuse(p, tree::code::GRAMMAR_EXPECTED, "| joins patterns inside is, or alternatives of a type");
@@ -53,18 +54,24 @@ fn line(p: *parser) (*tree::node | tree::refused) = {
 	return tree::new(t, tree::define { left = left, type_ = type_, value = value, otherwise = otherwise });
 };
 
-fn loop_line(p: *parser, t: tree::place) (*tree::node | tree::refused) = {
-	let test: nullable *tree::node = null;
-	if (!at(p, lex::kind::OPEN_BLOCK)) {
-		const read = condition(p)?;
-		if (eat(p, lex::kind::IN)) {
-			const left = pattern_of(read)?;
-			const over = condition(p)?;
-			return tree::new(t, tree::each { left = left, over = over, body = block(p)? });
-		};
-		test = read;
+fn for_line(p: *parser, t: tree::place) (*tree::node | tree::refused) = {
+	const named = condition(p)?;
+	if (!at(p, lex::kind::IN)) return refuse(p, tree::code::GRAMMAR_EXPECTED, "for goes through something");
+	const left = pattern_of(named)?;
+	next(p);
+	const over = condition(p)?;
+	return tree::new(t, tree::each { left = left, over = over, body = block(p)? });
+};
+
+// Only a break ends `while True`, so it is a loop without a test.
+fn while_line(p: *parser, t: tree::place) (*tree::node | tree::refused) = {
+	const test = condition(p)?;
+	if (at(p, lex::kind::IN)) return refuse(p, tree::code::GRAMMAR_EXPECTED, "while takes a condition");
+	const endless = match (test.kind) {
+	case let k: tree::capital => yield k.name == "True";
+	case => yield false;
 	};
-	return tree::new(t, tree::loop { test = test, body = block(p)? });
+	return tree::new(t, tree::loop { test = if (endless) null else test, body = block(p)? });
 };
 
 fn condition(p: *parser) (*tree::node | tree::refused) = {

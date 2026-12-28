@@ -14,7 +14,7 @@ A value moves out of a whole name only, never out of a part or an item: use `cop
 ```
 sum = (xs: &List(Int)) -> Int {
     var total = 0
-    loop x in xs { total := total + x }
+    for x in xs { total := total + x }
     total
 }
 
@@ -38,7 +38,7 @@ A function whose first parameter is a `&var` ends in `!`, with or without a dot.
 - **A `&var` stands alone.** It is a parameter, a name or a result, never a part, an item or a `T`. So every value can be copied, and no copy is a second way to change something.
 
 ## Looking inside
-`=` takes a value, also with a pattern on its left: `Pair(a, b) = pair` takes the pair apart. `is` and `loop` only look. When they look inside something that stays where it is, a part that would move becomes a reference to that part. Copied parts are copied. Looking inside `&var x` gives a `&var` reference to every part, so `loop x in &var xs { x := x + 1 }` changes the items.
+`=` takes a value, also with a pattern on its left: `Pair(a, b) = pair` takes the pair apart. `is` and `for` only look. When they look inside something that stays where it is, a part that would move becomes a reference to that part. Copied parts are copied. Looking inside `&var x` gives a `&var` reference to every part, so `for x in &var xs { x := x + 1 }` changes the items.
 
 ## The three rules
 1. **While a `&x` is alive, `x` cannot change or move. While a `&var x` is alive, `x` cannot be used at all.** Different parts, like `s.a` and `s.b`, do not disturb each other.

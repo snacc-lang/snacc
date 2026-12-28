@@ -8,7 +8,7 @@ Draft 2. The compiler in `compiler/` is written in it and compiles itself. `refe
 | [text](text.md) | Names, casing, lines, symbols, keywords, operators, grammar |
 | [values](values.md) | Definitions, variables, numbers, text, lists, groups |
 | [types](types.md) | Records, alternatives, functions on types, interfaces, type parameters |
-| [control](control.md) | Blocks, arms, `if`, `is`, `loop`, leaving, `?` |
+| [control](control.md) | Blocks, arms, `if`, `is`, `for`, `while`, leaving, `?` |
 | [functions](functions.md) | Functions, calls, `!`, surrounding names, the outside world |
 | [references](references.md) | Moving, copying, `&`, `&var`, `Shared` |
 | [testing](testing.md) | `test`, claims, what a failed one says |
@@ -38,7 +38,7 @@ number = (source: Text, from: Int) -> Option((value: Int, stop: Int)) {
 
     var value = 0
     var at = from
-    loop source.get(at) is Some(c) and digit(c) {
+    while source.get(at) is Some(c) and digit(c) {
         value := value * 10 + (c - '0').int()
         at := at + 1
     }

@@ -8,7 +8,7 @@ def leaving():
     inner = {'arm return': 'x == {k} => return log + 1000', 'if return': 'if x == {k} {{ return log + 1000 }}', 'arm break': 'x == {k} => break', 'if break': 'if x == {k} {{ break }}',
              'arm continue': 'x == {k} => continue', 'if continue': 'if x == {k} {{ continue }}', 'choice break': 'x is {{ {k} => break, _ => () }}', 'choice continue': 'x is {{ {k} => continue, _ => () }}',
              'choice return': 'x is {{ {k} => return log + 1000, _ => () }}', 'else break': 'if x != {k} {{ }} else {{ break }}', 'block continue': '{{ x == {k} => continue }}', 'nothing': 'if x == {k} {{ }}'}
-    heads = {'range': 'loop x in 0..5', 'list': 'loop x in [0, 1, 2, 3, 4]', 'condition': 'var i = -1\n    loop i < 4', 'forever': 'var i = -1\n    loop'}
+    heads = {'range': 'for x in 0..5', 'list': 'for x in [0, 1, 2, 3, 4]', 'condition': 'var i = -1\n    while i < 4', 'forever': 'var i = -1\n    while True'}
     for (h, head), (n, line), k in itertools.product(heads.items(), inner.items(), range(-1, 6)):
         start = {'condition': 'i := i + 1\n        x = i', 'forever': 'i >= 4 => break\n        i := i + 1\n        x = i'}.get(h, '')
         log = 0; out = None

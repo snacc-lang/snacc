@@ -58,7 +58,7 @@ class Wild:
                         e[n] = i; got = fa(e)
                         if got == 'break': break
                         if isinstance(got, tuple): return got
-                out.append((f'loop {n} in 0..{times} {{\n{a}\n}}', go))
+                out.append((f'for {n} in 0..{times} {{\n{a}\n}}', go))
             else:
                 c, fc = self.truth(names, 1); how = r.choice(['return'] + ['break', 'continue'] * loop); t, f = self.number(names, 1)
                 out.append((f'{c} => {how}{" " + t if how == "return" else ""}', lambda e, fc=fc, how=how, f=f: (('return', f(e)) if how == 'return' else how) if fc(e) else None))
@@ -80,7 +80,7 @@ pick = (p: (Int, Int)) -> Int { (a, b) = p, bits.subtract(b, a) }
 bump! = (n: &var Int, by: Int) { n := bits.add(bits.multiply(n, 3), by) }
 xs_sum = (xs: &List(Int)) -> Int {
     var out = 0
-    loop x in xs { out := bits.add(out, x) }
+    for x in xs { out := bits.add(out, x) }
     out
 }
 '''

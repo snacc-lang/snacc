@@ -73,7 +73,7 @@ fn evaluate(digits: []rune, base: u64) (u64 | overflow | void) = {
 type keyword = (str, kind);
 
 const keywords: [_]keyword = [
-	("var", kind::VAR), ("if", kind::IF), ("else", kind::ELSE), ("loop", kind::LOOP), ("break", kind::BREAK),
+	("var", kind::VAR), ("if", kind::IF), ("else", kind::ELSE), ("for", kind::FOR), ("while", kind::WHILE), ("break", kind::BREAK),
 	("continue", kind::CONTINUE), ("return", kind::RETURN), ("is", kind::IS), ("in", kind::IN), ("and", kind::AND),
 	("or", kind::OR), ("not", kind::NOT), ("use", kind::USE), ("rule", kind::RULE), ("interface", kind::INTERFACE),
 	("any", kind::ANY), ("test", kind::TEST), ("_", kind::BLANK), ("self", kind::SELF),

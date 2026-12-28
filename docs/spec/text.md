@@ -37,7 +37,7 @@ Casing is checked by the compiler.
 | `?` | or leave the function with the failure |
 
 ## Keywords
-`var` `if` `else` `loop` `break` `continue` `return` `is` `in` `and` `or` `not` `use` `rule` `interface` `any` `test`
+`var` `if` `else` `for` `while` `break` `continue` `return` `is` `in` `and` `or` `not` `use` `rule` `interface` `any` `test`
 
 There are 17.
 
@@ -80,9 +80,10 @@ line        = "var" name (":" type)? "=" expr
             | pattern (":" type)? "=" expr ("else" "=>" expr)?
             | place ":=" expr
             | expr "=>" expr
-            | if | loop | expr
+            | if | for | while | expr
 if          = "if" expr block ("else" (if | block))?
-loop        = "loop" ((name "in")? expr)? block
+for         = "for" pattern "in" expr block
+while       = "while" expr block
 place       = name ("." name | "[" expr "]")*
 
 expr        = "return" expr? | "break" | "continue" | either
@@ -111,6 +112,6 @@ types       = "(" ((name ":")? type),* ")"
 alternative = Name types?
 ```
 
-- After `if` and `loop`, a `{` always opens the body. A condition that needs a block goes in parentheses.
+- After `if`, `for ... in` and `while`, a `{` always opens the body. A condition that needs a block goes in parentheses.
 - A `(` opens a function when it holds a `:` or `self` first, or when it is `()` followed by `->` or `{`.
 - A group with one unnamed part is that part: `(a + b)` is `a + b`.

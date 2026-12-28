@@ -60,8 +60,8 @@ export fn poisoned(all: source::files) (source::files | failed) = {
 		case ruin::NEVER => void;
 		};
 	};
-	const each = "loop i in 0..code.kinds.size() { encode!(code, code.kinds[i], code.values[i], short[i], turned[i]) }";
-	const ruined = strings::concat(strings::sub(each, 0, len(each) - 2), ", loop c in ruin(code.kinds[i]) { code.image.push!(c) } }")!;
+	const each = "for i in 0..code.kinds.size() { encode!(code, code.kinds[i], code.values[i], short[i], turned[i]) }";
+	const ruined = strings::concat(strings::sub(each, 0, len(each) - 2), ", for c in ruin(code.kinds[i]) { code.image.push!(c) } }")!;
 	// The ruin follows the value, so the layout has to count it, and a short jump has to reach over it.
 	let image = source::get(all, "x86/image") as str;
 	image = replaced(image, each, ruined)?;

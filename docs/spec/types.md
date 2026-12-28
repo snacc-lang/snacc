@@ -69,7 +69,7 @@ larger(T: Area) = (a: T, b: T) -> T { a.area() > b.area() => a, b }
 // Different types together, decided when running.
 total = (shapes: &List(any Area)) -> Int {
     var sum = 0
-    loop s in shapes { sum := sum + s.area() }
+    for s in shapes { sum := sum + s.area() }
     sum
 }
 ```

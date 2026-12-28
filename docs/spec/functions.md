@@ -25,7 +25,7 @@ above = (xs: &List(Int), limit: Int) -> Int { count_if(xs, (x: Int) -> Bool { x 
 
 count_if = (xs: &List(Int), keep: (Int) -> Bool) -> Int {
     var n = 0
-    loop x in xs { if keep(x) { n := n + 1 } }
+    for x in xs { if keep(x) { n := n + 1 } }
     n
 }
 ```

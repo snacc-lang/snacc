@@ -7,7 +7,7 @@ It also searches its own machine code for cheaper instructions, proves that they
 ```
 main = (system: System) {
     var total = 0
-    loop n in 1..11 { total := total + n * n }
+    for n in 1..11 { total := total + n * n }
     system.out.print("the squares add up to {total}\n")
 }
 ```

@@ -10,7 +10,7 @@ use strings;
 def LOOPS = 6z;
 
 def WRITE = "    system.out.write(&generator.code.image)\n";
-def PRINT = "    loop k in 0..generator.code.kinds.size() { system.out.print(\"{generator.code.kinds[k]} {generator.code.values[k]} \") }\n";
+def PRINT = "    for k in 0..generator.code.kinds.size() { system.out.print(\"{generator.code.kinds[k]} {generator.code.values[k]} \") }\n";
 
 fn parsed(out: *[]learned::op, raw: []u8) (void | broken) = {
 	const text = strings::fromutf8_unsafe(raw);

@@ -41,7 +41,7 @@ clamp = (n: Int) -> Int {
 An `if` has no value. Values are chosen with arms.
 
 ## `is` looks inside a value
-`value is pattern` is true when the shape fits. The new names can be used where the test is known to be true: later in the same `and`, after `=>`, and in the body of the `if` or `loop`. They do not come out of `not`, `or` or parentheses.
+`value is pattern` is true when the shape fits. The new names can be used where the test is known to be true: later in the same `and`, after `=>`, and in the body of the `if` or `while`. They do not come out of `not`, `or` or parentheses.
 
 With a block, `is` chooses. Choices are tried from the top and must cover every case.
 
@@ -69,13 +69,13 @@ first_or_zero = (xs: &List(Int)) -> Int {
 }
 ```
 
-## `loop` repeats
+## `for` and `while` repeat
 ```
 count = (n: Int) -> Int {
     var sum = 0
-    loop i in 0..n { sum := sum + i }
-    loop sum > 100 { sum := sum - 100 }
-    loop {
+    for i in 0..n { sum := sum + i }
+    while sum > 100 { sum := sum - 100 }
+    while True {
         sum % 7 == 0 => break
         sum := sum + 1
     }
@@ -83,10 +83,12 @@ count = (n: Int) -> Int {
 }
 ```
 
-`loop x in y` goes through a list, a text, a range, or any value with `next!: (&var self) -> Option(T)`. Its left side is like that of `=`, so `loop (a, b) in pairs` takes each item apart. The pattern has to fit every item: a loop skips nothing. `break` ends the innermost loop and `continue` starts its next round. A loop has no value.
+**`for` goes through something, `while` goes on as long as its condition holds.**
+
+`for x in y` goes through a list, a text, a range, or any value with `next!: (&var self) -> Option(T)`. Its left side is like that of `=`, so `for (a, b) in pairs` takes each item apart. The pattern has to fit every item: a loop skips nothing. `break` ends the innermost loop and `continue` starts its next round. A loop has no value.
 
 ## Leaving
-`return value`, `break` and `continue` can stand wherever a value can, because nothing is ever done with it. A line after one of them in the same block is refused. A `loop` without a condition and without a `break` never ends either, so it can close a function that returns from inside it.
+`return value`, `break` and `continue` can stand wherever a value can, because nothing is ever done with it. A line after one of them in the same block is refused. `while True` without a `break` never ends either, so it can close a function that returns from inside it. Only the word `True` itself counts, no other condition that happens to hold.
 
 A function that never comes back gives `Never`, and a call of it can stand wherever a value can too:
 

@@ -173,7 +173,7 @@ def generation(tool, table, name):
 def stream(tool):
     """The instructions of the compiler and of the programs in bench/ with their values, before any rule."""
     old = '    system.out.write(&generator.code.image)\n'; assert FILES['main'].count(old) == 1
-    main = FILES['main'].replace(old, '    loop k in 0..generator.code.kinds.size() { system.out.print("{generator.code.kinds[k]} {generator.code.values[k]} ") }\n')
+    main = FILES['main'].replace(old, '    for k in 0..generator.code.kinds.size() { system.out.print("{generator.code.kinds[k]} {generator.code.values[k]} ") }\n')
     dump = compile(tool, source(Table({}), main), 'dump'); out = []
     for given, times in ((PLAIN, 1), *((native.bundle({'main': p.read_text()}), LOOPS) for p in sorted((ROOT / 'bench').glob('*.sn')))):
         raw = subprocess.run([dump], input=given, capture_output=True, check=True).stdout.split()

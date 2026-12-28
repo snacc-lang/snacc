@@ -9,7 +9,7 @@ export type kind = enum {
 	LESS, MORE, PLUS, MINUS, STAR, SLASH, PERCENT, AMPERSAND, OPEN_GROUP, CLOSE_GROUP, OPEN_LIST,
 	CLOSE_LIST, OPEN_BLOCK, CLOSE_BLOCK, COMMA,
 
-	VAR, IF, ELSE, LOOP, BREAK, CONTINUE, RETURN, IS, IN, AND, OR, NOT, USE, RULE, INTERFACE, ANY, TEST,
+	VAR, IF, ELSE, FOR, WHILE, BREAK, CONTINUE, RETURN, IS, IN, AND, OR, NOT, USE, RULE, INTERFACE, ANY, TEST,
 };
 
 export type token = struct {
@@ -29,7 +29,7 @@ const names: [_]str = [
 	"<", ">", "+", "-", "*", "/", "%", "&", "(", ")", "[",
 	"]", "{", "}", ",",
 
-	"var", "if", "else", "loop", "break", "continue", "return", "is", "in", "and", "or", "not", "use", "rule", "interface", "any", "test",
+	"var", "if", "else", "for", "while", "break", "continue", "return", "is", "in", "and", "or", "not", "use", "rule", "interface", "any", "test",
 ];
 
 export fn written(k: kind) str = names[k: int];

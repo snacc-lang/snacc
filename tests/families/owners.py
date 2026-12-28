@@ -15,7 +15,7 @@ spill = (b: Box) -> List(Text) {
         }
         Both(a, b2) => {
             var out = spill(a.copy())
-            loop t in spill(b2.copy()) { out.push!(t) }
+            for t in spill(b2.copy()) { out.push!(t) }
             out
         }
         Empty => []
@@ -25,7 +25,7 @@ first = (xs: List(Text)) -> Option(Text) { xs.get(0) }
 add! = (xs: &var List(Text), t: Text) { xs.push!(t) }
 whole = (xs: &List(Text)) -> Text {
     var out = ""
-    loop x in xs { out := "{out}{x};" }
+    for x in xs { out := "{out}{x};" }
     out
 }
 """
@@ -81,7 +81,7 @@ whole = (xs: &List(Text)) -> Text {
                         v[x] = one; got = fa(v)
                         if got == 'break': break
                         if isinstance(got, tuple): return got
-                out.append((f'loop {x} in ({l}) {{\n{a}\n}}', go))
+                out.append((f'for {x} in ({l}) {{\n{a}\n}}', go))
             else:
                 n = r.choice(ls); how = r.choice(['return'] + ['break', 'continue'] * loop); t, f = self.text(e); s = r.randint(1, 4)
                 out.append((f'{n}.size() == {s} => {how}{f" Some({t})" if how == "return" else ""}', lambda v, n=n, s=s, how=how, f=f: (('return', f(v)) if how == 'return' else how) if len(v[n]) == s else None))

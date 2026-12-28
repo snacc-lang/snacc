@@ -13,12 +13,16 @@ class Lines:
             name = self.need('small').value; type = self.type() if self.eat(':') else None
             self.need('='); return Node('variable', t.at, dict(name=name, type=type, value=self.expr()))
         if t.kind == 'if': return self.if_()
-        if self.eat('loop'):
-            test = None if self.now.kind == '{' else self.condition()
-            if test and self.eat('in'):
-                left = self.pattern_of(test); over = self.condition()
-                return Node('each', t.at, dict(left=left, over=over, body=self.block()))
-            return Node('loop', t.at, dict(test=test, body=self.block()))
+        if self.eat('for'):
+            left = self.condition(); self.now.kind == 'in' or self.refuse('grammar.expected', 'for goes through something')
+            left = self.pattern_of(left); self.next(); over = self.condition()
+            return Node('each', t.at, dict(left=left, over=over, body=self.block()))
+        if self.eat('while'):
+            test = self.condition()
+            if self.now.kind == 'in': self.refuse('grammar.expected', 'while takes a condition')
+            # Only a break ends `while True`, so it is a loop without a test.
+            endless = test.kind == 'kind' and test.name == 'True'
+            return Node('loop', t.at, dict(test=None if endless else test, body=self.block()))
         left = self.expr()
         if self.now.kind == '|': left = self.joined(left)
         if self.eat('=>'): return Node('arm', t.at, dict(test=left, value=self.expr()))
