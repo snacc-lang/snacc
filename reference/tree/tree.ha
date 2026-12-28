@@ -26,8 +26,8 @@ export type node = struct {
 
 // An item of a call, a group or a shape. Without a name it is "".
 export type item = struct { name: str, value: *node };
-// A type parameter and the interface it is bound to, or "".
-export type bound = struct { name: str, by: str };
+// A type parameter and the interfaces it is bound to.
+export type bound = struct { name: str, by: []*node };
 export type how = enum { VALUE, READS, CHANGES };
 
 // Expressions.

@@ -60,5 +60,13 @@ class Files:
 
     def params_of(self):
         if not self.eat('('): return []
-        def one(): t = self.need('big'); return t.value, self.need('big').value if self.eat(':') else None
+        def bound():
+            if self.now.kind not in ('big', 'small'): self.refuse('grammar.type', f'an interface is needed here, found {self.found()}')
+            return self.single()
+        def one():
+            t = self.need('big'); bounds = []
+            if self.eat(':'):
+                bounds.append(bound())
+                while self.eat('+'): bounds.append(bound())
+            return t.value, bounds
         return self.many(')', one)

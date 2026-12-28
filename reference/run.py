@@ -9,13 +9,14 @@ from walk.system import System
 from walk.values import Byte, Exit, Stop, at, show
 
 
+STACK = 512 << 20
 def deep(work):
     """Run with a stack deep enough for recursive programs."""
     box = {}
     def go():
         try: box['value'] = work()
         except BaseException as e: box['error'] = e
-    sys.setrecursionlimit(200_000); threading.stack_size(512 << 20)
+    sys.setrecursionlimit(200_000); threading.stack_size(STACK)
     t = threading.Thread(target=go); t.start(); t.join()
     if 'error' in box: raise box['error']
     return box['value']

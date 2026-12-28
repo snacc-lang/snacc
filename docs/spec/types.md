@@ -77,7 +77,7 @@ They are never passed: a call works them out from its values and from what is ex
 Each choice of types is a copy of its own, so no function or type may use itself with ever larger types, even if nothing uses it: `grow(T)` cannot call `grow([x])`, and `Nest(T) = End | More(Nest(List(T)))` is refused. The rule: draw an arrow from a type parameter to each parameter that is given a type with it inside, and call the arrow growing when that type is larger than the parameter alone. No cycle of arrows may have a growing one. Passing `T` on, swapping two parameters and a fixed type like `List(Int)` are all fine. In a type only what a value holds counts, not what a function type or an `any` names.
 
 ## Interfaces
-An interface names what a type can do. A type fits when it has those functions; nothing has to be declared. It is used in two ways: as a bound, `T: Area`, or as `any Area`.
+An interface names what a type can do. A type fits when it has those functions; nothing has to be declared. It is used in two ways: as a bound, `T: Area`, or as `any Area`. An interface can stand in another file, like every type: `T: shapes.Area`.
 
 ```
 Area = interface { area: (&self) -> Int }
@@ -98,6 +98,25 @@ total = (shapes: &List(any Area)) -> Int {
 
 `any Area` holds a value of any fitting type. A value becomes one where an `any` is expected. Inside an interface, `Self` is the fitting type. An interface that speaks of `Self` can only be a bound: behind `any` nobody knows which type stands there.
 
-Without a bound a function can move, keep, copy and point at a `T`, and nothing more: `twice(T) = (x: &T) -> (T, T) { (x.copy(), x.copy()) }`. A function that needs more names all of it in one interface: `Key = interface { less: (&self, &Self) -> Bool, text: (&self) -> Text }`.
+Without a bound a function can move, keep, copy and point at a `T`, and nothing more: `twice(T) = (x: &T) -> (T, T) { (x.copy(), x.copy()) }`. A bound says what else it can do, and `+` joins several:
+
+```
+largest(T: Ordered + Show) = (a: T, b: T) -> Text { a < b => b.text(), a.text() }
+```
+
+An interface can have type parameters, and a bound fills them in: `Source(Int)` gives numbers. A bound can also speak of the type parameters that stand before it. Then the call finds them out:
+
+```
+Source(T) = interface { next!: (&var self) -> Option(T) }
+
+collect(T, I: Source(T)) = (from: I) -> List(T) {
+    var rest = from
+    var out: List(T) = []
+    for x in &var rest { out.push!(x) }
+    out
+}
+```
+
+Two interfaces of one bound can name the same function. That is one function, since a type has every name once, so a type fits both or neither.
 
 There is no inheritance. To reuse a type, hold one as a part.

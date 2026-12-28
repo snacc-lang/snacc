@@ -85,9 +85,7 @@ class File:
             return Group(names if any(names) else (), tuple(part(x) for _, x in n.items))
         if k == 'arrow': return Fun(tuple(map(go, n.params)), self.gives(n.gives, of, self_type))
         if k == 'any_type':
-            t = self.type(n.of, of, self_type, bare=True)
-            if not isinstance(t, Named) or t.decl.shape != 'interface': raise Refused('type.mismatch', 'any needs an interface', n.at)
-            return Any(t.decl, t.args)
+            return self.face(n.of, of, self_type)
         if k != 'named_type': raise Refused('grammar.type', 'this cannot stand here', n.at)
         name, home = n.path[-1], self
         for step in n.path[:-1]:
@@ -110,16 +108,20 @@ class File:
 
     def wish(self, body, d, by, at):
         """What a type asks of its type parameters, asked where a value of it is made."""
-        for name, bound in d.node.of:
-            if bound: body.later(by[name], self.kind(bound), at)
-    def bounds(self, of, at):
+        for name, bounds in d.node.of:
+            for x in bounds: body.later(by[name], self.face(x, by), at)
+    def face(self, n, of, self_type=None):
+        """An interface with what it is asked for, as `any` of it."""
+        t = self.type(n, of, self_type, bare=True)
+        if not isinstance(t, Named) or t.decl.shape != 'interface': raise Refused('type.mismatch', 'this is not an interface', n.at)
+        if len(t.args) != len(t.decl.of): raise Refused('type.count', f'{t.decl.name} needs {len(t.decl.of)} type parameters', n.at)
+        return Any(t.decl, t.args)
+    def bounds(self, of, at, known={}, holding=()):
+        """Type parameters as types. A bound knows those that stand before it."""
         out = {}
-        for name, bound in of:
+        for name, bounds in of:
             if name in out or self.kind(name) or self.owner(name): raise Refused('name.twice', f'{name} is already defined', at)
-            d = bound and self.kind(bound)
-            if bound and (not d or d.node is None or d.node.kind != 'interface'): raise Refused('name.unknown', f'{bound} is not an interface here', at)
-            if d: d.home.fill(d)
-            out[name] = Rigid(name, d)
+            out[name] = Rigid(name, tuple(self.face(x, {**known, **out}) for x in bounds), name in holding)
         return out
 
     def fill(self, d, shallow=False):
@@ -127,7 +129,7 @@ class File:
         if d.ready or d.home is not self and d.home.fill(d, shallow) is None: return
         n = d.node
         if d.shape == 'plain':
-            d.of = [(x, None) for x, _ in n.of]
+            d.of = [(x, ()) for x, _ in n.of]
             t = n.type if n.kind == 'kind_of' else None
             d.shape = 'interface' if t is None else {'either': 'either', 'group_type': 'record'}.get(t.kind, 'alias')
             if d.shape == 'alias':
@@ -151,7 +153,7 @@ class File:
             if d.shape == 'interface':
                 if m.type.kind != 'arrow' or not m.type.params or m.type.params[0].kind != 'self_type': raise Refused('grammar.type', 'a function of an interface starts with self', m.at)
                 how = m.type.params[0].how; self.mark(m.name, how == '&var', m.at)
-                own = Rigid('Self', None)
+                own = Rigid('Self')
                 d.members[m.name] = Member(how, ('',) * (len(m.type.params) - 1), Fun(tuple(self.type(x, of, own) for x in m.type.params[1:]), self.gives(m.type.gives, of, own)))
             else:
                 if m.value.kind != 'function': raise Refused('grammar.file', 'a type holds only functions', m.at)
@@ -161,7 +163,7 @@ class File:
         if name.endswith('!') != changes: raise Refused('name.mark', 'a name ends in ! exactly when its first parameter is a &var', at)
 
     def member(self, m, of, me, block):
-        own = self.bounds(m.of, m.at)
+        own = self.bounds(m.of, m.at, of)
         for n in own:
             if n in of: raise Refused('name.twice', f'{n} is already a type parameter of the type', m.at)
         of = {**of, **own}; ps = m.value.params
@@ -203,7 +205,7 @@ class File:
         for home, node, decl, holding, at in todo:
             if (id(node), holding) in home.checked: continue
             home.checked.add((id(node), holding)); before = home.pending; home.pending = []; kept = [(n, dict(n.parts)) for n in nodes(node)]
-            of = {n: Rigid(n, r.bound, n in holding) for n, r in {**(home.bounds(decl.node.of, decl.node.at) if decl else {}), **home.bounds(node.of, node.at)}.items()}
+            of = home.bounds(decl.node.of, decl.node.at, {}, holding) if decl else {}; of = {**of, **home.bounds(node.of, node.at, of, holding)}
             me = whole(decl, of) if decl else None
             try: Body(home, of, me).function(node.value, home.signature(node.value, of, me), node.at)
             except Refused as e:
@@ -222,7 +224,7 @@ class File:
             t = self.type(Node('named_type', n.at, dict(path=n.path, items=None)), bare=True); d = t.decl
             if d.shape == 'interface': raise Refused('grammar.type', f'{d.name} is an interface', n.at)
             if len(n.of) != (0 if t.args else len(d.of)): raise Refused('type.count', f'{d.name} has other type parameters', n.at)
-            of = self.bounds(n.of, n.at); self.blocks.append((Block(d, n, [(x, None) for x in of], t if t.args else Named(d, tuple(of.values())), self), of))
+            of = self.bounds(n.of, n.at); self.blocks.append((Block(d, n, [(x, ()) for x in of], t if t.args else Named(d, tuple(of.values())), self), of))
     def add(self, own):
         """Reads the blocks for the types of this file, or those for others. A type has the first for everybody, the others are for whoever uses this file."""
         for block, of in self.blocks:
@@ -251,11 +253,11 @@ class File:
             if d.node.kind != 'kind_of' or d.shape == 'alias': continue
             of = self.bounds(d.node.of, d.node.at); me = Named(d, tuple(of.values()))
             for m in d.node.members:
-                own = {**of, **self.bounds(m.of, m.at)}
+                own = {**of, **self.bounds(m.of, m.at, of)}
                 self.function(graph, m, d, own, me, self.signature(m.value, own, me), m.at)
         for block, of in self.blocks:
             for m in block.node.members:
-                own = {**of, **self.bounds(m.of, m.at)}
+                own = {**of, **self.bounds(m.of, m.at, of)}
                 self.function(graph, m, block, own, block.me, self.signature(m.value, own, block.me), m.at)
         # A test is checked like a block of its file that nothing calls.
         for n in self.tree.items:

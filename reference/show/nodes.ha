@@ -197,19 +197,23 @@ fn node(n: *tree::node, depth: size) void = {
 		head(n, depth, "use"); path(x.path); end();
 	case let x: tree::kind_of =>
 		head(n, depth, "kind_of"); put(" ", x.name); bounds(x.of); end();
+		faces(x.of, d);
 		node(x.type_, d);
 		all(x.members, d);
 	case let x: tree::adds =>
 		head(n, depth, "adds"); path(x.path); bounds(x.of); end();
+		faces(x.of, d);
 		all(x.members, d);
 	case let x: tree::interface =>
 		head(n, depth, "interface"); put(" ", x.name); bounds(x.of); end();
+		faces(x.of, d);
 		all(x.members, d);
 	case let x: tree::member =>
 		head(n, depth, "member"); put(" ", x.name); end();
 		node(x.type_, d);
 	case let x: tree::named =>
 		head(n, depth, "named"); put(" ", x.name); bounds(x.of); end();
+		faces(x.of, d);
 		maybe(x.type_, d);
 		node(x.value, d);
 	};

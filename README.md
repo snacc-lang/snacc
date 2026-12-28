@@ -1,6 +1,6 @@
 # snacc
 
-A small language and its compiler, for x86-64 Linux. The compiler is written in snacc, compiles itself in about 0.1 s and fits in 457 KB (about 100 of them are there to explain what went wrong, yours or its own). No libc, no linker, no runtime to install. A hello world is about 2 KB.
+A small language and its compiler, for x86-64 Linux. The compiler is written in snacc, compiles itself in about 0.1 s and fits in 461 KB (about 100 of them are there to explain what went wrong, yours or its own). No libc, no linker, no runtime to install. A hello world is about 2 KB.
 
 It also searches its own machine code for cheaper instructions, proves that they do the same thing, and rebuilds itself with them (`search/`, if you're curious).
 

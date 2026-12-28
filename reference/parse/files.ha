@@ -108,15 +108,19 @@ fn named(p: *parser) (*tree::node | tree::refused) = {
 	return tree::new(t.at, tree::named { name = t.value as str, of = of, type_ = type_, value = expr(p)? });
 };
 
-// The type parameters of a definition, each with the interface it is bound to.
+// The type parameters of a definition, each with the interfaces it is bound to.
 fn params_of(p: *parser) ([]tree::bound | tree::refused) = {
 	let out: []tree::bound = [];
 	if (!eat(p, lex::kind::OPEN_GROUP)) return out;
 	const head = open_list(p);
 	for (more(p, lex::kind::CLOSE_GROUP)?) {
-		let one = tree::bound { name = word(p, lex::kind::BIG)?, by = "" };
+		let one = tree::bound { name = word(p, lex::kind::BIG)?, by = [] };
 		if (eat(p, lex::kind::COLON)) {
-			one.by = word(p, lex::kind::BIG)?;
+			for (true) {
+				if (!at(p, lex::kind::BIG) && !at(p, lex::kind::SMALL)) return refuse(p, tree::code::GRAMMAR_TYPE, "an interface is needed here");
+				append(one.by, single(p, false)?)!;
+				if (!eat(p, lex::kind::PLUS)) break;
+			};
 		};
 		append(out, one)!;
 		separator(p, lex::kind::CLOSE_GROUP)?;

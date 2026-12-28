@@ -71,7 +71,8 @@ test        = "test" text block
 adds        = (name ".")* Name params_of? members
 kind        = Name params_of? "=" (interface | type members?)
 named       = name params_of? (":" type)? "=" expr
-params_of   = "(" (Name (":" Name)?),* ")"
+params_of   = "(" (Name (":" bound ("+" bound)*)?),* ")"
+bound       = (name ".")* Name ("(" type,* ")")?
 members     = "{" named,* "}"
 interface   = "interface" "{" (name ":" type),* "}"
 

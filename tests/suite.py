@@ -1,5 +1,5 @@
 """Runs the snacc suite. Cases are described in tests/README.md. The judge is reference/ until the compiler can take over."""
-import contextlib, os, re, resource, sys, tempfile, time
+import contextlib, ctypes, os, re, resource, signal, sys, tempfile, time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -12,7 +12,11 @@ from check import Refused
 STEPS = 300_000
 # The whole suite stays under 8 GB, whatever a program does: this many processes with this much each. $WORKERS is for machines with more.
 WORKERS, MEMORY = int(os.environ.get('WORKERS') or min(8, os.cpu_count() or 1)), 1 << 30
-def limited(): resource.setrlimit(resource.RLIMIT_AS, (MEMORY, MEMORY))
+DIES_WITH_PARENT = 1    # PR_SET_PDEATHSIG of linux/prctl.h
+def limited():
+    """How a worker starts. A stack is only reserved, and the last one can still be there when the next is made, so both come on top of the memory."""
+    most = MEMORY + 2 * run.STACK; resource.setrlimit(resource.RLIMIT_AS, (most, most))
+    if ctypes.CDLL(None, use_errno=True).prctl(DIES_WITH_PARENT, signal.SIGKILL): raise OSError(ctypes.get_errno(), 'prctl')
 
 
 @dataclass

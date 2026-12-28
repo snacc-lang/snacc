@@ -40,7 +40,9 @@ class Agreement:
         t = plain(t); decl.home.fill(decl)
         if isinstance(t, Var): return self.refuse('type.unclear', 'say what type this is', at)
         by = {n: a for (n, _), a in zip(decl.of, args)}; by['Self'] = t
-        if isinstance(t, (Rigid, Any)) and (t.bound if isinstance(t, Rigid) else t.decl) is decl: return
+        # What is known to fit does, when it is for the same types.
+        for x in t.bounds if isinstance(t, Rigid) else (t,) if isinstance(t, Any) else ():
+            if x.decl is decl and all([self.same(a, b) for a, b in zip(x.args, args)]): return
         for name, m in decl.members.items():
             if name == 'copy' and m.how == '&' and not m.type.params:
                 if self.same(Fun((), t), replace(m.type, by)): continue
@@ -65,14 +67,14 @@ class Agreement:
             by = {n: a for (n, _), a in zip(m.block.of, t.args)}
             if isinstance(m.block, Block):
                 if not alike(replace(m.block.me, by), t): return None
-                for n, bound in m.block.node.of:
-                    if bound: self.later(by[n], m.block.home.kind(bound), at)
+                m.block.home.wish(self, m.block, by, at)
             self.uses(m.block.home, m.node, m.block, by, at)
             return Member(m.how, m.names, replace(m.type, by), m.of, m.node, m.block)
         elif isinstance(t, (Rigid, Any)):
-            d = t.bound if isinstance(t, Rigid) else t.decl
-            if not d: return None
-            d.home.fill(d); m = d.members.get(name); by = {'Self': t, **({n: a for (n, _), a in zip(d.of, t.args)} if isinstance(t, Any) else {})}
+            for x in t.bounds if isinstance(t, Rigid) else (t,):
+                d = x.decl; d.home.fill(d); m = d.members.get(name); by = {'Self': t, **{n: a for (n, _), a in zip(d.of, x.args)}}
+                if m: break
+            else: return None
         else: return None
         if m: self.reach(d, name, at)
         return m and Member(m.how, m.names, replace(m.type, by), m.of, m.node)
@@ -87,19 +89,19 @@ class Agreement:
         t, of = f.value(name, at.at); node = f.values[name]; t = self.fresh(t, of, node.of, f, at)
         if of: self.uses(f, node, None, dict(zip(of, at.made)), at)
         return t
-    def fresh(self, t, names, of, home, at):
+    def fresh(self, t, names, of, home, at, outer={}):
         if not names: return t
         by = {n: Var() for n in names}; self.inner += [(v, at) for v in by.values()]
         if hasattr(at, 'parts'): at.parts['made'] = tuple(by.values())
-        for n, bound in of:
-            if bound: self.later(by[n], home.kind(bound), at)
+        for n, bounds in of:
+            for x in bounds: self.later(by[n], home.face(x, {**outer, **by}), at)
         return replace(t, by)
-    def later(self, var, decl, at): self.wants = getattr(self, 'wants', []); self.wants.append((var, decl, at))
+    def later(self, var, face, at): self.wants = getattr(self, 'wants', []); self.wants.append((var, face, at))
     def settle(self, last=False):
         """Checks the bounds whose types are known by now. At the end of a body that has to be all of them."""
         now, self.wants = getattr(self, 'wants', []), []
         for v, d, at in now:
             if isinstance(plain(v), Var) and not last: self.wants.append((v, d, at))
-            else: self.fits_interface(v, d, (), at)
+            else: self.fits_interface(v, d.decl, d.args, at)
         # One wish can bring others, like that of a list for its items.
         if last and self.wants: self.settle(last)

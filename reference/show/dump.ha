@@ -72,8 +72,13 @@ fn head(n: *tree::node, depth: size, what: str) void = {
 
 fn bounds(of: []tree::bound) void = {
 	for (let b .. of) {
-		put(" (", b.name, " ", b.by, ")");
+		put(" ", b.name);
 	};
+};
+
+// The interfaces that type parameters are bound to.
+fn faces(of: []tree::bound, depth: size) void = {
+	for (let b .. of) all(b.by, depth);
 };
 
 fn path(found: []str) void = {

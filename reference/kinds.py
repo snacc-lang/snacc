@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 class Decl:
     """A named type, or an interface."""
     name: str
-    of: list                                    # (parameter, bound interface or None)
+    of: list                                    # (parameter, the interfaces it is bound to)
     home: object = None
     node: object = None
     shape: str = 'plain'                        # plain, record, either, interface
@@ -26,7 +26,7 @@ class Ref: var: bool; of: object
 @dataclass(frozen=True)
 class Any: decl: object; args: tuple = ()
 @dataclass(frozen=True)
-class Rigid: name: str; bound: object = None; holds: bool = False    # whether it is known to hold references
+class Rigid: name: str; bounds: tuple = (); holds: bool = False    # whether it is known to hold references
 @dataclass(frozen=True)
 class Never: pass
 @dataclass(frozen=True)
@@ -162,5 +162,5 @@ def leads(t):
 def makes(t):
     """Whether something in it, or behind it, runs code that is not known here. Only that can make a T: all other code passes on one that it was given."""
     seen = set()
-    def here(x): return isinstance(x, (Fun, Any)) or isinstance(x, Rigid) and x.bound is not None or isinstance(x, Ref) and holds(x.of, here, seen)
+    def here(x): return isinstance(x, (Fun, Any)) or isinstance(x, Rigid) and bool(x.bounds) or isinstance(x, Ref) and holds(x.of, here, seen)
     return holds(t, here, seen)
