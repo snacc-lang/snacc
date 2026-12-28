@@ -1,4 +1,5 @@
 """Decides whether a program is snacc: names, types, complete choices, moves and references, as docs/spec says."""
+import posixpath
 from contextlib import contextmanager
 import syntax
 from parse.tree import Node, Refused
@@ -22,6 +23,8 @@ Fault = (path: Text, _number: Int) {
             2 => "there is no such file"
             20 => "a part of this path is not a folder"
             21 => "this is a folder"
+            17 => "this is there already"
+            8 => "this is not a program for this machine"
             22 => "this cannot be a path"
             28 => "there is no room left"
             n => "the system answers with {n}"
@@ -232,7 +235,8 @@ class File:
             if (d.home is self) != own: continue
             for m in block.node.members:
                 if m.value.kind != 'function': raise Refused('grammar.file', 'a type holds only functions', m.at)
-                there = m.name in d.members or d.shape == 'record' and d.kinds and m.name in d.kinds[d.name][0] or not d.home and built(CORE, Named(d, (Byte,) * len(d.of)), m.name) or (d, m.name) in self.added
+                # Two files can each keep a function of the same name for themselves.
+                there = (own or m.name[0] != '_') and (m.name in d.members or d.shape == 'record' and d.kinds and m.name in d.kinds[d.name][0]) or not d.home and built(CORE, Named(d, (Byte,) * len(d.of)), m.name) or (d, m.name) in self.added
                 if there: raise Refused('name.twice', f'{d.name} already has a {m.name}', m.at)
                 got = self.member(m, of, block.me, block)
                 if own: d.members[m.name] = got
@@ -290,6 +294,16 @@ def again(f):
     with within(f.name): return f.check_again()
 
 
+def held(name, files):
+    """Reads a file, with what other files hold in the place of `use "path"`."""
+    with within(name):
+        tree = syntax.parse(files[name])
+        for n in nodes(tree):
+            if n.kind != 'content': continue
+            path = posixpath.normpath(posixpath.join(posixpath.dirname(name), n.path)); key = path if path in files else path.removesuffix('.sn')
+            if key not in files or key == path and not '.' in path or path.startswith(('/', '..')): raise Refused('use.unknown', f'there is no file {n.path}', n.path_at)
+            n.kind = 'text'; n.parts['value'] = [files[key].encode()]
+    return tree
 def load(files, name='main', seen=None, every=False):
     """Reads and checks a file and everything it uses. With `every`, all files are read and given by name, as their tests are run."""
     top = seen is None; seen = {} if top else seen
@@ -298,11 +312,13 @@ def load(files, name='main', seen=None, every=False):
             key = '/'.join(path)
             if key not in files: raise Refused('use.unknown', f'there is no file {key}.sn', at)
             return load(files, key, seen)
+        tree = held(name, files)
         f = File.__new__(File); seen[name] = f; f.uses = {}; f.values = {}; f.kinds = {}; f.alternatives = {}; f.added = {}
-        with within(name): f.__init__(name, syntax.parse(files[name]), used, CORE)
+        with within(name): f.__init__(name, tree, used, CORE)
     if top:
         if every:
-            for other in files: load(files, other, seen)
+            for other in files:
+                if '.' not in other: load(files, other, seen)
         graph = Graph()
         for f in list(seen.values()):
             with within(f.name): f.declare(); f.find_blocks()

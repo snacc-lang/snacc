@@ -2,10 +2,12 @@
 import kinds
 from kinds import BYTE, INT, LIST, SHARED, TEXT, Any, Named, Ref, Text, inside, plain, replace
 from parse.tree import Node
+from body.built import built
 from .built import COMPARE
 from .scope import Scope
 from .values import *
 from . import Runner, World
+from check import CORE
 
 COMPARES = {*COMPARE, '==', '!='}
 
@@ -28,9 +30,23 @@ def printable(t, seen):
     return says(t) or all(printable(x, seen) for x in inside(t.decl, t.args))
 
 
+def serves(m, t):
+    """Whether the block of a function is for a type like this one."""
+    if not m.block: return True
+    by = {n: a for (n, _), a in zip(m.block.of, t.args)}
+    if isinstance(m.block, kinds.Block) and not kinds.alike(replace(m.block.me, by), t): return False
+    home = m.block.home
+    return all(able(by[n], home.face(x, by)) for n, bounds in m.block.node.of for x in bounds)
+def able(t, face):
+    t = plain(t); face.decl.home.fill(face.decl)
+    for name in face.decl.members:
+        if name == 'copy': continue
+        m = t.decl.members.get(name) if t.decl.home else built(CORE, t, name)
+        if not m or t.decl.home and not serves(m, t): return False
+    return True
 def says(t):
     m = t.decl.members.get('text')
-    return bool(m) and m.how == '&' and not m.type.params and plain(m.type.gives) == Text
+    return bool(m) and serves(m, t) and m.how == '&' and not m.type.params and plain(m.type.gives) == Text
 
 
 ESCAPED = {10: b'\\n', 9: b'\\t', 34: b'\\"', 92: b'\\\\', 123: b'\\{', 125: b'\\}'}

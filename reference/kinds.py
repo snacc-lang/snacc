@@ -41,6 +41,7 @@ class Member:
     of: tuple = ()          # its own type parameters
     node: object = None     # where it is written
     block: object = None    # the Decl or the Block it stands in
+    whole: object = None    # its type as it is written, when `type` has what the block is for filled in
 
 @dataclass(eq=False)
 class Block:
@@ -89,6 +90,9 @@ def unref(t):
     t = bare(t)
     if isinstance(t, (Named, Any)): return type(t)(t.decl, tuple(map(unref, t.args)))
     return Group(t.names, tuple(map(unref, t.types))) if isinstance(t, Group) else t
+def settled(t):
+    """The type with nothing in it that is only linked to another."""
+    return replace(t, {None: None})
 def show(t):
     t = plain(t); many = lambda ts: '(' + ', '.join(map(show, ts)) + ')'
     if isinstance(t, (Named, Any)): return ('any ' if isinstance(t, Any) else '') + t.decl.name + (many(t.args) if t.args else '')
@@ -145,7 +149,7 @@ def alike(a, b):
     if isinstance(a, Var) or isinstance(b, Var): return True
     if type(a) is not type(b): return False
     if isinstance(a, (Named, Any)): return a.decl is b.decl and all(map(alike, a.args, b.args))
-    if isinstance(a, Group): return len(a.types) == len(b.types) and all(map(alike, a.types, b.types))
+    if isinstance(a, Group): return (a.names == b.names or not a.names or not b.names) and len(a.types) == len(b.types) and all(map(alike, a.types, b.types))
     if isinstance(a, Fun): return len(a.params) == len(b.params) and all(map(alike, a.params, b.params)) and alike(a.gives, b.gives)
     return a.var == b.var and alike(a.of, b.of) if isinstance(a, Ref) else a == b
 def keeps(t):

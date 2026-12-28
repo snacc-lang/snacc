@@ -34,6 +34,8 @@ export type how = enum { VALUE, READS, CHANGES };
 export type number = struct { value: i64 };
 export type character = struct { value: u8 };
 // Runs of bytes and blocks take turns, a run first and last.
+// What another file holds, as a text.
+export type content = struct { path: []u8 };
 export type quote = struct { runs: [][]u8, blocks: []*node };
 export type name = struct { name: str };
 export type capital = struct { name: str };
@@ -102,7 +104,7 @@ export type member = struct { name: str, type_: *node };
 export type named = struct { name: str, of: []bound, type_: nullable *node, value: *node };
 export type test_ = struct { name: []u8, body: *node };
 
-export type kind = (number | character | quote | name | capital | blank | group | list | parens | block | function | param |
+export type kind = (number | character | quote | content | name | capital | blank | group | list | parens | block | function | param |
 	part | index | call | pass | lend | negate | not | both | either | operator | range | fits | choose | choice |
 	return_ | break_ | continue_ | variable | define | change | arm | if_ | loop | each |
 	bind | any_ | literal | shape | parts | ways |

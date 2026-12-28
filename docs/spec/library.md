@@ -42,7 +42,9 @@ The first place is the operation that stopped, then each call that led there, up
 
 `bits` works on the 64 bits of an `Int`: `both` (and), `either` (or), `differ` (xor), `flip` (not), `shift_left`, `shift_right`, `add`, `subtract`, `multiply`. Results wrap around. `shift_right` fills with zeros. A shift outside 0 to 63 stops the program.
 
-`System` has `out` and `error`, each with `print(text: Text)` and `write(bytes: &List(Byte))`, and `input` with `read() -> List(Byte)`. `arguments() -> List(Text)` is what follows the name of the program where it was started, and `clock()` counts nanoseconds from some moment before: only the difference of two means something.
+`System` has `out` and `error`, each with `print(text: Text)` and `write(bytes: &List(Byte))`, and `input` with `read() -> List(Byte)`. `arguments() -> List(Text)` is what follows the name of the program where it was started, and `clock()` counts nanoseconds from some moment before: only the difference of two means something. `environment(name) -> Option(Text)` is what the variable of that name was set to. `out.is_terminal()` and `error.is_terminal()` say whether a person is likely to read it, and not a file or another program.
+
+`run(path, arguments: &List(Text)) -> Result(Int, Fault)` starts another program, waits for it and gives the number it ended with, 128 and the signal when one ended it. It reads and writes where this one does. The path is a path like any other: nothing is looked up in `PATH`.
 
 ## Files
 `system.files` reaches files by their path, from the folder where the program was started or from the root:
@@ -52,6 +54,8 @@ The first place is the operation that stopped, then each call that led there, up
 | `read(path)` | `Result(List(Byte), Fault)` |
 | `write(path, bytes: &List(Byte))`, which makes the file or replaces what it held | `Result((), Fault)` |
 | `list(path)`, sorted by name | `Result(List((name: Text, folder: Bool)), Fault)` |
+| `make_folder(path)`, in a folder that is there | `Result((), Fault)` |
+| `hold(bytes: &List(Byte))`, a file in memory that is gone when the program ends | `Result(Text, Fault)`, its path |
 | `allow_running(path)`, so that the file can be started | `Result((), Fault)` |
 
 A `Fault` says why it did not work: `path`, `is_missing()`, `is_denied()`, and `text()` for people. Nothing here stops the program.

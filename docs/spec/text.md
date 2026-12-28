@@ -98,7 +98,7 @@ sum         = product (("+" | "-") product)*
 product     = prefix (("*" | "/") prefix)* | prefix "%" prefix
 prefix      = ("-" | "&" "var"?) prefix | postfix
 postfix     = atom ("." (name | Name) | "[" expr "]" | group | "?")*
-atom        = number | character | text | name | Name | group | block | list | function
+atom        = number | character | text | "use" text | name | Name | group | block | list | function
 group       = "(" ((name "=")? expr),* ")"
 list        = "[" expr,* "]"
 function    = params ("->" type)? block

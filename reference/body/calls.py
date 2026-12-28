@@ -20,7 +20,7 @@ class Calls:
             if not m or m.how is not None: self.refuse('part.unknown', f'{d.name} has no function {e.name} of its own', e)
             if e.name in d.members: self.reach(d, e.name, e)
             b = m.block; e.parts['member'] = m
-            by = {n: Var() for n, _ in b.of}; self.inner += [(v, e) for v in by.values()]; t = self.fresh(replace(m.type, by), m.of, m.node.of, b.home, e, by); b.home.wish(self, b, by, e)
+            by = {n: Var() for n, _ in b.of}; self.inner += [(v, e) for v in by.values()]; t = self.fresh(m.type, m.of, m.node.of, b.home, e, by) if m.of else replace(m.type, by); b.home.wish(self, b, by, e)
             self.uses(b.home, m.node, b, {**by, **(dict(zip(m.of, e.made)) if m.of else {})}, e); return t, []
         p = self.step(self.place(e.of), e)
         if moves(p.type):
@@ -123,7 +123,7 @@ class Calls:
         if not m or m.how is None:
             if isinstance(t, Var): self.refuse('type.unclear', 'say what type this is', f)
             self.refuse('part.unknown', f'{show(t)} has no {f.name}', f)
-        sig = self.fresh(m.type, m.of, m.node.of if m.of else [], m.block.home if m.of else None, e, {n: a for (n, _), a in zip(m.block.of, t.args)} if m.of else {})
+        sig = self.fresh(m.whole if m.of else m.type, m.of, m.node.of if m.of else [], m.block.home if m.of else None, e, {n: a for (n, _), a in zip(m.block.of, t.args)} if m.of else {})
         f.parts['member'] = m if isinstance(m.block, Block) else None
         if m.of: self.uses(m.block.home, m.node, m.block, {**{n: a for (n, _), a in zip(m.block.of, t.args)}, **dict(zip(m.of, e.made))}, f)
         lent = self.arguments(m.names if any(m.names) else ('',) * len(sig.params), sig.params, e.items, e, p.given); self.settle()
@@ -134,7 +134,7 @@ class Calls:
             return sig.gives, self.called((t, *sig.params), sig.gives, lent + list(p.lent))
         if m.how == '&var' and q.root is None: self.refuse('grammar.place', 'only a name, or a part of one, can be changed', f)
         mine = self.lend(q, m.how == '&var', f)
-        if f.name == 'push!' and isinstance(t, Named) and t.decl is LIST and refers(t):
+        if f.name == 'push!' and isinstance(t, Named) and t.decl is LIST and (refers(t) or holds(t, lambda x: isinstance(x, Var))):
             # The one function that puts an item behind a `&var`. On a name of this function it is `xs := xs.pushed(item)`.
             if q.through: self.owned(t, f)
             else: self.keep_in(q.root, lent, f)

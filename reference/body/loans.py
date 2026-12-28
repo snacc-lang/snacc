@@ -73,6 +73,7 @@ class Lending:
         self.refuse('move.part', f'{why}; copy it, or let what gets it take a &{show(p.type)}', at)
     def owned(self, t, at):
         """Asked of everything that goes where no name of this function holds it: behind a `&var`, or into an `any`."""
+        if not refers(t) and holds(t, lambda x: isinstance(x, Var)): self.stores.append((t, at)); return
         if refers(t): self.refuse('loan.behind', f'this {show(t)} holds a reference, and only a name can keep one', at)
     def uses(self, home, node, decl, by, at):
         """A function with type parameters is used here. One of them that holds references is a reason to check it again."""

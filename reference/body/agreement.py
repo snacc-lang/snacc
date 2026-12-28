@@ -24,7 +24,7 @@ class Agreement:
         if isinstance(want, Any) and not isinstance(have, Var) and not (isinstance(have, Any) and have.decl is want.decl): 
             self.can_be_any(want.decl, at); self.fits_interface(have, want.decl, want.args, at)
             # Nobody sees any more what is in it.
-            if refers(have): self.refuse('loan.behind', f'this {show(have)} holds a reference, and an any never does', at)
+            self.owned(have, at)
             return want
         if isinstance(have, Ref) and isinstance(want, Ref) and have.var and not want.var: have = Ref(False, have.of)
         if self.same(have, want): return want
@@ -47,7 +47,9 @@ class Agreement:
             if name == 'copy' and m.how == '&' and not m.type.params:
                 if self.same(Fun((), t), replace(m.type, by)): continue
                 have = None
-            else: have = self.member(t, name, at)
+            else:
+                have = self.member(t, name, at)
+                if have and name[0] == '_' and have.node and have.block.home is not decl.home: self.refuse('name.private', f'{name} is private to its file', at)
             if not have or have.how != m.how or have.of or not self.same(have.type, replace(m.type, by)): self.refuse('type.interface', f'{show(t)} does not fit {decl.name}: it needs {name}: {show(replace(m.type, by))}', at)
 
     def reach(self, d, name, at):
@@ -59,17 +61,20 @@ class Agreement:
         if isinstance(t, Named):
             d = t.decl
             if d.home: d.home.fill(d)
-            m = d.members.get(name) if d.home else built(self.file.core, t, name)
+            m = self.file.added.get((d, name)) if name[0] == '_' else None
+            if m: called = True
+            m = m or d.members.get(name) if d.home else m or built(self.file.core, t, name)
             if not m and d.home: m = built(self.file.core, t, name)
-            if m: self.reach(d, name, at)
-            elif called: m = self.added(d, name, at)
+            if m and (d, name) not in self.file.added: self.reach(d, name, at)
+            elif not m and called: m = self.added(d, name, at)
             if not m or not m.block: return m
             by = {n: a for (n, _), a in zip(m.block.of, t.args)}
             if isinstance(m.block, Block):
                 if not alike(replace(m.block.me, by), t): return None
+                self.same(replace(m.block.me, by), t)
                 m.block.home.wish(self, m.block, by, at)
             self.uses(m.block.home, m.node, m.block, by, at)
-            return Member(m.how, m.names, replace(m.type, by), m.of, m.node, m.block)
+            return Member(m.how, m.names, replace(m.type, by), m.of, m.node, m.block, m.type)
         elif isinstance(t, (Rigid, Any)):
             for x in t.bounds if isinstance(t, Rigid) else (t,):
                 d = x.decl; d.home.fill(d); m = d.members.get(name); by = {'Self': t, **{n: a for (n, _), a in zip(d.of, x.args)}}
@@ -95,13 +100,18 @@ class Agreement:
         if hasattr(at, 'parts'): at.parts['made'] = tuple(by.values())
         for n, bounds in of:
             for x in bounds: self.later(by[n], home.face(x, {**outer, **by}), at)
-        return replace(t, by)
+        return replace(t, {**outer, **by})
     def later(self, var, face, at): self.wants = getattr(self, 'wants', []); self.wants.append((var, face, at))
     def settle(self, last=False):
         """Checks the bounds whose types are known by now. At the end of a body that has to be all of them."""
         now, self.wants = getattr(self, 'wants', []), []
         for v, d, at in now:
             if isinstance(plain(v), Var) and not last: self.wants.append((v, d, at))
-            else: self.fits_interface(v, d.decl, d.args, at)
+            else:
+                # What was granted once is not asked again.
+                known = not holds(plain(v), lambda x: isinstance(x, Var)) and (settled(v), settled(d))
+                if known and known in self.granted: continue
+                if known: self.granted.add(known)
+                self.fits_interface(v, d.decl, d.args, at)
         # One wish can bring others, like that of a list for its items.
         if last and self.wants: self.settle(last)

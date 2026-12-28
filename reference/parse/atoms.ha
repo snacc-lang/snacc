@@ -34,6 +34,17 @@ fn atom(p: *parser) (*tree::node | tree::refused) = {
 		fit(t)?;
 		next(p);
 		return constant(t);
+	case lex::kind::USE =>
+		next(p);
+		if (!at(p, lex::kind::TEXT)) {
+			return refuse(p, tree::code::GRAMMAR_EXPECTED, "the name of a file is needed here, as a text");
+		};
+		const path = next(p);
+		const name = path.value as tree::quote;
+		if (len(name.blocks) != 0) {
+			return tree::refuse(tree::code::GRAMMAR_EXPECTED, "the name of a file is a plain text, without { } parts", path.at);
+		};
+		return tree::new(t.at, tree::content { path = name.runs[0] });
 	case lex::kind::SMALL, lex::kind::SELF =>
 		next(p);
 		return tree::new(t.at, tree::name { name = t.value as str });

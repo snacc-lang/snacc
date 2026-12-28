@@ -39,8 +39,8 @@ class Calls:
 
     def method(self, v, name, args):
         args = [a if isinstance(a, tuple) else ('', a) for a in args]; inner = at(v)
-        if isinstance(inner, System): return inner.do(name)
-        if isinstance(inner, Output): return inner.do(name, at(args[0][1]))
+        if isinstance(inner, System): return inner.do(name, *[at(a) for _, a in sorted(args, key=lambda a: a[0] == 'arguments')])
+        if isinstance(inner, Output): return inner.do(name, *[at(a) for _, a in args])
         if isinstance(inner, Files): return inner.do(name, *[at(a) for _, a in sorted(args, key=lambda a: a[0] == 'bytes')])
         if isinstance(inner, Input): return [Byte(b) for b in inner.read()]
         if isinstance(inner, Kind) and (inner.decl.home is not check.CORE or inner.decl is check.FAULT):

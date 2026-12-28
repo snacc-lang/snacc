@@ -52,7 +52,10 @@ def read(path):
                 c.prints = '\n'.join(lines[i + 1:]).strip('\n').encode() + b'\n'; break
             else: text.append(l)
             i += 1
-        c.files[current] = '\n'.join(text); c.files.setdefault('main', '')
+        c.files[current] = '\n'.join(text)
+        # The line end before the next case is not part of what a file holds.
+        for n in c.files: c.files[n] = c.files[n].removesuffix('\n') if '.' in n else c.files[n]
+        c.files.setdefault('main', '')
         for t in c.files.values():
             for k, l in enumerate(t.split('\n'), 1):
                 if l.endswith('// here'): c.line = k

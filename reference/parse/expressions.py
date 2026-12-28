@@ -113,6 +113,11 @@ class Expressions:
         if t.kind == '(' and self.function_ahead():
             params = self.params(); return Node('function', t.at, dict(params=params, gives=self.type() if self.eat('->') else None, body=self.block()))
         if t.kind == 'minus': self.next(); return Node('number', t.at, dict(value=t.value))
+        if self.eat('use'):
+            path = self.now
+            if not self.eat('text'): self.refuse('grammar.expected', 'the name of a file is needed here, as a text')
+            if len(path.value) != 1: self.refuse('grammar.expected', 'the name of a file is a plain text, without { } parts', path.at)
+            return Node('content', t.at, dict(path=path.value[0].decode(), path_at=path.at))
         if t.kind in ('number', 'character', 'text'): self.small(t); self.next(); return Node(t.kind, t.at, dict(value=t.value))
         if t.kind == 'small': self.next(); return Node('name', t.at, dict(name=t.value))
         if t.kind == 'big': self.next(); return Node('kind', t.at, dict(name=t.value))

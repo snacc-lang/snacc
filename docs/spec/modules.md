@@ -11,6 +11,15 @@ first = (source: Text) -> Option(reader.Token) { reader.next_token(source, 0) }
 
 Everything in a file is visible to other files of its package, except names starting with `_`. That goes for parts and functions of a type as well: one with a private part is made, and gives that part, only in its own file. A pattern of another file can still pass over it with `_`. Files may use each other in circles.
 
+## Other files
+`use` with a text is a value: what stands in that file, as a `Text`. It is read when the program is built and stands in it, so nothing is looked for when the program runs.
+
+```parts
+help = use "help.txt"
+```
+
+The path starts at the file that says it. `..` leads out of its folder, and never out of the folder of the program. No `{ }` in the file is a part, and its bytes stay as they are.
+
 ## Packages
 A package is a folder with a `package.sn`. That file is what others see, and nothing else is:
 

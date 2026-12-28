@@ -7,6 +7,7 @@ def part(name):
     return name.replace('core/', 'core+', 1) if name.startswith('core/') else name
 def is_core(name): return name == 'core' or name.startswith('core+')
 CORE = {part(p.relative_to(ROOT / 'compiler').with_suffix('').as_posix()): p.read_text() for p in [ROOT / 'compiler/core.sn', *sorted((ROOT / 'compiler/core').glob('*.sn'))]}
+STD = {p.relative_to(ROOT).with_suffix('').as_posix(): p.read_text() for p in sorted((ROOT / 'std').rglob('*.sn'))}
 # The same runtime with a guard: every piece of memory remembers its size, is poisoned when it is given back and never used again.
 GUARD = '''
 _allocate = (count: Int) -> Int {
@@ -44,10 +45,11 @@ asked_number = (digits: List(Byte)) -> Int {
 
 def sources():
     """The compiler, by module path."""
-    top = ROOT / 'compiler'; return {part(p.relative_to(top).with_suffix('').as_posix()): p.read_text() for p in sorted(top.rglob('*.sn'))}
+    top = ROOT / 'compiler'; return {**STD, **{part(p.relative_to(top).with_suffix('').as_posix()): p.read_text() for p in sorted(top.rglob('*.sn'))}}
 def bundle(files, core=CORE):
     """One input: main first, every other file after a line with its name."""
-    return (files['main'] + ''.join(f'\n--- {n}.sn\n{t}' for n, t in {**core, **files}.items() if n != 'main')).encode()
+    # A file that is not snacc is held as a text, and its path stands in quotes.
+    return (files['main'] + ''.join(f'\n--- {n}.sn\n{t}' if '.' not in n else f'\n--- "{n}"\n{t}' for n, t in {**core, **files}.items() if n != 'main')).encode()
 def start(program, given=b''):
     return subprocess.run(program if isinstance(program, list) else [program], input=given, capture_output=True, timeout=SECONDS)
 def code(error):
@@ -248,6 +250,13 @@ def unasked(compiler):
     if got[0].stdout != got[1].stdout: return 'a test changes the program that is written when nobody asks for it'
 
 
+def library(compiler):
+    """The tests that stand in std."""
+    main = ''.join(f'use {n.replace("/", ".")}\n' for n in STD) + 'main = () {}\n'
+    def run(p):
+        r = subprocess.run([p], capture_output=True, timeout=SECONDS)
+        if r.returncode or not re.fullmatch(rb'[1-9]\d* passed, 0 failed\n', r.stdout): return f'{r.stdout.decode()}{r.stderr.decode()}'
+    return built([compiler, 'test'], {'main': main, **STD}, run, core=GUARDED)
 def whole(compiler):
     """What no single case shows: the compiler compiling itself with the guard, and a long program in little memory."""
     files = {n: t for n, t in sources().items() if not is_core(n)}
@@ -260,5 +269,5 @@ def whole(compiler):
     def small(p):
         r = subprocess.run(['prlimit', f'--as={64 << 20}', p], capture_output=True, timeout=SECONDS)
         if r.returncode or r.stdout != b'number 2999999\n': return f'ends with {r.returncode}: {r.stderr!r}'
-    done = {'the compiler compiles itself': built(compiler, files, again), 'the compiler compiles itself with guarded memory': built(compiler, files, again, core=GUARDED), 'a long program in 64 MB': built(compiler, {'main': GROWS}, small), 'a wrong place is noticed': placed(compiler), 'no memory says where': hungry(compiler), 'names on request': symbols(compiler), 'tests cost nothing': unasked(compiler)}
+    done = {'the compiler compiles itself': built(compiler, files, again), 'the compiler compiles itself with guarded memory': built(compiler, files, again, core=GUARDED), 'a long program in 64 MB': built(compiler, {'main': GROWS}, small), 'a wrong place is noticed': placed(compiler), 'no memory says where': hungry(compiler), 'names on request': symbols(compiler), 'tests cost nothing': unasked(compiler), 'the tests of std': library(compiler)}
     return [f'whole: {n}: {w}' for n, w in done.items() if w], len(done), len(done)

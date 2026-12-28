@@ -1,4 +1,5 @@
 use reference::tree;
+use strings;
 
 fn node(n: *tree::node, depth: size) void = {
 	const d = depth + 1;
@@ -7,6 +8,8 @@ fn node(n: *tree::node, depth: size) void = {
 		head(n, depth, "number"); put(" ", x.value); end();
 	case let x: tree::character =>
 		head(n, depth, "character"); put(" ", x.value: u32); end();
+	case let x: tree::content =>
+		head(n, depth, "content"); put(" ", strings::fromutf8_unsafe(x.path)); end();
 	case let x: tree::quote =>
 		head(n, depth, "quote"); put(" ", len(x.blocks)); end();
 		for (let i = 0z; i < len(x.runs); i += 1) {
