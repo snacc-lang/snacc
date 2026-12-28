@@ -51,8 +51,10 @@ Rule 1 holds inside one expression too. Things happen from left to right, and wh
 |---|---|
 | the right side of an operator | the left side, unless it is a number |
 | `i` in `xs[i]` | `xs` |
-| a later argument, item or part | what the earlier ones lend. What an earlier `&var` lends can still be read |
+| a later argument, item or part | what the earlier ones lend |
 | the test of a choice | the value that is looked at, and what the choice took from it |
+
+A `&var` that waits for the call to start only says which place is meant. So a name lent with `&var x` can be used by the later arguments as usual, as long as it does not move, and `add!(&var x, x.size())` reads like `x.add!(x.size())`. A part or an item, like `&var xs[0]`, can only be read, since changing `xs` could move it.
 
 What the test of a choice moves is gone for the choices below it, since the test may have run.
 

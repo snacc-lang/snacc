@@ -431,10 +431,13 @@ class Body:
         if p.root and plain(p.type) not in (Int, Byte): self.hidden([Loan(p.root, p.path, False, True)])
 
     def waits(self, before, lent, at):
-        """A value of several, like an argument, waits for the ones after it. Nothing uses its references yet, so a `&var` can still be read."""
+        """A value of several, like an argument, waits for the ones after it, and nothing uses its references yet. A `&var` to a whole name
+        only says which place is meant, and that place stays where it is. One to a part or an item can still be read there."""
         for old in before:
             for new in lent: self.clash(old, new.root, new.path, '&var' if new.var else '&', at)
-        self.hidden([Loan(x.root, x.path, False, x.through) for x in lent]); return before + lent
+        for x in before:
+            if x.root in self.moved: self.refuse('move.used', f'{x.root.name} has moved away', at)
+        self.hidden([Loan(x.root, x.path, False, x.through) for x in lent if x.path or not x.var]); return before + lent
 
     # Places.
     def kept(self, e):
