@@ -10,7 +10,7 @@ bin/%: %/main.ha FORCE
 
 check: $(UNITS:%=check/%)
 check/%: FORCE
-	hare test -o bin/check-$(subst /,-,$*) $*
+	hare test $*
 
 FORCE:
 .PHONY: all check FORCE
