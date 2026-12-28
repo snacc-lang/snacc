@@ -23,7 +23,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 
 | On | Functions |
 |---|---|
-| every type | `x.copy()` |
+| every type | `x.copy()`, unless it has a [`drop!`](types.md#owning-something) |
 | `Rc(T)` | `s.value()`, a `&T` |
 | every integer | `n.str()`, `n.less(&m)`, and on the type `u16.from(n)`, `u16.truncate(n)`, `u16.least()`, `u16.most()` |
 | `bool` | `b.str()` |

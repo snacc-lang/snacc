@@ -41,6 +41,17 @@ demo := () -> int {
 
 A field and a method of one type cannot share a name.
 
+## Owning something
+A type can have a function that runs when a value of it goes: at the end of the block that has it, when another value takes its place, or with what holds it.
+
+```
+Lock := (name: str, log: &List(str)) {
+    drop! := (&var self) { self.name = "" }
+}
+```
+
+`drop!` runs once for each value, so there is only ever one of it. It has no `copy()`, does not go into an `any`, and is not taken apart by a pattern. That also holds for whatever has one inside, except an `Rc`: its owners share the one value, and the last one drops it. `_ = lock` drops one early. Nothing is dropped when a program panics or calls `exit`, since the system takes back everything then.
+
 ### For a type that is there already
 The name of a type and a block, without `:=`, gives it more functions. That works for every type, also for those of `core` and of other files (`shapes.Square { ... }`):
 
@@ -99,6 +110,12 @@ total := (shapes: &List(any Area)) -> int {
 ```
 
 `any Area` holds a value of any fitting type. A value becomes one where an `any` is expected. Inside an interface, `Self` is the fitting type. An interface that speaks of `Self` can only be a bound: behind `any` nobody knows which type stands there.
+
+An interface can also be the type of a parameter. That is a type parameter without a name: any type that fits can be given, and the function can use what the interface has and nothing else.
+
+```parts
+sum := (one: &Area, other: &Area) -> int { one.area() + other.area() }
+```
 
 Without a bound a function can move, keep, copy and point at a `T`, and nothing more: `twice(T) := (x: &T) -> (T, T) { (x.copy(), x.copy()) }`. A bound says what else it can do, and `+` joins several:
 

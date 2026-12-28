@@ -67,6 +67,10 @@ A reason on a line that is already shown is one more mark below it. The compiler
 | `change.fixed` | the name is not a `var` |
 | `move.used` | the value has moved away |
 | `move.borrowed` | a value cannot move out of a part, from behind a reference, or into the test of a match that may still fail |
+| `copy.unique` | a type with `drop!` would be copied, or go into an `any` |
+| `drop.apart` | a value with `drop!` would be taken apart |
+| `drop.call` | `drop!` is called |
+| `drop.shape` | `drop!` is not a function of the whole type, or takes or gives something |
 | `borrow.busy` | the name is borrowed |
 | `borrow.outlives` | the reference would outlive what it points at |
 | `borrow.behind` | a reference would go behind a `&var` or into an `any` |
