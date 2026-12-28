@@ -1,7 +1,6 @@
 use check
-use check.entries
+use check.origin
 use check.fits
-use check.places
 use refusal
 use tree
 use types
@@ -69,18 +68,28 @@ fixed = (c: &check.Checker, p: &check.Place, e: Int) -> Never {
     root = c.locals[{ p.root >= 0 => p.root, 0 }]
     p.root < 0 or root.name < 0 => c.refuse(c.bad(e, "change.fixed", "this has no name, so nothing can change it"))
     name = c.word(root.name)
-    p.through == check.ByRead => c.refuse(c.bad(e, "change.fixed", "{name} is lent with &, which only reads").since(cause(c, root.at, "a &var could be changed")))
+    p.through == check.ByRead => c.refuse(c.bad(e, "change.fixed", "{name} is a reference that only reads").since(cause(c, root.at, "it is made here")))
     if root.level < c.body.level { c.refuse(c.bad(e, "change.fixed", "{name} belongs to the function around, and is only read in here").since(cause(c, root.at, "it is made outside"))) }
     r = c.bad(e, "change.fixed", "{name} is not a var")
     if root.at <= 0 { c.refuse(r) }
     line = c.tree.around(root.at)
     c.kind(line) is {
         tree.Define(left, _, _, _) and left == root.at => { at = c.tree.mark(root.at), c.refuse(r.since(cause(c, root.at, "it is made here")).try("make it a var", tree.Span(at.from, at.from), "var ")) }
-        _ => c.refuse(r.since(cause(c, root.at, "it is made here, where nothing can be a var")))
+        tree.Each(left, over, _) and left == root.at => {
+            known = r.since(cause(c, over, "it is an item of this, and items change only behind &var"))
+            can = c.kind(over) is tree.Name(_) and c.facts[over] is check.IsLocal(id) and c.locals[id].changes
+            from = c.tree.nodes[over].span.from
+            c.refuse({ can => known.try("lend it to change", tree.Span(from, from), "&var "), known })
+        }
+        _ => c.refuse(r.since(cause(c, root.at, "a parameter or a part of a pattern never is one")))
     }
 }
 // A name that is taken, and by what.
 twice = (c: &check.Checker, e: Int, name: Int, before: Int) -> Never {
+    if before > 0 and c.kind(before) is tree.Variable(_, _, _) and c.kind(c.tree.around(e)) is tree.Define(left, 0, value, _) and left == e {
+        r = c.bad(e, "name.twice", "{c.word(name)} is a var, and a var is changed with :=").since(cause(c, before, "it is made here"))
+        c.refuse(r.try("change it", tree.Span(c.tree.nodes[e].span.to, c.tree.nodes[value].span.from), " := "))
+    }
     r = c.bad(e, "name.twice", "{c.word(name)} already means something here")
     c.refuse({ before > 0 => r.since(cause(c, before, "it is this")), r })
 }
@@ -111,112 +120,26 @@ private = (c: &check.Checker, e: Int, file: Int, name: Int) -> Never {
 }
 // No parameter or part has the name that `value` is given under.
 unnamed! = (c: &var check.Checker, value: Int, of: Int, name: Int) -> Never {
-    (all, skipped) = asks!(c, of)
-    var has = ""
-    loop i in all.from + skipped..all.to { n = word_of(c, c.link(i)), if n >= 0 { has := listed(has, c.word(n)) } }
-    r = c.bad(value, "call.name", "nothing is called {c.word(name)} there")
-    c.refuse({ has == "" => r, r.since(cause(c, c.link(all.from + skipped), "the names there are {has}")) })
+    (all, skipped) = origin.asks!(c, of)
+    called = c.tree.text(c.tree.mark(of))
+    item = c.tree.around(value)
+    r = c.bad(item, "call.name", "{called} has no {{ check.big(called) => "part", "parameter" }} {c.word(name)}")
+    if all.size() <= skipped { c.refuse(r) }
+    first = c.tree.nodes[c.link(all.from + skipped)].span
+    c.refuse(r.since(refusal.Cause(tree.Span(first.from, c.tree.nodes[c.link(all.to - 1)].span.to), "this is all it has", [])))
 }
 
-// Why another type is needed at `e`: who asks for it.
-needed! = (c: &var check.Checker, e: Int, r: refusal.Refusal) -> refusal.Refusal {
-    var at = e
-    loop {
-        up = c.tree.around(at)
-        c.kind(up) is {
-            tree.Item(_, _) | tree.Choice(_, _, _) | tree.Arm(_, _) | tree.Parens(_) => at := up
-            tree.Choose(value, _) => { if value == at { return r }, at := up }
-            tree.Block(lines) => {
-                if c.link(lines.to - 1) != at and not c.kind(at) is tree.Arm(_, _) { return r }
-                at := up
-            }
-            tree.Call(of, items) => { if of == at { return r }, return asked_by!(c, of, items, at, r) }
-            tree.Define(_, type, value, _) | tree.Variable(_, type, value) => {
-                if type == 0 or value != at { return r }
-                return r.since(cause(c, type, "its type is written here"))
-            }
-            tree.Change(place, _) => {
-                if place == at { return r }
-                return r.since(cause(c, place, "{c.tree.text(c.tree.nodes[place].span)} is {c.show(c.typed[place])}"))
-            }
-            tree.Operator(_, a, _) => { if a == at { return r }, return r.since(cause(c, a, "this is {c.show(c.typed[a])}")) }
-            tree.Items(all) => {
-                first = c.link(all.from)
-                if first == at { return r }
-                return r.since(cause(c, first, "the first item is {c.show(c.typed[first])}"))
-            }
-            tree.Return(_) => return given(c, up, r)
-            tree.Function(_, _, _) => return given(c, at, r)
-            _ => return r
-        }
-    }
-}
-// What the function around `e` says it gives.
-given = (c: &check.Checker, e: Int, r: refusal.Refusal) -> refusal.Refusal {
-    var at = c.tree.around(e)
-    loop at > 0 {
-        if c.kind(at) is tree.Function(_, gives, _) { return { gives > 0 => r.since(cause(c, gives, "this is what the function gives")), r } }
-        at := c.tree.around(at)
-    }
-    r
-}
-// What a function or a type calls the value that it is given as `item`.
-asked_by! = (c: &var check.Checker, of: Int, items: tree.Span, item: Int, r: refusal.Refusal) -> refusal.Refusal {
-    var number = 0
-    var name = -1
-    loop i in items.from..items.to { if c.link(i) == item { number := i - items.from, if c.kind(item) is tree.Item(n, _) { name := n } } }
-    (all, skipped) = asks!(c, of)
-    loop i in all.from + skipped..all.to {
-        mine = { name >= 0 => word_of(c, c.link(i)) == name, i - all.from - skipped == number }
-        if mine { return r.since(cause(c, c.link(i), "it is given to this {{ c.kind(c.link(i)) is tree.Param(_, _, _) => "parameter", "part" }}")) }
-    }
-    r
-}
-word_of = (c: &check.Checker, e: Int) -> Int { c.kind(e) is { tree.Param(name, _, _) => name, tree.Item(name, _) => name, _ => -1 } }
-// The nodes of what is asked for by whoever is called, and how many of them stand before the dot.
-asks! = (c: &var check.Checker, of: Int) -> (tree.Span, Int) {
-    none = tree.Span(0, 0)
-    file = c.body.where.file
-    c.kind(of) is {
-        tree.Capital(name) => (parts!(c, file, name), 0)
-        tree.Part(base, name) => {
-            home = places.module(c, base)
-            if home >= 0 and check.big(c.word(name)) { return (parts!(c, home, name), 0) }
-            if home < 0 and c.typed[base] >= 0 {
-                t = c.types.bare(c.typed[base])
-                if fits.member!(c, t, name) is Some(m) and m.value < 0 and c.kind({ m.node > 0 => m.node, 0 }) is tree.Function(params, _, _) { return (params, 1) }
-                return (none, 0)
-            }
-            (params_of(c, of), 0)
-        }
-        _ => (params_of(c, of), 0)
-    }
-}
-params_of = (c: &check.Checker, of: Int) -> tree.Span {
-    c.facts[of] is {
-        check.IsValue(v, _) and c.kind(c.values[v].body) is tree.Function(params, _, _) => params
-        _ => tree.Span(0, 0)
-    }
-}
-parts! = (c: &var check.Checker, file: Int, name: Int) -> tree.Span {
-    none = tree.Span(0, 0)
-    Some(maker) = entries.owner!(c, file, name, file == c.body.where.file) else => none
-    c.kind(c.types.decls[maker.decl].node) is {
-        tree.TypeOf(_, _, type, _) => c.kind(type) is {
-            tree.GroupType(items) => items
-            tree.Either(kinds) and c.kind(c.link(kinds.from + maker.number)) is tree.NamedType(_, items, _) => items
-            _ => none
-        }
-        _ => none
-    }
-}
 // Too many or too few values are given.
-counted! = (c: &var check.Checker, e: Int, of: Int, count: Int, given_count: Int) -> Never {
-    (all, skipped) = asks!(c, of)
+counted! = (c: &var check.Checker, e: Int, of: Int, count: Int, items: tree.Span) -> Never {
+    (all, skipped) = origin.asks!(c, of)
     called = c.tree.text(c.tree.mark(of))
-    var r = c.tree.bad(c.tree.tail(e), "call.count", "{called} takes {check.counted(count, "value")}, not {given_count}")
-    if all.size() - skipped > given_count { r := r.since(cause(c, c.link(all.from + skipped + given_count), "nothing is given for this")) } else if all.size() > 0 { r := r.since(cause(c, c.link(all.to - 1), "this is the last one it takes")) }
-    c.refuse(r)
+    besides = { skipped > 0 => " besides self", "" }
+    if items.size() > count {
+        r = c.bad(c.link(items.from + count), "call.count", "{called} takes {check.counted(count, "value")}{besides}, and this is one more")
+        c.refuse({ all.size() > skipped => r.since(cause(c, c.link(all.to - 1), "this is the last one it takes")), r })
+    }
+    r = c.tree.bad(c.tree.tail(e), "call.count", "{called} takes {check.counted(count, "value")}{besides}, not {items.size()}")
+    c.refuse({ all.size() - skipped > items.size() => r.since(cause(c, c.link(all.from + skipped + items.size()), "nothing is given for this")), r })
 }
 
 // A type lacks what an interface asks for, or has it with another type.
@@ -224,29 +147,21 @@ unfit! = (c: &var check.Checker, t: Int, decl: Int, name: Int, needed_type: Int,
     face = c.types.decls[decl]
     var asked = 0
     if c.kind(face.node) is tree.Interface(_, _, all) { loop i in all.from..all.to { if c.kind(c.link(i)) is tree.Member(n, _) and n == name { asked := c.link(i) } } }
-    r = c.bad(e, "type.interface", "{c.show(t)} does not fit {c.word(face.name)}")
-    missing = "it needs {c.word(name)}: {c.show(needed_type)}"
-    if asked == 0 { c.refuse(r) }
-    if fits.member!(c, t, name) is Some(m) and m.node > 0 {
-        own = refusal.Cause(c.tree.mark(c.tree.around(m.node)), "and {c.show(t)} has {c.show(m.type)}", [])
-        c.refuse(r.since(refusal.Cause(c.tree.mark(asked), missing, [own])))
-    }
-    c.refuse(r.since(refusal.Cause(c.tree.mark(asked), "{missing}, which {c.show(t)} has not", [])))
+    r = c.bad(given_as(c, e, t), "type.interface", "{c.show(t)} does not fit {c.word(face.name)}")
+    needs = "{c.word(face.name)} needs {c.word(name)}: {c.show(needed_type)}"
+    if asked == 0 { c.refuse(r.since(cause(c, e, needs))) }
+    var own: List(refusal.Cause) = []
+    if fits.member!(c, t, name) is Some(m) {
+        if m.node > 0 { own.push!(refusal.Cause(c.tree.mark(c.tree.around(m.node)), "and {c.show(t)} has {c.show(m.type)}", [])) }
+    } else if c.types.see(t) is types.Known(d, _) and c.types.decls[d].node > 0 { own.push!(cause(c, c.types.decls[d].node, "{c.show(t)} does not have it")) }
+    r.since(refusal.Cause(c.tree.mark(asked), needs, own)) is { out => c.refuse(out) }
 }
-// What a type has, for a part or a function that it does not have.
-lacks = (c: &check.Checker, e: Int, t: Int, name: Int) -> Never {
-    r = c.tree.bad(c.tree.tail(e), "part.unknown", "{c.show(t)} has no {c.word(name)}")
-    if c.kind(e) is tree.Part(base, _) and is_shared(c, t) { c.refuse(shared(c, r, base)) }
-    types.Known(d, _) = c.types.see(t) else => c.refuse(r)
-    decl = &c.types.decls[d]
-    if decl.node <= 0 { c.refuse(r) }
-    var has = ""
-    if decl.shape == types.Record {
-        one = &c.types.cases[decl.cases.from]
-        loop i in one.names.from..one.names.to { has := listed(has, c.word(c.types.links[i])) }
+// The value of this type that is given to what is called at `e`, or `e`.
+given_as = (c: &check.Checker, e: Int, t: Int) -> Int {
+    if c.kind(c.tree.around(e)) is tree.Call(of, items) and of == e {
+        loop i in items.from..items.to { if c.kind(c.link(i)) is tree.Item(_, value) and c.typed[value] >= 0 and c.types.bare(c.typed[value]) == t { return value } }
     }
-    loop i in decl.members.from..decl.members.to { has := listed(has, c.word(c.types.members[i].name)) }
-    c.refuse(r.since(cause(c, decl.node, { has == "" => "it has no names to ask for", "it has {has}" })))
+    e
 }
 is_shared = (c: &check.Checker, t: Int) -> Bool { c.types.see(t) is types.Known(d, _) and d == types.shared_decl }
 // A `Shared` is asked for what only its content has.
@@ -254,25 +169,40 @@ shared = (c: &check.Checker, r: refusal.Refusal, e: Int) -> refusal.Refusal {
     span = c.tree.nodes[e].span
     r.try("read what it holds", tree.Span(span.to, span.to), ".value()")
 }
-listed = (all: Text, one: Text) -> Text { all == "" => one, "{all}, {one}" }
-
-// A name that nothing gives a meaning. One that is almost the same may be what was meant.
-unknown = (c: &check.Checker, e: Int, name: Int) -> Never {
-    mine = c.word(name)
-    r = c.bad(e, "name.unknown", "{mine} is not defined")
-    loop i in c.body.scope..c.scope.size() {
-        other = c.locals[c.scope[i]].name
-        if other >= 0 and near(mine, c.word(other)) { c.refuse(r.try("it may be meant like this", c.tree.mark(e), c.word(other))) }
+// A block without a value holds a test => value.
+nowhere = (c: &check.Checker, line: Int, type: Int) -> Never {
+    block = c.tree.around(line)
+    function = c.tree.around(block)
+    if c.kind(function) is tree.Function(_, 0, body) and body == block {
+        at = c.tree.nodes[body].span.from
+        r = c.bad(line, "arm.nowhere", "this gives a value, and the function gives none").since(refusal.Cause(origin.head(c, function, body), "no -> says what it gives", []))
+        c.refuse({ type >= 0 and not c.types.is_open(type) => r.try("say it", tree.Span(at, at), "-> {c.show(type)} "), r })
     }
-    loop v in &c.values { if v.file == c.body.where.file and near(mine, c.word(v.name)) { c.refuse(r.try("it may be meant like this", c.tree.mark(e), c.word(v.name))) } }
-    c.refuse(r)
+    c.refuse(c.bad(line, "arm.nowhere", "this block has no value, so a test => goes somewhere else: return, break or continue"))
 }
-// Whether one letter more, less or other makes them the same.
-near = (a: Text, b: Text) -> Bool {
-    a.size() > b.size() => near(b, a)
-    if a.size() < 3 or b.size() - a.size() > 1 { return False }
-    var i = 0
-    loop i < a.size() and a[i] == b[i] { i := i + 1 }
-    a.size() == b.size() => i == a.size() or a.part(i + 1, a.size()) == b.part(i + 1, b.size())
-    a.part(i, a.size()) == b.part(i + 1, b.size())
+// The last line of a block that has to give something does not.
+empty = (c: &check.Checker, e: Int, lines: tree.Span, r: refusal.Refusal) -> refusal.Refusal {
+    lines.size() == 0 => r
+    last = c.link(lines.to - 1)
+    what = c.kind(last) is {
+        tree.If(_, _, _) => "an if"
+        tree.Loop(_, _) | tree.Each(_, _, _) => "a loop"
+        tree.Change(_, _) => "a change"
+        tree.Define(_, _, _, _) | tree.Variable(_, _, _) => "a definition"
+        _ => "this"
+    }
+    r.since(cause(c, last, "{what} has no value"))
+}
+// Where a closure names what is around it.
+named_in = (c: &check.Checker, e: Int, name: Int) -> Int {
+    span = c.tree.nodes[e].span
+    loop i in 1..e { if c.kind(i) is tree.Name(n) and n == name and c.tree.nodes[i].span.from >= span.from { return i } }
+    e
+}
+// The last line of a function that says nothing about what it gives may have been meant as that.
+unnamed_end = (c: &check.Checker, line: Int, r: refusal.Refusal) -> refusal.Refusal {
+    block = c.tree.around(line)
+    function = c.tree.around(block)
+    c.kind(function) is tree.Function(_, 0, body) and body == block and c.kind(block) is tree.Block(lines) and c.link(lines.to - 1) == line => r.since(refusal.Cause(origin.head(c, function, body), "no -> says that the function gives it", []))
+    r
 }

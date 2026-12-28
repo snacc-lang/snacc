@@ -148,5 +148,7 @@ class Calls:
         if name not in ('Option', 'Result'): self.refuse('pass.type', f'? needs an Option or a Result, this is {show(t)}', e)
         if isinstance(plain(got), Ref) and moves(t): self.refuse('move.part', 'this is only lent, so ? cannot take it apart; copy it first', e)
         if not isinstance(gives, Named) or gives.decl is not t.decl: self.refuse('pass.type', f'this function does not give {show(t)}', e)
-        if name == 'Result': self.agree(t.args[1], gives.args[1], e); self.leaves(self.given(t.args[1], lent), self.floor + 1, e)
+        if name == 'Result':
+            if not self.same(t.args[1], gives.args[1]): self.refuse('pass.type', f'? would pass on {show(t.args[1])}, and the function fails with {show(gives.args[1])}', e)
+            self.leaves(self.given(t.args[1], lent), self.floor + 1, e)
         return t.args[0], lent
