@@ -1,4 +1,9 @@
-# snacc
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/made/midnight/logo-dark.png">
+    <img src="brand/made/midnight/logo.png" alt="snacc" width="380">
+  </picture>
+</h1>
 
 A small language and its compiler, for x86-64 Linux. The compiler is written in snacc, compiles itself in about 0.1 s and fits in 461 KB (about 100 of them are there to explain what went wrong, yours or its own). No libc, no linker, no runtime to install. A hello world is about 2 KB.
 
