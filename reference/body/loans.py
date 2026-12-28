@@ -79,6 +79,10 @@ class Lending:
         """The loans that the result of a call can hold. `params` starts with what is called, when that is a value."""
         made = holds(gives, lambda x: isinstance(x, Rigid) and x.holds) and any(map(makes, params))
         return [Loan(x.root, x.path, x.var, x.through) for x in lent] if made else self.given(gives, lent)
+    def stays(self, p, at):
+        """Why a value that moves cannot be taken from this place, and what helps."""
+        why = 'this is only lent, so it cannot be given away' if p.through or p.fixed else 'only a whole name can be given away, and this is a part of one'
+        self.refuse('move.part', f'{why}; copy it, or let what gets it take a &{show(p.type)}', at)
     def owned(self, t, at):
         """Asked of everything that goes where no name of this function holds it: behind a `&var`, or into an `any`."""
         if refers(t): self.refuse('loan.behind', f'this {show(t)} holds a reference, and only a name can keep one', at)

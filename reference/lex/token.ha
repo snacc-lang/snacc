@@ -38,7 +38,20 @@ export fn written(k: kind) str = names[k: int];
 export fn fits(have: kind, want: kind) bool =
 	have == want || want == kind::SMALL && have == kind::SELF || want == kind::COMMA && have == kind::LINE;
 
+// Nothing can begin with one of these, so the line before goes on. A `-`, a `&` and a bracket can.
+fn continues(k: kind) bool = {
+	switch (k) {
+	case kind::ELSE, kind::AND, kind::OR, kind::IS, kind::IN, kind::BAR, kind::DOT, kind::QUESTION, kind::EQUALS,
+		kind::COLON, kind::DECLARE, kind::ARROW, kind::THEN, kind::SAME, kind::DIFFERENT, kind::AT_MOST,
+		kind::AT_LEAST, kind::UPTO, kind::LESS, kind::MORE, kind::PLUS, kind::STAR, kind::SLASH, kind::PERCENT =>
+		return true;
+	case =>
+		return false;
+	};
+};
+
 // A line that ends in one of these goes on.
+
 fn goes_on(k: kind) bool = {
 	switch (k) {
 	case kind::EQUALS, kind::DECLARE, kind::ARROW, kind::THEN, kind::SAME, kind::DIFFERENT, kind::AT_MOST,

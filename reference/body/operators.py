@@ -22,7 +22,7 @@ class Operators:
         got = t; t = bare(t)
         if isinstance(t, Var): self.refuse('type.unclear', 'say what type this is', e)
         m = self.member(t, name, e)
-        if not m or len(m.type.params) != len(others): self.refuse('type.mismatch', f'{show(t)} has no {name}', e)
+        if not m or len(m.type.params) != len(others): self.refuse('type.mismatch', f'{show(t)} has no {name}' + ('; texts are joined inside quotes: "{a}{b}"' if t == Text and name == 'add' else ''), e)
         if self.is_place(a):
             if m.how == '': mine = list(self.place(a).lent); self.use(a) if moves(t) else self.look(a)
             else: mine = self.looked(a)[1]
@@ -57,5 +57,5 @@ class Operators:
         self.operator(got, 'less', a, lent, [b], e); return self.bool(), []
     def _index(self, e, _):
         p = self.step(self.place(e.of), e)
-        if moves(p.type): self.refuse('move.part', 'a value cannot move out of here; copy it or use a reference', e)
+        if moves(p.type): self.stays(p, e)
         return p.type, list(p.lent) if keeps(p.type) else []

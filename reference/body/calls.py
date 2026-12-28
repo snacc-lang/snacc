@@ -23,7 +23,7 @@ class Calls:
         p = self.step(self.place(e.of), e)
         if moves(p.type):
             if p.root is None and p.through == '': return p.type, p.lent
-            self.refuse('move.part', 'a value cannot move out of here; copy it or use a reference', e)
+            self.stays(p, e)
         return p.type, list(p.lent) if keeps(p.type) else []
     def module(self, e): return self.file.uses.get(e.name) if e.kind == 'name' and not self.find(e.name) else None
     def bits(self, e): return e.of.kind == 'name' and e.of.name == 'bits' and not self.find('bits')
@@ -137,7 +137,7 @@ class Calls:
         got, lent = self.use(e.of); t = bare(got); gives = plain(self.gives) if self.gives is not None else None
         name = t.decl.name if isinstance(t, Named) and t.decl.home is self.file.core else ''
         if name not in ('Option', 'Result'): self.refuse('pass.type', f'? needs an Option or a Result, this is {show(t)}', e)
-        if isinstance(plain(got), Ref) and moves(t): self.refuse('move.part', 'a value cannot move out of here; copy it or use a reference', e)
+        if isinstance(plain(got), Ref) and moves(t): self.refuse('move.part', 'this is only lent, so ? cannot take it apart; copy it first', e)
         if not isinstance(gives, Named) or gives.decl is not t.decl: self.refuse('pass.type', f'this function does not give {show(t)}', e)
         if name == 'Result': self.agree(t.args[1], gives.args[1], e)
         return t.args[0], lent

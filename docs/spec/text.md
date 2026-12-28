@@ -11,7 +11,7 @@ Casing is checked by the compiler.
 
 ## Lines
 - **A new line or a comma separates items**, in a file and in `{ }`, `( )` and `[ ]` alike. Empty lines and a separator before a closing bracket mean nothing.
-- A line goes on only when it ends with one of `=` `:=` `->` `=>` `|` `.` `:` `,` an opening bracket, an operator, or a keyword that needs something after it.
+- **A line goes on when it cannot end there, or when the next one cannot begin so.** It cannot end with one of `=` `:=` `->` `=>` `|` `.` `:` `,` an opening bracket, an operator, or a keyword that needs something after it.
 - Spaces and indentation have no meaning.
 - `//` starts a comment. A comment directly above a definition documents it.
 

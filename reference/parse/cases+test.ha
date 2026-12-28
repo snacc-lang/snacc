@@ -55,7 +55,9 @@ fn value(source: str) *tree::node = (first(source).kind as tree::named).value;
 @test fn a_line_goes_on_after_an_operator() void = {
 	const sum = value("x = 1 +\n2").kind as tree::operator;
 	assert(sum.op == tree::sign::ADD);
-	refused("x = 1\n+ 2", "2:1: only definitions stand here [grammar.file]");
+	const sum = value("x = 1\n+ 2").kind as tree::operator;
+	assert(sum.op == tree::sign::ADD);
+	refused("+ 2", "1:1: only definitions stand here [grammar.file]");
 };
 
 @test fn a_text_holds_runs_and_blocks_in_turn() void = {

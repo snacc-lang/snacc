@@ -9,6 +9,8 @@ SYMBOLS = [':=', '->', '=>', '==', '!=', '<=', '>=', '..', '=', ':', '|', '.', '
 # A line that ends in one of these goes on.
 OPEN = {'=', ':=', '->', '=>', '==', '!=', '<=', '>=', '<', '>', '+', '-', '*', '/', '%', '..', '|', '.', ':', ',',
         '(', '[', '{', '&', 'is', 'in', 'and', 'or', 'not', 'var', 'if', 'else', 'use', 'rule', 'interface', 'any'}
+# Nothing can begin with one of these, so the line before goes on. A `-`, a `&` and a bracket can.
+CONTINUES = {'else', 'and', 'or', 'is', 'in', '|', '.', '?', '=', ':', ':=', '->', '=>', '==', '!=', '<=', '>=', '..', '<', '>', '+', '*', '/', '%'}
 ESCAPES = {'n': 10, 't': 9, '"': 34, "'": 39, '\\': 92, '{': 123, '}': 125}
 
 
@@ -19,8 +21,14 @@ class Token:
     at: tuple
 
 
+class Tokens(list):
+    def append(self, token):
+        if token.kind in CONTINUES and self and self[-1].kind == ',' and self[-1].value == 'line': self.pop()
+        super().append(token)
+
+
 def lex(source, line=1, column=1):
-    out, i, start = [], 0, 1 - column
+    out, i, start = Tokens(), 0, 1 - column
     def here(): return line, i - start + 1
     def refuse(code, text): raise Refused(code, text, here())
     def escape():

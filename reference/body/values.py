@@ -22,7 +22,7 @@ class Values:
                 if isinstance(plain(got), Any) and not isinstance(t, Any): self.owned(t, e)
             else: got = t
             if moves(t):
-                if p.through or p.path: self.refuse('move.part', 'a value cannot move out of here; copy it or use a reference', e)
+                if p.through or p.path: self.stays(p, e)
                 self.access(p, 'move', e); self.moved[p.root] = e.at
             else: self.access(p, 'read', e)
             return got, list(p.lent) if keeps(t) else []

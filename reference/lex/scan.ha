@@ -59,7 +59,12 @@ fn scan(c: *cursor) (void | tree::refused) = {
 	add(c, kind::END, here(c), void);
 };
 
-fn add(c: *cursor, k: kind, at: tree::place, v: value) void = append(c.out, token { at = at, kind = k, value = v })!;
+fn add(c: *cursor, k: kind, at: tree::place, v: value) void = {
+	if (continues(k) && len(c.out) > 0 && c.out[len(c.out) - 1].kind == kind::LINE) {
+		delete(c.out[len(c.out) - 1]);
+	};
+	append(c.out, token { at = at, kind = k, value = v })!;
+};
 
 fn here(c: *cursor) tree::place = tree::place { line = c.line, column = (c.i: int - c.start + 1): size };
 
