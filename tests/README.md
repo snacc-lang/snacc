@@ -10,7 +10,7 @@
 
 The compiler is judged with a runtime of its own: it checks sizes, spoils memory that was given back and never uses it again, and counts what is still alive. So a leak, a wrong free and a use after free are all found, in every case. The suite runs 8 processes of at most 1 GB each.
 
-- `suite/*.test` are written by hand, one file per part of the spec.
+- `suite/*.test` are written by hand, one file per part of the spec. `misses.test` holds what `sabotage.py` found nobody watching.
 - `families/` makes the cases that are too many to write, and `generated.py` lists them. A family works out every answer itself and never asks `reference/`.
 - `suite/said.txt` holds what each refusal says, word for word. `SNAPSHOTS=overwrite` takes what is said now.
 - Every code in `docs/spec/refusals.md` must have a case written by hand, or the suite fails.
