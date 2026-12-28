@@ -19,15 +19,6 @@ fn file_item(p: *parser) (*tree::node | tree::refused) = {
 		};
 		return tree::new(t, tree::use_ { path = path });
 	};
-	if (eat(p, lex::kind::RULE)) {
-		const found = params(p)?;
-		const body = block(p)?;
-		const lines = (body.kind as tree::block).lines;
-		if (len(lines) != 1 || !(lines[0].kind is tree::arm)) {
-			return tree::refuse(tree::code::GRAMMAR_FILE, "a rule holds one arm: this => that", t);
-		};
-		return tree::new(t, tree::rule { params = found, body = body });
-	};
 	if (eat(p, lex::kind::TEST)) return test_item(p, t);
 	if (now(p).kind == lex::kind::BIG) return kind_line(p);
 	return named(p);

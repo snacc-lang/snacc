@@ -40,7 +40,6 @@ A reason on a line that is already shown is one more mark below it. The compiler
 | `name.unknown` | nothing has this name |
 | `name.private` | the name is private to another file |
 | `name.circle` | a value is defined by itself |
-| `rule.wrong` | the two sides of a rule can differ, or could not be proved equal |
 | `use.unknown` | there is no such file |
 | `type.mismatch` | another type is needed |
 | `type.unclear` | the type cannot be worked out |

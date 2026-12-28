@@ -73,7 +73,6 @@ def judge(c):
             if c.refused: return f'accepted, but should be refused with {c.refused}'
             out, code = claims.run(f, files, c.tests)
             return None if (untraced(out), code) == (c.prints, c.code) else f'says {out!r} and ends with {code}, not {c.prints!r} and {c.code}'
-        run.disprove(f)
     except Refused as e:
         if c.refused != e.code: return f'refused: {e}'
         if c.line and e.at[0] != c.line: return f'refused at line {e.at[0]}, not {c.line}: {e}'

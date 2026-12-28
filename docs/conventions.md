@@ -17,7 +17,7 @@ One word for each thing, in the code, the messages and the docs. A new thing get
 | claim | a line of a test that has to be `True` | an assertion, an expectation |
 | arm | `test => value` as a line of a block | a choice |
 | choice | one line of `is { ... }` | an arm |
-| rule | one piece of code that can replace another, proved | a convention |
+| rule | instructions that can replace others, found and proved by the search | a convention |
 | form | the bytes of an instruction | the instruction |
 | contract | which registers are still read after an instruction | an interface |
 | site | where in the source a call or a check is written, as a stopped program names it | a place |

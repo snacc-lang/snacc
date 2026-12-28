@@ -234,14 +234,6 @@ class File:
         for n in self.tree.items:
             if n.kind != 'test': continue
             b = Body(self, {}); b.push(); b.block(n.body, UNIT); b.pop(); b.finish()
-        for n in self.tree.items:
-            if n.kind != 'rule': continue
-            b = Body(self, {}); t = self.signature(Node('function', n.at, dict(params=n.params, gives=None)), {}); arm = n.body.lines[0]
-            b.push()
-            for p, x in zip(n.params, t.params):
-                if x not in (Int, Byte) and not (isinstance(x, Named) and x.decl is self.core.kind('Bool')): raise Refused('type.mismatch', 'a rule is about Int, Byte and Bool', p.at)
-                b.name(p.name, x, p.at)
-            left, _ = b.use(arm.test); b.use(arm.value, left); b.finish()
 
 
 CORE = None

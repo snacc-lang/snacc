@@ -12,10 +12,6 @@ class Files:
             path = [self.need('small').value]
             while self.eat('.'): path.append(self.need('small').value)
             return Node('use', t.at, dict(path=path))
-        if self.eat('rule'):
-            params, body = self.params(), self.block()
-            if len(body.lines) != 1 or body.lines[0].kind != 'arm': self.refuse('grammar.file', 'a rule holds one arm: this => that', t.at)
-            return Node('rule', t.at, dict(params=params, body=body))
         if self.eat('test'): return self.test_item(t)
         if t.kind == 'big':
             self.next(); of = self.params_of(); self.need('=')

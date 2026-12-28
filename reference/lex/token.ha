@@ -9,7 +9,7 @@ export type kind = enum {
 	LESS, MORE, PLUS, MINUS, STAR, SLASH, PERCENT, AMPERSAND, OPEN_GROUP, CLOSE_GROUP, OPEN_LIST,
 	CLOSE_LIST, OPEN_BLOCK, CLOSE_BLOCK, COMMA,
 
-	VAR, IF, ELSE, FOR, WHILE, BREAK, CONTINUE, RETURN, IS, IN, AND, OR, NOT, USE, RULE, INTERFACE, ANY, TEST,
+	VAR, IF, ELSE, FOR, WHILE, BREAK, CONTINUE, RETURN, IS, IN, AND, OR, NOT, USE, INTERFACE, ANY, TEST,
 };
 
 export type token = struct {
@@ -29,7 +29,7 @@ const names: [_]str = [
 	"<", ">", "+", "-", "*", "/", "%", "&", "(", ")", "[",
 	"]", "{", "}", ",",
 
-	"var", "if", "else", "for", "while", "break", "continue", "return", "is", "in", "and", "or", "not", "use", "rule", "interface", "any", "test",
+	"var", "if", "else", "for", "while", "break", "continue", "return", "is", "in", "and", "or", "not", "use", "interface", "any", "test",
 ];
 
 export fn written(k: kind) str = names[k: int];
@@ -58,7 +58,7 @@ fn goes_on(k: kind) bool = {
 		kind::AT_LEAST, kind::LESS, kind::MORE, kind::PLUS, kind::MINUS, kind::STAR, kind::SLASH, kind::PERCENT,
 		kind::UPTO, kind::BAR, kind::DOT, kind::COLON, kind::COMMA, kind::LINE, kind::OPEN_GROUP, kind::OPEN_LIST,
 		kind::OPEN_BLOCK, kind::AMPERSAND, kind::IS, kind::IN, kind::AND, kind::OR, kind::NOT, kind::VAR, kind::IF,
-		kind::ELSE, kind::USE, kind::RULE, kind::INTERFACE, kind::ANY, kind::TEST =>
+		kind::ELSE, kind::USE, kind::INTERFACE, kind::ANY, kind::TEST =>
 		return true;
 	case =>
 		return false;

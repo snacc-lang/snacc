@@ -22,15 +22,3 @@ Vector = (x: Int, y: Int) {
 
 ## Instructions are library data
 The file `x86` of the compiler gives each instruction once, by its bytes. x86-64 Linux is the only target so far. Nothing in the language depends on it: a program means the same on every target.
-
-## Rules
-A rule says that one piece of code can replace another. Its parameters are `Int`, `Byte` or `Bool`, and its block holds one arm:
-
-```
-rule (a: Int) { bits.multiply(a, 8) => bits.shift_left(a, 3) }
-```
-
-- **A rule is a claim, and the claim is checked.** The build proves both sides equal for every input and refuses the rule otherwise. If one side stops the program, the other has to stop it the same way.
-- A rule replaces what has the shape of its left side. Every value it stands for but the first has to be a name or a number, so the order in which things happen stays the same.
-- The search has rules of its own about machine code. A solver proves each of them, and they stand in `learned.sn` of the compiler.
-- A rule changes size and speed, never what a program does.

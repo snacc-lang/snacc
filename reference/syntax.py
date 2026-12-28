@@ -3,12 +3,12 @@ from dataclasses import dataclass
 from parse import Parser
 from parse.tree import Refused
 
-KEYWORDS = {'var', 'if', 'else', 'for', 'while', 'break', 'continue', 'return', 'is', 'in', 'and', 'or', 'not', 'use', 'rule', 'interface', 'any', 'test'}
+KEYWORDS = {'var', 'if', 'else', 'for', 'while', 'break', 'continue', 'return', 'is', 'in', 'and', 'or', 'not', 'use', 'interface', 'any', 'test'}
 SYMBOLS = [':=', '->', '=>', '==', '!=', '<=', '>=', '..', '=', ':', '|', '.', '?', '<', '>', '+', '-', '*', '/', '%',
            '&', '(', ')', '[', ']', '{', '}', ',']
 # A line that ends in one of these goes on.
 OPEN = {'=', ':=', '->', '=>', '==', '!=', '<=', '>=', '<', '>', '+', '-', '*', '/', '%', '..', '|', '.', ':', ',',
-        '(', '[', '{', '&', 'is', 'in', 'and', 'or', 'not', 'var', 'if', 'else', 'use', 'rule', 'interface', 'any', 'test'}
+        '(', '[', '{', '&', 'is', 'in', 'and', 'or', 'not', 'var', 'if', 'else', 'use', 'interface', 'any', 'test'}
 # Nothing can begin with one of these, so the line before goes on. A `-`, a `&` and a bracket can.
 CONTINUES = {'else', 'and', 'or', 'is', 'in', '|', '.', '?', '=', ':', ':=', '->', '=>', '==', '!=', '<=', '>=', '..', '<', '>', '+', '*', '/', '%'}
 ESCAPES = {'n': 10, 't': 9, '"': 34, "'": 39, '\\': 92, '{': 123, '}': 125}

@@ -195,13 +195,6 @@ fn node(n: *tree::node, depth: size) void = {
 		all(x.items, d);
 	case let x: tree::use_ =>
 		head(n, depth, "use"); path(x.path); end();
-	case let x: tree::rule =>
-		head(n, depth, "rule"); put(" ", len(x.params)); end();
-		all(x.params, d);
-		node(x.body, d);
-	case let x: tree::test_ =>
-		head(n, depth, "test"); hex(x.name); end();
-		node(x.body, d);
 	case let x: tree::kind_of =>
 		head(n, depth, "kind_of"); put(" ", x.name); bounds(x.of); end();
 		node(x.type_, d);
