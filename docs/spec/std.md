@@ -1,6 +1,6 @@
 # std
 
-What comes with the compiler and is asked for with `use`. Every file has its tests in it.
+What comes with the compiler and is asked for with `use`. Every file has its tests in it. What reaches outside of a program has a page of its own: [system](system.md).
 
 ## std.strings
 Adds functions to `str`:
@@ -61,7 +61,7 @@ Adds functions to `List(T)`. Items that are equal keep their order.
 All of them only look at the string of a path. `sys.fs` knows what is there.
 
 ## std.ansi
-`Colors(on)` has `bold`, `faint`, `red`, `green`, `yellow`, `blue` and `cyan`, each `(text: str) -> str`. When it is off, the string stays as it is. `fitting(&sys, sys.stdout.is_tty())` gives one that is on when a person looks, and off where `NO_COLOR` is set.
+`Colors(on)` has `bold`, `faint`, `red`, `green`, `yellow`, `blue` and `cyan`, each `(text: str) -> str`. When it is off, the string stays as it is. `fitting(&sys.env, sys.stdout.is_tty())` gives one that is on when a person looks, and off where `NO_COLOR` is set.
 
 ## std.cli
 Reads what was written after the name of a program, by asking for it. The help is made from the questions:
@@ -84,7 +84,7 @@ ask := (given: &var cli.Given) -> Ask {
 main := (sys: System) -> int {
     var given := cli.Given.new("hi", "Greets people.", sys.args())
     asked := ask(&var given)
-    given.done!(&ansi.fitting(&sys, sys.stdout.is_tty())) is {
+    given.done!(&ansi.fitting(&sys.env, sys.stdout.is_tty())) is {
         cli.Shown(text) => { sys.stdout.print(text), 0 }
         cli.Wrong(text) => { sys.stderr.print(text), 2 }
         cli.Ready => { sys.stdout.print("{asked is Greet(name, _) => "hello {name}\n", ""}"), 0 }

@@ -12,4 +12,6 @@ Without any, it can be made from the history of this repository. Every revision 
 | `feat: a bridge whose library ...` | `snacc build compiler --out bridge` with the one before | draft 3 | the `System` of before, which its own library no longer has |
 | everything after it | `./build` with the one before | draft 3 | draft 3 |
 
+The library no longer needs such steps: `./build` gives `--library compiler`, so that the source is compiled with the `core` and `std` next to it.
+
 Each step gives the same bytes on every machine.

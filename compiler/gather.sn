@@ -4,52 +4,62 @@ use refusal
 use sign
 use source
 use std.ansi
+use std.fs
+use std.io
 use std.paths
 use std.strings
 use tree
 
+// What is compiled: a directory with a main.sn, a file, or `-` for all of its files on the input. With it goes the library that it is made with.
+Asked := (path: str, library: library.Library)
 // Where the files of a program are looked for: all of them came on the input, or they stand in a directory.
-Where := Given | Folder(str)
+Place := Given | Folder(str)
+Where := (program: Place, library: library.Library)
 
-// Where a program starts: a directory with a main.sn, a file, or `-` for all of its files on the input. A mistake is a string.
-start := (sys: System, from: &str, paint: ansi.Colors) -> Result((source.Source, Where), str) {
-    from == "-" => Ok((split(sys, &sys.stdin.read().str(), paint), Given))
+// Where a program starts. A mistake is a string.
+start := (sys: &System, asked: &Asked, paint: ansi.Colors) -> Result((source.Source, Where), str) {
+    from := &asked.path
+    var out := source.Source(&sys.stderr, [], [], source.Look(paint, True))
+    // Core goes first, so that a file of the program hears that a name is taken.
+    for one in asked.library.core(&sys.fs).map_err(said)? { out.add!(one.path, one.text, source.Library, asked.library.dir()) }
+    if from == "-" {
+        split(&var out, &io.read_all(&sys.stdin).map_err(said)?.str())?
+        return Ok((out, Where(Given, asked.library)))
+    }
     is_file := from.ends_with(&".sn")
     base := { is_file => paths.dir(from), paths.normalize(from) }
     dir := { base == "." => "", base }
     path := { is_file => from.copy(), paths.join(&dir, &"main.sn") }
     sys.fs.read(path) is {
         Ok(bytes) => {
-            var out := source.Source(sys, [], [], source.Look(dir, paint))
-            given_core(&var out)
-            out.add!(paths.without_ext(&paths.name(&path)), bytes.str(), False, True)
-            Ok((out, Folder(dir)))
+            out.add!(paths.without_ext(&paths.name(&path)), bytes.str(), source.Program, dir)
+            Ok((out, Where(Folder(dir), asked.library)))
         }
-        Err(fault) and fault.is_missing() and not is_file => Err("{fault.str()}, and a program starts there")
+        Err(fault) and fault.kind == io.NotFound and not is_file => Err("{fault.str()}, and a program starts there")
         Err(fault) => Err(fault.str())
     }
 }
-given_core := (out: &var source.Source) { for one in library.core() { out.add!(one.path, one.text, True, False) } }
+said := (error: io.Error) -> str { error.str() }
 
 // Reads files until every one that is used is there, and gives where the tokens of each start. One that is nowhere is left out, and whoever reads the
 // `use` says so.
-all := (lexed: &var lexer.Lexer, where: &Where) -> List(int) {
+all := (files: &fs.Reader, lexed: &var lexer.Lexer, where: &Where) -> List(int) {
     var starts: List(int) = []
     var i := 0
     while i < lexed.source.files.len() {
         first := lexed.file!(i)
         starts.push!(first)
-        for at in first..lexed.tokens.len() { if lexed.tokens[at].kind == sign.Use { bring(lexed, where, i, at + 1) } }
+        for at in first..lexed.tokens.len() { if lexed.tokens[at].kind == sign.Use { bring(files, lexed, where, i, at + 1) } }
         i = i + 1
     }
     starts
 }
-bring := (lexed: &var lexer.Lexer, where: &Where, file: int, at: int) {
+bring := (files: &fs.Reader, lexed: &var lexer.Lexer, where: &Where, file: int, at: int) {
     kind := lexed.tokens[at].kind
     if kind == sign.Str and lexed.tokens[at + 1].kind == sign.StrPart {
         path := seen_from(&lexed.source.files[file].name, &lexed.strings[lexed.tokens[at + 1].value])
         if lexed.source.str(&path) is Some(_) or paths.escapes(&path) { return }
-        if found(lexed, where, &path, lexed.tokens[at].span) is Some(text) { lexed.source.held.push!(source.Held(path, text)) }
+        if found(files, lexed, where, &path, lexed.tokens[at].span) is Some(text) { lexed.source.held.push!(source.Held(path, text)) }
     } else if kind == sign.Small {
         var name := lexed.names.str(lexed.tokens[at].value)
         var i := at + 1
@@ -58,27 +68,32 @@ bring := (lexed: &var lexer.Lexer, where: &Where, file: int, at: int) {
             i = i + 2
         }
         if lexed.source.has(&name) { return }
-        // What core and std are made of comes with them. For all others a file of the program goes before.
-        own := { lexed.source.files[file].ours => found(lexed, where, &"{name}.sn", lexed.tokens[at].span), None }
-        if own is Some(text) { lexed.source.add!(name, text, False, True) } else if library.std(&name) is Some(text) { lexed.source.add!(name, text, False, False) }
+        // `std` is always the library, so that no file of a program can take the place of one that others trust.
+        if name.starts_with(&"std/") {
+            where.library.std(files, &name) is {
+                Ok(Some(text)) => lexed.source.add!(name, text, source.Library, where.library.dir())
+                Ok(None) => ()
+                Err(error) => unread(lexed, lexed.tokens[at].span, &error)
+            }
+        } else if found(files, lexed, where, &"{name}.sn", lexed.tokens[at].span) is Some(text) { lexed.source.add!(name, text, source.Program, lexed.source.files[file].dir.copy()) }
     }
 }
+unread := (lexed: &lexer.Lexer, at: tree.Span, error: &io.Error) -> Never { lexed.source.refuse(refusal.Refusal("use.unknown", refusal.Cause(at, error.str(), []), [])) }
 // A path that a file names, seen from the directory of the program.
 seen_from := (file: &str, path: &str) -> str { paths.normalize(&paths.join(&paths.dir(file), path)) }
-found := (lexed: &lexer.Lexer, where: &Where, path: &str, at: tree.Span) -> Option(str) {
-    where is {
+found := (files: &fs.Reader, lexed: &lexer.Lexer, where: &Where, path: &str, at: tree.Span) -> Option(str) {
+    where.program is {
         Given => None
-        Folder(dir) => lexed.source.sys.fs.read(paths.join(&dir, path)) is {
+        Folder(dir) => files.read(paths.join(&dir, path)) is {
             Ok(bytes) => Some(bytes.str())
-            Err(fault) and fault.is_missing() => None
-            Err(fault) => lexed.source.refuse(refusal.Refusal("use.unknown", refusal.Cause(at, fault.str(), []), []))
+            Err(fault) and fault.kind == io.NotFound => None
+            Err(fault) => unread(lexed, at, &fault)
         }
     }
 }
 
-// Finds the files of one string: main, then each further file after a line `--- path.sn`, and a file that is held as a string after `--- "path"`. The other
-// parts of core come as `core+name`, which no file of a program can be called.
-split := (sys: System, input: &str, paint: ansi.Colors) -> source.Source {
+// Finds the files of one string: main, then each further file after a line `--- path.sn`, and a file that is held as a string after `--- "path"`.
+split := (out: &var source.Source, input: &str) -> Result((), str) {
     var parts := [source.Held("main.sn", "")]
     var from := 0
     var at := 0
@@ -94,16 +109,10 @@ split := (sys: System, input: &str, paint: ansi.Colors) -> source.Source {
         at = end + 1
     }
     parts[parts.len() - 1].text = input.slice(from, input.len())
-    var out := source.Source(sys, [], [], source.Look("", paint))
-    // Core goes first, so that a file of the program hears that a name is taken.
-    for one in &parts { if one.path == "core.sn" { out.add!("core", one.text, True, True) } }
-    if out.files.len() == 0 { given_core(&var out) }
     for one in parts {
         source.Held(path, text) := one
-        if path[0] == '"' { out.held.push!(source.Held(path.slice(1, path.len() - 1), text)), continue }
-        path == "core.sn" => continue
-        name := path.slice(0, path.len() - 3)
-        if name.starts_with(&"core+") { out.add!("core/{name.slice(5, name.len())}", text, True, True) } else { out.add!(name, text, False, True) }
+        path.starts_with(&"std/") => return Err("{path}: std is the library, and a program has no files there")
+        if path[0] == '"' { out.held.push!(source.Held(path.slice(1, path.len() - 1), text)) } else { out.add!(paths.without_ext(&path), text, source.Program, "") }
     }
-    out
+    Ok(())
 }

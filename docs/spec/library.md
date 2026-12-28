@@ -48,33 +48,16 @@ The first place is the operation that panicked, then each call that led there, u
 
 `bits.hash(&x)` gives one number for a value that `==` can compare, and `bits.which(&x)` says which variant a value is, counted from 0 in the order of its type.
 
-`System` has `stdout` and `stderr`, each with `print(text: str)` and `write(bytes: &List(u8))`, and `stdin` with `read() -> List(u8)`. `args() -> List(str)` is what follows the name of the program where it was started, and `clock()` counts nanoseconds from some moment before: only the difference of two means something. `env(name) -> Option(str)` is what the variable of that name was set to. `stdout.is_tty()` and `stderr.is_tty()` say whether a person is likely to read it, and not a file or another program.
+## System
+Only `main` gets the one `System`. Nobody can make or copy one. Everything outside of the program is a field of it:
 
-`run(path, arguments: &List(str)) -> Result(int, IoError)` starts another program, waits for it and gives the number it ended with, 128 and the signal when one ended it. It reads and writes where this one does. The path is a path like any other: nothing is looked up in `PATH`.
+| Field | Is | See |
+|---|---|---|
+| `stdin`, `stdout`, `stderr` | the streams | [std.io](system.md#stdio) |
+| `fs` | the directory from which every path leads anywhere | [std.fs](system.md#stdfs) |
+| `clock`, `random` | time, and what nobody can know before | [std.time](system.md#stdtime), [std.random](system.md#stdrandom) |
+| `process`, `env` | other programs, and the settings of the shell | [std.process](system.md#stdprocess) |
 
-## Files
-`sys.fs` reaches files by their path, from the directory where the program was started or from the root:
+`args() -> List(str)` is what follows the name of the program where it was started, and `cwd() -> Result(str, io.Error)` the directory where that was, from the root.
 
-| Function | Gives |
-|---|---|
-| `read(path)` | `Result(List(u8), IoError)` |
-| `write(path, bytes: &List(u8))`, which makes the file or replaces what it held | `Result((), IoError)` |
-| `list(path)`, sorted by name | `Result(List((name: str, dir: bool)), IoError)` |
-| `move(path, to)`, in the place of a file that stood there, all at once | `Result((), IoError)` |
-| `remove(path)`, a file or an empty directory | `Result((), IoError)` |
-| `here()`, the directory where the program was started, from the root | `Result(str, IoError)` |
-| `make_dir(path)`, in a directory that is there | `Result((), IoError)` |
-| `hold(bytes: &List(u8))`, a file in memory that is gone when the program ends | `Result(str, IoError)`, its path |
-| `allow_running(path)`, so that the file can be started | `Result((), IoError)` |
-
-An `IoError` says why it did not work: `path`, `is_missing()`, `is_denied()`, `why()` for people, and `str()`, which has the path in front. Nothing here panics.
-
-```
-settings := (sys: &System) -> Result(str, IoError) {
-    sys.fs.read("settings") is {
-        Ok(bytes) => Ok(bytes.str())
-        Err(fault) and fault.is_missing() => Ok("")
-        Err(fault) => Err(fault)
-    }
-}
-```
+`xs.reserve!(more)` makes room in a list for so many more items, and `xs.extend!(&other)` adds a copy of every item of another one.

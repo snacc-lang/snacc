@@ -38,7 +38,7 @@ A reason on a line that is already shown is one more mark below it. The compiler
 | `name.mark` | a `!` is missing or not deserved |
 | `name.twice` | the name is already visible, or a file has two tests of one name |
 | `name.unknown` | nothing has this name |
-| `name.private` | the name is private to another file |
+| `name.private` | the name is private to another file, or the file to another directory |
 | `name.circle` | a value is defined by itself |
 | `use.unknown` | there is no such file |
 | `type.mismatch` | another type is needed |

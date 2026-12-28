@@ -46,4 +46,6 @@ A package names the packages it uses, each pinned by the hash of its content. Bu
 | `core` | memory and a system | what every file can see, see [library](library.md) |
 | `std` | nothing | what anybody could have written, see [std](std.md) |
 
-Both come with the compiler. `use std.strings` brings one file of `std`, and only what is used goes into the program. A file of the program at `std/strings.sn` goes before it. `std` is ordinary snacc and has no privileges that your code lacks: it reaches the system only through a `System` that it is given.
+Both come with the compiler. `use std.strings` brings one file of `std`, and only what is used goes into the program. `std` is always the library: a file of the program at `std/strings.sn` is never looked at, so nothing can take the place of what other files trust. To change the library, copy it and name the copy: `snacc build --library DIR`, with a `core.sn`, a `core` and a `std` in it.
+
+A file whose name starts with `_` is only for the files of its own directory. In `std` these are the ones that have `raw`, the way to the machine. Everything else in `std` is ordinary snacc.
