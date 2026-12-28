@@ -29,8 +29,8 @@ class Expressions:
     def _character(self, e, _): return Byte(e.value)
     def _text(self, e, scope): return b''.join(p if isinstance(p, bytes) else self.method(self.block(p, scope), 'text', []) for p in e.value)
     def _function(self, e, scope): return Function(e, self.home, scope)
-    def _list(self, e, scope): return [self.value(x, scope) for x in e.items]
-    def _group(self, e, scope): return Group(tuple(n for n, _ in e.items if n), [self.value(x, scope) for _, x in e.items])
+    def _list(self, e, scope): return self.each(e.items, scope)
+    def _group(self, e, scope): return Group(tuple(n for n, _ in e.items if n), self.each([x for _, x in e.items], scope))
     def _return(self, e, scope): raise Return(self.value(e.value, scope) if e.value else UNIT)
     def _break(self, e, _): raise Break
     def _continue(self, e, _): raise Continue
@@ -44,7 +44,7 @@ class Expressions:
         d, name = e.parts['decl'], e.parts['real']
         if d.name == 'Bool' and d.home is check.CORE: return name == 'True'
         names = e.parts.get('names', ()); vs = [None] * len(items)
-        for i, (n, x) in enumerate(items): vs[names.index(n) if n else i] = self.value(x, scope)
+        for i, ((n, _), v) in enumerate(zip(items, self.each([x for _, x in items], scope))): vs[names.index(n) if n else i] = v
         return Kind(name, d, vs, names)
     def _negate(self, e, scope): v = at(self.value(e.a, scope)); return fit(-v) if isinstance(v, int) else self.method(v, 'negate', [])
     def _operator(self, e, scope):

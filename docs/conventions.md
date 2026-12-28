@@ -34,6 +34,13 @@ One word for each thing, in the code, the messages and the docs. A new thing get
 - **[review]** After a change of code generation the suite also runs on what `search/contract.py` writes.
 - **[review]** After something big an independent reader tries to break it, without being told what to expect.
 
+## Refusals
+- **[review]** A refusal is a value with parts, never a finished text: what is wrong, the exact span, the causes, what helps.
+- **[review]** Causes nest. Each has a span of its own and says why the level above holds, down to what the author wrote.
+- **[review]** No level repeats another, or what its source line already shows. A level that adds nothing goes.
+- **[review]** It names the types, names and numbers involved. "This cannot be used like this" is not a refusal.
+- **[review]** Help is something that can be written there and is then accepted. Without such a thing there is no help line.
+
 ## Tests
 - **[gate]** Every rule of the gate has a control that breaks it on purpose.
 - **[gate]** Every code of `spec/refusals.md` has a case, and what each refusal says is recorded word for word in `tests/suite/said.txt`. `SNAPSHOTS=overwrite` takes the new words, and the diff is read.

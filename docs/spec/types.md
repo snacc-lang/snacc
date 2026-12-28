@@ -52,6 +52,8 @@ swap(T) = (pair: Pair(T)) -> Pair(T) {
 
 They are never passed: a call works them out from its values and from what is expected of it.
 
+Each choice of types is a copy of its own, so no function or type may use itself with ever larger types, even if nothing uses it: `grow(T)` cannot call `grow([x])`, and `Nest(T) = End | More(Nest(List(T)))` is refused. The rule: draw an arrow from a type parameter to each parameter that is given a type with it inside, and call the arrow growing when that type is larger than the parameter alone. No cycle of arrows may have a growing one. Passing `T` on, swapping two parameters and a fixed type like `List(Int)` are all fine. In a type only what a value holds counts, not what a function type or an `any` names.
+
 ## Interfaces
 An interface names what a type can do. A type fits when it has those functions; nothing has to be declared. It is used in two ways: as a bound, `T: Area`, or as `any Area`.
 

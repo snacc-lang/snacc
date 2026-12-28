@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import syntax
 from parse.tree import Node, Refused
 from body import Body
+from growth import Graph
 from body.built import OPERATORS
 from kinds import *
 
@@ -183,17 +184,23 @@ class File:
             self.pending += [(*x[:4], at) for x in home.pending]; home.pending = before
         return bool(todo)
 
-    def check(self):
+    def declare(self):
         for d in self.kinds.values(): self.fill(d); self.bounds(d.node.of, d.node.at)
+
+    def function(self, graph, node, decl, of, me, t, at):
+        body = Body(self, of, me); body.function(node.value, t, at)
+        graph.body(self.name, node, decl, of, body.used)
+
+    def check(self, graph):
         for name, n in self.values.items():
             self.value(name, n.at)
-            if n.value.kind == 'function': Body(self, self.bounds(n.of, n.at)).function(n.value, self.types[name][0], n.value.at)
+            if n.value.kind == 'function': self.function(graph, n, None, self.bounds(n.of, n.at), None, self.types[name][0], n.value.at)
         for d in self.kinds.values():
             if d.node.kind != 'kind_of' or d.shape == 'alias': continue
             of = self.bounds(d.node.of, d.node.at); me = Named(d, tuple(of.values()))
             for m in d.node.members:
                 own = {**of, **self.bounds(m.of, m.at)}
-                Body(self, own, me).function(m.value, self.signature(m.value, own, me), m.at)
+                self.function(graph, m, d, own, me, self.signature(m.value, own, me), m.at)
         for n in self.tree.items:
             if n.kind != 'rule': continue
             b = Body(self, {}); t = self.signature(Node('function', n.at, dict(params=n.params, gives=None)), {}); arm = n.body.lines[0]
@@ -239,7 +246,14 @@ def load(files, name='main', seen=None):
         f = File.__new__(File); seen[name] = f; f.uses = {}; f.values = {}; f.kinds = {}; f.alternatives = {}
         with within(name): f.__init__(name, syntax.parse(files[name]), used, CORE)
     if top:
+        graph = Graph()
         for f in list(seen.values()):
-            with within(f.name): f.check()
+            with within(f.name): f.declare()
+        # Before anything walks into a type.
+        for f in seen.values(): graph.declared(f.name, f.kinds.values())
+        graph.refuse()
+        for f in list(seen.values()):
+            with within(f.name): f.check(graph)
+        graph.refuse()
         while any([again(f) for f in seen.values()]): pass
     return seen[name]

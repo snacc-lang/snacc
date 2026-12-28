@@ -81,13 +81,14 @@ def inside(d, args):
     """The types a value of this named type holds."""
     by = {n: a for (n, _), a in zip(d.of, args)}
     return [replace(x, by) for k in d.kinds.values() if k for x in k[1]]
-def holds(t, test, seen=()):
-    """Whether some type inside t passes the test."""
-    t = plain(t)
+def holds(t, test, seen=None):
+    """Whether some type inside t passes the test. No type holds ever larger ones, so there are only so many to look into."""
+    t = plain(t); seen = set() if seen is None else seen
     if test(t): return True
     if isinstance(t, Named):
         if t in seen: return False
-        return any(holds(x, test, seen + (t,)) for x in (*t.args, *inside(t.decl, t.args)))
+        seen.add(t)
+        return any(holds(x, test, seen) for x in (*t.args, *inside(t.decl, t.args)))
     return isinstance(t, Group) and any(holds(x, test, seen) for x in t.types)
 def recursive(d):
     seen, todo = set(), [x for k in d.kinds.values() if k for x in k[1]]
@@ -103,19 +104,22 @@ def moves(t): return not isinstance(plain(t), Ref) and holds(t, lambda x: isinst
 def points(a, b):
     """Whether something of type a can hold a reference to something that a value of type b owns, or that only it can change."""
     ends, unknown = [], lambda x: isinstance(x, (Fun, Var))
-    def collect(t, path):
+    def first(t, seen):
+        if t in seen: return False
+        seen.add(t); return True
+    def collect(t, seen):
         t = plain(t)
-        if unknown(t) or len(path) > 40: return True
-        if isinstance(t, Ref): ends.append(t.of); return collect(t.of, path)
-        if isinstance(t, Group): return any(collect(x, path) for x in t.types)
-        return isinstance(t, Named) and t not in path and any(collect(x, path + (t,)) for x in (*t.args, *inside(t.decl, t.args)))
-    def owns(t, path):
+        if unknown(t): return True
+        if isinstance(t, Ref): ends.append(t.of); return collect(t.of, seen)
+        if isinstance(t, Group): return any(collect(x, seen) for x in t.types)
+        return isinstance(t, Named) and first(t, seen) and any(collect(x, seen) for x in (*t.args, *inside(t.decl, t.args)))
+    def owns(t, seen):
         t = plain(t)
-        if unknown(t) or isinstance(t, (Any, Rigid)) or len(path) > 40 or any(alike(t, x) for x in ends): return True
-        if isinstance(t, Ref): return t.var and owns(t.of, path)    # only it can change what a `&var` leads to
-        if isinstance(t, Group): return any(owns(x, path) for x in t.types)
-        return isinstance(t, Named) and t not in path and any(owns(x, path + (t,)) for x in (*t.args, *inside(t.decl, t.args)))
-    return collect(a, ()) or bool(ends) and owns(b, ())
+        if unknown(t) or isinstance(t, (Any, Rigid)) or any(alike(t, x) for x in ends): return True
+        if isinstance(t, Ref): return t.var and owns(t.of, seen)    # only it can change what a `&var` leads to
+        if isinstance(t, Group): return any(owns(x, seen) for x in t.types)
+        return isinstance(t, Named) and first(t, seen) and any(owns(x, seen) for x in (*t.args, *inside(t.decl, t.args)))
+    return collect(a, set()) or bool(ends) and owns(b, set())
 def alike(a, b):
     """Whether two types may turn out to be the same."""
     a, b = plain(a), plain(b)
@@ -133,8 +137,11 @@ def refers(t):
     return holds(t, lambda x: isinstance(x, (Ref, Fun)) or isinstance(x, Rigid) and x.holds)
 def leads(t):
     """Whether it holds a type parameter that holds references, or a reference to any type parameter: code that is not known here may point that at everything."""
-    named = lambda x: isinstance(x, Rigid) or isinstance(x, Ref) and holds(x.of, named)
+    seen = set()
+    def named(x): return isinstance(x, Rigid) or isinstance(x, Ref) and holds(x.of, named, seen)
     return holds(t, lambda x: isinstance(x, Rigid) and x.holds or isinstance(x, Ref) and named(x))
 def makes(t):
     """Whether something in it, or behind it, runs code that is not known here. Only that can make a T: all other code passes on one that it was given."""
-    return holds(t, lambda x: isinstance(x, (Fun, Any)) or isinstance(x, Rigid) and x.bound is not None or isinstance(x, Ref) and makes(x.of))
+    seen = set()
+    def here(x): return isinstance(x, (Fun, Any)) or isinstance(x, Rigid) and x.bound is not None or isinstance(x, Ref) and holds(x.of, here, seen)
+    return holds(t, here, seen)

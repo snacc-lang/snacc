@@ -26,9 +26,11 @@ class Calls:
             return self.method(v, f.name, self.args(e, scope))
         return self.call(self.value(f, scope), self.args(e, scope))
     def args(self, e, scope):
-        out = [(n, self.value(x, scope)) for n, x in e.items]
-        # `&x` says which name is meant, and that is looked at when the call starts.
-        return [(n, self.value(x, scope)) if x.kind == 'lend' and x.of.kind == 'name' else (n, v) for (n, v), (_, x) in zip(out, e.items)]
+        return list(zip((n for n, _ in e.items), self.each([x for _, x in e.items], scope)))
+    def each(self, items, scope):
+        """The values of several, for whatever takes them together. `&x` says which name is meant, and that is looked at when all are there."""
+        out = [self.value(x, scope) for x in items]
+        return [self.value(x, scope) if x.kind == 'lend' and x.of.kind == 'name' else v for v, x in zip(out, items)]
 
     def method(self, v, name, args):
         args = [a if isinstance(a, tuple) else ('', a) for a in args]; inner = at(v)

@@ -29,7 +29,8 @@ class Places:
     def place(self, e):
         if e.kind == 'name' and (l := self.find(e.name)): return Place(l.type, l, (), l.var)
         if (p := self.kept(e)): return p
-        if e.kind in ('part', 'index'): return self.step(self.place(e.of), e)
+        # What stands in a module is not a part of it: an alternative named that way is a value like any other.
+        if e.kind == 'index' or e.kind == 'part' and not self.module(e.of): return self.step(self.place(e.of), e)
         t, lent = self.use(e); return Place(t, None, (), False, '', lent)
     def through(self, p): t = plain(p.type); return Place(t.of, p.root, p.path, t.var and p.through != '&', '&' if p.through == '&' or not t.var else '&var', p.given)
     def follow(self, p):
