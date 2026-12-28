@@ -153,6 +153,15 @@ main = (system: System) {
         if wrong: return f'{rule} on {body}: {wrong}'
 
 
+def wordings(compiler, cases):
+    """What people read when a program is refused, word for word. `SNAPSHOTS=overwrite` takes what is said now, to be read in the diff."""
+    path = ROOT / 'tests/suite/said.txt'; refused = [c for c in cases if c.refused]
+    now = [f'{c.where}: {c.name}: {start(compiler, bundle(c.files)).stderr.decode().strip().removeprefix("stopped: ").removesuffix(" [stop]")}' for c in refused]
+    if os.environ.get('SNAPSHOTS') == 'overwrite': path.write_text('\n'.join(now) + '\n')
+    then = path.read_text().splitlines()
+    return [f'said: now {n}' for n in now if n not in then] + [f'said: before {t}' for t in then if t not in now], 0, len(now)
+
+
 def whole(compiler):
     """What no single case shows: the compiler compiling itself with the guard, and a long program in little memory."""
     files = {n: t for n, t in sources().items() if n != 'core'}
