@@ -7,8 +7,8 @@ main.sn:4:7: l cannot be borrowed as a &var while it is borrowed [borrow.busy]
   4 |     l.push!(r.copy())
     |       ^^^^^
   borrowed here
-    3 |     r = &l[0]
-      |         ^^^^^
+    3 |     r := &l[0]
+      |          ^^^^^
       |     ^ r can point at it from then on
 ```
 
