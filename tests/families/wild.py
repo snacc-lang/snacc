@@ -15,7 +15,7 @@ class Wild:
             if names and r.random() < .7: n = r.choice(names); return n, lambda e: e[n]
             v = r.choice([0, 1, 2, 3, 7, 10, 255, 1000, r.randint(-50, 50)]); return str(v), lambda e: v
         k = r.random(); a, fa = self.number(names, d - 1); b, fb = self.number(names, d - 1)
-        if k < .3: op = r.choice(['add', 'subtract', 'multiply', 'differ', 'both']); return f'bits.{op}({a}, {b})', lambda e: self.word(op, fa(e), fb(e))
+        if k < .3: op = r.choice(['add', 'subtract', 'multiply', 'differ', 'both']); sign = {'add': '+%', 'subtract': '-%', 'multiply': '*%'}.get(op); return f'({a} {sign} {b})' if sign else f'bits.{op}({a}, {b})', lambda e: self.word(op, fa(e), fb(e))
         if k < .5: c, fc = self.truth(names, d - 1); return f'{{ {c} => {a}, {b} }}', lambda e: fa(e) if fc(e) else fb(e)
         if k < .6: return f'(Some({a}) is {{ Some(0) => {b}, Some(n) and n < 9 => n, _ => 4 }})', lambda e: (lambda v: fb(e) if v == 0 else v if v < 9 else 4)(fa(e))
         if k < .7 and self.fns:
@@ -76,11 +76,11 @@ class Wild:
 
 def programs(seeds):
     pre = '''half := (n: int) -> int { n / 2 }
-pick := (p: (int, int)) -> int { (a, b) := p, bits.subtract(b, a) }
-bump := (n: &var int, by: int) { n = bits.add(bits.multiply(n, 3), by) }
+pick := (p: (int, int)) -> int { (a, b) := p, b -% a }
+bump := (n: &var int, by: int) { n = n *% 3 +% by }
 xs_sum := (xs: &List(int)) -> int {
     var out := 0
-    for x in xs { out = bits.add(out, x) }
+    for x in xs { out = out +% x }
     out
 }
 '''

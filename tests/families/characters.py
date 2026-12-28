@@ -8,10 +8,10 @@ def characters():
     for i in range(32, 127):
         c = chr(i)
         if c == 'x': continue
-        if c in good: yield Case(f'escape {c}', {'main': ''}, [(f"'\\{c}'.int()", '=', str(good[c])), (f'"\\{c}"[0].int()', '=', str(good[c])), (f'"\\{c}".len()', '=', '1')], where='characters')
+        if c in good: yield Case(f'escape {c}', {'main': ''}, [(f"int('\\{c}')", '=', str(good[c])), (f'int("\\{c}"[0])', '=', str(good[c])), (f'"\\{c}".len()', '=', '1')], where='characters')
         else: yield Case(f'escape {c}', {'main': f'a := 1\nb := "\\{c}" // here'}, refused='lexer.escape', line=2, where='characters')
-    yield from batches('characters', 'every byte', [(f"'\\x{i:02{k}}'.int()", '=', str(i)) for i in range(256) for k in 'xX'])
-    plain = [i for i in range(32, 127) if chr(i) not in '\'\\']; yield from batches('characters', 'plain characters', [(f"'{chr(i)}'.int()", '=', str(i)) for i in plain])
+    yield from batches('characters', 'every byte', [(f"int('\\x{i:02{k}}')", '=', str(i)) for i in range(256) for k in 'xX'])
+    plain = [i for i in range(32, 127) if chr(i) not in '\'\\']; yield from batches('characters', 'plain characters', [(f"int('{chr(i)}')", '=', str(i)) for i in plain])
     known = set('=:|.?<>+-*/%&()[]{},"\'_') | set(map(chr, range(48, 58))) | set(map(chr, range(65, 91))) | set(map(chr, range(97, 123)))
     for i in range(33, 127):
         if chr(i) not in known: yield Case(f'symbol {chr(i)}', {'main': f'a := 1\nb := {chr(i)} // here'}, refused='lexer.symbol', line=2, where='characters')

@@ -14,7 +14,7 @@ def arithmetic():
     tests = {'==': lambda a, b: a == b, '!=': lambda a, b: a != b, '<': lambda a, b: a < b, '<=': lambda a, b: a <= b, '>': lambda a, b: a > b, '>=': lambda a, b: a >= b}
     yield from batches('arithmetic', 'every comparison on edge values', [(f'{a} {o} {b}', '=', str(f(a, b))) for o, f in tests.items() for a in SOME[::2] for b in SOME[::2]])
     u = lambda n: n & (1 << 64) - 1; s = lambda n: u(n) - (1 << 64) if u(n) >> 63 else u(n)
-    bits = {'both': lambda a, b: s(u(a) & u(b)), 'either': lambda a, b: s(u(a) | u(b)), 'differ': lambda a, b: s(u(a) ^ u(b)), 'add': lambda a, b: s(a + b), 'subtract': lambda a, b: s(a - b), 'multiply': lambda a, b: s(a * b)}
+    bits = {'both': lambda a, b: s(u(a) & u(b)), 'either': lambda a, b: s(u(a) | u(b)), 'differ': lambda a, b: s(u(a) ^ u(b))}
     asks = [(f'bits.{n}({a}, {b})', '=', str(f(a, b))) for n, f in bits.items() for a in SOME[::2] for b in SOME[::2]]
     asks += [(f'bits.{n}({a}, {b})', '=', str(s(u(a) << b if n == 'shift_left' else u(a) >> b))) for n in ('shift_left', 'shift_right') for a in SOME for b in (0, 1, 31, 32, 63)]
     asks += [(f'bits.{n}(1, {b})', 'panics', 'number.shift') for n in ('shift_left', 'shift_right') for b in (-1, 64, 65, HIGH, LOW)] + [(f'bits.flip({a})', '=', str(-a - 1)) for a in SOME]

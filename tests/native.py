@@ -37,7 +37,7 @@ SECONDS = 20
 PICK = '''
 asked_number := (digits: List(u8)) -> int {
     var n := 0
-    for c in digits { n = n * 10 + (c - '0').int() }
+    for c in digits { n = n * 10 + (c - '0') }
     n
 }
 '''
