@@ -41,7 +41,7 @@ def poisoned(files):
             table = changed(table, (f'code.form!(x86.{name}, "{code}"', f'code.form!(x86.{name}, "{a}{"".join(RUIN[r] for r in dead)}{b}"'))
         elif name != 'leave': after[number] = ''.join(RUIN[r] for r in 'acf' if r not in live)
     # The ruin follows the value, so the layout has to count it, and a short jump has to reach over it.
-    each = 'loop i in 0..code.kinds.size() { encode!(code, code.kinds[i], code.values[i], short[i]) }'
+    each = 'loop i in 0..code.kinds.size() { encode!(code, code.kinds[i], code.values[i], short[i], turned[i]) }'
     image = changed(files['x86/image'], (each, each[:-2] + ', loop c in ruin(code.kinds[i]) { code.image.push!(c) } }'),
         ('sizes.push!(form.bytes.size() + rest_size)', 'sizes.push!(form.bytes.size() + rest_size + ruin(i).size())'), ('distance < 128', 'distance < 100'))
     image += '\nruin = (kind: Int) -> Text {\n' + ''.join(f'    kind == {n} => _ruin_{h.lower()}\n' for n, h in after.items() if h) + '    ""\n}\n' \

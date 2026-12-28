@@ -1,0 +1,150 @@
+use check
+use generate
+use generate.calls
+use generate.frame
+use generate.lines
+use generate.owners
+use generate.patterns
+use generate.values
+use tree
+use types
+use x86
+
+// Ends a loop whose test was written from here to there, after its label. The test goes behind the body, so that a round takes one jump and not two.
+round! = (g: &var generate.Generator, from: Int, to: Int, again: Int) {
+    if g.code.new_kinds[to - 1] != x86.jump_zero { g.op!(x86.jump, again), return }
+    body = g.label!()
+    var kinds: List(Int) = []
+    var numbers: List(Int) = []
+    loop i in from..g.code.new_kinds.size() { kinds.push!(g.code.new_kinds[i]), numbers.push!(g.code.new_values[i]) }
+    loop _ in kinds { _ = g.code.new_kinds.pop!(), _ = g.code.new_values.pop!() }
+    g.op!(x86.jump, again)
+    g.put_label!(body)
+    loop i in to - from..kinds.size() { g.op!(kinds[i], numbers[i]) }
+    loop i in 0..to - from { g.op!(kinds[i], numbers[i]) }
+    g.op!(x86.jump, body)
+}
+body! = (g: &var generate.Generator, body: Int, again: Int, out: Int, mark: Int) {
+    g.loops.push!(generate.Loop(again, out, g.depth, mark, g.pushed.size()))
+    lines.block!(g, body, g.owned.size())
+    _ = g.loops.pop!()
+}
+each! = (g: &var generate.Generator, e: Int, over: Int, body: Int) {
+    id = g.c.facts[e] is { check.IsLocal(l) => l, _ => 0 }
+    type = g.real!(g.c.locals[id].type)
+    size = g.size!(type)
+    top = g.label!()
+    again = g.label!()
+    out = g.label!()
+    if g.kind(over) is tree.Range(a, b) {
+        first = frame.room!(g, 1)
+        last = frame.room!(g, 1)
+        values.value!(g, a)
+        g.op!(x86.set, first)
+        values.value!(g, b)
+        g.op!(x86.set, last)
+        g.frame[id] := generate.Slot(first)
+        from = g.code.new_kinds.size()
+        g.put_label!(top)
+        g.op!(x86.get, first)
+        g.op!(x86.get_other, last)
+        g.op!(x86.less, 0)
+        g.op!(x86.jump_zero, out)
+        to = g.code.new_kinds.size()
+        body!(g, body, again, out, g.owned.size())
+        g.put_label!(again)
+        step!(g, first)
+        round!(g, from, to, top)
+        g.put_label!(out)
+        return
+    }
+    lent = g.kind(over) is tree.Lend(changes, of) and (changes or frame.is_spot(g, of))
+    by_reference = lent or not frame.is_spot(g, over) or g.is_ref(g.real!(g.c.typed[over]))
+    bare = { g.kind(over) is tree.Lend(_, of) and lent => values.bare!(g, of), values.bare!(g, over) }
+    slot = frame.room!(g, size)
+    g.frame[id] := generate.Slot(slot)
+    item = g.see(bare) is {
+        types.Known(d, args) and d == types.list_decl => g.c.types.plain(g.c.types.at(args, 0))
+        types.Known(d, _) and d == types.text_decl => types.byte_type
+        _ => -1
+    }
+    if item < 0 {
+        // Anything with next!, asked until it has nothing more. A value that is only named is used up by the loop.
+        at = {
+            by_reference => patterns.looked!(g, over, False).at
+            { values.value!(g, over), frame.held!(g, bare) }
+        }
+        option = option_of!(g, type)
+        got = frame.room!(g, size + 1)
+        g.put_label!(again)
+        g.reserve!({ size > 0 => size + 1, 0 })
+        calls.receive!(g, at, g.c.words.next, tree.Span(0, 0))
+        frame.store!(g, generate.Slot(got), option)
+        g.op!(x86.get, got)
+        g.op!(x86.invert, 0)
+        g.op!(x86.jump_zero, out)
+        frame.load!(g, generate.Slot(got + 8), type)
+        frame.store!(g, generate.Slot(slot), type)
+        mark = g.owned.size()
+        _ = owners.maybe!(g)
+        owners.own!(g, slot, type, True)
+        body!(g, body, again, out, mark)
+        owners.end!(g, mark, 0)
+        g.op!(x86.jump, again)
+        g.put_label!(out)
+        return
+    }
+    look = patterns.looked!(g, over, False)
+    at = look.at
+    count = frame.room!(g, 1)
+    g.number!(0)
+    g.op!(x86.set, count)
+    g.put_label!(top)
+    g.op!(x86.get, count)
+    at.spot is {
+        generate.Slot(list) => {
+            g.op!(x86.compare_frame, list + 8)
+            g.op!(x86.jump_outside, out)
+            g.op!(x86.get_other, list)
+        }
+        generate.Via(list, more) => {
+            g.op!(x86.get_other, list)
+            g.op!(x86.compare_at, more + 8)
+            g.op!(x86.jump_outside, out)
+            g.op!(x86.other_at, more)
+        }
+        generate.Fixed(list) => {
+            g.push!()
+            g.number!(list)
+            g.op!(x86.move, 0)
+            g.pop!()
+            g.op!(x86.compare_at, 8)
+            g.op!(x86.jump_outside, out)
+            g.op!(x86.other_at, 0)
+        }
+        generate.Far(_) => ()
+    }
+    frame.item!(g, item)
+    if g.is_ref(type) and not g.is_ref(item) { g.op!(x86.set, slot) } else {
+        from = { owners.owns!(g, type) => frame.steady!(g, generate.At(generate.Far(0), type)), generate.At(generate.Far(0), type) }
+        frame.load!(g, from.spot, type)
+        if look.taken { owners.clear!(g, from) } else { owners.count_on_stack!(g, type, 0) }
+        frame.store!(g, generate.Slot(slot), type)
+    }
+    mark = g.owned.size()
+    _ = owners.maybe!(g)
+    owners.own!(g, slot, type, True)
+    body!(g, body, again, out, mark)
+    owners.end!(g, mark, 0)
+    g.put_label!(again)
+    step!(g, count)
+    g.op!(x86.jump, top)
+    g.put_label!(out)
+}
+step! = (g: &var generate.Generator, slot: Int) {
+    g.op!(x86.get, slot)
+    g.op!(x86.plus, 1)
+    g.op!(x86.set, slot)
+}
+option_of! = (g: &var generate.Generator, type: Int) -> Int { g.c.types.known!(g.c.option, &[type]) }
+

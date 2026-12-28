@@ -21,6 +21,7 @@ FORMS = contract.numbers(FILES)
 LABEL = FORMS['label'][0]
 FIRST, LAST = 110, 215          # numbers for learned instructions: each has to fit in a byte, 40 too high
 WINDOWS = 1500                  # looked at in a round
+LOOPS = 6                       # how often the instructions of a small program count, which spends its time in a few loops
 SECONDS = int(os.environ.get('SECONDS', 3600))
 WORKERS = int(os.environ.get('WORKERS', 6))
 EVENT = os.environ.get('EVENT', '{}:u')
@@ -170,11 +171,14 @@ def generation(tool, table, name):
 
 
 def stream(tool):
-    """The compiler's own instructions with their values, before any rule."""
+    """The instructions of the compiler and of the programs in bench/ with their values, before any rule."""
     old = '    system.out.write(&generator.code.image)\n'; assert FILES['main'].count(old) == 1
     main = FILES['main'].replace(old, '    loop k in 0..generator.code.kinds.size() { system.out.print("{generator.code.kinds[k]} {generator.code.values[k]} ") }\n')
-    raw = subprocess.run([compile(tool, source(Table({}), main), 'dump')], input=PLAIN, capture_output=True, check=True).stdout.split()
-    return list(zip(map(int, raw[::2]), map(int, raw[1::2])))
+    dump = compile(tool, source(Table({}), main), 'dump'); out = []
+    for given, times in ((PLAIN, 1), *((native.bundle({'main': p.read_text()}), LOOPS) for p in sorted((ROOT / 'bench').glob('*.sn')))):
+        raw = subprocess.run([dump], input=given, capture_output=True, check=True).stdout.split()
+        out += list(zip(map(int, raw[::2]), map(int, raw[1::2]))) * times
+    return out
 
 
 def windows(kinds, table):

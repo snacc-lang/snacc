@@ -3,9 +3,13 @@ use x86
 // Words of the frame that hold one value: whoever has its address reaches all of them.
 Room = (at: Int, count: Int)
 
-_barred = -0x100000000
+// Where the words stand that have no place yet: every name of one word gets a number of its own, below everything else.
+unplaced = -0x1000000
+single = (number: Int) -> Int { unplaced - number * 8 }
+
 // What a use in a loop counts, against one outside.
 _round = 8
+_never = 0x7FFFFFFF
 
 // For every instruction the one that does the same with a register, or -1 when it does not use one word of the frame.
 _twins = {
@@ -22,118 +26,220 @@ _twins = {
     out[x86.get_third] := x86.get_third_register
     out
 }
+_fills = (kind: Int) -> Bool { kind == x86.set or kind == x86.pop_frame or kind == x86.clear_frame or kind == x86.set_frame_other }
 
-_Function = (kinds: List(Int), values: List(Int), most: Int, uses: List(Int)) {
-    // The number of a word: the frame first, then what the caller pushed.
-    word = (&self, at: Int) -> Int { at / 8 + self.most }
-    bar! = (&var self, at: Int, count: Int) {
-        first = self.word(at)
-        loop i in first..first + count { if i >= 0 and i < self.uses.size() { self.uses[i] := _barred } }
+// One word: how much it is used, from which instruction to which it lives, and where it stands in the end, a register or an offset.
+_Word = (uses: Int, from: Int, to: Int, fixed: Bool, home: Int)
+_Loop = (from: Int, to: Int)
+
+_Function = (kinds: List(Int), values: List(Int), loops: List(_Loop), words: List(_Word), singles: Int, most: Int) {
+    // The number of a word: those without a place, then the frame, then what the caller pushed.
+    word = (&self, at: Int) -> Int {
+        at <= unplaced => (unplaced - at) / 8
+        at / 8 + self.most + self.singles
     }
-    // How much a use counts at each instruction, by the loops around it.
-    weights = (&self) -> List(Int) {
+    at = (&self, word: Int) -> Int { word < self.singles => single(word), (word - self.singles - self.most) * 8 }
+
+    // A jump back closes a loop.
+    find_loops! = (&var self) {
         size = self.kinds.size()
-        var low = -1
+        var low = _never
         var high = 0
         loop i in 0..size {
             if self.kinds[i] == x86.label {
-                if low < 0 or self.values[i] < low { low := self.values[i] }
+                if self.values[i] < low { low := self.values[i] }
                 if self.values[i] > high { high := self.values[i] }
             }
         }
         var places: List(Int) = []
         loop _ in low..high + 1 { places.push!(-1) }
-        var rises: List(Int) = []
-        loop _ in 0..size + 1 { rises.push!(0) }
         loop i in 0..size {
+            kind = self.kinds[i]
             to = self.values[i]
-            if self.kinds[i] == x86.label { places[to - low] := i } else if self.kinds[i] == x86.jump or self.kinds[i] == x86.jump_zero {
-                if to >= low and to <= high {
-                    top = places[to - low]
-                    if top >= 0 { rises[top] := rises[top] + 1, rises[i + 1] := rises[i + 1] - 1 }
+            if kind == x86.label { places[to - low] := i } else if kind == x86.jump or kind == x86.jump_zero {
+                if to >= low and to <= high and places[to - low] >= 0 { self.loops.push!(_Loop(places[to - low], i)) }
+            }
+        }
+    }
+    // How much a use counts at each instruction, by the loops around it.
+    weights = (&self) -> List(Int) {
+        var rises: List(Int) = []
+        loop _ in 0..self.kinds.size() + 1 { rises.push!(0) }
+        loop l in self.loops { rises[l.from] := rises[l.from] + 1, rises[l.to + 1] := rises[l.to + 1] - 1 }
+        var depth = 0
+        loop i in 0..rises.size() {
+            depth := depth + rises[i]
+            rises[i] := { depth == 0 => 1, depth == 1 => _round, _round * _round }
+        }
+        rises
+    }
+    // Reads what every word is used for. Gives False when it cannot be known.
+    measure! = (&var self, rooms: &List(Room)) -> Bool {
+        weights = self.weights()
+        var sure = True
+        loop i in 0..self.kinds.size() {
+            kind = self.kinds[i]
+            at = self.values[i]
+            if kind == x86.push_around { sure := False } else if kind == x86.set_around { self.fix!(-8, 1) } else if kind == x86.frame_address {
+                var known = False
+                loop room in rooms { if room.at <= at and at < room.at + room.count * 8 { self.fix!(room.at, room.count), known := True } }
+                if not known { sure := False }
+            } else if _twins[kind] >= 0 {
+                w = self.word(at)
+                if w < self.words.size() {
+                    one = &var self.words[w]
+                    if one.uses == 0 {
+                        one.from := i
+                        // One that is read first got its value in an earlier round, or in a test that stands further down.
+                        if not _fills(kind) { one.from := -1 - i }
+                    }
+                    one.uses := one.uses + weights[i]
+                    one.to := i
                 }
             }
         }
-        var depth = 0
-        var out: List(Int) = []
-        loop i in 0..size {
-            depth := depth + rises[i]
-            out.push!({ depth == 0 => 1, depth == 1 => _round, _round * _round })
-        }
-        out
+        sure
     }
-    // Which word each register takes.
-    choose! = (&var self) -> List(Int) {
+    fix! = (&var self, at: Int, count: Int) {
+        first = self.word(at)
+        loop w in first..first + count { if w >= 0 and w < self.words.size() { self.words[w].fixed := True } }
+    }
+    // A word that comes into a loop from outside lives as long as the loop.
+    stretch! = (&var self) {
+        loop w in 0..self.words.size() {
+            one = &var self.words[w]
+            if one.uses > 0 {
+                read_first = one.from < 0
+                if read_first { one.from := -1 - one.from }
+                if w >= self.singles + self.most { one.from := 0 }
+                // Inner loops end first, so one pass from the inside out is enough.
+                loop l in self.loops {
+                    if one.from <= l.to and one.to >= l.from {
+                        inside = one.from >= l.from and one.to <= l.to
+                        if not inside or read_first {
+                            if l.from < one.from { one.from := l.from }
+                            if l.to > one.to { one.to := l.to }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Gives registers to the words that are used most. Words that never live at the same time share one. Gives how many it took.
+    give! = (&var self) -> Int {
         var leaves = 0
         loop kind in self.kinds { if kind == x86.leave { leaves := leaves + 1 } }
+        var taken: List(List(_Loop)) = []
+        loop w in self.by_use() {
+            one = &var self.words[w]
+            r = free_one(&taken, one.from, one.to)
+            if r < taken.size() { taken[r].push!(_Loop(one.from, one.to)), one.home := r } else if r < x86.registers.size() and one.uses > 4 + leaves {
+                taken.push!([_Loop(one.from, one.to)])
+                one.home := r
+            }
+        }
+        taken.size()
+    }
+    // The words that may stand in a register, those with the most uses first.
+    by_use = (&self) -> List(Int) {
+        most = 512
+        var heads: List(Int) = []
+        loop _ in 0..most { heads.push!(-1) }
+        var after: List(Int) = []
+        loop w in 0..self.words.size() {
+            one = &self.words[w]
+            uses = { one.uses < most => one.uses, most - 1 }
+            // The caller's frame and the way back stand between the frame and what was pushed.
+            own = w - self.singles - self.most
+            if uses > 0 and not one.fixed and own != 0 and own != 1 { after.push!(heads[uses]), heads[uses] := w } else { after.push!(-1) }
+        }
         var out: List(Int) = []
-        loop out.size() < x86.registers.size() {
-            var best = -1
-            loop i in 0..self.uses.size() { if self.uses[i] > 2 + leaves and (best < 0 or self.uses[i] > self.uses[best]) { best := i } }
-            if best < 0 { break }
-            self.uses[best] := _barred
-            out.push!(best)
+        loop i in 1..most {
+            var w = heads[most - i]
+            loop w >= 0 { out.push!(w), w := after[w] }
         }
         out
     }
-}
-
-// Moves the most used words of a function's frame to registers. Whoever uses a register gives it back as it was.
-assign! = (code: &var x86.Code, rooms: &List(Room), most: Int, params: Int) {
-    var uses: List(Int) = []
-    loop _ in 0..most + 2 + params { uses.push!(0) }
-    var body = _Function(code.new_kinds.copy(), code.new_values.copy(), most, uses)
-    weights = body.weights()
-    loop i in 0..body.kinds.size() {
-        kind = body.kinds[i]
-        at = body.values[i]
-        // A function inside this one reads the names around it in the frame.
-        if kind == x86.push_around { return }
-        if kind == x86.set_around { body.bar!(-8, 1) } else if kind == x86.frame_address {
-            var known = False
-            loop room in rooms { if room.at <= at and at < room.at + room.count * 8 { body.bar!(room.at, room.count), known := True } }
-            // Without knowing how far the address reaches, everything stays.
-            if not known { return }
-        } else if _twins[kind] >= 0 {
-            word = body.word(at)
-            if word < body.uses.size() { body.uses[word] := body.uses[word] + weights[i] }
+    // Whether anything is left in the frame.
+    uses_frame = (&self) -> Bool {
+        loop i in 0..self.kinds.size() {
+            kind = self.kinds[i]
+            at = self.values[i]
+            kind == x86.set_around => return True
+            if at < 0 and (kind == x86.frame_address or (_twins[kind] >= 0 and self.words[self.word(at)].home < 0)) { return True }
+        }
+        False
+    }
+    // Saves the registers and fills those that hold a parameter.
+    ready! = (&var self, code: &var x86.Code, count: Int) {
+        loop r in 0..count { code.op!(x86.save_register, r) }
+        first = self.singles + self.most + 2
+        loop w in first..self.words.size() {
+            home = self.words[w].home
+            if home >= 0 { code.op!(x86.get_other, self.at(w)), code.op!(x86.set_register_other, home) }
         }
     }
-    // The caller's frame and the way back stand between the frame and what was pushed.
-    body.bar!(0, 2)
-    chosen = body.choose!()
-    var homes: List(Int) = []
-    loop _ in 0..body.uses.size() { homes.push!(-1) }
-    loop r in 0..chosen.size() { homes[chosen[r]] := r }
-    // A word of the frame that is still used keeps the frame, and its size.
-    var kept = False
-    loop i in 0..body.kinds.size() {
-        kind = body.kinds[i]
-        at = body.values[i]
-        if kind == x86.set_around or (kind == x86.frame_address and at < 0) or (_twins[kind] >= 0 and at < 0 and homes[body.word(at)] < 0) { kept := True }
+    // Places in the frame for the words that have none, behind those that do. Gives the size of the frame.
+    place! = (&var self, sure: Bool) -> Int {
+        var taken: List(List(_Loop)) = []
+        loop w in 0..self.singles {
+            one = &var self.words[w]
+            if one.home < 0 and (one.uses > 0 or one.fixed) {
+                (from, to) = { sure and not one.fixed => (one.from, one.to), (0, _never) }
+                r = free_one(&taken, from, to)
+                if r < taken.size() { taken[r].push!(_Loop(from, to)) } else { taken.push!([_Loop(from, to)]) }
+                one.home := (self.most + r + 1) * -8
+            }
+        }
+        self.most + taken.size()
     }
-    size = { kept => most, 0 }
+}
+// The first of these that is free all the time from here to there, or one more.
+free_one = (taken: &List(List(_Loop)), from: Int, to: Int) -> Int {
+    loop r in 0..taken.size() {
+        var free = True
+        loop l in &taken[r] { if from <= l.to and to >= l.from { free := False, break } }
+        if free { return r }
+    }
+    taken.size()
+}
+
+// Finds a place for every word of a function: a register or one in the frame. Whoever uses a register gives it back as it was.
+// Gives where each word without a place went, for the functions inside this one that read them in the frame.
+assign! = (code: &var x86.Code, rooms: &List(Room), singles: Int, most: Int, params: Int) -> List(Int) {
+    var words: List(_Word) = []
+    loop _ in 0..singles + most + 2 + params { words.push!(_Word(0, 0, 0, False, -1)) }
+    var body = _Function(code.new_kinds.copy(), code.new_values.copy(), [], words, singles, most)
+    body.find_loops!()
+    sure = body.measure!(rooms)
+    if sure { body.stretch!() }
+    count = { sure => body.give!(), 0 }
+    size = body.place!(sure)
+    kept = not sure or body.uses_frame()
+    room = { kept => size, 0 }
     code.new_kinds := []
     code.new_values := []
     loop i in 0..body.kinds.size() {
         kind = body.kinds[i]
         at = body.values[i]
-        if kind == x86.leave {
-            if at != 0 { code.op!(x86.unwind, (size + chosen.size()) * -8) }
-            loop r in 0..chosen.size() { code.op!(x86.pop_register, chosen.size() - 1 - r) }
-        }
-        if kind == x86.enter {
-            if size == 0 { code.op!(x86.enter_bare, 0) } else { code.op!(x86.enter, size * 8) }
-        }
         same = _twins[kind]
-        word = { same >= 0 => body.word(at), 0 }
-        if same >= 0 and word < homes.size() and homes[word] >= 0 { code.op!(same, homes[word]) } else if kind != x86.enter { code.op!(kind, { kind == x86.leave => 0, at }) }
-        ready = kind == x86.set_around or (kind == x86.enter and body.kinds[i + 1] != x86.set_around)
-        if ready {
-            loop r in 0..chosen.size() { code.op!(x86.save_register, r) }
-            loop r in 0..chosen.size() {
-                if chosen[r] >= most { code.op!(x86.get_other, (chosen[r] - most) * 8), code.op!(x86.set_register_other, r) }
-            }
+        if kind == x86.leave {
+            if at != 0 and count > 0 { code.op!(x86.unwind, (room + count) * -8) }
+            loop r in 0..count { code.op!(x86.pop_register, count - 1 - r) }
+            code.op!(kind, 0)
+        } else if kind == x86.enter {
+            if room == 0 { code.op!(x86.enter_bare, 0) } else { code.op!(x86.enter, room * 8) }
+            if body.kinds[i + 1] != x86.set_around { body.ready!(code, count) }
+        } else if same >= 0 or kind == x86.frame_address {
+            w = body.word(at)
+            home = { w < body.words.size() => body.words[w].home, -1 }
+            if home >= 0 { code.op!(same, home) } else { code.op!(kind, { at <= unplaced => home, at }) }
+        } else {
+            code.op!(kind, at)
+            if kind == x86.set_around { body.ready!(code, count) }
         }
     }
+    var out: List(Int) = []
+    loop w in 0..singles { out.push!(body.words[w].home) }
+    out
 }
