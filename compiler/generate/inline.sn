@@ -1,0 +1,189 @@
+use check
+use check.fits
+use generate
+use generate.calls
+use generate.frame
+use generate.lines
+use generate.owners
+use generate.values
+use tree
+use types
+use x86
+
+// Short functions are written out where they are called. That saves the way there and back, and lets registers hold their parameters.
+_longest = 8
+_never = 1000
+
+fits! = (g: &var generate.Generator, callee: generate.Callee) -> Bool {
+    generate.Callee(function, words, args) = callee
+    if function == 0 or function == g.writing or weight!(g, function) > _longest { return False }
+    loop f in g.inside { if f == function { return False } }
+    params = params_of(g, function)
+    loop i in params.from..params.to {
+        if owners.owns!(g, g.c.types.replace!(g.c.locals[g.c.types.links[i]].type, words, args)) { return False }
+    }
+    // What the last line gives has to be what the function gives, since nothing stands between them here.
+    body = g.kind(function) is { tree.Function(_, _, b) => b, _ => 0 }
+    g.c.types.replace!(g.c.typed[body], words, args) == g.c.types.replace!(g.gives!(function), words, args)
+}
+params_of = (g: &generate.Generator, function: Int) -> tree.Span { g.c.facts[function] is { check.IsFunction(all) => all, _ => tree.Span(0, 0) } }
+
+// Works an argument out and says where it stands. A name that never changes can stay where it is.
+argument! = (g: &var generate.Generator, value: Int) -> Int {
+    want = g.real!(g.c.wanted[value])
+    if owners.is_whole(g, value) and g.c.facts[value] is check.IsLocal(id) and not g.c.locals[frame.last_of(g, id)].changes {
+        at = frame.spot!(g, value)
+        if at.type == want and at.spot is generate.Slot(slot) { return slot }
+    }
+    values.value!(g, value)
+    kept!(g, want)
+}
+// Works the arguments of a call out as they are written, and gives their places in the order of the parameters.
+places! = (g: &var generate.Generator, e: Int) -> List(Int) {
+    var out: List(Int) = []
+    tree.Call(of, items) = g.kind(e) else => out
+    var at = generate.At(generate.Slot(0), 0)
+    (base, name) = { g.kind(of) is tree.Part(b, n) and g.c.facts[e] is check.IsDot(_, _, _) => (b, n), (0, 0) }
+    // A receiver that is worked out comes before the arguments, a place is lent after them.
+    early = base > 0 and not frame.is_spot(g, base)
+    if early { at := frame.steady!(g, frame.follow!(g, frame.spot!(g, base), True)) }
+    var written: List(Int) = []
+    loop i in items.from..items.to { if g.kind(g.link(i)) is tree.Item(_, value) { written.push!(argument!(g, value)) } }
+    if base > 0 {
+        if not early { at := frame.follow!(g, frame.spot!(g, base), True) }
+        takes = fits.member!(&var g.c, at.type, name) is Some(m) and m.how == tree.Takes
+        out.push!(receiver!(g, at, takes))
+    }
+    order = g.c.facts[e] is { check.IsDot(_, _, all) | check.IsCall(all) => all, _ => tree.Span(0, 0) }
+    loop i in 0..written.size() { out.push!(written[{ order.size() == 0 => i, g.c.types.find(order, i) }]) }
+    out
+}
+receiver! = (g: &var generate.Generator, at: generate.At, takes: Bool) -> Int {
+    if takes { frame.load!(g, at.spot, at.type), return kept!(g, at.type) }
+    if at.spot is generate.Via(slot, more) and more == 0 { return slot }
+    slot = frame.room!(g, 1)
+    frame.address!(g, at.spot)
+    g.op!(x86.set, slot)
+    slot
+}
+kept! = (g: &var generate.Generator, type: Int) -> Int { frame.kept!(g, type).spot is { generate.Slot(slot) => slot, _ => 0 } }
+
+_Before = (names: tree.Span, args: tree.Span, level: Int)
+// Inside the function, its own type parameters hold.
+_enter! = (g: &var generate.Generator, callee: generate.Callee) -> _Before {
+    before = _Before(g.names, g.args, g.level)
+    g.names := callee.names
+    g.args := callee.args
+    g.level := 0
+    g.inside.push!(callee.function)
+    before
+}
+_back! = (g: &var generate.Generator, before: _Before) {
+    _ = g.inside.pop!()
+    g.names := before.names
+    g.args := before.args
+    g.level := before.level
+}
+_bind! = (g: &var generate.Generator, function: Int, places: &List(Int)) {
+    params = params_of(g, function)
+    loop g.frame.size() < g.c.locals.size() { g.frame.push!(generate.Slot(0)) }
+    loop i in 0..params.size() { g.frame[g.c.types.at(params, i)] := generate.Slot(places[i]) }
+}
+
+// Writes the function out where this call stands.
+body! = (g: &var generate.Generator, e: Int) {
+    callee = calls.target!(g, e)
+    all = places!(g, e)
+    _bind!(g, callee.function, &all)
+    before = _enter!(g, callee)
+    if g.kind(callee.function) is tree.Function(_, _, body) { lines.block!(g, body, g.owned.size()) }
+    _back!(g, before)
+}
+
+// Whether a call only says where something stands, like `kind(e)` for `self.nodes[e].kind`. Then it can be looked at there, without a copy.
+_looks! = (g: &var generate.Generator, e: Int) -> Bool {
+    frame.is_spot(g, e) => not (g.see(g.real!(g.c.wanted[e])) is types.Any(_, _))
+    callee = calls.target!(g, e)
+    not fits!(g, callee) => False
+    line = _only(g, callee.function)
+    line < 0 => False
+    before = _enter!(g, callee)
+    out = _looks!(g, line)
+    _back!(g, before)
+    out
+}
+_only = (g: &generate.Generator, function: Int) -> Int {
+    g.kind(function) is tree.Function(_, _, body) and g.kind(body) is tree.Block(all) and all.size() == 1 => g.link(all.from)
+    -1
+}
+_seen! = (g: &var generate.Generator, e: Int) -> generate.At {
+    frame.is_spot(g, e) => { at = frame.spot!(g, e), values.down!(g, at, g.real!(g.c.wanted[e])) }
+    callee = calls.target!(g, e)
+    all = places!(g, e)
+    _bind!(g, callee.function, &all)
+    before = _enter!(g, callee)
+    out = _seen!(g, _only(g, callee.function))
+    _back!(g, before)
+    out
+}
+// Where the value of this call stands. Only for one that is looked at before anything can change.
+place! = (g: &var generate.Generator, e: Int) -> Option(generate.At) {
+    is_call = g.kind(e) is tree.Call(_, _)
+    not is_call or g.is_ref(g.real!(g.c.wanted[e])) or g.real!(g.c.typed[e]) != g.real!(g.c.wanted[e]) or not _looks!(g, e) => None
+    Some(_seen!(g, e))
+}
+// Whether working this out leaves everything as it was.
+is_quiet = (g: &generate.Generator, e: Int) -> Bool {
+    g.kind(e) is {
+        tree.Number(_) | tree.Character(_) | tree.Name(_) | tree.Capital(_) | tree.Lend(False, _) => True
+        tree.Quote(parts) => parts.size() == 1
+        tree.Part(of, _) | tree.Negate(of) | tree.Not(of) | tree.Parens(of) | tree.Fits(of, _) | tree.Item(_, of) => is_quiet(g, of)
+        tree.Index(a, b) | tree.Operator(_, a, b) | tree.And(a, b) | tree.Or(a, b) => is_quiet(g, a) and is_quiet(g, b)
+        tree.Call(of, items) => {
+            // Only a function whose name says so changes its first argument, and the others are lent in sight.
+            loop i in items.from..items.to { if not is_quiet(g, g.link(i)) { return False } }
+            g.kind(of) is {
+                tree.Part(base, name) => not changes(g, name) and (g.c.facts[of] is check.IsValue(_, _) or is_quiet(g, base))
+                tree.Name(name) => g.c.facts[of] is check.IsValue(_, _) and not changes(g, name)
+                _ => False
+            }
+        }
+        _ => False
+    }
+}
+changes = (g: &generate.Generator, name: Int) -> Bool {
+    text = g.c.tree.names.all[name]
+    text[text.size() - 1] == '!'
+}
+
+// How many nodes a function has, or `_never` for one that needs a frame of its own.
+weight! = (g: &var generate.Generator, function: Int) -> Int {
+    if g.weights.get(function) is Some(w) { return w }
+    w = g.kind(function) is { tree.Function(_, _, body) => heavy(g, body, _longest + 1), _ => _never }
+    g.weights.set!(function, w)
+    w
+}
+// Stops counting where it is too much anyway.
+heavy = (g: &generate.Generator, e: Int, left: Int) -> Int {
+    left <= 0 => _never
+    g.kind(e) is {
+        tree.Number(_) | tree.Character(_) | tree.Name(_) | tree.Capital(_) => 1
+        tree.Quote(parts) and parts.size() == 1 => 1
+        tree.Block(all) | tree.Group(all) => several(g, all, left)
+        tree.Item(_, value) => heavy(g, value, left)
+        tree.Part(of, _) | tree.Lend(_, of) | tree.Negate(of) | tree.Not(of) | tree.Parens(of) => 1 + heavy(g, of, left - 1)
+        tree.Index(a, b) | tree.Operator(_, a, b) | tree.And(a, b) | tree.Or(a, b) | tree.Arm(a, b) | tree.Change(a, b) => both(g, a, b, left - 1)
+        tree.Call(of, items) => 1 + heavy(g, of, left - 1) + several(g, items, left - 1)
+        tree.Fits(value, _) => 3 + heavy(g, value, left - 3)
+        _ => _never
+    }
+}
+both = (g: &generate.Generator, a: Int, b: Int, left: Int) -> Int {
+    first = heavy(g, a, left)
+    1 + first + heavy(g, b, left - first)
+}
+several = (g: &generate.Generator, all: tree.Span, left: Int) -> Int {
+    var out = 0
+    loop i in all.from..all.to { out := out + heavy(g, g.link(i), left - out) }
+    out
+}

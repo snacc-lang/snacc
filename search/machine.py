@@ -5,8 +5,9 @@ import z3
 
 M = (1 << 64) - 1
 NOTHING, FOUR, EIGHT, JUMP, MARK, ONE = range(6)
+OFFSET, AMOUNT, PUSHED = 11, 12, 13     # four bytes, or one when the encoder can
 SECOND, THIRD, FOURTH = 8, 9, 10      # a register in the last byte, and how far from the end its highest bit stands
-WIDTH = {NOTHING: 0, FOUR: 4, EIGHT: 8, JUMP: 4, MARK: 0, ONE: 1, SECOND: 0, THIRD: 0, FOURTH: 0}
+WIDTH = {NOTHING: 0, FOUR: 4, EIGHT: 8, JUMP: 4, MARK: 0, ONE: 1, SECOND: 0, THIRD: 0, FOURTH: 0, OFFSET: 1, AMOUNT: 1, PUSHED: 1}
 # Registers that last over calls stand in memory where no program can reach: an access there would fault.
 FILE, REGISTERS = 1 << 62, 5
 CC = {'e': 4, 'ne': 5, 'l': 12, 'ge': 13, 'le': 14, 'g': 15}          # those a `set` may use
@@ -151,7 +152,7 @@ def step(D, s, i, vals):
     if i.slot >= 0:
         v = vals[i.slot]
         if i.tail == ONE: v = D.sext(v, 8)
-        elif i.tail == FOUR: v = D.sext(v, 32)
+        elif i.tail in (FOUR, OFFSET, AMOUNT, PUSHED): v = D.sext(v, 32)
     op = i.op
     if i.mem == 'frame': addr = D.wrap(s[BP] + v)
     elif i.mem == 'reg': addr = D.wrap(FILE + v * 8)
@@ -224,14 +225,14 @@ def ins(op, code, text, **k):
     return Ins(op, code, text, reads=frozenset(reads), writes=frozenset(writes), touch=touch, **k)
 
 
-def modrm(reg, mem, base, tail):
+def modrm(reg, mem, base):
     r = reg << 3
-    if mem == 'frame': return bytes([(0x45 if tail == ONE else 0x85) | r])
+    if mem == 'frame': return bytes([0x85 | r])
     if mem == 'abs': return bytes([4 | r, 0x25])
     if mem == 'ind': return bytes([REG[base] | r])
     if mem == 'sib': return bytes([4 | r, 8])
     if mem == 'sib8': return bytes([4 | r, 0xC1])
-    return bytes([(0x40 if tail == ONE else 0x80) | REG[base] | r])
+    return bytes([0x80 | REG[base] | r])
 
 
 def shown(mem, base):
@@ -240,7 +241,7 @@ def shown(mem, base):
 
 def touching(mem, base='', tail=NOTHING, slot=-1):
     """Every instruction with this memory operand."""
-    k = dict(mem=mem, base=base, tail=tail, slot=slot); at = shown(mem, base); m = lambda r: modrm(r, mem, base, tail)
+    k = dict(mem=mem, base=base, tail=tail, slot=slot); at = shown(mem, base); m = lambda r: modrm(r, mem, base)
     for r, n in REG.items():
         yield ins('mov', b'\x48\x8B' + m(n), f'mov r{r}x, {at}', dst=r, src='mem', **k)
         yield ins('store', b'\x48\x89' + m(n), f'mov {at}, r{r}x', src=r, **k)
@@ -295,28 +296,25 @@ def plain():
         yield ins('set', bytes([0x0F, 0x90 | x, 0xC0, 0x0F, 0xB6, 0xC0]), f'set{cc} al; movzx eax, al', dst='a', cc=cc, count=2)
 
 
-def valued(kind, slot, short):
+def valued(kind, slot):
     """Every instruction that ends in a value of this kind."""
-    tail = ONE if short else FOUR
     if kind == 'jump':
         yield ins('jmp', b'\xE9', 'jmp v', tail=JUMP, slot=slot)
         for cc, x in JUMPS.items(): yield ins('j', bytes([0x0F, 0x80 | x]), f'j{cc} v', cc=cc, tail=JUMP, slot=slot)
     elif kind == 'reg': yield from lasting(slot)
-    elif kind == 'frame': yield from touching('frame', '', tail, slot)
+    elif kind == 'frame': yield from touching('frame', '', OFFSET, slot)
     elif kind == 'abs': yield from touching('abs', '', FOUR, slot)
-    elif kind == 'drop': yield ins('drop', b'\x48\x83\xC4' if short else b'\x48\x81\xC4', 'add rsp, v', tail=tail, slot=slot)
-    elif kind == 'reserve': yield ins('reserve', b'\x48\x83\xEC' if short else b'\x48\x81\xEC', 'sub rsp, v', tail=tail, slot=slot)
+    elif kind == 'drop': yield ins('drop', b'\x48\x81\xC4', 'add rsp, v', tail=AMOUNT, slot=slot)
+    elif kind == 'reserve': yield ins('reserve', b'\x48\x81\xEC', 'sub rsp, v', tail=AMOUNT, slot=slot)
     elif kind == 'wide': yield ins('mov', b'\x48\xB8', 'movabs rax, v', dst='a', src='imm', tail=EIGHT, slot=slot)
     elif kind in ('imm', 'off'):
         if kind == 'imm': yield from touching('abs', '', FOUR, slot)
-        yield ins('push', b'\x6A' if short else b'\x68', 'push v', src='imm', tail=tail, slot=slot)
+        yield ins('push', b'\x68', 'push v', src='imm', tail=PUSHED, slot=slot)
         for r, n in REG.items():
-            yield from touching('disp', r, tail, slot)
+            yield from touching('disp', r, OFFSET, slot)
             yield ins('mov', bytes([0xB8 | n]), f'mov e{r}x, v', dst=r, src='imm', tail=FOUR, slot=slot)
-            yield ins('imul', bytes([0x48, 0x6B if short else 0x69, 0xC0 | n * 9]), f'imul r{r}x, r{r}x, v', dst=r, src='imm', tail=tail, slot=slot)
+            yield ins('imul', bytes([0x48, 0x69, 0xC0 | n * 9]), f'imul r{r}x, r{r}x, v', dst=r, src='imm', tail=AMOUNT, slot=slot)
             yield ins('shl', bytes([0x48, 0xC1, 0xE0 | n]), f'shl r{r}x, v', dst=r, src='imm', tail=ONE, slot=slot)
             yield ins('shr', bytes([0x48, 0xC1, 0xE8 | n]), f'shr r{r}x, v', dst=r, src='imm', tail=ONE, slot=slot)
             for op, x in ALU.items():
-                code = (bytes([0x48, 0x83, 0xC0 | x << 3 | n]) if short else
-                        bytes([0x48, x * 8 + 5]) if r == 'a' else bytes([0x48, 0x81, 0xC1 | x << 3]))
-                yield ins(op, code, f'{op} r{r}x, v', dst=r, src='imm', tail=tail, slot=slot)
+                yield ins(op, bytes([0x48, 0x81, 0xC0 | x << 3 | n]), f'{op} r{r}x, v', dst=r, src='imm', tail=AMOUNT, slot=slot)

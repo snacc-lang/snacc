@@ -4,9 +4,9 @@ from itertools import product
 import random
 import z3
 import machine as m
-from machine import A, C, SP, BP, S, F, O, CTL, LOG, TOP, USED, FOUR, ONE
+from machine import A, C, SP, BP, S, F, O, CTL, LOG, TOP, USED
 
-ANY, BYTE, ZERO, SAME = range(4)
+ANY, ZERO, SAME = 0, 2, 3         # as x86.sn reads them; 1 asks for one byte
 
 
 @dataclass(frozen=True)
@@ -39,7 +39,7 @@ def bind(kinds):
 def values(kinds, guards, rng):
     out = []
     for k, g in zip(kinds, guards):
-        short = g == BYTE
+        short = rng.random() < 0.5
         if g == SAME: v = out[-1]
         elif g == ZERO: v = 0
         elif k.takes == 'frame': v = (rng.choice([-8 * rng.randint(1, 16), 8 * rng.randint(2, 15)]) if short else -8 * rng.randint(17, 28)) & m.M
@@ -103,7 +103,6 @@ def prove(kinds, guards, old, new, live):
     pops = sum(i.op in ('pop', 'popm') for i in old)
     for n, (k, g) in enumerate(zip(kinds, guards)):
         v = B(f'v{n}'); vals.append(v)
-        if g == BYTE: pre.append(v == m.Terms.sext(v, 8))
         if g == ZERO: pre.append(v == 0)
         if g == SAME: pre.append(v == vals[-2])
         if k.takes in ('imm', 'abs'): pre += [v >= 0, v < 1 << 31]
@@ -209,7 +208,6 @@ def hunt(job):
     choice = []
     for n, k in enumerate(kinds):
         c = [ANY]
-        if k.takes in ('imm', 'off', 'frame', 'drop', 'reserve'): c.append(BYTE)
         if k.takes in ('imm', 'off'): c.append(ZERO)
         if n and k.takes in ('frame', 'abs', 'reg') and kinds[n - 1].takes == k.takes: c.append(SAME)
         choice.append(c)
@@ -226,7 +224,7 @@ def hunt(job):
         if any(g is None for g in goals): continue
         pool = [i for i in PLAIN if i.op in ops]
         for n, (k, g) in enumerate(zip(kinds, guards)):
-            if k.takes and g not in (ZERO, SAME): pool += [i for i in m.valued(k.takes, n, g == BYTE) if i.op in ops]
+            if k.takes and g not in (ZERO, SAME): pool += [i for i in m.valued(k.takes, n) if i.op in ops]
         s0, v0 = tests[0]
         flags = 'f' in live or 'j' in ops or 'set' in ops
         for i in pool: does.setdefault(i, effects(i))

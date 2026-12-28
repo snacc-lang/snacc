@@ -32,7 +32,7 @@ TAKES = dict(imm='imm', wide='wide', load='abs', store='abs', drop='drop', reser
 
 def read(code, takes):
     """The instructions that these bytes are, the last one with its value."""
-    ends = [i for i in m.valued(takes, 0, False)] if takes else []
+    ends = [i for i in m.valued(takes, 0)] if takes else []
     def go(rest):
         if not rest: return () if not takes else None
         for i in ends:
@@ -147,7 +147,7 @@ def main():
             pays = False
             if len(finds) == 1: print('  REFUSED', finds[0].window, finds[0].guards, [k.hex for k, _ in finds[0].parts], e, flush=True)
         if pays:
-            tool = got.rename(WORK / f'best{len(trial.rules)}'); added = len(trial.rules) - len(table.rules); table, size, steps, cycles = trial, s, i, min(c, cycles); return added
+            tool = got.rename(WORK / f'best{len(trial.rules)}'); print(f'  {len(trial.rules)} rules, {s} bytes, {c} cycles, {time.time() - began:.0f} s', flush=True); (WORK / 'learned.sn').write_text(trial.text()); added = len(trial.rules) - len(table.rules); table, size, steps, cycles = trial, s, i, min(c, cycles); return added
         if len(finds) == 1: return 0
         half = len(finds) // 2
         return keep(finds[:half]) + keep(finds[half:])
@@ -164,8 +164,8 @@ def main():
             todo = [w for w in windows if w not in seen]
             for w, got in zip(todo, pool.map(h.hunt, [(w, [table.kinds[k] for k in w]) for w in todo])): seen[w] = got
             finds = sorted((f for w in windows for f in seen[w]), key=lambda f: -count[f.window] * (f.saved[0] + 2 * f.saved[1]))
-            hunted = time.time() - at; kept = sum(keep(finds[i:i + BATCH]) for i in range(0, len(finds), BATCH))
-            print(f'round {number}: {len(todo)} windows in {hunted:.0f} s, {len(finds)} proven finds, kept {kept}: {size} bytes, {steps} instructions, {cycles} cycles ({time.time() - began:.0f} s)', flush=True)
+            hunted = time.time() - at; print(f'round {number}: {len(todo)} windows in {hunted:.0f} s, {len(finds)} proven finds', flush=True); kept = sum(keep(finds[i:i + BATCH]) for i in range(0, len(finds), BATCH))
+            print(f'round {number}: kept {kept}: {size} bytes, {steps} instructions, {cycles} cycles ({time.time() - began:.0f} s)', flush=True)
             (WORK / 'learned.sn').write_text(table.text())
             if not kept: break
     show = lambda n: ' / '.join(i.text for i in table.kinds[n].code)
