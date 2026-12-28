@@ -65,7 +65,7 @@ export fn poisoned(all: source::files) (source::files | failed) = {
 	// The ruin follows the value, so the layout has to count it, and a short jump has to reach over it.
 	let image = source::get(all, "x86/image") as str;
 	image = replaced(image, each, ruined)?;
-	image = replaced(image, "sizes.push!(form.bytes.size() + rest_size)", "sizes.push!(form.bytes.size() + rest_size + ruin(i).size())")?;
+	image = replaced(image, "sizes.push!(form.bytes.size() + width(form.tail))", "sizes.push!(form.bytes.size() + width(form.tail) + ruin(i).size())")?;
 	image = replaced(image, "distance < 128", "distance < 100")?;
 	const image = strings::concat(image, function(behind))!;
 
@@ -83,8 +83,8 @@ fn before(
 ) (str | changed) = {
 	const whole = strings::concat(front, back)!;
 	if (whole != form.digits) return form.name: changed;
-	const old = fmt::asprintf(".{}, \"{}\"", form.name, form.digits)!;
-	const new = fmt::asprintf(".{}, \"{}{}{}\"", form.name, front, ruins(dead), back)!;
+	const old = fmt::asprintf(".{}), \"{}\"", form.name, form.digits)!;
+	const new = fmt::asprintf(".{}), \"{}{}{}\"", form.name, front, ruins(dead), back)!;
 	return replaced(table, old, new);
 };
 

@@ -1,5 +1,4 @@
 // The number and the bytes of every instruction, read from the compiler's own source.
-use strconv;
 use strings;
 
 export type form = struct { name: str, number: u32, digits: str };
@@ -7,30 +6,32 @@ export type form = struct { name: str, number: u32, digits: str };
 // The source does not say what was looked for.
 export type unclear = !str;
 
-fn word_byte(c: u8) bool =
-	c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_';
-
-fn is_name(s: str) bool = {
-	const b = strings::toutf8(s);
-	for (let c .. b) {
-		if (!word_byte(c)) return false;
+// The alternatives that `name = A | B` lists, up to an empty line, with numbers that go on from what is there.
+fn alternatives(out: *[]form, text: str, name: str) void = {
+	const head = strings::concat("\n", name, " = ")!;
+	defer free(head);
+	const (_, after) = strings::cut(text, head);
+	const (list, _) = strings::cut(after, "\n\n");
+	const each = strings::tokenize(list, "|");
+	for (let one => strings::next_token(&each)) {
+		const name = strings::trim(one, ' ', '\n');
+		append(out, form { name = name, number = len(*out): u32, digits = "" })!;
 	};
-	return len(b) > 0;
 };
 
-// Lines of step.sn and x86.sn that say `name = number`.
+// The steps, then what the machine has beside them, in the order of their numbers.
 fn constants(x86: str) []form = {
 	let out: []form = [];
-	const lines = strings::tokenize(x86, "\n");
-	for (let line => strings::next_token(&lines)) {
-		const (name, value) = strings::cut(line, " = ");
-		if (!is_name(name)) continue;
-		match (strconv::stou32(value)) {
-		case let n: u32 => append(out, form { name = name, number = n, digits = "" })!;
-		case => void;
-		};
-	};
+	alternatives(&out, x86, "Step");
+	alternatives(&out, x86, "Own");
 	return out;
+};
+
+// How many instructions the compiler names itself. The learned ones come after them.
+export fn count(x86: str) u32 = {
+	const all = constants(x86);
+	defer free(all);
+	return len(all): u32;
 };
 
 // What says the numbers: the steps, and what the machine has beside them. The caller frees it.
@@ -43,7 +44,7 @@ fn constant(all: []form, name: str) (u32 | unclear) = {
 	return name: unclear;
 };
 
-// Every `code.form!(step.name, "digits", x86.tail)`.
+// Every `code.form!(x86.of(step.Name), "digits", x86.Tail)`.
 export fn forms(x86: str, table: str) ([]form | unclear) = {
 	const numbers = constants(x86);
 	defer free(numbers);
@@ -52,8 +53,9 @@ export fn forms(x86: str, table: str) ([]form | unclear) = {
 	for (true) {
 		const (_, after) = strings::cut(rest, "code.form!(");
 		if (after == "") break;
+		const (_, after) = strings::cut(after, "(");
 		const (_, after) = strings::cut(after, ".");
-		const (name, more) = strings::cut(after, ", \"");
+		const (name, more) = strings::cut(after, "), \"");
 		const (digits, more) = strings::cut(more, "\", x86.");
 		const (_, more) = strings::cut(more, ")");
 		rest = more;

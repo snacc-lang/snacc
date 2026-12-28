@@ -3,9 +3,8 @@ use search::index;
 use search::machine;
 use search::rule;
 
-// Numbers for learned instructions: each has to fit in a byte, 40 too high.
-export def FIRST: u32 = 110;
-export def LAST: u32 = 215;
+// The highest number of a learned instruction: each has to fit in a byte.
+export def LAST: u32 = 255;
 
 export type entry = struct { number: u32, kind: rule::kind };
 
@@ -18,6 +17,7 @@ export type rewrite = struct {
 };
 
 export type table = struct {
+	first: u32, // the number of the first learned instruction
 	kinds: []entry, // in the order they came
 	rules: []rewrite,
 };
@@ -27,6 +27,7 @@ export type offer = struct { window: []u32, find: *rule::find };
 
 // Lists are new, what is in them is shared and never changed.
 export fn copy(t: *table) table = table {
+	first = t.first,
 	kinds = alloc(t.kinds...)!,
 	rules = alloc(t.rules...)!,
 };
@@ -52,7 +53,7 @@ export fn highest(t: *table) u32 = {
 
 fn fresh(t: *table) u32 = {
 	const n = highest(t);
-	return (if (n > FIRST - 1) n else FIRST - 1) + 1;
+	return if (n + 1 > t.first) n + 1 else t.first;
 };
 
 fn bytes_alike(a: *rule::kind, b: *rule::kind) bool = {
@@ -102,7 +103,8 @@ fn known_key(window: []u32, guards: []rule::guard, out: *[]u64) void = {
 	for (let g .. guards) append(out, g: u64)!;
 };
 
-// The table with these finds as well. The best stands last, and so comes first.
+// The table with these finds as well, which come with the best first. Of several for one window that one counts.
+// It stands last, and so is tried first.
 export fn learn(old: *table, offers: []offer) table = {
 	let t = copy(old);
 	let known = index::index { ... };
@@ -113,10 +115,14 @@ export fn learn(old: *table, offers: []offer) table = {
 		known_key(r.window, r.guards, &key);
 		index::add(&known, key);
 	};
-	for (let i = len(offers); i > 0; i -= 1) {
-		const o = &offers[i - 1];
+	let best: []*offer = [];
+	defer free(best);
+	for (let o &.. offers) {
 		known_key(o.window, o.find.guards, &key);
-		if (!index::add(&known, key).1) continue;
+		if (index::add(&known, key).1) append(best, o)!;
+	};
+	for (let i = len(best); i > 0; i -= 1) {
+		const o = best[i - 1];
 		let r = rewrite {
 			window = alloc(o.window...)!,
 			guards = alloc(o.find.guards...)!,
@@ -134,11 +140,11 @@ export fn learn(old: *table, offers: []offer) table = {
 
 // The same with these rules alone, and with numbers for nothing else.
 export fn only(old: *table, rules: []rewrite) table = {
-	let t = table { ... };
+	let t = table { first = old.first, ... };
 	let renamed: [](u32, u32) = [];
 	defer free(renamed);
 	for (let e .. old.kinds) {
-		if (e.number >= FIRST) continue;
+		if (e.number >= old.first) continue;
 		append(t.kinds, e)!;
 		append(renamed, (e.number, e.number))!;
 	};

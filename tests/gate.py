@@ -69,7 +69,7 @@ def unheard(path, text):
 CHOICE = 'compiler/target.sn'
 def tied(path, text):
     if path.suffix != '.sn' or path.parts[0] != 'compiler' or path.parts[1].startswith('x86') or str(path) == CHOICE: return
-    if re.search(r'\bx86\b', re.sub(r'//.*', '', text)): yield 'names x86, which only its own folder may do'
+    if re.search(r'\bx86\b', re.sub(r'//.*|"[^"\n]*"', '', text)): yield 'names x86, which only its own folder may do'
 
 
 # The compiler holds the library as text, file by file.

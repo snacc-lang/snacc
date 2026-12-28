@@ -18,19 +18,19 @@ import native
 ROOT = Path(__file__).parent.parent
 FILES = native.sources()
 FORMS = contract.numbers(FILES)
-LABEL = FORMS['label'][0]
-FIRST, LAST = 110, 215          # numbers for learned instructions: each has to fit in a byte, 40 too high
+LABEL = FORMS['Label'][0]
+FIRST, LAST = len(contract.names(FILES)), 255    # numbers for learned instructions: each has to fit in a byte
 WINDOWS = 1500                  # looked at in a round
 LOOPS = 6                       # how often the instructions of a small program count, which spends its time in a few loops
 SECONDS = int(os.environ.get('SECONDS', 3600))
 WORKERS = int(os.environ.get('WORKERS', 6))
 EVENT = os.environ.get('EVENT', '{}:u')
 # What the value after an instruction is.
-TAKES = dict(imm='imm', set_other='imm', wide='wide', load='abs', store='abs', drop='drop', reserve='reserve', jump='jump', jump_zero='jump', jump_outside='jump',
-    add_checked='jump', subtract_checked='jump', multiply_checked='jump', negate_checked='jump', get_at='off', plus='off', push_at='off', pop_at='off',
-    byte_at='off', compare_at='off', other_at='off', scale='off', put_through='off', put_byte_through='off', put_at='off', put_byte_at='off',
-    **dict.fromkeys(('get', 'set', 'frame_address', 'get_other', 'push_frame', 'pop_frame', 'compare_frame', 'clear_frame'), 'frame'),
-    **{name: 'reg' for name in contract.LIVE if 'register' in name})
+TAKES = dict(Imm='imm', SetOther='imm', Wide='wide', Load='abs', Store='abs', Drop='drop', Reserve='reserve', Jump='jump', JumpZero='jump', JumpOutside='jump',
+    AddChecked='jump', SubtractChecked='jump', MultiplyChecked='jump', NegateChecked='jump', GetAt='off', Plus='off', PushAt='off', PopAt='off',
+    ByteAt='off', CompareAt='off', OtherAt='off', Scale='off', PutThrough='off', PutByteThrough='off', PutAt='off', PutByteAt='off',
+    **dict.fromkeys(('Get', 'Set', 'FrameAddress', 'GetOther', 'PushFrame', 'PopFrame', 'CompareFrame', 'ClearFrame'), 'frame'),
+    **{name: 'reg' for name in contract.LIVE if 'Register' in name})
 
 
 def read(code, takes):
@@ -76,10 +76,11 @@ class Table:
 
     def learn(self, finds):
         t = Table(self.kinds, self.rules); known = {(r.window, r.guards) for r in t.rules}
+        best = []
+        for f in finds:
+            if (f.window, f.guards) not in known: known.add((f.window, f.guards)); best.append(f)
         # The best stands last, and so comes first.
-        for f in reversed(finds):
-            if (f.window, f.guards) in known: continue
-            known.add((f.window, f.guards)); t.rules.append(Rule(f.window, f.guards, tuple(t.number(k) for k, _ in f.parts), tuple(p for _, p in f.parts), f.saved))
+        for f in reversed(best): t.rules.append(Rule(f.window, f.guards, tuple(t.number(k) for k, _ in f.parts), tuple(p for _, p in f.parts), f.saved))
         return t
 
     def only(self, rules):
@@ -122,8 +123,8 @@ class Table:
             t = smaller
 
     def text(self):
-        c = lambda *ns: bytes(n + 40 for n in ns)
-        forms = b''.join(c(n, k.tail) + k.hex.encode() + b' ' for n, k in self.kinds.items() if n >= FIRST)
+        c = lambda *ns: bytes(ns)
+        forms = b''.join(c(n) + m.LETTER[k.tail] + k.hex.encode() + b' ' for n, k in self.kinds.items() if n >= FIRST)
         rules = b''.join(c(len(r.window), *r.window, *r.guards, len(r.out), *r.out, *r.picks) for r in self.rules)
         return f'// Written by search/evolve.py. Never edit by hand.\nforms = {quoted(forms)}\nrules = {quoted(rules)}\n'
 

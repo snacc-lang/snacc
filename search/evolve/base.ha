@@ -49,8 +49,8 @@ fn from_hex(digits: str) []u8 = {
 	return out;
 };
 
-fn base(forms: []source::form) (learned::table | source::unclear) = {
-	let t = learned::table { ... };
+fn base(forms: []source::form, first: u32) (learned::table | source::unclear) = {
+	let t = learned::table { first = first, ... };
 	for (let p .. contract::promises()) {
 		const form = source::find(forms, p.name)?;
 		const code = from_hex(form.digits);

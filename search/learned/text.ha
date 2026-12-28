@@ -1,7 +1,8 @@
-// compiler/learned.sn: instructions and rules as texts, each number 40 too high.
+// compiler/learned.sn: instructions and rules as texts, a byte for each number.
 use fmt;
 use io;
 use memio;
+use search::machine;
 use search::rule;
 use strings;
 
@@ -18,8 +19,26 @@ fn quoted(out: io::handle, raw: []u8) void = {
 };
 
 fn byte(n: u64) u8 = {
-	assert(n + 40 < 256, "a number that does not fit into learned.sn");
-	return (n + 40): u8;
+	assert(n < 256, "a number that does not fit into learned.sn");
+	return n: u8;
+};
+
+// How x86.sn calls what follows the bytes.
+fn letter(t: machine::tail) u8 = {
+	switch (t) {
+	case machine::tail::NOTHING => return 'n';
+	case machine::tail::FOUR => return 'f';
+	case machine::tail::EIGHT => return 'e';
+	case machine::tail::JUMP => return 'j';
+	case machine::tail::ONE => return 'o';
+	case machine::tail::SECOND => return 's';
+	case machine::tail::THIRD => return 't';
+	case machine::tail::FOURTH => return 'u';
+	case machine::tail::OFFSET => return 'd';
+	case machine::tail::AMOUNT => return 'a';
+	case machine::tail::PUSHED => return 'p';
+	case machine::tail::MARK => abort("a label is nothing that can be learned");
+	};
 };
 
 export fn text(t: *table) str = {
@@ -28,8 +47,8 @@ export fn text(t: *table) str = {
 	defer free(rules);
 	defer free(code);
 	for (let e &.. t.kinds) {
-		if (e.number < FIRST) continue;
-		append(forms, [byte(e.number), byte(rule::tail(&e.kind): u64)]...)!;
+		if (e.number < t.first) continue;
+		append(forms, [byte(e.number), letter(rule::tail(&e.kind))]...)!;
 		code = code[..0];
 		rule::bytes(&e.kind, &code);
 		for (let c .. code) {

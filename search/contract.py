@@ -6,22 +6,28 @@ ROOT = Path(__file__).parent.parent; sys.path.insert(0, str(ROOT / 'tests'))
 N, A, C, AC, AF, ACF = map(frozenset, ('', 'a', 'c', 'ac', 'af', 'acf'))
 
 # By the names in step.sn. What is not listed is never touched by a rule, and may leave anything behind.
-LIVE = dict(imm=A, wide=A, get=A, set=N, load=A, store=N, push=N, pop=AC, move=C, word=A, byte=A, put_word=N, put_byte=N, invert=A, negate=A,
-    jump_zero=N, jump=A, drop=A, leave=A, add=A, subtract=A, multiply=A, divide=A, rest=A, both=A, either=A, differ=A, shift_left=A, shift_right=A,
-    equal=A, differs=A, less=A, at_most=A, more=A, at_least=A, frame_address=A, get_at=A, plus=A, get_other=AC, push_other=A, push_frame=N, push_at=A,
-    pop_other=AC, pop_frame=A, pop_at=A, byte_at=A, add_checked=A, subtract_checked=A, multiply_checked=A, negate_checked=A, compare_frame=AF,
-    jump_outside=AC, compare_at=ACF, other_at=AC, item_address=A, scale=AC, here=A, reserve=A, flip=A, put_through=N, put_byte_through=N, put_at=N,
-    put_byte_at=N, push_around=N, clear_frame=A, set_other=AC,
-    get_register=A, set_register=N, get_other_register=AC, set_register_other=A, push_register=N, pop_register=A, compare_register=AF, clear_register=A)
+LIVE = dict(Imm=A, Wide=A, Get=A, Set=N, Load=A, Store=N, Push=N, Pop=AC, Move=C, ReadWord=A, ReadByte=A, PutWord=N, PutByte=N, Invert=A, Negate=A,
+    JumpZero=N, Jump=A, Drop=A, Leave=A, Add=A, Subtract=A, Multiply=A, Divide=A, Rest=A, Both=A, Either=A, Differ=A, ShiftLeft=A, ShiftRight=A,
+    Same=A, Differs=A, Less=A, AtMost=A, More=A, AtLeast=A, FrameAddress=A, GetAt=A, Plus=A, GetOther=AC, PushOther=A, PushFrame=N, PushAt=A,
+    PopOther=AC, PopFrame=A, PopAt=A, ByteAt=A, AddChecked=A, SubtractChecked=A, MultiplyChecked=A, NegateChecked=A, CompareFrame=AF,
+    JumpOutside=AC, CompareAt=ACF, OtherAt=AC, ItemAddress=A, Scale=AC, Here=A, Reserve=A, Flip=A, PutThrough=N, PutByteThrough=N, PutAt=N,
+    PutByteAt=N, PushAround=N, ClearFrame=A, SetOther=AC,
+    GetRegister=A, SetRegister=N, GetOtherRegister=AC, SetRegisterOther=A, PushRegister=N, PopRegister=A, CompareRegister=AF, ClearRegister=A)
 RUIN = {'a': '48C7C05D5D5D5D', 'c': '48C7C15D5D5D5D', 'f': '4885E4'}     # the flags last: moving leaves them alone
 # A jump may arrive somewhere else, so what is dead there is ruined before it.
-BEFORE = {'jump_zero': ('4885C0', '0F84', 'ac'), 'jump': ('', 'E9', 'c')}
+BEFORE = {'JumpZero': ('4885C0', '0F84', 'ac'), 'Jump': ('', 'E9', 'c')}
+
+
+def names(files):
+    """The instructions in the order of their numbers: the steps, then what the machine has beside them."""
+    listed = lambda text, name: re.split(r'\s*\|\s*', re.search(rf'^{name} = (.*?)\n\n', text, re.M | re.S)[1])
+    return listed(files['step'], 'Step') + listed(files['x86'], 'Own')
 
 
 def numbers(files):
     """The number and the form of every instruction."""
-    kinds = {n: int(k) for n, k in re.findall(r'^(\w+) = (\d+)$', files['step'] + files['x86'], re.M)}
-    return {n: (kinds[n], h, t) for n, h, t in re.findall(r'code\.form!\((?:step|x86)\.(\w+), "([0-9A-F]*)", x86\.(\w+)\)', files['x86/forms'])}
+    place = {n: i for i, n in enumerate(names(files))}
+    return {n: (place[n], h, t) for n, h, t in re.findall(r'code\.form!\(x86\.\w+\(\w+\.(\w+)\), "([0-9A-F]*)", x86\.(\w+)\)', files['x86/forms'])}
 
 
 def changed(source, *pairs):
@@ -38,12 +44,12 @@ def poisoned(files):
         number, code, _ = forms[name]
         if name in BEFORE:
             a, b, dead = BEFORE[name]; assert a + b == code, name
-            table = changed(table, (f'.{name}, "{code}"', f'.{name}, "{a}{"".join(RUIN[r] for r in dead)}{b}"'))
-        elif name != 'leave': after[number] = ''.join(RUIN[r] for r in 'acf' if r not in live)
+            table = changed(table, (f'.{name}), "{code}"', f'.{name}), "{a}{"".join(RUIN[r] for r in dead)}{b}"'))
+        elif name != 'Leave': after[number] = ''.join(RUIN[r] for r in 'acf' if r not in live)
     # The ruin follows the value, so the layout has to count it, and a short jump has to reach over it.
     each = 'for i in 0..code.kinds.size() { encode!(code, code.kinds[i], code.values[i], short[i], turned[i]) }'
     image = changed(files['x86/image'], (each, each[:-2] + ', for c in ruin(code.kinds[i]) { code.image.push!(c) } }'),
-        ('sizes.push!(form.bytes.size() + rest_size)', 'sizes.push!(form.bytes.size() + rest_size + ruin(i).size())'), ('distance < 128', 'distance < 100'))
+        ('sizes.push!(form.bytes.size() + width(form.tail))', 'sizes.push!(form.bytes.size() + width(form.tail) + ruin(i).size())'), ('distance < 128', 'distance < 100'))
     image += '\nruin = (kind: Int) -> Text {\n' + ''.join(f'    kind == {n} => _ruin_{h.lower()}\n' for n, h in after.items() if h) + '    ""\n}\n' \
         + ''.join(f'_ruin_{h.lower()} = x86.from_hex("{h}")\n' for h in sorted({h for h in after.values() if h}))
     return {**files, 'x86/forms': table, 'x86/image': image, 'learned': 'forms = ""\nrules = ""\n'}

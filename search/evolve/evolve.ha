@@ -99,8 +99,8 @@ export fn run(o: options) (void | refused) = {
 	const x86 = source::names(s.files);
 	defer free(x86);
 	const forms = source::forms(x86, source::get(s.files, "x86/forms") as str)?;
-	const label = source::number(x86, "label")?;
-	let table = base(forms)?;
+	const label = source::number(x86, "Label")?;
+	let table = base(forms, source::count(x86))?;
 	const start = generate(&s, o.seed, &table, "start")?;
 	let tool = start.tool;
 	let bytes = start.bytes;

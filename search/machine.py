@@ -8,6 +8,8 @@ NOTHING, FOUR, EIGHT, JUMP, MARK, ONE = range(6)
 OFFSET, AMOUNT, PUSHED = 11, 12, 13     # four bytes, or one when the encoder can
 SECOND, THIRD, FOURTH = 8, 9, 10      # a register in the last byte, and how far from the end its highest bit stands
 WIDTH = {NOTHING: 0, FOUR: 4, EIGHT: 8, JUMP: 4, MARK: 0, ONE: 1, SECOND: 0, THIRD: 0, FOURTH: 0, OFFSET: 1, AMOUNT: 1, PUSHED: 1}
+# How learned.sn calls each of them.
+LETTER = {NOTHING: b'n', FOUR: b'f', EIGHT: b'e', JUMP: b'j', ONE: b'o', SECOND: b's', THIRD: b't', FOURTH: b'u', OFFSET: b'd', AMOUNT: b'a', PUSHED: b'p'}
 # Registers that last over calls stand in memory where no program can reach: an access there would fault.
 FILE, REGISTERS = 1 << 62, 5
 CC = {'e': 4, 'ne': 5, 'l': 12, 'ge': 13, 'le': 14, 'g': 15}          # those a `set` may use
