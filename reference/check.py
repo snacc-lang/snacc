@@ -106,7 +106,9 @@ def recursive(d):
             if t.decl not in seen: seen.add(t.decl); todo += [x for k in t.decl.kinds.values() if k for x in k[1]]
         elif isinstance(t, Group): todo += t.types
     return False
-def moves(t): return holds(t, lambda x: isinstance(x, (Any, Rigid, Var)) or isinstance(x, Named) and (x.decl in (LIST, SHARED) or recursive(x.decl)))
+# A `&var` itself is lent on. A value that has one inside has one owner, or there would be two of it.
+def moves(t): return not isinstance(plain(t), Ref) and holds(t, lambda x: isinstance(x, (Any, Rigid, Var)) or isinstance(x, Ref) and x.var or isinstance(x, Named) and (x.decl in (LIST, SHARED) or recursive(x.decl)))
+def changing(t): return holds(t, lambda x: isinstance(x, Ref) and x.var)
 def keeps(t): return holds(t, lambda x: isinstance(x, (Ref, Fun, Var)))
 
 
@@ -129,6 +131,9 @@ class Place:
     can: bool = False       # may be changed
     through: str = ''       # '', '&' or '&var': the last kind of reference followed
     lent: list = field(default_factory=list)
+    fixed: bool = False     # inside a `Shared`, where even a `&var` only reads
+    @property
+    def reads(self): return self.through == '&' or self.fixed
 
 
 class File:
@@ -421,6 +426,11 @@ class Body:
     def lend(self, p, var, at):
         self.access(p, '&var' if var else '&', at)
         if var and not p.can: self.refuse('change.fixed', f'{p.root.name if p.root else "this"} cannot be changed', at)
+        return self.lent_out(p, var)
+    def lent_on(self, p, at):
+        """The `&var` inside a value that stays where it is: whoever gets it has it alone."""
+        self.access(p, '&var', at); return self.lent_out(p, True)
+    def lent_out(self, p, var):
         if p.through == '&': return list(p.lent)
         return [Loan(p.root or Local('', p.type, False, 1 << 30), p.path, var, p.through == '&var'), *p.lent]
 
@@ -459,12 +469,12 @@ class Body:
         if (p := self.kept(e)): return p
         if e.kind in ('part', 'index'): return self.step(self.place(e.of), e)
         t, lent = self.use(e); return Place(t, None, (), False, '', lent)
+    def through(self, p): t = plain(p.type); return Place(t.of, p.root, p.path, t.var and not p.reads, '&' if p.through == '&' or not t.var else '&var', p.lent, p.fixed)
     def follow(self, p):
         """Through references, and into a shared value."""
         t = plain(p.type)
         while isinstance(t, Ref) or isinstance(t, Named) and t.decl is SHARED:
-            if isinstance(t, Ref): p = Place(t.of, p.root, p.path, t.var and p.through != '&', '&' if p.through == '&' or not t.var else '&var', p.lent)
-            else: p = Place(t.args[0], p.root, p.path, False, p.through, p.lent)
+            p = self.through(p) if isinstance(t, Ref) else Place(t.args[0], p.root, p.path, False, p.through, p.lent, True)
             t = plain(p.type)
         return p
     def step(self, p, e):
@@ -474,10 +484,10 @@ class Body:
             if t == Text: return Place(Byte, None)
             if isinstance(t, Var): self.refuse('type.unclear', 'say what type this is', e)
             if not isinstance(t, Named) or t.decl is not LIST: self.refuse('type.mismatch', f'{show(t)} has no items', e)
-            return Place(t.args[0], p.root, p.path + ('[]',), p.can, p.through, p.lent)
+            return Place(t.args[0], p.root, p.path + ('[]',), p.can, p.through, p.lent, p.fixed)
         got = self.part_type(t, e.name)
         if not got: self.refuse('type.unclear' if isinstance(t, Var) else 'part.unknown', f'{show(t)} has no part {e.name}', e)
-        return Place(got, p.root, p.path + (e.name,), p.can, p.through, p.lent)
+        return Place(got, p.root, p.path + (e.name,), p.can, p.through, p.lent, p.fixed)
     def part_type(self, t, name):
         t = plain(t)
         if t == Named(SYSTEM): return {'out': Named(OUTPUT), 'error': Named(OUTPUT), 'input': Named(INPUT)}.get(name)
@@ -614,7 +624,10 @@ class Body:
         if not self.is_place(e.of) and not e.var:
             t, lent = self.use(e.of, want.of if isinstance(want, Ref) else None)
             if not isinstance(plain(t), Ref): return Ref(False, t), [Loan(Local('', t, False, 1 << 30), (), False), *lent]
-        p = self.follow(self.place(e.of))
+        p = self.place(e.of)
+        # What is in a `Shared` only reads, but a name that holds one can be given another.
+        while e.var and isinstance(plain(p.type), Ref): p = self.through(p)
+        if not e.var: p = self.follow(p)
         if p.root is None and e.var: self.refuse('grammar.place', 'only a name, or a part of one, can be changed or lent', e)
         return Ref(e.var, p.type), self.lend(p, e.var, e)
     def _negate(self, e, want):
@@ -807,21 +820,24 @@ class Body:
     def looks(self, value, patterns, lends=None):
         """Binds the names of patterns that look inside a value; gives the type looked at."""
         var = value.kind == 'lend' and value.var; stays = self.is_place(value) or value.kind == 'lend'
-        if value.kind == 'lend': p = self.follow(self.place(value.of)); lent = self.lend(p, value.var, value); p.type = plain(p.type)
-        elif stays: p = self.follow(self.place(value)); self.access(p, 'read', value); lent = self.lend(p, False, value)
+        if value.kind == 'lend': p = self.follow(self.place(value.of)); lent = self.lend(p, value.var, value); p.type = plain(p.type); on = False
+        elif stays:
+            p = self.follow(self.place(value)); self.access(p, 'read', value); on = not p.reads and changing(p.type)
+            lent = self.lent_on(p, value) if on else self.lend(p, False, value)
         else:
-            t, lent = self.use(value); p = Place(bare(t), None); stays = isinstance(plain(t), Ref)
+            t, lent = self.use(value); p = Place(bare(t), None); stays = isinstance(plain(t), Ref); on = stays and plain(t).var
         if lends is not None: lends[:] = lent
-        for x in patterns: self.bind(x, p.type, 'var' if var else 'ref' if stays else '', lent)
+        for x in patterns: self.bind(x, p.type, 'var' if var else 'on' if on else 'ref' if stays else '', lent)
         return plain(p.type)
     def bind(self, p, t, how, lent, top=True):
         t = plain(t); k = p.kind
         if k == 'any': return
         if k == 'bind':
             if how == 'var': t = t if isinstance(t, Ref) else Ref(True, t)
-            elif how == 'ref' and moves(t) and not isinstance(t, Ref): t = Ref(False, t)
+            elif how and isinstance(t, Ref): t = t if how == 'on' else Ref(False, t.of)
+            elif how and moves(t): t = Ref(False, t)
             self.name(p.name, t, p.at, lent=lent if keeps(t) else ()); return
-        while isinstance(t, Ref): how = 'var' if t.var and how == 'var' else 'ref'; t = plain(t.of)
+        while isinstance(t, Ref): how = (how or 'on') if t.var and how != 'ref' else 'ref'; t = plain(t.of)
         if k == 'literal':
             if p.type == 'Int' and t == Byte:
                 if not 0 <= p.value < 256: self.refuse('text.number_size', 'a Byte goes from 0 to 255', p)
@@ -994,7 +1010,7 @@ class Body:
             if p is None or p.root and p.root.depth == 0:
                 if p is None and line.place.kind == 'name' and not self.find(line.place.name) and line.place.name not in self.file.values: self.refuse('name.unknown', f'{line.place.name} is not defined', line.place)
                 self.refuse('change.fixed', 'this cannot be changed', line.place)
-            if isinstance(plain(p.type), Ref) and plain(p.type).var: p = self.follow(p)
+            while isinstance(plain(p.type), Ref) and plain(p.type).var: p = self.through(p)
             if not p.can: self.refuse('change.fixed', f'{p.root.name if p.root else "this"} is not a var', line.place)
             t, lent = self.use(line.value, p.type)
             if not p.path and not p.through: self.moved.pop(p.root, None)
@@ -1020,7 +1036,7 @@ class Body:
                 l = self.name(left.name, t, left.at, lent=lent)
                 if line.value.kind == 'function': l.params = tuple(p.name for p in line.value.params)
             return False
-        t, lent = self.use(line.value, want); self.push(); self.bind(left, t, 'ref' if isinstance(plain(t), Ref) else '', lent); t = bare(t); found = self.scopes.pop()
+        t, lent = self.use(line.value, want); self.push(); self.bind(left, t, ('on' if plain(t).var else 'ref') if isinstance(plain(t), Ref) else '', lent); t = bare(t); found = self.scopes.pop()
         always = self.covers([self.row(left)], Node('any', left.at), t)
         if always and line.otherwise: self.refuse('choose.never', 'this pattern always fits, so the else is never reached', line)
         if not always and not line.otherwise: self.refuse('pattern.may_fail', 'this pattern may not fit; add else => ...', line)
@@ -1036,12 +1052,14 @@ class Body:
             else:
                 var = v.kind == 'lend' and v.var; stays = self.is_place(v) or v.kind == 'lend'; item = None
                 if stays: p = self.follow(self.place(v.of if v.kind == 'lend' else v)); t = plain(p.type)
-                else: t, lent = self.use(v); stays = isinstance(plain(t), Ref); t = bare(t)
+                else: t, lent = self.use(v); stays = isinstance(plain(t), Ref); p = self.follow(Place(t, None)); t = plain(p.type)
                 if isinstance(t, Var): self.refuse('type.unclear', 'say what type this is', v)
                 if t == Text: item = Byte; self.look(v)
                 elif isinstance(t, Named) and t.decl is LIST:
-                    if self.is_place(v) or v.kind == 'lend': lent = self.lend(p, var, v)
-                    self.hidden(lent); item = plain(t.args[0])
+                    item = plain(t.args[0]); given = isinstance(item, Ref) and item.var
+                    if self.is_place(v) or v.kind == 'lend': lent = self.lent_on(p, v) if given and not var and not p.reads else self.lend(p, var, v)
+                    self.hidden(lent)
+                    if given and stays and not var and p.reads: item = Ref(False, item.of)
                     if var: item = Ref(True, item)
                     elif stays and moves(item): item = Ref(False, item)
                 else:

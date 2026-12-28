@@ -7,6 +7,7 @@
 import os, subprocess, sys, time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, replace
 from pathlib import Path
 import contract
 import hunt as h
@@ -17,8 +18,9 @@ import native
 ROOT = Path(__file__).parent.parent
 FILES = native.sources()
 FORMS = contract.numbers(FILES)
+LABEL = FORMS['label'][0]
 FIRST, LAST = 110, 215          # numbers for learned instructions: each has to fit in a byte, 40 too high
-WINDOWS, BATCH = 400, 24        # windows looked at in a round, and finds tried together
+WINDOWS = 1500                  # looked at in a round
 SECONDS = int(os.environ.get('SECONDS', 3600))
 WORKERS = int(os.environ.get('WORKERS', 6))
 EVENT = os.environ.get('EVENT', '{}:u')
@@ -60,7 +62,7 @@ def quoted(raw):
 
 
 class Table:
-    """What has been learned so far."""
+    """What has been learned so far. A later rule is tried before an earlier one, as in x86.sn."""
     def __init__(self, kinds, rules=()): self.kinds, self.rules = dict(kinds), list(rules)
 
     def number(self, kind):
@@ -72,19 +74,66 @@ class Table:
         return n
 
     def learn(self, finds):
-        t = Table(self.kinds, self.rules)
-        for f in finds:
-            if any(r[:2] == (f.window, f.guards) for r in t.rules): continue
-            new = Table(t.kinds, t.rules); out = [(new.number(k), pick) for k, pick in f.parts]
-            if max(new.kinds) > LAST: continue
-            new.rules.append((f.window, f.guards, out)); t = new
+        t = Table(self.kinds, self.rules); known = {(r.window, r.guards) for r in t.rules}
+        # The best stands last, and so comes first.
+        for f in reversed(finds):
+            if (f.window, f.guards) in known: continue
+            known.add((f.window, f.guards)); t.rules.append(Rule(f.window, f.guards, tuple(t.number(k) for k, _ in f.parts), tuple(p for _, p in f.parts), f.saved))
         return t
+
+    def only(self, rules):
+        """The same with these rules alone, and with numbers for nothing else."""
+        t = Table({n: k for n, k in self.kinds.items() if n < FIRST}); new = {n: n for n in t.kinds}
+        for r in rules:
+            for n in (*r.out, *r.window):
+                if n not in new: new[n] = max(FIRST - 1, *t.kinds) + 1; t.kinds[new[n]] = self.kinds[n]
+        t.rules = [replace(r, window=tuple(new[n] for n in r.window), out=tuple(new[n] for n in r.out)) for r in rules]
+        return t
+
+    def settle(self, ops):
+        """What x86.sn makes of these instructions, and how often each rule was used."""
+        ends = {n for n, k in self.kinds.items() if k.code and k.code[-1].op in ('jmp', 'ret')}; by = {}; used = Counter(); kinds, values = [], []; ended = False
+        for i, r in enumerate(self.rules): by.setdefault(r.window[-1], []).insert(0, (i, r, len(r.window)))
+        def add(kind, value):
+            nonlocal ended
+            if ended and kind != LABEL: return
+            ended = kind in ends; kinds.append(kind); values.append(value)
+            for i, r, n in by.get(kind, ()):
+                if len(kinds) < n or tuple(kinds[-n:]) != r.window: continue
+                old = values[-n:]
+                if any(g == h.ZERO and v != 0 or g == h.SAME and v != old[j - 1] for j, (g, v) in enumerate(zip(r.guards, old))): continue
+                used[i] += 1; del kinds[-n:], values[-n:]; ended = False
+                for k, p in zip(r.out, r.picks): add(k, old[p])
+                return
+        for k, v in ops: add(k, v)
+        return kinds, used
+
+    def paying(self, ops):
+        """Drops what does not earn its own bytes, until everything left does and there are numbers for it."""
+        t, floor = self, 0
+        while True:
+            _, used = t.settle(ops)
+            gain = [used[i] * (r.saved[0] + r.saved[1] / 2 + r.saved[2] / 2) - 2 * len(r.window) - 2 * len(r.out) - 2 for i, r in enumerate(t.rules)]
+            left = [r for r, g in zip(t.rules, gain) if g > floor]; smaller = t.only(left)
+            if len(left) == len(t.rules):
+                if max(t.kinds) <= LAST: return t
+                floor = max(floor, sorted(gain)[len(gain) // 50])
+            t = smaller
 
     def text(self):
         c = lambda *ns: bytes(n + 40 for n in ns)
         forms = b''.join(c(n, k.tail) + k.hex.encode() + b' ' for n, k in self.kinds.items() if n >= FIRST)
-        rules = b''.join(c(len(w), *w, *g, len(out), *[n for n, _ in out], *[p for _, p in out]) for w, g, out in self.rules)
+        rules = b''.join(c(len(r.window), *r.window, *r.guards, len(r.out), *r.out, *r.picks) for r in self.rules)
         return f'// Written by search/evolve.py. Never edit by hand.\nforms = {quoted(forms)}\nrules = {quoted(rules)}\n'
+
+
+@dataclass(frozen=True)
+class Rule:
+    window: tuple
+    guards: tuple
+    out: tuple
+    picks: tuple        # which instruction's value each of them takes
+    saved: tuple
 
 
 class Broken(Exception): pass
@@ -120,56 +169,44 @@ def generation(tool, table, name):
     return two, two.stat().st_size, *weigh(two, PLAIN)
 
 
-def stream(tool, table):
-    """The compiler's own instructions, after every rule has run."""
+def stream(tool):
+    """The compiler's own instructions with their values, before any rule."""
     old = '    system.out.write(&generator.code.image)\n'; assert FILES['main'].count(old) == 1
-    dump = '    loop k in &generator.code.kinds { system.out.print("{k} ") }\n'
-    main = FILES['main'].replace(old, dump)
-    raw = subprocess.run([compile(tool, source(table, main), 'dump')], input=source(table), capture_output=True, check=True).stdout
-    return [int(k) for k in raw.split()]
+    main = FILES['main'].replace(old, '    loop k in 0..generator.code.kinds.size() { system.out.print("{generator.code.kinds[k]} {generator.code.values[k]} ") }\n')
+    raw = subprocess.run([compile(tool, source(Table({}), main), 'dump')], input=PLAIN, capture_output=True, check=True).stdout.split()
+    return list(zip(map(int, raw[::2]), map(int, raw[1::2])))
+
+
+def windows(kinds, table):
+    """The most common stretches that a rule could replace."""
+    count = Counter(); ends = {n for n, k in table.kinds.items() if k.code[-1].op == 'j'}
+    for n in range(1, 5):
+        for i in range(len(kinds) - n + 1):
+            w = tuple(kinds[i:i + n])
+            if all(k in table.kinds for k in w) and not any(k in ends for k in w[:-1]): count[w] += 1
+    return [w for w, c in sorted(count.items(), key=lambda x: -x[1] * len(x[0])) if c > 3][:WINDOWS], count
 
 
 def main():
-    began = time.time(); table = Table(base()); start = tool, size, steps, cycles = generation(SEED, table, 'start')
-    print(f'{len(table.kinds)} of {len(FORMS)} instructions known. start: {size} bytes, {steps} instructions, {cycles} cycles', flush=True)
+    began = time.time(); table = Table(base()); start = tool, size, steps, cycles = generation(SEED, table, 'start'); ops = stream(tool)
+    say = lambda what: print(f'{time.time() - began:5.0f} s  {what}', flush=True)
+    say(f'{len(table.kinds)} of {len(FORMS)} instructions known, {len(ops)} in use. start: {size} bytes, {steps} instructions, {cycles} cycles')
     seen, number = {}, 0
-
-    def keep(finds):
-        """Tries finds together. When that breaks something or does not pay, tries each half."""
-        nonlocal table, tool, size, steps, cycles
-        trial = table.learn(finds)
-        if len(trial.rules) == len(table.rules): return 0
-        try:
-            got, s, i, c = generation(tool, trial, 'trial')
-            # Bytes and instructions are exact, and cycles are not: they only catch what is far worse than it looks.
-            pays = s * i < size * steps and s * c < size * cycles * 1.01
-        except Broken as e:
-            pays = False
-            if len(finds) == 1: print('  REFUSED', finds[0].window, finds[0].guards, [k.hex for k, _ in finds[0].parts], e, flush=True)
-        if pays:
-            tool = got.rename(WORK / f'best{len(trial.rules)}'); print(f'  {len(trial.rules)} rules, {s} bytes, {c} cycles, {time.time() - began:.0f} s', flush=True); (WORK / 'learned.sn').write_text(trial.text()); added = len(trial.rules) - len(table.rules); table, size, steps, cycles = trial, s, i, min(c, cycles); return added
-        if len(finds) == 1: return 0
-        half = len(finds) // 2
-        return keep(finds[:half]) + keep(finds[half:])
-
     with ProcessPoolExecutor(WORKERS) as pool:
         while time.time() - began < SECONDS:
-            number += 1; ops = stream(tool, table); count = Counter(); at = time.time()
-            ends = {n for n, k in table.kinds.items() if k.code[-1].op == 'j'}
-            for n in range(1, 5):
-                for i in range(len(ops) - n + 1):
-                    w = tuple(ops[i:i + n])
-                    if all(k in table.kinds for k in w) and not any(k in ends for k in w[:-1]): count[w] += 1
-            windows = [w for w, _ in sorted(count.items(), key=lambda x: -x[1] * len(x[0])) if count[w] > 3][:WINDOWS]
-            todo = [w for w in windows if w not in seen]
-            for w, got in zip(todo, pool.map(h.hunt, [(w, [table.kinds[k] for k in w]) for w in todo])): seen[w] = got
-            finds = sorted((f for w in windows for f in seen[w]), key=lambda f: -count[f.window] * (f.saved[0] + 2 * f.saved[1]))
-            hunted = time.time() - at; print(f'round {number}: {len(todo)} windows in {hunted:.0f} s, {len(finds)} proven finds', flush=True); kept = sum(keep(finds[i:i + BATCH]) for i in range(0, len(finds), BATCH))
-            print(f'round {number}: kept {kept}: {size} bytes, {steps} instructions, {cycles} cycles ({time.time() - began:.0f} s)', flush=True)
-            (WORK / 'learned.sn').write_text(table.text())
-            if not kept: break
-    show = lambda n: ' / '.join(i.text for i in table.kinds[n].code)
-    for w, g, out in table.rules: print('  ', ' | '.join(map(show, w)), g, ' ==> ', ' | '.join(f'{show(n)}<{p}>' for n, p in out))
+            number += 1; kinds, _ = table.settle(ops); some, count = windows(kinds, table); what = {w: tuple(table.kinds[k] for k in w) for w in some}
+            todo = [w for w in some if what[w] not in seen]
+            for w, got in zip(todo, pool.map(h.hunt, [(w, list(what[w])) for w in todo], chunksize=4)): seen[what[w]] = got
+            finds = sorted((replace(f, window=w) for w in some for f in seen[what[w]]), key=lambda f: -count[f.window] * (f.saved[0] + 2 * f.saved[1]))
+            trial = table.learn(finds).paying(ops)
+            say(f'round {number}: {len(todo)} new windows, {len(finds)} proven finds, {len(trial.rules)} rules pay')
+            try: got, s, i, c = generation(tool, trial, 'trial')
+            except Broken as e: sys.exit(f'a proven rule breaks the compiler: {e}. The table is in {(WORK / "broken.sn")}' if (WORK / 'broken.sn').write_text(trial.text()) else '')
+            if s * i >= size * steps * 0.9995: say(f'  {s} bytes, {i} instructions, {c} cycles: no better'); break
+            table, size, steps, cycles, tool = trial, s, i, c, got.rename(WORK / f'best{number}'); (WORK / 'learned.sn').write_text(table.text())
+            say(f'  {size} bytes, {steps} instructions, {cycles} cycles')
+    show = lambda n: ' / '.join(i.text for i in table.kinds[n].code); _, used = table.settle(ops)
+    for i, r in enumerate(table.rules): print(f'{used[i]:6}', ' | '.join(map(show, r.window)), r.guards, ' ==> ', ' | '.join(f'{show(n)}<{p}>' for n, p in zip(r.out, r.picks)))
     print(f'{start[1]} to {size} bytes, {start[2]} to {steps} instructions, {start[3]} to {cycles} cycles. {tool}')
 
 

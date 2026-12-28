@@ -34,10 +34,10 @@ A function whose first parameter is a `&var` ends in `!`, with or without a dot.
 - `:=` on a name holding a `&var` changes what it points at.
 - `&var x` needs `x` to be a `var`, or a `&var` itself.
 - A `&var` used again is lent on: until the new one is gone, the old one rests.
-- References can be kept in names, parts and lists, and returned.
+- References can be kept in names, parts and lists, and returned. A value with a `&var` inside has one owner, like a list: a second name for it takes it over.
 
 ## Looking inside
-`=` takes a value, also with a pattern on its left: `Pair(a, b) = pair` takes the pair apart. `is` and `loop` only look. When they look inside something that stays where it is, a part that would move becomes a reference to that part. Copied parts are copied. Looking inside `&var x` gives a `&var` reference to every part, so `loop x in &var xs { x := x + 1 }` changes the items.
+`=` takes a value, also with a pattern on its left: `Pair(a, b) = pair` takes the pair apart. `is` and `loop` only look. When they look inside something that stays where it is, a part that would move becomes a reference to that part. Copied parts are copied. Looking inside `&var x` gives a `&var` reference to every part, so `loop x in &var xs { x := x + 1 }` changes the items. A `&var` found inside is lent on, as with `h.part`: the value it came from rests until the new name is gone. Behind a `&` or in a `Shared` it only reads.
 
 ## The two rules
 1. **While a `&x` is alive, `x` cannot change or move. While a `&var x` is alive, `x` cannot be used at all.** Different parts, like `s.a` and `s.b`, do not disturb each other.
@@ -59,4 +59,4 @@ An argument that is only a name, `x`, `&x` or `&var x`, says which place is mean
 What the test of a choice moves is gone for the choices below it, since the test may have run.
 
 ## Several owners
-`Shared(value)` can have many owners: `s.copy()` adds one and costs almost nothing. Its content can be read, not changed, and is freed with the last owner.
+`Shared(value)` can have many owners: `s.copy()` adds one and costs almost nothing. Its content can be read, not changed, and is freed with the last owner. A name that holds one can still be given another, with `:=` or through a `&var` to it.
