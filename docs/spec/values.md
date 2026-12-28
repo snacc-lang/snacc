@@ -36,7 +36,7 @@ The place can be a part: `point.x := 3`, `xs[0] := 9`.
 `"line {n}"` puts a value in the text: `{n}` is a block, and its value's `text()` goes there. Escapes are `\n \t \" \' \\ \{ \}` and `\xFF`, in texts and characters alike.
 
 ## Lists
-`List(T)` holds any number of `T`: `[1, 2, 3]`, `[]`. It grows with `xs.push!(4)`. `xs[i]` counts from 0 and **stops the program** outside the list; `xs.get(i)` gives an `Option`.
+`List(T)` holds any number of `T`: `[1, 2, 3]`, `[]`. It grows with `xs.push!(4)`, and `xs.swap!(i, j)` lets two items change places. `xs[i]` counts from 0 and **stops the program** outside the list; `xs.get(i)` gives an `Option`.
 
 ## Groups
 A group holds things that belong together. Names are optional, for all parts or none.

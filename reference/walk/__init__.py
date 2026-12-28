@@ -56,7 +56,7 @@ class Runner(Places, Expressions, Fitting, Calls):
                     inner = Scope(scope)
                     if line.test and not self.test(line.test, inner): return
                     once(inner)
-            for x in self.walk(line.over, scope): once(Scope(scope, {line.name: x}))
+            for x in self.walk(line.over, scope): found = {}; self.fits(line.left, x, found); once(Scope(scope, found))
         except Break: pass
 
     def walk(self, e, scope):

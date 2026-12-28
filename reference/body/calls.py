@@ -98,6 +98,7 @@ class Calls:
     def names_of(self, f):
         n = None
         if f.kind == 'name' and (l := self.find(f.name)): return l.params
+        if f.kind == 'name' and f.name in PROVIDED: return PROVIDED[f.name][0]
         if f.kind == 'name': n = self.file.values.get(f.name)
         elif f.kind == 'part' and (m := self.module(f.of)): n = m.values.get(f.name)
         elif f.kind == 'part' and (d := self.type_named(f.of)): return d.members[f.name].names

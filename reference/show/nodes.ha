@@ -132,7 +132,8 @@ fn node(n: *tree::node, depth: size) void = {
 		maybe(x.test, d);
 		node(x.body, d);
 	case let x: tree::each =>
-		head(n, depth, "each"); put(" ", x.name, " ", x.name_at.line, ":", x.name_at.column); end();
+		head(n, depth, "each"); end();
+		node(x.left, d);
 		node(x.over, d);
 		node(x.body, d);
 	case let x: tree::bind =>

@@ -38,7 +38,7 @@ class Expressions:
     def _name(self, e, scope):
         s = scope.find(e.name)
         if s: return s.names[e.name]
-        return LEAVE.get(e.name) or self.world.of(self.home, e.name)
+        return PROVIDED.get(e.name) or self.world.of(self.home, e.name)
     def _kind(self, e, _): return self.make(e, [])
     def make(self, e, items, scope=None):
         d, name = e.parts['decl'], e.parts['real']

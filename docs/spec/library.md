@@ -15,6 +15,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `Never` | what a function gives that does not come back |
 | `exit(code: Int) -> Never` | ends the program with a code from 0 to 255 |
 | `stop(message: Text) -> Never` | ends it with 101 and a message, for what should not happen |
+| `replace!(place: &var T, new: T) -> T` | puts `new` in the place and gives what was there, so that a part can be taken out of what is only lent |
 
 | On | Functions |
 |---|---|
@@ -24,7 +25,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `Byte` | `c.text()` (as a number), `c.int()`, `c.less(&d)` |
 | `Bool` | `b.text()` |
 | `Text` | `t.text()`, `t.size()` in bytes, `t.get(i) -> Option(Byte)`, `t[i]`, `t.part(from, to)`, `t.less(&u)` byte by byte |
-| `List(T)` | `xs.size()`, `xs.get(i)`, `xs[i]`, `xs.push!(item)`, `xs.pop!() -> Option(T)`, `xs.with(item) -> List(T)`, which takes the list and gives it back one longer |
+| `List(T)` | `xs.size()`, `xs.get(i)`, `xs[i]`, `xs.push!(item)`, `xs.pop!() -> Option(T)`, `xs.swap!(one, other)`, `xs.with(item) -> List(T)`, which takes the list and gives it back one longer |
 | `List(Byte)` | `xs.text() -> Text` |
 
 `xs.get(i)` follows "looking inside": it gives `Option(T)` when `T` is copied and `Option(&T)` when it moves. `t.part(from, to)` runs up to, not including, `to`, and stops the program outside the text. It copies its bytes, so a small part never keeps a large text in memory.

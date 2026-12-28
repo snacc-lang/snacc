@@ -51,20 +51,15 @@ fn line(p: *parser) (*tree::node | tree::refused) = {
 };
 
 fn loop_line(p: *parser, t: tree::place) (*tree::node | tree::refused) = {
-	if ((at(p, lex::kind::SMALL) || at(p, lex::kind::BLANK)) && ahead(p, 1).kind == lex::kind::IN) {
-		const name = next(p);
-		next(p);
-		const over = condition(p)?;
-		return tree::new(t, tree::each {
-			name = name.value as str,
-			name_at = name.at,
-			over = over,
-			body = block(p)?,
-		});
-	};
 	let test: nullable *tree::node = null;
 	if (!at(p, lex::kind::OPEN_BLOCK)) {
-		test = condition(p)?;
+		const read = condition(p)?;
+		if (eat(p, lex::kind::IN)) {
+			const left = pattern_of(read)?;
+			const over = condition(p)?;
+			return tree::new(t, tree::each { left = left, over = over, body = block(p)? });
+		};
+		test = read;
 	};
 	return tree::new(t, tree::loop { test = test, body = block(p)? });
 };

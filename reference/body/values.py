@@ -78,7 +78,10 @@ class Values:
 
     def _name(self, e, want):
         f = self.file
-        if e.name in LEAVING: return LEAVING[e.name], []
+        if e.name in PROVIDED:
+            t = PROVIDED[e.name][1]()
+            if e.name == 'replace!': self.stores.append((t.gives, e))
+            return t, []
         if e.name in f.uses: return Mod(f.uses[e.name]), []
         if e.name not in f.values: self.refuse('name.unknown', f'{e.name} is not defined', e)
         return self.named(f, e.name, e), []

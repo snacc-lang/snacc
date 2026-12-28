@@ -29,7 +29,7 @@ class File:
                     for k in n.type.kinds: self.once(k.path[0], k.at); self.alternatives[k.path[0]] = self.kinds[n.name]
 
     def once(self, name, at):
-        if name in self.uses or name in self.values or name in self.kinds or name in self.alternatives or self.core and (self.core.kind(name) or self.core.owner(name) or name == 'bits' or name in LEAVING):
+        if name in self.uses or name in self.values or name in self.kinds or name in self.alternatives or self.core and (self.core.kind(name) or self.core.owner(name) or name == 'bits' or name in PROVIDED):
             raise Refused('name.twice', f'{name} is already defined', at)
 
     BUILT = {d.name: d for d in (INT, BYTE, TEXT, LIST, SHARED, SYSTEM, NOWHERE)}

@@ -49,7 +49,8 @@ OUTPUT, INPUT, SYSTEM = Decl('Output', []), Decl('Input', []), Decl('System', []
 Int, Byte, Text, UNIT, NEVER = is_(INT), is_(BYTE), is_(TEXT), Group((), ()), Never()
 NOWHERE = Decl('Never', [])
 # What core defines besides types.
-LEAVING = {'exit': Fun((Int,), NEVER), 'stop': Fun((Text,), NEVER)}
+def _replace(): t = Var(); return Fun((Ref(True, t), t), t)
+PROVIDED = {'exit': (('code',), lambda: Fun((Int,), NEVER)), 'stop': (('message',), lambda: Fun((Text,), NEVER)), 'replace!': (('place', 'new'), _replace)}
 
 
 def plain(t):

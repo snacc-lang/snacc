@@ -71,7 +71,7 @@ export type change = struct { place: *node, value: *node };
 export type arm = struct { test: *node, value: *node };
 export type if_ = struct { test: *node, body: *node, other: nullable *node };
 export type loop = struct { test: nullable *node, body: *node };
-export type each = struct { name: str, name_at: place, over: *node, body: *node };
+export type each = struct { left: *node, over: *node, body: *node };
 
 // Patterns.
 export type bind = struct { name: str };

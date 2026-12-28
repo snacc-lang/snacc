@@ -13,10 +13,11 @@ class Lines:
             self.need('='); return Node('variable', t.at, dict(name=name, type=type, value=self.expr()))
         if t.kind == 'if': return self.if_()
         if self.eat('loop'):
-            if self.now.kind in ('small', '_') and self.ahead() == 'in':
-                name = self.next(); self.next(); over = self.condition()
-                return Node('each', t.at, dict(name=name.value, name_at=name.at, over=over, body=self.block()))
-            return Node('loop', t.at, dict(test=None if self.now.kind == '{' else self.condition(), body=self.block()))
+            test = None if self.now.kind == '{' else self.condition()
+            if test and self.eat('in'):
+                left = self.pattern_of(test); over = self.condition()
+                return Node('each', t.at, dict(left=left, over=over, body=self.block()))
+            return Node('loop', t.at, dict(test=test, body=self.block()))
         left = self.expr()
         if self.now.kind == '|': left = self.joined(left)
         if self.eat('=>'): return Node('arm', t.at, dict(test=left, value=self.expr()))

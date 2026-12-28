@@ -49,6 +49,7 @@ A function whose first parameter is a `&var` ends in `!`, with or without a dot.
 |---|---|
 | `all.push!(&x)`, when `all` is a `&var` | give the list back, `all.with(&x)`, and push where the list has its name |
 | `parser.use!(&text)` that keeps the text | `Parser(&text)`: hand it over when the value is made |
+| `x = self.part`, when `self` is a `&var` and the part moves | `x = replace!(&var self.part, [])`: leave another value there |
 | `shapes.push!(View(&x))` with a list of `any` | a type that owns what it holds |
 
 `xs.push!(&x)` is fine when `xs`, or what it is a part of, is a name of this function. It is `xs := xs.with(&x)`.

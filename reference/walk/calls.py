@@ -1,6 +1,6 @@
 """Calls of functions, written and built in."""
 import check
-from .built import BUILT, copy, pop, push
+from .built import BUILT, copy, pop, push, replace
 from .scope import Scope
 from .system import Input, Output
 from .values import *
@@ -45,12 +45,14 @@ class Calls:
         if name == 'push!': return push(v, args[0][1])
         if name == 'pop!': return pop(v)
         if name == 'with': return [*inner, args[0][1]]
-        names = {'part': ('from', 'to')}.get(name)
+        names = {'part': ('from', 'to'), 'swap!': ('one', 'other')}.get(name)
         if names and args[0][0]: args = sorted(args, key=lambda a: names.index(a[0]))
         return BUILT[name](inner, *[at(a) for _, a in args])
 
     def call(self, f, args):
         f = at(f)
+        if f is replace:
+            order = ('place', 'new'); found = {n or order[i]: a for i, (n, a) in enumerate(args)}; return replace(found['place'], at(found['new']))
         if not isinstance(f, Function): return f(*[at(a) for _, a in args])
         names = [p.name for p in f.node.params]; scope = Scope(f.around)
         for i, (n, v) in enumerate(args): scope.names[n or names[i]] = v

@@ -20,7 +20,8 @@ def shift(n):
     return n
 def halt(t): raise Stop('stop', t.decode(errors='replace'))
 def leave(n): raise Exit(n & 255)
-LEAVE = {'exit': leave, 'stop': halt}
+def replace(place, new): old = at(place); place.set(new); return old
+PROVIDED = {'exit': leave, 'stop': halt, 'replace!': replace}
 
 ARITHMETIC = {'+': lambda a, b: a + b, '-': lambda a, b: a - b, '*': lambda a, b: a * b, '/': divide, '%': remainder}
 COMPARE = {'<': lambda a, b: a < b, '<=': lambda a, b: a <= b, '>': lambda a, b: a > b, '>=': lambda a, b: a >= b}
@@ -44,4 +45,5 @@ def text(v): return v if isinstance(v, bytes) else bytes(v) if isinstance(v, lis
 def push(c, x): c.get().append(x); return UNIT
 def pop(c): xs = c.get(); return some(xs.pop()) if xs else NONE
 get = lambda xs, i: some(item(xs, i)) if 0 <= i < len(xs) else NONE
-BUILT = {'text': text, 'byte': lambda n: some(Byte(n)) if 0 <= n < 256 else NONE, 'int': int, 'less': lambda a, b: a < b, 'size': len, 'get': get, 'part': part}
+def swap(xs, i, j): xs[i], xs[j] = item(xs, j), item(xs, i); return UNIT
+BUILT = {'swap!': swap, 'text': text, 'byte': lambda n: some(Byte(n)) if 0 <= n < 256 else NONE, 'int': int, 'less': lambda a, b: a < b, 'size': len, 'get': get, 'part': part}

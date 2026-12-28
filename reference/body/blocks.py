@@ -106,7 +106,7 @@ class Blocks:
         self.push(); depth = len(self.scopes) - 1; again = []; state = dict(before=dict(self.moved), depth=depth, breaks=[], again=lambda: None)
         if line.kind == 'each':
             v = line.over
-            if v.kind == 'range': self.look(v.a, Int); self.look(v.b, Int); self.name(line.name, Int, line.name_at)
+            if v.kind == 'range': self.look(v.a, Int); self.look(v.b, Int); self.item(line.left, Int, ())
             else:
                 var = v.kind == 'lend' and v.var; stays = self.is_place(v) or v.kind == 'lend'; item = None
                 if stays: p = self.follow(self.place(v.of if v.kind == 'lend' else v)); t = plain(p.type)
@@ -127,7 +127,7 @@ class Blocks:
                     self.hidden(lent)
                     if behind: again = lent; state['again'] = lambda: self.again(lent, depth, line)
                     else: lent = self.kept_here(t, lent)
-                self.name(line.name, item, line.name_at, lent=self.called((Ref(True, t),), item, lent) if t != Text else ())
+                self.item(line.left, item, self.called((Ref(True, t),), item, lent) if t != Text else ())
             state['before'] = dict(self.moved)
         elif line.test: self.test(line.test)
         after = dict(self.moved); held = self.held(depth); self.loops.append(state); t, _ = self.block(line.body, UNIT)
@@ -143,6 +143,14 @@ class Blocks:
         self.pop()
         return line.kind == 'loop' and not line.test and not state['breaks']
 
+    def item(self, left, t, lent):
+        """One item of a loop, under its name or taken apart."""
+        if left.kind == 'any': return
+        if left.kind == 'bind': return self.name(left.name, t, left.at, lent=lent)
+        t = plain(t); how = ''
+        if isinstance(t, Ref): how = 'var' if t.var else 'ref'; t = plain(t.of)
+        self.bind(left, t, how, lent)
+        if not self.covers([self.row(left)], Node('any', left.at), bare(t)): self.refuse('pattern.may_fail', 'this pattern may not fit, and a loop skips nothing', left)
     def kept_here(self, t, lent):
         """An iterator without a name of its own stays until the loop is done, and what it gives may point into it."""
         own = Local('', t, True, len(self.scopes), list(lent)); self.scopes[-1][own] = own

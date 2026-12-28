@@ -83,7 +83,7 @@ count = (n: Int) -> Int {
 }
 ```
 
-`loop x in y` goes through a list, a text, a range, or any value with `next!: (&var self) -> Option(T)`. `break` ends the innermost loop and `continue` starts its next round. A loop has no value.
+`loop x in y` goes through a list, a text, a range, or any value with `next!: (&var self) -> Option(T)`. Its left side is like that of `=`, so `loop (a, b) in pairs` takes each item apart. The pattern has to fit every item: a loop skips nothing. `break` ends the innermost loop and `continue` starts its next round. A loop has no value.
 
 ## Leaving
 `return value`, `break` and `continue` can stand wherever a value can, because nothing is ever done with it. A line after one of them in the same block is refused. A `loop` without a condition and without a `break` never ends either, so it can close a function that returns from inside it.
