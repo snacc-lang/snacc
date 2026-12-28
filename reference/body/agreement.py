@@ -46,13 +46,14 @@ class Agreement:
             if name == 'copy' and m.how == '&' and not m.type.params:
                 if not single(t) and self.same(Fun((), t), replace(m.type, by)): continue
                 have = None
-            else: have = self.member(t, name)
+            else: have = self.member(t, name, at)
             if not have or have.how != m.how or have.of or not self.same(have.type, replace(m.type, by)): self.refuse('type.interface', f'{show(t)} does not fit {decl.name}: it needs {name}: {show(replace(m.type, by))}', at)
 
-    def member(self, t, name):
+    def member(self, t, name, at):
         t = plain(t)
         if isinstance(t, Named) and t.decl.home:
             t.decl.home.fill(t.decl); m = t.decl.members.get(name); by = {n: a for (n, _), a in zip(t.decl.of, t.args)}
+            if m: self.uses(t.decl.home, m.node, t.decl, by, at)
         elif isinstance(t, (Rigid, Any)):
             d = t.bound if isinstance(t, Rigid) else t.decl
             if not d: return None
@@ -60,8 +61,13 @@ class Agreement:
         elif isinstance(t, Named): return built(self.file.core, t, name)
         else: return None
         if not m: return built(self.file.core, t, name) if isinstance(t, Named) else None
-        return Member(m.how, m.names, replace(m.type, by), m.of)
+        return Member(m.how, m.names, replace(m.type, by), m.of, m.node)
 
+    def named(self, f, name, at):
+        """The type of what a file defines, with type parameters of its own for this use."""
+        t, of = f.value(name, at.at); node = f.values[name]; t = self.fresh(t, of, node.of, f, at)
+        if of: self.uses(f, node, None, dict(zip(of, at.made)), at)
+        return t
     def fresh(self, t, names, of, home, at):
         if not names: return t
         by = {n: Var() for n in names}

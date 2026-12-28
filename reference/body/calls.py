@@ -10,7 +10,7 @@ class Calls:
             if e.name.startswith('_'): self.refuse('name.private', f'{e.name} is private to its file', e)
             if e.name[0].isupper(): return self.alternative(path.alternatives.get(e.name), e.name, e)
             if e.name not in path.values: self.refuse('name.unknown', f'{e.name} is not defined there', e)
-            t, of = path.value(e.name, e.at); return self.fresh(t, of, path.values[e.name].of, path, e), []
+            return self.named(path, e.name, e), []
         if self.bits(e): 
             if e.name not in BITS: self.refuse('name.unknown', f'{e.name} is not in bits', e)
             return BITS[e.name], []
@@ -18,7 +18,8 @@ class Calls:
         if d:
             m = d.members.get(e.name)
             if not m or m.how is not None: self.refuse('part.unknown', f'{d.name} has no function {e.name} of its own', e)
-            by = {n: Var() for n, _ in d.of}; return self.fresh(replace(m.type, by), m.of, [], d.home, e), []
+            by = {n: Var() for n, _ in d.of}; t = self.fresh(replace(m.type, by), m.of, [], d.home, e)
+            self.uses(d.home, m.node, d, {**by, **(dict(zip(m.of, e.made)) if m.of else {})}, e); return t, []
         p = self.step(self.place(e.of), e)
         if moves(p.type):
             if p.root is None and p.through == '': return p.type, p.lent
@@ -90,7 +91,7 @@ class Calls:
         names = self.names_of(f)
         if want is not None and not isinstance(want, Var) and not isinstance(plain(t.gives), (Never, Ref, Any)) and not holds(want, lambda x: isinstance(x, Any)): self.same(t.gives, want) if alike(t.gives, want) else None
         given = self.arguments(names or ('',) * len(t.params), t.params, e.items, e); self.settle()
-        return t.gives, self.called(t.params, t.gives, None if names is None else f.parts.get('made', ()), lent + given, e, value=names is None or f.kind == 'name' and self.find(f.name) is not None)
+        return t.gives, self.called(t.params if self.names_of(f) and not (f.kind == 'name' and self.find(f.name)) else (t,), t.gives, lent + given)
 
     def names_of(self, f):
         n = None
@@ -109,23 +110,28 @@ class Calls:
         if part:
             if not isinstance(plain(part), Fun): self.refuse('call.function', f'{f.name} is not a function', e)
             self.access(q, 'read', f); lent = self.arguments(('',) * len(part.params), part.params, e.items, e); self.settle()
-            return part.gives, self.called(part.params, part.gives, None, lent + list(p.lent), e, value=True)
-        m = self.member(t, f.name)
+            return part.gives, self.called((part,), part.gives, lent + list(p.lent))
+        m = self.member(t, f.name, f)
         if not m or m.how is None:
             if isinstance(t, Var): self.refuse('type.unclear', 'say what type this is', f)
             self.refuse('part.unknown', f'{show(t)} has no {f.name}', f)
-        sig = self.fresh(m.type, m.of, [], None, e); made = (*(e.parts['made'] if m.of else ()), *(t.args if isinstance(t, Named) else ()))
+        sig = self.fresh(m.type, m.of, [], None, e)
+        if m.of: self.uses(t.decl.home, m.node, t.decl, {**{n: a for (n, _), a in zip(t.decl.of, t.args)}, **dict(zip(m.of, e.made))}, f)
         lent = self.arguments(m.names if any(m.names) else ('',) * len(sig.params), sig.params, e.items, e); self.settle()
         if m.how == '':
             if self.is_place(f.of): self.use(f.of, t if not isinstance(plain(p.type), Ref) else None) if not isinstance(plain(p.type), Ref) else self.refuse('move.part', 'this takes the value, and here is only a reference', f) if moves(t) else None
             if self.is_place(f.of):
                 for old in lent: self.clash(old, q.root, q.path, 'move' if moves(t) else 'read', f)
-            return sig.gives, self.called((t, *sig.params), sig.gives, made, lent + list(p.lent), f)
+            return sig.gives, self.called((t, *sig.params), sig.gives, lent + list(p.lent))
         if m.how == '&var' and q.root is None: self.refuse('grammar.place', 'only a name, or a part of one, can be changed', f)
         mine = self.lend(q, m.how == '&var', f)
+        if f.name == 'push!' and isinstance(t, Named) and t.decl is LIST and refers(t):
+            # The one function that puts an item behind a `&var`. On a name of this function it is `xs := xs.with(item)`.
+            if q.through: self.owned(t, f)
+            else: self.keep_in(q.root, lent, f)
         for old in lent:
             for new in mine: self.clash(old, new.root, new.path, '&var' if new.var else '&', f)
-        return sig.gives, self.called((Ref(m.how == '&var', t), *sig.params), sig.gives, made, lent + mine, f)
+        return sig.gives, self.called((t, *sig.params), sig.gives, lent + mine)
 
     def _pass(self, e, _):
         got, lent = self.use(e.of); t = bare(got); gives = plain(self.gives) if self.gives is not None else None

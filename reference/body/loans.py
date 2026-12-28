@@ -75,21 +75,16 @@ class Lending:
         if not self.says_which(at): self.hidden(self.quiet(lent))
         return before + lent
 
-    def owned(self, t, lent, at):
+    def called(self, params, gives, lent):
+        """The loans that the result of a call can hold. `params` starts with what is called, when that is a value."""
+        made = holds(gives, lambda x: isinstance(x, Rigid) and x.holds) and any(map(makes, params))
+        return [Loan(x.root, x.path, x.var, x.through) for x in lent] if made else self.given(gives, lent)
+    def owned(self, t, at):
         """Asked of everything that goes where no name of this function holds it: behind a `&var`, or into an `any`."""
-        if refers(t) or opaque(t) and lent: self.refuse('loan.behind', f'this {show(t)} holds a reference, and only a name can keep one', at)
-    def called(self, params, gives, made, lent, at, value=False):
-        """What every call does with loans, however it is written. `made` are the types its type parameters stand for, None when the function is not known. `value`: it is one that captured things."""
-        into = [(None if n or not isinstance(plain(p), Ref) else i, x) for i, p in enumerate(params) for n, x in enumerate(lends(p))]
-        for i, x in into:
-            # Written out, no function puts a reference there. One with type parameters does not know that it would.
-            tells = refers(x) if made is None else any(refers(v) and has(x, v) for v in made)
-            # A `&var` inside a value may get what stands beside it there.
-            if tells and (i is None or any(keeps(p) for k, p in enumerate(params) if k != i)): self.refuse('loan.behind', f'this could put a reference into the {show(x)} behind the &var', at)
-            if opaque(x): self.owned(x, self.given(x, lent), at)
-        if any(map(refers, made or ())) and any(holds(x, lambda y: isinstance(y, Any)) for x in (gives, *(x for _, x in into))): self.refuse('loan.behind', 'this could put a reference into an any', at)
-        if opaque(gives) and (value or any(map(makes, params))): return [Loan(l.root, l.path, l.var, l.through) for l in lent]
-        return self.given(gives, lent)
+        if refers(t): self.refuse('loan.behind', f'this {show(t)} holds a reference, and only a name can keep one', at)
+    def uses(self, home, node, decl, by, at):
+        """A function with type parameters is used here. One of them that holds references is a reason to check it again."""
+        if by and home is not self.file.core and home: self.used.append((home, node, decl, by, at))
 
     def inside(self, p, lent):
         """What a value can hold that is taken out from behind a reference: whatever the names hold that the reference leads to, but not the reference."""

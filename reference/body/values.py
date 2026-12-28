@@ -19,7 +19,7 @@ class Values:
             if isinstance(t, Ref): p = self.follow(p); t = plain(p.type); e.parts['read'] = True
             if want is not None:
                 got = self.agree(t, want, e)
-                if isinstance(plain(got), Any) and not isinstance(t, Any): self.owned(t, p.lent, e)
+                if isinstance(plain(got), Any) and not isinstance(t, Any): self.owned(t, e)
             else: got = t
             if moves(t):
                 if p.through or p.path: self.refuse('move.part', 'a value cannot move out of here; copy it or use a reference', e)
@@ -31,7 +31,7 @@ class Values:
         if want is not None:
             if isinstance(t, Ref) and not isinstance(want, (Ref, Var)) and not moves(t.of): t = plain(t.of); e.parts['read'] = True
             got, t = t, self.agree(t, want, e)
-            if isinstance(t, Any) and not isinstance(got, Any): self.owned(got, lent, e)
+            if isinstance(t, Any) and not isinstance(got, Any): self.owned(got, e)
         return t, lent
     def look(self, e, want=None):
         if self.is_place(e): p = self.placed[id(e)] = self.follow(self.place(e)); self.access(p, 'read', e); t = p.type
@@ -59,7 +59,7 @@ class Values:
             if isinstance(p, bytes): continue
             t, _ = self.block(p, None); t = bare(t)
             if isinstance(t, Var): self.refuse('type.unclear', 'say what type this is', p)
-            m = self.member(t, 'text')
+            m = self.member(t, 'text', p)
             if not m or m.how != '&' or m.type.params or not self.same(m.type.gives, Text): self.refuse('type.interface', f'{show(t)} has no text()', p)
         return Text, []
     def _any(self, e, _): self.refuse('grammar.value', '_ is not a value', e)
@@ -81,7 +81,7 @@ class Values:
         if e.name == 'stop': return Fun((Text,), NEVER), []
         if e.name in f.uses: return Mod(f.uses[e.name]), []
         if e.name not in f.values: self.refuse('name.unknown', f'{e.name} is not defined', e)
-        t, of = f.value(e.name, e.at); return self.fresh(t, of, f.values[e.name].of, f, e), []
+        return self.named(f, e.name, e), []
 
     def _function(self, e, want):
         t = self.file.signature(e, self.of, self.me); saved = self.gives, self.loops, self.floor, dict(self.moved)

@@ -77,7 +77,7 @@ class Blocks:
             t, lent = self.use(line.value, p.type)
             if not p.path and not p.through: self.moved.pop(p.root, None)
             self.access(p, 'change', line)
-            if p.through: self.owned(p.type, lent, line)
+            if p.through: self.owned(p.type, line)
             elif keeps(p.type) and p.root: self.keep_in(p.root, lent, line)
         elif k == 'if':
             self.push(); self.test(line.test); before = dict(self.moved); t, _ = self.block(line.body, UNIT); self.pop(); one = self.moved; self.moved = before
@@ -126,14 +126,14 @@ class Blocks:
                     if var: item = Ref(True, item)
                     elif stays and moves(item): item = Ref(False, item)
                 else:
-                    m = self.member(t, 'next!'); gives = plain(m.type.gives) if m else None
+                    m = self.member(t, 'next!', v); gives = plain(m.type.gives) if m else None
                     if not m or m.how != '&var' or m.type.params or not isinstance(gives, Named) or gives.decl is not self.file.core.kind('Option'): self.refuse('type.mismatch', f'{show(t)} cannot be looped over', v)
                     behind = v.kind == 'lend' or isinstance(plain(self.place(v).type if self.is_place(v) else came), Ref); item = gives.args[0]
                     if self.is_place(v) or v.kind == 'lend': lent = self.lend(p, True, v) if behind else self.use(v)[1]
                     self.hidden(lent)
                     if behind: again = lent
                     else: lent = self.kept_here(t, lent)
-                self.name(line.name, item, line.name_at, lent=lent if keeps(item) and t != Text else ())
+                self.name(line.name, item, line.name_at, lent=self.called((t,), item, lent) if t != Text else ())
             state['before'] = dict(self.moved)
         elif line.test: self.test(line.test)
         after = dict(self.moved); held = self.held(depth); self.loops.append(state); t, _ = self.block(line.body, UNIT)

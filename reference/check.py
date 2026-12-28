@@ -19,7 +19,7 @@ Show = interface { text: (&self) -> Text }
 class File:
     def __init__(self, name, tree, load, core):
         self.name, self.tree, self.core = name, tree, core
-        self.kinds, self.alternatives, self.values, self.types, self.busy, self.uses, self.owners = {}, {}, {}, {}, set(), {}, {}
+        self.kinds, self.alternatives, self.values, self.types, self.busy, self.uses, self.owners = {}, {}, {}, {}, set(), {}, {}; self.pending, self.checked = [], set()
         for n in tree.items:
             if n.kind == 'use': self.once(n.path[-1], n.at); self.uses[n.path[-1]] = load(n.path, n.at)
             elif n.kind == 'named': self.once(n.name, n.at); self.values[n.name] = n
@@ -136,7 +136,7 @@ class File:
         t = self.signature(m.value, of, me)
         first = t.params[0] if t.params else None
         self.mark(m.name, isinstance(first, Ref) and first.var, m.at)
-        return Member(ps[0].how if mine else None, tuple(p.name for p in ps[mine:]), Fun(t.params[mine:], t.gives), tuple(own))
+        return Member(ps[0].how if mine else None, tuple(p.name for p in ps[mine:]), Fun(t.params[mine:], t.gives), tuple(own), m)
 
     def signature(self, f, of, me=None):
         def one(i, p):
@@ -160,6 +160,26 @@ class File:
             t = Body(self, {}).whole(n.value, want)
         self.busy.discard(name); self.types[name] = t, tuple(of)
         return self.types[name]
+
+    def again(self, home, node, decl, holding, at):
+        """`node` of `home` is used here with references in these type parameters, so it has to be right for that too."""
+        if holding: self.pending.append((home, node, decl, holding, at))
+    def check_again(self):
+        """Whether there was something to check. A function is checked once for each choice of parameters that hold references."""
+        todo, self.pending = self.pending, []
+        for home, node, decl, holding, at in todo:
+            if (id(node), holding) in home.checked: continue
+            home.checked.add((id(node), holding)); before = home.pending; home.pending = []; kept = [(n, dict(n.parts)) for n in nodes(node)]
+            of = {n: Rigid(n, r.bound, n in holding) for n, r in {**(home.bounds(decl.node.of, decl.node.at) if decl else {}), **home.bounds(node.of, node.at)}.items()}
+            me = Named(decl, tuple(of[n] for n, _ in decl.of)) if decl else None
+            try: Body(home, of, me).function(node.value, home.signature(node.value, of, me), node.at)
+            except Refused as e:
+                many = ' and '.join(sorted(holding)); raise Refused(e.code, f'{node.name} cannot be used with a reference in {many}: {e.text}, at {home.name}.sn:{e.at[0]}:{e.at[1]}', at) from None
+            finally:
+                for n, parts in kept: n.parts.clear(); n.parts.update(parts)
+            # What it uses in turn is still about this place.
+            self.pending += [(*x[:4], at) for x in home.pending]; home.pending = before
+        return bool(todo)
 
     def check(self):
         for d in self.kinds.values(): self.fill(d); self.bounds(d.node.of, d.node.at)
@@ -194,6 +214,18 @@ def within(name):
     except Refused as e: e.file = getattr(e, 'file', name); raise
 
 
+def nodes(n):
+    """A node and everything below it, as it was read."""
+    if isinstance(n, Node):
+        yield n
+        for k, v in n.parts.items():
+            if k not in ('decl', 'made', 'names', 'real'): yield from nodes(v)
+    elif isinstance(n, (list, tuple)):
+        for x in n: yield from nodes(x)
+def again(f):
+    with within(f.name): return f.check_again()
+
+
 def load(files, name='main', seen=None):
     """Reads and checks a file and everything it uses."""
     top = seen is None; seen = {} if top else seen
@@ -207,4 +239,5 @@ def load(files, name='main', seen=None):
     if top:
         for f in list(seen.values()):
             with within(f.name): f.check()
+        while any([again(f) for f in seen.values()]): pass
     return seen[name]

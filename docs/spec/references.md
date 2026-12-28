@@ -46,11 +46,13 @@ A function whose first parameter is a `&var` ends in `!`, with or without a dot.
 
 | Instead of | write |
 |---|---|
-| `list.push!(&x)` | `list := list.with(&x)`: the list moves in and out, nothing is copied |
+| `all.push!(&x)`, when `all` is a `&var` | give the list back, `all.with(&x)`, and push where the list has its name |
 | `parser.use!(&text)` that keeps the text | `Parser(&text)`: hand it over when the value is made |
 | `shapes.push!(View(&x))` with a list of `any` | a type that owns what it holds |
 
-A function counts as holding references, since it holds what it captured. A function with a type parameter does not know whether its `T` holds references, so its caller answers for it: `push!`, or any function that can change something with a `T` in it, cannot be given another reference when `T` holds references.
+`xs.push!(&x)` is fine when `xs`, or what it is a part of, is a name of this function. It is `xs := xs.with(&x)`.
+
+A function counts as holding references, since it holds what it captured. **A `T` holds none.** When a function with type parameters is used with a `T` that does, it is checked once more for that, and a refusal names both places: the use, and the line in the function that is not right for it.
 
 What a round of a loop lends to a name outside is still lent in the next round. An iterator without a name lives until its loop is done.
 

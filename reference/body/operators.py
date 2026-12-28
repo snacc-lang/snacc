@@ -21,7 +21,7 @@ class Operators:
         """An operator on a type with the function for it: a call with the first operand as self."""
         got = t; t = bare(t)
         if isinstance(t, Var): self.refuse('type.unclear', 'say what type this is', e)
-        m = self.member(t, name)
+        m = self.member(t, name, e)
         if not m or len(m.type.params) != len(others): self.refuse('type.mismatch', f'{show(t)} has no {name}', e)
         if self.is_place(a):
             if m.how == '': mine = list(self.place(a).lent); self.use(a) if moves(t) else self.look(a)
@@ -34,8 +34,8 @@ class Operators:
         self.pop()
         for old in mine:
             for new in lent: self.clash(old, new.root, new.path, '&var' if new.var else '&', e)
-        self.settle(); me = t if m.how == '' else Ref(m.how == '&var', t)
-        return m.type.gives, self.called((me, *m.type.params), m.type.gives, t.args if isinstance(t, Named) else (), mine + lent, e)
+        self.settle()
+        return m.type.gives, self.called((t, *m.type.params), m.type.gives, mine + lent)
     def _operator(self, e, want):
         a, b, op = e.a, e.b, e.op; number = lambda x: x.kind == 'number'
         hope = want if op in OPERATORS and want in (Int, Byte) else None

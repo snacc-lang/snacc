@@ -26,7 +26,7 @@ class Ref: var: bool; of: object
 @dataclass(frozen=True)
 class Any: decl: object; args: tuple = ()
 @dataclass(frozen=True)
-class Rigid: name: str; bound: object = None
+class Rigid: name: str; bound: object = None; holds: bool = False    # whether it is known to hold references
 @dataclass(frozen=True)
 class Never: pass
 @dataclass(frozen=True)
@@ -39,6 +39,7 @@ class Member:
     names: tuple
     type: Fun               # without self
     of: tuple = ()          # its own type parameters
+    node: object = None     # where it is written
 
 def is_(d): return Named(d)
 
@@ -132,24 +133,12 @@ def alike(a, b):
     if isinstance(a, Group): return len(a.types) == len(b.types) and all(map(alike, a.types, b.types))
     if isinstance(a, Fun): return len(a.params) == len(b.params) and all(map(alike, a.params, b.params)) and alike(a.gives, b.gives)
     return a.var == b.var and alike(a.of, b.of) if isinstance(a, Ref) else a == b
-def has(t, part):
-    """Whether a type is the other one, or has it inside as far as it is written."""
-    t = plain(t)
-    return alike(t, part) or any(has(x, part) for x in (t.args if isinstance(t, (Named, Any)) else t.types if isinstance(t, Group) else (t.of,) if isinstance(t, Ref) else ()))
 def keeps(t):
-    """Whether it may hold a reference. An `any` never does."""
-    return holds(t, lambda x: isinstance(x, (Ref, Fun, Rigid, Var)))
+    """Whether it may hold a reference. An `any` never does, and a type parameter only where it is known to."""
+    return holds(t, lambda x: isinstance(x, (Ref, Fun, Var)) or isinstance(x, Rigid) and x.holds)
 def refers(t):
     """Whether it certainly is a type that holds references. A function holds what it captured."""
-    return holds(t, lambda x: isinstance(x, (Ref, Fun)))
-def lends(t, path=()):
-    """What each `&var` inside a type leads to. Behind a `&` one only reads."""
-    t = plain(t)
-    if isinstance(t, Ref): return [t.of, *lends(t.of, path)] if t.var else []
-    if isinstance(t, Group): return [y for x in t.types for y in lends(x, path)]
-    if not isinstance(t, Named) or t in path or len(path) > 40: return []
-    return [y for x in (*t.args, *inside(t.decl, t.args)) for y in lends(x, path + (t,))]
-def opaque(t): return holds(t, lambda x: isinstance(x, (Rigid, Var)))
+    return holds(t, lambda x: isinstance(x, (Ref, Fun)) or isinstance(x, Rigid) and x.holds)
 def makes(t):
-    """Whether there is a function in it, or behind its bound, that can make a T out of something else."""
-    return holds(t, lambda x: isinstance(x, Fun) or isinstance(x, Rigid) and x.bound and any(n != 'copy' and opaque(m.type.gives) for n, m in x.bound.members.items()))
+    """Whether something in it, or behind it, runs code that is not known here. Only that can make a T: all other code passes on one that it was given."""
+    return holds(t, lambda x: isinstance(x, (Fun, Any)) or isinstance(x, Rigid) and x.bound is not None or isinstance(x, Ref) and makes(x.of))
