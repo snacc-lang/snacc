@@ -24,7 +24,7 @@ def deep(work):
 
 def main():
     from pathlib import Path
-    path = Path(sys.argv[1]); files = {str(p.relative_to(path.parent).with_suffix('')): p.read_text() for p in path.parent.rglob('*.sn')}
+    path = Path(sys.argv[1]); files = {**{str(p.relative_to(path.parent).with_suffix('')): p.read_text() for p in path.parent.rglob('*.sn')}, **{str(p.relative_to(path.parent)): p.read_text() for p in path.parent.rglob('*.txt')}}
     def go():
         if sys.argv[2:3] == ['tests']:
             out, code = claims.run(check.load(files, path.stem, every=True), files, ''.join(sys.argv[3:4]))

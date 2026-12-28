@@ -14,6 +14,7 @@ Draft 2. The compiler in `compiler/` is written in it and compiles itself. `refe
 | [testing](testing.md) | `test`, claims, what a failed one says |
 | [modules](modules.md) | Files, packages, conventions, the shape of the standard library |
 | [library](library.md) | Every name that is there before you write anything |
+| [std](std.md) | What comes with the compiler and is asked for |
 | [machine](machine.md) | How `+` is defined, and what the search may learn |
 | [refusals](refusals.md) | Every way a program is refused or stops, with its code |
 

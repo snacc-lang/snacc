@@ -46,7 +46,7 @@ fn prepare(o: *options) (site | failed) = {
 		...
 	};
 	const none = learned::table { ... };
-	s.plain = bundled(&s, &none, void);
+	s.plain = bundled(&s, &none);
 	return s;
 };
 

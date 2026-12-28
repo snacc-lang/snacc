@@ -140,10 +140,10 @@ class Rule:
 class Broken(Exception): pass
 
 
-def source(table, main=None): return native.bundle({**FILES, 'learned': table.text(), 'main': main or FILES['main']})
+def source(table): return native.bundle({**FILES, 'learned': table.text()})
 def compile(tool, given, name):
     out = WORK / name
-    try: got = subprocess.run([tool], input=given, capture_output=True, timeout=20)
+    try: got = subprocess.run([tool, 'build', '-'], input=given, capture_output=True, timeout=20)
     except subprocess.TimeoutExpired: raise Broken('ran for 20 seconds')
     if got.returncode: raise Broken(f'exit {got.returncode}: {got.stderr[:200]!r}')
     if out.exists(): out.unlink()
@@ -156,7 +156,7 @@ def weigh(tool, given):
     (WORK / 'in').write_bytes(given); best = None
     for _ in range(7):
         with open(WORK / 'in') as i, open(os.devnull, 'w') as o:
-            got = subprocess.run(['taskset', '-c', '1', 'perf', 'stat', '-x,', '-e', EVENT.format('cycles') + ',' + EVENT.format('instructions'), tool], stdin=i, stdout=o, stderr=subprocess.PIPE, text=True)
+            got = subprocess.run(['taskset', '-c', '1', 'perf', 'stat', '-x,', '-e', EVENT.format('cycles') + ',' + EVENT.format('instructions'), tool, 'build', '-'], stdin=i, stdout=o, stderr=subprocess.PIPE, text=True)
         cycles, steps = (int(l.split(',')[0]) for l in got.stderr.strip().split('\n')[-2:]); best = min(best or cycles, cycles)
     return steps, best
 
@@ -172,11 +172,9 @@ def generation(tool, table, name):
 
 def stream(tool):
     """The instructions of the compiler and of the programs in bench/ with their values, before any rule."""
-    old = '    system.out.write(&generator.code.image)\n'; assert FILES['main'].count(old) == 1
-    main = FILES['main'].replace(old, '    for k in 0..generator.code.kinds.size() { system.out.print("{generator.code.kinds[k]} {generator.code.values[k]} ") }\n')
-    dump = compile(tool, source(Table({}), main), 'dump'); out = []
+    dump = compile(tool, source(Table({})), 'dump'); out = []
     for given, times in ((PLAIN, 1), *((native.bundle({'main': p.read_text()}), LOOPS) for p in sorted((ROOT / 'bench').glob('*.sn')))):
-        raw = subprocess.run([dump], input=given, capture_output=True, check=True).stdout.split()
+        raw = subprocess.run([dump, 'steps', '-'], input=given, capture_output=True, check=True).stdout.split()
         out += list(zip(map(int, raw[::2]), map(int, raw[1::2]))) * times
     return out
 

@@ -9,22 +9,12 @@ use strings;
 // How often the instructions of a small program count, which spends its time in a few loops.
 def LOOPS = 6z;
 
-def WRITE = "    system.out.write(&generator.code.image)\n";
-def PRINT = "    for k in 0..generator.code.kinds.size() { system.out.print(\"{generator.code.kinds[k]} {generator.code.values[k]} \") }\n";
-
 fn parsed(out: *[]learned::op, raw: []u8) (void | broken) = {
 	const text = strings::fromutf8_unsafe(raw);
-	const tok = strings::tokenize(text, " ");
-	for (true) {
-		const kind = match (strings::next_token(&tok)) {
-		case let k: str => yield k;
-		case => break;
-		};
-		if (kind == "") continue;
-		const value = match (strings::next_token(&tok)) {
-		case let v: str => yield v;
-		case => return "an instruction without a value": broken;
-		};
+	const lines = strings::tokenize(text, "\n");
+	for (let line => strings::next_token(&lines)) {
+		if (line == "") continue;
+		const (kind, value) = strings::cut(line, " ");
 		match (strconv::stou32(kind)) {
 		case let k: u32 =>
 			match (strconv::stoi64(value)) {
@@ -37,7 +27,7 @@ fn parsed(out: *[]learned::op, raw: []u8) (void | broken) = {
 };
 
 fn dump(s: *site, tool: str, given: []u8, out: *[]learned::op, times: size) (void | failed) = {
-	const got = match (spawn::run([tool], spawn::options { input = given, limit = void, ... })) {
+	const got = match (spawn::run([tool, "steps", "-"], spawn::options { input = given, limit = void, ... })) {
 	case spawn::late => abort("no limit was set");
 	case let o: spawn::outcome => yield o;
 	case let e: spawn::failed => return (fmt::asprintf("{}: {}", tool, spawn::say(e))!: unstarted): failed;
@@ -56,15 +46,8 @@ fn dump(s: *site, tool: str, given: []u8, out: *[]learned::op, times: size) (voi
 
 // Also how many of them are the compiler's own, which come first.
 fn stream(s: *site, tool: str, root: str) (([]learned::op, size) | failed) = {
-	const main = source::get(s.files, "main") as str;
-	const (before, after) = strings::cut(main, WRITE);
-	const (again, _) = strings::cut(after, WRITE);
-	if (len(before) == len(main) || len(again) != len(after)) {
-		return "compiler/main.sn has no single line that writes the image": broken;
-	};
-	const changed = strings::concat(before, PRINT, after)!;
 	const none = learned::table { ... };
-	const given = bundled(s, &none, changed);
+	const given = bundled(s, &none);
 	defer free(given);
 	const dumper = compile(s, tool, given, "dump")?;
 

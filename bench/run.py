@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory() as t:
     print(f'{"":8}{"snacc":>10}' + ''.join(f'{n:>10}' for n in C) + f'{"bytes":>10}')
     for source in sorted(HERE.glob('*.sn')):
         program = Path(t) / source.stem
-        program.write_bytes(subprocess.run([SNACC], input=native.bundle({'main': source.read_text()}), capture_output=True, check=True).stdout); program.chmod(0o755)
+        program.write_bytes(native.make(SNACC, {'main': source.read_text()}).stdout); program.chmod(0o755)
         ours, said = best(program); row = [ours]
         for flags in C.values():
             other = Path(t) / 'c'; subprocess.run(['gcc', *flags, source.with_suffix('.c'), '-o', other], check=True)

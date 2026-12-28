@@ -51,6 +51,6 @@ def poisoned(files):
 
 if __name__ == '__main__':
     import native
-    r = native.start(sys.argv[1], native.bundle(poisoned(native.sources())))
+    r = native.make(sys.argv[1], poisoned(native.sources()))
     if r.returncode: sys.exit(r.stderr.decode())
     Path(sys.argv[2]).write_bytes(r.stdout); Path(sys.argv[2]).chmod(0o755)

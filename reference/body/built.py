@@ -12,7 +12,7 @@ def built(core, t, name):
     if d is INT and name == 'byte': return m('&', (), (), option(Byte))
     if d is BYTE and name == 'int': return m('&', (), (), Int)
     if d in (TEXT, LIST) and name == 'size': return m('&', (), (), Int)
-    if d is TEXT: return {'get': m('&', ('at',), (Int,), option(Byte)), 'part': m('&', ('from', 'to'), (Int, Int), Text)}.get(name)
+    if d is TEXT: return {'get': m('&', ('at',), (Int,), option(Byte)), 'part': m('&', ('from', 'to'), (Int, Int), Text), 'bytes': m('&', (), (), Named(LIST, (Byte,)))}.get(name)
     if d is LIST:
         x = t.args[0]
         if name == 'text' and isinstance(plain(x), Var): plain(x).link = Byte    # calling it says what the type is
@@ -25,7 +25,7 @@ def built(core, t, name):
     if d is FILES:
         path = ('path',); bytes_ = Named(LIST, (Byte,))
         return {'read': m('&', path, (Text,), may(bytes_)), 'write': m('&', ('path', 'bytes'), (Text, Ref(False, bytes_)), may(UNIT)),
-                'list': m('&', path, (Text,), may(Named(LIST, (Group(('name', 'folder'), (Text, Named(BOOL))),)))), 'make_folder': m('&', path, (Text,), may(UNIT)), 'hold': m('&', ('bytes',), (Ref(False, Named(LIST, (Byte,))),), may(Text)), 'allow_running': m('&', path, (Text,), may(UNIT))}.get(name)
+                'list': m('&', path, (Text,), may(Named(LIST, (Group(('name', 'folder'), (Text, Named(BOOL))),)))), 'make_folder': m('&', path, (Text,), may(UNIT)), 'hold': m('&', ('bytes',), (Ref(False, Named(LIST, (Byte,))),), may(Text)), 'move': m('&', ('path', 'to'), (Text, Text), may(UNIT)), 'remove': m('&', path, (Text,), may(UNIT)), 'here': m('&', (), (), may(Text)), 'allow_running': m('&', path, (Text,), may(UNIT))}.get(name)
     if d is INPUT: return {'read': m('&', (), (), Named(LIST, (Byte,)))}.get(name)
 
 OPERATORS = {'+': 'add', '-': 'subtract', '*': 'multiply', '/': 'divide', '%': 'remainder'}

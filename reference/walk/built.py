@@ -47,4 +47,4 @@ def push(c, x): c.get().append(x); return UNIT
 def pop(c): xs = c.get(); return some(xs.pop()) if xs else NONE
 get = lambda xs, i: some(item(xs, i)) if 0 <= i < len(xs) else NONE
 def swap(xs, i, j): xs[i], xs[j] = item(xs, j), item(xs, i); return UNIT
-BUILT = {'swap!': swap, 'text': text, 'byte': lambda n: some(Byte(n)) if 0 <= n < 256 else NONE, 'int': int, 'less': lambda a, b: a < b, 'size': len, 'get': get, 'part': part}
+BUILT = {'swap!': swap, 'text': text, 'byte': lambda n: some(Byte(n)) if 0 <= n < 256 else NONE, 'int': int, 'less': lambda a, b: a < b, 'size': len, 'get': get, 'part': part, 'bytes': lambda t: [Byte(b) for b in t]}

@@ -43,8 +43,7 @@ A package names the packages it uses, each pinned by the hash of its content. Bu
 ## The library
 | Part | Needs | Holds |
 |---|---|---|
-| `core` | nothing | numbers, `Bool`, `Option`, `Result`, `Text`, references, `bits` |
-| `core.heap` | memory | `List`, `any`, `Shared` |
-| `std` | a system | `map`, `set`, `text`, `math`, `random`, `time`, `file`, `net`, `process` |
+| `core` | memory and a system | what every file can see, see [library](library.md) |
+| `std` | nothing | what anybody could have written, see [std](std.md) |
 
-`core` and `core.heap` are specified in [library](library.md). `std` is ordinary snacc and has no privileges your code lacks. It is not specified yet.
+Both come with the compiler. `use std.texts` brings one file of `std`, and only what is used goes into the program. A file of the program at `std/texts.sn` goes before it. `std` is ordinary snacc and has no privileges that your code lacks: it reaches the system only through a `System` that it is given.

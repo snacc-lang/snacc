@@ -7,7 +7,7 @@ def part(name):
     return name.replace('core/', 'core+', 1) if name.startswith('core/') else name
 def is_core(name): return name == 'core' or name.startswith('core+')
 CORE = {part(p.relative_to(ROOT / 'compiler').with_suffix('').as_posix()): p.read_text() for p in [ROOT / 'compiler/core.sn', *sorted((ROOT / 'compiler/core').glob('*.sn'))]}
-STD = {p.relative_to(ROOT).with_suffix('').as_posix(): p.read_text() for p in sorted((ROOT / 'std').rglob('*.sn'))}
+STD = {p.relative_to(ROOT / 'compiler').with_suffix('').as_posix(): p.read_text() for p in sorted((ROOT / 'compiler/std').rglob('*.sn'))}
 # The same runtime with a guard: every piece of memory remembers its size, is poisoned when it is given back and never used again.
 GUARD = '''
 _allocate = (count: Int) -> Int {
@@ -45,13 +45,16 @@ asked_number = (digits: List(Byte)) -> Int {
 
 def sources():
     """The compiler, by module path."""
-    top = ROOT / 'compiler'; return {**STD, **{part(p.relative_to(top).with_suffix('').as_posix()): p.read_text() for p in sorted(top.rglob('*.sn'))}}
+    top = ROOT / 'compiler'; return {**{part(p.relative_to(top).with_suffix('').as_posix()): p.read_text() for p in sorted(top.rglob('*.sn'))}, **{p.relative_to(top).as_posix(): p.read_text() for p in sorted(top.rglob('*.txt'))}}
 def bundle(files, core=CORE):
     """One input: main first, every other file after a line with its name."""
     # A file that is not snacc is held as a text, and its path stands in quotes.
     return (files['main'] + ''.join(f'\n--- {n}.sn\n{t}' if '.' not in n else f'\n--- "{n}"\n{t}' for n, t in {**core, **files}.items() if n != 'main')).encode()
 def start(program, given=b''):
-    return subprocess.run(program if isinstance(program, list) else [program], input=given, capture_output=True, timeout=SECONDS)
+    return subprocess.run([program], input=given, capture_output=True, timeout=SECONDS)
+def make(compiler, files, core=CORE, more=(), command='build'):
+    """The compiler reads the files from its input and writes the program to its output."""
+    return subprocess.run([compiler, command, '-', *more], input=bundle(files, core), capture_output=True, timeout=SECONDS)
 def code(error):
     """The code at the end of a refusal or of a stop."""
     m = re.search(rb'\[([a-z_.]+)\]$', error.partition(b'\n')[0]); return m[1].decode() if m else f'nothing it says: {error!r}'
@@ -75,7 +78,7 @@ def tested(program, c):
 
 def judge(compiler, c):
     """None when the case holds, else what went wrong."""
-    if c.tests is not None and not c.refused: return built([compiler, 'test'], c.files, lambda p: tested(p, c), core=GUARDED)
+    if c.tests is not None and not c.refused: return built(compiler, c.files, lambda p: tested(p, c), core=GUARDED, more=['--tests'])
     if c.asks and not c.refused:
         # The questions go into the file itself, so that they see its private names; a small main picks one by number.
         asked = c.files['main'] + ''.join(f'\nask_{i} = () -> Bool {{ ({e}) == ({a}) }}' if k == '=' else f'\nask_{i} = () {{ _ = {e} }}' for i, (e, k, a) in enumerate(c.asks))
@@ -101,16 +104,16 @@ def helped(compiler, files, core, said):
             if about(still) != about(said) or not helps: break
             what, where, line, text = helps[min(n, len(helps) - 1)]; home = where or still.partition('.sn:')[0]
             lines = now[home].split('\n'); lines[int(line) - 1] = text; now[home] = '\n'.join(lines)
-            still = start(compiler, bundle(now, core)).stderr.decode(errors='replace')
+            still = make(compiler, now, core).stderr.decode(errors='replace')
         if about(still) == about(said): return f'the help does not help: {what}: {text}: still {still}'
 HELP = re.compile(r'^  try: (.*?)(?:, at (\S+)\.sn:\d+:\d+)?\n    (\d+) \| (.*)$', re.M)
 def viewed(compiler, c):
     """What the compiler says when it is asked about a program, where the answer names a line of it."""
-    r = subprocess.run([compiler, *c.asked], input=bundle(c.files, CORE), capture_output=True, timeout=SECONDS)
+    r = make(compiler, c.files, more=c.asked[1:], command=c.asked[0])
     said = b''.join(l + b'\n' for l in r.stdout.splitlines() if not re.search(rb'\bcore[./]', l))
     if r.returncode or (said or b'\n') != c.prints: return f'asked for {" ".join(c.asked)}: ends with {r.returncode} and says {said.decode()!r}, not {c.prints.decode()!r}'
-def built(compiler, files, then, c=None, core=CORE):
-    try: r = start(compiler, bundle(files, core))
+def built(compiler, files, then, c=None, core=CORE, more=()):
+    try: r = make(compiler, files, core, more)
     except subprocess.TimeoutExpired: return 'the compiler does not end'
     said = r.stderr.decode(errors='replace').strip()
     if r.returncode not in (0, 1, 101): return f'the compiler ends with {r.returncode}: {said[:300]}'
@@ -210,7 +213,7 @@ def tracing(compiler):
     """A test that stops names the places like any program, and itself as a test."""
     said = b'failed: main.sn "one"\nstopped: division by zero [number.zero]\n  main.sn:2:7 in divide\n  main.sn:5:11 in test\n0 passed, 1 failed\n'
     def run(p): r = subprocess.run([p], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=SECONDS); return None if r.stdout == said else f'says {r.stdout!r}'
-    return built([compiler, 'test'], {'main': UNKEPT}, run)
+    return built(compiler, {'main': UNKEPT}, run, more=['--tests'])
 
 
 HUNGRY = """main = () {
@@ -249,31 +252,24 @@ def functions(program):
     return names
 def symbols(compiler):
     """On request the functions have names for other programs, and nothing that is loaded changes. Without it there is nothing more."""
-    files = {n: t for n, t in sources().items() if not is_core(n)}
-    off = 'generator.symbols := False'
-    if files['main'].count(off) != 1: return f'main.sn has no single {off!r}'
-    asking = {**files, 'main': files['main'].replace(off, 'generator.symbols := True')}
-    # Both are built by the compiler that is judged, so that only the asking differs.
-    def naming(silent, p):
-        got = [start(c, bundle({'main': NAMED})) for c in (silent, p)]
-        if any(r.returncode for r in got): return f'refused: {got[0].stderr!r} {got[1].stderr!r}'
-        plain, named = (r.stdout for r in got)
-        if functions(plain): return 'there are names that nobody asked for'
-        missing = {'main.main', 'main.Cart.total', 'main.main.closure'} - set(functions(named))
-        if missing: return f'no {missing} in {functions(named)}'
-        size, = struct.unpack_from('<Q', plain, 96)
-        same = [(0, 40), (48, 58), (64, size)]
-        if size != len(plain) or any(plain[a:b] != named[a:b] for a, b in same): return 'what is loaded is not the same'
-    return built(compiler, files, lambda silent: built(compiler, asking, lambda p: naming(silent, p)))
+    plain, named = (make(compiler, {'main': NAMED}, more=more) for more in ((), ['--symbols']))
+    if plain.returncode or named.returncode: return f'refused: {plain.stderr!r} {named.stderr!r}'
+    plain, named = plain.stdout, named.stdout
+    if functions(plain): return 'there are names that nobody asked for'
+    missing = {'main.main', 'main.Cart.total', 'main.main.closure'} - set(functions(named))
+    if missing: return f'no {missing} in {functions(named)}'
+    size, = struct.unpack_from('<Q', plain, 96)
+    same = [(0, 40), (48, 58), (64, size)]
+    if size != len(plain) or any(plain[a:b] != named[a:b] for a, b in same): return 'what is loaded is not the same'
 
 
 def wordings(compiler, cases):
     """What people read when a program is refused, word for word. `SNAPSHOTS=overwrite` takes what is said now, to be read in the diff."""
     path = ROOT / 'tests/suite/said.txt'; refused = [c for c in cases if c.refused]
-    now = [f'=== {c.where}: {c.name}\n{start(compiler, bundle(c.files)).stderr.decode().rstrip()}\n' for c in refused]
+    now = [f'=== {c.where}: {c.name}\n{make(compiler, c.files).stderr.decode().rstrip()}\n' for c in refused]
     if os.environ.get('SNAPSHOTS') == 'overwrite': path.write_text('\n'.join(now))
     # A help that changes nothing has to be noticed.
-    broken = {'main': 'f = (a: Int) { a := 2 }'}; said = start(compiler, bundle(broken)).stderr.decode() + '  try: nothing\n    1 | ' + broken['main'] + '\n'
+    broken = {'main': 'f = (a: Int) { a := 2 }'}; said = make(compiler, broken).stderr.decode() + '  try: nothing\n    1 | ' + broken['main'] + '\n'
     if not helped(compiler, broken, CORE, said): return ['said: a help that does not help is no longer noticed'], 0, len(now)
     then = [f'=== {x.rstrip()}\n' for x in path.read_text().split('=== ')[1:]]
     return [f'said: now {n}' for n in now if n not in then] + [f'said: before {t}' for t in then if t not in now], 0, len(now)
@@ -283,7 +279,7 @@ def unasked(compiler):
     """Tests cost nothing in a program: with and without them it is the same bytes."""
     program = 'Box = (n: Int)\nmain = (system: System) { system.out.print("{Box(1).n}\\n") }\n'
     tests = 'test "one" {\n    xs = [Box(2)]\n    xs == [Box(2)]\n    xs[0].n < 3 and Some("a") is Some(_)\n}\n'
-    got = [start(compiler, bundle({'main': text})) for text in (program, program + tests)]
+    got = [make(compiler, {'main': text}) for text in (program, program + tests)]
     if any(g.returncode for g in got): return got[1].stderr.decode()
     if got[0].stdout != got[1].stdout: return 'a test changes the program that is written when nobody asks for it'
 
@@ -294,12 +290,33 @@ def library(compiler):
     def run(p):
         r = subprocess.run([p], capture_output=True, timeout=SECONDS)
         if r.returncode or not re.fullmatch(rb'[1-9]\d* passed, 0 failed\n', r.stdout): return f'{r.stdout.decode()}{r.stderr.decode()}'
-    return built([compiler, 'test'], {'main': main, **STD}, run, core=GUARDED)
+    return built(compiler, {'main': main, **STD}, run, core=GUARDED, more=['--tests'])
+def commands(compiler):
+    """The compiler as people use it, in a folder of their own. Each line is what is typed, the code, and all that is said."""
+    with tempfile.TemporaryDirectory() as t:
+        def typed(line, given=b''):
+            r = subprocess.run([Path(compiler).resolve(), *line.split()], cwd=t, input=given, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=SECONDS); return r.returncode, r.stdout.decode()
+        for line, code, said in USED:
+            if line.startswith('./'): r = subprocess.run([line], cwd=t, capture_output=True, timeout=SECONDS); got = r.returncode, r.stdout.decode()
+            elif ' > ' in line: text, _, path = line.partition(' > '); (Path(t) / path).write_text(text); continue
+            else: got = typed(line); got = got[0], re.sub(r'\d+ bytes', 'N bytes', got[1])
+            if got != (code, said): return f'{line}: ends with {got[0]} and says {got[1]!r}, not {code} and {said!r}'
+        code, said = typed('--help')
+        # Every command that is listed explains itself.
+        for name in re.findall(r'^  (\w+) ', said.partition('Options')[0], re.M):
+            code, more = typed(f'{name} --help')
+            if code or f'Usage  snacc {name}' not in more: return f'{name} --help says {more!r}'
+USED = [('new hello', 0, 'hello is made, start it with: snacc run hello\n'), ('new hello', 1, 'wrong: hello: this is there already\n'), ('run hello', 0, 'hello world\n'), ('test hello', 0, '1 passed, 0 failed\n'),
+    ('build hello', 0, 'hello/hello is made, N bytes\n'), ('./hello/hello', 0, 'hello world\n'), ('build hello --out hello', 1, 'wrong: hello: this is a folder\n'), ('check hello', 0, ''),
+    ('main = (system: System) -> Int { for a in system.arguments() { system.out.print(a) }, 3 } > args.sn', 0, ''), ('run args.sn a --help -o', 3, 'a--help-o'), ('build args.sn', 0, 'args is made, N bytes\n'), ('./args', 3, ''),
+    ('use other\nmain = () { other.go() } > two.sn', 0, ''), ('check two.sn', 1, 'two.sn:1:1: there is no file other.sn [use.unknown]\n  1 | use other\n    | ^^^^^^^^^\n'),
+    ('x = 1 > hello/empty.sn', 0, ''), ('run hello/empty.sn', 1, 'hello/empty.sn:1:1: a program starts at its main, and this file has none [name.unknown]\n  1 | x = 1\n    | ^\n'),
+    ('run none', 1, 'wrong: none/main.sn: there is no such file, and a program starts there\n'), ('biuld', 2, 'wrong: there is no command biuld, did you mean build?\nsee snacc --help\n'), ('--version', 0, 'snacc 0.1.0\n')]
 def whole(compiler):
     """What no single case shows: the compiler compiling itself with the guard, and a long program in little memory."""
     files = {n: t for n, t in sources().items() if not is_core(n)}
     def again(p):
-        r = subprocess.run([p], input=bundle(files), capture_output=True, timeout=SECONDS)
+        r = make(p, files)
         if r.returncode: return f'ends with {r.returncode}: {r.stderr.decode(errors="replace")[:300]}'
         plain.append(r.stdout)
         if plain[0] != r.stdout: return 'writes another program than without the guard'
@@ -307,5 +324,5 @@ def whole(compiler):
     def small(p):
         r = subprocess.run(['prlimit', f'--as={64 << 20}', p], capture_output=True, timeout=SECONDS)
         if r.returncode or r.stdout != b'number 2999999\n': return f'ends with {r.returncode}: {r.stderr!r}'
-    done = {'the compiler compiles itself': built(compiler, files, again), 'the compiler compiles itself with guarded memory': built(compiler, files, again, core=GUARDED), 'a long program in 64 MB': built(compiler, {'main': GROWS}, small), 'a wrong place is noticed': placed(compiler), 'every row is read back': scattered(compiler), 'a test says where': tracing(compiler), 'no memory says where': hungry(compiler), 'names on request': symbols(compiler), 'tests cost nothing': unasked(compiler), 'the tests of std': library(compiler)}
+    done = {'the compiler compiles itself': built(compiler, files, again), 'the compiler compiles itself with guarded memory': built(compiler, files, again, core=GUARDED), 'a long program in 64 MB': built(compiler, {'main': GROWS}, small), 'a wrong place is noticed': placed(compiler), 'every row is read back': scattered(compiler), 'a test says where': tracing(compiler), 'no memory says where': hungry(compiler), 'names on request': symbols(compiler), 'tests cost nothing': unasked(compiler), 'the tests of std': library(compiler), 'the commands': commands(compiler)}
     return [f'whole: {n}: {w}' for n, w in done.items() if w], len(done), len(done)

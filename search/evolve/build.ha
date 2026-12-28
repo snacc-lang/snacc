@@ -28,21 +28,17 @@ type site = struct {
 
 fn path(s: *site, name: str) str = strings::join("/", s.work, name)!;
 
-// The source of the compiler under a table, or with another main.
-fn bundled(s: *site, table: *learned::table, main: (void | str)) []u8 = {
+// The source of the compiler under a table.
+fn bundled(s: *site, table: *learned::table) []u8 = {
 	const text = learned::text(table);
 	const all = source::with(s.files, "learned", text);
 	defer free(all);
-	const main = match (main) {
-	case let m: str => yield m;
-	case void => yield source::get(all, "main") as str;
-	};
-	return source::bundle(all, main, s.files);
+	return source::bundle(all, source::get(all, "main") as str, s.files);
 };
 
 // Runs a tool on what it is given and keeps what it writes as a program.
 fn compile(s: *site, tool: str, given: []u8, name: str) (str | failed) = {
-	const got = match (spawn::run([tool], spawn::options {
+	const got = match (spawn::run([tool, "build", "-"], spawn::options {
 		input = given,
 		limit = 20 * time::SECOND,
 		...
@@ -88,7 +84,7 @@ fn counts(said: []u8) (weight | unmeasured) = {
 fn weigh(s: *site, tool: str) (weight | failed) = {
 	let best: (void | weight) = void;
 	for (let i = 0; i < 7; i += 1) {
-		const got = match (spawn::run(["taskset", "-c", "1", "perf", "stat", "-x,", "-e", s.events, tool], spawn::options {
+		const got = match (spawn::run(["taskset", "-c", "1", "perf", "stat", "-x,", "-e", s.events, tool, "build", "-"], spawn::options {
 			input = s.plain,
 			quiet = true,
 			limit = void,
@@ -123,7 +119,7 @@ fn same_bytes(a: str, b: str) (bool | source::failed) = {
 
 // Build the compiler with this table by itself, check it reproduces itself, and weigh it.
 fn generate(s: *site, tool: str, table: *learned::table, name: str) (generation | failed) = {
-	const given = bundled(s, table, void);
+	const given = bundled(s, table);
 	defer free(given);
 	const one = compile(s, tool, given, fmt::asprintf("{}.1", name)!)?;
 	const two = compile(s, one, given, fmt::asprintf("{}.2", name)!)?;

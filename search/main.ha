@@ -141,7 +141,7 @@ fn contracted(l: *line) void = {
 	case let e: source::unclear => fmt::fatalf("search: the compiler does not say {}", e: str);
 	};
 	const given = source::bundle(changed, source::get(changed, "main") as str, changed);
-	const got = match (spawn::run([absolute(l.words[0])], spawn::options { input = given, limit = 20 * time::SECOND, ... })) {
+	const got = match (spawn::run([absolute(l.words[0]), "build", "-"], spawn::options { input = given, limit = 20 * time::SECOND, ... })) {
 	case let o: spawn::outcome => yield o;
 	case spawn::late => fmt::fatal("search: the compiler ran for 20 seconds");
 	case let e: spawn::failed => fmt::fatalf("search: {}: {}", l.words[0], spawn::say(e));

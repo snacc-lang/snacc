@@ -15,7 +15,7 @@ class Output:
 class Input:
     def __init__(self, read): self.read = read
 class Files:
-    def do(self, name, path, *more):
+    def do(self, name, path=b'.', *more):
         if b'\0' in path: return err(path, errno.EINVAL)
         try: return ok(getattr(self, '_' + name)(path, *more))
         except OSError as e: return err(path, e.errno)
@@ -25,6 +25,9 @@ class Files:
         with open(path, 'wb') as f: f.write(bytes(given))
         return UNIT
     def _list(self, path): return [Group(('name', 'folder'), [n, os.path.isdir(os.path.join(path, n))]) for n in sorted(os.listdir(path))]
+    def _move(self, path, to): os.rename(path, to); return UNIT
+    def _remove(self, path): (os.rmdir if os.path.isdir(path) and not os.path.islink(path) else os.unlink)(path); return UNIT
+    def _here(self, path): return os.getcwdb()
     def _make_folder(self, path): os.mkdir(path, 0o755); return UNIT
     def _hold(self, given):
         file = os.memfd_create('held'); os.write(file, bytes(given)); return f'/proc/{os.getpid()}/fd/{file}'.encode()

@@ -17,8 +17,9 @@ Show = interface { text: (&self) -> Text }
 Fault = (path: Text, _number: Int) {
     is_missing = (&self) -> Bool { self._number == 2 }
     is_denied = (&self) -> Bool { self._number == 1 or self._number == 13 }
-    text = (&self) -> Text {
-        why = self._number is {
+    text = (&self) -> Text { "{self.path}: {self.why()}" }
+    why = (&self) -> Text {
+        self._number is {
             1 | 13 => "this is not allowed"
             2 => "there is no such file"
             20 => "a part of this path is not a folder"
@@ -26,10 +27,11 @@ Fault = (path: Text, _number: Int) {
             17 => "this is there already"
             8 => "this is not a program for this machine"
             22 => "this cannot be a path"
+            26 => "a program is running from this file"
+            39 => "there is something in this folder"
             28 => "there is no room left"
             n => "the system answers with {n}"
         }
-        "{self.path}: {why}"
     }
 }
 '''

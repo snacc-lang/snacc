@@ -82,7 +82,7 @@ fn text(path: str) (str | failed) = {
 	return strings::fromutf8_unsafe(raw);
 };
 
-// The .sn files under a directory, each named by its path from there without the ending.
+// The .sn files under a directory, each named by its path from there without the ending, and the .txt files that they hold, with it.
 fn walk(dir: str, under: str, out: *files) (void | failed) = {
 	const entries = listed(dir)?;
 	defer fs::dirents_free(entries);
@@ -101,6 +101,8 @@ fn walk(dir: str, under: str, out: *files) (void | failed) = {
 		} else if (strings::hassuffix(e.name, ".sn")) {
 			const name = strings::concat(under, strings::trimsuffix(e.name, ".sn"))!;
 			append(out, file { name = name, text = text(path)? })!;
+		} else if (strings::hassuffix(e.name, ".txt")) {
+			append(out, file { name = strings::concat(under, e.name)!, text = text(path)? })!;
 		};
 	};
 };
@@ -134,8 +136,10 @@ export fn with(all: files, name: str, content: str) files = {
 
 fn part(out: *[]u8, name: str, content: str) void = {
 	append(out, strings::toutf8("\n--- ")...)!;
-	append(out, strings::toutf8(name)...)!;
-	append(out, strings::toutf8(".sn\n")...)!;
+	// What is held as a text comes with its ending, and in quotes.
+	const line = if (strings::contains(name, ".")) fmt::asprintf("\"{}\"\n", name)! else fmt::asprintf("{}.sn\n", name)!;
+	defer free(line);
+	append(out, strings::toutf8(line)...)!;
 	append(out, strings::toutf8(content)...)!;
 };
 

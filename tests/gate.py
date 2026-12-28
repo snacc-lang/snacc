@@ -50,7 +50,7 @@ def told(path, text):
 ACTS = {'new': 'create make init', 'size': 'length len count', 'get': 'find lookup fetch', 'set!': 'insert! put! assign!', 'push!': 'append! add!', 'remove!': 'delete! erase! discard!',
         'has': 'contains includes exists', 'read': 'parse load decode', 'write': 'encode serialize', 'text': 'string show format'}
 def alike(path, text):
-    if path.suffix != '.sn' or not re.match(r'std/|compiler/core[./]', path.as_posix()): return
+    if path.suffix != '.sn' or not re.match(r'compiler/(?:std/|core[./])', path.as_posix()): return
     for name, _ in DEFINED.findall(text):
         for act, others in ACTS.items():
             if name in others.split(): yield f'{name} is called {act} everywhere else'
@@ -72,6 +72,14 @@ def tied(path, text):
     if re.search(r'\bx86\b', re.sub(r'//.*', '', text)): yield 'names x86, which only its own folder may do'
 
 
+# The compiler holds the library as text, file by file.
+def held(path, text):
+    if path.as_posix() != 'compiler/library.sn': return
+    for p in sorted([*(ROOT / 'compiler/core').glob('*.sn'), *(ROOT / 'compiler/std').rglob('*.sn')]):
+        name = p.relative_to(ROOT / 'compiler').as_posix()
+        if f'use "{name}"' not in text: yield f'does not hold {name}'
+
+
 # Each rule with a file that breaks it, so that a rule which stopped working is noticed.
 RULES = {
     long: ('a.sn', '\n' * 301),
@@ -79,15 +87,16 @@ RULES = {
     unused: ('a.sn', 'use tree\nx = 1 // tree.Span\n'),
     short: ('a.sn', 'f = (decl: Int) { }\n'),
     told: ('a.sn', 'to_text = (n: Int) -> Text { "" }\n'),
-    alike: ('std/map.sn', 'Map = (n: Int) {\n    length = (&self) -> Int { 0 }\n}\n'),
+    alike: ('compiler/std/map.sn', 'Map = (n: Int) {\n    length = (&self) -> Int { 0 }\n}\n'),
     unheard: ('compiler/parser/habits.sn', '_Habit("unless", "it is not", "")'),
+    held: ('compiler/library.sn', 'std = 1\n'),
     tied: ('compiler/check/a.sn', 'use x86\n'),
     prose: ('a.md', 'one \u2014 two\n'),
 }
 
 
 def files():
-    for top in ('bench', 'compiler', 'docs', 'reference', 'search', 'std', 'tests'):
+    for top in ('bench', 'compiler', 'docs', 'reference', 'search', 'tests'):
         for p in sorted((ROOT / top).rglob('*')):
             if p.suffix in LINES: yield p.relative_to(ROOT), p.read_text()
 

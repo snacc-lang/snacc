@@ -59,7 +59,7 @@ fn count(o: *options, core: str, compiler: str, given: []u8, report: str) ((u64,
 	const cycles = strings::replace(o.event, "{}", "cycles")!;
 	const instructions = strings::replace(o.event, "{}", "instructions")!;
 	const events = strings::join(",", cycles, instructions)!;
-	const got = match (spawn::run(["taskset", "-c", core, "perf", "stat", "-x,", "-o", report, "-e", events, "--", compiler], spawn::options {
+	const got = match (spawn::run(["taskset", "-c", core, "perf", "stat", "-x,", "-o", report, "-e", events, "--", compiler, "build", "-"], spawn::options {
 		input = given,
 		quiet = true,
 		limit = void,
