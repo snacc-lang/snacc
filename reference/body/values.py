@@ -17,7 +17,9 @@ class Values:
                 if want is not None: t = self.agree(t, want, e)
                 return t, lent
             if isinstance(t, Ref): p = self.follow(p); t = plain(p.type); e.parts['read'] = True
-            if want is not None: got = self.agree(t, want, e)
+            if want is not None:
+                got = self.agree(t, want, e)
+                if isinstance(plain(got), Any) and not isinstance(t, Any): self.owned(t, p.lent, e)
             else: got = t
             if moves(t):
                 if p.through or p.path: self.refuse('move.part', 'a value cannot move out of here; copy it or use a reference', e)
@@ -28,7 +30,8 @@ class Values:
     def agreed(self, e, t, lent, want):
         if want is not None:
             if isinstance(t, Ref) and not isinstance(want, (Ref, Var)) and not moves(t.of): t = plain(t.of); e.parts['read'] = True
-            t = self.agree(t, want, e)
+            got, t = t, self.agree(t, want, e)
+            if isinstance(t, Any) and not isinstance(got, Any): self.owned(got, lent, e)
         return t, lent
     def look(self, e, want=None):
         if self.is_place(e): p = self.placed[id(e)] = self.follow(self.place(e)); self.access(p, 'read', e); t = p.type

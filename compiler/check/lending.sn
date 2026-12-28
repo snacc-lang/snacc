@@ -42,7 +42,7 @@ access = (c: &check.Checker, p: check.Place, use_as: check.Use, e: Int) {
     }
 }
 clash = (c: &check.Checker, loan: check.Loan, root: Int, path: tree.Span, use_as: check.Use, e: Int) {
-    if loan.root != root or c.locals[root].level == check.outside { return }
+    if loan.root != root { return }
     if not loan.changes and (use_as == check.Reading or use_as == check.Lending) { return }
     shorter = { loan.path.size() < path.size() => loan.path.size(), path.size() }
     loop i in 0..shorter { if c.types.at(loan.path, i) != c.types.at(path, i) { return } }
@@ -71,7 +71,7 @@ lent_out! = (c: &var check.Checker, p: check.Place, changes: Bool) -> tree.Span 
     more = { changes => p.lent, quiet!(c, p.lent) }
     p.through == check.ByRead => more
     root = { p.root >= 0 => p.root, nobody!(c, p.type, p.lent) }
-    c.loans.push!(check.Loan(root, p.path, changes, p.through == check.ByChange))
+    c.loans.push!(check.Loan(root, p.path, changes, p.through == check.ByChange, p.type))
     c.types.joined!(c.types.span!(&[c.loans.size() - 1]), more)
 }
 root_word = (c: &check.Checker, p: check.Place) -> Text {
@@ -94,7 +94,7 @@ hold! = (c: &var check.Checker, e: Int) {
     }
 }
 stays! = (c: &var check.Checker, p: check.Place) {
-    c.loans.push!(check.Loan(p.root, p.path, False, True))
+    c.loans.push!(check.Loan(p.root, p.path, False, True, -1))
     lent = c.types.span!(&[c.loans.size() - 1])
     names.hidden!(c, lent)
 }
@@ -115,17 +115,10 @@ quiet! = (c: &var check.Checker, lent: tree.Span) -> tree.Span {
     var out: List(Int) = []
     loop i in lent.from..lent.to {
         loan = c.loans[c.types.links[i]]
-        if loan.changes { c.loans.push!(check.Loan(loan.root, loan.path, False, loan.through)) }
+        if loan.changes { c.loans.push!(check.Loan(loan.root, loan.path, False, loan.through, loan.type)) }
         out.push!({ loan.changes => c.loans.size() - 1, c.types.links[i] })
     }
     c.types.span!(&out)
-}
-// What a parameter can change stands outside the function, and is there longer than anything in it.
-outside! = (c: &var check.Checker, type: Int) -> tree.Span {
-    if not c.types.single!(type) { return tree.Span(0, 0) }
-    c.locals.push!(check.Local(-1, type, False, c.marks.size() - 1, tree.Span(0, 0), tree.Span(0, 0), check.outside, -1))
-    c.loans.push!(check.Loan(c.locals.size() - 1, tree.Span(0, 0), True, True))
-    c.types.span!(&[c.loans.size() - 1])
 }
 // A value of several, like an argument, waits for the ones after it, and nothing uses its references yet.
 waits! = (c: &var check.Checker, before: tree.Span, lent: tree.Span, e: Int) -> tree.Span {
@@ -140,27 +133,69 @@ waits! = (c: &var check.Checker, before: tree.Span, lent: tree.Span, e: Int) -> 
     }
     c.types.joined!(before, lent)
 }
-// These loans now live in this place, and in whatever a `&var` in it leads to.
-keep! = (c: &var check.Checker, p: check.Place, lent: tree.Span, e: Int) {
-    if lent.size() == 0 { return }
-    if p.root >= 0 { keep_in!(c, p.root, lent, e) }
-    if p.through != check.Directly { spread!(c, p.lent, lent, e) }
+// Asked of everything that goes where no name of this function holds it: behind a `&var`, or into an `any`.
+owned! = (c: &var check.Checker, type: Int, lent: tree.Span, e: Int) {
+    if c.types.refers!(type) or (lent.size() > 0 and c.types.opaque!(type)) { behind(c, "this {c.show(type)} holds a reference, and only a name can keep one", e) }
 }
-// Every name that these loans can change may now hold the others.
-spread! = (c: &var check.Checker, into: tree.Span, lent: tree.Span, e: Int) {
-    loop i in into.from..into.to {
-        loan = c.loans[c.types.links[i]]
-        if loan.changes and not is_nobody(c, loan.root) and c.types.keeps!(c.types.bare(c.locals[loan.root].type)) { keep_in!(c, loan.root, not_of!(c, lent, loan.root), e) }
+behind = (c: &check.Checker, why: Text, e: Int) { stop(c.bad(e, "loan.behind", why)) }
+// What every call does with loans, however it is written. Gives the ones that its result can hold.
+called! = (c: &var check.Checker, call: &check.Called, lent: tree.Span, e: Int) -> tree.Span {
+    var refers = False
+    loop i in call.made.from..call.made.to { if c.types.refers!(c.types.links[i]) { refers := True } }
+    var hides = refers and c.types.hides!(call.gives)
+    var makes = call.value
+    first = { call.me >= 0 => -1, 0 }
+    loop i in first..call.params.size() {
+        type = { i < 0 => call.me, c.types.at(call.params, i) }
+        if not makes and c.types.makes!(type) { makes := True }
+        whole = { i < 0 and call.how == tree.Changes => type, c.types.see(type) is types.Ref(True, of) => of, -1 }
+        if whole >= 0 { hides := goes_into!(c, call, whole, i, refers, lent, e) or hides }
+        // A `&var` inside a value may get what stands beside it there.
+        loop into in c.types.lends!({ whole >= 0 => whole, type }) { hides := goes_into!(c, call, into, nowhere, refers, lent, e) or hides }
     }
+    if hides { behind(c, "this could put a reference into an any", e) }
+    if makes and lent.size() > 0 and c.types.opaque!(call.gives) { return anywhere!(c, lent) }
+    given!(c, call.gives, lent)
 }
-// Two things that a function is given: each may end up in what the other can change.
-mix! = (c: &var check.Checker, a: tree.Span, b: tree.Span, e: Int) {
-    if a.size() == 0 or b.size() == 0 { return }
-    spread!(c, a, b, e)
-    spread!(c, b, a, e)
+// Asks whether a reference could end up in this, which stands behind a `&var` of argument `i`. Gives whether an `any` could take one there.
+goes_into! = (c: &var check.Checker, call: &check.Called, into: Int, i: Int, refers: Bool, lent: tree.Span, e: Int) -> Bool {
+    // Written out, no function puts a reference there. One with type parameters does not know that it would.
+    tells = { call.known => refers and stands_in!(c, call.made, into), c.types.refers!(into) }
+    if tells and (i == nowhere or others_keep!(c, call, i)) { behind(c, "this could put a reference into the {c.show(into)} behind the &var", e) }
+    if lent.size() > 0 and c.types.opaque!(into) { still = given!(c, into, lent), owned!(c, into, still, e) }
+    refers and c.types.hides!(into)
 }
-// One thing that a function is given. With a `&var` inside, what else is in it may end up behind that.
-stir! = (c: &var check.Checker, type: Int, lent: tree.Span, e: Int) { if lent.size() > 1 and c.types.single!(c.types.bare(type)) { spread!(c, lent, lent, e) } }
+nowhere = -2
+stands_in! = (c: &var check.Checker, made: tree.Span, into: Int) -> Bool {
+    loop i in made.from..made.to { if c.types.refers!(c.types.links[i]) and c.types.has(into, c.types.links[i]) { return True } }
+    False
+}
+others_keep! = (c: &var check.Checker, call: &check.Called, but: Int) -> Bool {
+    if but >= 0 and call.me >= 0 and (call.how != tree.Takes or c.types.keeps!(call.me)) { return True }
+    loop i in 0..call.params.size() { if i != but and c.types.keeps!(c.types.at(call.params, i)) { return True } }
+    False
+}
+// The loans that something of this type can hold, out of these.
+given! = (c: &var check.Checker, type: Int, lent: tree.Span) -> tree.Span {
+    if lent.size() == 0 { return lent }
+    if not c.types.keeps!(type) { return tree.Span(0, 0) }
+    var out: List(Int) = []
+    loop i in lent.from..lent.to {
+        of = c.loans[c.types.links[i]].type
+        if of < 0 or c.types.reaches!(type, of) { out.push!(c.types.links[i]) }
+    }
+    c.types.span!(&out)
+}
+// The same loans, for something that can point at any of it.
+anywhere! = (c: &var check.Checker, lent: tree.Span) -> tree.Span {
+    var out: List(Int) = []
+    loop i in lent.from..lent.to {
+        loan = c.loans[c.types.links[i]]
+        c.loans.push!(check.Loan(loan.root, loan.path, loan.changes, loan.through, -1))
+        out.push!(c.loans.size() - 1)
+    }
+    c.types.span!(&out)
+}
 // What a value can hold that is taken out from behind a reference: whatever the names hold that the reference leads to, but not the reference.
 inside! = (c: &var check.Checker, p: check.Place, lent: tree.Span) -> tree.Span {
     if p.through == check.Directly { return lent }
@@ -181,7 +216,7 @@ keep_in! = (c: &var check.Checker, root: Int, lent: tree.Span, e: Int) {
 }
 is_nobody = (c: &check.Checker, root: Int) -> Bool { c.locals[root].depth == check.far }
 is_there = (c: &check.Checker, all: &List(Int), one: Int) -> Bool {
-    loop other in all { if c.loans[other] == c.loans[one] { return True } }
+    loop other in all { a = c.loans[other], b = c.loans[one], if a.root == b.root and a.path == b.path and a.changes == b.changes and a.through == b.through { return True } }
     False
 }
 // How many loans the names around here hold, up to this depth of scopes.
@@ -199,9 +234,24 @@ apart = (c: &check.Checker, old: tree.Span, new: tree.Span, e: Int) {
         }
     }
 }
-not_of! = (c: &var check.Checker, lent: tree.Span, root: Int) -> tree.Span {
-    var out: List(Int) = []
-    loop i in lent.from..lent.to { if c.loans[c.types.links[i]].root != root { out.push!(c.types.links[i]) } }
-    c.types.span!(&out)
+// An iterator without a name of its own stays until the loop is done, and what it gives may point into it.
+kept_here! = (c: &var check.Checker, type: Int, lent: tree.Span) -> tree.Span {
+    c.locals.push!(check.Local(-1, type, True, c.marks.size(), lent, tree.Span(0, 0), c.body.level, -1))
+    id = c.locals.size() - 1
+    c.scope.push!(id)
+    lent_out!(c, check.Place(type, id, tree.Span(0, 0), True, check.Directly, lent, False), True)
 }
-
+// The next round changes the iterator, so nothing outside the loop can still point into it.
+again = (c: &check.Checker, lent: tree.Span, depth: Int, e: Int) {
+    loop i in c.body.scope..{ lent.size() > 0 => c.marks[depth], c.body.scope } {
+        var part_of_it = False
+        loop j in lent.from..lent.to { if c.loans[c.types.links[j]].root == c.scope[i] { part_of_it := True } }
+        held_by = c.locals[c.scope[i]].lent
+        if not part_of_it {
+            loop j in lent.from..lent.to {
+                new = c.loans[c.types.links[j]]
+                if new.changes { loop k in held_by.from..held_by.to { clash(c, c.loans[c.types.links[k]], new.root, new.path, check.LendingVar, e) } }
+            }
+        }
+    }
+}

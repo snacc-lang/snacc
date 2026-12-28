@@ -50,14 +50,14 @@ class Calls:
         second = (self.module(e.of.of) if e.of.kind == 'part' else self.file).kind(name)
         if second and second.shape == 'alias' and second.members['='].args: self.agree(t, second.members['='], e)
         if isinstance(want, Named) and want.decl is d: self.same(t, want) if not holds(want, lambda x: isinstance(x, Any)) else [self.same(a, b) for a, b in zip(t.args, want.args)]
-        lent = self.arguments(names, [replace(x, by) for x in types], e.items, e, called=False); d.home.wish(self, d, by, e); self.settle()
+        lent = self.arguments(names, [replace(x, by) for x in types], e.items, e); d.home.wish(self, d, by, e); self.settle()
         return t, lent
 
     def _shared(self, e):
         if len(e.items) != 1: self.refuse('call.count', 'Shared takes one value', e)
         t, lent = self.use(e.items[0][1]); return Named(SHARED, (t,)), lent
 
-    def arguments(self, names, types, items, e, called=True):
+    def arguments(self, names, types, items, e):
         """Checks what is passed and gives the loans that come along."""
         if len(items) != len(types):
             for n, x in items:
@@ -70,7 +70,6 @@ class Calls:
                 i = names.index(n)
             if i in seen: self.refuse('group.twice', f'{names[i]} is given twice', x)
             seen.add(i); t, lent = self.use(x, types[i])
-            if called: self.mix(loans, lent, x); self.stir(t, lent, x)
             loans = self.waits(loans, lent, x)
         self.pop()
         return loans
@@ -89,9 +88,9 @@ class Calls:
         t, lent = self.use(f) if not self.is_place(f) else (self.look(f), list(self.place(f).lent)); t = plain(t)
         if not isinstance(t, Fun): self.refuse('type.unclear' if isinstance(t, Var) else 'call.function', f'{show(t)} is not a function', e)
         names = self.names_of(f)
-        if want is not None and not isinstance(want, Var) and not isinstance(plain(t.gives), (Never, Ref, Any)) and not holds(want, lambda x: isinstance(x, Any)): self.same(t.gives, want) if self.could(t.gives, want) else None
-        lent += self.arguments(names or ('',) * len(t.params), t.params, e.items, e); self.settle()
-        return t.gives, lent if keeps(t.gives) else []
+        if want is not None and not isinstance(want, Var) and not isinstance(plain(t.gives), (Never, Ref, Any)) and not holds(want, lambda x: isinstance(x, Any)): self.same(t.gives, want) if alike(t.gives, want) else None
+        given = self.arguments(names or ('',) * len(t.params), t.params, e.items, e); self.settle()
+        return t.gives, self.called(t.params, t.gives, None if names is None else f.parts.get('made', ()), lent + given, e, value=names is None or f.kind == 'name' and self.find(f.name) is not None)
 
     def names_of(self, f):
         n = None
@@ -109,27 +108,24 @@ class Calls:
         q = self.follow(p); t = plain(q.type); part = self.part_type(t, f.name)
         if part:
             if not isinstance(plain(part), Fun): self.refuse('call.function', f'{f.name} is not a function', e)
-            self.access(q, 'read', f); self.arguments(('',) * len(part.params), part.params, e.items, e); return part.gives, list(p.lent)
+            self.access(q, 'read', f); lent = self.arguments(('',) * len(part.params), part.params, e.items, e); self.settle()
+            return part.gives, self.called(part.params, part.gives, None, lent + list(p.lent), e, value=True)
         m = self.member(t, f.name)
         if not m or m.how is None:
             if isinstance(t, Var): self.refuse('type.unclear', 'say what type this is', f)
             self.refuse('part.unknown', f'{show(t)} has no {f.name}', f)
-        sig = self.fresh(m.type, m.of, [], None, e)
+        sig = self.fresh(m.type, m.of, [], None, e); made = (*(e.parts['made'] if m.of else ()), *(t.args if isinstance(t, Named) else ()))
         lent = self.arguments(m.names if any(m.names) else ('',) * len(sig.params), sig.params, e.items, e); self.settle()
         if m.how == '':
             if self.is_place(f.of): self.use(f.of, t if not isinstance(plain(p.type), Ref) else None) if not isinstance(plain(p.type), Ref) else self.refuse('move.part', 'this takes the value, and here is only a reference', f) if moves(t) else None
             if self.is_place(f.of):
                 for old in lent: self.clash(old, q.root, q.path, 'move' if moves(t) else 'read', f)
-            self.mix(lent, p.lent, f); self.stir(t, p.lent, f)
-            return sig.gives, lent + list(p.lent) if keeps(sig.gives) else []
+            return sig.gives, self.called((t, *sig.params), sig.gives, made, lent + list(p.lent), f)
         if m.how == '&var' and q.root is None: self.refuse('grammar.place', 'only a name, or a part of one, can be changed', f)
         mine = self.lend(q, m.how == '&var', f)
         for old in lent:
             for new in mine: self.clash(old, new.root, new.path, '&var' if new.var else '&', f)
-        # What core does with a list is known: an item goes into it, and nothing else happens.
-        if not isinstance(t, Named) or t.decl.home: self.mix(lent, mine, f); self.stir(t, mine, f)
-        elif m.how == '&var': self.keep(q, lent, f)
-        return sig.gives, lent + mine if keeps(sig.gives) else []
+        return sig.gives, self.called((Ref(m.how == '&var', t), *sig.params), sig.gives, made, lent + mine, f)
 
     def _pass(self, e, _):
         got, lent = self.use(e.of); t = bare(got); gives = plain(self.gives) if self.gives is not None else None

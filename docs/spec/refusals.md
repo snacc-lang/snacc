@@ -56,6 +56,7 @@ A refused program does not run. Each message names the place, what is wrong and 
 | `move.part` | a value cannot move out of a part, from behind a reference, or into the test of a choice that may still fail |
 | `loan.busy` | the name is lent |
 | `loan.outlives` | the reference would outlive what it points at |
+| `loan.behind` | a reference would go behind a `&var` or into an `any` |
 
 A running program can stop. It never carries on with a wrong answer.
 

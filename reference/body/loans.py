@@ -1,6 +1,6 @@
 """Which names keep which values lent, and what that forbids."""
 from dataclasses import dataclass, field
-from kinds import Byte, Int, SHARED, Named, bare, keeps, plain, single
+from kinds import *
 
 
 # Names and what they lend.
@@ -11,10 +11,14 @@ class Local:
     var: bool
     depth: int
     lent: list = field(default_factory=list)    # loans this name keeps alive
-    outside: bool = False   # what a parameter can change, which has no name in the function
     params: tuple = None    # the parameter names, when it is a function written here
 @dataclass(frozen=True)
-class Loan: root: object; path: tuple; var: bool; through: bool = False
+class Loan:
+    root: object
+    path: tuple
+    var: bool
+    through: bool = False
+    type: object = field(default=None, compare=False)   # of what is lent; None when whoever got it can point there, whatever its type
 
 
 class Lending:
@@ -28,8 +32,11 @@ class Lending:
                 if l is but: continue
                 for x in l.lent: self.clash(x, p.root, p.path, how, at)
     def clash(self, x, root, path, how, at):
-        if x.root is root and not root.outside and all(a == b for a, b in zip(x.path, path)) and (x.var or how not in ('read', '&')):
+        if x.root is root and all(a == b for a, b in zip(x.path, path)) and (x.var or how not in ('read', '&')):
             self.refuse('loan.busy', f'{root.name or "this value"} is lent and cannot be used like this', at)
+    def given(self, type, lent):
+        """The loans that something of this type can hold, out of those a function was given."""
+        return [l for l in lent if l.type is None or points(type, l.type)] if keeps(type) else []
     def leaves(self, lent, depth, at):
         """A value with these loans goes to a place that lives as long as scope `depth - 1`."""
         for x in lent:
@@ -44,11 +51,8 @@ class Lending:
     def lent_out(self, p, var):
         # Behind a `&` nothing can be changed, also not through a `&var` that is found there.
         more = list(p.lent) if var else self.quiet(p.lent)
-        return more if p.through == '&' else [Loan(p.root or Local('', p.type, False, 1 << 30, list(p.lent)), p.path, var, p.through == '&var'), *more]
-    def quiet(self, lent): return [Loan(x.root, x.path, False, x.through) for x in lent]
-    def outside(self, type):
-        """What a parameter can change stands outside the function, and is there longer than anything in it."""
-        return [Loan(Local('', type, False, len(self.scopes) - 1, outside=True), (), True, True)] if single(type) else []
+        return more if p.through == '&' else [Loan(p.root or Local('', p.type, False, 1 << 30, list(p.lent)), p.path, var, p.through == '&var', p.type), *more]
+    def quiet(self, lent): return [Loan(x.root, x.path, False, x.through, x.type) for x in lent]
 
     def hold(self, e):
         """What an expression has already looked at stays lent until all of it is worked out."""
@@ -71,20 +75,22 @@ class Lending:
         if not self.says_which(at): self.hidden(self.quiet(lent))
         return before + lent
 
-    def keep(self, p, lent, at):
-        """These loans now live in this place, and in whatever a `&var` in it leads to."""
-        if p.root and lent: self.keep_in(p.root, lent, at)
-        if p.through: self.spread(p.lent, lent, at)
-    def spread(self, into, lent, at):
-        """Every name that these loans can change may now hold the others."""
-        for x in into:
-            if x.var and x.root.depth < 1 << 30 and keeps(bare(x.root.type)): self.keep_in(x.root, [l for l in lent if l.root is not x.root], at)
-    def mix(self, a, b, at):
-        """Two things that a function is given: each may end up in what the other can change."""
-        self.spread(a, b, at); self.spread(b, a, at)
-    def stir(self, t, lent, at):
-        """One thing that a function is given. With a `&var` inside, what else is in it may end up behind that."""
-        if len(lent) > 1 and single(bare(t)): self.spread(lent, lent, at)
+    def owned(self, t, lent, at):
+        """Asked of everything that goes where no name of this function holds it: behind a `&var`, or into an `any`."""
+        if refers(t) or opaque(t) and lent: self.refuse('loan.behind', f'this {show(t)} holds a reference, and only a name can keep one', at)
+    def called(self, params, gives, made, lent, at, value=False):
+        """What every call does with loans, however it is written. `made` are the types its type parameters stand for, None when the function is not known. `value`: it is one that captured things."""
+        into = [(None if n or not isinstance(plain(p), Ref) else i, x) for i, p in enumerate(params) for n, x in enumerate(lends(p))]
+        for i, x in into:
+            # Written out, no function puts a reference there. One with type parameters does not know that it would.
+            tells = refers(x) if made is None else any(refers(v) and has(x, v) for v in made)
+            # A `&var` inside a value may get what stands beside it there.
+            if tells and (i is None or any(keeps(p) for k, p in enumerate(params) if k != i)): self.refuse('loan.behind', f'this could put a reference into the {show(x)} behind the &var', at)
+            if opaque(x): self.owned(x, self.given(x, lent), at)
+        if any(map(refers, made or ())) and any(holds(x, lambda y: isinstance(y, Any)) for x in (gives, *(x for _, x in into))): self.refuse('loan.behind', 'this could put a reference into an any', at)
+        if opaque(gives) and (value or any(map(makes, params))): return [Loan(l.root, l.path, l.var, l.through) for l in lent]
+        return self.given(gives, lent)
+
     def inside(self, p, lent):
         """What a value can hold that is taken out from behind a reference: whatever the names hold that the reference leads to, but not the reference."""
         return [y for x in lent for y in x.root.lent] if p.through else list(lent)

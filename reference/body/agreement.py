@@ -24,6 +24,7 @@ class Agreement:
         if isinstance(want, Any) and not isinstance(have, Var) and not (isinstance(have, Any) and have.decl is want.decl): 
             self.can_be_any(want.decl, at); self.fits_interface(have, want.decl, want.args, at)
             # An `any` can be copied, and nobody sees any more what is in it.
+            if refers(have) and not single(have): self.refuse('loan.behind', f'this {show(have)} holds a reference, and an any never does', at)
             if single(have): self.refuse('type.copy', f'{show(have)} cannot be any {want.decl.name}, which can be copied: {why_single(have)}', at)
             return want
         if isinstance(have, Ref) and isinstance(want, Ref) and have.var and not want.var: have = Ref(False, have.of)
@@ -61,18 +62,10 @@ class Agreement:
         if not m: return built(self.file.core, t, name) if isinstance(t, Named) else None
         return Member(m.how, m.names, replace(m.type, by), m.of)
 
-    def could(self, a, b):
-        """Whether two types can agree, without deciding anything."""
-        a, b = plain(a), plain(b)
-        if isinstance(a, Var) or isinstance(b, Var): return True
-        if type(a) is not type(b): return False
-        if isinstance(a, (Named, Any)): return a.decl is b.decl and all(map(self.could, a.args, b.args))
-        if isinstance(a, Group): return len(a.types) == len(b.types) and all(map(self.could, a.types, b.types))
-        return a == b
-
     def fresh(self, t, names, of, home, at):
         if not names: return t
         by = {n: Var() for n in names}
+        if hasattr(at, 'parts'): at.parts['made'] = tuple(by.values())
         for n, bound in of:
             if bound: self.later(by[n], home.kind(bound), at)
         return replace(t, by)

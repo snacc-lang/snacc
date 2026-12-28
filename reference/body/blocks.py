@@ -1,6 +1,7 @@
 """Blocks and their lines, and what is moved or lent once a branch or a loop is over."""
 from kinds import *
 from parse.tree import Node
+from .loans import Local
 from .places import Place
 
 
@@ -76,7 +77,8 @@ class Blocks:
             t, lent = self.use(line.value, p.type)
             if not p.path and not p.through: self.moved.pop(p.root, None)
             self.access(p, 'change', line)
-            if keeps(p.type): self.keep(p, lent, line)
+            if p.through: self.owned(p.type, lent, line)
+            elif keeps(p.type) and p.root: self.keep_in(p.root, lent, line)
         elif k == 'if':
             self.push(); self.test(line.test); before = dict(self.moved); t, _ = self.block(line.body, UNIT); self.pop(); one = self.moved; self.moved = before
             a = isinstance(plain(t), Never); b = False
@@ -106,14 +108,14 @@ class Blocks:
         return False
 
     def loop(self, line):
-        self.push(); depth = len(self.scopes) - 1; state = dict(before=dict(self.moved), depth=depth, breaks=[])
+        self.push(); depth = len(self.scopes) - 1; again = []; state = dict(before=dict(self.moved), depth=depth, breaks=[])
         if line.kind == 'each':
             v = line.over
             if v.kind == 'range': self.look(v.a, Int); self.look(v.b, Int); self.name(line.name, Int, line.name_at)
             else:
                 var = v.kind == 'lend' and v.var; stays = self.is_place(v) or v.kind == 'lend'; item = None
                 if stays: p = self.follow(self.place(v.of if v.kind == 'lend' else v)); t = plain(p.type)
-                else: t, lent = self.use(v); stays = isinstance(plain(t), Ref); p = self.follow(Place(t, None)); t = plain(p.type)
+                else: came, lent = self.use(v); stays = isinstance(plain(came), Ref); p = self.follow(Place(came, None)); t = plain(p.type)
                 if isinstance(t, Var): self.refuse('type.unclear', 'say what type this is', v)
                 if t == Text: item = Byte; self.look(v)
                 elif isinstance(t, Named) and t.decl is LIST:
@@ -126,9 +128,11 @@ class Blocks:
                 else:
                     m = self.member(t, 'next!'); gives = plain(m.type.gives) if m else None
                     if not m or m.how != '&var' or m.type.params or not isinstance(gives, Named) or gives.decl is not self.file.core.kind('Option'): self.refuse('type.mismatch', f'{show(t)} cannot be looped over', v)
-                    if v.kind == 'lend' or self.is_place(v) and isinstance(plain(self.place(v).type), Ref): lent = self.lend(p, True, v)
-                    elif self.is_place(v): _, lent = self.use(v)
-                    self.stir(t, lent, v); self.hidden(lent); item = gives.args[0]
+                    behind = v.kind == 'lend' or isinstance(plain(self.place(v).type if self.is_place(v) else came), Ref); item = gives.args[0]
+                    if self.is_place(v) or v.kind == 'lend': lent = self.lend(p, True, v) if behind else self.use(v)[1]
+                    self.hidden(lent)
+                    if behind: again = lent
+                    else: lent = self.kept_here(t, lent)
                 self.name(line.name, item, line.name_at, lent=lent if keeps(item) and t != Text else ())
             state['before'] = dict(self.moved)
         elif line.test: self.test(line.test)
@@ -139,12 +143,25 @@ class Blocks:
             if line.kind == 'loop' and line.test: self.test(line.test)
             after = dict(self.moved); t, _ = self.block(line.body, UNIT)
         self.loops.pop()
-        if not isinstance(plain(t), Never): self.round(state)
+        if not isinstance(plain(t), Never): self.round(state); self.again(again, depth, line)
         self.moved = after
         for b in state['breaks']: self.moved.update({k: v for k, v in b.items() if k.depth <= depth})
         self.pop()
         return line.kind == 'loop' and not line.test and not state['breaks']
 
+    def kept_here(self, t, lent):
+        """An iterator without a name of its own stays until the loop is done, and what it gives may point into it."""
+        own = Local('', t, True, len(self.scopes), list(lent)); self.scopes[-1][own] = own
+        return self.lent_out(Place(t, own, (), True, '', list(lent)), True)
+    def again(self, lent, depth, at):
+        """The next round changes the iterator, so nothing outside can still point into it."""
+        roots = [x.root for x in lent]
+        for s in self.scopes[:depth]:
+            for l in s.values():
+                if any(l is r for r in roots): continue
+                for old in l.lent:
+                    for new in lent:
+                        if new.var: self.clash(old, new.root, new.path, '&var', at)
     def round(self, loop):
         for l, at in self.moved.items():
             if l not in loop['before'] and l.depth <= loop['depth']: self.refuse('move.used', f'{l.name} moves here and is needed again in the next round', at)

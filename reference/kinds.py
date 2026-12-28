@@ -107,4 +107,49 @@ def single(t):
     """Whether there can only be one of it: a `&var` is inside, or may be for all that is known. Behind a `Shared` a `&var` only reads."""
     return holds(t, lambda x: isinstance(x, Ref) and x.var or isinstance(x, Rigid) and not (x.bound and 'copy' in x.bound.members), stop=lambda x: isinstance(x, Named) and x.decl is SHARED)
 def why_single(t): return 'its bound has no copy' if isinstance(t, Rigid) else 'there is a &var inside, and that has one owner'
-def keeps(t): return holds(t, lambda x: isinstance(x, (Ref, Fun, Any, Rigid, Var)))
+def points(a, b):
+    """Whether something of type a can hold a reference to something that a value of type b owns, or that only it can change."""
+    ends, unknown = [], lambda x: isinstance(x, (Fun, Var))
+    def collect(t, path):
+        t = plain(t)
+        if unknown(t) or len(path) > 40: return True
+        if isinstance(t, Ref): ends.append(t.of); return collect(t.of, path)
+        if isinstance(t, Group): return any(collect(x, path) for x in t.types)
+        return isinstance(t, Named) and t not in path and any(collect(x, path + (t,)) for x in (*t.args, *inside(t.decl, t.args)))
+    def owns(t, path):
+        t = plain(t)
+        if unknown(t) or isinstance(t, (Any, Rigid)) or len(path) > 40 or any(alike(t, x) for x in ends): return True
+        if isinstance(t, Ref): return t.var and owns(t.of, path)    # only it can change what a `&var` leads to
+        if isinstance(t, Group): return any(owns(x, path) for x in t.types)
+        return isinstance(t, Named) and t not in path and any(owns(x, path + (t,)) for x in (*t.args, *inside(t.decl, t.args)))
+    return collect(a, ()) or bool(ends) and owns(b, ())
+def alike(a, b):
+    """Whether two types may turn out to be the same."""
+    a, b = plain(a), plain(b)
+    if isinstance(a, Var) or isinstance(b, Var): return True
+    if type(a) is not type(b): return False
+    if isinstance(a, (Named, Any)): return a.decl is b.decl and all(map(alike, a.args, b.args))
+    if isinstance(a, Group): return len(a.types) == len(b.types) and all(map(alike, a.types, b.types))
+    if isinstance(a, Fun): return len(a.params) == len(b.params) and all(map(alike, a.params, b.params)) and alike(a.gives, b.gives)
+    return a.var == b.var and alike(a.of, b.of) if isinstance(a, Ref) else a == b
+def has(t, part):
+    """Whether a type is the other one, or has it inside as far as it is written."""
+    t = plain(t)
+    return alike(t, part) or any(has(x, part) for x in (t.args if isinstance(t, (Named, Any)) else t.types if isinstance(t, Group) else (t.of,) if isinstance(t, Ref) else ()))
+def keeps(t):
+    """Whether it may hold a reference. An `any` never does."""
+    return holds(t, lambda x: isinstance(x, (Ref, Fun, Rigid, Var)))
+def refers(t):
+    """Whether it certainly is a type that holds references. A function holds what it captured."""
+    return holds(t, lambda x: isinstance(x, (Ref, Fun)))
+def lends(t, path=()):
+    """What each `&var` inside a type leads to. Behind a `&` one only reads."""
+    t = plain(t)
+    if isinstance(t, Ref): return [t.of, *lends(t.of, path)] if t.var else []
+    if isinstance(t, Group): return [y for x in t.types for y in lends(x, path)]
+    if not isinstance(t, Named) or t in path or len(path) > 40: return []
+    return [y for x in (*t.args, *inside(t.decl, t.args)) for y in lends(x, path + (t,))]
+def opaque(t): return holds(t, lambda x: isinstance(x, (Rigid, Var)))
+def makes(t):
+    """Whether there is a function in it, or behind its bound, that can make a T out of something else."""
+    return holds(t, lambda x: isinstance(x, Fun) or isinstance(x, Rigid) and x.bound and any(n != 'copy' and opaque(m.type.gives) for n, m in x.bound.members.items()))

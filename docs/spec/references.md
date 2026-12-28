@@ -34,18 +34,25 @@ A function whose first parameter is a `&var` ends in `!`, with or without a dot.
 - `:=` on a name holding a `&var` changes what it points at.
 - `&var x` needs `x` to be a `var`, or a `&var` itself.
 - A `&var` used again is lent on: until the new one is gone, the old one rests.
-- References can be kept in names, parts and lists, and returned. A value with a `&var` inside has one owner, like a list: a second name for it takes it over, and it cannot be copied or become an `any`.
+- References can be kept in names, and in the parts and lists that those hold, and returned. A value with a `&var` inside has one owner, like a list: a second name for it takes it over, and it cannot be copied or become an `any`.
 
 ## Looking inside
 `=` takes a value, also with a pattern on its left: `Pair(a, b) = pair` takes the pair apart. `is` and `loop` only look. When they look inside something that stays where it is, a part that would move becomes a reference to that part. Copied parts are copied. Looking inside `&var x` gives a `&var` reference to every part, so `loop x in &var xs { x := x + 1 }` changes the items. A `&var` found inside is lent on, as with `h.part`: the value it came from rests until the new name is gone. Behind a `&` or in a `Shared` it only reads.
 
-## The two rules
+## The three rules
 1. **While a `&x` is alive, `x` cannot change or move. While a `&var x` is alive, `x` cannot be used at all.** Different parts, like `s.a` and `s.b`, do not disturb each other.
-2. **A reference cannot outlive what it points at.** A reference returned by a function may point at anything it was given a reference to, so all of that stays lent.
+2. **A reference cannot outlive what it points at.** A reference returned by a function may point at anything it was given a reference to, so all of that stays lent, as far as the types allow: an `&Int` cannot point into a list of texts.
+3. **A reference is never put behind a `&var`, and never into an `any`.** Only names, and values while they are made, hold references. So no function can hide one in what it is given to change, and reading a call is enough to know what stays lent.
 
-What a call is given may end up in anything else it is given to change. After `h.set!(&a)` the name `h` holds a reference to `a`, unless nothing in the type of `h` can hold one. The same goes for every name that `h` has a `&var` to. An `any`, a function and a type parameter can always hold a reference.
+| Instead of | write |
+|---|---|
+| `list.push!(&x)` | `list := list.with(&x)`: the list moves in and out, nothing is copied |
+| `parser.use!(&text)` that keeps the text | `Parser(&text)`: hand it over when the value is made |
+| `shapes.push!(View(&x))` with a list of `any` | a type that owns what it holds |
 
-What a round of a loop lends to a name outside is still lent in the next round.
+A function counts as holding references, since it holds what it captured. A function with a type parameter does not know whether its `T` holds references, so its caller answers for it: `push!`, or any function that can change something with a `T` in it, cannot be given another reference when `T` holds references.
+
+What a round of a loop lends to a name outside is still lent in the next round. An iterator without a name lives until its loop is done.
 
 A reference lives as long as the name that holds it. One that no name holds ends with its line.
 

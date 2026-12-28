@@ -15,7 +15,7 @@ def built(core, t, name):
     if d is LIST:
         x = t.args[0]
         if name == 'text' and plain(x) == Byte: return m('&', (), (), Text)
-        return {'get': m('&', ('at',), (Int,), option(Ref(False, x) if moves(x) else x)), 'push!': m('&var', ('item',), (x,), UNIT), 'pop!': m('&var', (), (), option(x))}.get(name)
+        return {'get': m('&', ('at',), (Int,), option(Ref(False, x) if moves(x) else x)), 'push!': m('&var', ('item',), (x,), UNIT), 'pop!': m('&var', (), (), option(x)), 'with': m('', ('item',), (x,), t)}.get(name)
     if d is OUTPUT: return {'print': m('&', ('text',), (Text,), UNIT), 'write': m('&', ('bytes',), (Ref(False, Named(LIST, (Byte,))),), UNIT)}.get(name)
     if d is INPUT: return {'read': m('&', (), (), Named(LIST, (Byte,)))}.get(name)
 
