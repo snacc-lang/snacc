@@ -104,6 +104,16 @@ Without a bound a function can move, keep, copy and point at a `T`, and nothing 
 largest(T: Ord + Show) := (a: T, b: T) -> str { a < b => b.str(), a.str() }
 ```
 
+What is bound by `Integer` has the operators of integers too, with literals up to 127:
+
+```
+total(T: Integer) := (all: &List(T)) -> T {
+    var out: T = 0
+    for one in all { out = out + one }
+    out
+}
+```
+
 An interface can have type parameters, and a bound fills them in: `Source(int)` gives numbers. A bound can also speak of the type parameters that stand before it. Then the call finds them out:
 
 ```

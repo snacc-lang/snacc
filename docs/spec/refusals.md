@@ -47,6 +47,7 @@ A reason on a line that is already shown is one more mark below it. The compiler
 | `type.interface` | the type does not fit the interface, or an interface that speaks of `Self` is used with `any` |
 | `type.equal` | the type cannot be compared |
 | `type.enum` | the type has no variants |
+| `type.integer` | an integer is needed |
 | `type.growing` | a function or type uses itself with ever larger types, so there is no last one |
 | `field.unknown` | the value has no such part or function |
 | `call.count` | a value is missing or too many are given |
@@ -76,8 +77,9 @@ A running program can panic. It never carries on with a wrong answer.
 | Code | Stops because |
 |---|---|
 | `number.overflow` | a result does not fit |
+| `number.range` | a number does not fit the type it is made into |
 | `number.zero` | something was divided by zero |
-| `number.shift` | a shift is outside 0 to 63 |
+| `number.shift` | a shift is below 0, or as wide as the integer or wider |
 | `index.bounds` | an item or part is outside the list or string |
 | `panic` | the program called `panic` |
 | `memory` | there is no memory left |

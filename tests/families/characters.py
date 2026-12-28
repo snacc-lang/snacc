@@ -17,4 +17,4 @@ def characters():
         if chr(i) not in known: yield Case(f'symbol {chr(i)}', {'main': f'a := 1\nb := {chr(i)} // here'}, refused='lexer.symbol', line=2, where='characters')
     for t, v in {'0': 0, '007': 7, '1_000': 1000, '0xFF': 255, '0xff': 255, '0b101': 5, '0x7FFF_FFFF_FFFF_FFFF': HIGH, str(HIGH): HIGH, '-' + str(1 << 63): LOW}.items(): yield Case(f'number {t}', {'main': ''}, [(t, '=', str(v))], where='characters')
     for t in ('1_', '1__0', '0x', '0b2', '0xG', '12a', '0b', '1_a', '0x_1'): yield Case(f'number {t}', {'main': f'a := 1\nb := {t} // here'}, refused='lexer.number', line=2, where='characters')
-    for t in (str(1 << 63), '0xFFFFFFFFFFFFFFFF', str(1 << 70), '-' + str((1 << 63) + 1)): yield Case(f'number {t}', {'main': f'a := 1\nb := {t} // here'}, refused='lexer.number_size', line=2, where='characters')
+    for t in (str(1 << 64), '0x10000000000000000', str(1 << 70), '-' + str((1 << 63) + 1)): yield Case(f'number {t}', {'main': f'a := 1\nb := {t} // here'}, refused='lexer.number_size', line=2, where='characters')

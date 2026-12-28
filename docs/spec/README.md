@@ -40,7 +40,7 @@ number := (source: str, from: int) -> Option((value: int, panic: int)) {
     var value := 0
     var at := from
     while source.get(at) is Some(c) and digit(c) {
-        value = value * 10 + (c - '0').int()
+        value = value * 10 + (c - '0')
         at = at + 1
     }
     Some((value = value, panic = at))

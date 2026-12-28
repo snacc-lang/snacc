@@ -23,12 +23,30 @@ count = count + 1
 
 The place can be a field or an item: `point.x = 3`, `xs[0] = 9`.
 
-## Numbers
-- `int` is a whole number of 64 bits, with sign. `u8` is 0 to 255.
-- A result that does not fit **panics**, and so does dividing by zero. Wrapping is asked for by name: `bits.add(a, b)`.
-- `/` drops the fraction, toward zero. `%` is what is left, with the sign of the left side: `-7 / 2` is `-3`, `-7 % 2` is `-1`.
-- Both sides of an operator have the same type. `c.int()` turns a `u8` into an `int`; `n.byte()` gives an `Option(u8)`.
-- `1_000`, `0xFF` and `0b1010` are numbers. They are an `int`, or a `u8` where one is needed. `'a'` is the `u8` of that character.
+## Integers
+`i8 i16 i32 int` have a sign, `u8 u16 u32 u64` do not. The number is how many bits they take, and `int` has 64: `i64` is another name of it. An `int` is what a literal is when nothing else is asked for, and what sizes and positions are.
+
+**A result is exact, or the program panics.** That holds for `+ - * /` and `-n`, and so does dividing by zero. `/` drops the fraction, toward zero. `%` is what is left, with the sign of the left side: `-7 / 2` is `-3`, `-7 % 2` is `-1`.
+
+**Going into a wider type happens by itself**, since nothing is lost: a `u16` goes into a `u32` or an `int`. What it was worked out from is widened first, so no product is lost on the way:
+
+```
+area := (w: u16, h: u16) -> u32 { w * h }
+```
+
+The two sides of an operator meet in the wider type. `u64` and `int` do not mix, since neither holds every number of the other.
+
+**Going into a narrower type is written:**
+
+| | when it does not fit |
+|---|---|
+| `u16(n)` | panics |
+| `u16.from(n)` | gives `None`, and else `Some` |
+| `u16.truncate(n)` | keeps the low bits |
+
+`+%`, `-%` and `*%` wrap around, for hashes and ciphers. `u16.least()` and `u16.most()` are the ends of a type.
+
+`1_000`, `0xFF` and `0b1010` are literals, and `'a'` is the `u8` of that character. A literal is whatever integer it stands beside or is wanted as, if it fits.
 
 ## str
 `str` is a read-only run of bytes, normally UTF-8. It never changes, so copying one copies no bytes; `t.slice(from, to)` copies what it gives, so a small piece never keeps a large string.

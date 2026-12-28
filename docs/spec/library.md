@@ -4,7 +4,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 
 | Name | Meaning |
 |---|---|
-| `int` `u8` `str` `List(T)` | see [values](values.md) |
+| `int`, `i8` to `i64`, `u8` to `u64`, `str`, `List(T)` | see [values](values.md) |
 | `bool := True \| False` | the value of a condition |
 | `Option(T) := Some(T) \| None` | something that may be missing |
 | `Result(T, E) := Ok(T) \| Err(E)` | something that may fail, and why |
@@ -13,6 +13,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `Ord` | interface: `less: (&self, other: &Self) -> bool` |
 | `Eq` | interface without functions: every type that `==` can compare fits it |
 | `Enum` | interface without functions: every type of variants fits it |
+| `Integer` | interface without functions: every type of [integers](values.md#integers) fits it, and what is bound by it counts and compares like one |
 | `Show` | interface: `str: (&self) -> str` |
 | `Never` | what a function gives that does not come back |
 | `exit(code: int) -> Never` | ends the program with a code from 0 to 255 |
@@ -23,8 +24,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 |---|---|
 | every type | `x.copy()` |
 | `Rc(T)` | `s.value()`, a `&T` |
-| `int` | `n.str()`, `n.byte() -> Option(u8)`, `n.less(&m)` |
-| `u8` | `c.str()` (as a number), `c.int()`, `c.less(&d)` |
+| every integer | `n.str()`, `n.less(&m)`, and on the type `u16.from(n)`, `u16.truncate(n)`, `u16.least()`, `u16.most()` |
 | `bool` | `b.str()` |
 | `str` | `t.str()`, `t.len()` in bytes, `t.get(i) -> Option(u8)`, `t[i]`, `t.slice(from, to)`, `t.bytes() -> List(u8)`, `t.less(&u)` byte by byte |
 | `List(T)` | `xs.len()`, `xs.get(i)`, `xs[i]`, `xs.push!(item)`, `xs.pop!() -> Option(T)`, `xs.swap!(one, other)`, `xs.pushed(item) -> List(T)`, which takes the list and gives it back one longer |
@@ -42,7 +42,7 @@ The first place is the operation that panicked, then each call that led there, u
 
 `xs.get(i)` follows "looking inside": it gives `Option(T)` when `T` is copied and `Option(&T)` when it moves. `t.slice(from, to)` runs up to, not including, `to`, and panics outside the string. It copies its bytes, so a small piece never keeps a large string in memory.
 
-`bits` works on the 64 bits of an `int`: `both` (and), `either` (or), `differ` (xor), `flip` (not), `shift_left`, `shift_right`, `add`, `subtract`, `multiply`. Results wrap around. `shift_right` fills with zeros. A shift outside 0 to 63 panics.
+`bits` works on the bits of any integer, and gives the same type: `both` (and), `either` (or), `differ` (xor), `flip` (not), `shift_left`, `shift_right`, which fills with zeros. A shift below 0, or by as many bits as there are, panics.
 
 `bits.hash(&x)` gives one number for a value that `==` can compare, and `bits.which(&x)` says which variant a value is, counted from 0 in the order of its type.
 

@@ -95,8 +95,8 @@ compare     = range (("==" | "!=" | "<" | "<=" | ">" | ">=") range)? | range "is
 cases       = "{" (pattern ("and" either)? "=>" result),* "}"
 result      = place "=" expr | expr
 range       = sum (".." sum)?
-sum         = product (("+" | "-") product)*
-product     = prefix (("*" | "/") prefix)* | prefix "%" prefix
+sum         = product (("+" | "-" | "+%" | "-%") product)*
+product     = prefix (("*" | "*%" | "/") prefix)* | prefix "%" prefix
 prefix      = ("-" | "&" "var"?) prefix | postfix
 postfix     = atom ("." (name | Name) | "[" expr "]" | tuple | "?")*
 atom        = number | character | string | "use" string | name | Name | tuple | block | list | function

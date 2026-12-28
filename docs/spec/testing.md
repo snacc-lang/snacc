@@ -59,7 +59,7 @@ A value is written the way a program writes it. A type with a `text` function of
 
 | Type | Shown as |
 |---|---|
-| `int`, `u8` | the number |
+| an integer | the number |
 | `str` | `"a\n"`, with escapes |
 | `List`, `Rc` | `[1, 2]`, and what is shared |
 | tuple | `(1, "a")`, `(x = 1, y = 2)` |
