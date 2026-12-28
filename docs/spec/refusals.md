@@ -33,7 +33,7 @@ A refused program does not run. Each message names the place, what is wrong and 
 | `type.mismatch` | another type is needed |
 | `type.unclear` | the type cannot be worked out |
 | `type.count` | the number of type parameters is wrong |
-| `type.interface` | the type does not fit the interface |
+| `type.interface` | the type does not fit the interface, or an interface that speaks of `Self` is used with `any` |
 | `type.equal` | the type cannot be compared |
 | `part.unknown` | the value has no such part or function |
 | `call.count` | a value is missing or too many are given |
@@ -52,7 +52,7 @@ A refused program does not run. Each message names the place, what is wrong and 
 | `pass.type` | `?` does not fit the value or the function |
 | `change.fixed` | the name is not a `var` |
 | `move.used` | the value has moved away |
-| `move.part` | a value cannot move out of a part |
+| `move.part` | a value cannot move out of a part, from behind a reference, or into the test of a choice that may still fail |
 | `loan.busy` | the name is lent |
 | `loan.outlives` | the reference would outlive what it points at |
 

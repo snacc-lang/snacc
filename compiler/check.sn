@@ -644,7 +644,7 @@ Checker = (
         self.types.is_never(have) => want
         if self.types.see(want) is types.Any(d, args) {
             same = self.types.see(have) is { types.Any(h, _) => h == d, types.Open(_) => True, _ => False }
-            if not same { self.fits!(have, d, args, e), return want }
+            if not same { self.can_be_any!(d, e), self.fits!(have, d, args, e), return want }
         }
         weaker = (self.types.see(have), self.types.see(want)) is { (types.Ref(True, of), types.Ref(False, _)) => self.types.make!(types.Ref(False, of)), _ => have }
         self.types.unite!(weaker, want) => want
@@ -652,6 +652,19 @@ Checker = (
         stop(self.bad(e, "type.mismatch", "{self.show(want)} is needed here, this is {self.show(have)}{hint}"))
     }
 
+    // Behind `any` nobody knows which type stands there, so no function may speak of it.
+    can_be_any! = (&var self, decl: Int, e: Int) {
+        self.fill!(decl)
+        members = self.types.decls[decl].members
+        me = self.types.span!(&[self.words.me])
+        unit = self.types.span!(&[types.unit_type])
+        loop i in members.from..members.to {
+            member = self.types.members[i]
+            if self.types.replace!(member.type, me, unit) != self.types.plain(member.type) {
+                stop(self.bad(e, "type.interface", "{self.word(member.name)} of {self.word(self.types.decls[decl].name)} speaks of Self, so no value can be any {self.word(self.types.decls[decl].name)}"))
+            }
+        }
+    }
     // Whether a type has every function of an interface.
     fits! = (&var self, type: Int, decl: Int, args: tree.Span, e: Int) {
         t = self.types.plain(type)
@@ -784,6 +797,36 @@ Checker = (
         self.locals.push!(Local(-1, types.unit_type, False, self.marks.size(), lent, tree.Span(0, 0), self.body.level, -1))
         self.scope.push!(self.locals.size() - 1)
     }
+    // What an expression has already looked at stays lent until all of it is worked out.
+    hold! = (&var self, e: Int) {
+        if self.is_place(e) {
+            wanted = self.wanted[e]
+            p = self.follow(self.place!(e))
+            self.wanted[e] := wanted
+            t = self.types.plain(p.type)
+            if p.root >= 0 and t != types.int_type and t != types.byte_type { self.stays!(p) }
+        }
+    }
+    stays! = (&var self, p: Place) {
+        self.loans.push!(Loan(p.root, p.path, False, True))
+        lent = self.types.span!(&[self.loans.size() - 1])
+        self.hidden!(lent)
+    }
+    // A value of several, like an argument, waits for the ones after it. Nothing uses its references yet, so a `&var` can still be read.
+    waits! = (&var self, before: tree.Span, lent: tree.Span, e: Int) -> tree.Span {
+        self.apart(before, lent, e)
+        if lent.size() > 0 {
+            var out: List(Int) = []
+            loop i in lent.from..lent.to {
+                loan = self.loans[self.types.links[i]]
+                self.loans.push!(Loan(loan.root, loan.path, False, loan.through))
+                out.push!(self.loans.size() - 1)
+            }
+            quiet = self.types.span!(&out)
+            self.hidden!(quiet)
+        }
+        self.types.joined!(before, lent)
+    }
     // These loans now live in this place.
     keep! = (&var self, p: Place, lent: tree.Span, e: Int) {
         if p.root < 0 or lent.size() == 0 { return }
@@ -866,7 +909,13 @@ Checker = (
         t = self.types.plain(p.type)
         self.kind(e) is {
             tree.Index(_, which) => {
-                _ = self.use!(which, types.int_type)
+                // Once is enough: working it out twice would move what it moves twice.
+                if self.wanted[which] < 0 {
+                    self.push!()
+                    if p.root >= 0 { self.stays!(p) }
+                    _ = self.use!(which, types.int_type)
+                    self.pop!()
+                }
                 none = tree.Span(0, 0)
                 self.types.see(t) is {
                     types.Known(d, _) and d == types.text_decl => Place(types.byte_type, -1, none, False, Directly, none)
@@ -1027,7 +1076,9 @@ Checker = (
             tree.Items(items) => {
                 item = { want >= 0 and self.types.see(want) is types.Known(d, args) and d == types.list_decl => self.types.at(args, 0), self.types.open!() }
                 var lent = tree.Span(0, 0)
-                loop i in items.from..items.to { got = self.use!(self.link(i), item), lent := self.types.joined!(lent, got.lent) }
+                self.push!()
+                loop i in items.from..items.to { got = self.use!(self.link(i), item), lent := self.waits!(lent, got.lent, self.link(i)) }
+                self.pop!()
                 Got(self.types.known!(types.list_decl, &[item]), lent)
             }
             tree.Group(items) => self.group!(e, items, want)
@@ -1149,14 +1200,16 @@ Checker = (
         var out: List(Int) = []
         var words: List(Int) = []
         var lent = tree.Span(0, 0)
+        self.push!()
         loop i in 0..items.size() {
             if self.kind(self.link(items.from + i)) is tree.Item(name, value) {
                 got = self.use!(value, { wishes.size() > 0 => self.types.at(wishes, i), -1 })
                 out.push!(got.type)
                 if name >= 0 { words.push!(name) }
-                lent := self.types.joined!(lent, got.lent)
+                lent := self.waits!(lent, got.lent, value)
             }
         }
+        self.pop!()
         all_names = self.types.span!(&words)
         parts = self.types.span!(&out)
         self.facts[e] := IsMade(0, tree.Span(0, 0))
@@ -1188,11 +1241,14 @@ Checker = (
         Some(m) = self.member!(t, name) else => stop(self.bad(e, "type.mismatch", "{self.show(t)} has no {self.word(name)}"))
         self.types.see(m.type) is {
             types.Fun(params, gives) and params.size() == count => {
+                self.push!()
                 if m.how == tree.Takes and self.is_place(a) { _ = self.use!(a, t) } else { self.settled_as!(a, t) }
+                self.hold!(a)
                 if other > 0 {
                     wish = self.types.at(params, 0)
                     self.types.see(wish) is { types.Ref(_, of) => { _ = self.look!(other, of) }, _ => { _ = self.use!(other, wish) } }
                 }
+                self.pop!()
                 self.plainly(gives)
             }
             _ => stop(self.bad(e, "type.mismatch", "{self.show(t)} has no {self.word(name)}"))
@@ -1214,7 +1270,10 @@ Checker = (
         t = self.peek!(a, hope)
         if t == types.int_type or t == types.byte_type or (t == types.text_type and not counts) {
             self.settled_as!(a, t)
+            self.push!()
+            self.hold!(a)
             _ = self.look!(b, t)
+            self.pop!()
             return self.plainly({ counts => t, self.bool })
         }
         counts => self.type_operator!(t, self.types.at(self.words.operators, op - 37), b, a, e)
@@ -1225,7 +1284,10 @@ Checker = (
         first = { a_literal => b, a }
         second = { a_literal => a, b }
         t = self.look!(first, -1)
+        self.push!()
+        self.hold!(first)
         u = self.look!(second, { self.types.points!(t) => -1, t })
+        self.pop!()
         t_read = self.types.unref!(t)
         u_read = self.types.unref!(u)
         if not self.types.unite!(t_read, u_read) { _ = self.agree!(u, t, second) }
@@ -1325,7 +1387,7 @@ Checker = (
         if bare { stop(self.bad(e, "call.count", "{self.word(name)} needs its parts")) }
         self.second_name!(e, name, t)
         if want >= 0 and self.types.see(want) is types.Known(d, args) and d == maker.decl {
-            loop i in 0..args.size() { if not self.has_any(self.types.at(args, i)) { _ = self.types.unite!(self.types.at(vars, i), self.types.at(args, i)) } }
+            loop i in 0..args.size() { _ = self.types.unite!(self.types.at(vars, i), self.types.at(args, i)) }
         }
         kinds = self.types.replace_all!(one.types, decl.of, vars)
         order = self.order!(one.names, kinds.size(), items, e)
@@ -1375,13 +1437,14 @@ Checker = (
     // Checks what is passed and gives the loans that come along.
     arguments! = (&var self, order: tree.Span, kinds: tree.Span, items: tree.Span) -> tree.Span {
         var loans = tree.Span(0, 0)
+        self.push!()
         loop i in 0..items.size() {
             if self.kind(self.link(items.from + i)) is tree.Item(_, value) {
                 got = self.use!(value, self.types.at(kinds, self.types.at(order, i)))
-                self.apart(loans, got.lent, value)
-                loans := self.types.joined!(loans, got.lent)
+                loans := self.waits!(loans, got.lent, value)
             }
         }
+        self.pop!()
         loop i in 0..items.size() {
             if self.kind(self.link(items.from + i)) is tree.Item(_, value) and self.kind(value) is tree.Lend(_, of) and self.types.see(self.types.at(kinds, self.types.at(order, i))) is types.Ref(True, inner) and self.types.keeps!(inner) and self.is_place(of) {
                 p = self.place!(of)
@@ -1502,6 +1565,7 @@ Checker = (
                 self.settle!()
                 self.facts[e] := IsDot(real, own, order)
                 self.receiver!(m, first, p, t, base, of)
+                if m.how == tree.Takes and p.root >= 0 { loop i in lent.from..lent.to { self.clash(self.loans[self.types.links[i]], p.root, p.path, { self.types.moves!(t) => Moving, Reading }, of) } }
                 if m.how == tree.Takes { return Got(gives, { self.types.keeps!(gives) => self.types.joined!(lent, first.lent), none }) }
                 mine = self.lend!(p, m.how == tree.Changes, of)
                 self.apart(lent, mine, of)
@@ -1526,6 +1590,7 @@ Checker = (
         t = self.types.bare(got.type)
         self.types.see(t) is {
             types.Known(d, args) and d == self.option or d == self.result => {
+                if self.types.is_ref(got.type) and self.types.moves!(t) { stop(self.bad(e, "move.part", "a value cannot move out of here; copy it or use a reference")) }
                 if self.body.gives >= 0 and self.types.see(self.body.gives) is types.Known(g, others) and g == d {
                     if d == self.result { _ = self.agree!(self.types.at(args, 1), self.types.at(others, 1), e) }
                     return Got(self.types.at(args, 0), got.lent)
@@ -1667,6 +1732,8 @@ Checker = (
         out = { want >= 0 => want, self.types.open!() }
         seen = self.looks!(value)
         before = self.body.moved
+        // What the tests above may have moved is gone for the choices below.
+        var gone = before
         var after = tree.Span(0, 0)
         var lent = tree.Span(0, 0)
         var rows: List(tree.Span) = []
@@ -1675,11 +1742,11 @@ Checker = (
             node = self.link(i)
             if self.kind(node) is tree.Choice(pattern, test, result) {
                 self.push!()
-                self.body.moved := before
+                self.body.moved := gone
                 cell = self.bind!(pattern, seen.type, seen.how, seen.lent)
                 self.facts[node] := IsMatch(cell)
                 if cover.covers!(&var self.types, &self.cells, &rows, cell, seen.type) { stop(self.bad(node, "choose.never", "the choices above already cover this")) }
-                if test > 0 { self.test!(test) } else { rows.push!(self.types.span!(&[cell])) }
+                if test > 0 { self.choice_test!(test, seen.lent), gone := self.body.moved } else { rows.push!(self.types.span!(&[cell])) }
                 got = {
                     self.kind(result) is tree.Change(_, _) => { _ = self.line!(result), _ = self.agree!(types.unit_type, out, node), self.plainly(types.unit_type) }
                     self.use!(result, out)
@@ -1693,6 +1760,19 @@ Checker = (
         if cover.missing!(&var self.types, &self.cells, &rows, seen.type) is Some(number) { stop(self.bad(e, "choose.missing", "{self.case_word(seen.type, number)} is not covered")) }
         self.body.moved := { alive => after, before }
         Got({ alive => out, types.never_type }, lent)
+    }
+    // The test of a choice. When it fails the choices below look at the same value, so that stays as it is.
+    choice_test! = (&var self, test: Int, lent: tree.Span) {
+        first = self.marks[self.marks.size() - 1]
+        last = self.scope.size()
+        self.hidden!(lent)
+        held = self.locals.size() - 1
+        self.test!(test)
+        self.locals[held].lent := tree.Span(0, 0)
+        loop i in first..last {
+            moved = self.moved_at(self.body.moved, self.scope[i])
+            if moved >= 0 { stop(self.bad(moved, "move.part", "{self.word(self.locals[self.scope[i]].name)} is still needed when this test fails; copy it or use a reference")) }
+        }
     }
     case_word = (&self, t: Int, number: Int) -> Text {
         number >= 0 and self.types.see(t) is types.Known(d, _) => self.word(self.types.cases[self.types.decls[d].cases.from + number].name)

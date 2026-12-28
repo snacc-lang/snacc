@@ -72,6 +72,6 @@ total = (shapes: &List(any Area)) -> Int {
 }
 ```
 
-`any Area` holds a value of any fitting type. A value becomes one where an `any` is expected. Inside an interface, `Self` is the fitting type.
+`any Area` holds a value of any fitting type. A value becomes one where an `any` is expected. Inside an interface, `Self` is the fitting type. An interface that speaks of `Self` can only be a bound: behind `any` nobody knows which type stands there.
 
 There is no inheritance. To reuse a type, hold one as a part.

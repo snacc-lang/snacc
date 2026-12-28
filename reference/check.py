@@ -316,7 +316,7 @@ BITS = {**{n: two for n in ('both', 'either', 'differ', 'shift_left', 'shift_rig
 
 class Body:
     """Checks one function body, or one value of a file."""
-    def __init__(self, file, of, me=None): self.file, self.of, self.me = file, of, me; self.scopes, self.moved, self.loops, self.gives, self.asked, self.floor = [], {}, [], None, [], 0
+    def __init__(self, file, of, me=None): self.file, self.of, self.me = file, of, me; self.scopes, self.moved, self.loops, self.gives, self.asked, self.floor = [], {}, [], None, [], 0; self.placed = {}
 
     def refuse(self, code, text, at): raise Refused(code, text, at if isinstance(at, tuple) else at.at)
     def bool(self): return Named(CORE.kind('Bool'))
@@ -369,12 +369,17 @@ class Body:
     def agree(self, have, want, at):
         have, want = plain(have), plain(want)
         if isinstance(have, Never): return want
-        if isinstance(want, Any) and not isinstance(have, Var) and not (isinstance(have, Any) and have.decl is want.decl): self.fits_interface(have, want.decl, want.args, at); return want
+        if isinstance(want, Any) and not isinstance(have, Var) and not (isinstance(have, Any) and have.decl is want.decl): self.can_be_any(want.decl, at); self.fits_interface(have, want.decl, want.args, at); return want
         if isinstance(have, Ref) and isinstance(want, Ref) and have.var and not want.var: have = Ref(False, have.of)
         if self.same(have, want): return want
         hint = '; write &' if isinstance(want, Ref) and not isinstance(have, Ref) else ''
         self.refuse('type.mismatch', f'{show(want)} is needed here, this is {show(have)}{hint}', at)
 
+    def can_be_any(self, decl, at):
+        """Behind `any` nobody knows which type stands there, so no function may speak of it."""
+        decl.home.fill(decl)
+        for name, m in decl.members.items():
+            if replace(m.type, {'Self': UNIT}) != m.type: self.refuse('type.interface', f'{name} of {decl.name} speaks of Self, so no value can be any {decl.name}', at)
     def fits_interface(self, t, decl, args, at):
         t = plain(t); decl.home.fill(decl)
         if isinstance(t, Var): return self.refuse('type.unclear', 'say what type this is', at)
@@ -419,6 +424,18 @@ class Body:
         if p.through == '&': return list(p.lent)
         return [Loan(p.root or Local('', p.type, False, 1 << 30), p.path, var, p.through == '&var'), *p.lent]
 
+    def hold(self, e):
+        """What an expression has already looked at stays lent until all of it is worked out."""
+        if not self.is_place(e): return
+        p = self.placed.get(id(e)) or self.follow(self.place(e))
+        if p.root and plain(p.type) not in (Int, Byte): self.hidden([Loan(p.root, p.path, False, True)])
+
+    def waits(self, before, lent, at):
+        """A value of several, like an argument, waits for the ones after it. Nothing uses its references yet, so a `&var` can still be read."""
+        for old in before:
+            for new in lent: self.clash(old, new.root, new.path, '&var' if new.var else '&', at)
+        self.hidden([Loan(x.root, x.path, False, x.through) for x in lent]); return before + lent
+
     # Places.
     def kept(self, e):
         """The place of a value that a file defines. It can be read and lent, and never moves."""
@@ -444,7 +461,7 @@ class Body:
     def step(self, p, e):
         p = self.follow(p); t = plain(p.type)
         if e.kind == 'index':
-            i, _ = self.use(e.which, Int)
+            self.push(); self.hidden([Loan(p.root, p.path, False, True)] if p.root else []); self.use(e.which, Int); self.pop()
             if t == Text: return Place(Byte, None)
             if isinstance(t, Var): self.refuse('type.unclear', 'say what type this is', e)
             if not isinstance(t, Named) or t.decl is not LIST: self.refuse('type.mismatch', f'{show(t)} has no items', e)
@@ -484,7 +501,7 @@ class Body:
             t = self.agree(t, want, e)
         return t, lent
     def look(self, e, want=None):
-        if self.is_place(e): p = self.follow(self.place(e)); self.access(p, 'read', e); t = p.type
+        if self.is_place(e): p = self.placed[id(e)] = self.follow(self.place(e)); self.access(p, 'read', e); t = p.type
         else: t, _ = self.use(e, want); t = bare(t)
         return self.agree(t, want, e) if want is not None else plain(t)
     def test(self, e):
@@ -573,12 +590,16 @@ class Body:
 
     def _list(self, e, want):
         item = want.args[0] if isinstance(want, Named) and want.decl is LIST else Var(); lent = []
-        for x in e.items: lent += self.use(x, item)[1]
+        self.push()
+        for x in e.items: lent = self.waits(lent, self.use(x, item)[1], x)
+        self.pop()
         return Named(LIST, (item,)), lent
     def _group(self, e, want):
         wants = want.types if isinstance(want, Group) and len(want.types) == len(e.items) else [None] * len(e.items)
-        got = [self.use(x, w) for (_, x), w in zip(e.items, wants)]; names = tuple(n for n, _ in e.items if n)
-        return Group(names, tuple(t for t, _ in got)), [x for _, l in got for x in l]
+        got = []; lent = []; self.push()
+        for (_, x), w in zip(e.items, wants): got.append(self.use(x, w)); lent = self.waits(lent, got[-1][1], x)
+        self.pop(); names = tuple(n for n, _ in e.items if n)
+        return Group(names, tuple(t for t, _ in got)), lent
     def _range(self, e, _): self.refuse('type.mismatch', 'a range stands only after in', e)
     def _lend(self, e, want):
         if not self.is_place(e.of) and not e.var:
@@ -604,7 +625,7 @@ class Body:
         if op in ('==', '!='):
             if number(a) and not number(b): t = self.look(b); self.look(a, t)
             else:
-                t = self.look(a); deep = holds(t, lambda x: isinstance(x, Ref)); u = self.look(b, None if deep else t)
+                t = self.look(a); deep = holds(t, lambda x: isinstance(x, Ref)); self.push(); self.hold(a); u = self.look(b, None if deep else t); self.pop()
                 if not self.same(unref(t), unref(u)): self.agree(u, t, b)
             if isinstance(plain(t), Var): self.refuse('type.unclear', 'say what type this is', e)
             if holds(t, lambda x: isinstance(x, (Fun, Any, Rigid)) or x in (Named(OUTPUT), Named(INPUT))): self.refuse('type.equal', f'{show(t)} cannot be compared', e)
@@ -613,14 +634,18 @@ class Body:
         else: t = self.look(a, hope) if not self.is_place(a) else plain(self.follow(self.place(a)).type); first = a
         if t in (Int, Byte) or t == Text and op not in OPERATORS:
             if first is not None and self.is_place(a): self.look(a)
-            if first is not None: self.look(b, t)
+            if first is not None: self.push(); self.hold(a); self.look(b, t); self.pop()
             return (t if op in OPERATORS else self.bool()), []
         if op in OPERATORS:
             m = self.member(t, OPERATORS[op])
-            if m and m.how == '' and self.is_place(a): self.use(a)
-            return self.operator(t, OPERATORS[op], [b], e)
-        self.look(a) if self.is_place(a) else None
-        self.operator(t, 'less', [b], e); return self.bool(), []
+            self.push()
+            if m and m.how == '' and moves(t) and self.is_place(a): self.use(a)
+            elif self.is_place(a): self.look(a)
+            self.hold(a)
+            got = self.operator(t, OPERATORS[op], [b], e); self.pop(); return got
+        self.push()
+        if self.is_place(a): self.look(a); self.hold(a)
+        self.operator(t, 'less', [b], e); self.pop(); return self.bool(), []
     def _index(self, e, _):
         p = self.step(self.place(e.of), e)
         if moves(p.type): self.refuse('move.part', 'a value cannot move out of here; copy it or use a reference', e)
@@ -684,16 +709,15 @@ class Body:
             for n, x in items:
                 if n and n not in names: self.refuse('call.name', f'there is no {n} here', x)
             self.refuse('call.count', f'{len(types)} values are needed, not {len(items)}', e)
-        seen, loans = set(), []
+        seen, loans = set(), []; self.push()
         for i, (n, x) in enumerate(items):
             if n:
                 if n not in names: self.refuse('call.name', f'there is no {n} here', x)
                 i = names.index(n)
             if i in seen: self.refuse('group.twice', f'{names[i]} is given twice', x)
             seen.add(i); t, lent = self.use(x, types[i])
-            for old in loans:
-                for new in lent: self.clash(old, new.root, new.path, '&var' if new.var else '&', x)
-            loans += lent
+            loans = self.waits(loans, lent, x)
+        self.pop()
         for i, (n, x) in enumerate(items):
             t = plain(types[names.index(n) if n else i])
             if isinstance(t, Ref) and t.var and keeps(t.of) and x.kind == 'lend' and self.is_place(x.of): self.keep(self.place(x.of), [l for l in loans if l.root is not self.place(x.of).root], x)
@@ -751,6 +775,8 @@ class Body:
         lent = self.arguments(m.names if any(m.names) else ('',) * len(sig.params), sig.params, e.items, e); self.settle()
         if m.how == '':
             if self.is_place(f.of): self.use(f.of, t if not isinstance(plain(p.type), Ref) else None) if not isinstance(plain(p.type), Ref) else self.refuse('move.part', 'this takes the value, and here is only a reference', f) if moves(t) else None
+            if self.is_place(f.of):
+                for old in lent: self.clash(old, q.root, q.path, 'move' if moves(t) else 'read', f)
             return sig.gives, lent + list(p.lent) if keeps(sig.gives) else []
         if m.how == '&var' and q.root is None: self.refuse('grammar.place', 'only a name, or a part of one, can be changed', f)
         mine = self.lend(q, m.how == '&var', f)
@@ -760,21 +786,23 @@ class Body:
         return sig.gives, lent + mine if keeps(sig.gives) else []
 
     def _pass(self, e, _):
-        t, lent = self.use(e.of); t = bare(t); gives = plain(self.gives) if self.gives is not None else None
+        got, lent = self.use(e.of); t = bare(got); gives = plain(self.gives) if self.gives is not None else None
         name = t.decl.name if isinstance(t, Named) and t.decl.home is CORE else ''
         if name not in ('Option', 'Result'): self.refuse('pass.type', f'? needs an Option or a Result, this is {show(t)}', e)
+        if isinstance(plain(got), Ref) and moves(t): self.refuse('move.part', 'a value cannot move out of here; copy it or use a reference', e)
         if not isinstance(gives, Named) or gives.decl is not t.decl: self.refuse('pass.type', f'this function does not give {show(t)}', e)
         if name == 'Result': self.agree(t.args[1], gives.args[1], e)
         return t.args[0], lent
 
     # Looking inside.
-    def looks(self, value, patterns):
+    def looks(self, value, patterns, lends=None):
         """Binds the names of patterns that look inside a value; gives the type looked at."""
         var = value.kind == 'lend' and value.var; stays = self.is_place(value) or value.kind == 'lend'
         if value.kind == 'lend': p = self.follow(self.place(value.of)); lent = self.lend(p, value.var, value); p.type = plain(p.type)
         elif stays: p = self.follow(self.place(value)); self.access(p, 'read', value); lent = self.lend(p, False, value)
         else:
             t, lent = self.use(value); p = Place(bare(t), None); stays = isinstance(plain(t), Ref)
+        if lends is not None: lends[:] = lent
         for x in patterns: self.bind(x, p.type, 'var' if var else 'ref' if stays else '', lent)
         return plain(p.type)
     def bind(self, p, t, how, lent, top=True):
@@ -880,10 +908,10 @@ class Body:
         first = True
         for c in e.choices:
             self.push(); saved = dict(self.moved)
-            if first: t = self.looks(e.value, [c.pattern]); base = dict(self.moved); first = False
-            else: self.moved = {k: v for k, v in before.items()}; t = self.looks(e.value, [c.pattern]); base = dict(self.moved)
+            if first: t = self.looks(e.value, [c.pattern], given); first = False
+            else: self.moved = dict(before); t = self.looks(e.value, [c.pattern], given)
             if self.covers(rows, c.pattern, t): self.refuse('choose.never', 'the choices above already cover this', c)
-            if c.test: self.test(c.test)
+            if c.test: self.choice_test(c.test, given); before.update({l: at for l, at in self.moved.items() if l not in self.scopes[-1].values()})
             else: rows.append(self.row(c.pattern))
             if c.value.kind == 'change': self.line(c.value); got, l = UNIT, []; self.agree(UNIT, out, c)
             else: got, l = self.use(c.value, out)
@@ -895,6 +923,12 @@ class Body:
         if gone is not None: self.refuse('choose.missing', f'{gone[0]} is not covered', e)
         self.moved = after if alive else before
         return (out if alive else NEVER), lent
+    def choice_test(self, test, lent):
+        """The test of a choice. When it fails the choices below look at the same value, so that stays as it is."""
+        names = [l for l in self.scopes[-1].values() if l.name]; self.hidden(lent); held = list(self.scopes[-1].values())[-1]
+        self.test(test); held.lent = []
+        for l in names:
+            if l in self.moved: self.refuse('move.part', f'{l.name} is still needed when this test fails; copy it or use a reference', self.moved[l])
     def never(self, e): return e.kind in ('return', 'break', 'continue')
 
     # Blocks and lines.

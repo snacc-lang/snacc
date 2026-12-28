@@ -45,5 +45,16 @@ A function whose first parameter is a `&var` ends in `!`, with or without a dot.
 
 A reference lives as long as the name that holds it. One that no name holds ends with its line.
 
+Rule 1 holds inside one expression too. Things happen from left to right, and what was already looked at stays as it is until the whole expression is done:
+
+| While this is worked out | this cannot change or move |
+|---|---|
+| the right side of an operator | the left side, unless it is a number |
+| `i` in `xs[i]` | `xs` |
+| a later argument, item or part | what the earlier ones lend. What an earlier `&var` lends can still be read |
+| the test of a choice | the value that is looked at, and what the choice took from it |
+
+What the test of a choice moves is gone for the choices below it, since the test may have run.
+
 ## Several owners
 `Shared(value)` can have many owners: `s.copy()` adds one and costs almost nothing. Its content can be read, not changed, and is freed with the last owner.
