@@ -10,7 +10,6 @@ PRELUDE = '''
 Bool = True | False
 Option(T) = Some(T) | None
 Result(T, E) = Ok(T) | Err(E)
-Copy = interface { copy: (&self) -> Self }
 Ordered = interface { less: (&self, &Self) -> Bool }
 Show = interface { text: (&self) -> Text }
 '''
@@ -46,14 +45,17 @@ class File:
     def type(self, n, of=None, self_type=None, bare=False):
         """`bare` also takes an interface, and a type whose parameters are left open: what a second name and `any` need."""
         go = lambda x: self.type(x, of, self_type); k = n.kind; of = of or {}
+        def part(x):
+            t = go(x)
+            if isinstance(t, Ref) and t.var: raise Refused('loan.inside', 'a &var stands alone: it cannot be a part, an item or a T', x.at)
+            return t
         if k == 'ref': 
-            t = go(n.of)
-            return Ref(n.var, t)
+            return Ref(n.var, part(n.of))
         if k == 'group_type':
             names = tuple(x or '' for x, _ in n.items)
             if any(names) and not all(names): raise Refused('group.order', 'name all parts of a group or none', n.at)
             if len(set(names)) != len(names) and any(names): raise Refused('group.twice', 'a name is given twice', n.at)
-            return Group(names if any(names) else (), tuple(go(x) for _, x in n.items))
+            return Group(names if any(names) else (), tuple(part(x) for _, x in n.items))
         if k == 'arrow': return Fun(tuple(map(go, n.params)), go(n.gives))
         if k == 'any_type':
             t = self.type(n.of, of, self_type, bare=True)
@@ -70,7 +72,7 @@ class File:
             if name == 'Self' and self_type: return self_type
         d = home.kinds.get(name) if home is not self else self.kind(name)
         if not d: raise Refused('name.unknown', f'{name} is not a type here', n.at)
-        args = tuple(go(x) for _, x in n.items or [])
+        args = tuple(part(x) for _, x in n.items or [])
         self.fill(d, shallow=True)
         count = len(d.of)
         if len(args) != count and not (bare and not args and n.items is None): raise Refused('type.count', f'{name} needs {count} type parameters', n.at)

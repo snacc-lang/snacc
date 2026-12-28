@@ -26,11 +26,20 @@ def prose(path, text):
     for c in sorted(set(re.findall('[\u2012-\u2015\u2190-\u21ff]', text))): yield f'holds {c!r}'
 
 
+# What still names the instructions of one processor. The list only gets shorter.
+TIED = {f'compiler/{p}.sn' for p in ('registers', 'registers/pairs', 'generate', *(f'generate/{f}' for f in (
+    'calls', 'frame', 'inline', 'jobs', 'lines', 'loops', 'natives', 'operators', 'owners', 'patterns', 'pieces', 'rewrite', 'texts', 'values')))}
+def tied(path, text):
+    if path.suffix != '.sn' or path.parts[0] != 'compiler' or path.parts[1].startswith('x86') or str(path) in TIED: return
+    if re.search(r'\bx86\b', re.sub(r'//.*', '', text)): yield 'names x86, which only its own folder may do'
+
+
 # Each rule with a file that breaks it, so that a rule which stopped working is noticed.
 RULES = {
     long: ('a.sn', '\n' * 301),
     vague: ('compiler/util.sn', ''),
     unused: ('a.sn', 'use tree\nx = 1 // tree.Span\n'),
+    tied: ('compiler/check/a.sn', 'use x86\n'),
     prose: ('a.md', 'one \u2014 two\n'),
 }
 

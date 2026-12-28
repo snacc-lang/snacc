@@ -45,27 +45,15 @@ class Lending:
         self.access(p, '&var' if var else '&', at)
         if var and not p.can: self.refuse('change.fixed', f'{p.root.name if p.root else "this"} cannot be changed', at)
         return self.lent_out(p, var)
-    def lent_on(self, p, at):
-        """The `&var` inside a value that stays where it is: whoever gets it has it alone."""
-        self.access(p, '&var', at); return self.lent_out(p, True)
     def lent_out(self, p, var):
         # Behind a `&` nothing can be changed, also not through a `&var` that is found there.
         more = list(p.lent) if var else self.quiet(p.lent)
         return more if p.through == '&' else [Loan(p.root or Local('', p.type, False, 1 << 30, list(p.lent)), p.path, var, p.through == '&var', p.type), *more]
     def quiet(self, lent): return [Loan(x.root, x.path, False, x.through, x.type) for x in lent]
 
-    def hold(self, e):
-        """What an expression has already looked at stays lent until all of it is worked out."""
-        if not self.is_place(e): return
-        p = self.placed.get(id(e)) or self.follow(self.place(e))
-        if p.root and plain(p.type) not in (Int, Byte): self.hidden([Loan(p.root, p.path, False, True)])
-
     def says_which(self, e):
-        """Whether this only says which name is meant, `x`, `&x` or `&var x`. That name stays where it is, whatever it holds.
-        A reference that a function gave may point at an item, and what is in a `Shared` goes away with it."""
-        e = e.of if e.kind == 'lend' else e; l = self.find(e.name) if e.kind == 'name' else None
-        if not l: return False
-        t = bare(l.type); return not (isinstance(t, Named) and t.decl is SHARED)
+        """The name that is meant, when this only says which: `x`, `&x` or `&var x`. That name stays where it is, whatever it holds."""
+        e = e.of if e.kind == 'lend' else e; return self.find(e.name) if e.kind == 'name' else None
     def waits(self, before, lent, at):
         """A value of several, like an argument, waits for the ones after it, and nothing uses its references yet."""
         for old in before:
@@ -77,11 +65,11 @@ class Lending:
 
     def called(self, params, gives, lent):
         """The loans that the result of a call can hold. `params` starts with what is called, when that is a value."""
-        made = holds(gives, lambda x: isinstance(x, Rigid) and x.holds) and any(map(makes, params))
+        made = leads(gives) and any(map(makes, params))
         return [Loan(x.root, x.path, x.var, x.through) for x in lent] if made else self.given(gives, lent)
     def stays(self, p, at):
         """Why a value that moves cannot be taken from this place, and what helps."""
-        why = 'this is only lent, so it cannot be given away' if p.through or p.fixed else 'only a whole name can be given away, and this is a part of one'
+        why = 'this is only lent, so it cannot be given away' if p.through else 'only a whole name can be given away, and this is a part of one'
         self.refuse('move.part', f'{why}; copy it, or let what gets it take a &{show(p.type)}', at)
     def owned(self, t, at):
         """Asked of everything that goes where no name of this function holds it: behind a `&var`, or into an `any`."""
@@ -95,7 +83,14 @@ class Lending:
         return [y for x in lent for y in x.root.lent] if p.through else list(lent)
     def keep_in(self, root, lent, at):
         self.leaves(lent, root.depth + 1, at)
-        root.lent = root.lent + [l for n, l in enumerate(lent) if l.root.depth < 1 << 30 and l not in root.lent and l not in lent[:n]]
+        root.lent = self.joined(root.lent, [l for l in lent if l.root.depth < 1 << 30])
+    def joined(self, a, b):
+        """The loans of both. The same one with two types can be pointed at with either, so it has none."""
+        out = {}
+        for l in (*a, *b):
+            t = None if l.type is None else replace(l.type, {}); old = out.get(l)
+            out[l] = Loan(l.root, l.path, l.var, l.through, t if not old or old.type == t else None)
+        return list(out.values())
     def held(self, depth):
         """How many loans the names around here hold, up to this depth of scopes."""
         return sum(len(l.lent) for s in self.scopes[:depth] for l in s.values())

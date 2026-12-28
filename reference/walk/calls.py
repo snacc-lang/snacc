@@ -20,7 +20,7 @@ class Calls:
         if f.kind == 'part' and not self.module(f.of, scope) and not (f.of.kind == 'name' and f.of.name == 'bits') and not self.type_named(f.of, scope):
             simple = f.of.kind in ('name', 'part', 'index'); c = self.place(f.of, scope) if simple else None
             v = c if simple else self.value(f.of, scope)
-            if f.name == 'copy' and not e.items: v = cell(v); return v if isinstance(v, Shared) else copy(v)
+            if f.name == 'copy' and not e.items: v = at(v); return v if isinstance(v, Shared) else copy(v)
             inner = at(v)
             if isinstance(inner, (Group, Kind)) and f.name in inner.names: return self.call(self.part(inner, f.name), self.args(e, scope))
             return self.method(v, f.name, self.args(e, scope))
@@ -39,6 +39,7 @@ class Calls:
             if how == '&var': me = v if isinstance(v, Cell) else Cell(lambda: v, None)
             else: me = inner
             return self.call(f, [('', me)] + args)
+        if name == 'value' and isinstance(inner, Shared): return inner.value
         if name == 'push!': return push(v, args[0][1])
         if name == 'pop!': return pop(v)
         if name == 'with': return [*inner, args[0][1]]

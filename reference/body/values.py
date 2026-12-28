@@ -34,12 +34,12 @@ class Values:
             if isinstance(t, Any) and not isinstance(got, Any): self.owned(got, e)
         return t, lent
     def look(self, e, want=None):
-        if self.is_place(e): p = self.placed[id(e)] = self.follow(self.place(e)); self.access(p, 'read', e); t = p.type
+        if self.is_place(e): p = self.follow(self.place(e)); self.access(p, 'read', e); t = p.type
         else: t, _ = self.use(e, want); t = bare(t)
         return self.agree(t, want, e) if want is not None else plain(t)
     def test(self, e):
         """A condition. Its names land in the current scope."""
-        if e.kind == 'and': self.test(e.a); self.test(e.b)
+        if e.kind == 'and': self.test(e.a); before = dict(self.moved); self.test(e.b); self.moved.update(before)    # b may not run
         elif e.kind == 'fits': self.looks(e.value, [e.pattern])
         else: self.look(e, self.bool())
     def closed(self, e): self.push(); self.test(e); self.pop(); return self.bool(), []
@@ -88,7 +88,7 @@ class Values:
         names = [s for s in self.scopes]; self.gives, self.loops, self.floor = t.gives, [], len(self.scopes); self.frame = names
         used = self.captured(e, set())
         lent = []
-        for l in used: p = Place(l.type, l, (), False, '', l.lent); q = self.follow(p); lent += self.lend(q, False, e)
+        for l in used: p = Place(l.type, l, (), False, '', l.lent); q = self.follow(p); lent += [Loan(l, (), False, False, l.type), *self.lend(q, False, e)]
         # Inside, the names around are only read.
         hid = [(l, l.var, l.type) for l in used]
         for l in used:
@@ -109,7 +109,7 @@ class Values:
         return out
 
     def _list(self, e, want):
-        item = want.args[0] if isinstance(want, Named) and want.decl is LIST else Var(); lent = []
+        item = want.args[0] if isinstance(want, Named) and want.decl is LIST else Var(); lent = []; self.inner.append((item, e))
         self.push()
         for x in e.items: lent = self.waits(lent, self.use(x, item)[1], x)
         self.pop()
@@ -118,21 +118,17 @@ class Values:
         wants = want.types if isinstance(want, Group) and len(want.types) == len(e.items) else [None] * len(e.items)
         got = []; lent = []; self.push()
         for (_, x), w in zip(e.items, wants): got.append(self.use(x, w)); lent = self.waits(lent, got[-1][1], x)
-        self.pop(); names = tuple(n for n, _ in e.items if n)
+        self.pop(); names = tuple(n for n, _ in e.items if n); self.inner += [(t, e) for t, _ in got]
         return Group(names, tuple(t for t, _ in got)), lent
     def _range(self, e, _): self.refuse('type.mismatch', 'a range stands only after in', e)
     def _lend(self, e, want):
+        if e.of.kind in ('part', 'index') and not e.var and not self.is_place(e.of) and not self.module(e.of.of) and (p := self.follow(self.place(e.of))).through:
+            return Ref(False, p.type), self.lend(p, False, e)
         if not self.is_place(e.of) and not e.var:
             wish = plain(want.of) if isinstance(want, Ref) else None
             t, lent = getattr(self, '_' + e.of.kind)(e.of, wish); t = plain(t)
-            # A Shared reads as what it holds, unless it is asked for itself.
-            if shared(t) and wish is not None and not shared(wish) and not isinstance(wish, Var): inside = self.follow(Place(t, None, (), False, '', lent)).type; return Ref(False, inside), [Loan(Local('', t, False, 1 << 30, list(lent)), (), False), *lent]
             t, lent = self.agreed(e.of, t, lent, wish)
             if not isinstance(plain(t), Ref): return Ref(False, t), [Loan(Local('', t, False, 1 << 30, list(lent)), (), False), *lent]
-        p = self.place(e.of)
-        # What is in a `Shared` only reads, but a name that holds one can be given another.
-        whole = isinstance(want, Ref) and shared(want.of)
-        while isinstance(plain(p.type), Ref): p = self.through(p)
-        if not e.var and not whole: p = self.follow(p)
+        p = self.follow(self.place(e.of))
         if p.root is None and e.var: self.refuse('grammar.place', 'only a name, or a part of one, can be changed or lent', e)
         return Ref(e.var, p.type), self.lend(p, e.var, e)

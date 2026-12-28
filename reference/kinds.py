@@ -81,15 +81,14 @@ def inside(d, args):
     """The types a value of this named type holds."""
     by = {n: a for (n, _), a in zip(d.of, args)}
     return [replace(x, by) for k in d.kinds.values() if k for x in k[1]]
-def holds(t, test, seen=(), stop=lambda x: False):
+def holds(t, test, seen=()):
     """Whether some type inside t passes the test."""
     t = plain(t)
-    if stop(t): return False
     if test(t): return True
     if isinstance(t, Named):
-        if t.decl in seen: return False
-        return any(holds(x, test, seen + (t.decl,), stop) for x in (*t.args, *inside(t.decl, t.args)))
-    return isinstance(t, Group) and any(holds(x, test, seen, stop) for x in t.types)
+        if t in seen: return False
+        return any(holds(x, test, seen + (t,)) for x in (*t.args, *inside(t.decl, t.args)))
+    return isinstance(t, Group) and any(holds(x, test, seen) for x in t.types)
 def recursive(d):
     seen, todo = set(), [x for k in d.kinds.values() if k for x in k[1]]
     while todo:
@@ -100,14 +99,7 @@ def recursive(d):
             if t.decl not in seen: seen.add(t.decl); todo += [x for k in t.decl.kinds.values() if k for x in k[1]]
         elif isinstance(t, Group): todo += t.types
     return False
-# A `&var` itself is lent on. A value that has one inside has one owner, or there would be two of it.
-def moves(t): return not isinstance(plain(t), Ref) and holds(t, lambda x: isinstance(x, (Any, Rigid, Var)) or isinstance(x, Ref) and x.var or isinstance(x, Named) and (x.decl in (LIST, SHARED) or recursive(x.decl)))
-def shared(t): return isinstance(plain(t), Named) and plain(t).decl is SHARED
-def changing(t): return holds(t, lambda x: isinstance(x, Ref) and x.var)
-def single(t):
-    """Whether there can only be one of it: a `&var` is inside, or may be for all that is known. Behind a `Shared` a `&var` only reads."""
-    return holds(t, lambda x: isinstance(x, Ref) and x.var or isinstance(x, Rigid) and not (x.bound and 'copy' in x.bound.members), stop=lambda x: isinstance(x, Named) and x.decl is SHARED)
-def why_single(t): return 'its bound has no copy' if isinstance(t, Rigid) else 'there is a &var inside, and that has one owner'
+def moves(t): return not isinstance(plain(t), Ref) and holds(t, lambda x: isinstance(x, (Any, Rigid, Var)) or isinstance(x, Named) and (x.decl in (LIST, SHARED) or recursive(x.decl)))
 def points(a, b):
     """Whether something of type a can hold a reference to something that a value of type b owns, or that only it can change."""
     ends, unknown = [], lambda x: isinstance(x, (Fun, Var))
@@ -139,6 +131,10 @@ def keeps(t):
 def refers(t):
     """Whether it certainly is a type that holds references. A function holds what it captured."""
     return holds(t, lambda x: isinstance(x, (Ref, Fun)) or isinstance(x, Rigid) and x.holds)
+def leads(t):
+    """Whether it holds a type parameter that holds references, or a reference to any type parameter: code that is not known here may point that at everything."""
+    named = lambda x: isinstance(x, Rigid) or isinstance(x, Ref) and holds(x.of, named)
+    return holds(t, lambda x: isinstance(x, Rigid) and x.holds or isinstance(x, Ref) and named(x))
 def makes(t):
     """Whether something in it, or behind it, runs code that is not known here. Only that can make a T: all other code passes on one that it was given."""
     return holds(t, lambda x: isinstance(x, (Fun, Any)) or isinstance(x, Rigid) and x.bound is not None or isinstance(x, Ref) and makes(x.of))

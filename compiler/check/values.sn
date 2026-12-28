@@ -18,7 +18,14 @@ use types
 // A condition. Its names land in the current scope.
 test! = (c: &var check.Checker, e: Int) {
     c.kind(e) is {
-        tree.And(a, b) => { test!(c, a), test!(c, b), says!(c, e, c.bool) }
+        tree.And(a, b) => {
+            test!(c, a)
+            before = c.body.moved
+            test!(c, b)
+            // b may not run.
+            c.body.moved := lending.both_moved!(c, c.body.moved, before)
+            says!(c, e, c.bool)
+        }
         tree.Fits(value, pattern) => {
             seen = patterns.looks!(c, value)
             cell = patterns.bind!(c, pattern, seen.type, seen.how, seen.lent)
@@ -81,6 +88,8 @@ compute! = (c: &var check.Checker, e: Int, want: Int) -> check.Got {
             names.push!(c)
             loop i in items.from..items.to { got = places.use!(c, c.link(i), item), lent := lending.waits!(c, lent, got.lent, c.link(i)) }
             names.pop!(c)
+            own = c.types.span!(&[item])
+            alone!(c, own, e)
             check.Got(c.types.known!(types.list_decl, &[item]), lent)
         }
         tree.Group(items) => group!(c, e, items, want)
@@ -96,7 +105,7 @@ compute! = (c: &var check.Checker, e: Int, want: Int) -> check.Got {
         tree.Index(_, _) => {
             p = places.place!(c, e)
             if c.types.moves!(p.type) { lending.stays(c, &p, e) }
-            check.Got(p.type, { c.types.keeps!(p.type) => p.lent, tree.Span(0, 0) })
+            check.Got(p.type, { c.types.keeps!(p.type) => lending.kept_by(c, &p), tree.Span(0, 0) })
         }
         tree.Part(of, name) => making.part!(c, e, of, name, want)
         tree.Call(of, items) => calls.call!(c, e, of, items, want)
@@ -131,6 +140,7 @@ returns! = (c: &var check.Checker, e: Int, value: Int) -> check.Got {
 }
 // What moved in this round is needed again in the next one.
 next_round = (c: &check.Checker, round: check.Round) {
+    lending.again(c, round.again, round.depth, round.at)
     moved = c.body.moved
     var i = moved.from
     loop i < moved.to {
@@ -159,9 +169,12 @@ value_used! = (c: &var check.Checker, e: Int, v: Int) -> check.Got {
     if args.size() > 0 and c.values[v].file > 0 { c.used.push!(check.Used(-1, v, args, e)) }
     c.plainly(c.types.replace!(t, value.of, args))
 }
+// Types that something is made of. A `&var` is not one of them.
+alone! = (c: &var check.Checker, parts: tree.Span, e: Int) { loop i in parts.from..parts.to { c.inner.push!(check.Asked(c.types.links[i], e)) } }
 // New open types for type parameters, with the wish that they fit their bounds.
 fresh! = (c: &var check.Checker, of: tree.Span, bounds: tree.Span, file: Int, e: Int) -> tree.Span {
     args = c.types.open_all!(of.size())
+    alone!(c, args, e)
     bound!(c, args, bounds, file, e)
     args
 }
@@ -199,7 +212,10 @@ function_value! = (c: &var check.Checker, e: Int) -> check.Got {
     loop c.captured.size() > first {
         id = c.captured.pop!() is { Some(i) => i, None => 0 }
         local = c.locals[id]
-        p = places.follow(c, check.Place(local.type, id, tree.Span(0, 0), False, check.Directly, local.lent, False))
+        // It finds the name where that stands, so it cannot outlive the name, and it leaves what the name points at as it is.
+        c.loans.push!(check.Loan(id, tree.Span(0, 0), False, False, local.type))
+        lent := c.types.joined!(lent, c.types.span!(&[c.loans.size() - 1]))
+        p = places.follow(c, check.Place(local.type, id, tree.Span(0, 0), False, check.Directly, tree.Span(0, 0)))
         lent := c.types.joined!(lent, lending.lend!(c, p, False, e))
         if local.level < c.body.level { outer.push!(id) }
     }
@@ -224,40 +240,29 @@ group! = (c: &var check.Checker, e: Int, items: tree.Span, want: Int) -> check.G
     names.pop!(c)
     all_names = c.types.span!(&words)
     parts = c.types.span!(&out)
+    alone!(c, parts, e)
     c.facts[e] := check.IsMade(0, tree.Span(0, 0))
     check.Got(c.types.make!(types.Tuple(all_names, parts)), lent)
 }
 
-is_shared = (c: &check.Checker, type: Int) -> Bool { c.types.see(type) is types.Known(d, _) and d == types.shared_decl }
 lent_value! = (c: &var check.Checker, e: Int, changes: Bool, of: Int, want: Int) -> check.Got {
-    if not changes and not places.is_place(c, of) {
+    if not changes and not places.is_place(c, of) and not of_a_value!(c, of) {
         wish = { want >= 0 and c.types.see(want) is types.Ref(_, inner) => inner, -1 }
         worked = compute!(c, of, wish)
-        // A Shared reads as what it holds, unless it is asked for itself.
-        opens = wish >= 0 and is_shared(c, worked.type) and not is_shared(c, wish) and not c.types.is_open(wish)
-        got = places.agreed!(c, of, worked, { opens => -1, wish })
-        if opens {
-            c.loans.push!(check.Loan(lending.nobody!(c, got.type, got.lent), tree.Span(0, 0), False, False, -1))
-            inside = places.follow(c, check.Place(got.type, -1, tree.Span(0, 0), False, check.Directly, got.lent, False))
-            return check.Got(c.types.make!(types.Ref(False, inside.type)), c.types.joined!(c.types.span!(&[c.loans.size() - 1]), got.lent))
-        }
-        if not c.types.is_ref(got.type) {
-            c.loans.push!(check.Loan(lending.nobody!(c, got.type, got.lent), tree.Span(0, 0), False, False, -1))
-            lent = c.types.joined!(c.types.span!(&[c.loans.size() - 1]), got.lent)
-            return check.Got(c.types.make!(types.Ref(False, got.type)), lent)
-        }
-        p = places.follow(c, check.Place(got.type, -1, tree.Span(0, 0), False, check.Directly, got.lent, False))
+        got = places.agreed!(c, of, worked, wish)
+        p = places.follow(c, check.Place(got.type, -1, tree.Span(0, 0), False, check.Directly, got.lent))
         return check.Got(c.types.make!(types.Ref(False, p.type)), lending.lend!(c, p, False, e))
     }
-    var p = places.place!(c, of)
-    // What is in a `Shared` only reads, but a name that holds one can be given another.
-    if changes { loop c.types.is_ref(p.type) { p := places.through(c, p) } } else {
-        whole = want >= 0 and c.types.see(want) is types.Ref(_, inner) and is_shared(c, inner)
-        loop c.types.is_ref(p.type) { p := places.through(c, p) }
-        if not whole { p := places.follow(c, p) }
-    }
+    p = places.follow(c, places.place!(c, of))
     if p.root < 0 and changes { stop(c.bad(e, "grammar.place", "only a name, or a part of one, can be changed or lent")) }
     lent = lending.lend!(c, p, changes, e)
     check.Got(c.types.make!(types.Ref(changes, p.type)), lent)
 }
-
+// Whether this is a part or an item of a value without a name, like `f(x).part`.
+of_a_value! = (c: &var check.Checker, e: Int) -> Bool {
+    c.kind(e) is {
+        tree.Index(_, _) => True
+        tree.Part(base, _) => places.module(c, base) < 0 and not making.is_bits(c, base) and making.type_named!(c, base) < 0
+        _ => False
+    }
+}

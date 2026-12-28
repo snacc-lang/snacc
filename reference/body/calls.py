@@ -18,7 +18,7 @@ class Calls:
         if d:
             m = d.members.get(e.name)
             if not m or m.how is not None: self.refuse('part.unknown', f'{d.name} has no function {e.name} of its own', e)
-            by = {n: Var() for n, _ in d.of}; t = self.fresh(replace(m.type, by), m.of, [], d.home, e)
+            by = {n: Var() for n, _ in d.of}; t = self.fresh(replace(m.type, by), m.of, m.node.of, d.home, e); d.home.wish(self, d, by, e)
             self.uses(d.home, m.node, d, {**by, **(dict(zip(m.of, e.made)) if m.of else {})}, e); return t, []
         p = self.step(self.place(e.of), e)
         if moves(p.type):
@@ -39,7 +39,7 @@ class Calls:
         if not d: self.refuse('name.unknown', f'{name} is not an alternative of any type here', at)
         d.home.fill(d)
         name = name if name in d.kinds else d.name  # a second name of a record makes that record
-        k = d.kinds[name]; at.parts.update(decl=d, real=name); vars = tuple(Var() for _ in d.of); t = Named(d, vars); by = {n: v for (n, _), v in zip(d.of, vars)}
+        k = d.kinds[name]; at.parts.update(decl=d, real=name); vars = tuple(Var() for _ in d.of); self.inner += [(v, at) for v in vars]; t = Named(d, vars); by = {n: v for (n, _), v in zip(d.of, vars)}
         if k is None:
             if items is not None: self.refuse('call.count', f'{name} holds nothing', at)
             return t, []
@@ -58,13 +58,13 @@ class Calls:
         if len(e.items) != 1: self.refuse('call.count', 'Shared takes one value', e)
         t, lent = self.use(e.items[0][1]); return Named(SHARED, (t,)), lent
 
-    def arguments(self, names, types, items, e):
-        """Checks what is passed and gives the loans that come along."""
+    def arguments(self, names, types, items, e, held=()):
+        """Checks what is passed and gives the loans that come along. `held` is what was worked out before."""
         if len(items) != len(types):
             for n, x in items:
                 if n and n not in names: self.refuse('call.name', f'there is no {n} here', x)
             self.refuse('call.count', f'{len(types)} values are needed, not {len(items)}', e)
-        seen, loans = set(), []; self.push()
+        seen, loans, named = set(), [], []; self.push(); self.hidden(self.quiet(held))
         for i, (n, x) in enumerate(items):
             if n:
                 if n not in names: self.refuse('call.name', f'there is no {n} here', x)
@@ -72,8 +72,10 @@ class Calls:
             if i in seen: self.refuse('group.twice', f'{names[i]} is given twice', x)
             seen.add(i); t, lent = self.use(x, types[i])
             loans = self.waits(loans, lent, x)
+            if lent and (l := self.says_which(x)): named.append(l)
         self.pop()
-        return loans
+        # Such a name is looked at when the call starts, with what the later arguments made it hold.
+        return loans + [y for l in named for y in l.lent if y not in loans]
 
     def _call(self, e, want):
         f = e.of
@@ -90,7 +92,7 @@ class Calls:
         if not isinstance(t, Fun): self.refuse('type.unclear' if isinstance(t, Var) else 'call.function', f'{show(t)} is not a function', e)
         names = self.names_of(f)
         if want is not None and not isinstance(want, Var) and not isinstance(plain(t.gives), (Never, Ref, Any)) and not holds(want, lambda x: isinstance(x, Any)): self.same(t.gives, want) if alike(t.gives, want) else None
-        given = self.arguments(names or ('',) * len(t.params), t.params, e.items, e); self.settle()
+        given = self.arguments(names or ('',) * len(t.params), t.params, e.items, e, () if self.is_place(f) else lent); self.settle()
         return t.gives, self.called(t.params if self.names_of(f) and not (f.kind == 'name' and self.find(f.name)) else (t,), t.gives, lent + given)
 
     def names_of(self, f):
@@ -104,22 +106,21 @@ class Calls:
     def dot(self, e, f, want):
         p = self.place(f.of); t = plain(p.type)
         if f.name == 'copy' and not e.items:
-            if single(bare(t)): self.refuse('type.copy', f'{show(bare(t))} cannot be copied: {why_single(bare(t))}', f)
             self.access(p, 'read', f); return bare(t), self.inside(self.follow(p), p.lent) if keeps(bare(t)) else []
         q = self.follow(p); t = plain(q.type); part = self.part_type(t, f.name)
         if part:
             if not isinstance(plain(part), Fun): self.refuse('call.function', f'{f.name} is not a function', e)
-            self.access(q, 'read', f); lent = self.arguments(('',) * len(part.params), part.params, e.items, e); self.settle()
+            self.access(q, 'read', f); lent = self.arguments(('',) * len(part.params), part.params, e.items, e, p.given); self.settle()
             return part.gives, self.called((part,), part.gives, lent + list(p.lent))
         m = self.member(t, f.name, f)
         if not m or m.how is None:
             if isinstance(t, Var): self.refuse('type.unclear', 'say what type this is', f)
             self.refuse('part.unknown', f'{show(t)} has no {f.name}', f)
-        sig = self.fresh(m.type, m.of, [], None, e)
+        sig = self.fresh(m.type, m.of, m.node.of if m.of else [], t.decl.home if m.of else None, e)
         if m.of: self.uses(t.decl.home, m.node, t.decl, {**{n: a for (n, _), a in zip(t.decl.of, t.args)}, **dict(zip(m.of, e.made))}, f)
-        lent = self.arguments(m.names if any(m.names) else ('',) * len(sig.params), sig.params, e.items, e); self.settle()
+        lent = self.arguments(m.names if any(m.names) else ('',) * len(sig.params), sig.params, e.items, e, p.given); self.settle()
         if m.how == '':
-            if self.is_place(f.of): self.use(f.of, t if not isinstance(plain(p.type), Ref) else None) if not isinstance(plain(p.type), Ref) else self.refuse('move.part', 'this takes the value, and here is only a reference', f) if moves(t) else None
+            self.taken(f.of, p, f)
             if self.is_place(f.of):
                 for old in lent: self.clash(old, q.root, q.path, 'move' if moves(t) else 'read', f)
             return sig.gives, self.called((t, *sig.params), sig.gives, lent + list(p.lent))
@@ -133,11 +134,18 @@ class Calls:
             for new in mine: self.clash(old, new.root, new.path, '&var' if new.var else '&', f)
         return sig.gives, self.called((t, *sig.params), sig.gives, lent + mine)
 
+    def taken(self, e, p, at):
+        """A function that takes `self` takes the value like any other, whether a dot or an operator calls it."""
+        q = self.follow(p)
+        if not moves(q.type): return self.access(q, 'read', at)
+        if q.through: self.stays(q, at)
+        if self.is_place(e): self.use(e)
+
     def _pass(self, e, _):
         got, lent = self.use(e.of); t = bare(got); gives = plain(self.gives) if self.gives is not None else None
         name = t.decl.name if isinstance(t, Named) and t.decl.home is self.file.core else ''
         if name not in ('Option', 'Result'): self.refuse('pass.type', f'? needs an Option or a Result, this is {show(t)}', e)
         if isinstance(plain(got), Ref) and moves(t): self.refuse('move.part', 'this is only lent, so ? cannot take it apart; copy it first', e)
         if not isinstance(gives, Named) or gives.decl is not t.decl: self.refuse('pass.type', f'this function does not give {show(t)}', e)
-        if name == 'Result': self.agree(t.args[1], gives.args[1], e)
+        if name == 'Result': self.agree(t.args[1], gives.args[1], e); self.leaves(self.given(t.args[1], lent), self.floor + 1, e)
         return t.args[0], lent

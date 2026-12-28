@@ -10,14 +10,14 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `Result(T, E) = Ok(T) \| Err(E)` | something that may fail, and why |
 | `Shared(T)` | a value with several owners |
 | `System` | what `main` is given |
-| `Copy` | interface: `copy: (&self) -> Self` |
 | `Ordered` | interface: `less: (&self, other: &Self) -> Bool` |
 | `Show` | interface: `text: (&self) -> Text` |
 | `stop(message: Text)` | stops the program with a message; like `return`, it stands where any value can |
 
 | On | Functions |
 |---|---|
-| every type without a `&var` inside | `x.copy()` |
+| every type | `x.copy()` |
+| `Shared(T)` | `s.value()`, a `&T` |
 | `Int` | `n.text()`, `n.byte() -> Option(Byte)`, `n.less(&m)` |
 | `Byte` | `c.text()` (as a number), `c.int()`, `c.less(&d)` |
 | `Bool` | `b.text()` |

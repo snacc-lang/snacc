@@ -29,7 +29,7 @@ class Cell:
 
 
 def at(v):
-    while isinstance(v, (Cell, Shared)): v = v.get() if isinstance(v, Cell) else v.value
+    while isinstance(v, Cell): v = v.get()
     return v
 def cell(v): return v.get() if isinstance(v, Cell) else v
 
@@ -42,6 +42,7 @@ NONE, some = Kind('None', OPTION), lambda v: Kind('Some', OPTION, [v], ('',))
 def show(v):
     """A value as it would be written, for reports."""
     v = at(v); many = lambda names, vs: '(' + ', '.join((n + ' = ' if n else '') + show(x) for n, x in zip(names or [''] * len(vs), vs)) + ')'
+    if isinstance(v, Shared): return show(v.value)
     if isinstance(v, bytes): return '"' + v.decode(errors='backslashreplace').replace('\n', '\\n') + '"'
     if isinstance(v, list): return '[' + ', '.join(map(show, v)) + ']'
     if isinstance(v, Group): return many(v.names, v.values)

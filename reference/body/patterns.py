@@ -8,24 +8,22 @@ class Patterns:
     def looks(self, value, patterns, lends=None):
         """Binds the names of patterns that look inside a value; gives the type looked at."""
         var = value.kind == 'lend' and value.var; stays = self.is_place(value) or value.kind == 'lend'
-        if value.kind == 'lend': p = self.follow(self.place(value.of)); lent = self.lend(p, value.var, value); p.type = plain(p.type); on = False
+        if value.kind == 'lend': p = self.follow(self.place(value.of)); lent = self.lend(p, value.var, value); p.type = plain(p.type)
         elif stays:
-            p = self.follow(self.place(value)); self.access(p, 'read', value); on = not p.reads and changing(p.type)
-            lent = self.lent_on(p, value) if on else self.lend(p, False, value)
+            p = self.follow(self.place(value)); lent = self.lend(p, False, value)
         else:
-            t, lent = self.use(value); p = Place(bare(t), None); stays = isinstance(plain(t), Ref); on = stays and plain(t).var
+            t, lent = self.use(value); p = Place(bare(t), None); stays = isinstance(plain(t), Ref)
         if lends is not None: lends[:] = lent
-        for x in patterns: self.bind(x, p.type, 'var' if var else 'on' if on else 'ref' if stays else '', lent)
+        for x in patterns: self.bind(x, p.type, 'var' if var else 'ref' if stays else '', lent)
         return plain(p.type)
     def bind(self, p, t, how, lent, top=True):
         t = plain(t); k = p.kind
         if k == 'any': return
         if k == 'bind':
             if how == 'var': t = t if isinstance(t, Ref) else Ref(True, t)
-            elif how and isinstance(t, Ref): t = t if how == 'on' else Ref(False, t.of)
             elif how and moves(t): t = Ref(False, t)
             self.name(p.name, t, p.at, lent=lent if keeps(t) else ()); return
-        while isinstance(t, Ref): how = (how or 'on') if t.var and how != 'ref' else 'ref'; t = plain(t.of)
+        while isinstance(t, Ref): how = 'ref'; t = plain(t.of)
         if k == 'literal':
             if p.type == 'Int' and t == Byte:
                 if not 0 <= p.value < 256: self.refuse('text.number_size', 'a Byte goes from 0 to 255', p)

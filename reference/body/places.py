@@ -11,10 +11,9 @@ class Place:
     path: tuple = ()
     can: bool = False       # may be changed
     through: str = ''       # '', '&' or '&var': the last kind of reference followed
-    lent: list = field(default_factory=list)
-    fixed: bool = False     # inside a `Shared`, where even a `&var` only reads
+    given: list = field(default_factory=list)   # what a value without a name keeps lent
     @property
-    def reads(self): return self.through == '&' or self.fixed
+    def lent(self): return self.root.lent if self.root else self.given
 
 
 class Places:
@@ -28,29 +27,26 @@ class Places:
         t, _ = f.value(name, e.at); return Place(t, f.owners.setdefault(name, Local(name, t, False, 0)), ('',))
     def is_place(self, e): return self.kept(e) is not None or e.kind == 'name' and self.find(e.name) is not None or e.kind in ('part', 'index') and self.is_place(e.of) and not isinstance(plain(self.place(e.of).type), Mod)
     def place(self, e):
-        if e.kind == 'name' and (l := self.find(e.name)): return Place(l.type, l, (), l.var, '', l.lent)
+        if e.kind == 'name' and (l := self.find(e.name)): return Place(l.type, l, (), l.var)
         if (p := self.kept(e)): return p
         if e.kind in ('part', 'index'): return self.step(self.place(e.of), e)
         t, lent = self.use(e); return Place(t, None, (), False, '', lent)
-    def through(self, p): t = plain(p.type); return Place(t.of, p.root, p.path, t.var and not p.reads, '&' if p.through == '&' or not t.var else '&var', p.lent, p.fixed)
+    def through(self, p): t = plain(p.type); return Place(t.of, p.root, p.path, t.var and p.through != '&', '&' if p.through == '&' or not t.var else '&var', p.given)
     def follow(self, p):
-        """Through references, and into a shared value."""
-        t = plain(p.type)
-        while isinstance(t, Ref) or isinstance(t, Named) and t.decl is SHARED:
-            p = self.through(p) if isinstance(t, Ref) else Place(t.args[0], p.root, p.path, False, p.through, p.lent, True)
-            t = plain(p.type)
+        """Through references."""
+        while isinstance(plain(p.type), Ref): p = self.through(p)
         return p
     def step(self, p, e):
         p = self.follow(p); t = plain(p.type)
         if e.kind == 'index':
-            self.push(); self.hidden([Loan(p.root, p.path, False, True)] if p.root else []); self.use(e.which, Int); self.pop()
+            self.push(); self.hidden([Loan(p.root, p.path, False, True)] if p.root else self.quiet(p.lent)); self.use(e.which, Int); self.pop()
             if t == Text: return Place(Byte, None)
             if isinstance(t, Var): self.refuse('type.unclear', 'say what type this is', e)
             if not isinstance(t, Named) or t.decl is not LIST: self.refuse('type.mismatch', f'{show(t)} has no items', e)
-            return Place(t.args[0], p.root, p.path + ('[]',), p.can, p.through, p.lent, p.fixed)
+            return Place(t.args[0], p.root, p.path + ('[]',), p.can, p.through, p.given)
         got = self.part_type(t, e.name)
         if not got: self.refuse('type.unclear' if isinstance(t, Var) else 'part.unknown', f'{show(t)} has no part {e.name}', e)
-        return Place(got, p.root, p.path + (e.name,), p.can, p.through, p.lent, p.fixed)
+        return Place(got, p.root, p.path + (e.name,), p.can, p.through, p.given)
     def part_type(self, t, name):
         t = plain(t)
         if t == Named(SYSTEM): return {'out': Named(OUTPUT), 'error': Named(OUTPUT), 'input': Named(INPUT)}.get(name)

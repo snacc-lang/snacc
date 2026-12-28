@@ -23,9 +23,8 @@ class Agreement:
         if isinstance(have, Never): return want
         if isinstance(want, Any) and not isinstance(have, Var) and not (isinstance(have, Any) and have.decl is want.decl): 
             self.can_be_any(want.decl, at); self.fits_interface(have, want.decl, want.args, at)
-            # An `any` can be copied, and nobody sees any more what is in it.
-            if refers(have) and not single(have): self.refuse('loan.behind', f'this {show(have)} holds a reference, and an any never does', at)
-            if single(have): self.refuse('type.copy', f'{show(have)} cannot be any {want.decl.name}, which can be copied: {why_single(have)}', at)
+            # Nobody sees any more what is in it.
+            if refers(have): self.refuse('loan.behind', f'this {show(have)} holds a reference, and an any never does', at)
             return want
         if isinstance(have, Ref) and isinstance(want, Ref) and have.var and not want.var: have = Ref(False, have.of)
         if self.same(have, want): return want
@@ -44,7 +43,7 @@ class Agreement:
         if isinstance(t, (Rigid, Any)) and (t.bound if isinstance(t, Rigid) else t.decl) is decl: return
         for name, m in decl.members.items():
             if name == 'copy' and m.how == '&' and not m.type.params:
-                if not single(t) and self.same(Fun((), t), replace(m.type, by)): continue
+                if self.same(Fun((), t), replace(m.type, by)): continue
                 have = None
             else: have = self.member(t, name, at)
             if not have or have.how != m.how or have.of or not self.same(have.type, replace(m.type, by)): self.refuse('type.interface', f'{show(t)} does not fit {decl.name}: it needs {name}: {show(replace(m.type, by))}', at)
@@ -70,7 +69,7 @@ class Agreement:
         return t
     def fresh(self, t, names, of, home, at):
         if not names: return t
-        by = {n: Var() for n in names}
+        by = {n: Var() for n in names}; self.inner += [(v, at) for v in by.values()]
         if hasattr(at, 'parts'): at.parts['made'] = tuple(by.values())
         for n, bound in of:
             if bound: self.later(by[n], home.kind(bound), at)
