@@ -8,6 +8,7 @@ class Lines:
 
     def line(self):
         t = self.now
+        if t.kind == 'test': self.refuse('grammar.file', 'a test stands in a file, outside every type and block')
         if self.eat('var'):
             name = self.need('small').value; type = self.type() if self.eat(':') else None
             self.need('='); return Node('variable', t.at, dict(name=name, type=type, value=self.expr()))

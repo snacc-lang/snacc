@@ -27,7 +27,7 @@ A reason on a line that is already shown is one more mark below it. The compiler
 | `grammar.value` | a value is missing |
 | `grammar.type` | a type is missing |
 | `grammar.pattern` | this cannot be a pattern |
-| `grammar.file` | only definitions stand in a file |
+| `grammar.file` | only definitions stand in a file, and a test stands nowhere else |
 | `grammar.place` | this cannot be changed or lent, since it is not a place |
 | `operator.and_or` | `and` and `or` are mixed |
 | `operator.chain` | two comparisons follow each other |
@@ -36,7 +36,7 @@ A reason on a line that is already shown is one more mark below it. The compiler
 | `group.twice` | a part is given twice |
 | `name.case` | a name has the wrong casing |
 | `name.mark` | a `!` is missing or not deserved |
-| `name.twice` | the name is already visible |
+| `name.twice` | the name is already visible, or a file has two tests of one name |
 | `name.unknown` | nothing has this name |
 | `name.private` | the name is private to another file |
 | `name.circle` | a value is defined by itself |

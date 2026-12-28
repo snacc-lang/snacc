@@ -37,9 +37,9 @@ Casing is checked by the compiler.
 | `?` | or leave the function with the failure |
 
 ## Keywords
-`var` `if` `else` `loop` `break` `continue` `return` `is` `in` `and` `or` `not` `use` `rule` `interface` `any`
+`var` `if` `else` `loop` `break` `continue` `return` `is` `in` `and` `or` `not` `use` `rule` `interface` `any` `test`
 
-There are 16.
+There are 17.
 
 ## Operators
 From tightest to loosest:
@@ -65,9 +65,10 @@ A separator is one or more new lines, or a comma with any new lines around it. `
 A line is read as an expression first. If `=`, `:=` or `=>` follows, that expression becomes the pattern, the place or the condition. So the reader never has to look ahead for them.
 
 ```grammar
-file        = (use | rule | kind | named),*
+file        = (use | rule | test | kind | named),*
 use         = "use" name ("." name)*
 rule        = "rule" params block
+test        = "test" text block
 kind        = Name params_of? "=" (interface | type members?)
 named       = name params_of? (":" type)? "=" expr
 params_of   = "(" (Name (":" Name)?),* ")"

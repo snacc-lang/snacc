@@ -30,11 +30,12 @@ WORDS = {'both': lambda a, b: a & b, 'either': lambda a, b: a | b, 'differ': lam
          'add': lambda a, b: wrap(a + b), 'subtract': lambda a, b: wrap(a - b), 'multiply': lambda a, b: wrap(a * b)}
 
 
+OUTSIDE = 'this is not inside the list or text'    # as core says it
 def item(xs, i):
-    if not 0 <= i < len(xs): raise Stop('list.outside', f'there is no item {i} in {len(xs)}')
+    if not 0 <= i < len(xs): raise Stop('list.outside', OUTSIDE)
     return Byte(xs[i]) if isinstance(xs, bytes) else xs[i]
 def part(t, a, b):
-    if not 0 <= a <= b <= len(t): raise Stop('list.outside', f'{a}..{b} is not inside {len(t)}')
+    if not 0 <= a <= b <= len(t): raise Stop('list.outside', OUTSIDE)
     return t[a:b]
 def copy(v):
     if isinstance(v, list): return [copy(x) for x in v]

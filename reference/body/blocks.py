@@ -28,7 +28,8 @@ class Blocks:
                 if final and want != UNIT: last, l = self.use(line, out); lent += l
                 else:
                     last, _ = self.use(line)
-                    if plain(last) != UNIT and not isinstance(plain(last), Never):
+                    if line.parts.get('claim') and plain(last) == self.bool(): line.parts['holds'] = True; last = UNIT
+                    elif plain(last) != UNIT and not isinstance(plain(last), Never):
                         if isinstance(plain(last), Var): self.agree(last, UNIT, line)
                         else: self.refuse('line.unused', f'this {show(last)} is not used; say _ = ... to drop it', line)
                 ended = isinstance(plain(last), Never) or self.never(line)

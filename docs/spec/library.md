@@ -28,6 +28,16 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `List(T)` | `xs.size()`, `xs.get(i)`, `xs[i]`, `xs.push!(item)`, `xs.pop!() -> Option(T)`, `xs.swap!(one, other)`, `xs.pushed(item) -> List(T)`, which takes the list and gives it back one longer |
 | `List(Byte)` | `xs.text() -> Text` |
 
+A program that stops says why, and then where, on the standard error output:
+
+```grammar
+stopped: the result does not fit [number.overflow]
+  main.sn:12:9 in total
+  main.sn:30:5 in main
+```
+
+The first place is the operation that stopped, then each call that led there, up to `main`. A call whose function is written out where it is called is still listed. What happens inside `core` is not: the first place is the one that called it. Of more than fifteen places the first ten and the last five are listed, with the number of the others between them.
+
 `xs.get(i)` follows "looking inside": it gives `Option(T)` when `T` is copied and `Option(&T)` when it moves. `t.part(from, to)` runs up to, not including, `to`, and stops the program outside the text. It copies its bytes, so a small part never keeps a large text in memory.
 
 `bits` works on the 64 bits of an `Int`: `both` (and), `either` (or), `differ` (xor), `flip` (not), `shift_left`, `shift_right`, `add`, `subtract`, `multiply`. Results wrap around. `shift_right` fills with zeros. A shift outside 0 to 63 stops the program.

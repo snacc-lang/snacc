@@ -2,7 +2,7 @@
 import itertools, sys, threading
 import check
 from check import Refused
-from walk import Runner, World
+from walk import Runner, World, claims
 from walk.built import HIGH, LOW
 from walk.scope import Scope
 from walk.system import System
@@ -39,6 +39,9 @@ def main():
     from pathlib import Path
     path = Path(sys.argv[1]); files = {str(p.relative_to(path.parent).with_suffix('')): p.read_text() for p in path.parent.rglob('*.sn')}
     def go():
+        if sys.argv[2:3] == ['tests']:
+            out, code = claims.run(check.load(files, path.stem, every=True), files, ''.join(sys.argv[3:4]))
+            sys.stdout.buffer.write(out); return code
         f = check.load(files, path.stem)
         with check.within(path.stem):
             disprove(f)

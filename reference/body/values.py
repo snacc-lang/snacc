@@ -8,6 +8,8 @@ from .places import Place
 class Values:
     # Values. `use` takes the value: it copies or moves. `look` only reads it.
     def use(self, e, want=None):
+        t, lent = self.used_value(e, want); e.parts['seen'] = t; return t, lent
+    def used_value(self, e, want):
         want = plain(want) if want is not None else None
         if self.is_place(e):
             p = self.place(e); t = plain(p.type)
@@ -34,7 +36,7 @@ class Values:
             if isinstance(t, Any) and not isinstance(got, Any): self.owned(got, e)
         return t, lent
     def look(self, e, want=None):
-        if self.is_place(e): p = self.follow(self.place(e)); self.access(p, 'read', e); t = p.type
+        if self.is_place(e): p = self.follow(self.place(e)); self.access(p, 'read', e); t = e.parts['seen'] = p.type
         else: t, _ = self.use(e, want); t = bare(t)
         return self.agree(t, want, e) if want is not None else plain(t)
     def test(self, e):

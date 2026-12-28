@@ -11,6 +11,7 @@ Draft 2. The compiler in `compiler/` is written in it and compiles itself. `refe
 | [control](control.md) | Blocks, arms, `if`, `is`, `loop`, leaving, `?` |
 | [functions](functions.md) | Functions, calls, `!`, surrounding names, the outside world |
 | [references](references.md) | Moving, copying, `&`, `&var`, `Shared` |
+| [testing](testing.md) | `test`, claims, what a failed one says |
 | [modules](modules.md) | Files, packages, conventions, the shape of the standard library |
 | [library](library.md) | Every name that is there before you write anything |
 | [machine](machine.md) | How `+` is defined, and what the search may learn |

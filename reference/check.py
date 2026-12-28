@@ -43,6 +43,11 @@ class File:
                 self.once(n.name, n.at); self.kinds[n.name] = Decl(n.name, [], self, n, ready=False)
                 if n.kind == 'kind_of' and n.type.kind == 'either':
                     for k in n.type.kinds: self.once(k.path[0], k.at); self.alternatives[k.path[0]] = self.kinds[n.name]
+        titles = set()
+        for n in tree.items:
+            if n.kind != 'test': continue
+            if n.name in titles: raise Refused('name.twice', 'this file has a test of this name already', n.named_at)
+            titles.add(n.name)
 
     def once(self, name, at):
         if name in self.uses or name in self.values or name in self.kinds or name in self.alternatives or self.core and (self.core.kind(name) or self.core.owner(name) or name == 'bits' or name in PROVIDED):
@@ -225,6 +230,10 @@ class File:
             for m in d.node.members:
                 own = {**of, **self.bounds(m.of, m.at)}
                 self.function(graph, m, d, own, me, self.signature(m.value, own, me), m.at)
+        # A test is checked like a block of its file that nothing calls.
+        for n in self.tree.items:
+            if n.kind != 'test': continue
+            b = Body(self, {}); b.push(); b.block(n.body, UNIT); b.pop(); b.finish()
         for n in self.tree.items:
             if n.kind != 'rule': continue
             b = Body(self, {}); t = self.signature(Node('function', n.at, dict(params=n.params, gives=None)), {}); arm = n.body.lines[0]
@@ -260,8 +269,8 @@ def again(f):
     with within(f.name): return f.check_again()
 
 
-def load(files, name='main', seen=None):
-    """Reads and checks a file and everything it uses."""
+def load(files, name='main', seen=None, every=False):
+    """Reads and checks a file and everything it uses. With `every`, all files are read and given by name, as their tests are run."""
     top = seen is None; seen = {} if top else seen
     if name not in seen:
         def used(path, at):
@@ -271,6 +280,8 @@ def load(files, name='main', seen=None):
         f = File.__new__(File); seen[name] = f; f.uses = {}; f.values = {}; f.kinds = {}; f.alternatives = {}
         with within(name): f.__init__(name, syntax.parse(files[name]), used, CORE)
     if top:
+        if every:
+            for other in files: load(files, other, seen)
         graph = Graph()
         for f in list(seen.values()):
             with within(f.name): f.declare()
@@ -281,4 +292,4 @@ def load(files, name='main', seen=None):
             with within(f.name): f.check(graph)
         graph.refuse()
         while any([again(f) for f in seen.values()]): pass
-    return seen[name]
+    return seen if every else seen[name]

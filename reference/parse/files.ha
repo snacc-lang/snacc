@@ -28,8 +28,22 @@ fn file_item(p: *parser) (*tree::node | tree::refused) = {
 		};
 		return tree::new(t, tree::rule { params = found, body = body });
 	};
+	if (eat(p, lex::kind::TEST)) return test_item(p, t);
 	if (now(p).kind == lex::kind::BIG) return kind_line(p);
 	return named(p);
+};
+
+// A test: its name as a plain text, and a block.
+fn test_item(p: *parser, t: tree::place) (*tree::node | tree::refused) = {
+	if (!at(p, lex::kind::TEXT)) {
+		return refuse(p, tree::code::GRAMMAR_EXPECTED, "test takes the name of the test as a text, so it cannot be a name itself");
+	};
+	const named_ = next(p);
+	const name = named_.value as tree::quote;
+	if (len(name.blocks) != 0) {
+		return tree::refuse(tree::code::GRAMMAR_EXPECTED, "the name of a test is a plain text, without { } parts", named_.at);
+	};
+	return tree::new(t, tree::test_ { name = name.runs[0], body = block(p)? });
 };
 
 // A capital name: an interface, or a type with its functions.

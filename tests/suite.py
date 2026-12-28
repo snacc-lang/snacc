@@ -6,6 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).parent.parent; sys.path.insert(0, str(ROOT / 'reference'))
 sys.path.insert(0, str(ROOT / 'tests'))
 import check, run, native
+from walk import claims
 COMPILER = os.environ.get('SNACC')     # a compiled compiler to judge instead of reference/
 from check import Refused
 STEPS = 300_000
@@ -17,7 +18,9 @@ def limited(): resource.setrlimit(resource.RLIMIT_AS, (MEMORY, MEMORY))
 @dataclass
 class Case:
     name: str; files: dict; asks: list = field(default_factory=list)    # (expression, '=' or 'stops', answer)
+    places: dict = field(default_factory=dict)    # number of a question that stops -> where it says so
     refused: str = ''; line: int = 0; column: int = 0; prints: bytes = None; where: str = ''; code: int = 0; given: tuple = (); asked: tuple = ()
+    tests: str = None    # which tests are run, '' for all; `prints` is then what their program says
 
 
 def read(path):
@@ -31,12 +34,17 @@ def read(path):
             elif l.startswith('>> '):
                 i += 1; kind, _, answer = lines[i].partition(' ')
                 if kind not in ('=', 'stops'): raise ValueError(f'{path}: {name}: {lines[i]!r} is not an answer')
+                # Only the compiler says where. The reference has to agree on the code.
+                if kind == 'stops':
+                    answer, at, places = answer.partition(' at ')
+                    if at: c.places[len(c.asks)] = places.split(', ')
                 c.asks.append((l[3:], kind, answer))
             elif l.startswith('refused '): c.refused, _, column = l[8:].strip().partition(' at '); c.column = int(column or 0)
             elif l.startswith('exits '): c.code = int(l[6:])
             elif l.startswith('given '): c.given = tuple(l[6:].split())
-            elif l.strip() == 'prints' or l.startswith('asked '):
-                c.asked = tuple(l[6:].split()) if l.startswith('asked ') else ()
+            elif l.strip() == 'prints' or l.startswith('asked ') or (asked := re.fullmatch(r'tests(?: "(.*)")?', l)):
+                if l.startswith('asked '): c.asked = tuple(l[6:].split())
+                elif l.strip() != 'prints': c.tests = asked[1] or ''
                 c.prints = '\n'.join(lines[i + 1:]).strip('\n').encode() + b'\n'; break
             else: text.append(l)
             i += 1
@@ -49,12 +57,23 @@ def read(path):
     return out
 
 
+def untraced(out):
+    """A stop can go on with the calls that led to it, which the reference does not have."""
+    return re.sub(rb'^(stopped: .*\n)(?:  (?:\S+\.sn:\d+:\d+ in .*|and \d+ more)\n)+', rb'\1', out, flags=re.M)
+
+
 def judge(c):
     """None when the case holds, else what went wrong."""
     if COMPILER: return native.judge(COMPILER, c)
     files = dict(c.files)
     files['main'] += ''.join(f'\nask_{i} = () -> Bool {{ ({e}) == ({a}) }}' if k == '=' else f'\nask_{i} = () {{ _ = {e} }}' for i, (e, k, a) in enumerate(c.asks))
-    try: f = check.load(files); run.disprove(f)
+    try:
+        f = check.load(files, every=c.tests is not None)
+        if c.tests is not None:
+            if c.refused: return f'accepted, but should be refused with {c.refused}'
+            out, code = claims.run(f, files, c.tests)
+            return None if (untraced(out), code) == (c.prints, c.code) else f'says {out!r} and ends with {code}, not {c.prints!r} and {c.code}'
+        run.disprove(f)
     except Refused as e:
         if c.refused != e.code: return f'refused: {e}'
         if c.line and e.at[0] != c.line: return f'refused at line {e.at[0]}, not {c.line}: {e}'
@@ -79,22 +98,37 @@ def judge(c):
 
 
 def examples():
-    """Every example of the spec, as a file or as lines of a function. Those marked `parts` need files that are not shown, so they are only read. One marked `refused` is something the compiler says."""
+    """Every example of the spec, as a file or as lines of a function. Those marked `parts` need files that are not shown, so they are only read. One marked `refused` is something the compiler says, one marked `tests` what the tests of the example before it say."""
     bad, count, said = [], 0, (ROOT / 'tests/suite/said.txt').read_text()
     for path in sorted((ROOT / 'docs/spec').glob('*.md')):
         text = path.read_text()
+        before = None
         for m in re.finditer(r'^```(\w*)\n(.*?)^```', text, re.S | re.M):
             if m[1] == 'grammar': continue
+            if m[1] == 'tests':
+                count += 1; files = {'main': before}
+                said_by = claims.run(check.load(files, every=True), files, '')[0].decode()
+                if said_by != m[2]: bad.append(f'spec: {path.name}: the tests say {said_by!r}, not {m[2]!r}')
+                continue
             if m[1] == 'refused':
                 count += 1
                 if m[2] not in said: bad.append(f'spec: {path.name}: the compiler never says this: {m[2]}')
                 continue
-            count += 1; errors = []
+            count += 1; errors = []; before = m[2]
             for source in (m[2], 'example = (system: System, source: Text) {\n' + m[2] + '\n}'):
                 try: check.syntax.parse(source) if m[1] == 'parts' else check.load({'main': source}); break
                 except Refused as e: errors.append(str(e))
             else: bad.append(f'spec: {path.name}:{text[:m.start()].count(chr(10)) + 1}: ' + ', or in a function: '.join(errors))
     return bad, count, count
+
+
+def control():
+    """A claim that does not hold has to be noticed: a case that expects it to pass is judged wrong."""
+    passes = Case('control', {'main': 'main = () {}\ntest "no" { 1 + 1 == 3 }'}, tests='', prints=b'1 passed, 0 failed\n')
+    wrong = judge(passes)
+    return ([] if wrong and 'does not hold' in wrong else [f'control: a claim that does not hold is not noticed: {wrong}']), 1, 1
+
+
 def group(cases):
     """Judges cases: what went wrong, how many programs, how many checks."""
     def go():
@@ -121,7 +155,7 @@ def main():
         few = [i for i in pieces if generated.PIECES[i][0] is not generated.programs] + [pieces[-1]]
         sys.exit(any(group([c])[0] for c in written) or examples()[0] or any(piece(i, '')[0] for i in few))
     with ProcessPoolExecutor(WORKERS, initializer=limited) as pool:
-        jobs = [pool.submit(examples), pool.submit(group, chosen(written, pick)), *(pool.submit(piece, i, pick) for i in pieces)]; jobs += [pool.submit(native.whole, COMPILER), pool.submit(native.wordings, COMPILER, written)] if COMPILER else []; done = [j.result() for j in jobs]
+        jobs = [pool.submit(examples), pool.submit(run.deep, control), pool.submit(group, chosen(written, pick)), *(pool.submit(piece, i, pick) for i in pieces)]; jobs += [pool.submit(native.whole, COMPILER), pool.submit(native.wordings, COMPILER, written)] if COMPILER else []; done = [j.result() for j in jobs]
     bad = [b for d in done for b in d[0]]
     # Every code the spec lists needs a case, and no case may use a code the spec does not list.
     listed = set(re.findall(r'^\| `([a-z_.]+)` \|', (ROOT / 'docs/spec/refusals.md').read_text(), re.M)); used = {c.refused for c in written if c.refused} | {a for c in written for _, k, a in c.asks if k == 'stops'}

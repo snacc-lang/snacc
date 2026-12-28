@@ -29,13 +29,13 @@ A package names the packages it uses, each pinned by the hash of its content. Bu
 - Lints are on by default. A project can turn one off, with a reason, or add its own.
 - Names are whole words. The path gives the context, so `reader.Token`, not `reader.JsonToken`.
 - A function that makes a value of its type is `new`, or `from_...` when it converts.
-- A test is a function starting with `test_` in the same file.
+- A [test](testing.md) stands in the same file.
 
 ## The library
 | Part | Needs | Holds |
 |---|---|---|
 | `core` | nothing | numbers, `Bool`, `Option`, `Result`, `Text`, references, `bits` |
 | `core.heap` | memory | `List`, `any`, `Shared` |
-| `std` | a system | `map`, `set`, `text`, `math`, `random`, `time`, `file`, `net`, `process`, `test` |
+| `std` | a system | `map`, `set`, `text`, `math`, `random`, `time`, `file`, `net`, `process` |
 
 `core` and `core.heap` are specified in [library](library.md). `std` is ordinary snacc and has no privileges your code lacks. It is not specified yet.

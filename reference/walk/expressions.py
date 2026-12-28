@@ -48,7 +48,8 @@ class Expressions:
         return Kind(name, d, vs, names)
     def _negate(self, e, scope): v = at(self.value(e.a, scope)); return fit(-v) if isinstance(v, int) else self.method(v, 'negate', [])
     def _operator(self, e, scope):
-        a, b, op = at(self.value(e.a, scope)), at(self.value(e.b, scope)), e.op
+        return self.operate(e.op, at(self.value(e.a, scope)), at(self.value(e.b, scope)))
+    def operate(self, op, a, b):
         if op in ('==', '!='): return (a == b) == (op == '==')
         if isinstance(a, int): return fit(ARITHMETIC[op](a, b), isinstance(a, Byte)) if op in ARITHMETIC else COMPARE[op](a, b)
         if isinstance(a, bytes): return COMPARE[op](a, b)

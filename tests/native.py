@@ -1,5 +1,5 @@
 """Judges a case with a compiled compiler: `compiler(bundle) -> machine code`, then the machine code itself runs."""
-import os, re, subprocess, tempfile
+import os, re, struct, subprocess, tempfile
 from pathlib import Path
 ROOT = Path(__file__).parent.parent
 def part(name):
@@ -49,14 +49,31 @@ def bundle(files, core=CORE):
     """One input: main first, every other file after a line with its name."""
     return (files['main'] + ''.join(f'\n--- {n}.sn\n{t}' for n, t in {**core, **files}.items() if n != 'main')).encode()
 def start(program, given=b''):
-    return subprocess.run([program], input=given, capture_output=True, timeout=SECONDS)
+    return subprocess.run(program if isinstance(program, list) else [program], input=given, capture_output=True, timeout=SECONDS)
 def code(error):
     """The code at the end of a refusal or of a stop."""
     m = re.search(rb'\[([a-z_.]+)\]$', error.partition(b'\n')[0]); return m[1].decode() if m else f'nothing it says: {error!r}'
 
 
+def places(error):
+    """The places a stopped program names, as a case writes them: without the name of its own file, and only those of the case."""
+    out = []
+    for line in error.decode(errors='replace').splitlines()[1:]:
+        said = line.strip().removeprefix('main.sn:').removeprefix('tested.sn:')
+        if re.search(r' in ask_\d+$', said): break
+        out.append(said.removeprefix('and '))
+    return out
+
+
+def tested(program, c):
+    from suite import untraced
+    r = subprocess.run([program, c.tests][:2 if c.tests else 1], input=b'', stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=SECONDS)
+    if (untraced(r.stdout), r.returncode) != (c.prints, c.code): return f'says {r.stdout!r} and ends with {r.returncode}, not {c.prints!r} and {c.code}'
+
+
 def judge(compiler, c):
     """None when the case holds, else what went wrong."""
+    if c.tests is not None and not c.refused: return built([compiler, 'test'], c.files, lambda p: tested(p, c), core=GUARDED)
     if c.asks and not c.refused:
         # The questions go into the file itself, so that they see its private names; a small main picks one by number.
         asked = c.files['main'] + ''.join(f'\nask_{i} = () -> Bool {{ ({e}) == ({a}) }}' if k == '=' else f'\nask_{i} = () {{ _ = {e} }}' for i, (e, k, a) in enumerate(c.asks))
@@ -124,6 +141,7 @@ def answers(program, c, equal, stops):
         r = start(program, str(i).encode())
         if r.returncode != 101: return f'{c.asks[i][0]}: ends with {r.returncode}, should stop with {c.asks[i][2]}'
         if code(r.stderr) != c.asks[i][2]: return f'{c.asks[i][0]}: stops with {r.stderr!r}, not {c.asks[i][2]}'
+        if i in c.places and places(r.stderr) != c.places[i]: return f'{c.asks[i][0]}: stops at {", ".join(places(r.stderr))}, not at {", ".join(c.places[i])}'
 def printed(program, c):
     with tempfile.TemporaryDirectory(dir='/dev/shm') as t:    # an empty folder, for programs that write files
         r = subprocess.run([program, *c.given], input=b'', stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=SECONDS, cwd=t)    # both outputs, in the order they were written
@@ -181,6 +199,74 @@ main = (system: System) {
         if wrong: return f'{rule} on {body}: {wrong}'
 
 
+def stopping(text, expression, code, at):
+    """A case that asks one thing, which stops."""
+    from suite import Case
+    return Case(expression, {'main': text}, [(expression, 'stops', code)], {0: at})
+
+
+def placed(compiler):
+    """A wrong line, column, function or count of places has to be noticed."""
+    text = 'half = (n: Int) -> Int { 10 / n }'
+    if wrong := judge(compiler, stopping(text, 'half(0)', 'number.zero', ['1:29 in half'])): return wrong
+    for at in (['1:30 in half'], ['2:29 in half'], ['1:29 in whole'], [], ['1:29 in half', '1:29 in half']):
+        if not judge(compiler, stopping(text, 'half(0)', 'number.zero', at)): return f'{at} passes'
+
+
+HUNGRY = """main = () {
+    var all: List(Int) = []
+    loop { all.push!(1) }
+}
+"""
+def hungry(compiler):
+    """Memory that runs out says where it was asked for."""
+    def run(p):
+        r = subprocess.run(['prlimit', f'--as={64 << 20}', p], capture_output=True, timeout=SECONDS)
+        if r.returncode != 101 or r.stderr != b'stopped: there is no memory left [memory]\n  main.sn:3:21 in main\n': return f'ends with {r.returncode}: {r.stderr!r}'
+    return built(compiler, {'main': HUNGRY}, run)
+
+
+NAMED = """Cart = (items: List(Int)) {
+    total = (self) -> Int { self.items.size() }
+}
+main = (system: System) {
+    twice = (n: Int) -> Int { n * 2 }
+    system.out.print("{Cart([twice(1)]).total()}\\n")
+}
+"""
+def functions(program):
+    """The names of the functions in the symbol table of an ELF file."""
+    at, = struct.unpack_from('<Q', program, 40)
+    each, count = struct.unpack_from('<HH', program, 58)
+    if not at: return []
+    headers = [struct.unpack_from('<IIQQQQIIQQ', program, at + i * each) for i in range(count)]
+    table = next(h for h in headers if h[1] == 2)
+    strings = headers[table[6]][4]
+    names = []
+    for i in range(1, table[5] // table[9]):
+        name, _, _, _, _ = struct.unpack_from('<IBBHQ', program, table[4] + i * table[9])
+        names.append(program[strings + name:program.index(b'\0', strings + name)].decode())
+    return names
+def symbols(compiler):
+    """On request the functions have names for other programs, and nothing that is loaded changes. Without it there is nothing more."""
+    files = {n: t for n, t in sources().items() if not is_core(n)}
+    off = 'generator.symbols := False'
+    if files['main'].count(off) != 1: return f'main.sn has no single {off!r}'
+    asking = {**files, 'main': files['main'].replace(off, 'generator.symbols := True')}
+    # Both are built by the compiler that is judged, so that only the asking differs.
+    def naming(silent, p):
+        got = [start(c, bundle({'main': NAMED})) for c in (silent, p)]
+        if any(r.returncode for r in got): return f'refused: {got[0].stderr!r} {got[1].stderr!r}'
+        plain, named = (r.stdout for r in got)
+        if functions(plain): return 'there are names that nobody asked for'
+        missing = {'main.main', 'main.Cart.total', 'main.main.closure'} - set(functions(named))
+        if missing: return f'no {missing} in {functions(named)}'
+        size, = struct.unpack_from('<Q', plain, 96)
+        same = [(0, 40), (48, 58), (64, size)]
+        if size != len(plain) or any(plain[a:b] != named[a:b] for a, b in same): return 'what is loaded is not the same'
+    return built(compiler, files, lambda silent: built(compiler, asking, lambda p: naming(silent, p)))
+
+
 def wordings(compiler, cases):
     """What people read when a program is refused, word for word. `SNAPSHOTS=overwrite` takes what is said now, to be read in the diff."""
     path = ROOT / 'tests/suite/said.txt'; refused = [c for c in cases if c.refused]
@@ -191,6 +277,15 @@ def wordings(compiler, cases):
     if not helped(compiler, broken, CORE, said): return ['said: a help that does not help is no longer noticed'], 0, len(now)
     then = [f'=== {x.rstrip()}\n' for x in path.read_text().split('=== ')[1:]]
     return [f'said: now {n}' for n in now if n not in then] + [f'said: before {t}' for t in then if t not in now], 0, len(now)
+
+
+def unasked(compiler):
+    """Tests cost nothing in a program: with and without them it is the same bytes."""
+    program = 'Box = (n: Int)\nmain = (system: System) { system.out.print("{Box(1).n}\\n") }\n'
+    tests = 'test "one" {\n    xs = [Box(2)]\n    xs == [Box(2)]\n    xs[0].n < 3 and Some("a") is Some(_)\n}\n'
+    got = [start(compiler, bundle({'main': text})) for text in (program, program + tests)]
+    if any(g.returncode for g in got): return got[1].stderr.decode()
+    if got[0].stdout != got[1].stdout: return 'a test changes the program that is written when nobody asks for it'
 
 
 def whole(compiler):
@@ -205,5 +300,5 @@ def whole(compiler):
     def small(p):
         r = subprocess.run(['prlimit', f'--as={64 << 20}', p], capture_output=True, timeout=SECONDS)
         if r.returncode or r.stdout != b'number 2999999\n': return f'ends with {r.returncode}: {r.stderr!r}'
-    done = {'the compiler compiles itself': built(compiler, files, again), 'the compiler compiles itself with guarded memory': built(compiler, files, again, core=GUARDED), 'a long program in 64 MB': built(compiler, {'main': GROWS}, small), 'rules are proved': proofs(compiler), 'rules are applied': applied(compiler)}
+    done = {'the compiler compiles itself': built(compiler, files, again), 'the compiler compiles itself with guarded memory': built(compiler, files, again, core=GUARDED), 'a long program in 64 MB': built(compiler, {'main': GROWS}, small), 'rules are proved': proofs(compiler), 'rules are applied': applied(compiler), 'a wrong place is noticed': placed(compiler), 'no memory says where': hungry(compiler), 'names on request': symbols(compiler), 'tests cost nothing': unasked(compiler)}
     return [f'whole: {n}: {w}' for n, w in done.items() if w], len(done), len(done)

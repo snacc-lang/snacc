@@ -23,9 +23,9 @@ A function written in a block can read the names around it. It holds references 
 ```
 above = (xs: &List(Int), limit: Int) -> Int { count_if(xs, (x: Int) -> Bool { x > limit }) }
 
-count_if = (xs: &List(Int), test: (Int) -> Bool) -> Int {
+count_if = (xs: &List(Int), keep: (Int) -> Bool) -> Int {
     var n = 0
-    loop x in xs { if test(x) { n := n + 1 } }
+    loop x in xs { if keep(x) { n := n + 1 } }
     n
 }
 ```

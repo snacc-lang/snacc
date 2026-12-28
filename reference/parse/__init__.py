@@ -3,8 +3,20 @@ from .expressions import Expressions
 from .files import Files
 from .lines import Lines
 from .patterns import Patterns
-from .tree import Refused
+from .tree import Node, Refused
 from .types import Types
+
+
+def spanned(rule):
+    """Notes where an expression starts and ends, for what a test says about it. The innermost rule that read it decides."""
+    def go(self):
+        start = self.now.at; node = rule(self)
+        if isinstance(node, Node): node.parts.setdefault('span', (start, self.tokens[self.i - 1].end))
+        return node
+    return go
+
+
+for name in ('expr', 'either', 'both', 'compare', 'range', 'sum', 'product', 'prefix', 'postfix', 'atom'): setattr(Expressions, name, spanned(getattr(Expressions, name)))
 
 
 class Parser(Files, Lines, Patterns, Expressions, Types):

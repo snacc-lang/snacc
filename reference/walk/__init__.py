@@ -41,6 +41,7 @@ class Runner(Places, Expressions, Fitting, Calls):
                     line = line.other
                     if line and line.kind == 'block': self.block(line, scope); break
             elif k in ('loop', 'each'): self.loop(line, scope)
+            elif line.parts.get('holds'): self.holds(line, scope)
             else: value = self.value(line, scope)
         return value
 

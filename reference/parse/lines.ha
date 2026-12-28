@@ -11,6 +11,9 @@ fn block(p: *parser) (*tree::node | tree::refused) = {
 
 fn line(p: *parser) (*tree::node | tree::refused) = {
 	const t = now(p).at;
+	if (at(p, lex::kind::TEST)) {
+		return refuse(p, tree::code::GRAMMAR_FILE, "a test stands in a file, outside every type and block");
+	};
 	if (eat(p, lex::kind::VAR)) {
 		const name = word(p, lex::kind::SMALL)?;
 		let type_: nullable *tree::node = null;

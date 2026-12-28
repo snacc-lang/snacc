@@ -76,7 +76,7 @@ const keywords: [_]keyword = [
 	("var", kind::VAR), ("if", kind::IF), ("else", kind::ELSE), ("loop", kind::LOOP), ("break", kind::BREAK),
 	("continue", kind::CONTINUE), ("return", kind::RETURN), ("is", kind::IS), ("in", kind::IN), ("and", kind::AND),
 	("or", kind::OR), ("not", kind::NOT), ("use", kind::USE), ("rule", kind::RULE), ("interface", kind::INTERFACE),
-	("any", kind::ANY), ("_", kind::BLANK), ("self", kind::SELF),
+	("any", kind::ANY), ("test", kind::TEST), ("_", kind::BLANK), ("self", kind::SELF),
 ];
 
 fn word(c: *cursor) (void | tree::refused) = {

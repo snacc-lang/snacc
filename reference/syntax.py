@@ -3,12 +3,12 @@ from dataclasses import dataclass
 from parse import Parser
 from parse.tree import Refused
 
-KEYWORDS = {'var', 'if', 'else', 'loop', 'break', 'continue', 'return', 'is', 'in', 'and', 'or', 'not', 'use', 'rule', 'interface', 'any'}
+KEYWORDS = {'var', 'if', 'else', 'loop', 'break', 'continue', 'return', 'is', 'in', 'and', 'or', 'not', 'use', 'rule', 'interface', 'any', 'test'}
 SYMBOLS = [':=', '->', '=>', '==', '!=', '<=', '>=', '..', '=', ':', '|', '.', '?', '<', '>', '+', '-', '*', '/', '%',
            '&', '(', ')', '[', ']', '{', '}', ',']
 # A line that ends in one of these goes on.
 OPEN = {'=', ':=', '->', '=>', '==', '!=', '<=', '>=', '<', '>', '+', '-', '*', '/', '%', '..', '|', '.', ':', ',',
-        '(', '[', '{', '&', 'is', 'in', 'and', 'or', 'not', 'var', 'if', 'else', 'use', 'rule', 'interface', 'any'}
+        '(', '[', '{', '&', 'is', 'in', 'and', 'or', 'not', 'var', 'if', 'else', 'use', 'rule', 'interface', 'any', 'test'}
 # Nothing can begin with one of these, so the line before goes on. A `-`, a `&` and a bracket can.
 CONTINUES = {'else', 'and', 'or', 'is', 'in', '|', '.', '?', '=', ':', ':=', '->', '=>', '==', '!=', '<=', '>=', '..', '<', '>', '+', '*', '/', '%'}
 ESCAPES = {'n': 10, 't': 9, '"': 34, "'": 39, '\\': 92, '{': 123, '}': 125}
@@ -19,6 +19,7 @@ class Token:
     kind: str           # small, big, number, character, text, end, or the symbol or keyword itself
     value: object
     at: tuple
+    end: tuple = None
 
 
 class Tokens(list):
@@ -41,6 +42,8 @@ def lex(source, line=1, column=1):
         if c not in ESCAPES or not c: refuse('text.escape', 'this escape does not exist')
         i += 2; return bytes([ESCAPES[c]])
     while i < len(source):
+        # What was read last ends where the reader stands now.
+        if out and out[-1].end is None: out[-1].end = here()
         c = source[i]
         if c == '\n':
             if out and out[-1].kind not in OPEN: out.append(Token(',', 'line', here()))
@@ -102,6 +105,7 @@ def lex(source, line=1, column=1):
         for s in SYMBOLS:
             if source.startswith(s, i): out.append(Token(s, s, at)); i += len(s); break
         else: refuse('text.symbol', f'{c!r} has no meaning in snacc')
+    if out and out[-1].end is None: out[-1].end = here()
     out.append(Token('end', None, here()))
     return out
 

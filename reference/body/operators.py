@@ -20,7 +20,7 @@ class Operators:
     def lent_value(self, t, lent): return bare(t), lent if isinstance(plain(t), Ref) else self.lent_out(Place(t, None, (), False, '', lent), False)
     def operator(self, t, name, a, mine, others, e):
         """An operator on a type with the function for it: a call with the first operand as self."""
-        got = t; t = bare(t)
+        got = t; t = bare(t); a.parts.setdefault('seen', got)
         if isinstance(t, Var): self.refuse('type.unclear', 'say what type this is', e)
         m = self.member(t, name, e)
         if not m or len(m.type.params) != len(others): self.refuse('type.mismatch', f'{show(t)} has no {name}' + ('; texts are joined inside quotes: "{a}{b}"' if t == Text and name == 'add' else ''), e)

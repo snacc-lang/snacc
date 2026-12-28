@@ -10,7 +10,7 @@ class Patterns:
         var = value.kind == 'lend' and value.var; stays = self.is_place(value) or value.kind == 'lend'
         if value.kind == 'lend': p = self.follow(self.place(value.of)); lent = self.lend(p, value.var, value); p.type = plain(p.type)
         elif stays:
-            p = self.follow(self.place(value)); lent = self.lend(p, False, value)
+            p = self.follow(self.place(value)); lent = self.lend(p, False, value); value.parts['seen'] = p.type
         else:
             t, lent = self.use(value); p = Place(bare(t), None); stays = isinstance(plain(t), Ref)
         if lends is not None: lends[:] = lent

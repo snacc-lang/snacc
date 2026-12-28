@@ -16,6 +16,7 @@ class Files:
             params, body = self.params(), self.block()
             if len(body.lines) != 1 or body.lines[0].kind != 'arm': self.refuse('grammar.file', 'a rule holds one arm: this => that', t.at)
             return Node('rule', t.at, dict(params=params, body=body))
+        if self.eat('test'): return self.test_item(t)
         if t.kind == 'big':
             self.next(); of = self.params_of(); self.need('=')
             if self.eat('interface'):
@@ -28,6 +29,24 @@ class Files:
             if self.eat('{'): members = self.many('}', self.named)
             return Node('kind_of', t.at, dict(name=t.value, of=of, type=type, members=members))
         return self.named()
+
+    def test_item(self, t):
+        name = self.now
+        if not self.eat('text'): self.refuse('grammar.expected', 'test takes the name of the test as a text, so it cannot be a name itself')
+        if len(name.value) != 1: self.refuse('grammar.expected', 'the name of a test is a plain text, without { } parts', name.at)
+        body = self.block(); self.claims(body)
+        return Node('test', t.at, dict(name=name.value[0], named_at=name.at, body=body))
+
+    def claims(self, n):
+        """Marks the lines of a test that have to hold: its own, and those of the ifs and loops in it."""
+        if n.kind == 'if':
+            self.claims(n.body)
+            if n.other: self.claims(n.other)
+        elif n.kind in ('loop', 'each'): self.claims(n.body)
+        elif n.kind == 'block':
+            for line in n.lines:
+                if line.kind in ('if', 'loop', 'each'): self.claims(line)
+                elif line.kind not in ('arm', 'define', 'variable', 'change'): line.parts['claim'] = True
 
     def named(self):
         t = self.now

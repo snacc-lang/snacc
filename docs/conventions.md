@@ -14,11 +14,13 @@ One word for each thing, in the code, the messages and the docs. A new thing get
 | move | a value changes its owner | a copy |
 | refuse | the compiler does not accept a program | a program that stops |
 | stop | a running program ends with a code | an exit it chose |
+| claim | a line of a test that has to be `True` | an assertion, an expectation |
 | arm | `test => value` as a line of a block | a choice |
 | choice | one line of `is { ... }` | an arm |
 | rule | one piece of code that can replace another, proved | a convention |
 | form | the bytes of an instruction | the instruction |
 | contract | which registers are still read after an instruction | an interface |
+| site | where in the source a call or a check is written, as a stopped program names it | a place |
 
 ## Names
 These hold for all code in snacc. A name that others see is read far from where it is written, so in `core` and `std` it has to say enough by itself.
