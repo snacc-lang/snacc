@@ -199,6 +199,9 @@ fn node(n: *tree::node, depth: size) void = {
 		head(n, depth, "kind_of"); put(" ", x.name); bounds(x.of); end();
 		node(x.type_, d);
 		all(x.members, d);
+	case let x: tree::adds =>
+		head(n, depth, "adds"); path(x.path); bounds(x.of); end();
+		all(x.members, d);
 	case let x: tree::interface =>
 		head(n, depth, "interface"); put(" ", x.name); bounds(x.of); end();
 		all(x.members, d);

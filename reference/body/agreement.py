@@ -51,20 +51,36 @@ class Agreement:
     def reach(self, d, name, at):
         """What starts with _ is used in its own file only."""
         if name.startswith('_') and (d.home or self.file.core) is not self.file: self.refuse('name.private', f'{name} is private to the file of {d.name}', at)
-    def member(self, t, name, at):
+    def member(self, t, name, at, called=False):
+        """What a type has under this name. A call also sees what this file and those it uses add."""
         t = plain(t)
-        if isinstance(t, Named) and t.decl.home:
-            t.decl.home.fill(t.decl); m = t.decl.members.get(name); by = {n: a for (n, _), a in zip(t.decl.of, t.args)}
-            if m: self.uses(t.decl.home, m.node, t.decl, by, at)
+        if isinstance(t, Named):
+            d = t.decl
+            if d.home: d.home.fill(d)
+            m = d.members.get(name) if d.home else built(self.file.core, t, name)
+            if not m and d.home: m = built(self.file.core, t, name)
+            if m: self.reach(d, name, at)
+            elif called: m = self.added(d, name, at)
+            if not m or not m.block: return m
+            by = {n: a for (n, _), a in zip(m.block.of, t.args)}
+            if isinstance(m.block, Block):
+                if not alike(replace(m.block.me, by), t): return None
+                for n, bound in m.block.node.of:
+                    if bound: self.later(by[n], m.block.home.kind(bound), at)
+            self.uses(m.block.home, m.node, m.block, by, at)
+            return Member(m.how, m.names, replace(m.type, by), m.of, m.node, m.block)
         elif isinstance(t, (Rigid, Any)):
             d = t.bound if isinstance(t, Rigid) else t.decl
             if not d: return None
             d.home.fill(d); m = d.members.get(name); by = {'Self': t, **({n: a for (n, _), a in zip(d.of, t.args)} if isinstance(t, Any) else {})}
-        elif isinstance(t, Named): return built(self.file.core, t, name)
         else: return None
-        if m: self.reach(d if isinstance(t, (Rigid, Any)) else t.decl, name, at)
-        if not m: return built(self.file.core, t, name) if isinstance(t, Named) else None
-        return Member(m.how, m.names, replace(m.type, by), m.of, m.node)
+        if m: self.reach(d, name, at)
+        return m and Member(m.how, m.names, replace(m.type, by), m.of, m.node)
+    def added(self, d, name, at):
+        near = [f for f in (self.file, *self.file.uses.values()) if (d, name) in f.added]; found = {id(f): f.added[d, name] for f in near if f is self.file or name[0] != '_'}
+        if near and not found: self.refuse('name.private', f'{name} is private to its file', at)
+        if len(found) > 1: self.refuse('name.twice', f'two files give {d.name} a {name}', at)
+        return next(iter(found.values()), None)
 
     def named(self, f, name, at):
         """The type of what a file defines, with type parameters of its own for this use."""
@@ -85,3 +101,5 @@ class Agreement:
         for v, d, at in now:
             if isinstance(plain(v), Var) and not last: self.wants.append((v, d, at))
             else: self.fits_interface(v, d, (), at)
+        # One wish can bring others, like that of a list for its items.
+        if last and self.wants: self.settle(last)

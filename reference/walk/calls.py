@@ -12,7 +12,11 @@ class Calls:
     def type_named(self, e, scope):
         d = self.home.kind(e.name) if e.kind == 'kind' else m.kinds.get(e.name) if e.kind == 'part' and (m := self.module(e.of, scope)) else None
         return d.members['='].decl if d and d.shape == 'alias' else d
-    def own(self, d, name): return Function(next(m.value for m in d.node.members if m.name == name), d.home)
+    def code(self, m): return Function(m.node.value, m.block.home)
+    def on(self, m, v, args):
+        """Calls a function of a type on a value."""
+        me = (v if isinstance(v, Cell) else Cell(lambda: v, None)) if m.how == '&var' else at(v)
+        return self.call(self.code(m), [('', me)] + args)
     def _call(self, e, scope):
         f = e.of
         if f.kind == 'kind' and f.name == 'Shared': return Shared(self.value(e.items[0][1], scope))
@@ -23,6 +27,7 @@ class Calls:
             if f.name == 'copy' and not e.items: v = at(v); return v if isinstance(v, Shared) else copy(v)
             inner = at(v)
             if isinstance(inner, (Group, Kind)) and f.name in inner.names: return self.call(self.part(inner, f.name), self.args(e, scope))
+            if f.parts.get('member'): return self.on(f.parts['member'], v, self.args(e, scope))
             return self.method(v, f.name, self.args(e, scope))
         return self.call(self.value(f, scope), self.args(e, scope))
     def args(self, e, scope):
@@ -39,10 +44,7 @@ class Calls:
         if isinstance(inner, Files): return inner.do(name, *[at(a) for _, a in sorted(args, key=lambda a: a[0] == 'bytes')])
         if isinstance(inner, Input): return [Byte(b) for b in inner.read()]
         if isinstance(inner, Kind) and (inner.decl.home is not check.CORE or inner.decl is check.FAULT):
-            f = self.own(inner.decl, name); how = f.node.params[0].how
-            if how == '&var': me = v if isinstance(v, Cell) else Cell(lambda: v, None)
-            else: me = inner
-            return self.call(f, [('', me)] + args)
+            return self.on(inner.decl.members[name], v, args)
         if name == 'value' and isinstance(inner, Shared): return inner.value
         if name == 'push!': return push(v, args[0][1])
         if name == 'pop!': return pop(v)

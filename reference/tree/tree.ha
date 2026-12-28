@@ -95,6 +95,8 @@ export type either_type = struct { kinds: []*node };
 export type file = struct { items: []*node };
 export type use_ = struct { path: []str };
 export type kind_of = struct { name: str, of: []bound, type_: *node, members: []*node };
+// Functions for a type that is defined elsewhere.
+export type adds = struct { path: []str, of: []bound, members: []*node };
 export type interface = struct { name: str, of: []bound, members: []*node };
 export type member = struct { name: str, type_: *node };
 export type named = struct { name: str, of: []bound, type_: nullable *node, value: *node };
@@ -105,7 +107,7 @@ export type kind = (number | character | quote | name | capital | blank | group 
 	return_ | break_ | continue_ | variable | define | change | arm | if_ | loop | each |
 	bind | any_ | literal | shape | parts | ways |
 	named_type | group_type | arrow | ref_type | any_type | self_type | either_type |
-	file | use_ | kind_of | interface | member | named | test_);
+	file | use_ | kind_of | adds | interface | member | named | test_);
 
 // Nodes are never freed: a judge reads one program and ends.
 export fn new(at: place, kind: kind) *node = alloc(node { at = at, kind = kind, ... })!;

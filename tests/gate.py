@@ -18,6 +18,9 @@ def unused(path, text):
     if path.suffix != '.sn': return
     code = re.sub(r'//.*', '', re.sub(r'^use .*$', '', text, flags=re.M))
     for module in re.findall(r'^use ([\w.]+)$', text, re.M):
+        # What it gives to types is used without its name.
+        home = next((ROOT / top / (module.replace('.', '/') + '.sn') for top in path.parts[:1]), None)
+        if home and home.exists() and re.search(r'^(?:\w+\.)*[A-Z]\w*(?:\(.*?\))? \{', home.read_text(), re.M): continue
         if not re.search(rf'(?<![\w.]){module.split(".")[-1]}\.\w', code): yield f'uses {module} and never names it'
 def prose(path, text):
     if path.suffix == '.md': text = re.sub(r'^```.*?^```|`[^`\n]*`', '', text, flags=re.S | re.M)

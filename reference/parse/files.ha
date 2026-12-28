@@ -21,7 +21,21 @@ fn file_item(p: *parser) (*tree::node | tree::refused) = {
 	};
 	if (eat(p, lex::kind::TEST)) return test_item(p, t);
 	if (now(p).kind == lex::kind::BIG) return kind_line(p);
+	if (now(p).kind == lex::kind::SMALL && ahead(p, 1).kind == lex::kind::DOT) return adds(p, t);
 	return named(p);
+};
+
+// Functions for a type of another file: its path and a block.
+fn adds(p: *parser, t: tree::place) (*tree::node | tree::refused) = {
+	let path: []str = [];
+	append(path, word(p, lex::kind::SMALL)?)!;
+	for (eat(p, lex::kind::DOT) && !at(p, lex::kind::BIG)) {
+		append(path, word(p, lex::kind::SMALL)?)!;
+	};
+	append(path, word(p, lex::kind::BIG)?)!;
+	const of = params_of(p)?;
+	need(p, lex::kind::OPEN_BLOCK)?;
+	return tree::new(t, tree::adds { path = path, of = of, members = many(p, lex::kind::CLOSE_BLOCK, &named)? });
 };
 
 // A test: its name as a plain text, and a block.
@@ -42,6 +56,11 @@ fn kind_line(p: *parser) (*tree::node | tree::refused) = {
 	const t = next(p);
 	const name = t.value as str;
 	const of = params_of(p)?;
+	if (eat(p, lex::kind::OPEN_BLOCK)) {
+		let path: []str = [];
+		append(path, name)!;
+		return tree::new(t.at, tree::adds { path = path, of = of, members = many(p, lex::kind::CLOSE_BLOCK, &named)? });
+	};
 	need(p, lex::kind::EQUALS)?;
 	if (eat(p, lex::kind::INTERFACE)) {
 		need(p, lex::kind::OPEN_BLOCK)?;

@@ -14,7 +14,9 @@ class Files:
             return Node('use', t.at, dict(path=path))
         if self.eat('test'): return self.test_item(t)
         if t.kind == 'big':
-            self.next(); of = self.params_of(); self.need('=')
+            self.next(); of = self.params_of()
+            if self.eat('{'): return Node('adds', t.at, dict(path=[t.value], of=of, members=self.many('}', self.named)))
+            self.need('=')
             if self.eat('interface'):
                 def member(): m = self.now; name = self.need('small').value; self.need(':'); return Node('member', m.at, dict(name=name, type=self.type(own=True)))
                 self.need('{'); return Node('interface', t.at, dict(name=t.value, of=of, members=self.many('}', member)))
@@ -24,6 +26,11 @@ class Files:
             if type.kind == 'arrow': small('a function')
             if self.eat('{'): members = self.many('}', self.named)
             return Node('kind_of', t.at, dict(name=t.value, of=of, type=type, members=members))
+        if t.kind == 'small' and self.ahead() == '.':
+            path = [self.need('small').value]
+            while self.eat('.') and self.now.kind != 'big': path.append(self.need('small').value)
+            path.append(self.need('big').value); of = self.params_of(); self.need('{')
+            return Node('adds', t.at, dict(path=path, of=of, members=self.many('}', self.named)))
         return self.named()
 
     def test_item(self, t):

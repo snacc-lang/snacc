@@ -4,7 +4,7 @@ import syntax
 from parse.tree import Node, Refused
 from body import Body
 from growth import Graph
-from body.built import OPERATORS
+from body.built import OPERATORS, built
 from kinds import *
 
 PRELUDE = '''
@@ -35,9 +35,10 @@ Fault = (path: Text, _number: Int) {
 class File:
     def __init__(self, name, tree, load, core):
         self.name, self.tree, self.core = name, tree, core
-        self.kinds, self.alternatives, self.values, self.types, self.busy, self.uses, self.owners = {}, {}, {}, {}, set(), {}, {}; self.pending, self.checked = [], set()
+        self.kinds, self.alternatives, self.values, self.types, self.busy, self.uses, self.owners = {}, {}, {}, {}, set(), {}, {}; self.pending, self.checked = [], set(); self.adds, self.added, self.blocks = [], {}, []
         for n in tree.items:
             if n.kind == 'use': self.once(n.path[-1], n.at); self.uses[n.path[-1]] = load(n.path, n.at)
+            elif n.kind == 'adds': self.adds.append(n)
             elif n.kind == 'named': self.once(n.name, n.at); self.values[n.name] = n
             elif n.kind in ('kind_of', 'interface'):
                 self.once(n.name, n.at); self.kinds[n.name] = Decl(n.name, [], self, n, ready=False)
@@ -154,12 +155,12 @@ class File:
                 d.members[m.name] = Member(how, ('',) * (len(m.type.params) - 1), Fun(tuple(self.type(x, of, own) for x in m.type.params[1:]), self.gives(m.type.gives, of, own)))
             else:
                 if m.value.kind != 'function': raise Refused('grammar.file', 'a type holds only functions', m.at)
-                d.members[m.name] = self.member(m, of, me)
+                d.members[m.name] = self.member(m, of, me, d)
 
     def mark(self, name, changes, at):
         if name.endswith('!') != changes: raise Refused('name.mark', 'a name ends in ! exactly when its first parameter is a &var', at)
 
-    def member(self, m, of, me):
+    def member(self, m, of, me, block):
         own = self.bounds(m.of, m.at)
         for n in own:
             if n in of: raise Refused('name.twice', f'{n} is already a type parameter of the type', m.at)
@@ -168,7 +169,7 @@ class File:
         t = self.signature(m.value, of, me)
         first = t.params[0] if t.params else None
         self.mark(m.name, isinstance(first, Ref) and first.var, m.at)
-        return Member(ps[0].how if mine else None, tuple(p.name for p in ps[mine:]), Fun(t.params[mine:], t.gives), tuple(own), m)
+        return Member(ps[0].how if mine else None, tuple(p.name for p in ps[mine:]), Fun(t.params[mine:], t.gives), tuple(own), m, block)
 
     def signature(self, f, of, me=None):
         def one(i, p):
@@ -203,7 +204,7 @@ class File:
             if (id(node), holding) in home.checked: continue
             home.checked.add((id(node), holding)); before = home.pending; home.pending = []; kept = [(n, dict(n.parts)) for n in nodes(node)]
             of = {n: Rigid(n, r.bound, n in holding) for n, r in {**(home.bounds(decl.node.of, decl.node.at) if decl else {}), **home.bounds(node.of, node.at)}.items()}
-            me = Named(decl, tuple(of[n] for n, _ in decl.of)) if decl else None
+            me = whole(decl, of) if decl else None
             try: Body(home, of, me).function(node.value, home.signature(node.value, of, me), node.at)
             except Refused as e:
                 many = ' and '.join(sorted(holding)); raise Refused(e.code, f'{node.name} cannot be used with a reference in {many}: {e.text}, at {home.name}.sn:{e.at[0]}:{e.at[1]}', at) from None
@@ -212,6 +213,28 @@ class File:
             # What it uses in turn is still about this place.
             self.pending += [(*x[:4], at) for x in home.pending]; home.pending = before
         return bool(todo)
+
+    def find_blocks(self):
+        """Finds out which type each block of functions is for."""
+        for n in self.adds:
+            for x, _ in n.of:
+                if self.kind(x): raise Refused('name.twice', f'{x} is a type, and here stands a name for any type', n.at)
+            t = self.type(Node('named_type', n.at, dict(path=n.path, items=None)), bare=True); d = t.decl
+            if d.shape == 'interface': raise Refused('grammar.type', f'{d.name} is an interface', n.at)
+            if len(n.of) != (0 if t.args else len(d.of)): raise Refused('type.count', f'{d.name} has other type parameters', n.at)
+            of = self.bounds(n.of, n.at); self.blocks.append((Block(d, n, [(x, None) for x in of], t if t.args else Named(d, tuple(of.values())), self), of))
+    def add(self, own):
+        """Reads the blocks for the types of this file, or those for others. A type has the first for everybody, the others are for whoever uses this file."""
+        for block, of in self.blocks:
+            d = block.decl
+            if (d.home is self) != own: continue
+            for m in block.node.members:
+                if m.value.kind != 'function': raise Refused('grammar.file', 'a type holds only functions', m.at)
+                there = m.name in d.members or d.shape == 'record' and d.kinds and m.name in d.kinds[d.name][0] or not d.home and built(CORE, Named(d, (Byte,) * len(d.of)), m.name) or (d, m.name) in self.added
+                if there: raise Refused('name.twice', f'{d.name} already has a {m.name}', m.at)
+                got = self.member(m, of, block.me, block)
+                if own: d.members[m.name] = got
+                else: self.added[d, m.name] = got
 
     def declare(self):
         for d in self.kinds.values(): self.fill(d); self.bounds(d.node.of, d.node.at)
@@ -230,6 +253,10 @@ class File:
             for m in d.node.members:
                 own = {**of, **self.bounds(m.of, m.at)}
                 self.function(graph, m, d, own, me, self.signature(m.value, own, me), m.at)
+        for block, of in self.blocks:
+            for m in block.node.members:
+                own = {**of, **self.bounds(m.of, m.at)}
+                self.function(graph, m, block, own, block.me, self.signature(m.value, own, block.me), m.at)
         # A test is checked like a block of its file that nothing calls.
         for n in self.tree.items:
             if n.kind != 'test': continue
@@ -269,14 +296,17 @@ def load(files, name='main', seen=None, every=False):
             key = '/'.join(path)
             if key not in files: raise Refused('use.unknown', f'there is no file {key}.sn', at)
             return load(files, key, seen)
-        f = File.__new__(File); seen[name] = f; f.uses = {}; f.values = {}; f.kinds = {}; f.alternatives = {}
+        f = File.__new__(File); seen[name] = f; f.uses = {}; f.values = {}; f.kinds = {}; f.alternatives = {}; f.added = {}
         with within(name): f.__init__(name, syntax.parse(files[name]), used, CORE)
     if top:
         if every:
             for other in files: load(files, other, seen)
         graph = Graph()
         for f in list(seen.values()):
-            with within(f.name): f.declare()
+            with within(f.name): f.declare(); f.find_blocks()
+        for own in (True, False):
+            for f in seen.values():
+                with within(f.name): f.add(own)
         # Before anything walks into a type.
         for f in seen.values(): graph.declared(f.name, f.kinds.values())
         graph.refuse()

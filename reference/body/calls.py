@@ -16,11 +16,12 @@ class Calls:
             return BITS[e.name], []
         d = self.type_named(e.of)
         if d:
-            m = d.members.get(e.name)
+            m = d.members.get(e.name) or self.added(d, e.name, e)
             if not m or m.how is not None: self.refuse('part.unknown', f'{d.name} has no function {e.name} of its own', e)
-            self.reach(d, e.name, e)
-            by = {n: Var() for n, _ in d.of}; t = self.fresh(replace(m.type, by), m.of, m.node.of, d.home, e); d.home.wish(self, d, by, e)
-            self.uses(d.home, m.node, d, {**by, **(dict(zip(m.of, e.made)) if m.of else {})}, e); return t, []
+            if e.name in d.members: self.reach(d, e.name, e)
+            b = m.block; e.parts['member'] = m
+            by = {n: Var() for n, _ in b.of}; self.inner += [(v, e) for v in by.values()]; t = self.fresh(replace(m.type, by), m.of, m.node.of, b.home, e); b.home.wish(self, b, by, e)
+            self.uses(b.home, m.node, b, {**by, **(dict(zip(m.of, e.made)) if m.of else {})}, e); return t, []
         p = self.step(self.place(e.of), e)
         if moves(p.type):
             if p.root is None and p.through == '': return p.type, p.lent
@@ -32,8 +33,9 @@ class Calls:
         d = None
         if e.kind == 'kind': d = self.file.kind(e.name)
         elif e.kind == 'part' and e.name[0].isupper() and (f := self.module(e.of)): d = f.kinds.get(e.name)
-        if not d or not d.home: return None
-        d.home.fill(d); return d.members['='].decl if d.shape == 'alias' else d
+        if not d: return None
+        if d.home: d.home.fill(d)
+        return d.members['='].decl if d.shape == 'alias' else d
 
     def _kind(self, e, want): return self.alternative(self.file.owner(e.name), e.name, e)
     def alternative(self, d, name, at, items=None):
@@ -104,7 +106,7 @@ class Calls:
         if f.kind == 'name' and f.name in PROVIDED: return PROVIDED[f.name][0]
         if f.kind == 'name': n = self.file.values.get(f.name)
         elif f.kind == 'part' and (m := self.module(f.of)): n = m.values.get(f.name)
-        elif f.kind == 'part' and (d := self.type_named(f.of)): return d.members[f.name].names
+        elif f.kind == 'part' and (d := self.type_named(f.of)): return (d.members.get(f.name) or self.added(d, f.name, f)).names
         return tuple(p.name for p in n.value.params) if n and n.value.kind == 'function' else None
 
     def dot(self, e, f, want):
@@ -117,12 +119,13 @@ class Calls:
             if not isinstance(plain(part), Fun): self.refuse('call.function', f'{f.name} is not a function', e)
             self.access(q, 'read', f); lent = self.arguments(('',) * len(part.params), part.params, e.items, e, p.given); self.settle()
             return part.gives, self.called((part,), part.gives, lent + list(p.lent))
-        m = self.member(t, f.name, f)
+        m = self.member(t, f.name, f, called=True)
         if not m or m.how is None:
             if isinstance(t, Var): self.refuse('type.unclear', 'say what type this is', f)
             self.refuse('part.unknown', f'{show(t)} has no {f.name}', f)
-        sig = self.fresh(m.type, m.of, m.node.of if m.of else [], t.decl.home if m.of else None, e)
-        if m.of: self.uses(t.decl.home, m.node, t.decl, {**{n: a for (n, _), a in zip(t.decl.of, t.args)}, **dict(zip(m.of, e.made))}, f)
+        sig = self.fresh(m.type, m.of, m.node.of if m.of else [], m.block.home if m.of else None, e)
+        f.parts['member'] = m if isinstance(m.block, Block) else None
+        if m.of: self.uses(m.block.home, m.node, m.block, {**{n: a for (n, _), a in zip(m.block.of, t.args)}, **dict(zip(m.of, e.made))}, f)
         lent = self.arguments(m.names if any(m.names) else ('',) * len(sig.params), sig.params, e.items, e, p.given); self.settle()
         if m.how == '':
             self.taken(f.of, p, f)

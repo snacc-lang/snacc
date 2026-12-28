@@ -39,6 +39,28 @@ demo = () -> Int {
 
 A part and a function of one type cannot share a name.
 
+### For a type that is there already
+The name of a type and a block, without `=`, gives it more functions. That works for every type, also for those of `core` and of other files (`shapes.Square { ... }`):
+
+```
+List(T: Ordered) {
+    least = (&self) -> Option(T) {
+        self.size() == 0 => None
+        var at = 0
+        for i in 1..self.size() { if self[i] < self[at] { at := i } }
+        Some(self[at].copy())
+    }
+}
+
+smallest = () -> Option(Int) { [3, 1, 2].least() }
+```
+
+- The brackets hold new names for the type parameters. A bound limits the block to types that fit it: `least` is there for a list of numbers and not for one of functions.
+- For one filled-in type, give it a name first: `Words = List(Text)`, then `Words { ... }`.
+- In the file of the type such a function is like any other. From another file it is seen there and in every file that uses that one. When two of them give a type the same name, a call of it is refused.
+- **Only what stands in the file of a type makes it fit an interface.** So all files agree on how two values compare.
+- Private parts stay private.
+
 ## Type parameters
 ```
 Pair(T) = (first: T, second: T)

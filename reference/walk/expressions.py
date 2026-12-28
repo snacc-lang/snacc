@@ -61,7 +61,7 @@ class Expressions:
         m = self.module(e.of, scope)
         if m: return self.make(e, []) if e.name[0].isupper() else self.world.of(m, e.name)
         if e.of.kind == 'name' and e.of.name == 'bits': return WORDS[e.name]
-        if (d := self.type_named(e.of, scope)): return self.own(d, e.name)
+        if (d := self.type_named(e.of, scope)): return self.code(e.parts['member'])
         return self.part(at(self.value(e.of, scope)), e.name)
     def _pass(self, e, scope):
         v = at(self.value(e.of, scope))

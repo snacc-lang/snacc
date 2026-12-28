@@ -40,6 +40,21 @@ class Member:
     type: Fun               # without self
     of: tuple = ()          # its own type parameters
     node: object = None     # where it is written
+    block: object = None    # the Decl or the Block it stands in
+
+@dataclass(eq=False)
+class Block:
+    """Functions that `home` gives to a type defined before."""
+    decl: object
+    node: object
+    of: list
+    me: object              # the type it is for
+    home: object
+    @property
+    def name(self): return self.decl.name
+def whole(block, of):
+    """What `self` is in the functions of this type or block."""
+    return replace(block.me, of) if isinstance(block, Block) else Named(block, tuple(of[n] for n, _ in block.of))
 
 def is_(d): return Named(d)
 
