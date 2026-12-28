@@ -17,9 +17,7 @@ One word for each thing, in the code, the messages and the docs. A new thing get
 | claim | a line of a test that has to be `True` | an assertion, an expectation |
 | arm | `test => value` as a line of a block | a choice |
 | choice | one line of `is { ... }` | an arm |
-| rule | instructions that can replace others, found and proved by the search | a convention |
 | form | the bytes of an instruction | the instruction |
-| contract | which registers are still read after an instruction | an interface |
 | site | where in the source a call or a check is written, as a stopped program names it | a place |
 
 ## Names
@@ -57,7 +55,6 @@ These hold for all code in snacc. A name that others see is read far from where 
 ## Changes
 - **[review]** A bug gets a case that shows it before it gets a fix. The fix goes where the cause is, on both sides.
 - **[review]** A change of the language changes the spec, the suite, `reference/` and the compiler together.
-- **[review]** After a change of code generation the suite also runs on what `search/contract.py` writes.
 - **[review]** After something big an independent reader tries to break it, without being told what to expect.
 
 ## Refusals
@@ -78,4 +75,4 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[review]** Plain sentences, the answer first. A comment says why, and only where the code cannot.
 
 ## Work
-- **[review]** `jj`, one line for each commit, in the conventional form. Searches and long tests run on petal, never on the laptop.
+- **[review]** `jj`, one line for each commit, in the conventional form. Long tests run on petal, never on the laptop.

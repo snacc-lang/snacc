@@ -1,5 +1,5 @@
 """Everything that has to hold before a change lands: `python3 tests/gate.py`. The rules are in docs/conventions.md."""
-import os, re, subprocess, sys, tempfile
+import os, re, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).parent.parent
@@ -37,7 +37,7 @@ def code(text):
     """The text without its comments and what stands in quotes."""
     return re.sub(r"'(?:\\.|[^'\\\n])[^'\n]{0,3}'", "' '", re.sub(r'"(?:\\.|[^"\\\n])*"', '""', re.sub(r'//.*', '', text)))
 def short(path, text):
-    if path.suffix != '.sn' or path.name == 'learned.sn': return
+    if path.suffix != '.sn': return
     for name in sorted(set(re.findall(r'(?<!\w)[A-Za-z_]\w*', code(text))) - SPELLED):
         for word in re.findall('[A-Z]?[a-z]+', name):
             if word.lower() in SHORT and word not in SPELLED: yield f'{name}: {word.lower()} is not a word, spell it out'
@@ -69,7 +69,7 @@ def unheard(path, text):
 CHOICE = 'compiler/target.sn'
 def tied(path, text):
     if path.suffix != '.sn' or path.parts[0] != 'compiler' or path.parts[1].startswith('x86') or str(path) == CHOICE: return
-    if re.search(r'\bx86\b', re.sub(r'//.*|"[^"\n]*"', '', text)): yield 'names x86, which only its own folder may do'
+    if re.search(r'\bx86\b', re.sub(r'//.*', '', text)): yield 'names x86, which only its own folder may do'
 
 
 # The compiler holds the library as text, file by file.
@@ -96,7 +96,7 @@ RULES = {
 
 
 def files():
-    for top in ('bench', 'compiler', 'docs', 'reference', 'search', 'tests'):
+    for top in ('bench', 'compiler', 'docs', 'reference', 'tests'):
         for p in sorted((ROOT / top).rglob('*')):
             if p.suffix in LINES: yield p.relative_to(ROOT), p.read_text()
 
@@ -109,13 +109,10 @@ def main():
     compiler = ROOT / 'bin/snacc'
     # What the introduction shows is run as well.
     if subprocess.run([sys.executable, ROOT / 'brand/site/check.py', compiler]).returncode: sys.exit(1)
-    with tempfile.TemporaryDirectory() as t:
-        ruined = Path(t) / 'ruined'
-        subprocess.run([sys.executable, ROOT / 'search/contract.py', compiler, ruined], check=True)
-        for name, judged in (('reference', None), ('compiler', compiler), ('compiler with ruined registers', ruined)):
-            print(f'{name}: ', end='', flush=True)
-            env = {**os.environ, 'SNACC': str(judged)} if judged else {k: v for k, v in os.environ.items() if k != 'SNACC'}
-            if subprocess.run([sys.executable, ROOT / 'tests/suite.py'], env=env).returncode: sys.exit(1)
+    for name, judged in (('reference', None), ('compiler', compiler)):
+        print(f'{name}: ', end='', flush=True)
+        env = {**os.environ, 'SNACC': str(judged)} if judged else {k: v for k, v in os.environ.items() if k != 'SNACC'}
+        if subprocess.run([sys.executable, ROOT / 'tests/suite.py'], env=env).returncode: sys.exit(1)
 
 
 if __name__ == '__main__': main()
