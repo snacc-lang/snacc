@@ -61,7 +61,7 @@ def start(program, given=b''):
     return subprocess.run([program], input=given, capture_output=True, timeout=SECONDS)
 def make(compiler, files, library=LIBRARY, more=(), command='build'):
     """The compiler reads the files from its input and writes the program to its output."""
-    return subprocess.run([Path(compiler).resolve(), command, '-', '--library', library, *more], cwd=ROOT, input=bundle(files), capture_output=True, timeout=SECONDS)
+    return subprocess.run([Path(compiler).resolve(), command, '-', *(['--library', library] if library else []), *more], cwd=ROOT, input=bundle(files), capture_output=True, timeout=SECONDS)
 def code(error):
     """The code at the end of a refusal or of a stop."""
     m = re.search(rb'\[([a-z_.]+)\]$', error.partition(b'\n')[0]); return m[1].decode() if m else 'panic' if error.startswith(b'panic: ') else f'nothing it says: {error!r}'
@@ -318,6 +318,23 @@ USED = [('new hello', 0, 'hello is made, start it with: snacc run hello\n'), ('n
     ('use other\nmain := () { other.go() } > two.sn', 0, ''), ('check two.sn', 1, 'two.sn:1:1: there is no file other.sn [use.unknown]\n  1 | use other\n    | ^^^^^^^^^\n'),
     ('own := () -> int { 3 } > std/_linux.sn', 0, ''), ('use std.fs\nmain := (sys: System) { sys.stdout.print("{sys.fs.has("none")}\\n") } > trust.sn', 0, ''), ('run trust.sn', 0, 'False\n'), ('x := 1 > hello/empty.sn', 0, ''), ('run hello/empty.sn', 1, 'hello/empty.sn:1:1: a program starts at its main, and this file has none [name.unknown]\n  1 | x := 1\n    | ^\n'),
     ('run none', 1, 'wrong: none/main.sn: there is no such file, and a program starts there\n'), ('biuld', 2, 'wrong: there is no command biuld, did you mean build?\nsee snacc --help\n'), ('--version', 0, 'snacc 0.1.0\n')]
+REACHES = """use std.io
+use std.process
+use std.testing
+main := (sys: System) -> Result {
+    out := sys.net.host("localhost", 1).connect()?
+    out.write(&sys.process.program("sh")?.capture(&["-c", "ls"])?.stdout.bytes())?
+    for line in io.lines(&out) { sys.stdout.print(line?) }
+    _ = testing.dir([("a", "b")]).list(".")?
+    Ok(())
+}
+"""
+def waiting(compiler):
+    """What a compiler holds is only checked where a program needs it. The same library by its name is checked whole, and the programs are the same."""
+    for files in (sources(), {'main': REACHES}, {'main': GROWS}):
+        held, named = (make(compiler, files, library=l) for l in (None, LIBRARY))
+        if held.returncode or named.returncode: return f'refused: {held.stderr.decode()} {named.stderr.decode()}'
+        if held.stdout != named.stdout: return 'the library that the compiler holds gives another program'
 def whole(compiler):
     """What no single case shows: the compiler compiling itself with the guard, and a long program in little memory."""
     files = sources()
@@ -330,5 +347,5 @@ def whole(compiler):
     def small(p):
         r = subprocess.run(['prlimit', f'--as={64 << 20}', p], capture_output=True, timeout=SECONDS)
         if r.returncode or r.stdout != b'number 2999999\n': return f'ends with {r.returncode}: {r.stderr!r}'
-    done = {'the compiler compiles itself': built(compiler, files, again), 'the compiler compiles itself with guarded memory': built(compiler, files, again, library=GUARDED), 'a long program in 64 MB': built(compiler, {'main': GROWS}, small), 'a wrong place is noticed': placed(compiler), 'every row is read back': scattered(compiler), 'a test says where': tracing(compiler), 'no memory says where': hungry(compiler), 'names on request': symbols(compiler), 'tests cost nothing': unasked(compiler), 'the tests of std': library(compiler), 'the commands': commands(compiler)}
+    done = {'the compiler compiles itself': built(compiler, files, again), 'the compiler compiles itself with guarded memory': built(compiler, files, again, library=GUARDED), 'a long program in 64 MB': built(compiler, {'main': GROWS}, small), 'a wrong place is noticed': placed(compiler), 'every row is read back': scattered(compiler), 'a test says where': tracing(compiler), 'no memory says where': hungry(compiler), 'names on request': symbols(compiler), 'tests cost nothing': unasked(compiler), 'the tests of std': library(compiler), 'the commands': commands(compiler), 'the held library': waiting(compiler)}
     return [f'whole: {n}: {w}' for n, w in done.items() if w], len(done), len(done)
