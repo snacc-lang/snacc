@@ -1,6 +1,6 @@
 # The snacc language
 
-Draft 2. The compiler still reads the scaffold syntax. The implementation in `reference/` follows this text.
+Draft 2. The compiler in `compiler/` is written in it and compiles itself. `reference/` is a second implementation that the suite compares it with.
 
 | File | Answers |
 |---|---|

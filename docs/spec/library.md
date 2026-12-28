@@ -24,7 +24,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `List(T)` | `xs.size()`, `xs.get(i)`, `xs[i]`, `xs.push!(item)`, `xs.pop!() -> Option(T)` |
 | `List(Byte)` | `xs.text() -> Text` |
 
-`xs.get(i)` follows "looking inside": it gives `Option(T)` when `T` is copied and `Option(&T)` when it moves. `t.part(from, to)` runs up to, not including, `to`, and stops the program outside the text.
+`xs.get(i)` follows "looking inside": it gives `Option(T)` when `T` is copied and `Option(&T)` when it moves. `t.part(from, to)` runs up to, not including, `to`, and stops the program outside the text. It copies its bytes, so a small part never keeps a large text in memory.
 
 `bits` works on the 64 bits of an `Int`: `both` (and), `either` (or), `differ` (xor), `flip` (not), `shift_left`, `shift_right`, `add`, `subtract`, `multiply`. Results wrap around. `shift_right` fills with zeros. A shift outside 0 to 63 stops the program.
 

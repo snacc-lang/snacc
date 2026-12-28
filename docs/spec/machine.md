@@ -21,7 +21,7 @@ Vector = (x: Int, y: Int) {
 `==`, `and`, `or`, `not` and `is` are part of the language and not functions.
 
 ## Instructions are library data
-The file `x86` describes each instruction once: its bytes, what it does and its cost. `Int`'s functions are written with them. The compiler has no list of its own, and another processor is another file.
+The file `x86` of the compiler gives each instruction once, by its bytes. Another processor is another file.
 
 ## Rules
 A rule says that one piece of code can replace another. Its parameters are `Int`, `Byte` or `Bool`, and its block holds one arm:
@@ -31,5 +31,6 @@ rule (a: Int) { bits.multiply(a, 8) => bits.shift_left(a, 3) }
 ```
 
 - **A rule is a claim, and the claim is checked.** The build proves both sides equal for every input and refuses the rule otherwise. If one side stops the program, the other has to stop it the same way.
-- What the search learns is written as ordinary rules in `learned.sn`, where you can read, compare and delete them.
+- A rule replaces what has the shape of its left side. Every value it stands for but the first has to be a name or a number, so the order in which things happen stays the same. Rules about `and`, `or` and `not` are proved but replace nothing yet.
+- The search has rules of its own about machine code. A solver proves each of them, and they stand in `learned.sn` of the compiler.
 - A rule changes size and speed, never what a program does.

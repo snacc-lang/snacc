@@ -127,6 +127,27 @@ def proofs(compiler):
         if said and (said not in why or '[rule.wrong]' not in why): return f'{rule}: ends with {r.returncode}: {why}, not with {said!r}'
 
 
+def applied(compiler):
+    """A rule that fits changes the program, one that would change the order of what is seen does not, and neither changes what it says."""
+    text = '''shout = (system: &System, n: Int) -> Int { system.out.print("{n} "), n }
+main = (system: System) {
+    a = 5
+    b = 7
+    system.out.print("{BODY}\\n")
+}
+'''
+    for rule, body, fits, said in (('rule (a: Int) { bits.multiply(a, 8) => bits.shift_left(a, 3) }', 'bits.multiply(shout(&system, a), 8)', True, b'5 40\n'),
+            ('rule (a: Int, b: Int) { bits.subtract(bits.add(a, b), b) => a }', 'bits.subtract(bits.add(a, b), b)', True, b'5\n'),
+            ('rule (a: Int, b: Int) { bits.subtract(bits.add(a, b), b) => a }', 'bits.subtract(bits.add(a, b), a)', False, b'7\n'),
+            ('rule (a: Int, b: Int) { bits.add(a, b) => bits.add(b, a) }', 'bits.add(shout(&system, a), shout(&system, b))', False, b'5 7 12\n')):
+        got = [start(compiler, bundle({'main': r + '\n' + text.replace('BODY', body)})) for r in (rule, '')]
+        if any(g.returncode for g in got): return f'{rule}: {got[0].stderr.decode()}{got[1].stderr.decode()}'
+        if (got[0].stdout != got[1].stdout) != fits: return f'{rule} on {body}: should {"" if fits else "not "}apply'
+        def printed_by(p): r = start(p); return None if r.stdout == said else f'prints {r.stdout!r}, not {said!r}'
+        wrong = built(compiler, {'main': rule + '\n' + text.replace('BODY', body)}, printed_by)
+        if wrong: return f'{rule} on {body}: {wrong}'
+
+
 def whole(compiler):
     """What no single case shows: the compiler compiling itself with the guard, and a long program in little memory."""
     files = {p.stem: p.read_text() for p in (ROOT / 'compiler').glob('*.sn') if p.stem != 'core'}
@@ -139,5 +160,5 @@ def whole(compiler):
     def small(p):
         r = subprocess.run(['prlimit', f'--as={64 << 20}', p], capture_output=True, timeout=SECONDS)
         if r.returncode or r.stdout != b'number 2999999\n': return f'ends with {r.returncode}: {r.stderr!r}'
-    done = {'the compiler compiles itself': built(compiler, files, again), 'the compiler compiles itself with guarded memory': built(compiler, files, again, core=GUARDED), 'a long program in 64 MB': built(compiler, {'main': GROWS}, small), 'rules are proved': proofs(compiler)}
+    done = {'the compiler compiles itself': built(compiler, files, again), 'the compiler compiles itself with guarded memory': built(compiler, files, again, core=GUARDED), 'a long program in 64 MB': built(compiler, {'main': GROWS}, small), 'rules are proved': proofs(compiler), 'rules are applied': applied(compiler)}
     return [f'whole: {n}: {w}' for n, w in done.items() if w], len(done), len(done)

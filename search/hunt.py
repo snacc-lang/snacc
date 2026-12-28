@@ -4,7 +4,7 @@ from itertools import product
 import random
 import z3
 import machine as m
-from machine import A, C, SP, BP, S, H, F, CTL, LOG, TOP, FOUR, ONE
+from machine import A, C, SP, BP, S, F, O, CTL, LOG, TOP, USED, FOUR, ONE
 
 ANY, BYTE, ZERO, SAME = range(4)
 
@@ -12,7 +12,7 @@ ANY, BYTE, ZERO, SAME = range(4)
 @dataclass(frozen=True)
 class Kind:
     code: tuple         # machine instructions, only the last one takes the value
-    takes: str          # what the value is: '', imm, wide, frame, abs, drop, jump
+    takes: str          # what the value is: '', imm, off (may be negative), wide, frame, abs, drop, reserve, jump
     live: frozenset     # what later code may still read: a, c, f
 
     @property
@@ -43,8 +43,9 @@ def values(kinds, guards, rng):
         if g == SAME: v = out[-1]
         elif g == ZERO: v = 0
         elif k.takes == 'frame': v = (rng.choice([-8 * rng.randint(1, 16), 8 * rng.randint(2, 15)]) if short else -8 * rng.randint(17, 28)) & m.M
-        elif k.takes == 'drop': v = 8 * rng.randint(1, 15) if short else 8 * rng.randint(16, 90)
+        elif k.takes in ('drop', 'reserve'): v = 8 * rng.randint(1, 15) if short else 8 * rng.randint(16, 90)
         elif k.takes == 'wide': v = rng.getrandbits(64)
+        elif k.takes == 'off': v = (rng.choice([-8, 1, 8, 16, 24, 40, 64, -16]) if short else rng.choice([-4096, 136, 256, 1024, 40000])) & m.M
         elif short: v = rng.choice([1, 2, 3, 8, 63, 64, 127, rng.randint(0, 127)])
         else: v = rng.choice([rng.randint(128, 2**31 - 1), 2**31 - 1, 0x401000 + rng.randint(0, 4096)])
         out.append(v)
@@ -54,7 +55,7 @@ def values(kinds, guards, rng):
 def begin(rng):
     word = lambda: rng.choice([rng.getrandbits(64), rng.getrandbits(31), rng.randint(0, 200), m.M - rng.randint(0, 200)])
     sp = 0x7FFF00000000 + 8 * rng.randint(0, 999)
-    return [word(), word(), sp, sp + 8 * 40, None, None, (word(), word()), None, (), 0]
+    return [word(), word(), sp, sp + 8 * 40, None, (word(), word()), None, None, (), 0, ()]
 
 
 def returned(s): return s[CTL] is not None and isinstance(s[CTL][0], str)
@@ -71,6 +72,9 @@ def written(M):
     while M: yield M[1]; M = M[0]
 
 
+FLAGS = ('e', 'l', 'b')
+
+
 def same(x, y, live):
     """Concrete states agree on everything later code can see."""
     if x[CTL] != y[CTL] or x[LOG] != y[LOG]: return False
@@ -79,50 +83,57 @@ def same(x, y, live):
     if not ret and x[SP] != y[SP]: return False
     if 'c' in live and x[C] != y[C]: return False
     if 'f' in live:
-        if x[F] is None or y[F] is None: return False
-        if any(m.test(m.Ints, cc, x[F]) != m.test(m.Ints, cc, y[F]) for cc in ('e', 'l')): return False
+        # What the old code left unknown nobody can rely on.
+        if x[F] is None and x[O] is None: return False
+        if x[F] is not None and (y[F] is None or any(m.test(m.Ints, cc, x) != m.test(m.Ints, cc, y) for cc in FLAGS)): return False
+        if x[O] is not None and x[O] != y[O]: return False
     floor = x[BP] if ret else x[SP]
-    for a in {*written(x[S]), *written(y[S])}:
-        if a >= floor and m.Ints.fill(x[S], a) != m.Ints.fill(y[S], a): return False
-    if x[H] is not y[H]:
-        for a in {a + i & m.M for M in (x[H], y[H]) for a in written(M) for i in range(8)}:
-            if m.Ints.byte(x[H], a) != m.Ints.byte(y[H], a): return False
-    return True
+    return all(m.Ints.load(x[S], a) == m.Ints.load(y[S], a) for a in {*written(x[S]), *written(y[S])} if a >= floor or a < floor - BELOW)
+
+
+BELOW = 4096        # how far under the stack a window may have written. Nothing else lives there.
 
 
 def prove(kinds, guards, old, new, live):
     B = lambda n: z3.BitVec(n, 64)
     sp, bp = B('sp'), B('bp')
-    begin = [B('a'), B('c'), sp, bp, z3.Array('S', z3.BitVecSort(64), z3.BitVecSort(64)),
-             z3.Array('H', z3.BitVecSort(64), z3.BitVecSort(8)), (B('f'), B('g')), None, (), 0]
-    vals, pre = [], [sp & 7 == 0, bp & 7 == 0, z3.UGE(sp, 1 << 33), z3.ULE(sp, bp), z3.ULE(bp, 1 << 47)]
-    pops = sum(i.op == 'pop' for i in old)
+    begin = [B('a'), B('c'), sp, bp, z3.Array('S', z3.BitVecSort(64), z3.BitVecSort(64)), (B('f'), B('g')), None, None, (), 0, ()]
+    vals, pre = [], [sp & 7 == 0, bp & 7 == 0, z3.UGE(sp, 1 << 33), z3.ULE(sp, bp), z3.ULE(bp, 1 << 47), z3.ULE(bp - sp, 1 << 40)]
+    pops = sum(i.op in ('pop', 'popm') for i in old)
     for n, (k, g) in enumerate(zip(kinds, guards)):
         v = B(f'v{n}'); vals.append(v)
         if g == BYTE: pre.append(v == m.Terms.sext(v, 8))
         if g == ZERO: pre.append(v == 0)
         if g == SAME: pre.append(v == vals[-2])
         if k.takes in ('imm', 'abs'): pre += [v >= 0, v < 1 << 31]
-        if k.takes == 'drop': pre += [v >= 8, v < 1 << 20, v & 7 == 0]
+        if k.takes == 'off': pre.append(v == m.Terms.sext(v, 32))
+        if k.takes in ('drop', 'reserve'): pre += [v >= 8, v < 1 << 20, v & 7 == 0]
         if k.takes == 'frame':
             # Locals and parameters lie above every temporary the window touches.
             pre += [v == m.Terms.sext(v, 32), v & 7 == 0, z3.UGE(bp + v, sp + 8 * pops), z3.ULE(bp + v, 1 << 48)]
     x, y = run(m.Terms, begin, old, vals), run(m.Terms, begin, new, vals)
     if x is None or y is None or (x[CTL] is None) != (y[CTL] is None) or len(x[LOG]) != len(y[LOG]): return False
     ret = returned(x)
-    goal = [p == q for a, b in zip(x[LOG], y[LOG]) for p, q in zip(a, b)]
+    # What the old code does is known to be right: whole words are aligned, and no pointer goes under the stack.
+    for addr, whole, low in x[USED]:
+        if whole: pre.append(addr & 7 == 0)
+        if low is not None: pre.append(z3.Or(z3.UGE(addr, low), z3.ULT(addr, sp - BELOW)))
+    goal = [addr & 7 == 0 for addr, whole, _ in y[USED] if whole]
+    goal += [p == q for a, b in zip(x[LOG], y[LOG]) for p, q in zip(a, b)]
     if x[CTL] is not None:
         if x[CTL][1] != y[CTL][1] or ret != returned(y): return False
         if not ret: goal.append(z3.BoolVal(True) if x[CTL][0] is True and y[CTL][0] is True else x[CTL][0] == y[CTL][0])
     if 'a' in live or ret: goal.append(x[A] == y[A])
     if 'c' in live: goal.append(x[C] == y[C])
     if 'f' in live:
-        if x[F] is None or y[F] is None: return False
-        goal += [m.test(m.Terms, cc, x[F]) == m.test(m.Terms, cc, y[F]) for cc in ('e', 'l')]
+        if x[F] is None and x[O] is None or x[F] is not None and y[F] is None or x[O] is not None and y[O] is None: return False
+        if x[F] is not None: goal += [m.test(m.Terms, cc, x) == m.test(m.Terms, cc, y) for cc in FLAGS]
+        if x[O] is not None: goal.append(x[O] == y[O])
     if not ret: goal.append(x[SP] == y[SP])
     k = B('k')
-    pre += [k & 7 == 0, z3.UGE(k, bp if ret else x[SP]), z3.ULE(k, 1 << 48)]
-    goal += [z3.Select(x[S], k) == z3.Select(y[S], k), z3.Select(x[H], B('j')) == z3.Select(y[H], B('j'))]
+    floor = bp if ret else x[SP]
+    pre += [k & 7 == 0, z3.Or(z3.UGE(k, floor), z3.ULT(k, sp - BELOW))]
+    goal.append(z3.Select(x[S], k) == z3.Select(y[S], k))
     solver = z3.Solver(); solver.set('timeout', 4000)
     solver.add(*pre, z3.Not(z3.And(*goal)))
     return solver.check() == z3.unsat
@@ -161,14 +172,14 @@ def hunt(job):
     old, live = bind(kinds), kinds[-1].live
     if halts: live = frozenset(live | {'a'}) if kinds[-1].code[-1].op == 'ret' else live
     budget = cost(old)
-    ops = {i.op for i in old} | {'mov', 'zero', 'test', 'cmp', 'push', 'pop'}
+    ops = {i.op for i in old} | {'mov', 'zero', 'test', 'cmp', 'push', 'pop', 'popm', 'lea', 'store'}
     if ops & {'set'}: ops |= {'j'}
     if 'loadb' not in ops: ops -= {'loadb'}
     choice = []
     for n, k in enumerate(kinds):
         c = [ANY]
-        if k.takes in ('imm', 'frame', 'drop'): c.append(BYTE)
-        if k.takes == 'imm': c.append(ZERO)
+        if k.takes in ('imm', 'off', 'frame', 'drop', 'reserve'): c.append(BYTE)
+        if k.takes in ('imm', 'off'): c.append(ZERO)
         if n and k.takes in ('frame', 'abs') and kinds[n - 1].takes == k.takes: c.append(SAME)
         choice.append(c)
     finds, bars = [], {}
