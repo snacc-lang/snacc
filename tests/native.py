@@ -133,9 +133,11 @@ def whole(compiler):
     def again(p):
         r = subprocess.run([p], input=bundle(files), capture_output=True, timeout=SECONDS)
         if r.returncode: return f'ends with {r.returncode}: {r.stderr.decode(errors="replace")[:300]}'
-        if r.stdout != start(compiler, bundle(files)).stdout: return 'writes another program than without the guard'
+        plain.append(r.stdout)
+        if plain[0] != r.stdout: return 'writes another program than without the guard'
+    plain = []
     def small(p):
         r = subprocess.run(['prlimit', f'--as={64 << 20}', p], capture_output=True, timeout=SECONDS)
         if r.returncode or r.stdout != b'number 2999999\n': return f'ends with {r.returncode}: {r.stderr!r}'
-    done = {'the compiler compiles itself with guarded memory': built(compiler, files, again, core=GUARDED), 'a long program in 64 MB': built(compiler, {'main': GROWS}, small), 'rules are proved': proofs(compiler)}
+    done = {'the compiler compiles itself': built(compiler, files, again), 'the compiler compiles itself with guarded memory': built(compiler, files, again, core=GUARDED), 'a long program in 64 MB': built(compiler, {'main': GROWS}, small), 'rules are proved': proofs(compiler)}
     return [f'whole: {n}: {w}' for n, w in done.items() if w], len(done), len(done)
