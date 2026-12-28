@@ -51,8 +51,9 @@ class Places:
         return Place(got, p.root, p.path + (e.name,), p.can, p.through, p.given)
     def part_type(self, t, name):
         t = plain(t)
-        if t == Named(SYSTEM): return {'out': Named(OUTPUT), 'error': Named(OUTPUT), 'input': Named(INPUT), '_start': Int}.get(name)
+        if t == Named(SYSTEM): return {'out': Named(OUTPUT), 'error': Named(OUTPUT), 'input': Named(INPUT), 'files': Named(FILES), '_start': Int}.get(name)
         if t in (Named(OUTPUT), Named(INPUT)): return {'_file': Int}.get(name)
+        if t == Named(FILES): return {'_from': Int}.get(name)
         if isinstance(t, Group): return dict(zip(t.names, t.types)).get(name)
         if isinstance(t, Named) and t.decl.home:
             t.decl.home.fill(t.decl)

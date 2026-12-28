@@ -1,5 +1,5 @@
 """Runs the snacc suite. Cases are described in tests/README.md. The judge is reference/ until the compiler can take over."""
-import os, re, resource, sys, time
+import contextlib, os, re, resource, sys, tempfile, time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -70,7 +70,8 @@ def judge(c):
         if got is not True: return f'{e}: is not {a}'
     if c.prints is not None and not c.asked:
         out = []
-        try: code = one('main', [run.System(out.append, out.append, lambda: b'', [a.encode() for a in c.given])])
+        try:
+            with tempfile.TemporaryDirectory(dir='/dev/shm') as t, contextlib.chdir(t): code = one('main', [run.System(out.append, out.append, lambda: b'', [a.encode() for a in c.given])])
         except run.Exit as e: code = e.code
         except run.Stop as s: return f'main stops with {s}'
         if b''.join(out) != c.prints: return f'prints {b"".join(out)!r}, not {c.prints!r}'

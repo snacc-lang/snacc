@@ -45,7 +45,7 @@ def is_(d): return Named(d)
 
 INT, BYTE, TEXT = (Decl(n, []) for n in ('Int', 'Byte', 'Text'))
 LIST, SHARED = Decl('List', [('T', None)]), Decl('Shared', [('T', None)])
-OUTPUT, INPUT, SYSTEM = Decl('Output', []), Decl('Input', []), Decl('System', [], shape='record')
+OUTPUT, INPUT, FILES, SYSTEM = Decl('Output', []), Decl('Input', []), Decl('Files', []), Decl('System', [], shape='record')
 Int, Byte, Text, UNIT, NEVER = is_(INT), is_(BYTE), is_(TEXT), Group((), ()), Never()
 NOWHERE = Decl('Never', [])
 # What core defines besides types.

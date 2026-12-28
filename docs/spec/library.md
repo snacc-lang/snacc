@@ -33,3 +33,25 @@ These names come from `core`, which every file can see. Nothing else is there be
 `bits` works on the 64 bits of an `Int`: `both` (and), `either` (or), `differ` (xor), `flip` (not), `shift_left`, `shift_right`, `add`, `subtract`, `multiply`. Results wrap around. `shift_right` fills with zeros. A shift outside 0 to 63 stops the program.
 
 `System` has `out` and `error`, each with `print(text: Text)` and `write(bytes: &List(Byte))`, and `input` with `read() -> List(Byte)`. `arguments() -> List(Text)` is what follows the name of the program where it was started, and `clock()` counts nanoseconds from some moment before: only the difference of two means something.
+
+## Files
+`system.files` reaches files by their path, from the folder where the program was started or from the root:
+
+| Function | Gives |
+|---|---|
+| `read(path)` | `Result(List(Byte), Fault)` |
+| `write(path, bytes: &List(Byte))`, which makes the file or replaces what it held | `Result((), Fault)` |
+| `list(path)`, sorted by name | `Result(List((name: Text, folder: Bool)), Fault)` |
+| `make_program(path)`, so that the file can be started | `Result((), Fault)` |
+
+A `Fault` says why it did not work: `path`, `is_missing()`, `is_denied()`, and `text()` for people. Nothing here stops the program.
+
+```
+settings = (system: &System) -> Result(Text, Fault) {
+    system.files.read("settings") is {
+        Ok(bytes) => Ok(bytes.text())
+        Err(fault) and fault.is_missing() => Ok("")
+        Err(fault) => Err(fault)
+    }
+}
+```

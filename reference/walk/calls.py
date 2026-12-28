@@ -2,7 +2,7 @@
 import check
 from .built import BUILT, copy, pop, push, replace
 from .scope import Scope
-from .system import Input, Output, System
+from .system import Files, Input, Output, System
 from .values import *
 
 
@@ -36,8 +36,9 @@ class Calls:
         args = [a if isinstance(a, tuple) else ('', a) for a in args]; inner = at(v)
         if isinstance(inner, System): return inner.do(name)
         if isinstance(inner, Output): return inner.do(name, at(args[0][1]))
+        if isinstance(inner, Files): return inner.do(name, *[at(a) for _, a in sorted(args, key=lambda a: a[0] == 'bytes')])
         if isinstance(inner, Input): return [Byte(b) for b in inner.read()]
-        if isinstance(inner, Kind) and inner.decl.home is not check.CORE:
+        if isinstance(inner, Kind) and (inner.decl.home is not check.CORE or inner.decl is check.FAULT):
             f = self.own(inner.decl, name); how = f.node.params[0].how
             if how == '&var': me = v if isinstance(v, Cell) else Cell(lambda: v, None)
             else: me = inner

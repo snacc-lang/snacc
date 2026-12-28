@@ -13,6 +13,22 @@ Option(T) = Some(T) | None
 Result(T, E) = Ok(T) | Err(E)
 Ordered = interface { less: (&self, &Self) -> Bool }
 Show = interface { text: (&self) -> Text }
+Fault = (path: Text, _number: Int) {
+    is_missing = (&self) -> Bool { self._number == 2 }
+    is_denied = (&self) -> Bool { self._number == 1 or self._number == 13 }
+    text = (&self) -> Text {
+        why = self._number is {
+            1 | 13 => "this is not allowed"
+            2 => "there is no such file"
+            20 => "a part of this path is not a folder"
+            21 => "this is a folder"
+            22 => "this cannot be a path"
+            28 => "there is no room left"
+            n => "the system answers with {n}"
+        }
+        "{self.path}: {why}"
+    }
+}
 '''
 
 
@@ -222,6 +238,7 @@ class File:
 CORE = None
 CORE = File('core', syntax.parse(PRELUDE), None, None)
 for d in CORE.kinds.values(): CORE.fill(d)
+FAULT = CORE.kinds['Fault']
 
 
 @contextmanager

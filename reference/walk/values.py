@@ -38,6 +38,7 @@ def cell(v): return v.get() if isinstance(v, Cell) else v
 
 UNIT = Group((), [])
 OPTION, RESULT = check.CORE.kinds['Option'], check.CORE.kinds['Result']
+ok, err = (lambda v: Kind('Ok', RESULT, [v], ('',))), (lambda path, number: Kind('Err', RESULT, [Kind('Fault', check.FAULT, [path, number], ('path', '_number'))], ('',)))
 NONE, some = Kind('None', OPTION), lambda v: Kind('Some', OPTION, [v], ('',))
 
 

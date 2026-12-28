@@ -125,7 +125,8 @@ def answers(program, c, equal, stops):
         if r.returncode != 101: return f'{c.asks[i][0]}: ends with {r.returncode}, should stop with {c.asks[i][2]}'
         if code(r.stderr) != c.asks[i][2]: return f'{c.asks[i][0]}: stops with {r.stderr!r}, not {c.asks[i][2]}'
 def printed(program, c):
-    r = subprocess.run([program, *c.given], input=b'', stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=SECONDS)    # both outputs, in the order they were written
+    with tempfile.TemporaryDirectory(dir='/dev/shm') as t:    # an empty folder, for programs that write files
+        r = subprocess.run([program, *c.given], input=b'', stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=SECONDS, cwd=t)    # both outputs, in the order they were written
     if r.stdout != c.prints: return f'prints {r.stdout!r}, not {c.prints!r}'
     if r.returncode != c.code: return f'exits with {r.returncode}, not {c.code}'
 
