@@ -35,6 +35,7 @@ A refused program does not run. Each message names the place, what is wrong and 
 | `type.count` | the number of type parameters is wrong |
 | `type.interface` | the type does not fit the interface, or an interface that speaks of `Self` is used with `any` |
 | `type.equal` | the type cannot be compared |
+| `type.copy` | the value cannot be copied, or become an `any`: it has a `&var` inside, or its type parameter is not bound by an interface with `copy` |
 | `part.unknown` | the value has no such part or function |
 | `call.count` | a value is missing or too many are given |
 | `call.name` | no parameter has this name |

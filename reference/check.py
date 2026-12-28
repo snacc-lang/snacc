@@ -10,6 +10,7 @@ PRELUDE = '''
 Bool = True | False
 Option(T) = Some(T) | None
 Result(T, E) = Ok(T) | Err(E)
+Copy = interface { copy: (&self) -> Self }
 Ordered = interface { less: (&self, &Self) -> Bool }
 Show = interface { text: (&self) -> Text }
 '''
@@ -77,12 +78,17 @@ class File:
         if d.shape == 'interface' and not bare: raise Refused('type.mismatch', f'{name} is an interface; write any {name}', n.at)
         return Named(d, args)
 
+    def wish(self, body, d, by, at):
+        """What a type asks of its type parameters, asked where a value of it is made."""
+        for name, bound in d.node.of:
+            if bound: body.later(by[name], self.kind(bound), at)
     def bounds(self, of, at):
         out = {}
         for name, bound in of:
             if name in out or self.kind(name) or self.owner(name): raise Refused('name.twice', f'{name} is already defined', at)
             d = bound and self.kind(bound)
             if bound and (not d or d.node is None or d.node.kind != 'interface'): raise Refused('name.unknown', f'{bound} is not an interface here', at)
+            if d: d.home.fill(d)
             out[name] = Rigid(name, d)
         return out
 

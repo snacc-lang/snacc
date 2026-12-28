@@ -50,7 +50,8 @@ class Calls:
         second = (self.module(e.of.of) if e.of.kind == 'part' else self.file).kind(name)
         if second and second.shape == 'alias' and second.members['='].args: self.agree(t, second.members['='], e)
         if isinstance(want, Named) and want.decl is d: self.same(t, want) if not holds(want, lambda x: isinstance(x, Any)) else [self.same(a, b) for a, b in zip(t.args, want.args)]
-        return t, self.arguments(names, [replace(x, by) for x in types], e.items, e)
+        lent = self.arguments(names, [replace(x, by) for x in types], e.items, e); d.home.wish(self, d, by, e); self.settle()
+        return t, lent
 
     def _shared(self, e):
         if len(e.items) != 1: self.refuse('call.count', 'Shared takes one value', e)
@@ -104,7 +105,9 @@ class Calls:
 
     def dot(self, e, f, want):
         p = self.place(f.of); t = plain(p.type)
-        if f.name == 'copy' and not e.items: self.access(p, 'read', f); return bare(t), list(p.lent) if keeps(bare(t)) else []
+        if f.name == 'copy' and not e.items:
+            if single(bare(t)): self.refuse('type.copy', f'{show(bare(t))} cannot be copied: {why_single(bare(t))}', f)
+            self.access(p, 'read', f); return bare(t), list(p.lent) if keeps(bare(t)) else []
         q = self.follow(p); t = plain(q.type); part = self.part_type(t, f.name)
         if part:
             if not isinstance(plain(part), Fun): self.refuse('call.function', f'{f.name} is not a function', e)

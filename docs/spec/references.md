@@ -34,7 +34,7 @@ A function whose first parameter is a `&var` ends in `!`, with or without a dot.
 - `:=` on a name holding a `&var` changes what it points at.
 - `&var x` needs `x` to be a `var`, or a `&var` itself.
 - A `&var` used again is lent on: until the new one is gone, the old one rests.
-- References can be kept in names, parts and lists, and returned. A value with a `&var` inside has one owner, like a list: a second name for it takes it over.
+- References can be kept in names, parts and lists, and returned. A value with a `&var` inside has one owner, like a list: a second name for it takes it over, and it cannot be copied or become an `any`.
 
 ## Looking inside
 `=` takes a value, also with a pattern on its left: `Pair(a, b) = pair` takes the pair apart. `is` and `loop` only look. When they look inside something that stays where it is, a part that would move becomes a reference to that part. Copied parts are copied. Looking inside `&var x` gives a `&var` reference to every part, so `loop x in &var xs { x := x + 1 }` changes the items. A `&var` found inside is lent on, as with `h.part`: the value it came from rests until the new name is gone. Behind a `&` or in a `Shared` it only reads.

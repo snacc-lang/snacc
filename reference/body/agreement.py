@@ -21,7 +21,11 @@ class Agreement:
     def agree(self, have, want, at):
         have, want = plain(have), plain(want)
         if isinstance(have, Never): return want
-        if isinstance(want, Any) and not isinstance(have, Var) and not (isinstance(have, Any) and have.decl is want.decl): self.can_be_any(want.decl, at); self.fits_interface(have, want.decl, want.args, at); return want
+        if isinstance(want, Any) and not isinstance(have, Var) and not (isinstance(have, Any) and have.decl is want.decl): 
+            self.can_be_any(want.decl, at); self.fits_interface(have, want.decl, want.args, at)
+            # An `any` can be copied, and nobody sees any more what is in it.
+            if single(have): self.refuse('type.copy', f'{show(have)} cannot be any {want.decl.name}, which can be copied: {why_single(have)}', at)
+            return want
         if isinstance(have, Ref) and isinstance(want, Ref) and have.var and not want.var: have = Ref(False, have.of)
         if self.same(have, want): return want
         hint = '; write &' if isinstance(want, Ref) and not isinstance(have, Ref) else ''
@@ -38,7 +42,10 @@ class Agreement:
         by = {n: a for (n, _), a in zip(decl.of, args)}; by['Self'] = t
         if isinstance(t, (Rigid, Any)) and (t.bound if isinstance(t, Rigid) else t.decl) is decl: return
         for name, m in decl.members.items():
-            have = self.member(t, name)
+            if name == 'copy' and m.how == '&' and not m.type.params:
+                if not single(t) and self.same(Fun((), t), replace(m.type, by)): continue
+                have = None
+            else: have = self.member(t, name)
             if not have or have.how != m.how or have.of or not self.same(have.type, replace(m.type, by)): self.refuse('type.interface', f'{show(t)} does not fit {decl.name}: it needs {name}: {show(replace(m.type, by))}', at)
 
     def member(self, t, name):
@@ -70,6 +77,9 @@ class Agreement:
             if bound: self.later(by[n], home.kind(bound), at)
         return replace(t, by)
     def later(self, var, decl, at): self.wants = getattr(self, 'wants', []); self.wants.append((var, decl, at))
-    def settle(self):
-        for v, d, at in getattr(self, 'wants', []): self.fits_interface(v, d, (), at)
-        self.wants = []
+    def settle(self, last=False):
+        """Checks the bounds whose types are known by now. At the end of a body that has to be all of them."""
+        now, self.wants = getattr(self, 'wants', []), []
+        for v, d, at in now:
+            if isinstance(plain(v), Var) and not last: self.wants.append((v, d, at))
+            else: self.fits_interface(v, d, (), at)

@@ -26,6 +26,7 @@ class Body(Agreement, Lending, Places, Values, Operators, Calls, Patterns, Cover
         if holds(t, lambda x: isinstance(x, Var)): self.refuse('type.unclear', 'say what type this is', at)
         return t
     def finish(self):
+        self.settle(last=True)
         for t, at in self.asked: self.settled(t, at)
 
     def function(self, f, t, at):
