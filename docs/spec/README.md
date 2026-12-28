@@ -12,6 +12,7 @@ The compiler in `compiler/` is written in it and compiles itself.
 | [errors](errors.md) | What can fail: `Result`, `?`, saying more, `main` |
 | [functions](functions.md) | Functions, calls, `!`, surrounding names, the outside world |
 | [compile](compile.md) | `@`: what is worked out while compiling |
+| [reflection](reflection.md) | `T is`, `T.variants`: generic code that asks what a type is |
 | [references](references.md) | Moving, copying, `&`, `&var`, `Rc` |
 | [testing](testing.md) | `test`, asserts, what a failed one says |
 | [modules](modules.md) | Files, packages, conventions, the shape of the standard library |

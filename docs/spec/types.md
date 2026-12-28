@@ -120,7 +120,8 @@ sum := (one: &Area, other: &Area) -> int { one.area() + other.area() }
 Without a bound a function can move, keep, copy and point at a `T`, and nothing more: `twice(T) := (x: &T) -> (T, T) { (x.copy(), x.copy()) }`. A bound says what else it can do, and `+` joins several:
 
 ```
-largest(T: Ord + Show) := (a: T, b: T) -> str { a < b => b.str(), a.str() }
+Sized := interface { size: (&self) -> int }
+largest(T: Ord + Sized) := (a: T, b: T) -> int { a < b => b.size(), a.size() }
 ```
 
 What is bound by `Integer` has the operators of integers too, with literals up to 127:

@@ -14,7 +14,6 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `Eq` | interface without functions: every type that `==` can compare fits it |
 | `Enum` | interface without functions: every type of variants fits it |
 | `Integer` | interface without functions: every type of [integers](values.md#integers) fits it, and what is bound by it counts and compares like one |
-| `Show` | interface: `str: (&self) -> str` |
 | `Error` | interface: `str: (&self) -> str` |
 | `Never` | what a function gives that does not come back |
 | `exit(code: int) -> Never` | ends the program with a code from 0 to 255 |
@@ -23,15 +22,25 @@ These names come from `core`, which every file can see. Nothing else is there be
 
 | On | Functions |
 |---|---|
-| every type | `x.copy()`, unless it has a [`drop!`](types.md#owning-something) |
+| every type | `x.str()`, see [below](#every-value-as-a-string), and `x.copy()`, unless it has a [`drop!`](types.md#owning-something) |
 | `Rc(T)` | `s.value()`, a `&T` |
 | every integer | `n.str()`, `n.less(&m)`, and on the type `u16.from(n)`, `u16.truncate(n)`, `u16.least()`, `u16.most()` |
 | `bool` | `b.str()` |
 | `Option(T)`, `Result(T, E)` | [`or`, `map`, `map_err`, `context`, `ok`, `ok_or`](errors.md#handling-one) |
-| `str` | `t.str()`, `t.len()` in bytes, `t.get(i) -> Option(u8)`, `t[i]`, `t.slice(from, to)`, `t.bytes() -> List(u8)`, `t.less(&u)` byte by byte |
+| `str` | `t.str()`, `t.len()` in bytes, `t.get(i) -> Option(u8)`, `t[i]`, `t.slice(from, to)`, `t.bytes() -> List(u8)`, `t.less(&u)` byte by byte, and on the type `str.from(&bytes)` |
 | `List(T)` | `xs.len()`, `xs.get(i)`, `xs[i]`, `xs.push!(item)`, `xs.pop!() -> Option(T)`, `xs.swap!(one, other)`, `xs.pushed(item) -> List(T)`, which takes the list and gives it back one longer |
-| `List(u8)` | `xs.str() -> str` |
 
+## Every value as a string
+Every value has `str`, and can stand in a string: `"{config}"`. That only looks at it. A type says how it looks with a `str` of its own. Any other is shown as it would be written in a program, with all of its fields:
+
+```
+Task := (id: int, title: str, tags: List(str))
+line := (task: &Task) -> str { "{task}" }  // Task(id = 1, title = "tea", tags = ["home"])
+```
+
+A string on its own has no quotes, and one inside of something else does. So any value can be the error of a `Result`, and `Error` is what all of them fit. Bytes are a list of numbers and look like one: `str.from(&bytes)` makes a string of them.
+
+## When it stops
 A program that panics says why, and then where, on the standard error output:
 
 ```grammar

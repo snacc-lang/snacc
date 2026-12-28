@@ -91,16 +91,17 @@ place       = name ("." name | "[" expr "]")*
 expr        = "return" expr? | "break" | "continue" | either
 either      = both ("or" both)* | both ("and" both)*
 both        = "not" both | compare
-compare     = range (("==" | "!=" | "<" | "<=" | ">" | ">=") range)? | range "is" (pattern | cases)
+compare     = (name ".")* Name "is" (type | kinds) | range (("==" | "!=" | "<" | "<=" | ">" | ">=") range)? | range "is" (pattern | cases)
 cases       = "{" (pattern ("and" either)? "=>" result),* "}"
+kinds       = "{" ((type | "_") ("and" either)? "=>" result),* "}"
 result      = place "=" expr | expr
 range       = sum (".." sum)?
 sum         = product (("+" | "-" | "+%" | "-%") product)*
 product     = prefix (("*" | "*%" | "/") prefix)* | prefix "%" prefix
-prefix      = ("-" | "&" "var"?) prefix | postfix
-postfix     = atom ("." (name | word | Name) | "[" expr "]" | tuple | "?")*
+prefix      = ("-" | "@" | "&" "var"?) prefix | postfix
+postfix     = atom ("." (name | word | Name) | "." "@" name | "[" expr "]" | tuple | "?")*
 atom        = number | character | string | "use" string | name | Name | tuple | block | list | function
-tuple       = "(" ((name "=")? expr),* ")"
+tuple       = "(" ((name "=")? expr | for),* ")"
 list        = "[" expr,* "]"
 function    = params ("->" type)? block
 params      = "(" ("&"? "var"? "self" | name ":" type ("=" expr)?),* ")"
