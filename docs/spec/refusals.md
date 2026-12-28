@@ -58,6 +58,10 @@ A reason on a line that is already shown is one more mark below it. The compiler
 | `pattern.may_fail` | the pattern may not fit and there is no `else` |
 | `match.missing` | a case is not covered |
 | `match.never` | a match or an `else` can never be reached |
+| `compile.late` | what stands behind an `@` uses something that is only known when the program runs |
+| `compile.failed` | it panics, never ends, or takes too much memory |
+| `compile.circle` | it is needed to work itself out |
+| `compile.kept` | what came out cannot stand in a program |
 | `arm.nowhere` | an arm gives a value in a block that has none |
 | `block.value` | no value is given when no arm holds |
 | `line.unused` | a value is not used |

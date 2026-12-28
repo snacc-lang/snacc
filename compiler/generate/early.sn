@@ -1,0 +1,168 @@
+use check
+use form.read
+use generate
+use generate.frame
+use generate.jobs
+use generate.kept
+use generate.owners
+use generate.sites
+use generate.values
+use refusal
+use run
+use run.memory
+use std.maps
+use std.strings
+use step
+use target
+use tree
+use types
+
+// What stands behind an `@` is worked out while compiling. It is written as a function like any other, run here, and what it left is put into the program
+// as a constant.
+
+// One of them, for one set of type arguments: the node, the label of its function, where that leaves the value, and where the constant stands.
+Constant := (node: int, label: int, type: int, left: int, at: int, state: State)
+State := Waits | Begun | Done
+// What writing one job brought along: its functions and its calls, as spans of those of the code.
+Brought := (functions: tree.Span, calls: tree.Span)
+// `known` has the constant by the label of its function, `users` which functions read which, and `jobs` the number of each job by its label.
+// `hosts` are the functions that the compiler does itself, by their nodes.
+Early := (all: List(Constant), known: maps.Map(int, int), users: List((label: int, constant: int)), jobs: maps.Map(int, int), brought: maps.Map(int, Brought), forms: maps.Map(int, run.Known), tables: maps.Map(int, List(int)), hosts: maps.Map(int, run.Host)) {
+    new := () -> Early { Early([], maps.Map.new(), [], maps.Map.new(), maps.Map.new(), maps.Map.new(), maps.Map.new(), maps.Map.new()) }
+}
+
+// Where the constant stands. It gets its content before anybody can read it.
+place := (g: &var generate.Generator, e: int, of: int) -> generate.At {
+    type := g.real!(g.c.wanted[of])
+    label := jobs.wants(g, generate.Early(of), g.names, g.arguments)
+    number := g.early.known.get(&label) is {
+        Some(it) => it.copy()
+        None => {
+            size := g.size!(type)
+            var nothing: List(int) = []
+            for _ in 0..size { nothing.push!(0) }
+            g.early.all.push!(Constant(e, label, type, g.code.room!(size), g.code.words!(&nothing), Waits))
+            new := g.early.all.len() - 1
+            _ = g.early.known.set!(label, new)
+            new
+        }
+    }
+    g.early.users.push!((label = g.label, constant = number))
+    generate.At(generate.Fixed(g.early.all[number].at), type)
+}
+number := (g: &generate.Generator, label: int) -> int { g.early.known.get(&label) is { Some(it) => it.copy(), None => panic("a constant that nobody reads") } }
+// The function that works it out and leaves it in room of its own.
+write := (g: &var generate.Generator, label: int, of: int) {
+    g.open!(label, 0, types.unit_type)
+    while g.frame.len() < g.c.locals.len() { g.frame.push!(generate.Slot(0)) }
+    sites.enter_function(g, of)
+    values.emit_value(g, of)
+    frame.store(g, generate.Fixed(g.early.all[number(g, label)].left), g.real!(g.c.wanted[of]))
+    owners.end(g, 0, 0)
+    g.close!()
+    jobs.insides(g)
+}
+
+// Works one out, after everything that its functions read.
+work := (g: &var generate.Generator, number: int) {
+    one := g.early.all[number].copy()
+    if one.state is Done { return }
+    if one.state is Begun { g.refuse(g.c.bad(one.node, "compile.circle", "this is needed to work itself out")) }
+    g.early.all[number].state = Begun
+    for label in reached(g, one.label) { form(g, label) }
+    var left := memory.Memory.new()
+    done := run.run(&g.early.forms, &memory.Fixed(&g.code, &g.early.tables), &var left, one.label)
+    if done is Err(failure) { failed(g, &one, &failure) }
+    words := kept.words(g, &left, &one)
+    g.code.rewrite!(one.at, &words)
+    g.early.all[number].state = Done
+}
+// Every function that this one can come to, itself first. Those that are not written yet are, and the constants that they read are worked out.
+reached := (g: &var generate.Generator, from: int) -> List(int) {
+    var all: maps.Set(int) = maps.Set.new()
+    _ = all.push!(from)
+    var i := 0
+    while i < all.len() {
+        label := all.items()[i]
+        i = i + 1
+        job := g.early.jobs.get(&label) is { Some(it) => it.copy(), None => -1 }
+        if job >= 0 { jobs.write(g, g.jobs[job]) }
+        for user in g.early.users.copy() { if user.label == label { work(g, user.constant) } }
+        // The start of the program is no job, and does nothing but call.
+        number := { g.code.numbers.get(label).or(-1) }
+        if number >= 0 and g.code.functions[number].first {
+            for k in 0..g.code.functions[number].kinds.len() { if g.code.functions[number].kinds[k] == step.Call { _ = all.push!(g.code.calls[g.code.functions[number].values[k]].label) } }
+        }
+        if g.early.brought.get(&label) is Some(brought) {
+            for j in brought.calls.from..brought.calls.to { if g.code.calls[j].label > 0 { _ = all.push!(g.code.calls[j].label) } }
+            for j in brought.functions.from..brought.functions.to {
+                function := &g.code.functions[j]
+                _ = all.push!(function.label)
+                for k in 0..function.kinds.len() { if function.kinds[k] == step.CodeAddress and function.values[k] != g.trail.label { _ = all.push!(function.values[k]) } }
+            }
+        }
+        for table in &g.tables { if table.label == label { for j in table.entries.from..table.entries.to { _ = all.push!(g.c.types.links[j]) } } }
+    }
+    all.items().copy()
+}
+
+// Gets the function with this label ready to run.
+form := (g: &var generate.Generator, label: int) {
+    if g.early.forms.has(&label) or g.early.tables.has(&label) { return }
+    for table in &g.tables {
+        if table.label == label {
+            var entries: List(int) = []
+            for j in table.entries.from..table.entries.to { entries.push!(g.c.types.links[j]) }
+            _ = g.early.tables.set!(label, entries)
+            return
+        }
+    }
+    for pass in &g.code.passes { if pass.label == label { _ = g.early.forms.set!(label, run.PassesOn(pass.offset)), return } }
+    function := &g.code.functions[g.code.numbers[label]]
+    known := g.early.hosts.get(&function.node) is {
+        Some(host) => run.Does(host)
+        None => run.Runs(read.read(function, &g.code.calls, &g.code.shapes, &g.code.shown, &g.code.checks, target.registers))
+    }
+    _ = g.early.forms.set!(label, known)
+}
+// They are called wherever they are used, never written out there: else nobody sees that it is them.
+hosts := (g: &var generate.Generator) {
+    for (name, host) in [("_ask", run.Ask), ("_unask", run.GiveBack), ("_say", run.Say), ("_trace", run.Trace), ("exit", run.Leave)] {
+        id := g.c.tree.names.id!(name)
+        Some(check.Defines(v)) := g.c.entry(0, id) else => panic("core has no {name}")
+        _ = g.early.hosts.set!(g.c.values[v].body, host)
+    }
+}
+
+// Why it did not work, with the calls that led there.
+failed := (g: &var generate.Generator, one: &Constant, failure: &run.Failure) -> Never {
+    what := failure.end is {
+        run.Panicked(said) => "this panics while compiling: {said.slice({ said.starts_with(&"panic: ") => 7, 0 }, said.len())}"
+        run.Long => "this takes too long to work out while compiling"
+        run.Deep => "this calls itself too deep while compiling"
+        run.Large => "this takes too much memory to work out while compiling"
+    }
+    var because: List(refusal.Cause) = []
+    for number in &failure.calls {
+        if number < 0 { continue }
+        var site := g.code.calls[number].site
+        while site >= 0 and because.len() < _most {
+            at := g.trail.sites[site]
+            span := tree.Span(at.at, at.at + 1)
+            // What calls itself says so once.
+            again := because.get(because.len() - 1) is Some(before) and before.at == span
+            if not again { because.push!(refusal.Cause(span, { because.len() == 0 => "it comes from here", "called here" }, [])) }
+            site = at.outer
+        }
+    }
+    r := g.c.bad(one.node, "compile.failed", what)
+    g.refuse(refusal.Refusal(r.code, refusal.Cause(r.first.at, what, because), []))
+}
+_most := 8
+
+// What only ran while compiling is left out of the program.
+prune := (g: &var generate.Generator) {
+    var used: maps.Set(int) = maps.Set.new()
+    for i in 0..g.code.functions.len() { if g.code.functions[i].first { for label in reached(g, g.code.functions[i].label) { _ = used.push!(label) } } }
+    for i in 0..g.code.functions.len() { if not used.has(&g.code.functions[i].label) { g.code.functions[i].live = False } }
+}
