@@ -21,7 +21,7 @@ Vector = (x: Int, y: Int) {
 `==`, `and`, `or`, `not` and `is` are part of the language and not functions.
 
 ## Instructions are library data
-The file `x86` of the compiler gives each instruction once, by its bytes. Another processor is another file.
+The file `x86` of the compiler gives each instruction once, by its bytes. Only x86-64 Linux is supported. The generator still names x86 instructions in many places, and `core` holds the numbers of the Linux calls, so another processor or system needs both split off first.
 
 ## Rules
 A rule says that one piece of code can replace another. Its parameters are `Int`, `Byte` or `Bool`, and its block holds one arm:
