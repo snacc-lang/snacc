@@ -139,7 +139,10 @@ class File:
         if name.endswith('!') != changes: raise Refused('name.mark', 'a name ends in ! exactly when its first parameter is a &var', at)
 
     def member(self, m, of, me):
-        own = self.bounds(m.of, m.at); of = {**of, **own}; ps = m.value.params
+        own = self.bounds(m.of, m.at)
+        for n in own:
+            if n in of: raise Refused('name.twice', f'{n} is already a type parameter of the type', m.at)
+        of = {**of, **own}; ps = m.value.params
         mine = bool(ps) and ps[0].type is None
         t = self.signature(m.value, of, me)
         first = t.params[0] if t.params else None
