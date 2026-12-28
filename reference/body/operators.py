@@ -48,7 +48,7 @@ class Operators:
                 t, mine = self.looked(a); deep = holds(t, lambda x: isinstance(x, Ref)); self.push(); self.hidden(self.quiet(mine) if t not in (Int, Byte) else []); u = self.look(b, None if deep else t); self.pop()
                 if not self.same(unref(t), unref(u)): self.agree(u, t, b)
             if isinstance(plain(t), Var): self.refuse('type.unclear', 'say what type this is', e)
-            if holds(t, lambda x: isinstance(x, (Fun, Any, Rigid)) or x in (Named(OUTPUT), Named(INPUT), Named(FILES))): self.refuse('type.equal', f'{show(t)} cannot be compared', e)
+            if unequal(t): self.refuse('type.equal', f'{show(t)} cannot be compared', e)
             return self.bool(), []
         if number(a) and not number(b): got = t = self.look(b); self.look(a, t if t in (Int, Byte) else None); first = None; lent = []
         else: got, lent = self.peek(a, hope); t = bare(got); first = a

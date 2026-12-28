@@ -13,6 +13,7 @@ class Calls:
             return self.named(path, e.name, e), []
         if self.bits(e): 
             if e.name not in BITS: self.refuse('name.unknown', f'{e.name} is not in bits', e)
+            if e.name == 'hash': t = Var(); self.later(t, Any(self.file.kind('Equal'), ()), e); return Fun((Ref(False, t),), Int), []
             return BITS[e.name], []
         d = self.type_named(e.of)
         if d:

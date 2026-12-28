@@ -17,6 +17,38 @@ Adds functions to `Text`:
 
 and `joined(between: &Text) -> Text` to `List(Text)`.
 
+## std.maps
+```parts
+use std.maps
+
+ages = () -> maps.Map(Text, Int) {
+    var out = maps.Map.new()
+    _ = out.set!("ann", 31)
+    out
+}
+```
+
+A key can be of any type that `==` compares, and so can an item of a `Set`. Going through one is in the order in which they came, except that the last takes the place of one that is removed.
+
+| Function of `Map(K, V)` | Gives |
+|---|---|
+| `new()`, `size()` | an empty map; `Int` |
+| `has(key: &K)`, `get(key: &K)` | `Bool`; `Option(&V)` |
+| `set!(key: K, value: V)` | `Option(V)`, what stood there before |
+| `remove!(key: &K)` | `Option(V)`, what stood there |
+| `keys()`, `values()` | `&List(K)` and `&List(V)`, in the same order |
+
+`Set(T)` has `new()`, `size()`, `has(item)`, `items()`, and `push!(item)` and `remove!(item)`, which say whether that changed anything.
+
+## std.sorting
+Adds functions to `List(T)`. Items that are equal keep their order.
+
+| Function | Needs | Gives |
+|---|---|---|
+| `sort!()`, `sorted()` | `T: Ordered` | nothing; a sorted copy |
+| `search(item: &T)` | `T: Ordered`, a sorted list | `Ok(place)`, or `Err(place)` where it would go |
+| `sort_by!(before: (&T, &T) -> Bool)` | nothing | nothing |
+
 ## std.paths
 | Function | Of `"a/b.sn"` |
 |---|---|

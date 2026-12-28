@@ -11,6 +11,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `Shared(T)` | a value with several owners |
 | `System` | what `main` is given |
 | `Ordered` | interface: `less: (&self, other: &Self) -> Bool` |
+| `Equal` | interface without functions: every type that `==` can compare fits it |
 | `Show` | interface: `text: (&self) -> Text` |
 | `Never` | what a function gives that does not come back |
 | `exit(code: Int) -> Never` | ends the program with a code from 0 to 255 |

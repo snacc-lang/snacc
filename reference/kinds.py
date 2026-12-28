@@ -158,6 +158,9 @@ def keeps(t):
 def refers(t):
     """Whether it certainly is a type that holds references. A function holds what it captured."""
     return holds(t, lambda x: isinstance(x, (Ref, Fun)) or isinstance(x, Rigid) and x.holds)
+def unequal(t):
+    """Whether `==` cannot compare it. A type parameter has to say that it can."""
+    return holds(t, lambda x: isinstance(x, (Fun, Any)) or isinstance(x, Rigid) and not any(b.decl.name == 'Equal' and b.decl.home.name == 'core' for b in x.bounds) or x in (Named(OUTPUT), Named(INPUT), Named(FILES)))
 def leads(t):
     """Whether it holds a type parameter that holds references, or a reference to any type parameter: code that is not known here may point that at everything."""
     seen = set()

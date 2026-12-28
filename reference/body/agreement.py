@@ -43,6 +43,9 @@ class Agreement:
         # What is known to fit does, when it is for the same types.
         for x in t.bounds if isinstance(t, Rigid) else (t,) if isinstance(t, Any) else ():
             if x.decl is decl and all([self.same(a, b) for a, b in zip(x.args, args)]): return
+        if decl is self.file.kind('Equal') and decl.home.name == 'core':
+            if unequal(t): self.refuse('type.equal', f'{show(t)} cannot be compared', at)
+            return
         for name, m in decl.members.items():
             if name == 'copy' and m.how == '&' and not m.type.params:
                 if self.same(Fun((), t), replace(m.type, by)): continue
@@ -106,7 +109,9 @@ class Agreement:
         """Checks the bounds whose types are known by now. At the end of a body that has to be all of them."""
         now, self.wants = getattr(self, 'wants', []), []
         for v, d, at in now:
-            if isinstance(plain(v), Var) and not last: self.wants.append((v, d, at))
+            # Whether something can be compared is only known when all of it is.
+            waits = isinstance(plain(v), Var) or d.decl.name == 'Equal' and d.decl.home.name == 'core' and holds(plain(v), lambda x: isinstance(x, Var))
+            if waits and not last: self.wants.append((v, d, at))
             else:
                 # What was granted once is not asked again.
                 known = not holds(plain(v), lambda x: isinstance(x, Var)) and (settled(v), settled(d))

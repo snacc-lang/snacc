@@ -59,4 +59,4 @@ sum = point.x + point.y
 Its type looks the same: `(Int, Int)`, `(x: Int, y: Int)`. The order is part of the type: `(y: Int, x: Int)` is another one. The empty group `()` means "nothing to say".
 
 ## Equality
-`==` compares contents, also through references. It works for every type that holds no functions and no `any`, and it cannot be redefined.
+`==` compares contents, also through references. It works for every type that holds no functions and no `any`, and it cannot be redefined. A type parameter says so with a bound: `same(T: Equal)`. `bits.hash(&a)` gives one `Int` for such a value, the same for two that are equal. It is no secret and may differ from one version to the next.
