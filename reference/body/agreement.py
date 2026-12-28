@@ -46,6 +46,9 @@ class Agreement:
         if decl is self.file.kind('Equal') and decl.home.name == 'core':
             if unequal(t): self.refuse('type.equal', f'{show(t)} cannot be compared', at)
             return
+        if decl is self.file.kind('Alternatives') and decl.home.name == 'core':
+            if not isinstance(t, Named) or t.decl.shape != 'either': self.refuse('type.alternatives', f'{show(t)} has no alternatives', at)
+            return
         for name, m in decl.members.items():
             if name == 'copy' and m.how == '&' and not m.type.params:
                 if self.same(Fun((), t), replace(m.type, by)): continue

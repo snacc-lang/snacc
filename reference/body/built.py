@@ -30,4 +30,4 @@ def built(core, t, name):
 
 OPERATORS = {'+': 'add', '-': 'subtract', '*': 'multiply', '/': 'divide', '%': 'remainder'}
 two = Fun((Int, Int), Int)
-BITS = {**{n: two for n in ('both', 'either', 'differ', 'shift_left', 'shift_right', 'add', 'subtract', 'multiply')}, 'flip': Fun((Int,), Int), 'hash': None}
+BITS = {**{n: two for n in ('both', 'either', 'differ', 'shift_left', 'shift_right', 'add', 'subtract', 'multiply')}, 'flip': Fun((Int,), Int), 'hash': None, 'which': None}

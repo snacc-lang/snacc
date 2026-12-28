@@ -46,6 +46,7 @@ A reason on a line that is already shown is one more mark below it. The compiler
 | `type.count` | the number of type parameters is wrong |
 | `type.interface` | the type does not fit the interface, or an interface that speaks of `Self` is used with `any` |
 | `type.equal` | the type cannot be compared |
+| `type.alternatives` | the type has no alternatives |
 | `type.growing` | a function or type uses itself with ever larger types, so there is no last one |
 | `part.unknown` | the value has no such part or function |
 | `call.count` | a value is missing or too many are given |

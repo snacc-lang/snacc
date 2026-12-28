@@ -34,7 +34,7 @@ ARITHMETIC = {'+': lambda a, b: a + b, '-': lambda a, b: a - b, '*': lambda a, b
 COMPARE = {'<': lambda a, b: a < b, '<=': lambda a, b: a <= b, '>': lambda a, b: a > b, '>=': lambda a, b: a >= b}
 WORDS = {'both': lambda a, b: a & b, 'either': lambda a, b: a | b, 'differ': lambda a, b: a ^ b, 'flip': lambda a: ~a,
          'shift_left': lambda a, b: wrap(a << shift(b)), 'shift_right': lambda a, b: wrap((a & BITS) >> shift(b)),
-         'add': lambda a, b: wrap(a + b), 'subtract': lambda a, b: wrap(a - b), 'multiply': lambda a, b: wrap(a * b), 'hash': lambda v: wrap(hash(settled(v)))}
+         'add': lambda a, b: wrap(a + b), 'subtract': lambda a, b: wrap(a - b), 'multiply': lambda a, b: wrap(a * b), 'hash': lambda v: wrap(hash(settled(v))), 'which': lambda v: [*v.decl.kinds].index(v.name)}
 
 
 OUTSIDE = 'this is not inside the list or text'    # as core says it

@@ -15,6 +15,7 @@ Result(T, E) = Ok(T) | Err(E)
 Ordered = interface { less: (&self, &Self) -> Bool }
 Show = interface { text: (&self) -> Text }
 Equal = interface { }
+Alternatives = interface { }
 Fault = (path: Text, _number: Int) {
     is_missing = (&self) -> Bool { self._number == 2 }
     is_denied = (&self) -> Bool { self._number == 1 or self._number == 13 }
@@ -275,7 +276,7 @@ class File:
 CORE = None
 CORE = File('core', syntax.parse(PRELUDE), None, None)
 for d in CORE.kinds.values(): CORE.fill(d)
-FAULT, EQUAL = CORE.kinds['Fault'], CORE.kinds['Equal']
+FAULT = CORE.kinds['Fault']
 
 
 @contextmanager

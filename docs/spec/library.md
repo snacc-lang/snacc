@@ -12,6 +12,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `System` | what `main` is given |
 | `Ordered` | interface: `less: (&self, other: &Self) -> Bool` |
 | `Equal` | interface without functions: every type that `==` can compare fits it |
+| `Alternatives` | interface without functions: every type of alternatives fits it |
 | `Show` | interface: `text: (&self) -> Text` |
 | `Never` | what a function gives that does not come back |
 | `exit(code: Int) -> Never` | ends the program with a code from 0 to 255 |
@@ -42,6 +43,8 @@ The first place is the operation that stopped, then each call that led there, up
 `xs.get(i)` follows "looking inside": it gives `Option(T)` when `T` is copied and `Option(&T)` when it moves. `t.part(from, to)` runs up to, not including, `to`, and stops the program outside the text. It copies its bytes, so a small part never keeps a large text in memory.
 
 `bits` works on the 64 bits of an `Int`: `both` (and), `either` (or), `differ` (xor), `flip` (not), `shift_left`, `shift_right`, `add`, `subtract`, `multiply`. Results wrap around. `shift_right` fills with zeros. A shift outside 0 to 63 stops the program.
+
+`bits.hash(&x)` gives one number for a value that `==` can compare, and `bits.which(&x)` says which alternative a value is, counted from 0 in the order of its type.
 
 `System` has `out` and `error`, each with `print(text: Text)` and `write(bytes: &List(Byte))`, and `input` with `read() -> List(Byte)`. `arguments() -> List(Text)` is what follows the name of the program where it was started, and `clock()` counts nanoseconds from some moment before: only the difference of two means something. `environment(name) -> Option(Text)` is what the variable of that name was set to. `out.is_terminal()` and `error.is_terminal()` say whether a person is likely to read it, and not a file or another program.
 
