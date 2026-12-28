@@ -139,6 +139,8 @@ main = (system: System) {
     for rule, body, fits, said in (('rule (a: Int) { bits.multiply(a, 8) => bits.shift_left(a, 3) }', 'bits.multiply(shout(&system, a), 8)', True, b'5 40\n'),
             ('rule (a: Int, b: Int) { bits.subtract(bits.add(a, b), b) => a }', 'bits.subtract(bits.add(a, b), b)', True, b'5\n'),
             ('rule (a: Int, b: Int) { bits.subtract(bits.add(a, b), b) => a }', 'bits.subtract(bits.add(a, b), a)', False, b'7\n'),
+            ('rule (a: Bool, b: Bool) { not (a and b) => not a or not b }', '{ not (a == 5 and b == 5) => 1, 2 }', False, b'1\n'),
+            ('rule (a: Bool, b: Bool) { not (a and b) => not a or not b }', '{ yes = b == 7, not (a == 5 and yes) => 1, 2 }', True, b'2\n'),
             ('rule (a: Int, b: Int) { bits.add(a, b) => bits.add(b, a) }', 'bits.add(shout(&system, a), shout(&system, b))', False, b'5 7 12\n')):
         got = [start(compiler, bundle({'main': r + '\n' + text.replace('BODY', body)})) for r in (rule, '')]
         if any(g.returncode for g in got): return f'{rule}: {got[0].stderr.decode()}{got[1].stderr.decode()}'

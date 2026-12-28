@@ -31,8 +31,13 @@ def poisoned(source):
             a, b, dead = BEFORE[name]; assert a + b == code, name
             source = source.replace(f'self.form!({name}, "{code}"', f'self.form!({name}, "{a}{"".join(RUIN[r] for r in dead)}{b}"')
         elif name != 'leave': after[number] = ''.join(RUIN[r] for r in 'acf' if r not in live)
-    old = 'loop i in 0..self.kinds.size() { self.encode!(self.forms[self.kinds[i]], self.values[i]) }'; assert source.count(old) == 1
-    source = source.replace(old, old[:-2] + ', loop c in ruin(self.kinds[i]) { self.image.push!(c) } }')
+    # The ruin follows the value, so the layout has to count it, and a short jump has to reach over it.
+    old = 'loop i in 0..self.kinds.size() { self.encode!(self.kinds[i], self.values[i], short[i] == 1) }'
+    for a, b in ((old, old[:-2] + ', loop c in ruin(self.kinds[i]) { self.image.push!(c) } }'),
+            ('sizes.push!(form.bytes.size() + rest_size)', 'sizes.push!(form.bytes.size() + rest_size + ruin(i).size())'),
+            ('distance < 128', 'distance < 100')):
+        assert source.count(a) == 1, a
+        source = source.replace(a, b)
     return source + '\nruin = (kind: Int) -> Text {\n' + ''.join(f'    kind == {n} => _ruin_{h.lower()}\n' for n, h in after.items() if h) + '    ""\n}\n' \
         + ''.join(f'_ruin_{h.lower()} = from_hex("{h}")\n' for h in sorted({h for h in after.values() if h}))
 

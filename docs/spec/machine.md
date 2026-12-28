@@ -31,6 +31,6 @@ rule (a: Int) { bits.multiply(a, 8) => bits.shift_left(a, 3) }
 ```
 
 - **A rule is a claim, and the claim is checked.** The build proves both sides equal for every input and refuses the rule otherwise. If one side stops the program, the other has to stop it the same way.
-- A rule replaces what has the shape of its left side. Every value it stands for but the first has to be a name or a number, so the order in which things happen stays the same. Rules about `and`, `or` and `not` are proved but replace nothing yet.
+- A rule replaces what has the shape of its left side. Every value it stands for but the first has to be a name or a number, so the order in which things happen stays the same.
 - The search has rules of its own about machine code. A solver proves each of them, and they stand in `learned.sn` of the compiler.
 - A rule changes size and speed, never what a program does.

@@ -103,6 +103,7 @@ near = 3
 mark = 4
 one = 5
 place = 6
+far = 7
 
 base = 0x400000
 head = 176
@@ -122,9 +123,9 @@ from_hex = (digits: Text) -> Text {
     out.text()
 }
 
-Code = (kinds: List(Int), values: List(Int), forms: List(_Form), heads: List(Int), rules: List(_Rule), texts: List(Byte), labels: Int, space: Int, image: List(Byte), marks: List(Int), jumps: List((at: Int, to: Int))) {
+Code = (kinds: List(Int), values: List(Int), forms: List(_Form), heads: List(Int), rules: List(_Rule), texts: List(Byte), labels: Int, space: Int, image: List(Byte), marks: List(Int)) {
     new = () -> Code {
-        var out = Code([], [], [], [], [], [], 1, free + 1024, [], [], [])
+        var out = Code([], [], [], [], [], [], 1, free + 1024, [], [])
         loop _ in 0..256 { out.forms.push!(_Form("", nothing)), out.heads.push!(-1) }
         out.table!()
         out.teach!(learned.forms)
@@ -190,8 +191,8 @@ Code = (kinds: List(Int), values: List(Int), forms: List(_Form), heads: List(Int
         self.form!(multiply_checked, "480FAFC10F80", near)
         self.form!(negate_checked, "48F7D80F80", near)
         self.form!(zero_checked, "4885C90F84", near)
-        // Dividing by -1 can overflow, which the processor answers with a fault: negate instead.
-        self.form!(divide_minus, "4883F9FF750B48F7D80F80", near)
+        // Dividing by -1 can overflow, which the processor answers with a fault: negate instead. The jump inside counts on the length of the one at the end.
+        self.form!(divide_minus, "4883F9FF750B48F7D80F80", far)
         self.form!(divide_rest, "EB05489948F7F9", nothing)
         self.form!(rest_checked, "4883F9FF750431C0EB08489948F7F94889D0", nothing)
         self.form!(byte_checked, "483DFF0000000F87", near)
@@ -342,23 +343,65 @@ Code = (kinds: List(Int), values: List(Int), forms: List(_Form), heads: List(Int
         self.little!(4096, 8)
         loop c in self.texts.copy() { self.image.push!(c) }
         loop _ in 0..self.labels { self.marks.push!(0) }
-        loop i in 0..self.kinds.size() { self.encode!(self.forms[self.kinds[i]], self.values[i]) }
-        loop i in 0..self.jumps.size() {
-            jump_at = self.jumps[i]
-            self.patch!(jump_at.at, self.marks[jump_at.to] - jump_at.at - 4, 4)
-        }
+        short = self.lay_out!()
+        loop i in 0..self.kinds.size() { self.encode!(self.kinds[i], self.values[i], short[i] == 1) }
         self.patch!(96, self.image.size(), 8)
         self.patch!(104, self.image.size(), 8)
     }
-    encode! = (&var self, form: _Form, value: Int) {
-        loop c in form.bytes { self.image.push!(c) }
-        if form.tail == four { self.little!(value, 4) } else if form.tail == near {
-            self.jumps.push!((at = self.image.size(), to = value))
-            self.little!(0, 4)
-        } else if form.tail == eight { self.little!(value, 8) } else if form.tail == one { self.little!(value, 1) } else if form.tail == mark {
-            self.marks[value] := self.image.size()
-        } else if form.tail == place { self.little!(base + self.marks[value], 8) }
+    // Finds where everything stands and which jumps reach their label with one byte. Making one jump short only brings others closer.
+    lay_out! = (&var self) -> List(Int) {
+        var sizes: List(Int) = []
+        var jumps: List(Bool) = []
+        loop i in 0..self.forms.size() {
+            form = &self.forms[i]
+            rest_size = { form.tail == four or form.tail == near or form.tail == far => 4, form.tail == eight or form.tail == place => 8, form.tail == one => 1, 0 }
+            sizes.push!(form.bytes.size() + rest_size)
+            jumps.push!(form.tail == near and is_jump(form.bytes))
+        }
+        var short: List(Int) = []
+        loop _ in 0..self.kinds.size() { short.push!(0) }
+        var changed = True
+        loop changed {
+            var at = self.image.size()
+            loop i in 0..self.kinds.size() {
+                kind = self.kinds[i]
+                if kind == label { self.marks[self.values[i]] := at }
+                at := at + sizes[kind] - { short[i] == 0 => 0, always(&self.forms[kind].bytes) => 3, 4 }
+            }
+            changed := False
+            at := self.image.size()
+            loop i in 0..self.kinds.size() {
+                kind = self.kinds[i]
+                at := at + sizes[kind] - { short[i] == 0 => 0, always(&self.forms[kind].bytes) => 3, 4 }
+                if short[i] == 0 and jumps[kind] {
+                    distance = self.marks[self.values[i]] - at
+                    if distance > -120 and distance < 128 { short[i] := 1, changed := True }
+                }
+            }
+        }
+        short
     }
+    encode! = (&var self, kind: Int, value: Int, short: Bool) {
+        form = self.forms[kind].copy()
+        if short {
+            // E9 becomes EB, and 0F 8x becomes 7x.
+            size = form.bytes.size()
+            plain = always(&form.bytes)
+            loop i in 0..size - { plain => 1, 2 } { self.image.push!(form.bytes[i]) }
+            self.image.push!({ plain => 0xEB, form.bytes[size - 1] - 0x10 })
+            self.little!(self.marks[value] - self.image.size() - 1, 1)
+            return
+        }
+        loop c in form.bytes { self.image.push!(c) }
+        if form.tail == four { self.little!(value, 4) } else if form.tail == near or form.tail == far { self.little!(self.marks[value] - self.image.size() - 4, 4) } else if form.tail == eight { self.little!(value, 8) } else if form.tail == one { self.little!(value, 1) } else if form.tail == place { self.little!(base + self.marks[value], 8) }
+    }
+}
+// A jump that is always taken, against one that asks a flag.
+always = (bytes: &Text) -> Bool { bytes[bytes.size() - 1] == 0xE9 }
+is_jump = (bytes: Text) -> Bool {
+    size = bytes.size()
+    size > 0 and bytes[size - 1] == 0xE9 => True
+    size > 1 and bytes[size - 2] == 0x0F and bytes[size - 1] >= 0x80 and bytes[size - 1] < 0x90
 }
 
 low = (value: Int) -> Byte { bits.both(value, 255).byte() is { Some(c) => c, None => 0 } }
