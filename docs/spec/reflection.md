@@ -46,6 +46,8 @@ listed(T) := (value: &T) -> List(str) {
 |---|---|
 | `v.name`, `f.name` | its name, and `""` when it has none |
 | `v.has(&value)` | whether the value is this variant |
+| `v.attr()`, `f.attr()`, `T.attr()` | the [attribute](#attributes) of the type that is expected |
+| `f.default()` | what it gets when it is left out, an `Option` |
 | `value.@f` | the field `f` of the value, a place like `value.x` |
 | `v.new(for f in @v.fields { ... })` | a new value, the block gives each field |
 
@@ -65,6 +67,35 @@ empty(T) := () -> T {
     panic("there is no empty {T.name}")
 }
 ```
+
+## Attributes
+An `@` in front of a type, a variant or a field attaches a value to it. It is any value, of any type that you define, and it does nothing by itself.
+
+```
+Short := (letter: u8)
+Help := (text: str)
+
+@Help("copies files")
+Options := (
+    @Help("say every name")
+    @Short('v')
+    verbose: bool = False
+    @Short('n') limit: int = 10
+)
+
+// The letter of each field that has one.
+letters(T) := (_: &T) -> List(u8) {
+    var out: List(u8) = []
+    for v in @T.variants { for f in @v.fields { if f.attr() is Some(Short(letter)) { out.push!(letter) } } }
+    out
+}
+```
+
+`f.attr()` gives an `Option`, and which attribute it is follows from the type that is expected: `Some(Short(letter))` asks for a `Short`. So there is one of each type in a place, and a library never sees those of another one by accident. `T.attr()` and `v.attr()` read those of a type and a variant.
+
+It is worked out while compiling, like everything behind an [`@`](compile.md), and sees what its file defines.
+
+`f.default()` is an `Option` too: what the field gets when a call leaves it out.
 
 ## What stays closed
 A field that starts with `_` is not in `v.fields` outside of its file, and `v.new` is refused for a type that has one. So nobody can make a capability this way.

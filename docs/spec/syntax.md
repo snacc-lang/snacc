@@ -65,7 +65,8 @@ From tightest to loosest:
 A line is read as an expression first. If `:`, `:=`, `=` or `=>` follows, that expression becomes the pattern, the place or the condition. So the reader never has to look ahead for them.
 
 ```grammar
-file        = (use | test | typedef | adds | named),*
+file        = attribute* (use | test | typedef | adds | named),*
+attribute   = "@" prefix
 use         = "use" name ("." name)*
 test        = "test" string block
 init        = ":=" expr | ":" type "=" expr
@@ -109,9 +110,9 @@ params      = "(" ("&"? "var"? "self" | name ":" type ("=" expr)?),* ")"
 pattern     = one ("|" one)*
 one         = name | "_" | "-"? number | character | string | (name ".")* Name patterns? | patterns
 patterns    = "(" ((name "=")? pattern),* ")"
-type        = variant ("|" variant)+ | types "->" type | single
+type        = attribute* variant ("|" attribute* variant)+ | types "->" type | single
 single      = "&" "var"? single | "any" single | (name ".")* (Name | name) types? | types
-types       = "(" (type | name ":" type ("=" expr)?),* ")"
+types       = "(" (attribute* (type | name ":" type ("=" expr)?)),* ")"
 variant     = Name types?
 ```
 

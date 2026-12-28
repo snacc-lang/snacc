@@ -28,6 +28,7 @@ A reason on a line that is already shown is one more mark below it. The compiler
 | `grammar.type` | a type is missing |
 | `grammar.pattern` | this cannot be a pattern |
 | `grammar.file` | only definitions stand in a file, and a test stands nowhere else |
+| `grammar.attribute` | an attribute stands where nothing can read it |
 | `grammar.place` | this cannot be changed or borrowed, since it is not a place |
 | `operator.and_or` | `and` and `or` are mixed |
 | `operator.chain` | two comparisons follow each other |
