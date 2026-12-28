@@ -36,6 +36,7 @@ class Blocks:
         value = bool(node.lines) and node.lines[-1].kind not in ('arm', 'define', 'variable', 'change', 'if', 'loop', 'each')
         if not ended and not value:
             if arms: self.refuse('block.value', 'no value is given when no arm holds', node.lines[-1])
+            if isinstance(want, Never): self.refuse('block.value', 'this can come to its end, and what gives Never does not', node)
             if want is not None and not isinstance(want, Var) and want != UNIT: self.refuse('block.value', f'this block has to give {show(want)}', node)
             if isinstance(plain(out), Var): self.same(out, UNIT)
         if arms and plain(out) == UNIT: self.refuse('arm.nowhere', 'this block has no value; say return, break or continue, or use if', arms[0])

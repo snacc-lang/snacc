@@ -29,10 +29,10 @@ class File:
                     for k in n.type.kinds: self.once(k.path[0], k.at); self.alternatives[k.path[0]] = self.kinds[n.name]
 
     def once(self, name, at):
-        if name in self.uses or name in self.values or name in self.kinds or name in self.alternatives or self.core and (self.core.kind(name) or self.core.owner(name) or name in ('stop', 'bits')):
+        if name in self.uses or name in self.values or name in self.kinds or name in self.alternatives or self.core and (self.core.kind(name) or self.core.owner(name) or name == 'bits' or name in LEAVING):
             raise Refused('name.twice', f'{name} is already defined', at)
 
-    BUILT = {d.name: d for d in (INT, BYTE, TEXT, LIST, SHARED, SYSTEM)}
+    BUILT = {d.name: d for d in (INT, BYTE, TEXT, LIST, SHARED, SYSTEM, NOWHERE)}
     def kind(self, name): return self.kinds.get(name) or (self.core.kind(name) if self.core else self.BUILT.get(name))
     def owner(self, name):
         d = self.alternatives.get(name) or (self.core.owner(name) if self.core else None)
@@ -43,6 +43,10 @@ class File:
         return d if d and d.shape == 'record' else None
 
     # Reading types.
+    def gives(self, n, of=None, self_type=None):
+        """The type that a function gives. Only this can be `Never`, since there is no value of it."""
+        if n.kind == 'named_type' and len(n.path) == 1 and n.items is None and self.kind(n.path[0]) is NOWHERE: return NEVER
+        return self.type(n, of, self_type)
     def type(self, n, of=None, self_type=None, bare=False):
         """`bare` also takes an interface, and a type whose parameters are left open: what a second name and `any` need."""
         go = lambda x: self.type(x, of, self_type); k = n.kind; of = of or {}
@@ -57,7 +61,7 @@ class File:
             if any(names) and not all(names): raise Refused('group.order', 'name all parts of a group or none', n.at)
             if len(set(names)) != len(names) and any(names): raise Refused('group.twice', 'a name is given twice', n.at)
             return Group(names if any(names) else (), tuple(part(x) for _, x in n.items))
-        if k == 'arrow': return Fun(tuple(map(go, n.params)), go(n.gives))
+        if k == 'arrow': return Fun(tuple(map(go, n.params)), self.gives(n.gives, of, self_type))
         if k == 'any_type':
             t = self.type(n.of, of, self_type, bare=True)
             if not isinstance(t, Named) or t.decl.shape != 'interface': raise Refused('type.mismatch', 'any needs an interface', n.at)
@@ -73,6 +77,7 @@ class File:
             if name == 'Self' and self_type: return self_type
         d = home.kinds.get(name) if home is not self else self.kind(name)
         if not d: raise Refused('name.unknown', f'{name} is not a type here', n.at)
+        if d is NOWHERE: raise Refused('grammar.type', 'Never is only what a function gives: there is no value of it', n.at)
         args = tuple(part(x) for _, x in n.items or [])
         self.fill(d, shallow=True)
         count = len(d.of)
@@ -125,7 +130,7 @@ class File:
                 if m.type.kind != 'arrow' or not m.type.params or m.type.params[0].kind != 'self_type': raise Refused('grammar.type', 'a function of an interface starts with self', m.at)
                 how = m.type.params[0].how; self.mark(m.name, how == '&var', m.at)
                 own = Rigid('Self', None)
-                d.members[m.name] = Member(how, ('',) * (len(m.type.params) - 1), Fun(tuple(self.type(x, of, own) for x in m.type.params[1:]), self.type(m.type.gives, of, own)))
+                d.members[m.name] = Member(how, ('',) * (len(m.type.params) - 1), Fun(tuple(self.type(x, of, own) for x in m.type.params[1:]), self.gives(m.type.gives, of, own)))
             else:
                 if m.value.kind != 'function': raise Refused('grammar.file', 'a type holds only functions', m.at)
                 d.members[m.name] = self.member(m, of, me)
@@ -146,7 +151,7 @@ class File:
             if p.type: return self.type(p.type, of, me)
             if i or not me: raise Refused('name.unknown', 'self stands first, in a function of a type', p.at)
             return me if not p.how else Ref(p.how == '&var', me)
-        return Fun(tuple(one(i, p) for i, p in enumerate(f.params)), self.type(f.gives, of, me) if f.gives else UNIT)
+        return Fun(tuple(one(i, p) for i, p in enumerate(f.params)), self.gives(f.gives, of, me) if f.gives else UNIT)
 
     def value(self, name, at):
         """The type of a definition, and its own type parameters."""

@@ -69,6 +69,7 @@ def judge(c):
     if c.prints is not None:
         out = []
         try: code = one('main', [run.system(out.append, out.append, lambda: b'')])
+        except run.Exit as e: code = e.code
         except run.Stop as s: return f'main stops with {s}'
         if b''.join(out) != c.prints: return f'prints {b"".join(out)!r}, not {c.prints!r}'
         if (code if isinstance(code, int) else 0) != c.code: return f'exits with {code}, not {c.code}'

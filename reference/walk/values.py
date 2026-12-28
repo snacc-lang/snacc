@@ -5,6 +5,8 @@ import check
 
 class Stop(Exception):
     def __init__(self, code, text=''): super().__init__(f'{code}: {text}'); self.code, self.text = code, text
+class Exit(Exception):
+    def __init__(self, code): self.code = code
 class Return(Exception):
     def __init__(self, value): self.value = value
 class Break(Exception): pass

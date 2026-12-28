@@ -19,6 +19,8 @@ def shift(n):
     if not 0 <= n < 64: raise Stop('number.shift', 'a shift goes from 0 to 63')
     return n
 def halt(t): raise Stop('stop', t.decode(errors='replace'))
+def leave(n): raise Exit(n & 255)
+LEAVE = {'exit': leave, 'stop': halt}
 
 ARITHMETIC = {'+': lambda a, b: a + b, '-': lambda a, b: a - b, '*': lambda a, b: a * b, '/': divide, '%': remainder}
 COMPARE = {'<': lambda a, b: a < b, '<=': lambda a, b: a <= b, '>': lambda a, b: a > b, '>=': lambda a, b: a >= b}

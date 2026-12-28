@@ -47,6 +47,9 @@ INT, BYTE, TEXT = (Decl(n, []) for n in ('Int', 'Byte', 'Text'))
 LIST, SHARED = Decl('List', [('T', None)]), Decl('Shared', [('T', None)])
 OUTPUT, INPUT, SYSTEM = Decl('Output', []), Decl('Input', []), Decl('System', [], shape='record')
 Int, Byte, Text, UNIT, NEVER = is_(INT), is_(BYTE), is_(TEXT), Group((), ()), Never()
+NOWHERE = Decl('Never', [])
+# What core defines besides types.
+LEAVING = {'exit': Fun((Int,), NEVER), 'stop': Fun((Text,), NEVER)}
 
 
 def plain(t):
@@ -76,7 +79,7 @@ def show(t):
     if isinstance(t, Group): return '(' + ', '.join((n + ': ' if n else '') + show(x) for n, x in zip(t.names or [''] * len(t.types), t.types)) + ')'
     if isinstance(t, Fun): return many(t.params) + ' -> ' + show(t.gives)
     if isinstance(t, Ref): return ('&var ' if t.var else '&') + show(t.of)
-    return t.name if isinstance(t, Rigid) else {Never: 'nothing', Mod: 'a module', Var: 'a type not known yet'}[type(t)]
+    return t.name if isinstance(t, Rigid) else {Never: 'Never', Mod: 'a module', Var: 'a type not known yet'}[type(t)]
 def inside(d, args):
     """The types a value of this named type holds."""
     by = {n: a for (n, _), a in zip(d.of, args)}

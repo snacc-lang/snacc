@@ -88,6 +88,15 @@ count = (n: Int) -> Int {
 ## Leaving
 `return value`, `break` and `continue` can stand wherever a value can, because nothing is ever done with it. A line after one of them in the same block is refused. A `loop` without a condition and without a `break` never ends either, so it can close a function that returns from inside it.
 
+A function that never comes back gives `Never`, and a call of it can stand wherever a value can too:
+
+```
+give_up = (why: Text) -> Never { stop("cannot go on: {why}") }
+first = (xs: &List(Int)) -> Int { xs.size() > 0 => xs[0], give_up("it is empty") }
+```
+
+Its block has to end in something that does not come back either. There is no value of the type `Never`, so it stands only behind `->`.
+
 ## `?` passes a failure on
 `read(path)?` means exactly
 

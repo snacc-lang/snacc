@@ -12,7 +12,9 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `System` | what `main` is given |
 | `Ordered` | interface: `less: (&self, other: &Self) -> Bool` |
 | `Show` | interface: `text: (&self) -> Text` |
-| `stop(message: Text)` | stops the program with a message; like `return`, it stands where any value can |
+| `Never` | what a function gives that does not come back |
+| `exit(code: Int) -> Never` | ends the program with a code from 0 to 255 |
+| `stop(message: Text) -> Never` | ends it with 101 and a message, for what should not happen |
 
 | On | Functions |
 |---|---|

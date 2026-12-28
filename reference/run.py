@@ -6,7 +6,7 @@ from walk import Runner, World
 from walk.built import HIGH, LOW
 from walk.scope import Scope
 from walk.system import system
-from walk.values import Byte, Stop, at, show
+from walk.values import Byte, Exit, Stop, at, show
 
 
 TRIED = {'Int': [LOW, LOW + 1, -256, -3, -2, -1, 0, 1, 2, 3, 7, 8, 255, 1 << 32, HIGH - 1, HIGH], 'Byte': [Byte(n) for n in (0, 1, 2, 3, 127, 128, 254, 255)], 'Bool': [False, True]}
@@ -47,6 +47,7 @@ def main():
         return at(Runner(w := World(), f).call(w.of(f, 'main'), [('', s)]))
     try: code = deep(go)
     except Refused as e: sys.exit(f'{path.parent / e.file}.sn:{e}')
+    except Exit as e: code = e.code
     except Stop as e: sys.stdout.flush(); sys.stderr.write(f'stopped: {e.text} [{e.code}]\n'); sys.exit(101)
     sys.stdout.flush(); sys.exit(code if isinstance(code, int) else 0)
 

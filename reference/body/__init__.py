@@ -50,6 +50,6 @@ class Body(Agreement, Lending, Places, Values, Operators, Calls, Patterns, Cover
         if name == '_': return
         if name.endswith('!'): self.refuse('name.mark', 'only functions of files and types end in !', at)
         f = self.file
-        if self.find(name) or name in f.values or name in f.uses or name in ('stop', 'bits'): self.refuse('name.twice', f'{name} is already visible here', at)
+        if self.find(name) or name in f.values or name in f.uses or name == 'bits' or name in LEAVING: self.refuse('name.twice', f'{name} is already visible here', at)
         l = self.scopes[-1][name] = Local(name, type, var, len(self.scopes), list(lent)); self.asked.append((type, at)); return l
     def hidden(self, lent): self.scopes[-1][object()] = Local('', UNIT, False, len(self.scopes), list(lent))

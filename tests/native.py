@@ -45,7 +45,7 @@ def start(program, given=b''):
     return subprocess.run([program], input=given, capture_output=True, timeout=SECONDS)
 def code(error):
     """The code at the end of a refusal or of a stop."""
-    m = re.search(rb'\[([a-z_.]+)\]( \[stop\])?\s*$', error); return m[1].decode() if m else f'nothing it says: {error!r}'
+    m = re.search(rb'\[([a-z_.]+)\]$', error.partition(b'\n')[0]); return m[1].decode() if m else f'nothing it says: {error!r}'
 
 
 def judge(compiler, c):
@@ -68,11 +68,11 @@ def built(compiler, files, then, c=None, core=CORE):
     try: r = start(compiler, bundle(files, core))
     except subprocess.TimeoutExpired: return 'the compiler does not end'
     said = r.stderr.decode(errors='replace').strip()
-    if r.returncode not in (0, 101): return f'the compiler ends with {r.returncode}: {said[:300]}'
+    if r.returncode not in (0, 1, 101): return f'the compiler ends with {r.returncode}: {said[:300]}'
     if c and c.refused:
         if r.returncode == 0: return f'accepted, but should be refused with {c.refused}'
         if code(r.stderr) != c.refused: return f'refused: {said}, not with {c.refused}'
-        m = re.match(r'stopped: \S+?\.sn:(\d+):(\d+): ', said)
+        m = re.match(r'\S+?\.sn:(\d+):(\d+): ', said)
         if not m: return f'refused without a place: {said}'
         if c.line and int(m[1]) != c.line: return f'refused at line {m[1]}, not {c.line}: {said}'
         return f'refused at column {m[2]}, not {c.column}: {said}' if c.column and int(m[2]) != c.column else None
@@ -156,9 +156,9 @@ main = (system: System) {
 def wordings(compiler, cases):
     """What people read when a program is refused, word for word. `SNAPSHOTS=overwrite` takes what is said now, to be read in the diff."""
     path = ROOT / 'tests/suite/said.txt'; refused = [c for c in cases if c.refused]
-    now = [f'{c.where}: {c.name}: {start(compiler, bundle(c.files)).stderr.decode().strip().removeprefix("stopped: ").removesuffix(" [stop]")}' for c in refused]
-    if os.environ.get('SNAPSHOTS') == 'overwrite': path.write_text('\n'.join(now) + '\n')
-    then = path.read_text().splitlines()
+    now = [f'=== {c.where}: {c.name}\n{start(compiler, bundle(c.files)).stderr.decode().rstrip()}\n' for c in refused]
+    if os.environ.get('SNAPSHOTS') == 'overwrite': path.write_text('\n'.join(now))
+    then = [f'=== {x.rstrip()}\n' for x in path.read_text().split('=== ')[1:]]
     return [f'said: now {n}' for n in now if n not in then] + [f'said: before {t}' for t in then if t not in now], 0, len(now)
 
 
