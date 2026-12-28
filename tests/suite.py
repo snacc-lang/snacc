@@ -76,12 +76,16 @@ def judge(c):
 
 
 def examples():
-    """Every example of the spec, as a file or as lines of a function. Those marked `parts` need files that are not shown, so they are only read."""
-    bad, count = [], 0
+    """Every example of the spec, as a file or as lines of a function. Those marked `parts` need files that are not shown, so they are only read. One marked `refused` is something the compiler says."""
+    bad, count, said = [], 0, (ROOT / 'tests/suite/said.txt').read_text()
     for path in sorted((ROOT / 'docs/spec').glob('*.md')):
         text = path.read_text()
         for m in re.finditer(r'^```(\w*)\n(.*?)^```', text, re.S | re.M):
             if m[1] == 'grammar': continue
+            if m[1] == 'refused':
+                count += 1
+                if m[2] not in said: bad.append(f'spec: {path.name}: the compiler never says this: {m[2]}')
+                continue
             count += 1; errors = []
             for source in (m[2], 'example = (system: System, source: Text) {\n' + m[2] + '\n}'):
                 try: check.syntax.parse(source) if m[1] == 'parts' else check.load({'main': source}); break

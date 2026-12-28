@@ -39,7 +39,7 @@ One word for each thing, in the code, the messages and the docs. A new thing get
 - **[review]** Causes nest. Each has a span of its own and says why the level above holds, down to what the author wrote.
 - **[review]** No level repeats another, or what its source line already shows. A level that adds nothing goes.
 - **[review]** It names the types, names and numbers involved. "This cannot be used like this" is not a refusal.
-- **[review]** Help is something that can be written there and is then accepted. Without such a thing there is no help line.
+- **[gate]** Help is the line as it can be written. The suite writes every one of them, and the refusal has to be gone then.
 
 ## Tests
 - **[gate]** Every rule of the gate has a control that breaks it on purpose.

@@ -64,6 +64,19 @@ def judge(compiler, c):
     return built(compiler, c.files, (lambda p: printed(p, c)) if c.prints is not None else None, c)
 
 
+def helped(compiler, files, core, said):
+    """Writes what each help of a refusal says to write, and again while the same mistake stands there once more. It has to be gone then."""
+    def about(said): head = said.partition('\n')[0]; return head.split(':')[:2], head.rpartition(' ')[2]
+    for n, _ in enumerate(HELP.findall(said)):
+        now, still = dict(files), said
+        for _ in range(4):
+            helps = HELP.findall(still)
+            if about(still) != about(said) or not helps: break
+            what, where, line, text = helps[min(n, len(helps) - 1)]; home = where or still.partition('.sn:')[0]
+            lines = now[home].split('\n'); lines[int(line) - 1] = text; now[home] = '\n'.join(lines)
+            still = start(compiler, bundle(now, core)).stderr.decode(errors='replace')
+        if about(still) == about(said): return f'the help does not help: {what}: {text}: still {still}'
+HELP = re.compile(r'^  try: (.*?)(?:, at (\S+)\.sn:\d+:\d+)?\n    (\d+) \| (.*)$', re.M)
 def built(compiler, files, then, c=None, core=CORE):
     try: r = start(compiler, bundle(files, core))
     except subprocess.TimeoutExpired: return 'the compiler does not end'
@@ -75,7 +88,8 @@ def built(compiler, files, then, c=None, core=CORE):
         m = re.match(r'\S+?\.sn:(\d+):(\d+): ', said)
         if not m: return f'refused without a place: {said}'
         if c.line and int(m[1]) != c.line: return f'refused at line {m[1]}, not {c.line}: {said}'
-        return f'refused at column {m[2]}, not {c.column}: {said}' if c.column and int(m[2]) != c.column else None
+        if c.column and int(m[2]) != c.column: return f'refused at column {m[2]}, not {c.column}: {said}'
+        return helped(compiler, files, core, said)
     if r.returncode: return f'refused: {said}'
     if not then: return None
     fd, name = tempfile.mkstemp(dir='/dev/shm')
@@ -158,6 +172,9 @@ def wordings(compiler, cases):
     path = ROOT / 'tests/suite/said.txt'; refused = [c for c in cases if c.refused]
     now = [f'=== {c.where}: {c.name}\n{start(compiler, bundle(c.files)).stderr.decode().rstrip()}\n' for c in refused]
     if os.environ.get('SNAPSHOTS') == 'overwrite': path.write_text('\n'.join(now))
+    # A help that changes nothing has to be noticed.
+    broken = {'main': 'f = (a: Int) { a := 2 }'}; said = start(compiler, bundle(broken)).stderr.decode() + '  try: nothing\n    1 | ' + broken['main'] + '\n'
+    if not helped(compiler, broken, CORE, said): return ['said: a help that does not help is no longer noticed'], 0, len(now)
     then = [f'=== {x.rstrip()}\n' for x in path.read_text().split('=== ')[1:]]
     return [f'said: now {n}' for n in now if n not in then] + [f'said: before {t}' for t in then if t not in now], 0, len(now)
 
