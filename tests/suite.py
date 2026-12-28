@@ -9,8 +9,8 @@ import check, run, native
 COMPILER = os.environ.get('SNACC')     # a compiled compiler to judge instead of reference/
 from check import Refused
 STEPS = 300_000
-# The whole suite stays under 8 GB, whatever a program does: this many processes with this much each.
-WORKERS, MEMORY = min(8, os.cpu_count() or 1), 1 << 30
+# The whole suite stays under 8 GB, whatever a program does: this many processes with this much each. $WORKERS is for machines with more.
+WORKERS, MEMORY = int(os.environ.get('WORKERS') or min(8, os.cpu_count() or 1)), 1 << 30
 def limited(): resource.setrlimit(resource.RLIMIT_AS, (MEMORY, MEMORY))
 
 
