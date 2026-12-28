@@ -1,4 +1,4 @@
-"""Families of cases that are too many to write. Each works out its answers here, without looking at reference/."""
+"""Families of cases that are too many to write. Each works out its answers here, without asking the compiler."""
 from families.arithmetic import arithmetic, expressions, precedence
 from families.characters import characters
 from families.choices import choices

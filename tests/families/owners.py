@@ -4,28 +4,28 @@ from suite import Case
 
 class Owner:
     """Random programs about texts and lists of texts: moved, copied, taken apart, left early. Python values play along."""
-    PRE = """Box = Full(List(Text), Text) | Both(Box, Box) | Empty
-fill = (xs: List(Text), t: Text) -> Box { xs.size() == 0 => Empty, Full(xs, t) }
-spill = (b: Box) -> List(Text) {
+    PRE = """Box := Full(List(str), str) | Both(Box, Box) | Empty
+fill := (xs: List(str), t: str) -> Box { xs.len() == 0 => Empty, Full(xs, t) }
+spill := (b: Box) -> List(str) {
     b is {
         Full(xs, t) => {
-            var out = xs.copy()
+            var out := xs.copy()
             out.push!(t)
             out
         }
         Both(a, b2) => {
-            var out = spill(a.copy())
+            var out := spill(a.copy())
             for t in spill(b2.copy()) { out.push!(t) }
             out
         }
         Empty => []
     }
 }
-first = (xs: List(Text)) -> Option(Text) { xs.get(0) }
-add! = (xs: &var List(Text), t: Text) { xs.push!(t) }
-whole = (xs: &List(Text)) -> Text {
-    var out = ""
-    for x in xs { out := "{out}{x};" }
+first := (xs: List(str)) -> Option(str) { xs.get(0) }
+add := (xs: &var List(str), t: str) { xs.push!(t) }
+whole := (xs: &List(str)) -> str {
+    var out := ""
+    for x in xs { out = "{out}{x};" }
     out
 }
 """
@@ -44,7 +44,7 @@ whole = (xs: &List(Text)) -> Text {
                 if not got: raise Left
                 return got[0]
             return f'first({l})?', go
-        if k < .8 and deep: a, fa = self.text(e, deep - 1); return f'{{ {a}.size() > 2 => {a}.part(0, 2), "s" }}', lambda v: fa(v)[:2] if len(fa(v)) > 2 else 's'
+        if k < .8 and deep: a, fa = self.text(e, deep - 1); return f'{{ {a}.len() > 2 => {a}.slice(0, 2), "s" }}', lambda v: fa(v)[:2] if len(fa(v)) > 2 else 's'
         w = r.choice(['a', 'bc', '', 'def']); n = r.randint(0, 99); return f'"{w}{{{n}}}"', lambda v: f'{w}{n}'
     def list(self, e, deep=2):
         r, ls = self.r, [n for n in e if n[0] == 'l']; k = r.random()
@@ -55,7 +55,7 @@ whole = (xs: &List(Text)) -> Text {
             return f'spill(fill({l}, {t}))', go
         if k < .65 and deep:
             a, fa = self.list(e, deep - 1); b, fb = self.list(e, deep - 1); x, y = self.new('p'), self.new('p')
-            return f'{{ ({x}, {y}) = ({a}, {b}), spill(Both(fill({x}, "x"), fill({y}, "y"))) }}', lambda v: (lambda p, q: (p + ['x'] if p else []) + (q + ['y'] if q else []))(fa(v), fb(v))
+            return f'{{ ({x}, {y}) := ({a}, {b}), spill(Both(fill({x}, "x"), fill({y}, "y"))) }}', lambda v: (lambda p, q: (p + ['x'] if p else []) + (q + ['y'] if q else []))(fa(v), fb(v))
         items = [self.text(e, max(0, deep - 1)) for _ in range(r.randint(1, 3))]
         return '[' + ', '.join(t for t, _ in items) + ']', lambda v: [f(v) for _, f in items]
     def lines(self, e, deep, loop):
@@ -63,17 +63,17 @@ whole = (xs: &List(Text)) -> Text {
         r, e, out = self.r, e[:], []
         for _ in range(r.randint(2, 5)):
             k = r.random(); ls = [n for n in e if n[0] == 'l']
-            if k < .25: n = self.new('t'); t, f = self.text(e); out.append((f'{n} = {t}', lambda v, n=n, f=f: v.__setitem__(n, f(v)))); e.append(n)
-            elif k < .45 or not ls: n = self.new('l'); t, f = self.list(e); out.append((f'var {n} = {t}', lambda v, n=n, f=f: v.__setitem__(n, f(v)))); e.append(n)
-            elif k < .55: n = r.choice(ls); t, f = self.text(e); out.append((f'add!(&var {n}, {t})', lambda v, n=n, f=f: (lambda s: v[n].append(s))(f(v))))
+            if k < .25: n = self.new('t'); t, f = self.text(e); out.append((f'{n} := {t}', lambda v, n=n, f=f: v.__setitem__(n, f(v)))); e.append(n)
+            elif k < .45 or not ls: n = self.new('l'); t, f = self.list(e); out.append((f'var {n} := {t}', lambda v, n=n, f=f: v.__setitem__(n, f(v)))); e.append(n)
+            elif k < .55: n = r.choice(ls); t, f = self.text(e); out.append((f'add(&var {n}, {t})', lambda v, n=n, f=f: (lambda s: v[n].append(s))(f(v))))
             elif k < .65:
                 n, m = r.choice(ls), self.new('l'); t, f = self.list([x for x in e if x != n])
                 def go(v, n=n, m=m, f=f): v[m] = v[n]; v[n] = f(v)
-                out.append((f'var {m} = {n}\n{n} := {t}', go)); e.append(m)
+                out.append((f'var {m} := {n}\n{n} = {t}', go)); e.append(m)
             elif k < .7: n = r.choice(ls); out.append((f'_ = {n}.pop!()', lambda v, n=n: (v[n] and v[n].pop(), None)[1]))
             elif k < .82 and deep:
                 n = r.choice(ls); s = r.randint(0, 3); a, fa = self.lines(e, deep - 1, loop); b, fb = self.lines(e, deep - 1, loop)
-                out.append((f'if {n}.size() > {s} {{\n{a}\n}} else {{\n{b}\n}}', lambda v, n=n, s=s, fa=fa, fb=fb: (fa if len(v[n]) > s else fb)(v)))
+                out.append((f'if {n}.len() > {s} {{\n{a}\n}} else {{\n{b}\n}}', lambda v, n=n, s=s, fa=fa, fb=fb: (fa if len(v[n]) > s else fb)(v)))
             elif k < .94 and deep:
                 x = self.new('t'); l, fl = self.list(e); a, fa = self.lines(e + [x], deep - 1, True)
                 def go(v, x=x, fl=fl, fa=fa):
@@ -84,7 +84,7 @@ whole = (xs: &List(Text)) -> Text {
                 out.append((f'for {x} in ({l}) {{\n{a}\n}}', go))
             else:
                 n = r.choice(ls); how = r.choice(['return'] + ['break', 'continue'] * loop); t, f = self.text(e); s = r.randint(1, 4)
-                out.append((f'{n}.size() == {s} => {how}{f" Some({t})" if how == "return" else ""}', lambda v, n=n, s=s, how=how, f=f: (('return', f(v)) if how == 'return' else how) if len(v[n]) == s else None))
+                out.append((f'{n}.len() == {s} => {how}{f" Some({t})" if how == "return" else ""}', lambda v, n=n, s=s, how=how, f=f: (('return', f(v)) if how == 'return' else how) if len(v[n]) == s else None))
         def run(v):
             for _, f in out:
                 got = f(v); v['steps'] = v.get('steps', 0) + 1
@@ -97,7 +97,7 @@ whole = (xs: &List(Text)) -> Text {
             v = {'t0': a}
             try: got = go(v); return got[1] if got else f(v)
             except Left: return None
-        return f'own_{i} = (t0: Text) -> Option(Text) {{\n{body}\nSome({last})\n}}', call
+        return f'own_{i} := (t0: str) -> Option(str) {{\n{body}\nSome({last})\n}}', call
 class Left(Exception): pass
 class Big(Exception):
     """A program whose values keep growing. Texts that double in a loop would fill the memory of the machine, so it is left out."""

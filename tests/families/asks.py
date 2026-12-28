@@ -14,7 +14,7 @@ def whole(op, a, b):
         return (q if (a >= 0) == (b > 0) else -q) if op == '/' else (r if a >= 0 else -r)
     return {'+': a + b, '-': a - b, '*': a * b}[op]
 def ask(e, v, low=LOW, high=HIGH):
-    if isinstance(v, str): return e, 'stops', v
-    return (e, '=', str(v)) if low <= v <= high else (e, 'stops', 'number.overflow')
+    if isinstance(v, str): return e, 'panics', v
+    return (e, '=', str(v)) if low <= v <= high else (e, 'panics', 'number.overflow')
 def batches(where, name, asks, files='', size=60):
     for i in range(0, len(asks), size): yield Case(f'{name} {i // size}', {'main': files}, asks[i:i + size], where=where)

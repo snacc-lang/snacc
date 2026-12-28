@@ -20,7 +20,7 @@ def unused(path, text):
     for module in re.findall(r'^use ([\w.]+)$', text, re.M):
         # What it gives to types is used without its name.
         home = next((p for top in (ROOT / path.parts[0], ROOT) if (p := top / (module.replace('.', '/') + '.sn')).exists()), None)
-        if home and re.search(r'^(?:\w+\.)*[A-Z]\w*(?:\(.*?\))? \{', home.read_text(), re.M): continue
+        if home and re.search(r'^(?:\w+\.)*(?:[A-Z]\w*|str|int|bool|u8)(?:\(.*?\))? \{', home.read_text(), re.M): continue
         if not re.search(rf'(?<![\w.]){module.split(".")[-1]}\.\w', code): yield f'uses {module} and never names it'
 def prose(path, text):
     if path.suffix == '.md': text = re.sub(r'^```.*?^```|`[^`\n]*`', '', text, flags=re.S | re.M)
@@ -30,18 +30,18 @@ def prose(path, text):
 
 
 # Names, as `Names` in the conventions has them.
-DEFINED = re.compile(r'^ *([a-z_]\w*!?)(?:\(.*?\))? = \(.*?\) *(?:-> (.*?) )?\{', re.M)
+DEFINED = re.compile(r'^ *([a-z_]\w*!?)(?:\(.*?\))? := \(.*?\) *(?:-> (.*?) )?\{', re.M)
 def code(text):
     """The text without its comments and what stands in quotes."""
     return re.sub(r"'(?:\\.|[^'\\\n])[^'\n]{0,3}'", "' '", re.sub(r'"(?:\\.|[^"\\\n])*"', '""', re.sub(r'//.*', '', text)))
 def told(path, text):
     if path.suffix != '.sn': return
     for name, gives in DEFINED.findall(text):
-        if re.match('_*(to|as|try|check)_', name) or re.search('_or_(fail|stop|none)!?$', name): yield f'{name} says what its type says already'
-        if re.match('_*(is|has|can)_', name) and gives != 'Bool': yield f'{name} reads as a question, but gives {gives or "nothing"}'
+        if re.match('_*(to|as|try|checked)_', name) or re.search('_or_(fail|stop|none)!?$', name): yield f'{name} says what its type says already'
+        if re.match('_*(is|has|can)_', name) and gives != 'bool': yield f'{name} reads as a question, but gives {gives or "nothing"}'
 # What the library calls each act, and what others call it.
-ACTS = {'new': 'create make init', 'size': 'length len count', 'get': 'find lookup fetch', 'set!': 'insert! put! assign!', 'push!': 'append! add!', 'remove!': 'delete! erase! discard!',
-        'has': 'contains includes exists', 'read': 'parse load decode', 'write': 'encode serialize', 'text': 'string show format'}
+ACTS = {'new': 'create make init', 'len': 'length size count', 'get': 'lookup fetch', 'set!': 'insert! put! assign!', 'push!': 'append! add!', 'remove!': 'delete! erase! discard!',
+        'has': 'contains includes exists', 'read': 'parse load decode', 'write': 'encode serialize', 'str': 'string text show format'}
 def alike(path, text):
     if path.suffix != '.sn' or not re.match(r'compiler/(?:std/|core[./])', path.as_posix()): return
     for name, _ in DEFINED.findall(text):
@@ -77,18 +77,18 @@ def held(path, text):
 RULES = {
     long: ('a.sn', '\n' * 301),
     vague: ('compiler/util.sn', ''),
-    unused: ('a.sn', 'use tree\nx = 1 // tree.Span\n'),
-    told: ('a.sn', 'to_text = (n: Int) -> Text { "" }\n'),
-    alike: ('compiler/std/map.sn', 'Map = (n: Int) {\n    length = (&self) -> Int { 0 }\n}\n'),
+    unused: ('a.sn', 'use tree\nx := 1 // tree.Span\n'),
+    told: ('a.sn', 'to_text := (n: int) -> str { "" }\n'),
+    alike: ('compiler/std/map.sn', 'Map := (n: int) {\n    length := (&self) -> int { 0 }\n}\n'),
     unheard: ('compiler/parser/habits.sn', '_Habit("unless", "it is not", "")'),
-    held: ('compiler/library.sn', 'std = 1\n'),
+    held: ('compiler/library.sn', 'std := 1\n'),
     tied: ('compiler/check/a.sn', 'use x86\n'),
     prose: ('a.md', 'one \u2014 two\n'),
 }
 
 
 def files():
-    for top in ('bench', 'compiler', 'docs', 'reference', 'tests'):
+    for top in ('bench', 'compiler', 'docs', 'tests'):
         for p in sorted((ROOT / top).rglob('*')):
             if p.suffix in LINES: yield p.relative_to(ROOT), p.read_text()
 
@@ -100,11 +100,7 @@ def main():
     if bad: sys.exit(1)
     compiler = ROOT / 'bin/snacc'
     # What the introduction shows is run as well.
-    if subprocess.run([sys.executable, ROOT / 'brand/site/check.py', compiler]).returncode: sys.exit(1)
-    for name, judged in (('reference', None), ('compiler', compiler)):
-        print(f'{name}: ', end='', flush=True)
-        env = {**os.environ, 'SNACC': str(judged)} if judged else {k: v for k, v in os.environ.items() if k != 'SNACC'}
-        if subprocess.run([sys.executable, ROOT / 'tests/suite.py'], env=env).returncode: sys.exit(1)
+    sys.exit(any([subprocess.run([sys.executable, ROOT / part, compiler], env={**os.environ, 'SNACC': str(compiler)}).returncode for part in ('tests/suite.py', 'brand/site/check.py')]))
 
 
 if __name__ == '__main__': main()

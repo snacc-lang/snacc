@@ -11,8 +11,8 @@
 | `<` `<=` `>` `>=` | `less` | | |
 
 ```
-Vector = (x: Int, y: Int) {
-    add = (self, other: Vector) -> Vector { Vector(x = self.x + other.x, y = self.y + other.y) }
+Vector := (x: int, y: int) {
+    add := (self, other: Vector) -> Vector { Vector(x = self.x + other.x, y = self.y + other.y) }
 }
 ```
 

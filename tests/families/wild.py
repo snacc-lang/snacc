@@ -9,7 +9,7 @@ class Wild:
     def __init__(self, seed): self.r = random.Random(seed); self.count = 0; self.fns = []
 
     def number(self, names, d):
-        """An expression of type Int as text and as a function of the variables."""
+        """An expression of type int as text and as a function of the variables."""
         r = self.r
         if d == 0 or r.random() < .2:
             if names and r.random() < .7: n = r.choice(names); return n, lambda e: e[n]
@@ -44,10 +44,10 @@ class Wild:
         for _ in range(r.randint(1, 4)):
             k = r.random()
             if k < .25:
-                n = new(); t, f = self.number(names, 2); var = r.random() < .6; out.append((f'{"var " if var else ""}{n} = {t}', lambda e, n=n, f=f: e.__setitem__(n, f(e)))); names.append(n)
+                n = new(); t, f = self.number(names, 2); var = r.random() < .6; out.append((f'{"var " if var else ""}{n} := {t}', lambda e, n=n, f=f: e.__setitem__(n, f(e)))); names.append(n)
                 if var: vars = vars + [n]
-            elif k < .5 and vars: n = r.choice(vars); t, f = self.number(names, 2); out.append((f'{n} := {t}', lambda e, n=n, f=f: e.__setitem__(n, f(e))))
-            elif k < .6 and vars: n = r.choice(vars); t, f = self.number(names, 1); out.append((f'bump!(&var {n}, {t})', lambda e, n=n, f=f: e.__setitem__(n, self.word('add', self.word('multiply', e[n], 3), f(e)))))
+            elif k < .5 and vars: n = r.choice(vars); t, f = self.number(names, 2); out.append((f'{n} = {t}', lambda e, n=n, f=f: e.__setitem__(n, f(e))))
+            elif k < .6 and vars: n = r.choice(vars); t, f = self.number(names, 1); out.append((f'bump(&var {n}, {t})', lambda e, n=n, f=f: e.__setitem__(n, self.word('add', self.word('multiply', e[n], 3), f(e)))))
             elif k < .75 and depth:
                 c, fc = self.truth(names, 1); a, fa = self.lines(names, vars, depth - 1, loop); b, fb = self.lines(names, vars, depth - 1, loop)
                 out.append((f'if {c} {{\n{a}\n}} else {{\n{b}\n}}', lambda e, fc=fc, fa=fa, fb=fb: fa(e) if fc(e) else fb(e)))
@@ -71,16 +71,16 @@ class Wild:
     def function(self, i):
         body, go = self.lines(['a', 'b'], [], 3, False); last, f = self.number(['a', 'b'], 2)
         def call(a, b): e = dict(a=a, b=b); got = go(e); return got[1] if got else f(e)
-        text = f'fn_{i} = (a: Int, b: Int) -> Int {{\n{body}\n{last}\n}}'; self.fns.append((f'fn_{i}', call)); return text
+        text = f'fn_{i} := (a: int, b: int) -> int {{\n{body}\n{last}\n}}'; self.fns.append((f'fn_{i}', call)); return text
 
 
 def programs(seeds):
-    pre = '''half = (n: Int) -> Int { n / 2 }
-pick = (p: (Int, Int)) -> Int { (a, b) = p, bits.subtract(b, a) }
-bump! = (n: &var Int, by: Int) { n := bits.add(bits.multiply(n, 3), by) }
-xs_sum = (xs: &List(Int)) -> Int {
-    var out = 0
-    for x in xs { out := bits.add(out, x) }
+    pre = '''half := (n: int) -> int { n / 2 }
+pick := (p: (int, int)) -> int { (a, b) := p, bits.subtract(b, a) }
+bump := (n: &var int, by: int) { n = bits.add(bits.multiply(n, 3), by) }
+xs_sum := (xs: &List(int)) -> int {
+    var out := 0
+    for x in xs { out = bits.add(out, x) }
     out
 }
 '''

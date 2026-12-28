@@ -10,15 +10,15 @@ CORE = {part(p.relative_to(ROOT / 'compiler').with_suffix('').as_posix()): p.rea
 STD = {p.relative_to(ROOT / 'compiler').with_suffix('').as_posix(): p.read_text() for p in sorted((ROOT / 'compiler/std').rglob('*.sn'))}
 # The same runtime with a guard: every piece of memory remembers its size, is poisoned when it is given back and never used again.
 GUARD = '''
-_allocate = (count: Int) -> Int {
-    at = _give(count + 16)
+_allocate := (count: int) -> int {
+    at := _give(count + 16)
     raw.put(at, count)
     raw.put(at + 8, 7777)
     raw.put(raw.heap() + 1016, raw.word(raw.heap() + 1016) + count + 1)
     at + 16
 }
-_free = (at: Int, count: Int) {
-    if raw.word(at - 8) != 7777 or raw.word(at - 16) != count { _end("stopped: memory was given back wrongly [guard]") }
+_free := (at: int, count: int) {
+    if raw.word(at - 8) != 7777 or raw.word(at - 16) != count { _end("panic: memory was given back wrongly [guard]") }
     raw.put(at - 8, 0)
     for i in 0..count / 8 { raw.put(at + i * 8, 0x5D5D5D5D5D5D5D5D) }
     raw.put(raw.heap() + 1016, raw.word(raw.heap() + 1016) - count - 1)
@@ -26,7 +26,7 @@ _free = (at: Int, count: Int) {
 '''
 def guarded(core):
     out = dict(core)
-    for a, b in (('_allocate = (count', '_give = (count'), ('_free = (at', '_take = (at'), ('_Output = (_file: Int) {', '_Output = (_file: Int) {\n    live = (&self) -> Int { raw.word(raw.heap() + 1016) }')):
+    for a, b in (('_allocate := (count', '_give := (count'), ('_free := (at', '_take := (at'), ('_Output := (_file: int) {', '_Output := (_file: int) {\n    live := (&self) -> int { raw.word(raw.heap() + 1016) }')):
         found = [n for n, t in out.items() for _ in range(t.count(a))]
         if len(found) != 1: raise ValueError(f'core has no single {a!r} to guard')
         out[found[0]] = out[found[0]].replace(a, b)
@@ -35,9 +35,9 @@ def guarded(core):
 GUARDED = guarded(CORE)
 SECONDS = 20
 PICK = '''
-asked_number = (digits: List(Byte)) -> Int {
-    var n = 0
-    for c in digits { n := n * 10 + (c - '0').int() }
+asked_number := (digits: List(u8)) -> int {
+    var n := 0
+    for c in digits { n = n * 10 + (c - '0').int() }
     n
 }
 '''
@@ -57,7 +57,7 @@ def make(compiler, files, core=CORE, more=(), command='build'):
     return subprocess.run([compiler, command, '-', *more], input=bundle(files, core), capture_output=True, timeout=SECONDS)
 def code(error):
     """The code at the end of a refusal or of a stop."""
-    m = re.search(rb'\[([a-z_.]+)\]$', error.partition(b'\n')[0]); return m[1].decode() if m else f'nothing it says: {error!r}'
+    m = re.search(rb'\[([a-z_.]+)\]$', error.partition(b'\n')[0]); return m[1].decode() if m else 'panic' if error.startswith(b'panic: ') else f'nothing it says: {error!r}'
 
 
 def places(error):
@@ -81,12 +81,12 @@ def judge(compiler, c):
     if c.tests is not None and not c.refused: return built(compiler, c.files, lambda p: tested(p, c), core=GUARDED, more=['--tests'])
     if c.asks and not c.refused:
         # The questions go into the file itself, so that they see its private names; a small main picks one by number.
-        asked = c.files['main'] + ''.join(f'\nask_{i} = () -> Bool {{ ({e}) == ({a}) }}' if k == '=' else f'\nask_{i} = () {{ _ = {e} }}' for i, (e, k, a) in enumerate(c.asks))
-        equal = [i for i, (_, k, _) in enumerate(c.asks) if k == '=']; stops = [i for i, (_, k, _) in enumerate(c.asks) if k == 'stops']
+        asked = c.files['main'] + ''.join(f'\nask_{i} := () -> bool {{ ({e}) == ({a}) }}' if k == '=' else f'\nask_{i} := () {{ _ = {e} }}' for i, (e, k, a) in enumerate(c.asks))
+        equal = [i for i, (_, k, _) in enumerate(c.asks) if k == '=']; stops = [i for i, (_, k, _) in enumerate(c.asks) if k == 'panics']
         # Without a main of its own the file gets the small one. Otherwise it moves to a file of another name.
-        own = re.search(r'^main = ', asked, re.M); at = 'tested.' if own else ''
-        main = ('use tested\n' if own else asked + '\n') + PICK + 'main = (system: System) -> Int {\n    n = asked_number(system.input.read())\n' \
-            + f'    if n == {len(c.asks)} {{\n' + ''.join(f'        holds_{i} = {at}ask_{i}()\n        before_{i} = system.out.live()\n        _ = {at}ask_{i}()\n        system.out.print({{ not holds_{i} => "0", system.out.live() == before_{i} => "1", "L" }})\n' for i in equal) + '    }\n' \
+        own = re.search(r'^main := ', asked, re.M); at = 'tested.' if own else ''
+        main = ('use tested\n' if own else asked + '\n') + PICK + 'main := (sys: System) -> int {\n    n := asked_number(sys.stdin.read())\n' \
+            + f'    if n == {len(c.asks)} {{\n' + ''.join(f'        holds_{i} := {at}ask_{i}()\n        before_{i} := sys.stdout.live()\n        _ = {at}ask_{i}()\n        sys.stdout.print({{ not holds_{i} => "0", sys.stdout.live() == before_{i} => "1", "L" }})\n' for i in equal) + '    }\n' \
             + ''.join(f'    if n == {i} {{ {at}ask_{i}() }}\n' for i in stops) + '    0\n}\n'
         wrong = built(compiler, {**c.files, 'main': main, **({'tested': asked} if own else {})}, lambda p: answers(p, c, equal, stops), core=GUARDED)
         if wrong or c.prints is None: return wrong
@@ -154,27 +154,27 @@ def printed(program, c):
     if r.returncode != c.code: return f'exits with {r.returncode}, not {c.code}'
 
 
-GROWS = """main = (system: System) -> Int {
-    var last = ["", ""]
+GROWS = """main := (sys: System) -> int {
+    var last := ["", ""]
     for i in 0..3000000 {
-        t = "number {i}"
-        last := [t, "{t}{t}"]
+        t := "number {i}"
+        last = [t, "{t}{t}"]
     }
-    system.out.print("{last[0]}\\n")
+    sys.stdout.print("{last[0]}\\n")
     0
 }
 """
 def stopping(text, expression, code, at):
     """A case that asks one thing, which stops."""
     from suite import Case
-    return Case(expression, {'main': text}, [(expression, 'stops', code)], {0: at})
+    return Case(expression, {'main': text}, [(expression, 'panics', code)], {0: at})
 
 
 def placed(compiler):
     """A wrong line, column, function or count of places has to be noticed."""
-    text = 'half = (n: Int) -> Int { 10 / n }'
-    if wrong := judge(compiler, stopping(text, 'half(0)', 'number.zero', ['1:29 in half'])): return wrong
-    for at in (['1:30 in half'], ['2:29 in half'], ['1:29 in whole'], [], ['1:29 in half', '1:29 in half']):
+    text = 'half := (n: int) -> int { 10 / n }'
+    if wrong := judge(compiler, stopping(text, 'half(0)', 'number.zero', ['1:30 in half'])): return wrong
+    for at in (['1:29 in half'], ['2:30 in half'], ['1:30 in whole'], [], ['1:30 in half', '1:30 in half']):
         if not judge(compiler, stopping(text, 'half(0)', 'number.zero', at)): return f'{at} passes'
 
 
@@ -186,23 +186,23 @@ def scattered(compiler):
     def at(line, what): return f'{line}:{lines[line - 1].index(what) + 1}'
     for i in range(300):
         for _ in range(i % 45): write('')
-        short = write(f'part_{i} = (n: Int) -> Int {{ 1 / n }}')
-        name = write(f'whole_{i} = (n: Int) -> Int {{') and f'whole_{i}'
-        call = write(f'    var a = {" " * (i * 7 % 260)}part_{i}(n - {i})')
+        short = write(f'part_{i} := (n: int) -> int {{ 1 / n }}')
+        name = write(f'whole_{i} := (n: int) -> int {{') and f'whole_{i}'
+        call = write(f'    var a := {" " * (i * 7 % 260)}part_{i}(n - {i})')
         asked = write(f'    while 1 / (n - {i + 1000}) > 5 {{')
         for _ in range(i * 3 % 50): write('')
-        write(f'        a := a + 3 / (n - {i + 3000})')
+        write(f'        a = a + 3 / (n - {i + 3000})')
         write('    }')
         last = write(f'    a + {" " * (i * 11 % 180)}7 / (n - {i + 2000})')
         write('}')
         if i % 7: continue
         inside = f'{at(short, "/")} in part_{i}'
         for n, said in ((i, [inside, f'{at(call, f"(n - {i})")} in {name}']), (i + 1000, [f'{at(asked, "/")} in {name}']), (i + 2000, [f'{at(last, "/")} in {name}'])):
-            places[len(asks)] = said; asks.append((f'{name}({n})', 'stops', 'number.zero'))
+            places[len(asks)] = said; asks.append((f'{name}({n})', 'panics', 'number.zero'))
     return judge(compiler, Case('scattered', {'main': '\n'.join(lines)}, asks, places))
 
 
-UNKEPT = """divide = (a: Int, b: Int) -> Int {
+UNKEPT = """divide := (a: int, b: int) -> int {
     a / b
 }
 test "one" {
@@ -211,13 +211,13 @@ test "one" {
 """
 def tracing(compiler):
     """A test that stops names the places like any program, and itself as a test."""
-    said = b'failed: main.sn "one"\nstopped: division by zero [number.zero]\n  main.sn:2:7 in divide\n  main.sn:5:11 in test\n0 passed, 1 failed\n'
+    said = b'failed: main.sn "one"\npanic: division by zero [number.zero]\n  main.sn:2:7 in divide\n  main.sn:5:11 in test\n0 passed, 1 failed\n'
     def run(p): r = subprocess.run([p], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=SECONDS); return None if r.stdout == said else f'says {r.stdout!r}'
     return built(compiler, {'main': UNKEPT}, run, more=['--tests'])
 
 
-HUNGRY = """main = () {
-    var all: List(Int) = []
+HUNGRY = """main := () {
+    var all: List(int) = []
     while True { all.push!(1) }
 }
 """
@@ -225,16 +225,16 @@ def hungry(compiler):
     """Memory that runs out says where it was asked for."""
     def run(p):
         r = subprocess.run(['prlimit', f'--as={64 << 20}', p], capture_output=True, timeout=SECONDS)
-        if r.returncode != 101 or r.stderr != b'stopped: there is no memory left [memory]\n  main.sn:3:27 in main\n': return f'ends with {r.returncode}: {r.stderr!r}'
+        if r.returncode != 101 or r.stderr != b'panic: there is no memory left [memory]\n  main.sn:3:27 in main\n': return f'ends with {r.returncode}: {r.stderr!r}'
     return built(compiler, {'main': HUNGRY}, run)
 
 
-NAMED = """Cart = (items: List(Int)) {
-    total = (self) -> Int { self.items.size() }
+NAMED = """Cart := (items: List(int)) {
+    total := (self) -> int { self.items.len() }
 }
-main = (system: System) {
-    twice = (n: Int) -> Int { n * 2 }
-    system.out.print("{Cart([twice(1)]).total()}\\n")
+main := (sys: System) {
+    twice := (n: int) -> int { n * 2 }
+    sys.stdout.print("{Cart([twice(1)]).total()}\\n")
 }
 """
 def functions(program):
@@ -269,7 +269,7 @@ def wordings(compiler, cases):
     now = [f'=== {c.where}: {c.name}\n{make(compiler, c.files).stderr.decode().rstrip()}\n' for c in refused]
     if os.environ.get('SNAPSHOTS') == 'overwrite': path.write_text('\n'.join(now))
     # A help that changes nothing has to be noticed.
-    broken = {'main': 'f = (a: Int) { a := 2 }'}; said = make(compiler, broken).stderr.decode() + '  try: nothing\n    1 | ' + broken['main'] + '\n'
+    broken = {'main': 'f := (a: int) { a = 2 }'}; said = make(compiler, broken).stderr.decode() + '  try: nothing\n    1 | ' + broken['main'] + '\n'
     if not helped(compiler, broken, CORE, said): return ['said: a help that does not help is no longer noticed'], 0, len(now)
     then = [f'=== {x.rstrip()}\n' for x in path.read_text().split('=== ')[1:]]
     return [f'said: now {n}' for n in now if n not in then] + [f'said: before {t}' for t in then if t not in now], 0, len(now)
@@ -277,8 +277,8 @@ def wordings(compiler, cases):
 
 def unasked(compiler):
     """Tests cost nothing in a program: with and without them it is the same bytes."""
-    program = 'Box = (n: Int)\nmain = (system: System) { system.out.print("{Box(1).n}\\n") }\n'
-    tests = 'test "one" {\n    xs = [Box(2)]\n    xs == [Box(2)]\n    xs[0].n < 3 and Some("a") is Some(_)\n}\n'
+    program = 'Box := (n: int)\nmain := (sys: System) { sys.stdout.print("{Box(1).n}\\n") }\n'
+    tests = 'test "one" {\n    xs := [Box(2)]\n    xs == [Box(2)]\n    xs[0].n < 3 and Some("a") is Some(_)\n}\n'
     got = [make(compiler, {'main': text}) for text in (program, program + tests)]
     if any(g.returncode for g in got): return got[1].stderr.decode()
     if got[0].stdout != got[1].stdout: return 'a test changes the program that is written when nobody asks for it'
@@ -286,7 +286,7 @@ def unasked(compiler):
 
 def library(compiler):
     """The tests that stand in std."""
-    main = ''.join(f'use {n.replace("/", ".")}\n' for n in STD) + 'main = () {}\n'
+    main = ''.join(f'use {n.replace("/", ".")}\n' for n in STD) + 'main := () {}\n'
     def run(p):
         r = subprocess.run([p], capture_output=True, timeout=SECONDS)
         if r.returncode or not re.fullmatch(rb'[1-9]\d* passed, 0 failed\n', r.stdout): return f'{r.stdout.decode()}{r.stderr.decode()}'
@@ -307,10 +307,10 @@ def commands(compiler):
             code, more = typed(f'{name} --help')
             if code or f'Usage  snacc {name}' not in more: return f'{name} --help says {more!r}'
 USED = [('new hello', 0, 'hello is made, start it with: snacc run hello\n'), ('new hello', 1, 'wrong: hello: this is there already\n'), ('run hello', 0, 'hello world\n'), ('test hello', 0, '1 passed, 0 failed\n'),
-    ('build hello', 0, 'hello/hello is made, N bytes\n'), ('./hello/hello', 0, 'hello world\n'), ('build hello --out hello', 1, 'wrong: hello: this is a folder\n'), ('check hello', 0, ''),
-    ('main = (system: System) -> Int { for a in system.arguments() { system.out.print(a) }, 3 } > args.sn', 0, ''), ('run args.sn a --help -o', 3, 'a--help-o'), ('build args.sn', 0, 'args is made, N bytes\n'), ('./args', 3, ''),
-    ('use other\nmain = () { other.go() } > two.sn', 0, ''), ('check two.sn', 1, 'two.sn:1:1: there is no file other.sn [use.unknown]\n  1 | use other\n    | ^^^^^^^^^\n'),
-    ('x = 1 > hello/empty.sn', 0, ''), ('run hello/empty.sn', 1, 'hello/empty.sn:1:1: a program starts at its main, and this file has none [name.unknown]\n  1 | x = 1\n    | ^\n'),
+    ('build hello', 0, 'hello/hello is made, N bytes\n'), ('./hello/hello', 0, 'hello world\n'), ('build hello --out hello', 1, 'wrong: hello: this is a directory\n'), ('check hello', 0, ''),
+    ('main := (sys: System) -> int { for a in sys.args() { sys.stdout.print(a) }, 3 } > args.sn', 0, ''), ('run args.sn a --help -o', 3, 'a--help-o'), ('build args.sn', 0, 'args is made, N bytes\n'), ('./args', 3, ''),
+    ('use other\nmain := () { other.go() } > two.sn', 0, ''), ('check two.sn', 1, 'two.sn:1:1: there is no file other.sn [use.unknown]\n  1 | use other\n    | ^^^^^^^^^\n'),
+    ('x := 1 > hello/empty.sn', 0, ''), ('run hello/empty.sn', 1, 'hello/empty.sn:1:1: a program starts at its main, and this file has none [name.unknown]\n  1 | x := 1\n    | ^\n'),
     ('run none', 1, 'wrong: none/main.sn: there is no such file, and a program starts there\n'), ('biuld', 2, 'wrong: there is no command biuld, did you mean build?\nsee snacc --help\n'), ('--version', 0, 'snacc 0.1.0\n')]
 def whole(compiler):
     """What no single case shows: the compiler compiling itself with the guard, and a long program in little memory."""

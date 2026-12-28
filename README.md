@@ -8,10 +8,10 @@
 A small language and its compiler, for x86-64 Linux. The compiler is written in snacc, compiles itself in about 0.1 s and fits in about 600 KB (the library is in there as source, and about 100 of them are there to explain what went wrong, yours or its own). No libc, no linker, no runtime to install. A hello world is about 3 KB.
 
 ```
-main = (system: System) {
-    var total = 0
-    for n in 1..11 { total := total + n * n }
-    system.out.print("the squares add up to {total}\n")
+main := (sys: System) {
+    var total := 0
+    for n in 1..11 { total = total + n * n }
+    sys.stdout.print("the squares add up to {total}\n")
 }
 ```
 

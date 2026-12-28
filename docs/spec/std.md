@@ -2,27 +2,27 @@
 
 What comes with the compiler and is asked for with `use`. Every file has its tests in it.
 
-## std.texts
-Adds functions to `Text`:
+## std.strings
+Adds functions to `str`:
 
 | Function | Gives |
 |---|---|
-| `starts(with: &Text)`, `ends(with: &Text)`, `has(what: &Text)` | `Bool` |
-| `position(what: &Text, from: Int)` | `Option(Int)`, the first place from `from` on |
-| `split(at: Byte)` | `List(Text)`, one more than there are marks |
-| `trimmed()` | `Text` without spaces, tabs and line ends around it |
-| `repeated(times: Int)` | `Text` |
-| `number()` | `Option(Int)` |
-| `distance(other: &Text)` | `Int`, how many letters have to change |
+| `starts_with(with: &str)`, `ends_with(with: &str)`, `has(what: &str)` | `bool` |
+| `find(what: &str, from: int)` | `Option(int)`, the first place from `from` on |
+| `split(at: u8)` | `List(str)`, one more than there are marks |
+| `trim()` | `str` without spaces, tabs and line ends around it |
+| `repeat(times: int)` | `str` |
+| `parse_int()` | `Option(int)` |
+| `distance(other: &str)` | `int`, how many letters have to change |
 
-and `joined(between: &Text) -> Text` to `List(Text)`.
+and `join(between: &str) -> str` to `List(str)`.
 
 ## std.maps
 ```parts
 use std.maps
 
-ages = () -> maps.Map(Text, Int) {
-    var out = maps.Map.new()
+ages := () -> maps.Map(str, int) {
+    var out := maps.Map.new()
     _ = out.set!("ann", 31)
     out
 }
@@ -32,75 +32,75 @@ A key can be of any type that `==` compares, and so can an item of a `Set`. Goin
 
 | Function of `Map(K, V)` | Gives |
 |---|---|
-| `new()`, `size()` | an empty map; `Int` |
-| `has(key: &K)`, `get(key: &K)` | `Bool`; `Option(&V)` |
+| `new()`, `len()` | an empty map; `int` |
+| `has(key: &K)`, `get(key: &K)` | `bool`; `Option(&V)` |
 | `set!(key: K, value: V)` | `Option(V)`, what stood there before |
 | `remove!(key: &K)` | `Option(V)`, what stood there |
 | `keys()`, `values()` | `&List(K)` and `&List(V)`, in the same order |
 
-`Set(T)` has `new()`, `size()`, `has(item)`, `items()`, and `push!(item)` and `remove!(item)`, which say whether that changed anything.
+`Set(T)` has `new()`, `len()`, `has(item)`, `items()`, and `push!(item)` and `remove!(item)`, which say whether that changed anything.
 
-## std.sorting
+## std.sort
 Adds functions to `List(T)`. Items that are equal keep their order.
 
 | Function | Needs | Gives |
 |---|---|---|
-| `sort!()`, `sorted()` | `T: Ordered` | nothing; a sorted copy |
-| `search(item: &T)` | `T: Ordered`, a sorted list | `Ok(place)`, or `Err(place)` where it would go |
-| `sort_by!(before: (&T, &T) -> Bool)` | nothing | nothing |
+| `sort!()`, `sorted()` | `T: Ord` | nothing; a sorted copy |
+| `search(item: &T)` | `T: Ord`, a sorted list | `Ok(place)`, or `Err(place)` where it would go |
+| `sort_by!(before: (&T, &T) -> bool)` | nothing | nothing |
 
 ## std.paths
 | Function | Of `"a/b.sn"` |
 |---|---|
-| `folder(path)`, `name(path)` | `"a"`, `"b.sn"` |
-| `ending(path)`, `without_ending(path)` | `"sn"`, `"a/b"` |
-| `inside(base, path)` | the path seen from the folder `base` |
-| `plain(path)` | the same path without `.`, `..` and empty parts |
-| `is_absolute(path)`, `leaves(path)` | `Bool`; whether a plain path leaves the folder it starts in |
+| `dir(path)`, `name(path)` | `"a"`, `"b.sn"` |
+| `ext(path)`, `without_ext(path)` | `"sn"`, `"a/b"` |
+| `join(base, path)` | the path seen from the directory `base` |
+| `normalize(path)` | the same path without `.`, `..` and empty parts |
+| `is_absolute(path)`, `escapes(path)` | `bool`; whether a plain path leaves the directory it starts in |
 
-All of them only look at the text of a path. `system.files` knows what is there.
+All of them only look at the string of a path. `sys.fs` knows what is there.
 
-## std.colors
-`Colors(on)` has `bold`, `faint`, `red`, `green`, `yellow`, `blue` and `cyan`, each `(text: Text) -> Text`. When it is off, the text stays as it is. `fitting(&system, system.out.is_terminal())` gives one that is on when a person looks, and off where `NO_COLOR` is set.
+## std.ansi
+`Colors(on)` has `bold`, `faint`, `red`, `green`, `yellow`, `blue` and `cyan`, each `(text: str) -> str`. When it is off, the string stays as it is. `fitting(&sys, sys.stdout.is_tty())` gives one that is on when a person looks, and off where `NO_COLOR` is set.
 
-## std.commands
+## std.cli
 Reads what was written after the name of a program, by asking for it. The help is made from the questions:
 
 ```parts
-use std.colors
-use std.commands
+use std.ansi
+use std.cli
 
-Ask = Greet(name: Text, loud: Bool) | Nothing
+Ask := Greet(name: str, loud: bool) | Nothing
 
-ask! = (given: &var commands.Given) -> Ask {
+ask := (given: &var cli.Given) -> Ask {
     given.command!("greet", "say hello to somebody") => {
         given.letter!("l", "loud")
-        loud = given.flag!("loud", "in capitals")
+        loud := given.flag!("loud", "in capitals")
         Greet(given.needed!("NAME", "who to greet"), loud)
     }
     Nothing
 }
 
-main = (system: System) -> Int {
-    var given = commands.Given.new("hi", "Greets people.", system.arguments())
-    asked = ask!(&var given)
-    given.done!(&colors.fitting(&system, system.out.is_terminal())) is {
-        commands.Shown(text) => { system.out.print(text), 0 }
-        commands.Wrong(text) => { system.error.print(text), 2 }
-        commands.Ready => { system.out.print("{asked is Greet(name, _) => "hello {name}\n", ""}"), 0 }
+main := (sys: System) -> int {
+    var given := cli.Given.new("hi", "Greets people.", sys.args())
+    asked := ask(&var given)
+    given.done!(&ansi.fitting(&sys, sys.stdout.is_tty())) is {
+        cli.Shown(text) => { sys.stdout.print(text), 0 }
+        cli.Wrong(text) => { sys.stderr.print(text), 2 }
+        cli.Ready => { sys.stdout.print("{asked is Greet(name, _) => "hello {name}\n", ""}"), 0 }
     }
 }
 ```
 
 | Function of `Given` | Gives |
 |---|---|
-| `command!(name, about)` | `Bool`, whether this one comes next |
-| `flag!(name, about)` | `Bool`, for `--name` |
-| `option!(name, value, about)` | `Option(Text)`, for `--name VALUE` and `--name=VALUE` |
+| `command!(name, about)` | `bool`, whether this one comes next |
+| `flag!(name, about)` | `bool`, for `--name` |
+| `option!(name, value, about)` | `Option(str)`, for `--name VALUE` and `--name:=VALUE` |
 | `letter!(letter, option)` | nothing: `-l` stands for `--loud` from here on |
-| `needed!(name, about)` | `Text`, the next word that is no option |
-| `optional!(name, about)` | `Option(Text)`, the same when it can be left out |
-| `rest!(name, about)` | `List(Text)`, everything behind the last argument, as it is |
+| `needed!(name, about)` | `str`, the next word that is no option |
+| `optional!(name, about)` | `Option(str)`, the same when it can be left out |
+| `rest!(name, about)` | `List(str)`, everything behind the last argument, as it is |
 | `wrong!(what)` | nothing: keeps one more mistake |
 | `done!(paint)` | `Ready`, `Shown(text)` for help, or `Wrong(text)` with every mistake |
 

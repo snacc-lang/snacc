@@ -6,7 +6,7 @@ from .asks import HIGH, LOW, SOME, ask, batches, whole
 
 def arithmetic():
     # Through a function, so the values are not known where the operator stands.
-    fns = ''.join(f'{n} = (a: Int, b: Int) -> Int {{ a {o} b }}\n{n}_byte = (a: Byte, b: Byte) -> Byte {{ a {o} b }}\n' for n, o in zip(('add', 'sub', 'mul', 'div', 'rem'), '+-*/%'))
+    fns = ''.join(f'{n} := (a: int, b: int) -> int {{ a {o} b }}\n{n}_byte := (a: u8, b: u8) -> u8 {{ a {o} b }}\n' for n, o in zip(('add', 'sub', 'mul', 'div', 'rem'), '+-*/%'))
     asks = [ask(f'{n}({a}, {b})', whole(o, a, b)) for n, o in zip(('add', 'sub', 'mul', 'div', 'rem'), '+-*/%') for a in SOME for b in SOME]
     small = [0, 1, 2, 3, 15, 16, 17, 127, 128, 254, 255]
     asks += [ask(f'{n}_byte({a}, {b})', whole(o, a, b), 0, 255) for n, o in zip(('add', 'sub', 'mul', 'div', 'rem'), '+-*/%') for a in small for b in small]
@@ -17,7 +17,7 @@ def arithmetic():
     bits = {'both': lambda a, b: s(u(a) & u(b)), 'either': lambda a, b: s(u(a) | u(b)), 'differ': lambda a, b: s(u(a) ^ u(b)), 'add': lambda a, b: s(a + b), 'subtract': lambda a, b: s(a - b), 'multiply': lambda a, b: s(a * b)}
     asks = [(f'bits.{n}({a}, {b})', '=', str(f(a, b))) for n, f in bits.items() for a in SOME[::2] for b in SOME[::2]]
     asks += [(f'bits.{n}({a}, {b})', '=', str(s(u(a) << b if n == 'shift_left' else u(a) >> b))) for n in ('shift_left', 'shift_right') for a in SOME for b in (0, 1, 31, 32, 63)]
-    asks += [(f'bits.{n}(1, {b})', 'stops', 'number.shift') for n in ('shift_left', 'shift_right') for b in (-1, 64, 65, HIGH, LOW)] + [(f'bits.flip({a})', '=', str(-a - 1)) for a in SOME]
+    asks += [(f'bits.{n}(1, {b})', 'panics', 'number.shift') for n in ('shift_left', 'shift_right') for b in (-1, 64, 65, HIGH, LOW)] + [(f'bits.flip({a})', '=', str(-a - 1)) for a in SOME]
     yield from batches('arithmetic', 'bits', asks)
 
 
@@ -48,20 +48,20 @@ def expressions():
 
 
 def precedence():
-    """Two operators in a row: refused, or the same as with the parentheses the table in text.md gives."""
+    """Two operators in a row: refused, or the same as with the parentheses the table in syntax.md gives."""
     level = {**dict.fromkeys('*/%', 1), '+': 2, '-': 2, **dict.fromkeys(('==', '!=', '<', '<=', '>', '>='), 3), 'and': 4, 'or': 4}
     for a, b in itertools.product(level, level):
         name = f'{a} then {b}'; la, lb = level[a], level[b]; bad = ''
         if la == lb == 4 and a != b: bad = 'operator.and_or'
         elif la == lb == 3: bad = 'operator.chain'
         elif la == lb == 1 and '%' in (a, b): bad = 'operator.remainder'
-        kinds = lambda op: 'Bool' if op in ('and', 'or') else 'Int'
-        if bad: yield Case(name, {'main': f'f = (x: {kinds(a)}, y: Int, z: {kinds(b)}) -> Int {{\n_ = x {a} y {b} z // here\n0 }}'}, refused=bad, line=2, where='precedence'); continue
+        kinds = lambda op: 'bool' if op in ('and', 'or') else 'int'
+        if bad: yield Case(name, {'main': f'f := (x: {kinds(a)}, y: int, z: {kinds(b)}) -> int {{\n_ = x {a} y {b} z // here\n0 }}'}, refused=bad, line=2, where='precedence'); continue
         left = la <= lb; whole_ = f'(x {a} y) {b} z' if left else f'x {a} (y {b} z)'
         # Types that make the right grouping work.
-        first = lambda op: 'Bool' if op in ('and', 'or') else 'Int'; gives = lambda op: 'Int' if level[op] < 3 else 'Bool'
+        first = lambda op: 'bool' if op in ('and', 'or') else 'int'; gives = lambda op: 'int' if level[op] < 3 else 'bool'
         tx, ty, tz = first(a), first(a) if left else first(b), first(b)
-        if (left and gives(a) != first(b)) or (not left and gives(b) != first(a)): yield Case(name, {'main': f'f = (x: {tx}, y: {ty}, z: {tz}) {{\n_ = x {a} y {b} z // here\n}}'}, refused='type.mismatch', line=2, where='precedence'); continue
-        out = gives(b) if left else gives(a); vals = {'Int': ('7', '2', '3'), 'Bool': ('True', 'False')}
+        if (left and gives(a) != first(b)) or (not left and gives(b) != first(a)): yield Case(name, {'main': f'f := (x: {tx}, y: {ty}, z: {tz}) {{\n_ = x {a} y {b} z // here\n}}'}, refused='type.mismatch', line=2, where='precedence'); continue
+        out = gives(b) if left else gives(a); vals = {'int': ('7', '2', '3'), 'bool': ('True', 'False')}
         calls = [f'({x}, {y}, {z})' for x in vals[tx][:2] for y in vals[ty][-2:] for z in vals[tz][:2]]
-        yield Case(name, {'main': f'f = (x: {tx}, y: {ty}, z: {tz}) -> {out} {{ x {a} y {b} z }}\ng = (x: {tx}, y: {ty}, z: {tz}) -> {out} {{ {whole_} }}'}, [(f'f{c}', '=', f'g{c}') for c in calls], where='precedence')
+        yield Case(name, {'main': f'f := (x: {tx}, y: {ty}, z: {tz}) -> {out} {{ x {a} y {b} z }}\ng := (x: {tx}, y: {ty}, z: {tz}) -> {out} {{ {whole_} }}'}, [(f'f{c}', '=', f'g{c}') for c in calls], where='precedence')

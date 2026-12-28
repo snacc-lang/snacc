@@ -6,29 +6,29 @@ A file is a module named after its path. `use json.reader` makes it available as
 ```parts
 use json.reader
 
-first = (source: Text) -> Option(reader.Token) { reader.next_token(source, 0) }
+first := (source: str) -> Option(reader.Token) { reader.next_token(source, 0) }
 ```
 
-Everything in a file is visible to other files of its package, except names starting with `_`. That goes for parts and functions of a type as well: one with a private part is made, and gives that part, only in its own file. A pattern of another file can still pass over it with `_`. Files may use each other in circles.
+Everything in a file is visible to other files of its package, except names starting with `_`. That goes for fields and methods of a type as well: one with a private field is made, and gives that field, only in its own file. A pattern of another file can still pass over it with `_`. Files may use each other in circles.
 
 ## Other files
-`use` with a text is a value: what stands in that file, as a `Text`. It is read when the program is built and stands in it, so nothing is looked for when the program runs.
+`use` with a string is a value: what stands in that file, as a `str`. It is read when the program is built and stands in it, so nothing is looked for when the program runs.
 
 ```parts
-help = use "help.txt"
+help := use "help.txt"
 ```
 
-The path starts at the file that says it. `..` leads out of its folder, and never out of the folder of the program. No `{ }` in the file is a part, and its bytes stay as they are.
+The path starts at the file that says it. `..` leads out of its directory, and never out of the directory of the program. No `{ }` in the file is code, and its bytes stay as they are.
 
 ## Packages
-A package is a folder with a `package.sn`. That file is what others see, and nothing else is:
+A package is a directory with a `package.sn`. That file is what others see, and nothing else is:
 
 ```parts
 use json.reader
 use json.writer
 
-Token = reader.Token
-write = writer.write
+Token := reader.Token
+write := writer.write
 ```
 
 A package names the packages it uses, each pinned by the hash of its content. Building runs no code from a package. Packages cannot use each other in circles.
@@ -46,4 +46,4 @@ A package names the packages it uses, each pinned by the hash of its content. Bu
 | `core` | memory and a system | what every file can see, see [library](library.md) |
 | `std` | nothing | what anybody could have written, see [std](std.md) |
 
-Both come with the compiler. `use std.texts` brings one file of `std`, and only what is used goes into the program. A file of the program at `std/texts.sn` goes before it. `std` is ordinary snacc and has no privileges that your code lacks: it reaches the system only through a `System` that it is given.
+Both come with the compiler. `use std.strings` brings one file of `std`, and only what is used goes into the program. A file of the program at `std/strings.sn` goes before it. `std` is ordinary snacc and has no privileges that your code lacks: it reaches the system only through a `System` that it is given.

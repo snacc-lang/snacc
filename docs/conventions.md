@@ -8,24 +8,24 @@ One word for each thing, in the code, the messages and the docs. A new thing get
 | Word | Means | Not |
 |---|---|---|
 | name | what a program calls something | an identifier, a symbol |
-| place | where a value stands, and can be lent or changed | a value |
-| loan | a reference that is alive, and what it points at | the reference itself |
-| owner | the one place that gives a value's memory back | a name that only lends it |
+| place | where a value stands, and can be borrowed or changed | a value |
+| borrow | a reference that is alive, and what it points at | the reference itself |
+| owner | the one place that gives a value's memory back | a name that only borrows it |
 | move | a value changes its owner | a copy |
-| refuse | the compiler does not accept a program | a program that stops |
-| stop | a running program ends with a code | an exit it chose |
-| claim | a line of a test that has to be `True` | an assertion, an expectation |
-| arm | `test => value` as a line of a block | a choice |
-| choice | one line of `is { ... }` | an arm |
+| refuse | the compiler does not accept a program | a program that panics |
+| panic | a running program ends, with a code and a trace | an exit it chose |
+| assertion | a line of a test that has to be `True` | a claim, an expectation |
+| arm | `test => value` as a line of a block, `pattern => value` as a line of a match | a match |
+| match | `value is { ... }`, all of it | an arm |
 | form | the bytes of an instruction | the instruction |
-| site | where in the source a call or a check is written, as a stopped program names it | a place |
+| site | where in the source a call or a check is written, as a trace names it | a place |
 
 ## Names
 These hold for all code in snacc. A name that others see is read far from where it is written, so in `core` and `std` it has to say enough by itself.
 
 - A thing has the name that the field gave it, in its shortest common form: `op`, `args`, `src`. No plain word stands in for a precise one.
-- **[gate]** What a function gives stands in its type and not in its name. A conversion is called after its result, `n.text()`, never `to_text` or `as_int`. That it may fail is said by `Option` and `Result`, never by `try_read` or `read_or_fail`.
-- **[gate]** What starts with `is_`, `has_` or `can_` gives a `Bool`.
+- **[gate]** What a function gives stands in its type and not in its name. A conversion is called after its result, `n.str()`, never `to_str` or `as_int`. That it may fail is said by `Option` and `Result`, never by `try_read` or `read_or_fail`.
+- **[gate]** What starts with `is_`, `has_` or `can_` gives a `bool`.
 - **[review]** A question reads as one: `is_missing()`, `has(key)`.
 - **[review]** What changes a value is a verb, `xs.sort!()`. What gives a new one is a participle, `xs.sorted()`.
 - **[review]** Types are nouns for one thing, without decoration: `Map`, `Path`, never `MapType` or `PathManager`.
@@ -35,30 +35,31 @@ These hold for all code in snacc. A name that others see is read far from where 
 | Name | Means | Not |
 |---|---|---|
 | `new` | makes an empty one, called on the type | `create`, `make`, `init` |
-| `size` | how many there are | `length`, `len`, `count` |
-| `get` | looks, and gives an `Option` | `find`, `lookup`, `fetch` |
+| `len` | how many there are | `length`, `size`, `count` |
+| `get` | looks, and gives an `Option` | `lookup`, `fetch` |
+| `find` | the first place where something stands, as an `Option` | `position`, `index_of` |
 | `set!` | puts a value under a key | `insert!`, `put!`, `assign!` |
 | `push!` and `pop!` | adds and takes at the end | `append!`, `add!` |
 | `remove!` | takes out by key, and gives an `Option` | `delete!`, `erase!`, `discard!` |
 | `has` | whether it is in there | `contains`, `includes`, `exists` |
-| `read` and `write` | from bytes or text to a value, and back | `parse`, `load`, `decode`, `encode`, `serialize` |
-| `text` | shows it to people | `string`, `show`, `format` |
+| `read` and `write` | from bytes or string to a value, and back | `parse`, `load`, `decode`, `encode`, `serialize` |
+| `str` | shows it to people | `string`, `text`, `format` |
 
 ## Structure
 - **[gate]** A file of snacc has at most 300 lines, one of Python at most 400, one of Markdown at most 160, `HANDOFF.md` at most 40.
 - **[gate]** A file is named after what it is about, never `util`, `common`, `misc`, `helpers`, `manager` or `shared`.
 - **[gate]** A file uses every module that it names.
-- **[gate]** Only `target.sn` and the folder of a machine name it. Everything else speaks in the steps of `step.sn`.
-- **[review]** A large type keeps its parts and its smallest functions. The rest stands in a folder of the same name, one file for each concern: `check.sn` and `check/`.
+- **[gate]** Only `target.sn` and the directory of a machine name it. Everything else speaks in the steps of `step.sn`.
+- **[review]** A large type keeps its parts and its smallest functions. The rest stands in a directory of the same name, one file for each concern: `check.sn` and `check/`.
 - **[review]** Inline until the third caller. One home for each fact.
 
 ## Changes
 - **[review]** A bug gets a case that shows it before it gets a fix. The fix goes where the cause is, on both sides.
-- **[review]** A change of the language changes the spec, the suite, `reference/` and the compiler together.
+- **[review]** A change of the language changes the spec, the suite and the compiler together, and `docs/bootstrap.md` when the compiler before it cannot build it.
 - **[review]** After something big an independent reader tries to break it, without being told what to expect.
 
 ## Refusals
-- **[review]** A refusal is a value with parts, never a finished text: what is wrong, the exact span, the causes, what helps.
+- **[review]** A refusal is a value with parts, never a finished string: what is wrong, the exact span, the causes, what helps.
 - **[review]** Causes nest. Each has a span of its own and says why the level above holds, down to what the author wrote.
 - **[review]** No level repeats another, or what its source line already shows. A level that adds nothing goes.
 - **[review]** It names the types, names and numbers involved. "This cannot be used like this" is not a refusal.

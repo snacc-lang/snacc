@@ -1,29 +1,29 @@
 # Moving, copying and references
 
 ## Small values copy, large ones move
-- **Copied freely:** `Int`, `Byte`, `Bool`, `Text`, functions, `&` references, and groups and types made only of these.
-- **Moved:** `List`, `any`, types that contain themselves, and everything holding one of these. After `b = a` the value lives in `b`, and using `a` is refused.
+- **Copied freely:** `int`, `u8`, `bool`, `str`, functions, `&` references, and tuples and types made only of these.
+- **Moved:** `List`, `any`, types that contain themselves, and everything holding one of these. After `b := a` the value lives in `b`, and using `a` is refused.
 
-Definitions, `:=`, arguments, parts and results all move. `a.copy()` makes a second value and is always written out. A value is freed when the block holding it ends.
+Definitions, `=`, arguments, fields and results all move. `a.copy()` makes a second value and is always written out. A value is freed when the block holding it ends.
 
-A value moves out of a whole name only, never out of a part or an item: use `copy`, or a reference. A name moved inside a loop must get a new value before the round ends.
+A value moves out of a whole name only, never out of a field or an item: use `copy`, or a reference. A name moved inside a loop must get a new value before the round ends.
 
 ## References
 `&x` lets someone read `x` without taking it. `&var x` lets them change it.
 
 ```
-sum = (xs: &List(Int)) -> Int {
-    var total = 0
-    for x in xs { total := total + x }
+sum := (xs: &List(int)) -> int {
+    var total := 0
+    for x in xs { total = total + x }
     total
 }
 
-clear! = (xs: &var List(Int)) { xs := [] }
+clear := (xs: &var List(int)) { xs = [] }
 
-demo = () -> Int {
-    var xs = [1, 2, 3]
-    before = sum(&xs)
-    clear!(&var xs)
+demo := () -> int {
+    var xs := [1, 2, 3]
+    before := sum(&xs)
+    clear(&var xs)
     before + sum(&xs)
 }
 ```
@@ -31,32 +31,32 @@ demo = () -> Int {
 A function whose first parameter is a `&var` ends in `!`, with or without a dot.
 
 - **Reading a reference reads what it points at.** There is no symbol for following one.
-- `:=` on a name holding a `&var` changes what it points at.
+- `=` on a name holding a `&var` changes what it points at.
 - `&var x` needs `x` to be a `var`, or a `&var` itself.
-- A `&var` used again is lent on: until the new one is gone, the old one rests.
-- A `&` can be kept in a name, or in the parts and lists that a name holds, and returned.
-- **A `&var` stands alone.** It is a parameter, a name or a result, never a part, an item or a `T`. So every value can be copied, and no copy is a second way to change something.
+- A `&var` used again is borrowed on: until the new one is gone, the old one rests.
+- A `&` can be kept in a name, or in the fields and lists that a name holds, and returned.
+- **A `&var` stands alone.** It is a parameter, a name or a result, never a field, an item or a `T`. So every value can be copied, and no copy is a second way to change something.
 
 ## Looking inside
-`=` takes a value, also with a pattern on its left: `Pair(a, b) = pair` takes the pair apart. `is` and `for` only look. When they look inside something that stays where it is, a part that would move becomes a reference to that part. Copied parts are copied. Looking inside `&var x` gives a `&var` reference to every part, so `for x in &var xs { x := x + 1 }` changes the items.
+`:=` takes a value, also with a pattern on its left: `Pair(a, b) := pair` takes the pair apart. `is` and `for` only look. When they look inside something that stays where it is, a field that would move becomes a reference to that field. Copied parts are copied. Looking inside `&var x` gives a `&var` reference to every part, so `for x in &var xs { x = x + 1 }` changes the items.
 
 ## The three rules
-1. **While a `&x` is alive, `x` cannot change or move. While a `&var x` is alive, `x` cannot be used at all.** Different parts, like `s.a` and `s.b`, do not disturb each other.
-2. **A reference cannot outlive what it points at.** A reference returned by a function may point at anything it was given a reference to, so all of that stays lent, as far as the types allow: an `&Int` cannot point into a list of texts.
-3. **A reference is never put behind a `&var`, and never into an `any`.** Only names, and values while they are made, hold references. So no function can hide one in what it is given to change, and reading a call is enough to know what stays lent.
+1. **While a `&x` is alive, `x` cannot change or move. While a `&var x` is alive, `x` cannot be used at all.** Different fields, like `s.a` and `s.b`, do not disturb each other.
+2. **A reference cannot outlive what it points at.** A reference returned by a function may point at anything it was given a reference to, so all of that stays borrowed, as far as the types allow: an `&int` cannot point into a list of strings.
+3. **A reference is never put behind a `&var`, and never into an `any`.** Only names, and values while they are made, hold references. So no function can hide one in what it is given to change, and reading a call is enough to know what stays borrowed.
 
 | Instead of | write |
 |---|---|
 | `all.push!(&x)`, when `all` is a `&var` | give the list back, `all.pushed(&x)`, and push where the list has its name |
-| `parser.use!(&text)` that keeps the text | `Parser(&text)`: hand it over when the value is made |
-| `x = self.part`, when `self` is a `&var` and the part moves | `x = replace!(&var self.part, [])`: leave another value there |
+| `parser.use!(&text)` that keeps the string | `Parser(&text)`: hand it over when the value is made |
+| `x := self.field`, when `self` is a `&var` and the field moves | `x := replace(&var self.field, [])`: leave another value there |
 | `shapes.push!(View(&x))` with a list of `any` | a type that owns what it holds |
 
-`xs.push!(&x)` is fine when `xs`, or what it is a part of, is a name of this function. It is `xs := xs.pushed(&x)`.
+`xs.push!(&x)` is fine when `xs`, or what holds it, is a name of this function. It is `xs = xs.pushed(&x)`.
 
 A function counts as holding references, since it finds the names around it where they stand. So it cannot outlive them. **A `T` holds none.** When a function with type parameters is used with a `T` that does, it is checked once more for that, and a refusal names both places: the use, and the line in the function that is not right for it.
 
-What a round of a loop lends to a name outside is still lent in the next round. An iterator without a name lives until its loop is done.
+What a round of a loop borrows to a name outside is still borrowed in the next round. An iterator without a name lives until its loop is done.
 
 A reference lives as long as the name that holds it. One that no name holds ends with its line.
 
@@ -66,14 +66,14 @@ Rule 1 holds inside one expression too. Things happen from left to right, and wh
 |---|---|
 | the right side of an operator | the left side, unless it is a number |
 | `i` in `xs[i]` | `xs` |
-| a later argument, item or part | what the earlier ones lend |
-| the test of a choice | the value that is looked at, and what the choice took from it |
+| a later argument, item or field | what the earlier ones borrow |
+| the test of a match | the value that is looked at, and what the match took from it |
 
-An argument that is only a name, `x`, `&x` or `&var x`, says which place is meant, and that place is looked at when the call starts. So the later arguments can use the name as usual, as long as it does not move: `add!(&var x, x.next!())` does the same as `x.add!(x.next!())`. Everything else stays lent as the table says, since `&xs[0]` or a reference that a function gave could point at something that goes away.
+An argument that is only a name, `x`, `&x` or `&var x`, says which place is meant, and that place is looked at when the call starts. So the later arguments can use the name as usual, as long as it does not move: `add(&var x, x.next!())` does the same as `x.add!(x.next!())`. Everything else stays borrowed as the table says, since `&xs[0]` or a reference that a function gave could point at something that goes away.
 
-**What may not have run is not relied on.** After `a and b`, a name that `b` moves is gone, and one that had moved before stays gone, even when `b` gives it a new value. What the test of a choice moves is gone for the choices below it.
+**What may not have run is not relied on.** After `a and b`, a name that `b` moves is gone, and one that had moved before stays gone, even when `b` gives it a new value. What the test of a match moves is gone for the matches below it.
 
-**Taking is taking, whoever does it.** `self`, the left side of an operator and `?` follow the same rule as `=`: what is only lent cannot be given away.
+**Taking is taking, whoever does it.** `self`, the left side of an operator and `?` follow the same rule as `:=`: what is only borrowed cannot be given away.
 
 ## Several owners
-`Shared(value)` can have many owners: `s.copy()` adds one and costs almost nothing. `s.value()` gives a `&` to what it holds. That can be read, not changed, and is freed with the last owner. A name that holds one can still be given another, with `:=` or through a `&var` to it.
+`Rc(value)` can have many owners: `s.copy()` adds one and costs almost nothing. `s.value()` gives a `&` to what it holds. That can be read, not changed, and is freed with the last owner. A name that holds one can still be given another, with `=` or through a `&var` to it.
