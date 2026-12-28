@@ -1,0 +1,187 @@
+use check
+use check.bodies
+use check.fits
+use check.lending
+use check.names
+use check.reading
+use check.values
+use tree
+use types
+
+// Places.
+module = (c: &check.Checker, e: Int) -> Int {
+    c.kind(e) is tree.Name(name) and names.find(c, name) < 0 and c.entry(c.body.where.file, name) is Some(check.Uses(f)) => f
+    -1
+}
+// The value of a file that this names, unless it is a function: it can be read and lent, and never moves.
+kept = (c: &check.Checker, e: Int) -> Int {
+    found = c.kind(e) is {
+        tree.Name(name) and names.find(c, name) < 0 => c.entry(c.body.where.file, name)
+        tree.Part(of, name) and module(c, of) >= 0 and c.word(name)[0] != '_' => c.entry(module(c, of), name)
+        _ => None
+    }
+    found is Some(check.Defines(v)) and not c.kind(c.values[v].body) is tree.Function(_, _, _) => v
+    -1
+}
+is_place = (c: &check.Checker, e: Int) -> Bool {
+    c.kind(e) is {
+        tree.Name(name) => names.find(c, name) >= 0 or kept(c, e) >= 0
+        tree.Part(of, _) => { module(c, of) >= 0 => kept(c, e) >= 0, is_place(c, of) }
+        tree.Index(of, _) => is_place(c, of)
+        _ => False
+    }
+}
+place! = (c: &var check.Checker, e: Int) -> check.Place {
+    p = place_at!(c, e)
+    c.typed[e] := p.type
+    c.wanted[e] := p.type
+    p
+}
+place_at! = (c: &var check.Checker, e: Int) -> check.Place {
+    none = tree.Span(0, 0)
+    v = kept(c, e)
+    if v >= 0 {
+        t = bodies.value_type!(c, v)
+        if c.values[v].root < 0 {
+            c.locals.push!(check.Local(c.values[v].name, t, False, 0, none, none, 0, -1))
+            c.values[v].root := c.locals.size() - 1
+        }
+        c.facts[e] := check.IsValue(v, none)
+        return check.Place(t, c.values[v].root, c.types.span!(&[-1]), False, check.Directly, none)
+    }
+    c.kind(e) is {
+        tree.Name(name) and names.find(c, name) >= 0 => {
+            id = names.find(c, name)
+            local = c.locals[id]
+            c.facts[e] := check.IsLocal(id)
+            outside = local.level < c.body.level
+            if outside { c.captured.push!(id) }
+            // A name around the function is only read.
+            type = { outside and c.types.see(local.type) is types.Ref(True, of) => c.types.make!(types.Ref(False, of)), local.type }
+            check.Place(type, id, none, local.changes and not outside, check.Directly, local.lent)
+        }
+        tree.Part(of, _) | tree.Index(of, _) => { base = place!(c, of), step!(c, base, e) }
+        _ => { got = use!(c, e, -1), check.Place(got.type, -1, none, False, check.Directly, got.lent) }
+    }
+}
+// check.Through references, and into a shared value.
+follow = (c: &check.Checker, start: check.Place) -> check.Place {
+    var p = start
+    loop {
+        c.types.see(p.type) is {
+            types.Ref(changes, of) => {
+                reads = p.through == check.ByRead or not changes
+                p := check.Place(of, p.root, p.path, changes and p.through != check.ByRead, { reads => check.ByRead, check.ByChange }, p.lent)
+            }
+            types.Known(d, args) and d == types.shared_decl => p := check.Place(c.types.at(args, 0), p.root, p.path, False, p.through, p.lent)
+            _ => return p
+        }
+    }
+}
+step! = (c: &var check.Checker, start: check.Place, e: Int) -> check.Place {
+    p = follow(c, start)
+    t = c.types.plain(p.type)
+    c.kind(e) is {
+        tree.Index(_, which) => {
+            // Once is enough: working it out twice would move what it moves twice.
+            if c.wanted[which] < 0 {
+                names.push!(c)
+                if p.root >= 0 { lending.stays!(c, p) }
+                _ = use!(c, which, types.int_type)
+                names.pop!(c)
+            }
+            none = tree.Span(0, 0)
+            c.types.see(t) is {
+                types.Known(d, _) and d == types.text_decl => check.Place(types.byte_type, -1, none, False, check.Directly, none)
+                types.Known(d, args) and d == types.list_decl => check.Place(c.types.at(args, 0), p.root, longer!(c, p.path, -2), p.can, p.through, p.lent)
+                types.Open(_) => stop(c.bad(e, "type.unclear", "say what type this is"))
+                _ => stop(c.bad(e, "type.mismatch", "{c.show(t)} has no items"))
+            }
+        }
+        tree.Part(_, name) => {
+            part_type!(c, t, name) is {
+                Some(type) => check.Place(type, p.root, longer!(c, p.path, name), p.can, p.through, p.lent)
+                None => stop(c.bad(e, { c.types.is_open(t) => "type.unclear", "part.unknown" }, "{c.show(t)} has no part {c.word(name)}"))
+            }
+        }
+        _ => p
+    }
+}
+longer! = (c: &var check.Checker, path: tree.Span, name: Int) -> tree.Span { c.types.joined!(path, c.types.span!(&[name])) }
+part_type! = (c: &var check.Checker, t: Int, name: Int) -> Option(Int) {
+    c.types.see(t) is {
+        types.Tuple(all_names, parts) => { i = c.types.find(all_names, name), i >= 0 => Some(c.types.at(parts, i)), None }
+        types.Known(d, args) => {
+            reading.fill!(c, d)
+            decl = c.types.decls[d]
+            decl.shape != types.Record => None
+            one = c.types.cases[decl.cases.from]
+            i = c.types.find(one.names, name)
+            i < 0 => None
+            Some(c.types.replace!(c.types.at(one.types, i), decl.of, args))
+        }
+        _ => None
+    }
+}
+
+// `use!` takes a value: it copies or moves. `look!` only reads it. A `want` of -1 is anything.
+use! = (c: &var check.Checker, e: Int, want: Int) -> check.Got {
+    is_place(c, e) => use_place!(c, e, want)
+    got = values.compute!(c, e, want)
+    c.typed[e] := got.type
+    var t = c.types.plain(got.type)
+    if want >= 0 {
+        wish = c.types.see(want)
+        if c.types.see(t) is types.Ref(_, of) and not (wish is types.Ref(_, _)) and not (wish is types.Open(_)) and not c.types.moves!(of) { t := c.types.plain(of) }
+        t := fits.agree!(c, t, want, e)
+    }
+    c.wanted[e] := t
+    // What never gives a value keeps its own type.
+    c.types.is_never(got.type) => check.Got(types.never_type, got.lent)
+    check.Got(t, got.lent)
+}
+use_place! = (c: &var check.Checker, e: Int, want: Int) -> check.Got {
+    first = place!(c, e)
+    var t = c.types.plain(first.type)
+    none = tree.Span(0, 0)
+    wants_ref = want < 0 or c.types.is_ref(want) or c.types.is_open(want)
+    if c.types.see(t) is types.Ref(changes, of) and wants_ref {
+        weaker = changes and want >= 0 and c.types.see(want) is types.Ref(False, _)
+        if weaker { t := c.types.make!(types.Ref(False, of)) }
+        lent = lending.lend!(c, follow(c, first), changes and not weaker, e)
+        if want >= 0 { t := fits.agree!(c, t, want, e) }
+        c.wanted[e] := t
+        return check.Got(t, lent)
+    }
+    p = { c.types.is_ref(t) => follow(c, first), first }
+    t := c.types.plain(p.type)
+    got = { want >= 0 => fits.agree!(c, t, want, e), t }
+    c.wanted[e] := got
+    if c.types.moves!(t) {
+        if p.through != check.Directly or p.path.size() > 0 { stop(c.bad(e, "move.part", "a value cannot move out of here; copy it or use a reference")) }
+        lending.access(c, p, check.Moving, e)
+        if c.locals[p.root].level < c.body.level { stop(c.bad(e, "move.part", "{lending.root_word(c, p)} belongs to the function around; copy it")) }
+        c.body.moved := c.types.joined!(c.body.moved, c.types.span!(&[p.root, e]))
+    } else { lending.access(c, p, check.Reading, e) }
+    check.Got(got, { c.types.keeps!(t) => p.lent, none })
+}
+look! = (c: &var check.Checker, e: Int, want: Int) -> Int {
+    t = {
+        is_place(c, e) => { p = follow(c, place!(c, e)), lending.access(c, p, check.Reading, e), p.type }
+        { got = use!(c, e, want), c.types.bare(got.type) }
+    }
+    out = { want >= 0 => fits.agree!(c, t, want, e), c.types.plain(t) }
+    c.wanted[e] := out
+    out
+}
+// The type of something that is looked at or used right after.
+peek! = (c: &var check.Checker, e: Int, want: Int) -> Int {
+    is_place(c, e) => c.types.plain(follow(c, place!(c, e)).type)
+    look!(c, e, want)
+}
+
+// After `peek!`: a place is read now, anything else was worked out already and only has to agree.
+settled_as! = (c: &var check.Checker, e: Int, type: Int) {
+    if is_place(c, e) { _ = look!(c, e, type) } else { c.wanted[e] := fits.agree!(c, c.wanted[e], type, e) }
+}
+

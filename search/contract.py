@@ -45,7 +45,7 @@ def poisoned(source):
 
 if __name__ == '__main__':
     import native
-    files = {p.stem: p.read_text() for p in (ROOT / 'compiler').glob('*.sn')}; files['x86'] = poisoned(files['x86']); files['learned'] = 'forms = ""\nrules = ""\n'
+    files = native.sources(); files['x86'] = poisoned(files['x86']); files['learned'] = 'forms = ""\nrules = ""\n'
     r = native.start(sys.argv[1], native.bundle(files))
     if r.returncode: sys.exit(r.stderr.decode())
     Path(sys.argv[2]).write_bytes(r.stdout); Path(sys.argv[2]).chmod(0o755)

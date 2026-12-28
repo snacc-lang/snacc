@@ -1,0 +1,244 @@
+use check
+use check.fits
+use check.functions
+use check.lending
+use check.names
+use check.patterns
+use check.places
+use check.reading
+use check.values
+use cover
+use tree
+use types
+
+// Blocks and lines.
+block! = (c: &var check.Checker, e: Int, want: Int, scoped: Bool) -> check.Got {
+    lines = c.kind(e) is { tree.Block(all) => all, _ => tree.Span(0, 0) }
+    if scoped { names.push!(c) }
+    out = { want >= 0 => c.types.plain(want), c.types.open!() }
+    unit = want >= 0 and out == types.unit_type
+    var lent = tree.Span(0, 0)
+    var exits = tree.Span(0, 0)
+    var arm = 0
+    var ended = False
+    var gives = False
+    loop i in lines.from..lines.to {
+        line = c.link(i)
+        if ended { stop(c.bad(line, "line.never", "this line can never run")) }
+        gives := False
+        c.kind(line) is {
+            tree.Arm(test, value) => {
+                left = arm!(c, test, value, line, out, unit)
+                if left.type >= 0 { arm := { arm == 0 => line, arm }, lent := c.types.joined!(lent, left.lent), exits := lending.both_moved!(c, exits, left.moved) }
+            }
+            tree.Define(_, _, _, otherwise) => {
+                if otherwise > 0 {
+                    left = arm!(c, 0, otherwise, otherwise, out, unit)
+                    if left.type >= 0 { arm := { arm == 0 => otherwise, arm }, lent := c.types.joined!(lent, left.lent), exits := lending.both_moved!(c, exits, left.moved) }
+                }
+                ended := line!(c, line)
+            }
+            tree.Variable(_, _, _) | tree.Change(_, _) | tree.If(_, _, _) | tree.Loop(_, _) | tree.Each(_, _, _) => ended := line!(c, line)
+            _ => {
+                gives := True
+                if i == lines.to - 1 and not unit {
+                    got = places.use!(c, line, out)
+                    lent := c.types.joined!(lent, got.lent)
+                    ended := c.types.is_never(got.type)
+                } else { ended := alone!(c, line) }
+            }
+        }
+    }
+    if not ended and not gives {
+        if arm > 0 { stop(c.bad(c.link(lines.to - 1), "block.value", "no value is given when no arm holds")) }
+        if want >= 0 and not c.types.is_open(out) and c.types.plain(out) != types.unit_type { stop(c.bad(e, "block.value", "this block has to give {c.show(out)}")) }
+        if c.types.is_open(out) { _ = c.types.unite!(out, types.unit_type) }
+    }
+    if arm > 0 and c.types.plain(out) == types.unit_type { stop(c.bad(arm, "arm.nowhere", "this block has no value; say return, break or continue, or use if")) }
+    c.body.moved := { ended => { arm > 0 => exits, c.body.moved }, lending.both_moved!(c, c.body.moved, exits) }
+    if scoped { lending.leaves(c, lent, c.marks.size(), e), names.pop!(c) }
+    type = { ended and arm == 0 => types.never_type, out }
+    c.typed[e] := type
+    check.Got(type, lent)
+}
+// One way out of a block. Gives a type of -1 when it goes somewhere else.
+arm! = (c: &var check.Checker, test: Int, value: Int, line: Int, out: Int, unit: Bool) -> check.Left {
+    names.push!(c)
+    if test > 0 { values.test!(c, test) }
+    saved = c.body.moved
+    got = places.use!(c, value, { unit => -1, out })
+    if c.types.is_never(got.type) {
+        c.body.moved := saved
+        names.pop!(c)
+        return check.Left(-1, got.lent, saved)
+    }
+    lending.leaves(c, got.lent, c.marks.size(), line)
+    if unit { stop(c.bad(line, "arm.nowhere", "this block has no value; say return, break or continue, or use if")) }
+    moved = c.body.moved
+    c.body.moved := saved
+    names.pop!(c)
+    check.Left(got.type, got.lent, moved)
+}
+
+// A line on its own has nothing to give.
+alone! = (c: &var check.Checker, line: Int) -> Bool {
+    got = places.use!(c, line, -1)
+    t = c.types.plain(got.type)
+    if c.types.is_never(t) { return True }
+    if c.types.is_open(t) { _ = fits.agree!(c, t, types.unit_type, line) } else if t != types.unit_type {
+        stop(c.bad(line, "line.unused", "this {c.show(t)} is not used; say _ = ... to drop it"))
+    }
+    False
+}
+
+// A line without a value. Gives whether nothing can follow it.
+line! = (c: &var check.Checker, e: Int) -> Bool {
+    c.kind(e) is {
+        tree.Variable(name, type, value) => {
+            want = { type > 0 => reading.type!(c, type, c.body.where, False), -1 }
+            got = places.use!(c, value, want)
+            if c.types.is_never(got.type) { stop(c.bad(e, "line.never", "this never gives a value")) }
+            if c.types.see(got.type) is types.Ref(True, _) { stop(c.bad(e, "type.mismatch", "a &var is kept by a name that does not change")) }
+            lending.leaves(c, got.lent, c.marks.size() + 1, e)
+            c.facts[e] := check.IsLocal(names.name!(c, name, got.type, e, True, got.lent))
+            False
+        }
+        tree.Define(left, type, value, otherwise) => { define!(c, e, left, type, value, otherwise), False }
+        tree.Change(place, value) => { change!(c, e, place, value), False }
+        tree.If(test, body, other) => {
+            names.push!(c)
+            values.test!(c, test)
+            before = c.body.moved
+            first = block!(c, body, types.unit_type, True)
+            names.pop!(c)
+            one = c.body.moved
+            c.body.moved := before
+            leaves_first = c.types.is_never(first.type)
+            var leaves_second = False
+            if other > 0 {
+                leaves_second := {
+                    c.kind(other) is tree.If(_, _, _) => line!(c, other)
+                    { second = block!(c, other, types.unit_type, True), c.types.is_never(second.type) }
+                }
+            }
+            two = c.body.moved
+            none = tree.Span(0, 0)
+            c.body.moved := lending.both_moved!(c, { leaves_first => none, one }, { leaves_second => none, two })
+            leaves_first and leaves_second
+        }
+        tree.Loop(test, body) => { names.push!(c), round!(c, test, body) }
+        tree.Each(name, over, body) => { names.push!(c), each!(c, e, name, over), round!(c, -1, body) }
+        _ => False
+    }
+}
+change! = (c: &var check.Checker, e: Int, place: Int, value: Int) {
+    if not places.is_place(c, place) {
+        unknown = c.kind(place) is tree.Name(name) and names.find(c, name) < 0 and not (c.entry(c.body.where.file, name) is Some(check.Defines(_)))
+        if unknown { stop(c.bad(place, "name.unknown", "this is not defined")) }
+        stop(c.bad(place, "change.fixed", "this cannot be changed"))
+    }
+    first = places.place!(c, place)
+    if first.root >= 0 and c.locals[first.root].depth == 0 { stop(c.bad(place, "change.fixed", "this cannot be changed")) }
+    p = { c.types.see(first.type) is types.Ref(True, _) => places.follow(c, first), first }
+    if not p.can { stop(c.bad(place, "change.fixed", "{lending.root_word(c, p)} is not a var")) }
+    got = places.use!(c, value, p.type)
+    if p.path.size() == 0 and p.through == check.Directly { c.body.moved := lending.unmoved!(c, c.body.moved, p.root) }
+    lending.access(c, p, check.Changing, e)
+    if c.types.keeps!(p.type) { lending.keep!(c, p, got.lent, e) }
+}
+define! = (c: &var check.Checker, e: Int, left: Int, type: Int, value: Int, otherwise: Int) {
+    want = { type > 0 => reading.type!(c, type, c.body.where, False), -1 }
+    got = places.use!(c, value, want)
+    none = tree.Span(0, 0)
+    simple = c.kind(left) is { tree.Bind(_) | tree.Blank => True, _ => False }
+    if simple {
+        if c.types.is_never(got.type) { stop(c.bad(e, "line.never", "this never gives a value")) }
+        if otherwise > 0 { stop(c.bad(e, "choose.never", "a name always fits, so the else is never reached")) }
+        lending.leaves(c, got.lent, c.marks.size() + 1, e)
+        if c.kind(left) is tree.Bind(name) {
+            id = names.name!(c, name, got.type, left, False, got.lent)
+            if c.kind(value) is tree.Function(params, _, _) { c.locals[id].params := functions.param_words!(c, params, 0) }
+            c.facts[e] := check.IsMatch(patterns.cell!(c, cover.Bound(id)))
+        } else { c.facts[e] := check.IsMatch(0) }
+        return
+    }
+    cell = patterns.bind!(c, left, got.type, { c.types.is_ref(got.type) => 1, 0 }, got.lent)
+    c.facts[e] := check.IsMatch(cell)
+    rows = [c.types.span!(&[cell])]
+    always = cover.covers!(&var c.types, &c.cells, &rows, 0, c.types.bare(got.type))
+    if always and otherwise > 0 { stop(c.bad(e, "choose.never", "this pattern always fits, so the else is never reached")) }
+    if not always and otherwise == 0 { stop(c.bad(e, "pattern.may_fail", "this pattern may not fit; add else => ...")) }
+    loop i in got.lent.from..got.lent.to {
+        loan = c.loans[c.types.links[i]]
+        if c.locals[loan.root].depth == check.far { far = c.types.span!(&[c.types.links[i]]), lending.leaves(c, far, c.marks.size() + 1, e) }
+    }
+}
+
+// What a loop goes through, and the name of one item.
+each! = (c: &var check.Checker, e: Int, name: Int, over: Int) {
+    none = tree.Span(0, 0)
+    if c.kind(over) is tree.Range(a, b) {
+        _ = places.look!(c, a, types.int_type)
+        _ = places.look!(c, b, types.int_type)
+        c.facts[e] := check.IsLocal(names.name!(c, name, types.int_type, e, False, none))
+        return
+    }
+    changes = c.kind(over) is tree.Lend(True, _)
+    inner = c.kind(over) is { tree.Lend(_, of) and (changes or places.is_place(c, of)) => of, _ => over }
+    by_loan = inner != over
+    stays_put = by_loan or places.is_place(c, over)
+    var lent = none
+    var p = check.Place(types.unit_type, -1, none, False, check.Directly, none)
+    var stays = stays_put
+    if stays_put { p := places.follow(c, places.place!(c, inner)), c.wanted[over] := p.type } else {
+        got = places.use!(c, over, -1)
+        lent := got.lent
+        stays := c.types.is_ref(got.type)
+        p := places.follow(c, check.Place(got.type, -1, none, False, check.Directly, got.lent))
+    }
+    t = c.types.plain(p.type)
+    if c.types.is_open(t) { stop(c.bad(over, "type.unclear", "say what type this is")) }
+    item = c.types.see(t) is {
+        types.Known(d, _) and d == types.text_decl => { if stays_put { lending.access(c, p, check.Reading, over) }, lent := none, types.byte_type }
+        types.Known(d, args) and d == types.list_decl => {
+            if stays_put { lent := lending.lend!(c, p, changes, over) }
+            names.hidden!(c, lent)
+            one = c.types.plain(c.types.at(args, 0))
+            changes => c.types.make!(types.Ref(True, one))
+            stays and c.types.moves!(one) => c.types.make!(types.Ref(False, one))
+            one
+        }
+        _ => {
+            gives = fits.member!(c, t, c.words.next) is {
+                Some(m) and m.how == tree.Changes and c.types.see(m.type) is types.Fun(params, result) and params.size() == 0 => c.types.plain(result)
+                _ => types.unit_type
+            }
+            next_item = c.types.see(gives) is { types.Known(d, args) and d == c.option => c.types.at(args, 0), _ => -1 }
+            if next_item < 0 { stop(c.bad(over, "type.mismatch", "{c.show(t)} cannot be looped over")) }
+            lent := {
+                by_loan or (stays_put and c.types.is_ref(c.typed[inner])) => lending.lend!(c, p, True, over)
+                stays_put => { got = places.use!(c, over, -1), got.lent }
+                lent
+            }
+            names.hidden!(c, lent)
+            next_item
+        }
+    }
+    c.facts[e] := check.IsLocal(names.name!(c, name, item, e, False, { c.types.keeps!(item) => lent, none }))
+}
+// The rounds of a loop. A test of 0 is none, of -1 that this goes through something.
+round! = (c: &var check.Checker, test: Int, body: Int) -> Bool {
+    depth = c.marks.size() - 1
+    before = c.body.moved
+    if test > 0 { values.test!(c, test) }
+    after = c.body.moved
+    none = tree.Span(0, 0)
+    c.rounds.push!(check.Round(before, depth, none, False))
+    got = block!(c, body, types.unit_type, True)
+    round = c.rounds[c.rounds.size() - 1]
+    _ = c.rounds.pop!()
+    if not c.types.is_never(got.type) { values.next_round(c, round) }
+    c.body.moved := lending.both_moved!(c, after, round.breaks)
+    names.pop!(c)
+    test == 0 and not round.broke
+}

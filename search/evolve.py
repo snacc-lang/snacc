@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / 'tests'))
 import native
 
 ROOT = Path(__file__).parent.parent
-FILES = {p.stem: p.read_text() for p in (ROOT / 'compiler').glob('*.sn')}
+FILES = native.sources()
 FORMS = contract.numbers(FILES['x86'])
 FIRST, LAST = 110, 215          # numbers for learned instructions: each has to fit in a byte, 40 too high
 WINDOWS, BATCH = 400, 24        # windows looked at in a round, and finds tried together

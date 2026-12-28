@@ -35,6 +35,9 @@ asked_number = (digits: List(Byte)) -> Int {
 '''
 
 
+def sources():
+    """The compiler, by module path."""
+    top = ROOT / 'compiler'; return {p.relative_to(top).with_suffix('').as_posix(): p.read_text() for p in sorted(top.rglob('*.sn'))}
 def bundle(files, core=CORE):
     """One input: main first, every other file after a line with its name."""
     return (files['main'] + ''.join(f'\n--- {n}.sn\n{t}' for n, t in {**core, **files}.items() if n != 'main')).encode()
@@ -152,7 +155,7 @@ main = (system: System) {
 
 def whole(compiler):
     """What no single case shows: the compiler compiling itself with the guard, and a long program in little memory."""
-    files = {p.stem: p.read_text() for p in (ROOT / 'compiler').glob('*.sn') if p.stem != 'core'}
+    files = {n: t for n, t in sources().items() if n != 'core'}
     def again(p):
         r = subprocess.run([p], input=bundle(files), capture_output=True, timeout=SECONDS)
         if r.returncode: return f'ends with {r.returncode}: {r.stderr.decode(errors="replace")[:300]}'

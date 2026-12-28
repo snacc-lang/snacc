@@ -54,7 +54,7 @@ Rule 1 holds inside one expression too. Things happen from left to right, and wh
 | a later argument, item or part | what the earlier ones lend |
 | the test of a choice | the value that is looked at, and what the choice took from it |
 
-A `&var` that waits for the call to start only says which place is meant. So a name lent with `&var x` can be used by the later arguments as usual, as long as it does not move, and `add!(&var x, x.size())` reads like `x.add!(x.size())`. A part or an item, like `&var xs[0]`, can only be read, since changing `xs` could move it.
+An argument that is only a name, `x`, `&x` or `&var x`, says which place is meant, and that place is looked at when the call starts. So the later arguments can use the name as usual, as long as it does not move: `add!(&var x, x.next!())` does the same as `x.add!(x.next!())`. Everything else stays lent as the table says, since `&xs[0]`, the inside of a `Shared`, or a reference that a function gave could point at something that goes away.
 
 What the test of a choice moves is gone for the choices below it, since the test may have run.
 

@@ -287,7 +287,10 @@ class Runner:
             if isinstance(inner, (Group, Kind)) and f.name in inner.names: return self.call(self.part(inner, f.name), self.args(e, scope))
             return self.method(v, f.name, self.args(e, scope))
         return self.call(self.value(f, scope), self.args(e, scope))
-    def args(self, e, scope): return [(n, self.value(x, scope)) for n, x in e.items]
+    def args(self, e, scope):
+        out = [(n, self.value(x, scope)) for n, x in e.items]
+        # `&x` says which name is meant, and that is looked at when the call starts.
+        return [(n, self.value(x, scope)) if x.kind == 'lend' and x.of.kind == 'name' else (n, v) for (n, v), (_, x) in zip(out, e.items)]
 
     def method(self, v, name, args):
         args = [a if isinstance(a, tuple) else ('', a) for a in args]; inner = at(v)

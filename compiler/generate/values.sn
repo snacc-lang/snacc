@@ -1,0 +1,259 @@
+use check
+use cover
+use generate
+use generate.calls
+use generate.frame
+use generate.jobs
+use generate.lines
+use generate.operators
+use generate.owners
+use generate.patterns
+use generate.rewrite
+use generate.texts
+use tree
+use types
+use x86
+
+// Values. `value!` works one out as the type that is wanted of it.
+value! = (g: &var generate.Generator, e: Int) {
+    raw = g.real!(g.c.typed[e])
+    want = g.real!(g.c.wanted[e])
+    if frame.is_spot(g, e) {
+        at = down!(g, frame.spot!(g, e), want)
+        owners.take!(g, at)
+        adapt!(g, at.type, want)
+        return
+    }
+    raw!(g, e, raw)
+    if raw == types.never_type {
+        size = g.size!(want)
+        if size > 1 { g.depth := g.depth + size }
+        return
+    }
+    if g.is_ref(raw) and not g.is_ref(want) {
+        of = g.see(raw) is { types.Ref(_, t) => g.c.types.plain(t), _ => raw }
+        at = down!(g, generate.At(generate.Far(0), of), want)
+        owners.take!(g, at)
+        adapt!(g, at.type, want)
+    } else { adapt!(g, raw, want) }
+}
+// Reads references until the type is the one wanted.
+down! = (g: &var generate.Generator, start: generate.At, want: Int) -> generate.At {
+    var at = start
+    loop {
+        g.see(at.type) is {
+            types.Ref(_, of) and not g.is_ref(want) => at := generate.At(frame.behind!(g, at.spot), g.c.types.plain(of))
+            types.Known(d, args) and d == types.shared_decl and at.type != want => {
+                if g.see(want) is types.Any(_, _) { return at }
+                at := generate.At(frame.behind!(g, at.spot), g.c.types.plain(g.c.types.at(args, 0)))
+            }
+            _ => return at
+        }
+    }
+}
+// Puts a value into an `any` where one is wanted.
+adapt! = (g: &var generate.Generator, have: Int, want: Int) {
+    if g.see(want) is types.Any(d, _) {
+        same = g.see(have) is types.Any(h, _) and h == d
+        if not same and have != types.never_type {
+            size = g.size!(have)
+            g.words!(size)
+            box!(g, size)
+            slot = frame.room!(g, 1)
+            g.op!(x86.set, slot)
+            g.op!(x86.code_address, jobs.table!(g, have, d))
+            g.push!()
+            g.op!(x86.get, slot)
+            g.push!()
+        }
+    }
+}
+// The same with the number of owners in front.
+share! = (g: &var generate.Generator, size: Int) {
+    g.push_number!(size * 8 + 8)
+    g.op!(x86.call, g.trap!("_allocate"))
+    g.drop!(1)
+    g.op!(x86.put_one, 0)
+    g.op!(x86.plus, 8)
+    loop i in 0..size { g.op!(x86.pop_at, i * 8) }
+    g.depth := g.depth - size
+}
+// Moves words from the stack to memory of their own. The pointer is in rax.
+box! = (g: &var generate.Generator, size: Int) {
+    g.push_number!(generate.room_for(size))
+    g.op!(x86.call, g.trap!("_allocate"))
+    g.drop!(1)
+    loop i in 0..size { g.op!(x86.pop_at, i * 8) }
+    g.depth := g.depth - size
+}
+
+raw! = (g: &var generate.Generator, e: Int, type: Int) {
+    if g.c.proved.size() > 0 {
+        could = g.kind(e) is { tree.Operator(_, _, _) | tree.Negate(_) | tree.Call(_, _) => True, _ => False }
+        if could and rewrite.replaced!(g, e) { return }
+    }
+    g.kind(e) is {
+        tree.Number(n) | tree.Character(n) => g.number!(n)
+        tree.Quote(parts) => texts.quote!(g, parts)
+        tree.Block(_) => lines.block!(g, e, g.owned.size())
+        tree.And(_, _) | tree.Or(_, _) | tree.Not(_) | tree.Fits(_, _) | tree.Parens(_) => {
+            fail = g.label!()
+            done = g.label!()
+            mark = g.owned.size()
+            nest = owners.maybe!(g)
+            patterns.test!(g, e, fail, mark)
+            owners.end!(g, mark, 0)
+            g.nest := nest
+            g.number!(1)
+            g.op!(x86.jump, done)
+            g.put_label!(fail)
+            g.number!(0)
+            g.put_label!(done)
+        }
+        tree.Return(value) => {
+            before = g.depth
+            if value > 0 { owners.value_out!(g, value, 0, 0) } else { owners.leave!(g, 0, 0, 0) }
+            give!(g)
+            g.depth := before
+        }
+        tree.Break => go!(g, True)
+        tree.Continue => go!(g, False)
+        tree.Name(_) | tree.Capital(_) | tree.Part(_, _) => said!(g, e, type)
+        tree.Function(_, _, _) => {
+            label = g.label!()
+            g.inner.push!(generate.Inner(e, label, g.level + 1))
+            g.op!(x86.push_around, 0)
+            g.depth := g.depth + 1
+            g.op!(x86.code_address, label)
+            g.push!()
+        }
+        tree.Items(items) => texts.items!(g, items, type)
+        tree.Group(items) => make!(g, type, 0, tree.Span(0, 0), items)
+        tree.Lend(_, of) => {
+            at = {
+                frame.is_spot(g, of) => frame.spot!(g, of)
+                { value!(g, of), frame.held!(g, g.real!(g.c.wanted[of])) }
+            }
+            target = g.see(type) is { types.Ref(_, inner) => g.c.types.plain(inner), _ => type }
+            frame.address!(g, frame.follow_to!(g, at, target).spot)
+        }
+        tree.Negate(a) => {
+            t = bare!(g, a)
+            if t == types.int_type { value!(g, a), g.op!(x86.negate_checked, g.trap!("_overflow")) } else { operators.operator_call!(g, t, g.c.words.negate, a, 0) }
+        }
+        tree.Operator(op, a, b) => operators.operator!(g, op, a, b)
+        tree.Call(of, items) => calls.call!(g, e, of, items, type)
+        tree.Pass(of) => pass!(g, of)
+        tree.Choose(value, choices) => patterns.choose!(g, value, choices, type)
+        _ => ()
+    }
+}
+bare! = (g: &var generate.Generator, e: Int) -> Int {
+    var t = g.real!(g.c.typed[e])
+    loop {
+        g.see(t) is {
+            types.Ref(_, of) => t := g.c.types.plain(of)
+            types.Known(d, args) and d == types.shared_decl => t := g.c.types.plain(g.c.types.at(args, 0))
+            _ => return t
+        }
+    }
+}
+go! = (g: &var generate.Generator, out: Bool) {
+    around = g.loops[g.loops.size() - 1]
+    before = g.depth
+    owners.leave!(g, around.owned, around.pushed, 0)
+    g.drop!(g.depth - around.depth)
+    g.op!(x86.jump, { out => around.out, around.again })
+    g.depth := before
+}
+// Hands the value that was just worked out to the caller.
+give! = (g: &var generate.Generator) {
+    size = g.size!(g.given)
+    if size > 1 { loop i in 0..size { g.op!(x86.pop_frame, g.result + i * 8) }, g.depth := g.depth - size }
+    g.op!(x86.leave, 0)
+}
+// A name that is not a place: a function or an alternative without parts.
+said! = (g: &var generate.Generator, e: Int, type: Int) {
+    g.c.facts[e] is {
+        check.IsMade(number, _) => make!(g, type, number, tree.Span(0, 0), tree.Span(0, 0))
+        check.IsValue(v, _) and g.is_plain(v) => raw!(g, g.c.values[v].body, type)
+        check.IsValue(_, _) | check.IsOwn(_, _) => {
+            callee = calls.callee!(g, e)
+            g.push_number!(0)
+            g.op!(x86.code_address, callee.label)
+            g.push!()
+        }
+        _ => stop(g.c.bad(e, "type.mismatch", "this can only be called"))
+    }
+}
+
+// Making values.
+make! = (g: &var generate.Generator, type: Int, number: Int, order: tree.Span, items: tree.Span) {
+    parts = cover.case_parts!(&var g.c.types, type, number)
+    start = g.depth
+    filled = g.sum!(parts)
+    either = g.is_either(type)
+    g.reserve!(g.content!(type) - filled - { either => 1, 0 })
+    push_items!(g, items, order, False)
+    if either { g.push_number!(number) }
+    made!(g, type, g.depth - start)
+}
+made! = (g: &var generate.Generator, type: Int, size: Int) {
+    if g.boxed!(type) { box!(g, size) } else if size == 1 { g.pop!() }
+}
+// Works out values as written and leaves them as the function or type wants them.
+push_items! = (g: &var generate.Generator, items: tree.Span, order: tree.Span, own_first: Bool) {
+    var straight = not (own_first and items.size() > 1)
+    loop i in 0..order.size() { if g.c.types.at(order, i) != i { straight := False } }
+    var kept: List(generate.At) = []
+    pushed = g.pushed.size()
+    loop i in 0..items.size() {
+        if g.kind(g.link(items.from + i)) is tree.Item(_, value) {
+            value!(g, value)
+            type = g.real!(g.c.wanted[value])
+            if straight {
+                g.words!(g.size!(type))
+                if owners.owns!(g, type) { g.pushed.push!(generate.Pushed(g.depth, type)) }
+            } else { kept.push!(frame.held!(g, type)) }
+        }
+    }
+    texts.used!(g, pushed)
+    if not straight {
+        loop i in 0..items.size() {
+            part = { own_first => { i + 1 == items.size() => 0, i + 1 }, i }
+            j = { order.size() == 0 => part, g.c.types.find(order, part) }
+            at = kept[j]
+            frame.load!(g, at.spot, at.type)
+            g.words!(g.size!(at.type))
+            if owners.owns!(g, at.type) and at.spot is generate.Slot(slot) { owners.disown!(g, slot) }
+        }
+    }
+}
+pass! = (g: &var generate.Generator, of: Int) {
+    type = bare!(g, of)
+    value!(g, of)
+    wanted = g.real!(g.c.wanted[of])
+    at = frame.steady!(g, frame.follow!(g, frame.held!(g, wanted), True))
+    good = g.label!()
+    frame.load!(g, at.spot, types.int_type)
+    g.op!(x86.jump_zero, good)
+    // The failure leaves the function, as the type that the function gives.
+    before = g.depth
+    parts = cover.case_parts!(&var g.c.types, type, 1)
+    gives = g.given
+    size = g.content!(gives)
+    g.reserve!(size - 1 - g.sum!(parts))
+    if parts.size() > 0 {
+        failure = g.c.types.plain(g.c.types.at(parts, 0))
+        owners.take!(g, generate.At(frame.moved_by(g, at.spot, 1), failure))
+        g.words!(g.size!(failure))
+    }
+    g.push_number!(1)
+    made!(g, gives, size)
+    owners.leave!(g, 0, 0, g.size!(gives))
+    give!(g)
+    g.depth := before
+    g.put_label!(good)
+    owners.take!(g, generate.At(frame.moved_by(g, at.spot, 1), g.c.types.plain(g.c.types.at(cover.case_parts!(&var g.c.types, type, 0), 0))))
+}
+

@@ -430,14 +430,20 @@ class Body:
         p = self.placed.get(id(e)) or self.follow(self.place(e))
         if p.root and plain(p.type) not in (Int, Byte): self.hidden([Loan(p.root, p.path, False, True)])
 
+    def says_which(self, e):
+        """Whether this only says which name is meant, `x`, `&x` or `&var x`. That name stays where it is, whatever it holds.
+        A reference that a function gave may point at an item, and what is in a `Shared` goes away with it."""
+        e = e.of if e.kind == 'lend' else e; l = self.find(e.name) if e.kind == 'name' else None
+        if not l: return False
+        t = bare(l.type); return not (isinstance(t, Named) and t.decl is SHARED)
     def waits(self, before, lent, at):
-        """A value of several, like an argument, waits for the ones after it, and nothing uses its references yet. A `&var` to a whole name
-        only says which place is meant, and that place stays where it is. One to a part or an item can still be read there."""
+        """A value of several, like an argument, waits for the ones after it, and nothing uses its references yet."""
         for old in before:
             for new in lent: self.clash(old, new.root, new.path, '&var' if new.var else '&', at)
         for x in before:
             if x.root in self.moved: self.refuse('move.used', f'{x.root.name} has moved away', at)
-        self.hidden([Loan(x.root, x.path, False, x.through) for x in lent if x.path or not x.var]); return before + lent
+        if not self.says_which(at): self.hidden([Loan(x.root, x.path, False, x.through) for x in lent])
+        return before + lent
 
     # Places.
     def kept(self, e):

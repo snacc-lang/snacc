@@ -1,0 +1,221 @@
+use check
+use cover
+use generate
+use generate.jobs
+use generate.owners
+use generate.values
+use registers
+use tree
+use types
+use x86
+
+room! = (g: &var generate.Generator, count: Int) -> Int {
+    g.slots := g.slots + count
+    if g.slots > g.most { g.most := g.slots }
+    g.rooms.push!(registers.Room(g.slots * -8, count))
+    g.slots * -8
+}
+// Loading, storing and addresses.
+load! = (g: &var generate.Generator, spot: generate.Spot, type: Int) {
+    size = g.size!(type)
+    if size == 1 {
+        is_byte = g.c.types.plain(type) == types.byte_type
+        spot is {
+            generate.Slot(at) => g.op!(x86.get, at)
+            generate.Fixed(at) => g.op!(x86.load, at)
+            generate.Via(slot, more) => { g.op!(x86.get, slot), g.op!({ is_byte => x86.byte_at, x86.get_at }, more) }
+            generate.Far(more) => g.op!({ is_byte => x86.byte_at, x86.get_at }, more)
+        }
+    } else if size > 1 {
+        from = spot is {
+            generate.Slot(at) => at
+            generate.Fixed(at) => { g.number!(at), 0 }
+            generate.Via(slot, more) => { g.op!(x86.get, slot), more }
+            generate.Far(more) => more
+        }
+        how = { spot is generate.Slot(_) => x86.push_frame, x86.push_at }
+        loop i in 0..size { g.op!(how, from + (size - 1 - i) * 8) }
+        g.depth := g.depth + size
+    }
+}
+store! = (g: &var generate.Generator, spot: generate.Spot, type: Int) {
+    size = g.size!(type)
+    is_byte = g.c.types.plain(type) == types.byte_type
+    if size == 1 {
+        spot is {
+            generate.Slot(at) => g.op!(x86.set, at)
+            generate.Fixed(at) => g.op!(x86.store, at)
+            generate.Via(slot, more) => { g.op!(x86.get_other, slot), g.op!({ is_byte => x86.put_byte_through, x86.put_through }, more) }
+            generate.Far(more) => { g.pop_other!(), g.op!({ is_byte => x86.put_byte_at, x86.put_at }, more) }
+        }
+    } else if size > 1 {
+        to = spot is {
+            generate.Slot(at) => at
+            generate.Fixed(at) => { g.number!(at), 0 }
+            generate.Via(slot, more) => { g.op!(x86.get, slot), more }
+            generate.Far(more) => more
+        }
+        how = { spot is generate.Slot(_) => x86.pop_frame, x86.pop_at }
+        loop i in 0..size { g.op!(how, to + i * 8) }
+        g.depth := g.depth - size
+    }
+}
+address! = (g: &var generate.Generator, spot: generate.Spot) {
+    spot is {
+        generate.Slot(at) => g.op!(x86.frame_address, at)
+        generate.Fixed(at) => g.number!(at)
+        generate.Via(slot, more) => { g.op!(x86.get, slot), if more != 0 { g.op!(x86.plus, more) } }
+        generate.Far(more) => { if more != 0 { g.op!(x86.plus, more) } }
+    }
+}
+moved_by = (g: &generate.Generator, spot: generate.Spot, count: Int) -> generate.Spot {
+    spot is { generate.Slot(at) => generate.Slot(at + count * 8), generate.Fixed(at) => generate.Fixed(at + count * 8), generate.Via(slot, more) => generate.Via(slot, more + count * 8), generate.Far(more) => generate.Far(more + count * 8) }
+}
+// Where the pointer at this spot points.
+behind! = (g: &var generate.Generator, spot: generate.Spot) -> generate.Spot {
+    spot is generate.Slot(at) => generate.Via(at, 0)
+    load!(g, spot, types.int_type)
+    generate.Far(0)
+}
+// The same place, reachable after rax has changed.
+steady! = (g: &var generate.Generator, at: generate.At) -> generate.At {
+    at.spot is generate.Far(more) => {
+        slot = room!(g, 1)
+        g.op!(x86.set, slot)
+        generate.At(generate.Via(slot, more), at.type)
+    }
+    at
+}
+// Keeps a value that was just worked out in the frame.
+kept! = (g: &var generate.Generator, type: Int) -> generate.At {
+    slot = room!(g, g.size!(type))
+    store!(g, generate.Slot(slot), type)
+    generate.At(generate.Slot(slot), type)
+}
+// The same, for a value that nothing else owns.
+held! = (g: &var generate.Generator, type: Int) -> generate.At {
+    at = kept!(g, type)
+    if at.spot is generate.Slot(slot) { owners.own!(g, slot, type, False) }
+    at
+}
+
+follow! = (g: &var generate.Generator, start: generate.At, shared: Bool) -> generate.At {
+    var at = start
+    loop {
+        g.see(at.type) is {
+            types.Ref(_, of) => at := generate.At(behind!(g, at.spot), g.c.types.plain(of))
+            types.Known(d, args) and shared and d == types.shared_decl => at := generate.At(behind!(g, at.spot), g.c.types.plain(g.c.types.at(args, 0)))
+            _ => return at
+        }
+    }
+}
+// Follows as far as the checker did. With a type parameter that is less far than its type would allow.
+follow_to! = (g: &var generate.Generator, start: generate.At, type: Int) -> generate.At {
+    var at = start
+    loop at.type != type {
+        g.see(at.type) is {
+            types.Ref(_, of) => at := generate.At(behind!(g, at.spot), g.c.types.plain(of))
+            types.Known(d, args) and d == types.shared_decl => at := generate.At(behind!(g, at.spot), g.c.types.plain(g.c.types.at(args, 0)))
+            _ => return at
+        }
+    }
+    at
+}
+// The parts of a value that is kept behind a pointer.
+opened! = (g: &var generate.Generator, at: generate.At) -> generate.At { g.boxed!(at.type) => generate.At(behind!(g, at.spot), at.type), at }
+
+// Which nodes are places.
+is_spot = (g: &generate.Generator, e: Int) -> Bool {
+    g.kind(e) is {
+        tree.Name(_) => g.c.facts[e] is { check.IsLocal(_) => True, check.IsValue(v, _) => is_kept(g, v), _ => False }
+        tree.Part(_, _) => g.c.facts[e] is { check.Unsaid => True, check.IsValue(v, _) => is_kept(g, v), _ => False }
+        tree.Index(_, _) => True
+        _ => False
+    }
+}
+is_kept = (g: &generate.Generator, v: Int) -> Bool { not g.is_function(v) and not g.is_plain(v) }
+
+spot! = (g: &var generate.Generator, e: Int) -> generate.At {
+    g.kind(e) is {
+        tree.Name(_) | tree.Part(_, _) and g.c.facts[e] is check.IsValue(v, _) and is_kept(g, v) => jobs.started!(g, v)
+        tree.Name(_) and g.c.facts[e] is check.IsLocal(id) => local!(g, id)
+        tree.Part(of, name) and g.c.facts[e] is check.Unsaid => {
+            base = follow!(g, spot!(g, of), True)
+            part!(g, base, name)
+        }
+        tree.Index(of, which) => index!(g, of, which)
+        _ => {
+            raw = g.real!(g.c.typed[e])
+            values.raw!(g, e, raw)
+            held!(g, raw)
+        }
+    }
+}
+local! = (g: &var generate.Generator, first: Int) -> generate.At {
+    id = last_of(g, first)
+    local = g.c.locals[id]
+    type = g.real!(local.type)
+    up = g.level - local.level
+    up <= 0 => generate.At(g.frame[id], type)
+    // A name of a function around: its frame is one pointer up for every step out.
+    g.op!(x86.get, -8)
+    loop _ in 1..up { g.op!(x86.get_at, -8) }
+    at = g.frame[id] is { generate.Slot(n) => n, _ => 0 }
+    generate.At(generate.Far(at), type)
+}
+last_of = (g: &generate.Generator, first: Int) -> Int {
+    var id = first
+    loop g.c.locals[id].same >= 0 { id := g.c.locals[id].same }
+    id
+}
+part! = (g: &var generate.Generator, base: generate.At, name: Int) -> generate.At {
+    at = opened!(g, base)
+    words = g.see(at.type) is {
+        types.Tuple(some, _) => some
+        types.Known(d, _) => g.c.types.cases[g.c.types.decls[d].cases.from].names
+        _ => tree.Span(0, 0)
+    }
+    parts = cover.case_parts!(&var g.c.types, at.type, 0)
+    i = g.c.types.find(words, name)
+    generate.At(moved_by(g, at.spot, g.part_at!(at.type, parts, i)), g.c.types.plain(g.c.types.at(parts, i)))
+}
+index! = (g: &var generate.Generator, of: Int, which: Int) -> generate.At {
+    base = follow!(g, spot!(g, of), True)
+    item = g.see(base.type) is { types.Known(d, args) and d == types.list_decl => g.c.types.plain(g.c.types.at(args, 0)), _ => types.byte_type }
+    outside = g.trap!("_outside")
+    base.spot is {
+        generate.Slot(at) => {
+            values.value!(g, which)
+            g.op!(x86.compare_frame, at + 8)
+            g.op!(x86.jump_outside, outside)
+            g.op!(x86.get_other, at)
+        }
+        generate.Via(slot, more) => {
+            values.value!(g, which)
+            g.op!(x86.get_other, slot)
+            g.op!(x86.compare_at, more + 8)
+            g.op!(x86.jump_outside, outside)
+            g.op!(x86.other_at, more)
+        }
+        _ => {
+            address!(g, base.spot)
+            g.push!()
+            values.value!(g, which)
+            g.pop_other!()
+            g.op!(x86.compare_at, 8)
+            g.op!(x86.jump_outside, outside)
+            g.op!(x86.other_at, 0)
+        }
+    }
+    item!(g, item)
+    generate.At(generate.Far(0), item)
+}
+// From a number in rax and the first item in rcx to the address of the item.
+item! = (g: &var generate.Generator, item: Int) {
+    stride = g.stride!(item)
+    if stride == 8 { g.op!(x86.item_address, 0) } else {
+        if stride != 1 { g.op!(x86.scale, stride) }
+        g.op!(x86.add, 0)
+    }
+}
+

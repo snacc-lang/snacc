@@ -1,0 +1,260 @@
+use check
+use check.fits
+use generate
+use generate.frame
+use generate.jobs
+use generate.operators
+use generate.owners
+use generate.values
+use tree
+use types
+use x86
+
+// Calls.
+callee! = (g: &var generate.Generator, of: Int) -> generate.Callee {
+    g.c.facts[of] is {
+        check.IsValue(v, args) and g.is_function(v) => {
+            function = g.c.values[v].body
+            all = g.real_all!(args)
+            generate.Callee(jobs.wants!(g, generate.Body(function), g.c.values[v].of, all), function)
+        }
+        check.IsOwn(m, args) => {
+            member = g.c.types.members[m]
+            all_names = g.c.types.joined!(g.c.types.decls[member.own].of, member.of)
+            all = g.real_all!(args)
+            generate.Callee(jobs.wants!(g, generate.Body(member.node), all_names, all), member.node)
+        }
+        _ => generate.Callee(-1, 0)
+    }
+}
+call! = (g: &var generate.Generator, e: Int, of: Int, items: tree.Span, type: Int) {
+    g.c.facts[e] is {
+        check.IsMade(number, order) => values.make!(g, type, number, order, items)
+        check.IsShared => {
+            if g.kind(g.link(items.from)) is tree.Item(_, value) {
+                values.value!(g, value)
+                size = g.size!(g.real!(g.c.wanted[value]))
+                g.words!(size)
+                values.share!(g, size)
+            }
+        }
+        check.IsDot(name, own, order) => { if g.kind(of) is tree.Part(base, _) { dot!(g, base, name, own, order, items, type) } }
+        check.IsCall(order) => {
+            if g.c.facts[of] is check.IsNative(name) { native!(g, name, items, type), return }
+            size = g.size!(type)
+            callee = callee!(g, of)
+            if callee.label >= 0 {
+                g.reserve!({ size > 1 => size, 0 })
+                before = g.depth
+                values.push_items!(g, items, order, own_first(g, callee.function))
+                g.op!(x86.call, callee.label)
+                g.drop!(g.depth - before)
+            } else {
+                values.value!(g, of)
+                function = frame.kept!(g, g.real!(g.c.wanted[of]))
+                at = function.spot is { generate.Slot(n) => n, _ => 0 }
+                g.reserve!({ size > 1 => size, 0 })
+                before = g.depth
+                values.push_items!(g, items, order, False)
+                g.op!(x86.get, at)
+                g.op!(x86.get_other, at + 8)
+                g.op!(x86.call_value, 0)
+                g.drop!(g.depth - before)
+            }
+        }
+        _ => ()
+    }
+}
+// A function whose first parameter is g gets it last, since the dot lends it after the arguments.
+own_first = (g: &generate.Generator, function: Int) -> Bool {
+    g.kind(function) is tree.Function(params, _, _) and params.size() > 0 and g.kind(g.link(params.from)) is tree.Param(name, _, _) and name == g.c.words.own
+}
+dot! = (g: &var generate.Generator, base: Int, name: Int, own: tree.Span, order: tree.Span, items: tree.Span, type: Int) {
+    if name == g.c.words.copy and items.size() == 0 {
+        at = frame.follow!(g, frame.spot!(g, base), False)
+        copy!(g, at)
+        return
+    }
+    if items.size() == 0 {
+        t = values.bare!(g, base)
+        word = g.c.tree.names.all[name]
+        holds_many = g.see(t) is types.Known(d, _) and (d == types.list_decl or d == types.text_decl)
+        if holds_many and word == "size" {
+            at = frame.follow!(g, frame.spot!(g, base), True)
+            frame.load!(g, frame.moved_by(g, at.spot, 1), types.int_type)
+            return
+        }
+        if t == types.byte_type and word == "int" {
+            at = frame.follow!(g, frame.spot!(g, base), True)
+            frame.load!(g, at.spot, t)
+            return
+        }
+    }
+    size = g.size!(type)
+    // A receiver that is worked out comes before the arguments, a place is lent after them.
+    early = not frame.is_spot(g, base)
+    var at = generate.At(generate.Slot(0), 0)
+    if early { at := frame.steady!(g, frame.follow!(g, frame.spot!(g, base), True)) }
+    g.reserve!({ size > 1 => size, 0 })
+    before = g.depth
+    values.push_items!(g, items, order, False)
+    if not early { at := frame.follow!(g, frame.spot!(g, base), True) }
+    receive!(g, at, name, g.real_all!(own))
+    g.drop!(g.depth - before)
+}
+// Calls a function of the type at this place. Room for a large result and the arguments are on the stack; both arguments and place are gone after.
+receive! = (g: &var generate.Generator, at: generate.At, name: Int, own: tree.Span) {
+    Some(m) = fits.member!(&var g.c, at.type, name) else => stop("no {g.c.tree.names.all[name]} on {g.c.show(at.type)}")
+    whole = g.c.types.replace!(m.type, m.of, own)
+    params = g.see(whole) is { types.Fun(all, _) => g.sum!(all), _ => 0 }
+    if g.see(at.type) is types.Any(d, _) {
+        place = frame.steady!(g, at)
+        frame.load!(g, place.spot, types.int_type)
+        g.push!()
+        frame.load!(g, frame.moved_by(g, place.spot, 1), types.int_type)
+        Some(number) = g.c.types.find_member(d, name) else => return
+        g.op!(x86.get_at, (number - g.c.types.decls[d].members.from + 2) * 8)
+        g.op!(x86.call_value, 0)
+        g.drop!(params + 1)
+        if m.how == tree.Takes { owners.clear!(g, place) }
+        return
+    }
+    var count = 1
+    if m.how == tree.Takes {
+        count := g.size!(at.type)
+        owners.take!(g, at)
+        g.words!(count)
+    } else { frame.address!(g, at.spot), g.push!() }
+    g.op!(x86.call, member_label!(g, at.type, m, own))
+    g.drop!(params + count)
+}
+member_label! = (g: &var generate.Generator, type: Int, m: types.Member, own: tree.Span) -> Int {
+    args = g.see(type) is { types.Known(_, all) => all, _ => tree.Span(0, 0) }
+    m.value >= 0 => jobs.wants!(g, generate.Body(m.node), g.c.values[m.value].of, { g.c.values[m.value].of.size() == 0 => tree.Span(0, 0), args })
+    all_names = g.c.types.joined!(g.c.types.decls[m.own].of, m.of)
+    all = g.c.types.joined!(args, own)
+    jobs.wants!(g, generate.Body(m.node), all_names, all)
+}
+
+// Functions of bits, and of raw in core.
+native! = (g: &var generate.Generator, name: Int, items: tree.Span, type: Int) {
+    word = g.c.tree.names.all[name]
+    nodes = item_values(g, items)
+    if word == "wide" or word == "narrow" { values.value!(g, nodes[0]), return }
+    if word == "word" { values.value!(g, nodes[0]), g.op!(x86.word, 0), return }
+    if word == "address" { values.value!(g, nodes[0]), return }
+    if word == "heap" { g.number!(x86.free), return }
+    if word == "read" { values.value!(g, nodes[0]), frame.load!(g, generate.Far(0), type), return }
+    if word == "flip" { values.value!(g, nodes[0]), g.op!(x86.flip, 0), return }
+    if word == "stride" or word == "owns" {
+        item = g.see(values.bare!(g, nodes[0])) is { types.Known(_, args) => g.c.types.plain(g.c.types.at(args, 0)), _ => 0 }
+        g.number!({ word == "stride" => g.stride!(item), owners.owns!(g, item) => 1, 0 })
+        return
+    }
+    if word == "drop" {
+        item = g.see(g.real!(g.c.wanted[nodes[0]])) is { types.Ref(_, of) => g.c.types.plain(of), _ => 0 }
+        values.value!(g, nodes[0])
+        owners.drop_at!(g, generate.At(generate.Far(0), item))
+        return
+    }
+    if word == "write" {
+        item = g.real!(g.c.wanted[nodes[1]])
+        values.value!(g, nodes[0])
+        slot = frame.room!(g, 1)
+        g.op!(x86.set, slot)
+        values.value!(g, nodes[1])
+        frame.store!(g, generate.Via(slot, 0), item)
+        return
+    }
+    if word == "equal" {
+        first = frame.steady!(g, frame.spot!(g, nodes[0]))
+        second = frame.steady!(g, frame.spot!(g, nodes[1]))
+        fail = g.label!()
+        done = g.label!()
+        operators.same!(g, first, second, fail)
+        g.number!(1)
+        g.op!(x86.jump, done)
+        g.put_label!(fail)
+        g.number!(0)
+        g.put_label!(done)
+        return
+    }
+    binary = word is {
+        "both" => x86.both
+        "either" => x86.either
+        "differ" => x86.differ
+        "add" => x86.add
+        "subtract" => x86.subtract
+        "multiply" => x86.multiply
+        "shift_left" => x86.shift_left
+        "shift_right" => x86.shift_right
+        "put" => x86.put_word
+        _ => 0
+    }
+    loop i in 0..nodes.size() {
+        values.value!(g, nodes[i])
+        if binary == 0 or i == 0 { g.push!() }
+    }
+    if binary > 0 {
+        g.op!(x86.move, 0)
+        g.pop!()
+        checked = (binary == x86.shift_left or binary == x86.shift_right) and not (g.kind(nodes[1]) is tree.Number(n) and n >= 0 and n < 64)
+        if checked { g.op!(x86.shift_checked, g.trap!("_shift")) }
+        g.op!(binary, 0)
+        return
+    }
+    // The two words of a text stand the other way round than they are given.
+    if word == "text" {
+        g.pop_other!()
+        g.pop!()
+        g.op!(x86.push_other, 0)
+        g.depth := g.depth + 1
+        g.push!()
+        return
+    }
+    g.op!(word is { "move" => x86.copy_bytes, "same" => x86.same_bytes, _ => x86.system }, 0)
+    g.depth := g.depth - nodes.size()
+}
+item_values = (g: &generate.Generator, items: tree.Span) -> List(Int) {
+    var out: List(Int) = []
+    loop i in items.from..items.to { if g.kind(g.link(i)) is tree.Item(_, value) { out.push!(value) } }
+    out
+}
+
+// Copies, for everything that has one owner.
+copy! = (g: &var generate.Generator, at: generate.At) {
+    if not g.moves!(at.type) { owners.take!(g, at), return }
+    size = g.size!(at.type)
+    g.see(at.type) is {
+        types.Known(d, _) and d == types.shared_decl => { frame.load!(g, at.spot, at.type), g.op!(x86.count_shared, 0) }
+        types.Known(d, args) and d == types.list_decl => {
+            place = frame.steady!(g, at)
+            g.reserve!(3)
+            frame.address!(g, place.spot)
+            g.push!()
+            g.op!(x86.call, jobs.core!(g, "_list_copy", args))
+            g.drop!(1)
+        }
+        types.Any(_, _) => {
+            place = frame.steady!(g, at)
+            frame.load!(g, frame.moved_by(g, place.spot, 1), types.int_type)
+            g.push!()
+            frame.load!(g, place.spot, types.int_type)
+            g.push!()
+            frame.load!(g, frame.moved_by(g, place.spot, 1), types.int_type)
+            g.op!(x86.get_at, 0)
+            g.op!(x86.call_value, 0)
+            g.drop!(1)
+            g.push!()
+        }
+        _ => {
+            place = frame.steady!(g, at)
+            g.reserve!({ size > 1 => size, 0 })
+            frame.address!(g, place.spot)
+            g.push!()
+            g.op!(x86.call, jobs.wants!(g, generate.CopyOf(at.type), tree.Span(0, 0), tree.Span(0, 0)))
+            g.drop!(1)
+        }
+    }
+}
+

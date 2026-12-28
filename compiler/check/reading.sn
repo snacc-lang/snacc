@@ -1,0 +1,153 @@
+use check
+use check.entries
+use check.functions
+use tree
+use types
+
+// check.Reading types. `bare` also takes an interface, and a type whose parameters are left open.
+type! = (c: &var check.Checker, n: Int, where: check.Where, bare: Bool) -> Int {
+    c.kind(n) is {
+        tree.RefType(changes, of) => { t = type!(c, of, where, False), c.types.make!(types.Ref(changes, t)) }
+        tree.GroupType(items) => group_type!(c, n, items, where)
+        tree.Arrow(params, gives) => {
+            all = type_all!(c, params, where)
+            t = type!(c, gives, where, False)
+            c.types.make!(types.Fun(all, t))
+        }
+        tree.AnyType(of) => {
+            t = type!(c, of, where, True)
+            if c.types.see(t) is types.Known(d, args) and c.types.decls[d].shape == types.Face { return c.types.make!(types.Any(d, args)) }
+            stop(c.bad(n, "type.mismatch", "any needs an interface"))
+        }
+        tree.NamedType(path, items, no_items) => named_type!(c, n, path, items, no_items, where, bare)
+        _ => stop(c.bad(n, "grammar.type", "this cannot stand here"))
+    }
+}
+type_all! = (c: &var check.Checker, items: tree.Span, where: check.Where) -> tree.Span {
+    var out: List(Int) = []
+    loop i in items.from..items.to {
+        node = c.kind(c.link(i)) is { tree.Item(_, type) => type, _ => c.link(i) }
+        out.push!(type!(c, node, where, False))
+    }
+    c.types.span!(&out)
+}
+item_names! = (c: &var check.Checker, items: tree.Span, e: Int) -> tree.Span {
+    var out: List(Int) = []
+    loop i in items.from..items.to { if c.kind(c.link(i)) is tree.Item(name, _) and name >= 0 { out.push!(name) } }
+    if out.size() > 0 and out.size() != items.size() { stop(c.bad(e, "group.order", "name all parts of a group or none")) }
+    loop i in 0..out.size() { loop j in 0..i { if out[i] == out[j] { stop(c.bad(e, "group.twice", "a name is given twice")) } } }
+    c.types.span!(&out)
+}
+group_type! = (c: &var check.Checker, n: Int, items: tree.Span, where: check.Where) -> Int {
+    all_names = item_names!(c, items, n)
+    parts = type_all!(c, items, where)
+    c.types.make!(types.Tuple(all_names, parts))
+}
+named_type! = (c: &var check.Checker, n: Int, path: tree.Span, items: tree.Span, no_items: Bool, where: check.Where, bare: Bool) -> Int {
+    name = c.link(path.to - 1)
+    home = module_at(c, path, where.file, n)
+    if home != where.file and c.word(name)[0] == '_' { stop(c.bad(n, "name.private", "{c.word(name)} is private to its file")) }
+    if home == where.file and no_items {
+        i = c.types.find(where.names, name)
+        if i >= 0 { return c.types.at(where.types, i) }
+        if name == c.words.me and where.me >= 0 { return where.me }
+    }
+    found = { home == where.file => entries.decl_of(c, home, name), c.entry(home, name) is { Some(check.Kinds(d)) => Some(d), _ => None } }
+    Some(d) = found else => stop(c.bad(n, "name.unknown", "{c.word(name)} is not a type here"))
+    args = type_all!(c, items, where)
+    shape!(c, d)
+    count = c.types.decls[d].of.size()
+    if args.size() != count and not (bare and no_items) { stop(c.bad(n, "type.count", "{c.word(name)} needs {count} type parameters")) }
+    if c.types.decls[d].shape == types.Face and not bare { stop(c.bad(n, "type.mismatch", "{c.word(name)} is an interface; write any {c.word(name)}")) }
+    if c.types.decls[d].shape == types.Alias and c.types.see(c.types.decls[d].alias) is types.Known(real, filled) {
+        all = { args.size() > 0 => args, filled }
+        if c.types.decls[real].shape == types.Face and not bare { stop(c.bad(n, "type.mismatch", "{c.word(name)} is an interface; write any {c.word(name)}")) }
+        return c.types.make!(types.Known(real, all))
+    }
+    c.types.make!(types.Known(d, args))
+}
+module_at = (c: &check.Checker, path: tree.Span, file: Int, e: Int) -> Int {
+    var home = file
+    loop i in path.from..path.to - 1 {
+        c.entry(home, c.link(i)) is {
+            Some(check.Uses(f)) => home := f
+            _ => stop(c.bad(e, "name.unknown", "{c.word(c.link(i))} is not a module here"))
+        }
+    }
+    home
+}
+
+// Finds out what kind of type a declaration is, without looking at its parts.
+shape! = (c: &var check.Checker, d: Int) {
+    decl = c.types.decls[d]
+    if decl.shape == types.Busy { stop(c.bad(decl.node, "name.circle", "{c.word(decl.name)} is defined by itself")) }
+    if decl.shape != types.Unread { return }
+    c.kind(decl.node) is {
+        tree.TypeOf(_, of, type, members) => {
+            c.kind(type) is {
+                tree.Either(_) => c.types.decls[d].shape := types.Either
+                tree.GroupType(_) => c.types.decls[d].shape := types.Record
+                _ => {
+                    if members.size() > 0 or of.size() > 0 { stop(c.bad(decl.node, "grammar.type", "only a type with its own parts can have functions")) }
+                    c.types.decls[d].shape := types.Busy
+                    t = type!(c, type, check.Where(decl.file, tree.Span(0, 0), tree.Span(0, 0), -1), True)
+                    c.types.see(t) is {
+                        types.Known(real, args) => { if args.size() == 0 { c.types.decls[d].of := c.types.decls[real].of } }
+                        _ => stop(c.bad(decl.node, "grammar.type", "a type with its own name needs a group or alternatives"))
+                    }
+                    c.types.decls[d].alias := t
+                    c.types.decls[d].shape := types.Alias
+                    c.types.decls[d].ready := True
+                }
+            }
+        }
+        _ => c.types.decls[d].shape := types.Face
+    }
+}
+
+// Works out what a declaration holds and does, once.
+fill! = (c: &var check.Checker, d: Int) {
+    shape!(c, d)
+    decl = c.types.decls[d]
+    if decl.ready { return }
+    c.types.decls[d].ready := True
+    c.kind(decl.node) is {
+        tree.TypeOf(_, of, type, members) => {
+            rigid = entries.rigid!(c, decl.file, of)
+            me = c.types.make!(types.Known(d, rigid))
+            where = check.Where(decl.file, decl.of, rigid, me)
+            fill_cases!(c, d, type, where)
+            functions.fill_members!(c, d, members, where)
+        }
+        tree.Interface(_, of, members) => {
+            rigid = entries.rigid!(c, decl.file, of)
+            me = c.types.make!(types.Rigid(c.words.me, d))
+            functions.fill_face!(c, d, members, check.Where(decl.file, decl.of, rigid, me))
+        }
+        _ => ()
+    }
+}
+fill_cases! = (c: &var check.Checker, d: Int, type: Int, where: check.Where) {
+    var out: List(types.Case) = []
+    c.kind(type) is {
+        tree.GroupType(items) => {
+            if items.size() == 0 { stop(c.bad(c.types.decls[d].node, "grammar.type", "a type needs a part")) }
+            all_names = item_names!(c, items, type)
+            parts = type_all!(c, items, where)
+            out.push!(types.Case(c.types.decls[d].name, all_names, parts, False))
+        }
+        tree.Either(kinds) => {
+            loop i in kinds.from..kinds.to {
+                if c.kind(c.link(i)) is tree.NamedType(path, items, no_items) {
+                    all_names = item_names!(c, items, c.link(i))
+                    parts = type_all!(c, items, where)
+                    out.push!(types.Case(c.link(path.from), all_names, parts, no_items))
+                }
+            }
+        }
+        _ => ()
+    }
+    from = c.types.cases.size()
+    loop one in out { c.types.cases.push!(one) }
+    c.types.decls[d].cases := tree.Span(from, c.types.cases.size())
+}
