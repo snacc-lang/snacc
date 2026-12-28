@@ -8,6 +8,8 @@ Without any, it can be made from the history of this repository. Every revision 
 |---|---|---|---|
 | `docs: draft 3 is accepted, ...` | `./build`, which runs its `reference/`, an interpreter in Python | draft 2 | draft 2 |
 | `feat: a bridge that speaks draft 3 ...` | `snacc build compiler --out bridge` with the one above | draft 3 | draft 2 |
+| those after it | `./build` with the one before | draft 3 | draft 3 |
+| `feat: a bridge whose library ...` | `snacc build compiler --out bridge` with the one before | draft 3 | the `System` of before, which its own library no longer has |
 | everything after it | `./build` with the one before | draft 3 | draft 3 |
 
 Each step gives the same bytes on every machine.
