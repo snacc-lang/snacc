@@ -96,7 +96,7 @@ export fn run(o: options) (void | failed) = {
 	// This tree's compiler without anything learned: the same work for every compiler.
 	const files = source::load(o.root)?;
 	const all = source::with(files, "learned", "forms = \"\"\nrules = \"\"\n");
-	const given = source::bundle(all, source::get(all, "main") as str, source::get(all, "core") as str);
+	const given = source::bundle(all, source::get(all, "main") as str, all);
 	const report = strings::concat(temp::dir(), "/snacc-count")!;
 	let rows: []row = alloc([row { ... }...], len(o.compilers))!;
 	// In turns, so that what else the machine does hits all of them alike.

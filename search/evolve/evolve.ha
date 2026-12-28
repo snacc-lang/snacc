@@ -39,11 +39,9 @@ fn events(event: str) str = {
 
 fn prepare(o: *options) (site | failed) = {
 	const files = source::load(o.root)?;
-	const core = source::get(files, "core") as str;
 	let s = site {
 		work = o.work,
 		files = files,
-		core = core,
 		events = events(o.event),
 		...
 	};

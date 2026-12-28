@@ -17,7 +17,7 @@ def limited(): resource.setrlimit(resource.RLIMIT_AS, (MEMORY, MEMORY))
 @dataclass
 class Case:
     name: str; files: dict; asks: list = field(default_factory=list)    # (expression, '=' or 'stops', answer)
-    refused: str = ''; line: int = 0; column: int = 0; prints: bytes = None; where: str = ''; code: int = 0
+    refused: str = ''; line: int = 0; column: int = 0; prints: bytes = None; where: str = ''; code: int = 0; given: tuple = (); asked: tuple = ()
 
 
 def read(path):
@@ -34,7 +34,9 @@ def read(path):
                 c.asks.append((l[3:], kind, answer))
             elif l.startswith('refused '): c.refused, _, column = l[8:].strip().partition(' at '); c.column = int(column or 0)
             elif l.startswith('exits '): c.code = int(l[6:])
-            elif l.strip() == 'prints':
+            elif l.startswith('given '): c.given = tuple(l[6:].split())
+            elif l.strip() == 'prints' or l.startswith('asked '):
+                c.asked = tuple(l[6:].split()) if l.startswith('asked ') else ()
                 c.prints = '\n'.join(lines[i + 1:]).strip('\n').encode() + b'\n'; break
             else: text.append(l)
             i += 1
@@ -66,9 +68,9 @@ def judge(c):
             continue
         if k == 'stops': return f'{e}: does not stop, should with {a}'
         if got is not True: return f'{e}: is not {a}'
-    if c.prints is not None:
+    if c.prints is not None and not c.asked:
         out = []
-        try: code = one('main', [run.system(out.append, out.append, lambda: b'')])
+        try: code = one('main', [run.System(out.append, out.append, lambda: b'', [a.encode() for a in c.given])])
         except run.Exit as e: code = e.code
         except run.Stop as s: return f'main stops with {s}'
         if b''.join(out) != c.prints: return f'prints {b"".join(out)!r}, not {c.prints!r}'

@@ -76,7 +76,7 @@ fn stream(s: *site, tool: str, root: str) (([]learned::op, size) | failed) = {
 	for (let e .. entries) {
 		if (!strings::hassuffix(e.name, ".sn")) continue;
 		const program = source::read(strings::join("/", bench, e.name)!)?;
-		const bundled = source::bundle([], strings::fromutf8_unsafe(program), s.core);
+		const bundled = source::bundle([], strings::fromutf8_unsafe(program), s.files);
 		defer free(bundled);
 		dump(s, dumper, bundled, &out, LOOPS)?;
 	};

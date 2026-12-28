@@ -139,16 +139,21 @@ fn part(out: *[]u8, name: str, content: str) void = {
 	append(out, strings::toutf8(content)...)!;
 };
 
-// Core stands right after main, taken from the files when they have one.
-export fn bundle(all: files, main: str, core: str) []u8 = {
+// Core stands right after main, then its parts, the files under core/. A part is called core+name there, which no file of a
+// program can be. All of it is taken from the files when they have a core, and else from `other`.
+export fn bundle(all: files, main: str, other: files) []u8 = {
 	let out: []u8 = [];
 	append(out, strings::toutf8(main)...)!;
-	part(&out, "core", match (get(all, "core")) {
-		case let own: str => yield own;
-		case void => yield core;
-	});
+	const core = if (get(all, "core") is str) all else other;
+	part(&out, "core", get(core, "core") as str);
+	for (let f .. core) {
+		if (!strings::hasprefix(f.name, "core/")) continue;
+		const name = strings::concat("core+", strings::trimprefix(f.name, "core/"))!;
+		defer free(name);
+		part(&out, name, f.text);
+	};
 	for (let f .. all) {
-		if (f.name != "main" && f.name != "core") part(&out, f.name, f.text);
+		if (f.name != "main" && f.name != "core" && !strings::hasprefix(f.name, "core/")) part(&out, f.name, f.text);
 	};
 	return out;
 };

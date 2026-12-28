@@ -22,7 +22,6 @@ export type unmeasured = !str;
 type site = struct {
 	work: str,
 	files: source::files,
-	core: str,
 	events: str,
 	plain: []u8, // the compiler with nothing learned: the work every generation is weighed on
 };
@@ -38,7 +37,7 @@ fn bundled(s: *site, table: *learned::table, main: (void | str)) []u8 = {
 	case let m: str => yield m;
 	case void => yield source::get(all, "main") as str;
 	};
-	return source::bundle(all, main, s.core);
+	return source::bundle(all, main, s.files);
 };
 
 // Runs a tool on what it is given and keeps what it writes as a program.

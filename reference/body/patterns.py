@@ -54,6 +54,7 @@ class Patterns:
             if n and n not in names: self.refuse('part.unknown', f'there is no part {n}', x)
             i = names.index(n) if n else i
             if i in order: self.refuse('group.twice', 'a part is given twice', x)
+            if k != 'group' and names and (n or x.kind != 'any'): self.reach(d, names[i], x)
             order.append(i); self.bind(x, types[i], how, lent)
         p.parts['order'] = order
     def shape_owner(self, p):

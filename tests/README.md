@@ -26,4 +26,4 @@ stops the code it stops with
 
 `python3 tests/sabotage.py 250 1` measures the suite: it breaks `reference/` in 250 random places, one at a time, and lists the breaks that no case notices. The second number picks the places.
 
-Instead of questions, a case can end with `refused code`, where `// here` marks the line that must be named and `refused code at 9` the column, or with `prints` and what `main` prints. `exits n` sets the exit code to expect. `--- path.sn` starts another file; the part before it is `main`.
+Instead of questions, a case can end with `refused code`, where `// here` marks the line that must be named and `refused code at 9` the column, or with `prints` and what `main` prints. `asked why f` instead of `prints` hands the program to the compiler with these words, and what follows is what it says, without the lines about `core`. `exits n` sets the exit code to expect, and `given one two` what follows the name of the program. `--- path.sn` starts another file; the part before it is `main`.

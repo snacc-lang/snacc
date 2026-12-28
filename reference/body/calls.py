@@ -18,6 +18,7 @@ class Calls:
         if d:
             m = d.members.get(e.name)
             if not m or m.how is not None: self.refuse('part.unknown', f'{d.name} has no function {e.name} of its own', e)
+            self.reach(d, e.name, e)
             by = {n: Var() for n, _ in d.of}; t = self.fresh(replace(m.type, by), m.of, m.node.of, d.home, e); d.home.wish(self, d, by, e)
             self.uses(d.home, m.node, d, {**by, **(dict(zip(m.of, e.made)) if m.of else {})}, e); return t, []
         p = self.step(self.place(e.of), e)
@@ -37,6 +38,7 @@ class Calls:
     def _kind(self, e, want): return self.alternative(self.file.owner(e.name), e.name, e)
     def alternative(self, d, name, at, items=None):
         if not d: self.refuse('name.unknown', f'{name} is not an alternative of any type here', at)
+        if d is SYSTEM: self.reach(d, '_start', at)
         d.home.fill(d)
         name = name if name in d.kinds else d.name  # a second name of a record makes that record
         k = d.kinds[name]; at.parts.update(decl=d, real=name); vars = tuple(Var() for _ in d.of); self.inner += [(v, at) for v in vars]; t = Named(d, vars); by = {n: v for (n, _), v in zip(d.of, vars)}
@@ -47,6 +49,7 @@ class Calls:
         return t, by, k
     def build(self, d, name, e, want):
         got = self.alternative(d, name, e, e.items)
+        for n in got[2][0]: self.reach(d, n, e)
         t, by, (names, types) = got; e.parts['names'] = names
         second = (self.module(e.of.of) if e.of.kind == 'part' else self.file).kind(name)
         if second and second.shape == 'alias' and second.members['='].args: self.agree(t, second.members['='], e)
@@ -110,6 +113,7 @@ class Calls:
             self.access(p, 'read', f); return bare(t), self.inside(self.follow(p), p.lent) if keeps(bare(t)) else []
         q = self.follow(p); t = plain(q.type); part = self.part_type(t, f.name)
         if part:
+            if isinstance(t, Named): self.reach(t.decl, f.name, f)
             if not isinstance(plain(part), Fun): self.refuse('call.function', f'{f.name} is not a function', e)
             self.access(q, 'read', f); lent = self.arguments(('',) * len(part.params), part.params, e.items, e, p.given); self.settle()
             return part.gives, self.called((part,), part.gives, lent + list(p.lent))

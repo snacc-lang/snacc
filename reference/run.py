@@ -5,7 +5,7 @@ from check import Refused
 from walk import Runner, World
 from walk.built import HIGH, LOW
 from walk.scope import Scope
-from walk.system import system
+from walk.system import System
 from walk.values import Byte, Exit, Stop, at, show
 
 
@@ -43,7 +43,7 @@ def main():
         with check.within(path.stem):
             disprove(f)
             if 'main' not in f.values: raise Refused('name.unknown', 'there is no main', (1, 1))
-        s = system(sys.stdout.buffer.write, sys.stderr.buffer.write, sys.stdin.buffer.read)
+        s = System(sys.stdout.buffer.write, sys.stderr.buffer.write, sys.stdin.buffer.read, [a.encode() for a in sys.argv[2:]])
         return at(Runner(w := World(), f).call(w.of(f, 'main'), [('', s)]))
     try: code = deep(go)
     except Refused as e: sys.exit(f'{path.parent / e.file}.sn:{e}')

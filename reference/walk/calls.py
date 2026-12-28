@@ -2,7 +2,7 @@
 import check
 from .built import BUILT, copy, pop, push, replace
 from .scope import Scope
-from .system import Input, Output
+from .system import Input, Output, System
 from .values import *
 
 
@@ -34,6 +34,7 @@ class Calls:
 
     def method(self, v, name, args):
         args = [a if isinstance(a, tuple) else ('', a) for a in args]; inner = at(v)
+        if isinstance(inner, System): return inner.do(name)
         if isinstance(inner, Output): return inner.do(name, at(args[0][1]))
         if isinstance(inner, Input): return [Byte(b) for b in inner.read()]
         if isinstance(inner, Kind) and inner.decl.home is not check.CORE:

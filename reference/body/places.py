@@ -47,10 +47,12 @@ class Places:
             return Place(t.args[0], p.root, p.path + ('[]',), p.can, p.through, p.given)
         got = self.part_type(t, e.name)
         if not got: self.refuse('type.unclear' if isinstance(t, Var) else 'part.unknown', f'{show(t)} has no part {e.name}', e)
+        if isinstance(t, Named): self.reach(t.decl, e.name, e)
         return Place(got, p.root, p.path + (e.name,), p.can, p.through, p.given)
     def part_type(self, t, name):
         t = plain(t)
-        if t == Named(SYSTEM): return {'out': Named(OUTPUT), 'error': Named(OUTPUT), 'input': Named(INPUT)}.get(name)
+        if t == Named(SYSTEM): return {'out': Named(OUTPUT), 'error': Named(OUTPUT), 'input': Named(INPUT), '_start': Int}.get(name)
+        if t in (Named(OUTPUT), Named(INPUT)): return {'_file': Int}.get(name)
         if isinstance(t, Group): return dict(zip(t.names, t.types)).get(name)
         if isinstance(t, Named) and t.decl.home:
             t.decl.home.fill(t.decl)

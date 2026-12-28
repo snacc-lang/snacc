@@ -48,6 +48,9 @@ class Agreement:
             else: have = self.member(t, name, at)
             if not have or have.how != m.how or have.of or not self.same(have.type, replace(m.type, by)): self.refuse('type.interface', f'{show(t)} does not fit {decl.name}: it needs {name}: {show(replace(m.type, by))}', at)
 
+    def reach(self, d, name, at):
+        """What starts with _ is used in its own file only."""
+        if name.startswith('_') and (d.home or self.file.core) is not self.file: self.refuse('name.private', f'{name} is private to the file of {d.name}', at)
     def member(self, t, name, at):
         t = plain(t)
         if isinstance(t, Named) and t.decl.home:
@@ -59,6 +62,7 @@ class Agreement:
             d.home.fill(d); m = d.members.get(name); by = {'Self': t, **({n: a for (n, _), a in zip(d.of, t.args)} if isinstance(t, Any) else {})}
         elif isinstance(t, Named): return built(self.file.core, t, name)
         else: return None
+        if m: self.reach(d if isinstance(t, (Rigid, Any)) else t.decl, name, at)
         if not m: return built(self.file.core, t, name) if isinstance(t, Named) else None
         return Member(m.how, m.names, replace(m.type, by), m.of, m.node)
 

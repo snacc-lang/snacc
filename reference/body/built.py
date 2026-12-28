@@ -18,6 +18,7 @@ def built(core, t, name):
         return {'get': m('&', ('at',), (Int,), option(Ref(False, x) if moves(x) else x)), 'push!': m('&var', ('item',), (x,), UNIT), 'pop!': m('&var', (), (), option(x)), 'swap!': m('&var', ('one', 'other'), (Int, Int), UNIT), 'with': m('', ('item',), (x,), t)}.get(name)
     if d is SHARED: x = t.args[0]; return m('&', (), (), Ref(False, x)) if name == 'value' else None
     if d is OUTPUT: return {'print': m('&', ('text',), (Text,), UNIT), 'write': m('&', ('bytes',), (Ref(False, Named(LIST, (Byte,))),), UNIT)}.get(name)
+    if d is SYSTEM: return {'arguments': m('&', (), (), Named(LIST, (Text,))), 'clock': m('&', (), (), Int)}.get(name)
     if d is INPUT: return {'read': m('&', (), (), Named(LIST, (Byte,)))}.get(name)
 
 OPERATORS = {'+': 'add', '-': 'subtract', '*': 'multiply', '/': 'divide', '%': 'remainder'}
