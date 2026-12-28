@@ -3,6 +3,7 @@ import ast, random, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 ROOT = Path(__file__).parent.parent
+COPIED = ('reference', 'tests', 'docs', 'compiler')
 LIMIT = 60    # seconds; a break that makes the suite hang counts as noticed
 SWAP = {ast.Eq: ast.NotEq, ast.NotEq: ast.Eq, ast.Lt: ast.LtE, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.GtE: ast.Gt, ast.Is: ast.IsNot, ast.IsNot: ast.Is, ast.In: ast.NotIn, ast.NotIn: ast.In,
         ast.And: ast.Or, ast.Or: ast.And, ast.Add: ast.Sub, ast.Sub: ast.Add}
@@ -25,7 +26,7 @@ def places(tree):
 def main():
     with tempfile.TemporaryDirectory() as kept:
         # A snapshot, so that editing while this runs changes nothing.
-        for d in ('reference', 'tests', 'docs'): shutil.copytree(ROOT / d, Path(kept) / d, ignore=shutil.ignore_patterns('__pycache__'))
+        for d in COPIED: shutil.copytree(ROOT / d, Path(kept) / d, ignore=shutil.ignore_patterns('__pycache__'))
         measure(Path(kept))
 def measure(root):
     count, seed = int(sys.argv[1]), int(sys.argv[2]); spots = []
@@ -39,7 +40,7 @@ def measure(root):
     def attempt(spot):
         f, i, line, kind = spot
         with tempfile.TemporaryDirectory() as where:
-            for d in ('reference', 'tests', 'docs'): shutil.copytree(root / d, Path(where) / d, ignore=shutil.ignore_patterns('__pycache__'))
+            for d in COPIED: shutil.copytree(root / d, Path(where) / d, ignore=shutil.ignore_patterns('__pycache__'))
             path = Path(where) / 'reference' / f; tree = ast.parse(path.read_text()); list(places(tree))[i][2](); path.write_text(ast.unparse(ast.fix_missing_locations(tree)))
             try: return subprocess.run([sys.executable, 'tests/suite.py', '--one'], cwd=where, capture_output=True, timeout=LIMIT).returncode != 0
             except subprocess.TimeoutExpired: return True
