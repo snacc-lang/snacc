@@ -29,8 +29,8 @@ def main():
         measure(Path(kept))
 def measure(root):
     count, seed = int(sys.argv[1]), int(sys.argv[2]); spots = []
-    for f in ('syntax.py', 'check.py', 'run.py'):
-        text = (root / 'reference' / f).read_text(); skip = next((i for i, l in enumerate(text.split('\n'), 1) if l.startswith('def deep')), 1 << 30) if f == 'run.py' else 1 << 30
+    for path in sorted((root / 'reference').rglob('*.py')):
+        f = path.relative_to(root / 'reference').as_posix(); text = path.read_text(); skip = next((i for i, l in enumerate(text.split('\n'), 1) if l.startswith('def deep')), 1 << 30) if f == 'run.py' else 1 << 30
         spots += [(f, i, line, kind) for i, (line, kind, _) in enumerate(places(ast.parse(text))) if line < skip]
     began = time.time(); healthy = subprocess.run([sys.executable, root / 'tests/suite.py', '--one'], capture_output=True, text=True)
     if healthy.returncode: sys.exit('the suite fails without any break; fix that first\n' + healthy.stderr)

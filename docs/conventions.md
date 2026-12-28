@@ -21,7 +21,7 @@ One word for each thing, in the code, the messages and the docs. A new thing get
 | contract | which registers are still read after an instruction | an interface |
 
 ## Structure
-- **[gate]** A file of snacc has at most 300 lines, one of Markdown at most 160, `HANDOFF.md` at most 40.
+- **[gate]** A file of snacc has at most 300 lines, one of Python at most 400, one of Markdown at most 160, `HANDOFF.md` at most 40.
 - **[gate]** A file is named after what it is about, never `util`, `common`, `misc`, `helpers`, `manager` or `shared`.
 - **[gate]** A file uses every module that it names.
 - **[review]** A large type keeps its parts and its smallest functions. The rest stands in a folder of the same name, one file for each concern: `check.sn` and `check/`.

@@ -1,0 +1,24 @@
+"""The functions that nobody writes: those of the types that core provides, and of bits."""
+from kinds import *
+
+
+def built(core, t, name):
+    """Functions of the types that core provides."""
+    d = t.decl; m = lambda how, names, params, gives: Member(how, names, Fun(params, gives))
+    BOOL = core.kind('Bool'); option = lambda x: Named(core.kind('Option'), (x,)); less = m('&', ('other',), (Ref(False, t),), Named(BOOL))
+    if d in (INT, BYTE, TEXT) and name in ('text', 'less'): return less if name == 'less' else m('&', (), (), Text)
+    if d is BOOL and name == 'text': return m('&', (), (), Text)
+    if d is INT and name == 'byte': return m('&', (), (), option(Byte))
+    if d is BYTE and name == 'int': return m('&', (), (), Int)
+    if d in (TEXT, LIST) and name == 'size': return m('&', (), (), Int)
+    if d is TEXT: return {'get': m('&', ('at',), (Int,), option(Byte)), 'part': m('&', ('from', 'to'), (Int, Int), Text)}.get(name)
+    if d is LIST:
+        x = t.args[0]
+        if name == 'text' and plain(x) == Byte: return m('&', (), (), Text)
+        return {'get': m('&', ('at',), (Int,), option(Ref(False, x) if moves(x) else x)), 'push!': m('&var', ('item',), (x,), UNIT), 'pop!': m('&var', (), (), option(x))}.get(name)
+    if d is OUTPUT: return {'print': m('&', ('text',), (Text,), UNIT), 'write': m('&', ('bytes',), (Ref(False, Named(LIST, (Byte,))),), UNIT)}.get(name)
+    if d is INPUT: return {'read': m('&', (), (), Named(LIST, (Byte,)))}.get(name)
+
+OPERATORS = {'+': 'add', '-': 'subtract', '*': 'multiply', '/': 'divide', '%': 'remainder'}
+two = Fun((Int, Int), Int)
+BITS = {**{n: two for n in ('both', 'either', 'differ', 'shift_left', 'shift_right', 'add', 'subtract', 'multiply')}, 'flip': Fun((Int,), Int)}

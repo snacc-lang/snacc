@@ -1,0 +1,54 @@
+"""Calls of functions, written and built in."""
+import check
+from .built import BUILT, copy, pop, push
+from .scope import Scope
+from .system import Input, Output
+from .values import *
+
+
+class Calls:
+    # Calls.
+    def module(self, e, scope): return self.home.uses.get(e.name) if e.kind == 'name' and not scope.find(e.name) else None
+    def type_named(self, e, scope):
+        d = self.home.kind(e.name) if e.kind == 'kind' else m.kinds.get(e.name) if e.kind == 'part' and (m := self.module(e.of, scope)) else None
+        return d.members['='].decl if d and d.shape == 'alias' else d
+    def own(self, d, name): return Function(next(m.value for m in d.node.members if m.name == name), d.home)
+    def _call(self, e, scope):
+        f = e.of
+        if f.kind == 'kind' and f.name == 'Shared': return Shared(self.value(e.items[0][1], scope))
+        if 'decl' in e.parts: return self.make(e, e.items, scope)
+        if f.kind == 'part' and not self.module(f.of, scope) and not (f.of.kind == 'name' and f.of.name == 'bits') and not self.type_named(f.of, scope):
+            simple = f.of.kind in ('name', 'part', 'index'); c = self.place(f.of, scope) if simple else None
+            v = c if simple else self.value(f.of, scope)
+            if f.name == 'copy' and not e.items: v = cell(v); return v if isinstance(v, Shared) else copy(v)
+            inner = at(v)
+            if isinstance(inner, (Group, Kind)) and f.name in inner.names: return self.call(self.part(inner, f.name), self.args(e, scope))
+            return self.method(v, f.name, self.args(e, scope))
+        return self.call(self.value(f, scope), self.args(e, scope))
+    def args(self, e, scope):
+        out = [(n, self.value(x, scope)) for n, x in e.items]
+        # `&x` says which name is meant, and that is looked at when the call starts.
+        return [(n, self.value(x, scope)) if x.kind == 'lend' and x.of.kind == 'name' else (n, v) for (n, v), (_, x) in zip(out, e.items)]
+
+    def method(self, v, name, args):
+        args = [a if isinstance(a, tuple) else ('', a) for a in args]; inner = at(v)
+        if isinstance(inner, Output): return inner.do(name, at(args[0][1]))
+        if isinstance(inner, Input): return [Byte(b) for b in inner.read()]
+        if isinstance(inner, Kind) and inner.decl.home is not check.CORE:
+            f = self.own(inner.decl, name); how = f.node.params[0].how
+            if how == '&var': me = v if isinstance(v, Cell) else Cell(lambda: v, None)
+            else: me = inner
+            return self.call(f, [('', me)] + args)
+        if name == 'push!': return push(v, args[0][1])
+        if name == 'pop!': return pop(v)
+        names = {'part': ('from', 'to')}.get(name)
+        if names and args[0][0]: args = sorted(args, key=lambda a: names.index(a[0]))
+        return BUILT[name](inner, *[at(a) for _, a in args])
+
+    def call(self, f, args):
+        f = at(f)
+        if not isinstance(f, Function): return f(*[at(a) for _, a in args])
+        names = [p.name for p in f.node.params]; scope = Scope(f.around)
+        for i, (n, v) in enumerate(args): scope.names[n or names[i]] = v
+        try: return type(self)(self.world, f.home).block(f.node.body, scope)
+        except Return as r: return r.value

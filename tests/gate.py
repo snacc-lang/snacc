@@ -3,7 +3,7 @@ import os, re, subprocess, sys, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).parent.parent
-LINES = {'.sn': 300, '.md': 160}
+LINES = {'.sn': 300, '.md': 160, '.py': 400}
 VAGUE = {'util', 'utils', 'common', 'misc', 'helper', 'helpers', 'manager', 'shared'}
 
 
@@ -22,7 +22,7 @@ def unused(path, text):
 def prose(path, text):
     if path.suffix == '.md': text = re.sub(r'^```.*?^```|`[^`\n]*`', '', text, flags=re.S | re.M)
     elif path.suffix == '.sn': text = '\n'.join(re.findall(r'^\s*//.*$', text, re.M))
-    else: return
+    elif path.suffix != '.py': return
     for c in sorted(set(re.findall('[\u2012-\u2015\u2190-\u21ff]', text))): yield f'holds {c!r}'
 
 
@@ -36,7 +36,7 @@ RULES = {
 
 
 def files():
-    for top in ('compiler', 'docs', 'tests'):
+    for top in ('bench', 'compiler', 'docs', 'reference', 'search', 'tests'):
         for p in sorted((ROOT / top).rglob('*')):
             if p.suffix in LINES: yield p.relative_to(ROOT), p.read_text()
 
