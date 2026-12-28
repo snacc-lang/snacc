@@ -98,6 +98,8 @@ def main():
     for b in bad: print(b)
     if bad: sys.exit(1)
     compiler = ROOT / 'bin/snacc'
+    # What the introduction shows is run as well.
+    if subprocess.run([sys.executable, ROOT / 'brand/site/check.py', compiler]).returncode: sys.exit(1)
     with tempfile.TemporaryDirectory() as t:
         ruined = Path(t) / 'ruined'
         subprocess.run([sys.executable, ROOT / 'search/contract.py', compiler, ruined], check=True)
