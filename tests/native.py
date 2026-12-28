@@ -18,7 +18,7 @@ _allocate = (count: Int) -> Int {
     at + 16
 }
 _free = (at: Int, count: Int) {
-    if raw.word(at - 8) != 7777 or raw.word(at - 16) != count { _end("memory was given back wrongly", "guard") }
+    if raw.word(at - 8) != 7777 or raw.word(at - 16) != count { _end("stopped: memory was given back wrongly [guard]") }
     raw.put(at - 8, 0)
     for i in 0..count / 8 { raw.put(at + i * 8, 0x5D5D5D5D5D5D5D5D) }
     raw.put(raw.heap() + 1016, raw.word(raw.heap() + 1016) - count - 1)
@@ -175,6 +175,44 @@ def placed(compiler):
         if not judge(compiler, stopping(text, 'half(0)', 'number.zero', at)): return f'{at} passes'
 
 
+def scattered(compiler):
+    """Every kind of row in the table of sites is read back: far columns, lines far below and far above, hundreds of functions, and calls that were written out."""
+    from suite import Case
+    lines, asks, places = [], [], {}
+    def write(line): lines.append(line); return len(lines)
+    def at(line, what): return f'{line}:{lines[line - 1].index(what) + 1}'
+    for i in range(300):
+        for _ in range(i % 45): write('')
+        short = write(f'part_{i} = (n: Int) -> Int {{ 1 / n }}')
+        name = write(f'whole_{i} = (n: Int) -> Int {{') and f'whole_{i}'
+        call = write(f'    var a = {" " * (i * 7 % 260)}part_{i}(n - {i})')
+        asked = write(f'    while 1 / (n - {i + 1000}) > 5 {{')
+        for _ in range(i * 3 % 50): write('')
+        write(f'        a := a + 3 / (n - {i + 3000})')
+        write('    }')
+        last = write(f'    a + {" " * (i * 11 % 180)}7 / (n - {i + 2000})')
+        write('}')
+        if i % 7: continue
+        inside = f'{at(short, "/")} in part_{i}'
+        for n, said in ((i, [inside, f'{at(call, f"(n - {i})")} in {name}']), (i + 1000, [f'{at(asked, "/")} in {name}']), (i + 2000, [f'{at(last, "/")} in {name}'])):
+            places[len(asks)] = said; asks.append((f'{name}({n})', 'stops', 'number.zero'))
+    return judge(compiler, Case('scattered', {'main': '\n'.join(lines)}, asks, places))
+
+
+UNKEPT = """divide = (a: Int, b: Int) -> Int {
+    a / b
+}
+test "one" {
+    divide(1, 0) == 1
+}
+"""
+def tracing(compiler):
+    """A test that stops names the places like any program, and itself as a test."""
+    said = b'failed: main.sn "one"\nstopped: division by zero [number.zero]\n  main.sn:2:7 in divide\n  main.sn:5:11 in test\n0 passed, 1 failed\n'
+    def run(p): r = subprocess.run([p], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=SECONDS); return None if r.stdout == said else f'says {r.stdout!r}'
+    return built([compiler, 'test'], {'main': UNKEPT}, run)
+
+
 HUNGRY = """main = () {
     var all: List(Int) = []
     while True { all.push!(1) }
@@ -269,5 +307,5 @@ def whole(compiler):
     def small(p):
         r = subprocess.run(['prlimit', f'--as={64 << 20}', p], capture_output=True, timeout=SECONDS)
         if r.returncode or r.stdout != b'number 2999999\n': return f'ends with {r.returncode}: {r.stderr!r}'
-    done = {'the compiler compiles itself': built(compiler, files, again), 'the compiler compiles itself with guarded memory': built(compiler, files, again, core=GUARDED), 'a long program in 64 MB': built(compiler, {'main': GROWS}, small), 'a wrong place is noticed': placed(compiler), 'no memory says where': hungry(compiler), 'names on request': symbols(compiler), 'tests cost nothing': unasked(compiler), 'the tests of std': library(compiler)}
+    done = {'the compiler compiles itself': built(compiler, files, again), 'the compiler compiles itself with guarded memory': built(compiler, files, again, core=GUARDED), 'a long program in 64 MB': built(compiler, {'main': GROWS}, small), 'a wrong place is noticed': placed(compiler), 'every row is read back': scattered(compiler), 'a test says where': tracing(compiler), 'no memory says where': hungry(compiler), 'names on request': symbols(compiler), 'tests cost nothing': unasked(compiler), 'the tests of std': library(compiler)}
     return [f'whole: {n}: {w}' for n, w in done.items() if w], len(done), len(done)

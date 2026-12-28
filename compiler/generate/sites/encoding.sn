@@ -1,117 +1,179 @@
-use source
 use step
 use generate
+use generate.sites
 use table
+use target
 
-// The table behind the code, as `core/stop.sn` reads it. Numbers of four bytes: how many blocks, where the names start, then for
-// each block its first address and where it starts. A record is numbers of seven bits a byte. The first holds the step of the
-// address, whether file or function change, and the step of the line when it is 0, 1 or 2. Then come the step of the function
-// and, when its lowest bit says so, the file; the step of the line when it is another one; the column. An address step of nothing
-// is the call that the one before was written out at. Every block counts from zero. The names stand at the end, each after its size.
-_block = 64
+// The table behind the code, as `core/stop.sn` reads it. It says nothing of addresses but where each block starts: a machine finds the
+// next way back of its code by itself, so the rows stand in that order and each is about one of them. All numbers have seven bits a byte.
+//
+// The blocks, the rows, the inner sites, the files and the functions are five pieces, each behind its size. For each block stands how much
+// further its first way back is than the one of the block before, and how many bytes further its rows start. The rows are:
+//     1..127     the column, on the line of the row before
+//     128..208   the column and 127, one line further
+//     209..239   this many lines further and `_level`, and the column follows
+//     241..247   the way back is first of all at this inner site, from 1 on, and then at what the row says
+//     240        the same for the inner site whose number follows
+//     249..251   one, two or three ways back that have no site
+//     248        as many without a site as the number that follows
+//     252, 253   the next function starts, or the one whose number follows
+//     254        the line before counts as this many lines into the function
+// A block starts with a function, and a function at its first line. The other three hold a piece for each, numbered from 1 on. An inner site
+// has the number of its function, how many lines into that it is, and its column. A file has the number of its lines, or 0 when it is the
+// last, and its name. A function has its line, counted through all files, and its name.
+_level = 221
 
-// A file or a function that the table names, and its number in it.
-_Names = (known: table.Table, all: List(Text)) {
-    number! = (&var self, key: Int, name: Text) -> Int {
-        if self.known.get(key) is Some(n) { return n }
-        self.all.push!(name)
-        self.known.set!(key, self.all.size() - 1)
-        self.all.size() - 1
-    }
-}
-_Writer = (out: List(Byte), address: Int, file: Int, name: Int, line: Int) {
+_Bytes = (out: List(Byte)) {
+    byte! = (&var self, value: Int) { self.out.push!(bits.both(value, 255).byte() is { Some(c) => c, None => 0 }) }
     number! = (&var self, value: Int) {
         var left = value
         while left > 127 {
-            self.out.push!(_low(left % 128 + 128))
-            left := left / 128
+            self.byte!(bits.either(left, 128))
+            left := bits.shift_right(left, 7)
         }
-        self.out.push!(_low(left))
+        self.byte!(left)
+    }
+    piece! = (&var self, bytes: &List(Byte)) {
+        self.number!(bytes.size())
+        for c in bytes { self.out.push!(c.copy()) }
+    }
+    // A number and a text as one piece.
+    entry! = (&var self, number: Int, text: Text) {
+        var one = _Bytes([])
+        one.number!(number)
+        for c in text { one.out.push!(c) }
+        self.piece!(&one.out)
     }
 }
-// A step that can go back, as a number that is not negative.
-_signed = (value: Int) -> Int { value >= 0 => value * 2, -value * 2 - 1 }
-_low = (value: Int) -> Byte { bits.both(value, 255).byte() is { Some(c) => c, None => 0 } }
-_four! = (out: &var List(Byte), value: Int) {
-    var left = value
-    for _ in 0..4 {
-        out.push!(_low(left))
-        left := bits.shift_right(left, 8)
+
+// `lines` has where each line of the input starts, all files as one. `known` has the number of each function by its node, and `inner` that
+// of each inner site by its position. The next row is about the way back `at`, and the last two are what the row before said.
+_Table = (lines: List(Int), rows: _Bytes, insides: _Bytes, files: _Bytes, functions: _Bytes, known: table.Table, inner: table.Table, at: Int, function: Int, line: Int) {
+    line_at = (&self, at: Int) -> Int {
+        var low = 0
+        var high = self.lines.size()
+        while high - low > 1 {
+            middle = (low + high) / 2
+            if self.lines[middle] <= at { low := middle } else { high := middle }
+        }
+        low
+    }
+    // Those of core are never said, so what they have counts to the file before them.
+    files! = (&var self, g: &generate.Generator) {
+        var from = 0
+        var name = ""
+        for file in &g.c.tree.source.files {
+            if file.home > 0 {
+                line = self.line_at(file.from)
+                if line > 0 { self.files.entry!(line - from, name) }
+                from := line
+                name := file.name
+            }
+        }
+        self.files.entry!(0, name)
+    }
+    // How far into its function a site is, and its column.
+    spot = (&self, g: &generate.Generator, site: sites.Site) -> (line: Int, column: Int) {
+        line = self.line_at(site.at)
+        (line = line - self.start(g, site.function), column = g.c.tree.source.width(self.lines[line], site.at) + 1)
+    }
+    start = (&self, g: &generate.Generator, function: Int) -> Int { self.line_at(g.c.tree.nodes[function].span.from) }
+    number! = (&var self, g: &generate.Generator, function: Int) -> Int {
+        if self.known.get(function) is Some(number) { return number }
+        self.functions.entry!(self.start(g, function), g.trail.names.get(function) is { Some(name) and name > 0 => g.c.tree.names.all[name], _ => "test" })
+        self.known.set!(function, self.known.used + 1)
+        self.known.used
+    }
+    inner! = (&var self, g: &generate.Generator, site: sites.Site) {
+        number = self.inner.get(site.at) is { Some(n) => n, None => self.inner.used + 1 }
+        if number > self.inner.used {
+            self.inner.set!(site.at, number)
+            spot = self.spot(g, site)
+            var one = _Bytes([])
+            one.number!(self.number!(g, site.function))
+            one.number!(spot.line)
+            one.number!(spot.column)
+            self.insides.piece!(&one.out)
+        }
+        if number < 8 { self.rows.byte!(240 + number) } else { self.rows.byte!(240), self.rows.number!(number) }
+    }
+    row! = (&var self, g: &generate.Generator, site: sites.Site) {
+        number = self.number!(g, site.function)
+        if number != self.function {
+            if number == self.function + 1 { self.rows.byte!(252) } else { self.rows.byte!(253), self.rows.number!(number) }
+            self.function := number
+            self.line := 0
+        }
+        spot = self.spot(g, site)
+        var further = spot.line - self.line
+        self.line := spot.line
+        if further < 209 - _level or further >= 240 - _level {
+            self.rows.byte!(254)
+            self.rows.number!(spot.line)
+            further := 0
+        }
+        if further == 0 and spot.column < 128 { self.rows.byte!(spot.column) } else if further == 1 and spot.column < 82 { self.rows.byte!(spot.column + 127) } else {
+            self.rows.byte!(_level + further)
+            self.rows.number!(spot.column)
+        }
+    }
+    // Goes on to this way back, or for 0 to the end, over those that have no site.
+    pass! = (&var self, g: &generate.Generator, to: Int) {
+        var count = 0
+        while self.at > 0 and self.at != to {
+            self.at := target.next_return(&g.code, self.at)
+            count := count + 1
+        }
+        if self.at != to { stop("a call that the table of sites cannot find") }
+        if count > 3 { self.rows.byte!(248), self.rows.number!(count) } else if count > 0 { self.rows.byte!(248 + count) }
     }
 }
 
-// Where the lines of a file start, so that a position is found without reading the file again.
-_lines = (file: &source.File) -> List(Int) {
-    var out = [file.from]
-    for i in file.from..file.to() { if file.see(i) == '\n' { out.push!(i + 1) } }
-    out
-}
-
-build = (g: &generate.Generator, returns: &List(step.Return)) -> List(Byte) {
-    var names = _Names(table.Table.new(), [])
-    var lines: List(List(Int)) = []
-    for _ in 0..g.c.tree.source.files.size() { lines.push!([]) }
-    var writer = _Writer([], 0, 0, 0, 0)
-    var firsts: List(Int) = []
-    var starts: List(Int) = []
-    for i in 0..returns.size() {
-        back = returns[i].address
-        if i % _block == 0 {
-            firsts.push!(back)
-            starts.push!(writer.out.size())
-            writer.address := back - 1
-            writer.file := 0
-            writer.name := 0
-            writer.line := 0
+build = (g: &generate.Generator) -> List(Byte) {
+    var lines: List(Int) = []
+    for file in &g.c.tree.source.files {
+        lines.push!(file.from)
+        for i in file.from..file.to() { if file.see(i) == '\n' { lines.push!(i + 1) } }
+    }
+    var all = _Table(lines, _Bytes([]), _Bytes([]), _Bytes([]), _Bytes([]), table.Table.new(), table.Table.new(), 0, 0, 0)
+    all.files!(g)
+    var blocks = _Bytes([])
+    var first = 0
+    var start = 0
+    // How many rows the block can still take.
+    var left = 0
+    for i in 0..g.code.kinds.size() {
+        kind = g.code.kinds[i]
+        if kind != step.call and kind != step.call_value { continue }
+        call = &g.code.calls[g.code.values[i]]
+        if call.site < 0 { continue }
+        if first == 0 { all.at := call.back }
+        all.pass!(g, call.back)
+        if left == 0 {
+            size = all.rows.out.size()
+            blocks.number!(all.at - first)
+            blocks.number!(size - start)
+            first := all.at
+            start := size
+            left := 256
+            all.function := 0
         }
-        var number = returns[i].site
-        var move = back - writer.address
-        while number >= 0 {
-            site = g.trail.sites[number]
-            file = g.c.tree.source.file_at(site.at)
-            if lines[file].size() == 0 { lines[file] := _lines(&g.c.tree.source.files[file]) }
-            var low = 0
-            var high = lines[file].size()
-            while high - low > 1 {
-                middle = (low + high) / 2
-                if lines[file][middle] <= site.at { low := middle } else { high := middle }
-            }
-            line = low + 1
-            column = g.c.tree.source.width(lines[file][low], site.at) + 1
-            where = names.number!(file * 2, g.c.tree.source.files[file].name)
-            name = names.number!(site.name * 2 + 1, g.c.tree.names.all[site.name])
-            changed = where != writer.file or name != writer.name
-            by = line - writer.line
-            short = { by >= 0 and by <= 2 => by + 1, 0 }
-            writer.number!(move * 8 + { changed => 4, 0 } + short)
-            if changed {
-                writer.number!(_signed(name - writer.name) * 2 + { where != writer.file => 1, 0 })
-                if where != writer.file { writer.number!(where) }
-            }
-            if short == 0 { writer.number!(_signed(by)) }
-            writer.number!(column)
-            writer.file := where
-            writer.name := name
-            writer.line := line
-            move := 0
-            number := site.outer
+        left := left - 1
+        var site = g.trail.sites[call.site]
+        while site.outer >= 0 {
+            all.inner!(g, site)
+            site := g.trail.sites[site.outer]
         }
-        writer.address := back
+        all.row!(g, site)
+        all.at := target.next_return(&g.code, all.at)
     }
-    head = 8 + firsts.size() * 8
-    var out: List(Byte) = []
-    _four!(&var out, firsts.size())
-    _four!(&var out, head + writer.out.size())
-    for i in 0..firsts.size() {
-        _four!(&var out, firsts[i])
-        _four!(&var out, head + starts[i])
-    }
-    for c in &writer.out { out.push!(c.copy()) }
-    var tail = _Writer([], 0, 0, 0, 0)
-    for name in &names.all {
-        tail.number!(name.size())
-        for c in name { tail.out.push!(c) }
-    }
-    for c in &tail.out { out.push!(c.copy()) }
-    out
+    all.pass!(g, 0)
+    var out = _Bytes([])
+    out.piece!(&blocks.out)
+    out.piece!(&all.rows.out)
+    out.piece!(&all.insides.out)
+    out.piece!(&all.files.out)
+    out.piece!(&all.functions.out)
+    _Bytes(bytes) = out
+    bytes
 }
