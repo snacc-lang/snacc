@@ -46,7 +46,7 @@ class Calls:
         if name == 'value' and isinstance(inner, Shared): return inner.value
         if name == 'push!': return push(v, args[0][1])
         if name == 'pop!': return pop(v)
-        if name == 'with': return [*inner, args[0][1]]
+        if name == 'pushed': return [*inner, args[0][1]]
         names = {'part': ('from', 'to'), 'swap!': ('one', 'other')}.get(name)
         if names and args[0][0]: args = sorted(args, key=lambda a: names.index(a[0]))
         return BUILT[name](inner, *[at(a) for _, a in args])

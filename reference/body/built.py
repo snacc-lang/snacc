@@ -15,14 +15,14 @@ def built(core, t, name):
     if d is LIST:
         x = t.args[0]
         if name == 'text' and plain(x) == Byte: return m('&', (), (), Text)
-        return {'get': m('&', ('at',), (Int,), option(Ref(False, x) if moves(x) else x)), 'push!': m('&var', ('item',), (x,), UNIT), 'pop!': m('&var', (), (), option(x)), 'swap!': m('&var', ('one', 'other'), (Int, Int), UNIT), 'with': m('', ('item',), (x,), t)}.get(name)
+        return {'get': m('&', ('at',), (Int,), option(Ref(False, x) if moves(x) else x)), 'push!': m('&var', ('item',), (x,), UNIT), 'pop!': m('&var', (), (), option(x)), 'swap!': m('&var', ('one', 'other'), (Int, Int), UNIT), 'pushed': m('', ('item',), (x,), t)}.get(name)
     if d is SHARED: x = t.args[0]; return m('&', (), (), Ref(False, x)) if name == 'value' else None
     if d is OUTPUT: return {'print': m('&', ('text',), (Text,), UNIT), 'write': m('&', ('bytes',), (Ref(False, Named(LIST, (Byte,))),), UNIT)}.get(name)
     if d is SYSTEM: return {'arguments': m('&', (), (), Named(LIST, (Text,))), 'clock': m('&', (), (), Int)}.get(name)
     if d is FILES:
         may = lambda x: Named(core.kind('Result'), (x, Named(core.kind('Fault')))); path = ('path',); bytes_ = Named(LIST, (Byte,))
         return {'read': m('&', path, (Text,), may(bytes_)), 'write': m('&', ('path', 'bytes'), (Text, Ref(False, bytes_)), may(UNIT)),
-                'list': m('&', path, (Text,), may(Named(LIST, (Group(('name', 'folder'), (Text, Named(BOOL))),)))), 'make_program': m('&', path, (Text,), may(UNIT))}.get(name)
+                'list': m('&', path, (Text,), may(Named(LIST, (Group(('name', 'folder'), (Text, Named(BOOL))),)))), 'allow_running': m('&', path, (Text,), may(UNIT))}.get(name)
     if d is INPUT: return {'read': m('&', (), (), Named(LIST, (Byte,)))}.get(name)
 
 OPERATORS = {'+': 'add', '-': 'subtract', '*': 'multiply', '/': 'divide', '%': 'remainder'}

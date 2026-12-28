@@ -26,6 +26,42 @@ def prose(path, text):
     for c in sorted(set(re.findall('[\u2012-\u2015\u2190-\u21ff]', text))): yield f'holds {c!r}'
 
 
+# Names, as `Names` in the conventions has them.
+SHORT = {'arg', 'args', 'arr', 'attr', 'buf', 'cfg', 'cnt', 'ctx', 'cur', 'decl', 'decls', 'def', 'defs', 'dir', 'dst', 'elem', 'env', 'err', 'expr', 'exprs', 'fn', 'fun', 'func', 'idx', 'impl', 'init', 'int', 'len', 'msg', 'num', 'obj', 'op', 'ops', 'param', 'params', 'pos', 'prev', 'ptr', 'ref', 'refs', 'src', 'stmt', 'str', 'tmp', 'unref', 'val', 'vals', 'vars'}
+SPELLED = {'Int', 'Err', 'int'}     # The type and its conversion, and the alternative.
+DEFINED = re.compile(r'^ *([a-z_]\w*!?)(?:\(.*?\))? = \(.*?\) *(?:-> (.*?) )?\{', re.M)
+def code(text):
+    """The text without its comments and what stands in quotes."""
+    return re.sub(r"'(?:\\.|[^'\\\n])[^'\n]{0,3}'", "' '", re.sub(r'"(?:\\.|[^"\\\n])*"', '""', re.sub(r'//.*', '', text)))
+def short(path, text):
+    if path.suffix != '.sn' or path.name == 'learned.sn': return
+    for name in sorted(set(re.findall(r'(?<!\w)[A-Za-z_]\w*', code(text))) - SPELLED):
+        for word in re.findall('[A-Z]?[a-z]+', name):
+            if word.lower() in SHORT and word not in SPELLED: yield f'{name}: {word.lower()} is not a word, spell it out'
+def told(path, text):
+    if path.suffix != '.sn': return
+    for name, gives in DEFINED.findall(text):
+        if re.match('_*(to|as|try|check)_', name) or re.search('_or_(fail|stop|none)!?$', name): yield f'{name} says what its type says already'
+        if re.match('_*(is|has|can)_', name) and gives != 'Bool': yield f'{name} reads as a question, but gives {gives or "nothing"}'
+# What the library calls each act, and what others call it.
+ACTS = {'new': 'create make init', 'size': 'length len count', 'get': 'find lookup fetch', 'set!': 'insert! put! assign!', 'push!': 'append! add!', 'remove!': 'delete! erase! discard!',
+        'has': 'contains includes exists', 'read': 'parse load decode', 'write': 'encode serialize', 'text': 'string show format'}
+def alike(path, text):
+    if path.suffix != '.sn' or not re.match(r'std/|compiler/core[./]', path.as_posix()): return
+    for name, _ in DEFINED.findall(text):
+        for act, others in ACTS.items():
+            if name in others.split(): yield f'{name} is called {act} everywhere else'
+        if not name.startswith('_') and name.count('_') > 1: yield f'{name} has more than two words'
+
+
+# What newcomers write and get told about.
+NEWCOMERS = (ROOT / 'tests/suite/newcomers.test').read_text()
+def unheard(path, text):
+    if path.name != 'habits.sn': return
+    for word in re.findall(r'_Habit\("(\w+)"', text):
+        if f'=== {word}\n' not in NEWCOMERS: yield f'{word} has no case in newcomers.test'
+
+
 # Where another machine is put in the place of this one.
 CHOICE = 'compiler/target.sn'
 def tied(path, text):
@@ -38,13 +74,17 @@ RULES = {
     long: ('a.sn', '\n' * 301),
     vague: ('compiler/util.sn', ''),
     unused: ('a.sn', 'use tree\nx = 1 // tree.Span\n'),
+    short: ('a.sn', 'f = (decl: Int) { }\n'),
+    told: ('a.sn', 'to_text = (n: Int) -> Text { "" }\n'),
+    alike: ('std/map.sn', 'Map = (n: Int) {\n    length = (&self) -> Int { 0 }\n}\n'),
+    unheard: ('compiler/parser/habits.sn', '_Habit("unless", "it is not", "")'),
     tied: ('compiler/check/a.sn', 'use x86\n'),
     prose: ('a.md', 'one \u2014 two\n'),
 }
 
 
 def files():
-    for top in ('bench', 'compiler', 'docs', 'reference', 'search', 'tests'):
+    for top in ('bench', 'compiler', 'docs', 'reference', 'search', 'std', 'tests'):
         for p in sorted((ROOT / top).rglob('*')):
             if p.suffix in LINES: yield p.relative_to(ROOT), p.read_text()
 

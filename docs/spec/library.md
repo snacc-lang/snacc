@@ -25,7 +25,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `Byte` | `c.text()` (as a number), `c.int()`, `c.less(&d)` |
 | `Bool` | `b.text()` |
 | `Text` | `t.text()`, `t.size()` in bytes, `t.get(i) -> Option(Byte)`, `t[i]`, `t.part(from, to)`, `t.less(&u)` byte by byte |
-| `List(T)` | `xs.size()`, `xs.get(i)`, `xs[i]`, `xs.push!(item)`, `xs.pop!() -> Option(T)`, `xs.swap!(one, other)`, `xs.with(item) -> List(T)`, which takes the list and gives it back one longer |
+| `List(T)` | `xs.size()`, `xs.get(i)`, `xs[i]`, `xs.push!(item)`, `xs.pop!() -> Option(T)`, `xs.swap!(one, other)`, `xs.pushed(item) -> List(T)`, which takes the list and gives it back one longer |
 | `List(Byte)` | `xs.text() -> Text` |
 
 `xs.get(i)` follows "looking inside": it gives `Option(T)` when `T` is copied and `Option(&T)` when it moves. `t.part(from, to)` runs up to, not including, `to`, and stops the program outside the text. It copies its bytes, so a small part never keeps a large text in memory.
@@ -42,7 +42,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `read(path)` | `Result(List(Byte), Fault)` |
 | `write(path, bytes: &List(Byte))`, which makes the file or replaces what it held | `Result((), Fault)` |
 | `list(path)`, sorted by name | `Result(List((name: Text, folder: Bool)), Fault)` |
-| `make_program(path)`, so that the file can be started | `Result((), Fault)` |
+| `allow_running(path)`, so that the file can be started | `Result((), Fault)` |
 
 A `Fault` says why it did not work: `path`, `is_missing()`, `is_denied()`, and `text()` for people. Nothing here stops the program.
 

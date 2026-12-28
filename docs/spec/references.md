@@ -47,12 +47,12 @@ A function whose first parameter is a `&var` ends in `!`, with or without a dot.
 
 | Instead of | write |
 |---|---|
-| `all.push!(&x)`, when `all` is a `&var` | give the list back, `all.with(&x)`, and push where the list has its name |
+| `all.push!(&x)`, when `all` is a `&var` | give the list back, `all.pushed(&x)`, and push where the list has its name |
 | `parser.use!(&text)` that keeps the text | `Parser(&text)`: hand it over when the value is made |
 | `x = self.part`, when `self` is a `&var` and the part moves | `x = replace!(&var self.part, [])`: leave another value there |
 | `shapes.push!(View(&x))` with a list of `any` | a type that owns what it holds |
 
-`xs.push!(&x)` is fine when `xs`, or what it is a part of, is a name of this function. It is `xs := xs.with(&x)`.
+`xs.push!(&x)` is fine when `xs`, or what it is a part of, is a name of this function. It is `xs := xs.pushed(&x)`.
 
 A function counts as holding references, since it finds the names around it where they stand. So it cannot outlive them. **A `T` holds none.** When a function with type parameters is used with a `T` that does, it is checked once more for that, and a refusal names both places: the use, and the line in the function that is not right for it.
 

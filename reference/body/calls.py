@@ -132,7 +132,7 @@ class Calls:
         if m.how == '&var' and q.root is None: self.refuse('grammar.place', 'only a name, or a part of one, can be changed', f)
         mine = self.lend(q, m.how == '&var', f)
         if f.name == 'push!' and isinstance(t, Named) and t.decl is LIST and refers(t):
-            # The one function that puts an item behind a `&var`. On a name of this function it is `xs := xs.with(item)`.
+            # The one function that puts an item behind a `&var`. On a name of this function it is `xs := xs.pushed(item)`.
             if q.through: self.owned(t, f)
             else: self.keep_in(q.root, lent, f)
         for old in lent:
