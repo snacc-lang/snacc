@@ -18,7 +18,7 @@ fn is_name(s: str) bool = {
 	return len(b) > 0;
 };
 
-// Lines of x86.sn that say `name = number`.
+// Lines of step.sn and x86.sn that say `name = number`.
 fn constants(x86: str) []form = {
 	let out: []form = [];
 	const lines = strings::tokenize(x86, "\n");
@@ -33,6 +33,9 @@ fn constants(x86: str) []form = {
 	return out;
 };
 
+// What says the numbers: the steps, and what the machine has beside them. The caller frees it.
+export fn names(all: files) str = strings::concat(get(all, "step") as str, "\n", get(all, "x86") as str)!;
+
 fn constant(all: []form, name: str) (u32 | unclear) = {
 	for (let f .. all) {
 		if (f.name == name) return f.number;
@@ -40,15 +43,16 @@ fn constant(all: []form, name: str) (u32 | unclear) = {
 	return name: unclear;
 };
 
-// Every `code.form!(x86.name, "digits", x86.tail)`.
+// Every `code.form!(step.name, "digits", x86.tail)`.
 export fn forms(x86: str, table: str) ([]form | unclear) = {
 	const numbers = constants(x86);
 	defer free(numbers);
 	let out: []form = [];
 	let rest = table;
 	for (true) {
-		const (_, after) = strings::cut(rest, "code.form!(x86.");
+		const (_, after) = strings::cut(rest, "code.form!(");
 		if (after == "") break;
+		const (_, after) = strings::cut(after, ".");
 		const (name, more) = strings::cut(after, ", \"");
 		const (digits, more) = strings::cut(more, "\", x86.");
 		const (_, more) = strings::cut(more, ")");

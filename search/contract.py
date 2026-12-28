@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).parent.parent; sys.path.insert(0, str(ROOT / 'tests'))
 N, A, C, AC, AF, ACF = map(frozenset, ('', 'a', 'c', 'ac', 'af', 'acf'))
 
-# By the names in x86.sn. What is not listed is never touched by a rule, and may leave anything behind.
+# By the names in step.sn. What is not listed is never touched by a rule, and may leave anything behind.
 LIVE = dict(imm=A, wide=A, get=A, set=N, load=A, store=N, push=N, pop=AC, move=C, word=A, byte=A, put_word=N, put_byte=N, invert=A, negate=A,
     jump_zero=N, jump=A, drop=A, leave=A, add=A, subtract=A, multiply=A, divide=A, rest=A, both=A, either=A, differ=A, shift_left=A, shift_right=A,
     equal=A, differs=A, less=A, at_most=A, more=A, at_least=A, frame_address=A, get_at=A, plus=A, get_other=AC, push_other=A, push_frame=N, push_at=A,
@@ -20,8 +20,8 @@ BEFORE = {'jump_zero': ('4885C0', '0F84', 'ac'), 'jump': ('', 'E9', 'c')}
 
 def numbers(files):
     """The number and the form of every instruction."""
-    kinds = {n: int(k) for n, k in re.findall(r'^(\w+) = (\d+)$', files['x86'], re.M)}
-    return {n: (kinds[n], h, t) for n, h, t in re.findall(r'code\.form!\(x86\.(\w+), "([0-9A-F]*)", x86\.(\w+)\)', files['x86/forms'])}
+    kinds = {n: int(k) for n, k in re.findall(r'^(\w+) = (\d+)$', files['step'] + files['x86'], re.M)}
+    return {n: (kinds[n], h, t) for n, h, t in re.findall(r'code\.form!\((?:step|x86)\.(\w+), "([0-9A-F]*)", x86\.(\w+)\)', files['x86/forms'])}
 
 
 def changed(source, *pairs):
@@ -38,7 +38,7 @@ def poisoned(files):
         number, code, _ = forms[name]
         if name in BEFORE:
             a, b, dead = BEFORE[name]; assert a + b == code, name
-            table = changed(table, (f'code.form!(x86.{name}, "{code}"', f'code.form!(x86.{name}, "{a}{"".join(RUIN[r] for r in dead)}{b}"'))
+            table = changed(table, (f'.{name}, "{code}"', f'.{name}, "{a}{"".join(RUIN[r] for r in dead)}{b}"'))
         elif name != 'leave': after[number] = ''.join(RUIN[r] for r in 'acf' if r not in live)
     # The ruin follows the value, so the layout has to count it, and a short jump has to reach over it.
     each = 'loop i in 0..code.kinds.size() { encode!(code, code.kinds[i], code.values[i], short[i], turned[i]) }'

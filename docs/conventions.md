@@ -24,7 +24,7 @@ One word for each thing, in the code, the messages and the docs. A new thing get
 - **[gate]** A file of snacc has at most 300 lines, one of Python at most 400, one of Markdown at most 160, `HANDOFF.md` at most 40.
 - **[gate]** A file is named after what it is about, never `util`, `common`, `misc`, `helpers`, `manager` or `shared`.
 - **[gate]** A file uses every module that it names.
-- **[gate]** Only the files of a target name its instructions. The generator files that still do are listed in the gate, and that list only gets shorter.
+- **[gate]** Only `target.sn` and the folder of a machine name it. Everything else speaks in the steps of `step.sn`.
 - **[review]** A large type keeps its parts and its smallest functions. The rest stands in a folder of the same name, one file for each concern: `check.sn` and `check/`.
 - **[review]** Inline until the third caller. One home for each fact.
 

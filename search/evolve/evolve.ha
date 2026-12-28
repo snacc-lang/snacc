@@ -98,7 +98,8 @@ export fn run(o: options) (void | refused) = {
 	if (!answers) return ("z3 does not answer": broken): failed;
 
 	const s = prepare(&o)?;
-	const x86 = source::get(s.files, "x86") as str;
+	const x86 = source::names(s.files);
+	defer free(x86);
 	const forms = source::forms(x86, source::get(s.files, "x86/forms") as str)?;
 	const label = source::number(x86, "label")?;
 	let table = base(forms)?;

@@ -40,7 +40,8 @@ type after = struct { number: u32, digits: str };
 // The plain compiler's table of forms and layout, made to ruin, and nothing learned, since what is
 // promised is about the plain instructions.
 export fn poisoned(all: source::files) (source::files | failed) = {
-	const x86 = source::get(all, "x86") as str;
+	const x86 = source::names(all);
+	defer free(x86);
 	const forms = source::forms(x86, source::get(all, "x86/forms") as str)?;
 	defer free(forms);
 	let table = source::get(all, "x86/forms") as str;
@@ -82,8 +83,8 @@ fn before(
 ) (str | changed) = {
 	const whole = strings::concat(front, back)!;
 	if (whole != form.digits) return form.name: changed;
-	const old = fmt::asprintf("code.form!(x86.{}, \"{}\"", form.name, form.digits)!;
-	const new = fmt::asprintf("code.form!(x86.{}, \"{}{}{}\"", form.name, front, ruins(dead), back)!;
+	const old = fmt::asprintf(".{}, \"{}\"", form.name, form.digits)!;
+	const new = fmt::asprintf(".{}, \"{}{}{}\"", form.name, front, ruins(dead), back)!;
 	return replaced(table, old, new);
 };
 

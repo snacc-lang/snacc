@@ -26,11 +26,10 @@ def prose(path, text):
     for c in sorted(set(re.findall('[\u2012-\u2015\u2190-\u21ff]', text))): yield f'holds {c!r}'
 
 
-# What still names the instructions of one processor. The list only gets shorter.
-TIED = {f'compiler/{p}.sn' for p in ('registers', 'registers/pairs', 'generate', *(f'generate/{f}' for f in (
-    'calls', 'frame', 'inline', 'jobs', 'lines', 'loops', 'natives', 'operators', 'owners', 'patterns', 'pieces', 'rewrite', 'texts', 'values')))}
+# Where another machine is put in the place of this one.
+CHOICE = 'compiler/target.sn'
 def tied(path, text):
-    if path.suffix != '.sn' or path.parts[0] != 'compiler' or path.parts[1].startswith('x86') or str(path) in TIED: return
+    if path.suffix != '.sn' or path.parts[0] != 'compiler' or path.parts[1].startswith('x86') or str(path) == CHOICE: return
     if re.search(r'\bx86\b', re.sub(r'//.*', '', text)): yield 'names x86, which only its own folder may do'
 
 
