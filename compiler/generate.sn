@@ -14,7 +14,6 @@ use generate.lines
 use generate.owners
 use generate.sites
 use generate.values
-use registers
 use sign
 use std.maps
 use source
@@ -46,7 +45,7 @@ Callee = (function: Int, names: tree.Span, arguments: tree.Span)
 Generator = (
     c: check.Checker, code: target.Code, jobs: List(Job), known: maps.Map(Piece, Int), tables: List(Table), known_tables: maps.Map((Int, Int), Int), sizes: List(Int), starts: List(Int), stands: List(known.Known), texts: maps.Map(Text, Int)
     names: tree.Span, arguments: tree.Span, level: Int, slots: Int, most: Int, singles: Int, depth: Int, given: Int, result: Int
-    frame: List(Spot), shared: Int, sources: List(Int), owned: List(Owned), pushed: List(Pushed), nest: Int, nests: Int, owning: List(Int), rooms: List(registers.Room), parameters: Int
+    frame: List(Spot), shared: Int, sources: List(Int), owned: List(Owned), pushed: List(Pushed), nest: Int, nests: Int, owning: List(Int), rooms: List(step.Room), parameters: Int, label: Int, quick: Bool
     inner: List(Inner), loops: List(Loop), writing: Int, inside: List(Int), weights: maps.Map(Int, Int), record: watch.Record
     trail: sites.Trail, symbols: Bool
 ) {
@@ -120,19 +119,18 @@ Generator = (
     // What was pushed right before is still in rax.
     pop! = (&var self) {
         self.depth := self.depth - 1
-        last = self.code.new_kinds.size() - 1
-        if last >= 0 and self.code.new_kinds[last] == step.Push { _ = self.code.new_kinds.pop!(), _ = self.code.new_values.pop!() } else { self.emit!(step.Pop, 0) }
+        last = self.code.kinds.size() - 1
+        if last >= 0 and self.code.kinds[last] == step.Push { _ = self.code.kinds.pop!(), _ = self.code.values.pop!() } else { self.emit!(step.Pop, 0) }
     }
     pop_other! = (&var self) { self.emit!(step.PopOther, 0), self.depth := self.depth - 1 }
     drop! = (&var self, count: Int) {
         if count <= 0 { return }
-        // Taking one word into rcx, which nothing needs here, is shorter than adding to rsp.
-        if count == 1 { self.emit!(step.PopOther, 0) } else { self.emit!(step.Drop, count * 8) }
+        self.emit!(step.Drop, count * step.word)
         self.depth := self.depth - count
     }
     reserve! = (&var self, count: Int) {
         if count <= 0 { return }
-        if count == 1 { self.emit!(step.Push, 0) } else { self.emit!(step.Reserve, count * 8) }
+        self.emit!(step.Reserve, count * step.word)
         self.depth := self.depth + count
     }
     number! = (&var self, value: Int) { self.code.number!(value) }
@@ -147,6 +145,7 @@ Generator = (
     }
     // Keeps the word that came in rax.
     received! = (&var self) -> Int {
+        self.quick := True
         slot = frame.room!(self, 1)
         self.emit!(step.Set, slot)
         slot
@@ -164,29 +163,20 @@ Generator = (
         owners.cut!(self, 0)
         self.given := gives
         self.result := 16 + parameters * 8
-        self.put_label!(label)
-        self.emit!(step.Enter, 0)
+        self.label := label
+        self.quick := False
         self.rooms := []
         self.parameters := parameters
     }
     close! = (&var self) {
         values.give!(self)
-        homes = registers.assign!(&var self.code, &self.rooms, self.singles, self.most, self.parameters)
-        if self.record.on {
-            var held = 0
-            for home in &homes { if home >= 0 { held := held + 1 } }
-            if self.writing > 0 { self.record.see!(self.writing, self.writing, watch.Placed(held, homes.size())) }
-        }
+        shape = step.Shape(self.parameters, self.quick, self.size!(self.given))
+        seen = self.code.done!(self.label, self.writing.copy(), self.rooms.copy(), self.singles, self.most, shape, False)
+        self.writing := 0
+        if not seen { return }
         // The functions inside this one find its names in the frame.
-        if self.inner.size() > 0 {
-            for i in 0..self.frame.size() {
-                if self.frame[i] is Slot(at) and at <= registers.unplaced {
-                    number = (registers.unplaced - at) / 8
-                    if number < homes.size() { self.frame[i] := Slot(homes[number]) }
-                }
-            }
-        }
-        self.code.settle!()
+        written = self.code.functions.size() - 1
+        for i in 0..self.frame.size() { if self.frame[i] is Slot(at) { self.frame[i] := Slot(self.code.functions[written].home(at)) } }
     }
     function! = (&var self, function: Int, label: Int) {
         self.writing := function
@@ -210,7 +200,7 @@ Generator = (
                 quick and i + 1 == parameters.size() => self.received!()
                 {
                     next := next - self.parameter_size!(id) * 8
-                    self.rooms.push!(registers.Room(next, self.parameter_size!(id)))
+                    self.rooms.push!(step.Room(next, self.parameter_size!(id)))
                     next
                 }
             }
@@ -233,18 +223,30 @@ Generator = (
         type = self.see(value.type)
         type is {
             types.Arrow(parameters, gives) and parameters.size() < 2 and self.size!(gives) < 2 => {
-                if parameters.size() == 1 { self.emit!(step.Here, 0), self.push!(), self.push_number!(1), self.push_number!(2), self.push_number!(0), self.push_number!(-100) }
+                if parameters.size() == 1 { self.here!(0, 0), self.push!(), self.push_number!(1), self.push_number!(2), self.push_number!(0), self.push_number!(-100) }
                 sites.call!(self, jobs.wants!(self, Body(value.body), tree.Span(0, 0), tree.Span(0, 0)))
                 if self.size!(gives) == 0 { self.number!(0) }
                 self.emit!(step.Finish, 0)
+                self.first!()
             }
             _ => self.c.refuse(self.c.bad(value.node, "type.mismatch", "main takes the System and gives an Int or nothing"))
         }
         self.written!()
     }
+    // The steps so far are those that a program starts with.
+    first! = (&var self) {
+        label = self.label!()
+        _ = self.code.done!(label, 0, [], self.singles, self.most, step.Shape(0, False, 0), True)
+    }
+    // The address of so many words of the stack, so far below the top. Without any it is the end of the stack, where the system put the arguments.
+    here! = (&var self, up: Int, count: Int) {
+        self.code.shown.push!(step.Shown(up, count))
+        self.emit!(step.Here, self.code.shown.size() - 1)
+    }
     // The program made of the tests of all files, in place of the one that starts at main.
     tests! = (&var self) {
         claims.tests!(self)
+        self.first!()
         self.written!()
     }
     // Everything that the start of the program asks for.
@@ -259,11 +261,13 @@ Generator = (
         }
         if self.tables.size() > 0 { self.trail.symbols.push!(sites.Symbol(self.tables[0].label, "interfaces")) }
         for t in self.tables.copy() {
-            self.put_label!(t.label)
-            for j in t.entries.from..t.entries.to { self.emit!(step.Address, self.c.types.links[j]) }
+            var entries: List(Int) = []
+            for j in t.entries.from..t.entries.to { entries.push!(self.c.types.links[j]) }
+            self.code.tables.push!(target.Table(t.label, entries))
         }
-        self.record.done!(watch.Generating, self.code.kinds.size())
+        self.record.done!(watch.Generating, self.code.steps)
         finish.finish!(self)
+        if self.record.on { for one in self.code.placed.copy() { self.record.see!(one.node, one.node, watch.Placed(one.held, one.all)) } }
         self.record.done!(watch.Finishing, self.code.image.size())
     }
 }
@@ -282,7 +286,7 @@ begin = (checker: check.Checker, record: watch.Record) -> Generator {
     Generator(
         checker, target.start(), [], maps.Map.new(), [], maps.Map.new(), [], [], [], maps.Map.new()
         none, none, 0, 0, 0, 0, 0, 0, 0
-        [], 0, [], [], [], 0, 0, [], [], 0
+        [], 0, [], [], [], 0, 0, [], [], 0, 0, False
         [], [], 0, [], maps.Map.new(), record
         sites.Trail.new(), False
     )

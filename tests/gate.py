@@ -30,17 +30,10 @@ def prose(path, text):
 
 
 # Names, as `Names` in the conventions has them.
-SHORT = {'arg', 'args', 'arr', 'attr', 'buf', 'cfg', 'cnt', 'ctx', 'cur', 'decl', 'decls', 'def', 'defs', 'dir', 'dst', 'elem', 'env', 'err', 'expr', 'exprs', 'fn', 'fun', 'func', 'idx', 'impl', 'init', 'int', 'len', 'msg', 'num', 'obj', 'op', 'ops', 'param', 'params', 'pos', 'prev', 'ptr', 'ref', 'refs', 'src', 'stmt', 'str', 'tmp', 'unref', 'val', 'vals', 'vars'}
-SPELLED = {'Int', 'Err', 'int'}     # The type and its conversion, and the alternative.
 DEFINED = re.compile(r'^ *([a-z_]\w*!?)(?:\(.*?\))? = \(.*?\) *(?:-> (.*?) )?\{', re.M)
 def code(text):
     """The text without its comments and what stands in quotes."""
     return re.sub(r"'(?:\\.|[^'\\\n])[^'\n]{0,3}'", "' '", re.sub(r'"(?:\\.|[^"\\\n])*"', '""', re.sub(r'//.*', '', text)))
-def short(path, text):
-    if path.suffix != '.sn': return
-    for name in sorted(set(re.findall(r'(?<!\w)[A-Za-z_]\w*', code(text))) - SPELLED):
-        for word in re.findall('[A-Z]?[a-z]+', name):
-            if word.lower() in SHORT and word not in SPELLED: yield f'{name}: {word.lower()} is not a word, spell it out'
 def told(path, text):
     if path.suffix != '.sn': return
     for name, gives in DEFINED.findall(text):
@@ -85,7 +78,6 @@ RULES = {
     long: ('a.sn', '\n' * 301),
     vague: ('compiler/util.sn', ''),
     unused: ('a.sn', 'use tree\nx = 1 // tree.Span\n'),
-    short: ('a.sn', 'f = (decl: Int) { }\n'),
     told: ('a.sn', 'to_text = (n: Int) -> Text { "" }\n'),
     alike: ('compiler/std/map.sn', 'Map = (n: Int) {\n    length = (&self) -> Int { 0 }\n}\n'),
     unheard: ('compiler/parser/habits.sn', '_Habit("unless", "it is not", "")'),

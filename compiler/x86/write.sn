@@ -1,0 +1,210 @@
+use form
+use form.homes
+use form.lives
+use form.read
+use step
+use x86
+use x86.bytes
+use x86.calls
+use x86.pick
+use x86.runs
+use x86.seats
+
+// From the steps of a function to its bytes.
+
+// What came of it: `ruined` is what a caller loses, `held` how many of `all` values got a register.
+Written = (body: bytes.Body, ruined: Int, held: Int, all: Int)
+
+function = (f: &step.Function, code: &x86.Code) -> Written {
+    var built = read.read(f, &code.calls, &code.shapes, &code.shown, &code.checks, x86.given.size())
+    l = lives.measure!(&var built, &x86.given, &x86.returned)
+    ruins = calls.ruins(&built, &code.calls, &code.ruined)
+    machine = homes.Registers(x86.free_registers.copy(), x86.kept.copy())
+    given = homes.give(&built, &l, &machine, &ruins)
+    var ruined = bits.both(given.used, x86.free_set)
+    for r in &ruins { ruined := bits.either(ruined, r.registers) }
+    if f.shape.gives <= form.returned { for i in 0..f.shape.gives { ruined := bits.either(ruined, homes.bit(x86.returned[i])) } }
+    var held = 0
+    var all = 0
+    for v in 0..built.ops.size() {
+        if l.to[v] >= 0 and not l.folded[v] { all := all + 1, if homes.in_register(given.homes[v]) { held := held + 1 } }
+    }
+    bare = f.first or _is_bare(&built, &given)
+    if f.first and (given.words > 0 or given.saved.size() > 0) { stop("the start of a program has no frame") }
+    var w = seats.Work(built, l, given, bytes.Body([], [], []), [], 0)
+    _blocks!(&var w, bare)
+    seats.Work(_, _, _, body, _, _) = w
+    Written(body, ruined, held, all)
+}
+// Whether nothing in it needs the frame: no word of it, and no call that could want to say where it came from.
+_is_bare = (f: &form.Form, given: &homes.Homes) -> Bool {
+    given.words > 0 or given.saved.size() > 0 => False
+    for op in &f.ops {
+        if op.what is form.Call | form.CallValue | form.Stop | form.Pointer | form.Frame | form.AddChecked | form.SubtractChecked | form.MultiplyChecked | form.NegateChecked | form.DivideChecked { return False }
+        if op.what == form.Given and op.n >= f.quick { return False }
+    }
+    True
+}
+
+// The blocks as they are written. A block that begins a loop and decides whether it goes on stands behind the loop, so that a round takes one jump.
+_order = (w: &seats.Work) -> List(Int) {
+    var heads: List(List(Int)) = []
+    var moved: List(Bool) = []
+    for _ in 0..w.f.blocks.size() { heads.push!([]), moved.push!(False) }
+    for l in &w.f.loops {
+        last = w.f.ops[w.f.blocks[l.block].to]
+        end = w.l.blocks[l.to]
+        if last.what == form.Branch and end != l.block and not moved[l.block] {
+            other = { w.f.blocks[last.b].from > l.to => w.f.blocks[last.c].from, w.f.blocks[last.c].from > l.to => w.f.blocks[last.b].from, -1 }
+            if other == w.f.blocks[l.block].to + 1 { heads[end].push!(l.block), moved[l.block] := True }
+        }
+    }
+    var out: List(Int) = []
+    for b in &w.f.order { if not moved[b] { _behind(&heads, b.copy(), &var out) } }
+    out
+}
+_behind = (heads: &List(List(Int)), b: Int, out: &var List(Int)) {
+    out.push!(b)
+    for head in &heads[b] { _behind(heads, head.copy(), out) }
+}
+
+_blocks! = (w: &var seats.Work, bare: Bool) {
+    for _ in 0..w.f.blocks.size() { _ = w.body.spot!() }
+    all = _order(w)
+    if not bare { _enter!(w) }
+    var way_out = -1
+    for i in 0..all.size() {
+        b = all[i]
+        next = { i + 1 < all.size() => all[i + 1], -1 }
+        w.body.here!(b)
+        if b == w.f.order[0] { _given!(w) }
+        (from, to) = (w.f.blocks[b].from, w.f.blocks[b].to)
+        var v = from
+        while v < to {
+            op = w.f.ops[v]
+            next_one = runs.end!(w, v, to)
+            if next_one > v { v := next_one, continue }
+            op.what is {
+                form.Call | form.CallValue => calls.call!(w, v, not (v + 1 == to and w.f.ops[to].what == form.Dead))
+                form.Kernel => calls.kernel!(w, v)
+                form.CopyBytes => calls.copy_bytes!(w, v)
+                form.Phi | form.Nothing | form.Start | form.Gained | form.Given | form.Around | form.Gift => ()
+                _ => pick.operation!(w, v)
+            }
+            v := v + 1
+        }
+        op = w.f.ops[to]
+        falls = op.what is {
+            form.Jump => _go!(w, b, op.n, next)
+            form.Branch => _branch!(w, b, &op, next)
+            form.Finish => { calls.finish!(w, to), False }
+            form.Leave => {
+                _results!(w, &op)
+                // Giving several registers back is done in one place.
+                long = not bare and w.homes.saved.size() > 1
+                if long and way_out >= 0 { w.body.go!(bytes.always, way_out) } else {
+                    if long { way_out := w.body.spot!(), w.body.here!(way_out) }
+                    _leave!(w, bare)
+                }
+                False
+            }
+            _ => False
+        }
+        if not falls { _stubs!(w) }
+    }
+    _stubs!(w)
+}
+_enter! = (w: &var seats.Work) {
+    w.body.push!(bytes.frame)
+    w.body.two!(0x8B, bytes.frame, bytes.stack)
+    if w.homes.words > 0 { w.body.with_number!(5, bytes.stack, w.homes.words * step.word) }
+    for r in w.homes.saved.copy() { w.body.push!(r) }
+}
+_leave! = (w: &var seats.Work, bare: Bool) {
+    if not bare {
+        count = w.homes.saved.size()
+        for i in 0..count { w.body.pop!(w.homes.saved[count - 1 - i]) }
+        if w.homes.words > 0 { w.body.byte!(0xC9) } else { w.body.pop!(bytes.frame) }
+    }
+    w.body.byte!(0xC3)
+}
+// What the function is given goes where it lives.
+_given! = (w: &var seats.Work) {
+    b = w.f.order[0]
+    var moves: List(seats.Move) = []
+    for v in w.f.blocks[b].from..w.f.blocks[b].to {
+        op = w.f.ops[v]
+        home = w.homes.homes[v]
+        if home == homes.nowhere { continue }
+        op.what is {
+            form.Given => moves.push!(seats.Move(home, { op.n < w.f.quick => seats.In(x86.given[op.n]), seats.seated(step.given + (op.n - w.f.quick) * step.word) }))
+            form.Around => moves.push!(seats.Move(home, seats.In(x86.count)))
+            form.Gift => moves.push!(seats.Move(home, seats.In(bytes.spare)))
+            _ => ()
+        }
+    }
+    w.move!(moves, bytes.second)
+}
+_results! = (w: &var seats.Work, op: &form.Op) {
+    var moves: List(seats.Move) = []
+    for i in 0..op.b { from = w.seat!(w.f.links[op.a + i]), moves.push!(seats.Move(x86.returned[i], from)) }
+    w.move!(moves, bytes.spare)
+}
+_stubs! = (w: &var seats.Work) {
+    for i in w.written..w.stubs.size() {
+        w.body.here!(w.stubs[i].spot)
+        w.body.call!(w.stubs[i].call)
+    }
+    w.written := w.stubs.size()
+}
+
+// What the values of a block are, on the way from here.
+_moves! = (w: &var seats.Work, from: Int, to: Int) -> List(seats.Move) {
+    var out: List(seats.Move) = []
+    if w.f.blocks[to].phis.size() == 0 { return out }
+    var way = 0
+    while w.f.blocks[to].ways[way] != from { way := way + 1 }
+    for phi in w.f.blocks[to].phis.copy() {
+        home = w.homes.homes[phi]
+        v = w.f.links[w.f.ops[phi].a + way]
+        if home != homes.nowhere and w.f.ops[v].what != form.Nothing {
+            seat = w.seat!(v)
+            if seat != seats.seated(home) { out.push!(seats.Move(home, seat)) }
+        }
+    }
+    out
+}
+// Where a jump to this block ends when the block does nothing but jump on.
+_final = (w: &seats.Work, block: Int) -> Int {
+    var b = block
+    for _ in 0..16 {
+        one = &w.f.blocks[b]
+        op = w.f.ops[one.to]
+        if op.what != form.Jump or one.phis.size() > 0 or w.f.blocks[op.n].phis.size() > 0 { return b }
+        for v in one.from + 1..one.to { if not w.f.ops[v].what is form.Phi | form.Nothing { return b } }
+        b := op.n
+    }
+    b
+}
+_go! = (w: &var seats.Work, from: Int, to: Int, next: Int) -> Bool {
+    moves = _moves!(w, from, to)
+    w.move!(moves, bytes.second)
+    end = _final(w, to)
+    if to == next or end == next { return True }
+    w.body.go!(bytes.always, end)
+    False
+}
+_branch! = (w: &var seats.Work, from: Int, op: &form.Op, next: Int) -> Bool {
+    when = pick.holds!(w, op.a)
+    yes = _moves!(w, from, op.b)
+    if yes.size() == 0 {
+        if op.b == next and _moves!(w, from, op.c).size() == 0 { w.body.go!(bytes.opposite(when), _final(w, op.c)), return True }
+        w.body.go!(when, _final(w, op.b))
+        return _go!(w, from, op.c, next)
+    }
+    skip = w.body.spot!()
+    w.body.go!(bytes.opposite(when), skip)
+    _ = _go!(w, from, op.b, -1)
+    w.body.here!(skip)
+    _go!(w, from, op.c, next)
+}

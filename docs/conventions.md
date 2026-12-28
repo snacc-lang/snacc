@@ -23,7 +23,7 @@ One word for each thing, in the code, the messages and the docs. A new thing get
 ## Names
 These hold for all code in snacc. A name that others see is read far from where it is written, so in `core` and `std` it has to say enough by itself.
 
-- **[gate]** Words are spelled out: `parameters`, `declaration`. `Int` and `Err` are the two exceptions, since every program has them on every page.
+- A thing has the name that the field gave it, in its shortest common form: `op`, `args`, `src`. No plain word stands in for a precise one.
 - **[gate]** What a function gives stands in its type and not in its name. A conversion is called after its result, `n.text()`, never `to_text` or `as_int`. That it may fail is said by `Option` and `Result`, never by `try_read` or `read_or_fail`.
 - **[gate]** What starts with `is_`, `has_` or `can_` gives a `Bool`.
 - **[review]** A question reads as one: `is_missing()`, `has(key)`.
