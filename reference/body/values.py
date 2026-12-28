@@ -24,7 +24,8 @@ class Values:
                 self.access(p, 'move', e); self.moved[p.root] = e.at
             else: self.access(p, 'read', e)
             return got, list(p.lent) if keeps(t) else []
-        t, lent = getattr(self, '_' + e.kind)(e, want); t = plain(t)
+        t, lent = getattr(self, '_' + e.kind)(e, want); return self.agreed(e, plain(t), lent, want)
+    def agreed(self, e, t, lent, want):
         if want is not None:
             if isinstance(t, Ref) and not isinstance(want, (Ref, Var)) and not moves(t.of): t = plain(t.of); e.parts['read'] = True
             t = self.agree(t, want, e)
@@ -119,11 +120,16 @@ class Values:
     def _range(self, e, _): self.refuse('type.mismatch', 'a range stands only after in', e)
     def _lend(self, e, want):
         if not self.is_place(e.of) and not e.var:
-            t, lent = self.use(e.of, want.of if isinstance(want, Ref) else None)
+            wish = plain(want.of) if isinstance(want, Ref) else None
+            t, lent = getattr(self, '_' + e.of.kind)(e.of, wish); t = plain(t)
+            # A Shared reads as what it holds, unless it is asked for itself.
+            if shared(t) and wish is not None and not shared(wish) and not isinstance(wish, Var): inside = self.follow(Place(t, None, (), False, '', lent)).type; return Ref(False, inside), [Loan(Local('', t, False, 1 << 30), (), False), *lent]
+            t, lent = self.agreed(e.of, t, lent, wish)
             if not isinstance(plain(t), Ref): return Ref(False, t), [Loan(Local('', t, False, 1 << 30), (), False), *lent]
         p = self.place(e.of)
         # What is in a `Shared` only reads, but a name that holds one can be given another.
-        while e.var and isinstance(plain(p.type), Ref): p = self.through(p)
-        if not e.var: p = self.follow(p)
+        whole = isinstance(want, Ref) and shared(want.of)
+        while isinstance(plain(p.type), Ref): p = self.through(p)
+        if not e.var and not whole: p = self.follow(p)
         if p.root is None and e.var: self.refuse('grammar.place', 'only a name, or a part of one, can be changed or lent', e)
         return Ref(e.var, p.type), self.lend(p, e.var, e)

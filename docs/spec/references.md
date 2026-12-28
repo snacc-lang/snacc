@@ -59,4 +59,4 @@ An argument that is only a name, `x`, `&x` or `&var x`, says which place is mean
 What the test of a choice moves is gone for the choices below it, since the test may have run.
 
 ## Several owners
-`Shared(value)` can have many owners: `s.copy()` adds one and costs almost nothing. Its content can be read, not changed, and is freed with the last owner. A name that holds one can still be given another, with `:=` or through a `&var` to it.
+`Shared(value)` can have many owners: `s.copy()` adds one and costs almost nothing. It reads as what it holds, so `&s` points at the content, except where a `&Shared(T)` is asked for. Its content can be read, not changed, and is freed with the last owner. A name that holds one can still be given another, with `:=` or through a `&var` to it.

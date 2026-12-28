@@ -101,6 +101,7 @@ def recursive(d):
     return False
 # A `&var` itself is lent on. A value that has one inside has one owner, or there would be two of it.
 def moves(t): return not isinstance(plain(t), Ref) and holds(t, lambda x: isinstance(x, (Any, Rigid, Var)) or isinstance(x, Ref) and x.var or isinstance(x, Named) and (x.decl in (LIST, SHARED) or recursive(x.decl)))
+def shared(t): return isinstance(plain(t), Named) and plain(t).decl is SHARED
 def changing(t): return holds(t, lambda x: isinstance(x, Ref) and x.var)
 def single(t):
     """Whether there can only be one of it: a `&var` is inside, or may be for all that is known. Behind a `Shared` a `&var` only reads."""
