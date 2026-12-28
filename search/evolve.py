@@ -16,7 +16,7 @@ import native
 
 ROOT = Path(__file__).parent.parent
 FILES = native.sources()
-FORMS = contract.numbers(FILES['x86'])
+FORMS = contract.numbers(FILES)
 FIRST, LAST = 110, 215          # numbers for learned instructions: each has to fit in a byte, 40 too high
 WINDOWS, BATCH = 400, 24        # windows looked at in a round, and finds tried together
 SECONDS = int(os.environ.get('SECONDS', 3600))
