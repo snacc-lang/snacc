@@ -1,21 +1,19 @@
 use cases
-use families
+use jobs
 use judge
-use levels
-use rules
+use report
+use said
 use sources
-use spec
+use std.ansi
 use std.cli
 use std.fs
-use std.io
-use std.json
 use std.lists
-use std.process
+use std.maps
+use std.numbers
+use std.sort
 use std.strings
 use std.testing
 use std.time
-use together
-use whole
 
 @cli.Name("tests") @cli.Help("The test suite of snacc.")
 Config := (
@@ -23,225 +21,70 @@ Config := (
     @cli.Value("FILE") @cli.Help("compiler under test") snacc: str = "bin/snacc"
     @cli.Value("LEVEL") @cli.Help("x86-64 level of the programs") level: Option(str)
     @cli.Help("accept changed diagnostics") accept: bool
+    @cli.Help("only what failed last time") failed: bool
+    @cli.Help("list what would run") list: bool
+    @cli.Value("COUNT") @cli.Help("show the slowest jobs") slowest: int = 0
     @cli.Help("parallel jobs (default: cores)") jobs: Option(int)
-    @cli.Value("DIR") @cli.Help("claimed jobs, internal") claims: Option(str)
+    @cli.Help("color output") color: ansi.When = ansi.Auto
 )
-// One thing to judge.
-_Job := Case(one: cases.Case, by: List(List(str))) | Together(all: List(cases.Case), way: List(str)) | Seeds(family: families.Seeded, from: int) | Example(spec.Example) | Whole(whole.Check)
-_name := (c: &cases.Case) -> str { "{c.where}: {c.name}" }
-// What one copy found out. `said` is what each refusal says.
-_Found := (wrong: List(str), said: List((name: str, text: str)), programs: int, checks: int) {
-    judged! := (&var self, checks: int) { self.programs += 1, self.checks += checks }
-}
-
-_said := "tests/suite/said.txt"
-// After so many wrong things a copy gives up: a compiler that is broken this far would only run into time limits.
-_enough := 25
+_failed := "bin/run/failed"
+// After so many failures a run gives up: a compiler that is broken this far would only run into time limits.
+_enough := 100
 
 main := (sys: System) -> Result {
     config: Config = cli.args(&sys)
     snacc := { config.snacc[0] == '/' => config.snacc, "{sys.cwd()?}/{config.snacc}" }
-    config.claims is {
-        Some(claims) => _copy(&sys, config, snacc, claims)
-        None => _all(&sys, config, snacc)
+    colors := ansi.detect(&sys.env, sys.stdout.is_tty(), config.color)
+    wanted := jobs.Wanted(config.only, { config.failed => Some(_last(&sys.fs)?), None })
+    if not sys.fs.has("bin/run") { fs.make_dirs(&sys.fs, "bin/run")? }
+    sources.write(&sys.fs, &sources.guarded(&sys.fs)?, judge.guarded)?
+    sources.write(&sys.fs, &sources.threaded(&sys.fs)?, judge.threaded)?
+    judging := (time: int) -> Result(judge.Judge) { Ok(judge.Judge(&sys, sys.process.program(snacc)?, snacc, time, level = config.level.copy(), cores = sys.cores(), colors = colors.copy())) }
+    written := _written(&sys.fs)?
+    bench := jobs.Bench(&sys, judging(5 * time.second)?, judging(60 * time.second)?, fs.read_str(&sys.fs, said.path).or(""), written.copy(), wanted)
+    all := jobs.all(&sys, &bench.by, &written, &bench.wanted)?
+    if config.list { for name in bench.names(&all) { sys.stdout.print("{name}\n") }, return Ok(()) }
+
+    var shown := report.Report.new(&sys, colors.copy(), all.len())
+    var whole := jobs.Found([], [], [], [], 0, 0, 0)
+    var times: List((time: int, name: str)) = []
+    for found in sys.tasks.over(&all, config.jobs.or(sys.cores()), (job) { bench.judge(job) }) {
+        shown.step!(&found.failures)
+        if found.names.len() > 0 { times.push!((time = found.time, name = { found.names.len() == 1 => found.names[0], "{found.names[0]} and {found.names.len() - 1} more" })) }
+        whole.add!(&found)
+        if shown.failed >= _enough { break }
     }
+    if config.accept { said.accept(&sys.fs, &written, &whole.said)? } else {
+        for one in said.changed(&sys.fs, &written, &whole.said, config.only == "" and not config.failed, &colors) { shown.fail!(one), whole.again.push!(one.name.copy()) }
+    }
+    // A name that is written wrong would look like a success.
+    if whole.programs == 0 { shown.fail!(&report.Failure(config.only, "nothing has this in its name")) }
+    fs.write_str(&sys.fs, _failed, whole.again.join("\n"))?
+    shown.end!(whole.programs, whole.checks)
+    times.sort_by!((a, b) { a.time > b.time })
+    for one in times.slice(0, numbers.min(config.slowest, times.len())) { sys.stdout.print("{time.print(report.rounded(one.time)).pad_start(8)}  {one.name}\n") }
+    if shown.failed > 0 { exit(1) }
+    Ok(())
+}
+_last := (dir: &fs.Dir) -> Result(maps.Set(str)) {
+    all := fs.read_str(dir, _failed).or("").lines()
+    all.len() == 0 => Err("nothing failed last time")
+    Ok(maps.Set.from(&all))
 }
 _written := (dir: &fs.Reader) -> Result(List(cases.Case)) {
     var out: List(cases.Case) = []
     for file in dir.list(cases.suite)? {
-        if "{cases.suite}/{file.name}" == _said { continue }
+        if "{cases.suite}/{file.name}" == said.path { continue }
         // A name that is written wrong would leave its cases out without a word.
         if not file.name.ends_with(".test") { return Err("{cases.suite}/{file.name} is no .test") }
         out.extend!(&cases.read(file.name.replace(".test", ""), fs.read_str(dir, "{cases.suite}/{file.name}")?)?)
     }
     Ok(out)
 }
-_jobs := (sys: &System, by: &judge.Judge, only: &str) -> Result(List(_Job)) {
-    var out: List(_Job) = []
-    // The long ones first, so that no copy has one left at the end.
-    for one in whole.checks { if "whole: {one.name}".has(only) { out.push!(Whole(one)) } }
-    written := _written(&sys.fs)?
-    for way in judge.ways { for some in _grouped(&written, only) { out.push!(Together(some, way.copy())) } }
-    lanes := written.filter((one) { one.where == levels.about })
-    higher := levels.ways(by)
-    for way in &higher { for some in _grouped(&lanes, only) { out.push!(Together(some, way.copy())) } }
-    for one in &written {
-        if together.fits(one) or not _name(one).has(only) { continue }
-        var ways := judge.ways.copy()
-        if one.where == levels.about { ways.extend!(&higher) }
-        out.push!(Case(one.copy(), ways))
-    }
-    // Those of a family are many of one sort, so the ways take turns.
-    listed := families.listed()
-    for some in _grouped(&listed, only) { out.push!(Together(some, judge.ways[out.len() % judge.ways.len()].copy())) }
-    for one in &listed { if not together.fits(one) and _name(one).has(only) { out.push!(Case(one.copy(), [judge.ways[out.len() % judge.ways.len()].copy()])) } }
-    for family in families.seeded { for i in 0..(family.seeds + together.most - 1) / together.most { out.push!(Seeds(family, i * together.most)) } }
-    for one in spec.examples(&sys.fs)? { if "spec: {one.at}".has(only) { out.push!(Example(one)) } }
-    Ok(out)
-}
-// Those that fit into a program with others, in lists that are one program each.
-_grouped := (all: &List(cases.Case), only: &str) -> List(List(cases.Case)) {
-    var out: List(List(cases.Case)) = []
-    var some: List(cases.Case) = []
-    for one in all {
-        if not together.fits(one) or not _name(one).has(only) { continue }
-        some.push!(one.copy())
-        if some.len() == together.most { out.push!(some), some = [] }
-    }
-    if some.len() > 0 { out.push!(some) }
-    out
-}
 
-// Judges what no other copy has claimed, and says as JSON what it found out.
-_copy := (sys: &System, config: &Config, snacc: str, claims: str) -> Result {
-    share := _Share(
-        judge.Judge(sys, sys.process.program(snacc)?, snacc, 5 * time.second, level = config.level.copy())
-        judge.Judge(sys, sys.process.program(snacc)?, snacc, 60 * time.second, level = config.level.copy())
-        fs.read_str(&sys.fs, _said).or("")
-        config.only
-    )
-    all := _jobs(sys, &share.by, config.only)?
-    var out := _Found([], [], 0, 0)
-    for i in 0..all.len() {
-        // Only one can make a directory.
-        if sys.fs.make_dir("{claims}/{i}") is Err(error) { if error.kind == io.Exists { continue } else { return Err(error) } }
-        share.judge(&all[i], &var out)
-        if out.wrong.len() >= _enough { out.wrong.push!("and more: this copy gives up after {_enough}"), break }
-    }
-    sys.stdout.print(json.print(&out)?)
-    Ok(())
-}
-_Share := (by: judge.Judge, slow: judge.Judge, said: str, only: str) {
-    judge := (&self, job: &_Job, out: &var _Found) {
-        job is {
-            Case(c, ways) => self._one(c, ways, &var out)
-            Together(some, way) => self._some(some, way, &var out)
-            Seeds(family, from) => {
-                way := &judge.ways[(from / together.most) % judge.ways.len()]
-                var some: List(cases.Case) = []
-                for seed in from..from + together.most {
-                    make := family.one
-                    if seed == family.seeds { break }
-                    Some(c) := make(seed) else => continue
-                    if not _name(&c).has(self.only) { continue }
-                    if together.fits(&c) { some.push!(c) } else { self._one(&c, &[way.copy()], &var out) }
-                }
-                if some.len() > 0 { self._some(&some, way, &var out) }
-            }
-            Example(one) => { out.judged!(1), _noted(&var out, "spec: {one.at}", one.judge(&self.by, self.said)) }
-            Whole(one) => { check := one.judge, out.judged!(1), _noted(&var out, "whole: {one.name}", check(&self.slow)) }
-        }
-    }
-    _one := (&self, c: &cases.Case, ways: &List(List(str)), out: &var _Found) {
-        out.judged!({ c.asks.len() > 0 => c.asks.len(), 1 })
-        self.by.case(c, ways.copy()) is {
-            Ok(text) => { if text != "" { out.said.push!((name = _name(c), text = text)) } }
-            Err(what) => out.wrong.push!("{_name(c)}: {what}")
-        }
-    }
-    _some := (&self, some: &List(cases.Case), way: &List(str), out: &var _Found) {
-        for c in some { out.judged!(c.asks.len()) }
-        for one in together.judged(&self.by, &self.slow, some, way) { out.wrong.push!("{one.name}: {one.what}") }
-    }
-}
-_noted := (out: &var _Found, name: str, done: Result((), str)) { if done is Err(what) { out.wrong.push!("{name}: {what}") } }
-_cores := (sys: &System) -> int { sys.process.program("nproc") is Ok(program) and program.capture(&[]) is Ok(got) => int.parse(got.stdout.trim()).or(1), 1 }
-
-_all := (sys: &System, config: &Config, snacc: str) -> Result {
-    began := sys.clock.steady()
-    sources.write(&sys.fs, &sources.guarded(&sys.fs)?, judge.guarded)?
-    if not sys.fs.has("bin/run") { sys.fs.make_dir("bin/run")? }
-    copies := config.jobs.or(_cores(sys))
-    claims := "bin/run/{sys.random.seed()}"
-    sys.fs.make_dir(claims)?
-    self := sys.process.program("/proc/self/exe")?
-    var running: List(process.Child) = []
-    for _ in 0..copies {
-        var args := ["--claims", claims, "--snacc", snacc.copy()]
-        if config.level is Some(name) { args.extend!(&["--level", name]) }
-        args.extend!(&["--", config.only.copy()])
-        running.push!(self.start(&args)?)
-    }
-    var all := _Found([], [], 0, 0)
-    for one in &var running {
-        got := one.wait!()?
-        if got.code != 0 { all.wrong.push!("a copy ends with {got.code}: {got.stderr}"), continue }
-        found: _Found = json.parse(got.stdout)?
-        all.wrong.extend!(&found.wrong)
-        all.said.extend!(&found.said)
-        all.programs += found.programs
-        all.checks += found.checks
-    }
-    sys.fs.remove_all(claims)?
-    written := _written(&sys.fs)?
-    if config.only == "" {
-        all.wrong.extend!(&_unlisted(&written, &spec.codes(&sys.fs)?))
-        all.wrong.extend!(&rules.broken(&sys.fs)?)
-        all.wrong.extend!(&_wordings(sys, &written, &all.said, config.accept)?)
-    }
-    // A name that is written wrong would look like a success.
-    if all.programs == 0 { all.wrong.push!("nothing has {config.only} in its name") }
-    for what in &all.wrong { sys.stdout.print("{what}\n") }
-    seconds := (sys.clock.steady() - began) / (time.second / 10)
-    sys.stdout.print("{all.programs} programs, {all.checks} checks, {all.wrong.len()} wrong, {seconds / 10}.{seconds % 10} s\n")
-    if all.wrong.len() > 0 { exit(1) }
-    Ok(())
-}
-// Every code that the spec lists needs a case, and no case may use one that it does not list.
-_unlisted := (written: &List(cases.Case), listed: &List(str)) -> List(str) {
-    var used: List(str) = []
-    for c in written {
-        if c.refused is Some(how) { used.push!(how.code) }
-        for one in &c.asks { if one.answer is cases.Panics(code, _) { used.push!(code) } }
-    }
-    var out: List(str) = []
-    // These are checks of their own, in `whole.sn`.
-    used.extend!(&["memory", "memory.place", "machine.level"])
-    for one in listed { if not used.has(one) { out.push!("spec: {one} has no case") } }
-    for one in &used { if not listed.has(one) { out.push!("suite: {one} is not in the spec") } }
-    out
-}
-// What people read when a program is refused, word for word. A case that said nothing, since it is wrong or ran out of time, keeps what was accepted before.
-_wordings := (sys: &System, written: &List(cases.Case), said: &List((name: str, text: str)), accept: bool) -> Result(List(str)) {
-    before := _pieces(&fs.read_str(&sys.fs, _said).or(""))
-    if accept { sys.fs.write(_said, &_recorded(written, said, &before).join("\n").bytes())?, return Ok([]) }
-    now := _recorded(written, said, &[])
-    var out: List(str) = []
-    for one in &now { if not before.has(one) { out.push!("said: now {one}") } }
-    for one in &before { if not now.has(one) { out.push!("said: before {one}") } }
-    Ok(out)
-}
-_pieces := (all: &str) -> List(str) {
-    var out: List(str) = []
-    for piece in "\n{all}".replace("\n=== ", "\x00").split("\x00") { if piece != "" { out.push!("=== {piece.trim()}\n") } }
-    out
-}
-_recorded := (written: &List(cases.Case), said: &List((name: str, text: str)), before: &List(str)) -> List(str) {
-    var out: List(str) = []
-    for c in written {
-        if c.refused is None { continue }
-        name := _name(c)
-        head := "=== {name}\n"
-        if said.find((one) { one.name == name }) is Some(i) { out.push!("{head}{said[i].text.trim()}\n") } else if before.find((one) { one.starts_with(head) }) is Some(i) { out.push!(before[i]) }
-    }
-    out
-}
-
-test "accepting keeps what a case without an answer said before" {
-    refused := (name: str) -> cases.Case { cases.Case("w", name, [], refused = Some(cases.Refused("a.b"))) }
-    written := [refused("one"), refused("two"), refused("three"), cases.Case("w", "gone", [])]
-    before := _pieces(&"=== w: one\nold\n\n=== w: two\nslow\n\n=== w: gone\nx\n")
-    _recorded(&written, &[(name = "w: one", text = "new")], &before) == ["=== w: one\nnew\n", "=== w: two\nslow\n"]
-}
-test "codes and cases go together" {
-    one := cases.Case("w", "one", [], refused = Some(cases.Refused("a.b")))
-    _unlisted(&[one.copy()], &["a.b", "memory", "memory.place", "machine.level"]) == []
-    _unlisted(&[one.copy()], &["a.b", "c.d", "memory", "memory.place", "machine.level"]) == ["spec: c.d has no case"]
-    _unlisted(&[one.copy()], &["memory", "memory.place", "machine.level"]) == ["suite: a.b is not in the spec"]
-}
 test "a file of the suite that holds no cases is a mistake" {
     read := (name: str, text: str) -> str { _written(&testing.dir([(name, text)])) is { Ok(all) => "{all.len()}", Err(error) => error.str() } }
-    read(_said, "") == "0"
+    read(said.path, "") == "0"
     read("tests/suite/a.test", "=== one\n>> 1\n= 1\n") == "1"
     read("tests/suite/a.tests", "=== one\n>> 1\n= 1\n") == "tests/suite/a.tests is no .test"
     read("tests/suite/a.test", "") == "a: there is no case in it"

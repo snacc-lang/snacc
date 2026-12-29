@@ -1,0 +1,165 @@
+use cases
+use families
+use judge
+use levels
+use report
+use rules
+use spec
+use std.fs
+use std.lists
+use std.maps
+use std.numbers
+use std.strings
+use together
+use whole
+
+// The work of a run, in pieces that do not need each other.
+
+// Everything, what has a word in its name, or a list of names.
+Wanted := (part: str, names: Option(maps.Set(str))) {
+    has := (&self, name: &str) -> bool { name.has(self.part) and (&self.names is { Some(all) => all.has(name), None => True }) }
+}
+// Looks at files, not at programs.
+Sweep := (name: str, wrong: (&fs.Dir, &List(cases.Case)) -> Result(List(str)))
+_sweeps := [
+    Sweep("rules: conventions", (dir, _) { rules.broken(dir) })
+    Sweep("rules: every code has a case", (dir, written) { Ok(unlisted(written, &spec.codes(dir)?)) })
+]
+Job := Case(one: cases.Case, by: List(List(str))) | Together(all: List(cases.Case), way: List(str)) | Seeds(family: families.Seeded, from: int) | Example(spec.Example) | Whole(whole.Check) | Sweeps(Sweep)
+// What a job found out. `names` are its cases, and `again` those to judge again: all of a program with a failure, since it may need the others.
+// `said` is what each refusal says, and `time` how long it took.
+Found := (names: List(str), again: List(str), failures: List(report.Failure), said: List((name: str, text: str)), programs: int, checks: int, time: int) {
+    add! := (&var self, other: &Found) {
+        self.names.extend!(&other.names), self.failures.extend!(&other.failures), self.said.extend!(&other.said), self.again.extend!(&other.again)
+        self.programs += other.programs, self.checks += other.checks
+    }
+    _judged! := (&var self, name: str, checks: int) { self.names.push!(name), self.programs += 1, self.checks += checks }
+    _noted! := (&var self, name: str, done: Result((), str)) { if done is Err(what) { self.failures.push!(report.Failure(name, what)) } }
+}
+name := (c: &cases.Case) -> str { "{c.where}: {c.name}" }
+
+all := (sys: &System, by: &judge.Judge, written: &List(cases.Case), wanted: &Wanted) -> Result(List(Job)) {
+    var out: List(Job) = []
+    // The long ones first, so that none is left at the end.
+    for one in whole.checks { if wanted.has("whole: {one.name}") { out.push!(Whole(one)) } }
+    for one in _sweeps { if wanted.has(one.name) { out.push!(Sweeps(one)) } }
+    for way in judge.ways { for some in _grouped(written, wanted) { out.push!(Together(some, way.copy())) } }
+    lanes := written.filter((one) { one.where == levels.about })
+    higher := { lanes.any((one) { wanted.has(name(one)) }) => levels.ways(by), [] }
+    for way in &higher { for some in _grouped(&lanes, wanted) { out.push!(Together(some, way.copy())) } }
+    for one in written {
+        if together.fits(one) or not wanted.has(name(one)) { continue }
+        var ways := judge.ways.copy()
+        if one.where == levels.about { ways.extend!(&higher) }
+        out.push!(Case(one.copy(), ways))
+    }
+    // Those of a family are many of one sort, so the ways take turns.
+    listed := families.listed()
+    for some in _grouped(&listed, wanted) { out.push!(Together(some, judge.ways[out.len() % judge.ways.len()].copy())) }
+    for one in &listed { if not together.fits(one) and wanted.has(name(one)) { out.push!(Case(one.copy(), [judge.ways[out.len() % judge.ways.len()].copy()])) } }
+    for family in families.seeded { for i in 0..(family.seeds + together.most - 1) / together.most { out.push!(Seeds(family, i * together.most)) } }
+    for one in spec.examples(&sys.fs)? { if wanted.has("spec: {one.at}") { out.push!(Example(one)) } }
+    Ok(out)
+}
+// Those that fit into a program with others, in lists that are one program each.
+_grouped := (all: &List(cases.Case), wanted: &Wanted) -> List(List(cases.Case)) {
+    var out: List(List(cases.Case)) = []
+    var some: List(cases.Case) = []
+    for one in all {
+        if not together.fits(one) or not wanted.has(name(one)) { continue }
+        some.push!(one.copy())
+        if some.len() == together.most { out.push!(some), some = [] }
+    }
+    if some.len() > 0 { out.push!(some) }
+    out
+}
+
+// Who judges. `slow` has time for what takes long, and `said` is what the compiler said before.
+Bench := (sys: &System, by: judge.Judge, slow: judge.Judge, said: str, written: List(cases.Case), wanted: Wanted) {
+    judge := (&self, job: &Job) -> Found {
+        began := self.sys.clock.steady()
+        var out := Found([], [], [], [], 0, 0, 0)
+        job is {
+            Case(c, ways) => self._one(c, ways, &var out)
+            Together(some, way) => self._some(some, way, &var out)
+            Seeds(family, from) => self._seeds(family, from, &var out)
+            Example(one) => { out._judged!("spec: {one.at}", 1), out._noted!("spec: {one.at}", one.judge(&self.by, self.said)) }
+            Whole(one) => { check := one.judge, out._judged!("whole: {one.name}", 1), out._noted!("whole: {one.name}", check(&self.slow)) }
+            Sweeps(one) => {
+                out._judged!(one.name, 1)
+                find := one.wrong
+                find(&self.sys.fs, &self.written) is {
+                    Ok(all) => if all.len() > 0 { out._noted!(one.name, Err(all.join("\n"))) }
+                    Err(error) => out._noted!(one.name, Err("{error}"))
+                }
+            }
+        }
+        if out.failures.len() > 0 { out.again = out.names.copy() }
+        out.time = self.sys.clock.steady() - began
+        out
+    }
+    // The names of all cases in these.
+    names := (&self, all: &List(Job)) -> List(str) {
+        var out: maps.Set(str) = maps.Set.new()
+        for job in all {
+            job is {
+                Case(c, _) => out.push!(name(c))
+                Together(some, _) => for c in some { out.push!(name(c)) }
+                Seeds(family, from) => for c in &self._made(family, from) { out.push!(name(c)) }
+                Example(one) => out.push!("spec: {one.at}")
+                Whole(one) => out.push!("whole: {one.name}")
+                Sweeps(one) => out.push!(one.name.copy())
+            }
+        }
+        out.items().copy()
+    }
+    _made := (&self, family: &families.Seeded, from: int) -> List(cases.Case) {
+        make := family.one
+        var out: List(cases.Case) = []
+        for seed in from..numbers.min(from + together.most, family.seeds) { if make(seed) is Some(c) and self.wanted.has(name(&c)) { out.push!(c) } }
+        out
+    }
+    _seeds := (&self, family: &families.Seeded, from: int, out: &var Found) {
+        way := &judge.ways[(from / together.most) % judge.ways.len()]
+        var some: List(cases.Case) = []
+        for c in &self._made(family, from) { if together.fits(c) { some.push!(c.copy()) } else { self._one(c, &[way.copy()], &var out) } }
+        if some.len() > 0 { self._some(&some, way, &var out) }
+    }
+    _one := (&self, c: &cases.Case, ways: &List(List(str)), out: &var Found) {
+        out._judged!(name(c), { c.asks.len() > 0 => c.asks.len(), 1 })
+        self.by.case(c, ways.copy()) is {
+            Ok(text) => { if text != "" { out.said.push!((name = name(c), text = text)) } }
+            Err(what) => out._noted!(name(c), Err(what))
+        }
+    }
+    _some := (&self, some: &List(cases.Case), way: &List(str), out: &var Found) {
+        for c in some { out._judged!(name(c), c.asks.len()) }
+        for one in together.judged(&self.by, &self.slow, some, way) { out._noted!(one.name, Err(one.what)) }
+    }
+}
+// Every code that the spec lists needs a case, and no case may use one that it does not list.
+unlisted := (written: &List(cases.Case), listed: &List(str)) -> List(str) {
+    var used: List(str) = []
+    for c in written {
+        if c.refused is Some(how) { used.push!(how.code) }
+        for one in &c.asks { if one.answer is cases.Panics(code, _) { used.push!(code) } }
+    }
+    var out: List(str) = []
+    // These are checks of their own, in `whole.sn`.
+    used.extend!(&["memory", "memory.place", "machine.level"])
+    for one in listed { if not used.has(one) { out.push!("spec: {one} has no case") } }
+    for one in &used { if not listed.has(one) { out.push!("suite: {one} is not in the spec") } }
+    out
+}
+
+test "codes and cases go together" {
+    one := cases.Case("w", "one", [], refused = Some(cases.Refused("a.b")))
+    unlisted(&[one.copy()], &["a.b", "memory", "memory.place", "machine.level"]) == []
+    unlisted(&[one.copy()], &["a.b", "c.d", "memory", "memory.place", "machine.level"]) == ["spec: c.d has no case"]
+    unlisted(&[one.copy()], &["memory", "memory.place", "machine.level"]) == ["suite: a.b is not in the spec"]
+}
+test "what is wanted" {
+    Wanted("", None).has("a: b") and Wanted("b", None).has("a: b") and not Wanted("c", None).has("a: b")
+    some := Wanted("", Some(maps.Set.from(&["a: b"])))
+    some.has("a: b") and not some.has("a: bc")
+}
