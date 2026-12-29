@@ -54,7 +54,7 @@ greet someone far away
 A `Result` that nobody looks at is refused. `_ = f()` drops it on purpose.
 
 ## `main`
-`main` gives nothing, an `int` as the exit code, or a `Result` without a value. When that is an error, it is written to the standard error output after `error: `, and the exit code is 1.
+`main` gives nothing, an `int` from 0 to 255 as the exit code, where any other panics, or a `Result` without a value. When that is an error, it is written to the standard error output after `error: `, and the exit code is 1.
 
 ```
 load := () -> Result(str, str) { Err("no such file") }
