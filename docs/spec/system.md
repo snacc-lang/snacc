@@ -120,6 +120,8 @@ ask := (host: &net.Host, what: str) -> Result(str) {
 
 A `Program` is the right to start that one. What a program starts never outlives it: a `Running` that nobody has any more is ended, and so is every one when the program itself ends.
 
+`process.machine` is the machine that the program was made for, as `uname -m` says it: `x86_64` or `aarch64`.
+
 ## std.time
 `Clock` has `now()` since the start of 1970, `steady()`, which never goes back, and `sleep(nanoseconds)`. Time is an `int` of nanoseconds: `2 * time.second`, and `microsecond`, `millisecond`, `minute`, `hour`.
 
