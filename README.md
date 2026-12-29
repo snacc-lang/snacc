@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-A small language and its compiler, for Linux on x86-64 and 64-bit ARM. The compiler is written in snacc, compiles itself in about a second and fits in about 1 MB (the library is in there as source, and about 100 of them are there to explain what went wrong, yours or its own). No libc, no linker, no runtime to install. A hello world is about 7 KB.
+A small language and its compiler, for Linux on x86-64 and 64-bit ARM. The compiler is written in snacc, compiles itself in about a second and fits in about 1.5 MB (the library is in there as source, and about 100 of them are there to explain what went wrong, yours or its own). No libc, no linker, no runtime to install. A hello world is about 8 KB.
 
 ```
 main := (sys: System) {
@@ -27,8 +27,10 @@ snacc run hello
 
 It's one file. The standard library is in there too (as source), so there's nothing else to install.
 
+`snacc add NAME URL` gets a package with git and writes its commit and hash into your `package.sn`. There's no registry, and only `add` and `fetch` ever touch the network. More in [packages](docs/spec/packages.md).
+
 ## The language
 
 The spec is in [`docs/spec`](docs/spec/README.md). It's short, start with [philosophy](docs/spec/philosophy.md). [library](docs/spec/library.md) lists everything that is there before you write anything, [std](docs/spec/std.md) what you can ask for. There are bigger programs in `bench/`, and the compiler itself is in `compiler/`.
 
-It's young. The language still changes, and there is no package manager, no macOS and no Windows.
+It's young. The language still changes, and there is no macOS and no Windows.
