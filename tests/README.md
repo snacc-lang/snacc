@@ -7,7 +7,7 @@
 | `snacc run tests matches` | only what has that word in its name |
 | `snacc run tests --accept` | everything, and takes what refusals say now into `suite/said.txt` |
 
-Programs run with a runtime that checks sizes, spoils memory that was given back and never uses it again, and counts what is still alive (`guard.txt`). One that is written by hand is made twice, as always and with `--no-inline`, and those of a family take turns. The compiler checks its own middle form after every pass while it does that (`--verify`). So a leak, a wrong free and a use after free are all found, in every case. The suite starts as many copies of itself as there are cores, or `--jobs N`, and each judges its share. A program gets 1 GB and 5 s, and a copy gives up after 25 wrong things.
+Programs run with a runtime that checks sizes, spoils memory that was given back and never uses it again, and counts what is still alive (`guard.txt`). One that is written by hand is made twice, as always and with `--no-inline`. Of those that the suite makes itself, every other one is made with `--no-inline`. The compiler checks its own middle form after every pass while it does that (`--verify`). So a leak, a wrong free and a use after free are all found, in every case. The suite starts as many copies of itself as there are cores, or `--jobs N`, and each judges its share. A program gets 1 GB and 5 s, and a copy gives up after 25 wrong things.
 
 - `suite/*.test` are written by hand, one file per part of the spec. `misses.test` holds what broken compilers showed that nobody was watching.
 - `families/` makes the cases that are too many to write. A family works out every answer itself and never asks the compiler that is judged.

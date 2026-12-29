@@ -21,6 +21,17 @@ wide := () -> str { page("snacc", width = 120) }
 
 The default is worked out anew for each call that needs it, as if it were a function of its file. So it does not know the other parameters. A function written in a block has none, since it is a value like any other.
 
+## Where the types are known
+A function that goes where a function of a known type is wanted can leave out its types: those of its parameters, and what it gives.
+
+```
+use std.lists
+above := (xs: &List(int), limit: int) -> List(int) { xs.filter((x) { x > limit }) }
+total := (xs: &List(int)) -> int { xs.fold(0, (sum, x) { sum + x }) }
+```
+
+`filter` wants a `(&int) -> bool` here, so that is what this one is. Some can be written and others left out. A function with a name says all of them, since its first line is what others read.
+
 A variant or a record with fields can stand where a function is wanted: `names.map(Some)`.
 
 ## The dot
@@ -34,11 +45,11 @@ A name in a block can be the same as one outside of all functions, and hides it 
 A function written in a block can read the names around it. It holds references to them, so it follows the rules for [references](references.md). To change something, it needs a `&var` parameter.
 
 ```
-above := (xs: &List(int), limit: int) -> int { count_if(xs, (x: int) -> bool { x > limit }) }
+above := (xs: &List(int), limit: int) -> int { count_if(xs, (x) { x > limit }) }
 
 count_if := (xs: &List(int), keep: (int) -> bool) -> int {
     var n := 0
-    for x in xs { if keep(x) { n = n + 1 } }
+    for x in xs { if keep(x) { n += 1 } }
     n
 }
 ```

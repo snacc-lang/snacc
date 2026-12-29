@@ -50,4 +50,6 @@ vim.api.nvim_create_autocmd('FileType', { pattern = 'snacc', callback = function
 `editors/textmate/snacc.tmLanguage.json` is for what reads TextMate grammars, like VS Code. It knows words, strings, numbers, comments and calls.
 
 ## Others
-Start `snacc lsp` for files that end with `.sn`. What a program needs instead of an editor is `snacc check --json`: nothing and 0 when all is right, else one object a line for each mistake, or for each thing that is unused, and 1. `level` says which of the two it is. With `--open` the input is a JSON object from paths to texts, which go before the files of the directory. `snacc query names --json` says what each name stands for, one object a line, and `snacc query complete --at main.sn:3:9 --json` what can stand there. Both take the same options.
+Start `snacc lsp` for files that end with `.sn`.
+
+A program that is no editor asks `snacc check --json`. It says nothing and ends with 0 when all is right. Else it ends with 1 and says one object a line for each mistake, or for each thing that is unused. `level` says which of the two it is. With `--open` the input is a JSON object from paths to texts, which go before the files of the directory. `snacc query names --json` says what each name stands for, one object a line, and `snacc query complete --at main.sn:3:9 --json` what can stand there. Both take the same options.

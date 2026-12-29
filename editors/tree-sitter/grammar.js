@@ -27,7 +27,6 @@ module.exports = grammar({
     [$.parameters, $.tuple_type],
     [$.tuple, $.tuple_type],
     [$._value, $.parameter, $._type],
-    [$._value, $.tuple_type],
     [$.binding, $.shape],
     [$._value, $._type],
     [$._path, $._value, $.variant],
@@ -39,6 +38,9 @@ module.exports = grammar({
     // `()` begins a function, or is the empty tuple.
     [$.tuple, $.parameters],
     [$._value, $.parameter],
+    [$._value, $.parameter, $.tuple_type],
+    [$._path, $._value, $.parameter],
+    [$.parameter],
   ],
   rules: {
     file: $ => many($, $._item),
@@ -127,7 +129,7 @@ module.exports = grammar({
     parameters: $ => seq('(', many($, $.parameter), ')'),
     parameter: $ => choice(
       seq(optional(seq('&', optional('var'))), $.self),
-      seq(field('name', choice($.name, $.self, $.blank)), ':', field('type', $._type), optional(seq('=', field('default', $._value)))),
+      seq(field('name', choice($.name, $.self, $.blank)), optional(seq(':', field('type', $._type), optional(seq('=', field('default', $._value)))))),
     ),
     content: $ => seq('use', $.string),
 

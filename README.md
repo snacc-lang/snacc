@@ -5,12 +5,12 @@
   </picture>
 </h1>
 
-A small language and its compiler, for Linux on x86-64 and 64-bit ARM. The compiler is written in snacc, compiles itself in about a second and fits in a bit under 2 MB (the library is in there as source, and about 100 of them are there to explain what went wrong, yours or its own). No libc, no linker, no runtime to install. A hello world is about 8 KB.
+A small language and its compiler, for Linux on x86-64 and 64-bit ARM. The compiler is written in snacc, compiles itself in about a second and fits in a bit under 2 MB (the library is in there as source, and about 100 KB of it all are there to explain what went wrong, yours or its own). No libc, no linker, no runtime to install. A hello world is about 8 KB.
 
 ```
 main := (sys: System) {
     var total := 0
-    for n in 1..11 { total = total + n * n }
+    for n in 1..11 { total += n * n }
     sys.stdout.print("the squares add up to {total}\n")
 }
 ```

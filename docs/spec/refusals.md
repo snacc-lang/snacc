@@ -124,7 +124,7 @@ A running program can panic. It never carries on with a wrong answer.
 | `number.shift` | a shift is below 0, or as wide as the integer or wider |
 | `index.bounds` | an item or part is outside the list or string |
 | `variant.other` | `value.@f` is a field of another variant than the value is |
-| `panic` | the program called `panic` |
+| `panic` | the program called `panic`. What it says then has no code, only the cases of the suite write this one |
 | `memory` | there is no memory left |
 | `memory.place` | a place was used where there is no memory, which only a mistake in the compiler or in `core` can do |
 | `stack` | there are too many calls inside each other: together they took more than 1 GB |

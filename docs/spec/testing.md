@@ -19,12 +19,12 @@ A test is read and checked in every build and adds nothing to the program. It is
 ## Assertions
 In a test, **a line that is a `bool` is an assertion: it has to be `True`**. That holds for the lines of the test itself and of the blocks of `if`, `for` and `while` lines in it, however deep. A line of a function or of a block of arms written in a test is not one. Anywhere else, and for every other type, an unused value stays refused as `line.unused`.
 
-There is no `return` in a test, since there is no function to return from, and `?` is refused, since there is nobody to pass the failure to.
+There is no `return` in a test, since there is no function to return from. A `?` that meets a `None` or an `Err` ends the test, which failed then, and its run says what it met.
 
 ## Running
 Each test runs in a process of its own, one after the other: the tests of `main.sn` first, then those of the other files. When all hold, one line says how many passed and failed, and the exit code is 0. Each test that failed says its file and name and then why, and the exit code is 1. `snacc test --only size` runs those whose name contains that.
 
-A test fails when an assertion does not hold, when it panics, and when it ends the process itself. What a panic says is passed on.
+A test fails when an assertion does not hold, when a `?` in it meets a failure, when it panics, and when it ends the process itself. What a panic says is passed on.
 
 ## An assertion that does not hold
 This test
@@ -51,6 +51,8 @@ main.sn:3:5: assertion failed
 | `not x` | what `x` says as an assertion that holds, turned around: the sides, the value, or that it is `True` |
 | `x is pattern` | what `x` is |
 | anything else | nothing more |
+
+A `?` that has no value to go on with says that, and what stood there: `half(3) is Err(3 is odd)`.
 
 A side is left out when its source already says it, as `3` or `[1, 2]`.
 

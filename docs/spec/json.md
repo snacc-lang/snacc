@@ -18,7 +18,6 @@ done := (src: str) -> Result(str) {
 |---|---|
 | `parse(src: str, depth: int = 128)` | `Result(T, json.Error)`, where `T` is what is expected. `depth` is how far lists and objects may stand in each other |
 | `print(value: &T, indent: int = 0)` | `Result(str, json.Unsaid)`, on one line without an indent. A NaN, an infinity and a string that is not UTF-8 are an error with the way to them, `[0].title: this string is not UTF-8` |
-
 | `value(of: &T)` | `Result(json.Value, json.Unsaid)`, what `print` would write, as a value |
 | `from(value: &json.Value)` | `Result(T, json.Error)`, for a value whose type only shows on the way: `kind` first, then the rest |
 

@@ -106,7 +106,7 @@ atom        = number | character | string | "use" string | name | Name | tuple |
 tuple       = "(" ((name "=")? expr | for),* ")"
 list        = "[" expr,* "]"
 function    = params ("->" type)? block
-params      = "(" ("&"? "var"? "self" | name ":" type ("=" expr)?),* ")"
+params      = "(" ("&"? "var"? "self" | name (":" type ("=" expr)?)?),* ")"
 
 pattern     = one ("|" one)*
 one         = name | "_" | "-"? number | character | string | (name ".")* (Name ".")? Name patterns? | patterns

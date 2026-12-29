@@ -76,4 +76,4 @@ Only `main` gets the one `System`. Nobody can make or copy one. Everything outsi
 | `clock`, `random` | time, and what nobody can know before | [std.time](system.md#stdtime), [std.random](system.md#stdrandom) |
 | `process`, `env` | other programs, and the settings of the shell | [std.process](system.md#stdprocess) |
 
-`args() -> List(str)` is what follows the name of the program where it was started, `name() -> str` that name without its directory, and `cwd() -> Result(str, io.Error)` the directory where that was, from the root.
+`sys.args()` is a `List(str)` with what follows the name of the program where it was started. `sys.name()` is that name without its directory. `sys.cwd()` is a `Result(str, io.Error)`: the directory where that was, from the root.
