@@ -18,7 +18,7 @@ Programs run with a runtime that checks sizes, spoils memory that was given back
 - `whole/` and `whole.sn` are checks that no single case shows, like the compiler compiling itself.
 - `whole/grammar.sn` needs `tree-sitter` (`cargo binstall tree-sitter-cli`).
 - `levels.sn` builds the cases of `lanes.test` for every level that this CPU has, and runs programs on emulated CPUs that lack their level. It needs `qemu-x86_64`.
-- `spec.sn` tries every example of the spec, and runs those marked `test`.
+- `spec.sn` tries every example of the spec and the tour, runs those marked `test`, and compares what a program prints with the `output` below it.
 - `rules.sn` has the rules of `docs/conventions.md` that a program can check, each with a page that breaks it.
 - `suite/said.txt` holds what each refusal says, word for word.
 - Every code in `docs/spec/refusals.md` must have a case written by hand, or the suite fails.

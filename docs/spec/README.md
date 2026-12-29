@@ -1,6 +1,6 @@
 # The snacc language
 
-How it is used from a shell is in [commands](../commands.md). The compiler in `compiler/` is written in it and compiles itself.
+The [tour](../tour.md) is the way in. How it is used from a shell is in [commands](../commands.md). The compiler in `compiler/` is written in it and compiles itself.
 
 | File | Answers |
 |---|---|
