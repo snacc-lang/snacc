@@ -1,0 +1,68 @@
+# std.fs
+
+A function that asks for a `&fs.Reader` or a `&fs.Writer` takes the files of `std.testing` too.
+
+```test
+use std.fs
+use std.lists
+use std.testing
+
+test "files" {
+    dir := testing.dir([("a.txt", "one\n"), ("src/main.sn", "")])
+    fs.read_str(&dir, "a.txt")? == "one\n"
+    dir.read("a.txt")?.len() == 4
+    dir.has("a.txt") and not dir.has("b.txt")
+    dir.write("b.txt", &"two".bytes())?
+    fs.write_str(&dir, "b.txt", "three")?
+    dir.write_atomic("b.txt", &"four".bytes())?
+    dir.stat("b.txt")?.size == 4
+    dir.rename("b.txt", "c.txt")?
+    dir.remove("c.txt")?
+    not dir.has("c.txt")
+}
+test "directories" {
+    dir := testing.dir([("src/main.sn", "")])
+    fs.make_dirs(&dir, "docs/spec")?
+    dir.make_dir("tests")?
+    dir.list(".")?.map((one) { one.name.copy() }) == ["docs", "src", "tests"]
+    fs.walk(&dir, "src")? == ["main.sn"]
+    dir.dir("src")?.has("main.sn")
+}
+```
+
+Links, modes and open files are only there on a real system.
+
+```
+use std.fs
+use std.io
+use std.lists
+use std.strings
+
+main := (sys: System) -> Result((), io.Error) {
+    temp := sys.fs.temp_dir("/tmp")?
+    dir := &temp.dir
+    file := dir.open("log.txt", fs.New)?
+    file.write(&"one\ntwo\n".bytes())?
+    file.sync()?
+    file.set_mode(fs.mode(6, 0, 0))?
+    back := dir.open("log.txt")?
+    back.seek(4)?
+    sys.stdout.print("{file.path()}: {back.len()?} bytes, then {str.from(&back.read(100)?).trim()}\n")
+    file.set_executable()?
+    dir.copy("log.txt", "copy.txt")?
+    sys.stdout.print("{dir.stat("copy.txt")?.mode == dir.stat("log.txt")?.mode}\n")
+    dir.symlink("link", "copy.txt")?
+    sys.stdout.print("{dir.read_link("link")?}\n")
+    dir.make_dir("old")?
+    fs.write_str(dir, "old/a.txt", "")?
+    dir.remove_all("old")?
+    sys.stdout.print("{dir.list(".")?.map((one) { one.name.copy() })}\n")
+    Ok(())
+}
+```
+```output
+log.txt: 8 bytes, then two
+True
+copy.txt
+["copy.txt", "link", "log.txt"]
+```
