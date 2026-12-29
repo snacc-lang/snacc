@@ -7,7 +7,7 @@ Adds functions to `str`. A place and a length are counted in bytes, except where
 
 | Function | Gives |
 |---|---|
-| `starts_with(with: &str)`, `ends_with(with: &str)`, `has(what: &str)` | `bool` |
+| `starts_with(with: &str, at: int = 0)`, `ends_with(with: &str)`, `has(what: &str)` | `bool`. `at` is another place than the start |
 | `find(what: &str, from: int = 0)`, `find_last(what: &str)` | `Option(int)`, the first place from `from` on, and the last. `from` outside of the string panics |
 | `count(what: &str)` | `int`, how often it stands there, none of them in another |
 | `after(start: &str)`, `before(end: &str)` | `Option(str)`, the rest when it starts, or ends, with that |
@@ -15,14 +15,15 @@ Adds functions to `str`. A place and a length are counted in bytes, except where
 | `replace(what: &str, with: &str)` | `str` with every one of them replaced |
 | `split(at: u8)`, `split_by(between: &str)` | `List(str)`, one more than there are marks |
 | `words()`, `lines()` | `List(str)`, what stands between blanks, and between line ends |
+| `char(at: int)` | `Option(str)`, the character that starts there |
 | `chars()` | `List(str)`, its characters; a byte that is not UTF-8 is one of its own |
 | `lower()`, `upper()` | `str` with the letters from A to Z as small ones, or large ones |
 | `trim()`, `trim_start()`, `trim_end()` | `str` without spaces, tabs and line ends around it, or on one side |
-| `pad_start(width: int, with: str = " ")`, `pad_end(width, with)` | `str` that is at least so many characters wide. A longer `with` is cut where it is wide enough |
-| `repeat(times: int)` | `str` |
+| `pad_start(width: int, with: str = " ")`, `pad_end(width, with)` | `str` that is at least so many characters wide. A longer `with` is cut where it is wide enough, and an empty one panics when there is something to fill |
+| `repeat(times: int)` | `str`, an empty one for 0 or less |
 | `is_utf8()` | `bool`: a string can hold any bytes |
 | `distance(other: &str)` | `int`, how many characters have to change |
-| `nearest(of: &List(str))` | `Option(str)`, the one that was probably meant, and the first of several that are as close |
+| `nearest(of: &List(str))` | `Option(str)`, the one that was probably meant: at most one character in three differs, and the first of several that are as close |
 
 and `join(between: &str) -> str` to `List(str)`. A `u8` gets `is_digit()`, `is_letter()` and `is_blank()`, which know ASCII only, and `is_in(of: &str)` for whether it is one of these bytes: `c.is_in("+-.eE")`.
 

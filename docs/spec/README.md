@@ -1,6 +1,6 @@
 # The snacc language
 
-The compiler in `compiler/` is written in it and compiles itself.
+How it is used from a shell is in [commands](../commands.md). The compiler in `compiler/` is written in it and compiles itself.
 
 | File | Answers |
 |---|---|

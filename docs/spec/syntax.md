@@ -5,7 +5,7 @@
 - A **lower case** name, with `_` between words, is a value, a variable, a function, a field or a file: `token_count`. Constants are no exception. The scalars and strings are lower case too: `int`, `u8`, `bool`, `str`.
 - A name ending in **`!`** is a method that changes the thing left of its dot. The `!` is part of the name.
 - A leading `_` keeps a definition private to its file. `_` alone means "not needed".
-- Two names in one function cannot be the same, and neither can two of one file. A name in a function can be the same as one outside, which it then hides.
+- Two names in one function cannot be the same, and neither can two of one file. A name in a function can be the same as one outside of all functions, which it then hides.
 
 Casing is checked by the compiler.
 

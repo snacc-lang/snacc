@@ -52,7 +52,7 @@ main.sn:3:5: assertion failed
 | `x is pattern` | what `x` is |
 | anything else | nothing more |
 
-A `?` that has no value to go on with says that, and what stood there: `half(3) is Err(3 is odd)`.
+A `?` that has no value to go on with says that, and what stood there: `half(3) is Err("3 is odd")`.
 
 A side is left out when its source already says it, as `3` or `[1, 2]`.
 

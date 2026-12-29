@@ -46,6 +46,6 @@ See [packages](packages.md): a directory with a `package.sn`, which says what ot
 | `core` | memory and a system | what every file can see, see [library](library.md) |
 | `std` | nothing | what anybody could have written, see [std](std.md) |
 
-Both come with the compiler. `use std.strings` brings one file of `std`, and only what is used goes into the program. `std` is always the library: a file of the program at `std/strings.sn` is never looked at, so nothing can take the place of what other files trust. To change the library, copy it and name the copy: `snacc build --library DIR`, with a `core.sn`, a `core` and a `std` in it.
+Both come with the compiler. `use std.strings` brings one file of `std`, and only what is used goes into the program. `std` is always the library: a file of the program at `std/strings.sn` is never looked at, so nothing can take the place of what other files trust. To change the library, write it out and name the copy: `snacc util library DIR`, then `snacc build --library DIR`, with a `core.sn`, a `core` and a `std` in it.
 
 A file whose name starts with `_` is only for the files of its own directory. In `std` these are the ones that have `raw`, the way to the machine. Everything else in `std` is ordinary snacc.

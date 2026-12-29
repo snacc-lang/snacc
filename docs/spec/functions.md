@@ -30,7 +30,7 @@ above := (xs: &List(int), limit: int) -> List(int) { xs.filter((x) { x > limit }
 total := (xs: &List(int)) -> int { xs.fold(0, (sum, x) { sum + x }) }
 ```
 
-`filter` wants a `(&int) -> bool` here, so that is what this one is. Some can be written and others left out. A function with a name says all of them, since its first line is what others read.
+`filter` wants a `(&int) -> bool` here, so that is what this one is. Some can be written and others left out. A function with a name says all of them, since its first line is what others read. Arguments are read from left to right, so a function that takes another one and a value that says its type has the function last.
 
 A variant or a record with fields can stand where a function is wanted: `names.map(Some)`.
 

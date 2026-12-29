@@ -60,7 +60,7 @@ total(T: Integer) := (all: &List(T)) -> T {
 }
 ```
 
-`Float` does the same for floats, and `Number` takes both, with what both have: `+ - * /`, comparing and literals.
+`Float` does the same for `f32` and `f64`, so also with their operators and literals only, and `Number` takes both, with what both have: `+ - * /`, comparing and literals.
 
 An interface can have type parameters, and a bound fills them in: `Source(int)` gives numbers. A bound can also speak of the type parameters that stand before it. Then the call finds them out:
 

@@ -91,7 +91,9 @@ point := (x = 3, y = 4)
 sum := point.x + point.y
 ```
 
-Its type looks the same: `(int, int)`, `(x: int, y: int)`. The order is part of the type: `(y: int, x: int)` is another one. The empty tuple `()` means "nothing to say".
+Its type looks the same: `(int, int)`, `(x: int, y: int)`. The order is part of the type: `(y: int, x: int)` is another one. The empty tuple `()` means "nothing to say". `(int)` is `int`, as `(1)` is `1`.
+
+When everything in a tuple has an order, the tuple has one: the first part that differs says it, so `(1, "b") < (2, "a")`. That sorts by several things at once: `words.sorted_on((w) { (-w.count, w.text) })`.
 
 ## Equality
 `==` compares contents, also through references. It works for every type that holds no functions and no `any`. A type parameter says so with a bound: `same(T: Eq)`. `bits.hash(&a)` gives one `int` for such a value, the same for two that are equal. It is no secret and may differ from one version to the next.
