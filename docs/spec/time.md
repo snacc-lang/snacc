@@ -8,6 +8,7 @@ Who may ask for the time has a `&time.Clock`, see [system](system.md). What come
 | Function | Gives |
 |---|---|
 | `time.print(nanoseconds)` | `str` for people: `1h30m`, `2.5s`, `40ms` |
+| `time.brief(nanoseconds)` | the same with nothing below a tenth of a second, or below a millisecond when it is shorter |
 | `time.parse(text)` | `Option(int)`, what `print` gives or any row of numbers with a unit each. A part of a nanosecond is `None` |
 | `time.Stopwatch.new(&clock)` | one with `elapsed()`, and `lap!()`, which gives the same and starts again |
 | `time.Deadline.new(&clock, after)` | one with `left()`, which is 0 at the end, and `has_passed()`. `int.max()` never comes |
