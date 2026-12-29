@@ -34,7 +34,7 @@ A function of a type that takes `&var self` ends in `!`.
 - **What is copied freely is lent without a mark.** Where a `&` is wanted, `x` stands for `&x`: `line.cut(":")`, `ages.get(name)`, `draw({ on => "yes", name })`. A copy and the value itself look the same to someone who only reads. What moves needs its `&`, so that a reader sees whether a list is lent or given away, and a `&var` is always written out.
 - `&x` is always a reference, and so is what a type says: `r: &int = first(&xs)`.
 - An `Option` of a reference that a call gives is read like the reference: `xs.get(i)` and `ages.get(&name)` give an `Option(int)`, and an `Option(&List(int))` for a list of lists.
-- `=` on a name holding a `&var` changes what it points at.
+- `=` on a name holding a `&var` changes the value it points at. The name points at that value for as long as it lives, so it is no `var`, and `r = &var other` is refused.
 - `&var x` needs `x` to be a `var`, or a `&var` itself.
 - A `&var` used again is borrowed on: until the new one is gone, the old one rests.
 - A `&` can be kept in a name, or in the fields and lists that a name holds, and returned.

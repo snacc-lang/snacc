@@ -69,7 +69,7 @@ module.exports = grammar({
       field('type', choice($.interface, $._type, $.variants)), optional($.members),
     )),
     addition: $ => seq(field('type', $._path), optional($.type_parameters), $.members),
-    _path: $ => seq(repeat(seq(alias($.name, $.module), '.')), choice($.name, $.capital)),
+    _path: $ => seq(repeat(seq(alias($.name, $.module), '.')), choice($.name, seq($.capital, optional(seq('.', $.capital))))),
     type_parameters: $ => seq('(', many($, choice($.type_parameter, $.value_parameter)), ')'),
     type_parameter: $ => seq(field('name', $.capital), optional(seq(':', $.named_type, repeat(seq('+', $.named_type)))), optional(seq('=', field('default', $._type)))),
     value_parameter: $ => seq(field('name', $.name), ':', field('type', $._type), optional(seq('=', field('default', $._type)))),
@@ -144,7 +144,7 @@ module.exports = grammar({
     ways: $ => prec.left(seq($._pattern, repeat1(seq('|', $._pattern)))),
     binding: $ => $.name,
     literal_pattern: $ => choice(seq(optional('-'), $.number), $.character, $.string),
-    shape: $ => prec.right(seq(repeat(seq(alias($.name, $.module), '.')), $.capital, optional($.tuple_pattern))),
+    shape: $ => prec.right(seq(repeat(seq(alias($.name, $.module), '.')), optional(seq(field('type', $.capital), '.')), $.capital, optional($.tuple_pattern))),
     tuple_pattern: $ => seq('(', many($, choice($._pattern, $.ways, $.item_pattern)), ')'),
     item_pattern: $ => seq(field('name', $.name), '=', choice($._pattern, $.ways)),
 

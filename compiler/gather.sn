@@ -1,5 +1,6 @@
 use lexer
 use library
+use packages
 use refusal
 use sign
 use source
@@ -8,6 +9,7 @@ use std.cli
 use std.fs
 use std.io
 use std.json
+use std.lists
 use std.maps
 use std.paths
 use std.strings
@@ -20,8 +22,10 @@ Asked := (
 )
 // Where the files of a program are looked for: all of them came on the input, or they stand in a directory.
 Place := Given | Folder(str)
-// `open` are files that go before those of the directory.
-Where := (program: Place, library: library.Library, open: List(source.Held))
+// `open` are files that go before those of the directory. All that came on the input is there.
+Where := (program: Place, library: library.Library, open: List(source.Held)) {
+    dir := (&self) -> str { self.program is { Folder(dir) => dir.copy(), Given => "" } }
+}
 // How a refusal is said, and whether the input has files that are open somewhere.
 Way := (json: bool = False, open: bool = False)
 
@@ -34,28 +38,36 @@ start := (sys: &System, asked: &Asked, way: Way) -> Result((source.Source, Where
     var out := source.Source(said_to, [], [], source.Look(paint, True, way.json))
     // Core goes first, so that a file of the program hears that a name is taken.
     for one in held.core(&sys.fs).map_err(said)? { out.add!(one.path, one.text, source.Library, held.dir()) }
-    if from == "-" {
-        for one in parts(_input(sys)?) { _hold(&var out, one, "")? }
-        return Ok((out, Where(Given, held, [])))
-    }
+    if from == "-" { return _started(&sys.fs, out, Where(Given, held, parts(_input(sys)?)), "", "main") }
     is_file := from.ends_with(".sn")
     base := { is_file => paths.dir(from), paths.normalize(from) }
     dir := { base == "." => "", base }
-    path := { is_file => from, paths.join(dir, "main.sn") }
-    name := paths.name(path)
-    var open: List(source.Held) = []
-    if way.open { open = _opened(_input(sys)?)? }
-    text := _among(&open, name) is { Some(it) => Ok(it), None => fs.read_str(&sys.fs, path) }
-    text is {
-        Ok(first) => {
-            out.add!(paths.without_ext(name), first, source.Program, dir)
-            // One that is open is part of the program, whether somebody uses it yet or not.
-            for one in &open { if one.path != name { _hold(&var out, one, dir)? } }
-            Ok((out, Where(Folder(dir), held, open)))
-        }
-        Err(fault) and fault.kind == io.NotFound and not is_file => Err("{fault.str()}, and a program starts there")
-        Err(fault) => Err(fault.str())
-    }
+    open := { way.open => _opened(_input(sys)?)?, [] }
+    where := Where(Folder(dir), held, open)
+    if is_file { return _started(&sys.fs, out, where, dir, paths.without_ext(paths.name(from))) }
+    // A directory is a program, or a package.
+    first := { _text(&sys.fs, &where, "", "main.sn").map_err(said)? is None and _text(&sys.fs, &where, "", "{packages.file}.sn").map_err(said)? is Some(_) => packages.file, "main" }
+    _started(&sys.fs, out, where, dir, first)
+}
+_started := (files: &fs.Reader, given: source.Source, where: Where, dir: str, first: str) -> Result((source.Source, Where), str) {
+    var out := given
+    path := "{first}.sn"
+    Some(text) := _text(files, &where, "", path).map_err(said)? else => return Err("{paths.join(dir, path)}: there is no such file, and a program starts there")
+    out.packages = packages.all(&out, &dir, (of: &str) -> Result(Option(str), io.Error) { _text(files, &where, of, "{packages.file}.sn") }).map_err(said)?
+    out.add!(first, text, source.Program, dir)
+    // What the program says of its packages is looked at like the rest of it.
+    if first != packages.file and _text(files, &where, "", "{packages.file}.sn").map_err(said)? is Some(own) { out.add!(packages.file, own, source.Program, dir) }
+    // One that is open is part of the program, whether somebody uses it yet or not.
+    for one in &where.open { if one.path != path and one.path != "{packages.file}.sn" and not _packed(&out, &one.path) { _hold(&var out, one, dir)? } }
+    Ok((out, where))
+}
+// The directory of a package, seen from where the compiler runs.
+below := (dir: &str, of: &str) -> str { of == "" => dir.copy(), paths.normalize(paths.join(dir, of)) }
+// Whether a file stands in the directory of a package. Then it is read when somebody uses it.
+_packed := (files: &source.Source, path: &str) -> bool {
+    // A file that is held as a string stands between quotes.
+    bare := { path.starts_with("\"") => path.slice(1, path.len() - 1), path.copy() }
+    files.packages.any((one: &packages.Package) -> bool { one.name != "" and bare.starts_with("{one.dir}/") })
 }
 said := (error: io.Error) -> str { error.str() }
 _input := (sys: &System) -> Result(str, str) { Ok(str.from(&io.read_all(&sys.stdin).map_err(said)?)) }
@@ -71,62 +83,83 @@ _opened := (input: &str) -> Result(List(source.Held), str) {
     }
     Ok(out)
 }
-_among := (open: &List(source.Held), path: &str) -> Option(str) {
-    for one in open { if one.path == path { return Some(one.text) } }
-    None
-}
 
 // Reads files until every one that is used is there, and gives where the tokens of each start. One that is nowhere is left out, and whoever reads the
 // `use` says so.
 all := (files: &fs.Reader, lexed: &var lexer.Lexer, where: &Where) -> Result(List(int), str) {
-    // What a file asks for is below the directory of the program, also when a link says something else.
-    root := files.dir(where.program is { Folder(dir) and dir != "" => dir, _ => "." }).map_err(said)?
     var starts: List(int) = []
     var i := 0
     while i < lexed.source.files.len() {
         first := lexed.file!(i)
         starts.push!(first)
-        for at in first..lexed.tokens.len() { if lexed.tokens[at].kind == sign.Use { bring(files, &root, lexed, where, i, at + 1) } }
+        for at in first..lexed.tokens.len() { if lexed.tokens[at].kind == sign.Use { bring(files, lexed, where, i, at + 1) } }
         i = i + 1
     }
     Ok(starts)
 }
-bring := (files: &fs.Reader, root: &fs.Reader, lexed: &var lexer.Lexer, where: &Where, file: int, at: int) {
+bring := (files: &fs.Reader, lexed: &var lexer.Lexer, where: &Where, file: int, at: int) {
     kind := lexed.tokens[at].kind
+    span := lexed.tokens[at].span
     if kind == sign.Str and lexed.tokens[at + 1].kind == sign.StrPart {
+        package := lexed.source.files[file].package.copy()
         path := seen_from(lexed.source.files[file].name, lexed.strings[lexed.tokens[at + 1].value])
-        if lexed.source.str(path) is Some(_) or paths.escapes(path) { return }
-        if found(root, lexed, where, path, lexed.tokens[at].span) is Some(text) { lexed.source.held.push!(source.Held(path, text)) }
+        inside := meant(&lexed.source, file, lexed.strings[lexed.tokens[at + 1].value])
+        if lexed.source.str(&inside) is Some(_) or paths.escapes(path) { return }
+        if found(files, lexed, where, &package, path, span) is Some(text) { lexed.source.held.push!(source.Held(inside, text)) }
     } else if kind == sign.Small {
-        var name := lexed.names.str(lexed.tokens[at].value)
+        var path := lexed.names.str(lexed.tokens[at].value)
         var i := at + 1
         while lexed.tokens[i].kind == sign.Dot and lexed.tokens[i + 1].kind == sign.Small {
-            name = "{name}/{lexed.names.str(lexed.tokens[i + 1].value)}"
+            path = "{path}/{lexed.names.str(lexed.tokens[i + 1].value)}"
             i = i + 2
         }
-        if lexed.source.has(name) { return }
+        Ok((package, name)) := lexed.source.seek(file, &path) else => return
+        if package != lexed.source.files[file].package { _apart(files, lexed, where, file, &path, span) }
+        if lexed.source.number(&package, &name) is Some(_) { return }
         // `std` is always the library, so that no file of a program can take the place of one that others trust.
         if name.starts_with("std/") {
             where.library.std(files, name) is {
                 Ok(Some(text)) => lexed.source.add!(name, text, source.Library, where.library.dir())
                 Ok(None) => ()
-                Err(error) => unread(lexed, lexed.tokens[at].span, error)
+                Err(error) => unread(lexed, span, error)
             }
-        } else if found(root, lexed, where, "{name}.sn", lexed.tokens[at].span) is Some(text) { lexed.source.add!(name, text, source.Program, lexed.source.files[file].dir) }
+        } else if found(files, lexed, where, &package, "{name}.sn", span) is Some(text) {
+            dir := below(&where.dir(), &lexed.source.dir(&package))
+            lexed.source.add!(name, text, source.Program, dir, package)
+        }
     }
 }
+// A name means a package or a file of its own package, never one of both by some order.
+_apart := (files: &fs.Reader, lexed: &lexer.Lexer, where: &Where, file: int, path: &str, at: tree.Span) {
+    if path.starts_with("std/") { return }
+    own := &lexed.source.files[file].package
+    if found(files, lexed, where, own, "{path}.sn", at) is Some(_) { lexed.source.refuse(refusal.Refusal("use.both", refusal.Cause(at, "{path} is a package, and {path}.sn a file here", []), [])) }
+}
 unread := (lexed: &lexer.Lexer, at: tree.Span, error: &io.Error) -> Never { lexed.source.refuse(refusal.Refusal("use.unknown", refusal.Cause(at, error.str(), []), [])) }
-// A path that a file names, seen from the directory of the program.
+// The name of a file whose content another one asks for, one for the whole program.
+meant := (files: &source.Source, file: int, path: &str) -> str { source.inside(&files.files[file].package, &seen_from(files.files[file].name, path)) }
+// A path that a file names, seen from the directory of its package.
 seen_from := (file: &str, path: &str) -> str { paths.normalize(paths.join(paths.dir(file), path)) }
-found := (root: &fs.Reader, lexed: &lexer.Lexer, where: &Where, path: &str, at: tree.Span) -> Option(str) {
-    where.program is {
-        Given => None
-        Folder(_) and _among(&where.open, path) is Some(text) => Some(text)
-        Folder(dir) => fs.read_str(root, path) is {
-            Ok(text) => Some(text)
-            Err(fault) and fault.kind == io.NotFound => None
-            Err(fault) => unread(lexed, at, io.Error(paths.join(dir, path), fault.kind))
+found := (files: &fs.Reader, lexed: &lexer.Lexer, where: &Where, package: &str, path: &str, at: tree.Span) -> Option(str) {
+    of := lexed.source.dir(package)
+    _text(files, where, of, path) is { Ok(text) => text, Err(fault) => unread(lexed, at, io.Error(paths.join(below(&where.dir(), &of), path), fault.kind)) }
+}
+// The text of a file of the package in `of`, seen from the program, or None. A file asks only for what is below that directory, also when a link says
+// something else.
+_text := (files: &fs.Reader, where: &Where, of: &str, path: &str) -> Result(Option(str), io.Error) {
+    whole := paths.normalize(paths.join(of, path))
+    // One that is held as a string stands between quotes.
+    for one in &where.open { if one.path == whole or one.path == "\"{whole}\"" { return Ok(Some(one.text)) } }
+    where.program is Given => Ok(None)
+    dir := below(&where.dir(), of)
+    files.dir({ dir == "" => ".", dir }) is {
+        Ok(root) => fs.read_str(&root, path) is {
+            Ok(text) => Ok(Some(text))
+            Err(fault) and fault.kind == io.NotFound => Ok(None)
+            Err(fault) => Err(fault)
         }
+        Err(fault) and fault.kind == io.NotFound => Ok(None)
+        Err(fault) => Err(fault)
     }
 }
 

@@ -11,6 +11,15 @@ first := (source: str) -> Option(reader.Token) { reader.next_token(source, 0) }
 
 Everything in a file is visible to other files of its package, except names starting with `_`. That goes for fields and methods of a type as well: one with a private field is made, and gives that field, only in its own file. A pattern of another file can still pass over it with `_`. Files may use each other in circles.
 
+`name := module.name` in a file is a second name for what stands there. It is the same thing: a function keeps its type parameters and its defaults, and a type brings its variants along.
+
+```parts
+use shapes
+
+Shape := shapes.Shape
+area := shapes.area
+```
+
 ## Other files
 `use` with a string is a value: what stands in that file, as a `str`. It is read when the program is built and stands in it, so nothing is looked for when the program runs.
 
@@ -21,17 +30,7 @@ help := use "help.txt"
 The path starts at the file that says it. `..` leads out of its directory, and never out of the directory of the program, not by a link either. No `{ }` in the file is code, and its bytes stay as they are.
 
 ## Packages
-A package is a directory with a `package.sn`. That file is what others see, and nothing else is:
-
-```parts
-use json.reader
-use json.writer
-
-Token := reader.Token
-write := writer.write
-```
-
-A package names the packages it uses, each pinned by the hash of its content. Building runs no code from a package. Packages cannot use each other in circles.
+See [packages](packages.md): a directory with a `package.sn`, which says what others see and which other packages it uses.
 
 ## Conventions
 - `snacc format` has one layout and no options: 4 spaces for each bracket that is open, one space between words, at most one empty line, none behind a line. Where a line ends is up to whoever writes it. `--check` changes nothing, and says which files are not laid out so.

@@ -8,7 +8,8 @@ The compiler in `compiler/` is written in it and compiles itself.
 | [syntax](syntax.md) | Names, casing, lines, symbols, keywords, operators, grammar |
 | [values](values.md) | Definitions, variables, integers, `str`, lists, tuples |
 | [lanes](lanes.md) | `Simd(T, n)`: many numbers at once |
-| [types](types.md) | Records, variants, functions on types, interfaces |
+| [types](types.md) | Records, variants, functions on types |
+| [interfaces](interfaces.md) | What a type can do, as a bound or behind `any` |
 | [generics](generics.md) | Parameters that are types or values |
 | [control](control.md) | Blocks, arms, `if`, `is`, `for`, `while`, leaving |
 | [errors](errors.md) | What can fail: `Result`, `?`, saying more, `main` |
@@ -17,7 +18,8 @@ The compiler in `compiler/` is written in it and compiles itself.
 | [reflection](reflection.md) | `T is`, `T.variants`: generic code that asks what a type is |
 | [references](references.md) | Moving, copying, `&`, `&var`, `Rc` |
 | [testing](testing.md) | `test`, asserts, what a failed one says |
-| [modules](modules.md) | Files, packages, conventions, the shape of the standard library |
+| [modules](modules.md) | Files, conventions, the shape of the standard library |
+| [packages](packages.md) | What others see of a directory, and what a program consists of |
 | [library](library.md) | Every name that is there before you write anything |
 | [lists](lists.md) | What `std.lists` and `std.sort` add to a list |
 | [std](std.md) | What comes with the compiler and is asked for |

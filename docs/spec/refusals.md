@@ -42,8 +42,17 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `name.twice` | the name is already visible, or a file has two tests of one name |
 | `name.unknown` | nothing has this name |
 | `name.private` | the name is private to another file, or the file to another directory |
+| `name.shared` | several types have a variant of this name, or a type is called so too: `Shape.Dot` says which |
 | `name.circle` | a value is defined by itself |
 | `use.unknown` | there is no such file |
+| `use.package` | a path into a package, of which others see only its `package.sn` |
+| `use.both` | a name is a package and a file |
+| `package.plain` | what `package.sn` says of a package is not written out |
+| `package.unknown` | there is no package in that directory |
+| `package.missing` | a package uses one that the program does not name |
+| `package.twice` | two lines name one package, or one directory |
+| `package.circle` | packages use each other in circles |
+| `raw.denied` | `raw` in a file that may not reach the machine |
 | `main.missing` | a program has no `main` in its first file |
 | `type.mismatch` | another type is needed |
 | `type.unclear` | the type cannot be worked out |
@@ -78,6 +87,7 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `loop.outside` | `break` or `continue` outside a loop |
 | `try.type` | `?` does not fit the value or the function |
 | `change.fixed` | the name is not a `var` |
+| `change.points` | a name that holds a `&var` was to point somewhere else |
 | `move.used` | the value has moved away |
 | `move.borrowed` | a value cannot move out of a part, from behind a reference, or into the test of a match that may still fail |
 | `copy.unique` | a type with `drop!` would be copied, or go into an `any` |

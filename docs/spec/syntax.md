@@ -108,7 +108,7 @@ function    = params ("->" type)? block
 params      = "(" ("&"? "var"? "self" | name ":" type ("=" expr)?),* ")"
 
 pattern     = one ("|" one)*
-one         = name | "_" | "-"? number | character | string | (name ".")* Name patterns? | patterns
+one         = name | "_" | "-"? number | character | string | (name ".")* (Name ".")? Name patterns? | patterns
 patterns    = "(" ((name "=")? pattern),* ")"
 type        = attribute* variant ("|" attribute* variant)+ | types "->" type | single
 single      = "&" "var"? single | "any" single | (name ".")* (Name | name) types? | types

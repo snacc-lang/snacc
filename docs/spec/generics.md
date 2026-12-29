@@ -17,7 +17,7 @@ They are never passed: a call works them out from its values and from what is ex
 
 Each match of types is a copy of its own, so no function or type may use itself with ever larger types, even if nothing uses it: `grow(T)` cannot call `grow([x])`, and `Nest(T) := End | More(Nest(List(T)))` is refused. The rule: draw an arrow from a type parameter to each parameter that is given a type with it inside, and call the arrow growing when that type is larger than the parameter alone. No cycle of arrows may have a growing one. Passing `T` on, swapping two parameters and a fixed type like `List(int)` are all fine. In a type only what a value holds counts, not what a function type or an `any` names.
 
-`T: Ord` asks for more of a type, see [bounds](types.md#interfaces). What a type is can also be [asked](reflection.md).
+`T: Ord` asks for more of a type, see [bounds](interfaces.md). What a type is can also be [asked](reflection.md).
 
 ## Values
 A lower case name with a type is a value:

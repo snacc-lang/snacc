@@ -26,7 +26,7 @@ dot := (a: &List(f32), b: &List(f32)) -> f32 {
 | `a + b`, `a - b`, `a * b`, `a / b`, `a.sqrt()` | floats |
 | `a +% b`, `a -% b`, `a *% b` | integers, which wrap around. No lane panics, so there is no plain `+` |
 | `a.both(b)`, `a.either(b)`, `a.differ(b)`, `a.shift_left(n)`, `a.shift_right(n)` | the bits of integers. Zeros come in |
-| `a.min(b)`, `a.max(b)` | of each two lanes. Where one is a NaN it is what `b` has |
+| `a.min(b)`, `a.max(b)` | of each two lanes. Where one is a NaN, or both are a zero, it is what `b` has |
 | `a.sum()`, `a.least()`, `a.most()` | one number. `sum` adds the first half of the lanes to the second, and then the halves of that, until one is left |
 
 `a == b` is one `bool`, as for every type. For an answer in every lane there are `a.eq(b)`, `a.lt(b)` and `a.le(b)`, which give a `Mask(T, n)`:
