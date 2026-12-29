@@ -19,6 +19,7 @@ size(T) := (value: &T) -> int {
 
 - In its arm, `T` *is* that type: `value` is an `int` in the first one, and can be added to.
 - An interface holds for every type that fits it.
+- `_` leaves a part open: `T is List(_)`. It stands only in such a test.
 - `T is int` is a `bool`, for `if`, `and`, `or`, `not` and arms of a block.
 - The first arm that holds is taken, and the last one has to be `_`.
 - What only an arm knows stays in it. A list outside of it cannot get items of type `I`.
