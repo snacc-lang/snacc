@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-A small language and its compiler, for Linux on x86-64 and 64-bit ARM. The compiler is written in snacc, compiles itself in a second or two and is about 2 MB (the library is in there as source, and about 100 KB of it all are there to explain what went wrong, yours or its own). No libc, no linker, no runtime to install. A hello world is about 8 KB.
+A small language and its compiler, for Linux on x86-64 and 64-bit ARM. The compiler is written in snacc, compiles itself in a second or two and is about 5 MB (most of that is the library, already parsed, checked and partly compiled, so a small program builds in a millisecond or two). No libc, no linker, no runtime to install. A hello world is about 8 KB.
 
 ```
 main := (sys: System) {
