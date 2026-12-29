@@ -3,13 +3,13 @@
 A refused program does not run. The codes never change meaning. A refusal says what is wrong and where, then why, one step further in for each reason behind a reason, and then how the line can be written instead:
 
 ```refused
-main.sn:4:7: l cannot be borrowed as a &var while it is borrowed [borrow.busy]
+main.sn:4:7: cannot borrow `l` while it is borrowed [borrow.busy]
   4 |     l.push!(r.copy())
     |       ^^^^^
   borrowed here
     3 |     r := &l[0]
       |          ^^^^^
-      |     ^ r can point at it from then on
+      |     ^ `r` may hold the borrow
 ```
 
 A reason on a line that is already shown is one more mark below it. The compiler then ends with 1.

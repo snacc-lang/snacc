@@ -50,7 +50,7 @@ A string on its own has no quotes, and one inside of something else does. So any
 A program that panics says why, and then where, on the standard error output:
 
 ```grammar
-panic: index 7 is out of bounds: the length is 3 [index.bounds]
+panic: index 7 out of bounds: length 3 [index.bounds]
   main.sn:12:9 in total
   main.sn:30:5 in main
 ```

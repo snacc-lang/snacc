@@ -70,6 +70,8 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[review]** Causes nest. Each has a span of its own and says why the level above holds, down to what the author wrote.
 - **[review]** No level repeats another, or what its source line already shows. A level that adds nothing goes.
 - **[review]** It names the types, names and numbers involved. "This cannot be used like this" is not a refusal.
+- **[review]** The message names the problem first, in the established term: `cannot borrow`, `out of bounds`. It does not explain the language, and what to do instead goes into the help.
+- **[review]** Whatever the author wrote or could write stands in backticks: a name, a type, a word, a sign.
 - **[gate]** Help is the line as it can be written. The suite writes every one of them, and the refusal has to be gone then.
 
 ## Tests
