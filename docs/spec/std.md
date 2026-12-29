@@ -94,7 +94,7 @@ The error says the line, the column and the way through the value: `3:14: [0].ti
 All of them only look at the string of a path. `sys.fs` knows what is there.
 
 ## std.ansi
-`Colors(on)` has `bold`, `faint`, `red`, `green`, `yellow`, `blue` and `cyan`, each `(text: str) -> str`. When it is off, the string stays as it is. `fitting(&sys.env, sys.stdout.is_tty())` gives one that is on when a person looks, and off where `NO_COLOR` is set.
+`Colors(on)` has `bold`, `faint`, `red`, `green`, `yellow`, `blue` and `cyan`, each `(text: str) -> str`. When it is off, the string stays as it is. `fitting(&sys.env, sys.stdout.is_tty(), when)` gives one for what somebody asks for with `when: ansi.When`: `Always`, `Never`, or `Auto`, the default, which is on when a person looks and off where `NO_COLOR` is set.
 
 ## std.cli
 Reads the command line into a type of the program. The options, the commands and the help are all made of that type.
@@ -120,7 +120,9 @@ main := (sys: System) {
 | Function | Gives |
 |---|---|
 | `args(sys: &System)` | the value. For `--help` and `--version` it says so and ends the program with 0. A mistake ends it with 2 |
-| `parse(words: List(str), name: str = "", paint: ansi.Colors)` | `Result(T, cli.Stop)`, for a test or a program that goes on |
+| `parse(words, name, paint, env, width)` | `Result(T, cli.Stop)`, for a test or a program that goes on. Only `words` is needed. `env` is a function from a name to an `Option(str)`, and `width` is where the help breaks its lines |
+| `offers(&words, &none)` | what can stand as the last of the words, or `None` for a path. `none: Option(Tool) = None` says which type |
+| `script(shell, program, asks)` | the lines that make a `Bash`, `Zsh`, `Fish` or `Nushell` complete a program. `asks` are the words of its command that prints the offers |
 
 | Field | On the command line |
 |---|---|
@@ -128,6 +130,7 @@ main := (sys: System) {
 | `out: str`, `jobs: u8` | `--out FILE`, `--out=FILE`. It is needed, unless it has a default or is an `Option` |
 | `only: List(str)` | `--only a --only b` |
 | `form: Form`, whose variants have no fields | `--form plain`, one of their names |
+| a type that has `parse := (text: &str) -> Result(Self, str)` | one word, read by that function |
 
 | Attribute | Does |
 |---|---|
@@ -138,8 +141,15 @@ main := (sys: System) {
 | `Flat` | the fields of this record are options here |
 | `Command` | the field is a command. `Option(Tool)` can be left out |
 | `Version(number)` | what `--version` shows |
+| `Alias(name)` | a second name of a command |
+| `Count` | how often it stands there: `-vv` is 2 |
+| `Env(name)` | what the environment has under that name, when the option is not given. For a `bool`, `0`, `false`, `no` and nothing at all are `False` |
+| `OneOf(word)` | of the options of a command with the same word only one can be given |
+| `Group(title)` | the help lists it under that title |
+| `Seen.Hidden` | it works, and nothing speaks of it |
+| `More(text)`, `Examples([(line = "tool run", about = "start it")])` | what the help says above and below |
 
-A type with several variants is a choice of commands, `Tool := Run(...) | NewFile(...)` for `run` and `new-file`. After `--` nothing is an option. A type that no word can stand for is refused while compiling, and so are two options with one name.
+A type with several variants is a choice of commands, `Tool := Run(...) | NewFile(...)` for `run` and `new-file`. Commands can have commands, and an option of an outer one can stand anywhere behind it, so the help calls it global. `tool help run` is `tool run --help`. After `--` nothing is an option. A type that no word can stand for is refused while compiling, and so are two options with one name.
 
 ## std.sha256
 `sha256.of(&bytes)` gives the `Digest` of a `List(u8)`: `"{digest}"` is its 64 hex digits, and `digest.bytes` an `Array(u8, 32)`. For what comes in pieces there is `Sum`, with `new()`, `push!(&bytes)` and `done()`, which gives the digest of all that came so far.

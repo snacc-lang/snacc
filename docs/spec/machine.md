@@ -50,7 +50,7 @@ main := () { }
 
 `a > b` is `b.less(&a)`, `a <= b` is `not b.less(&a)`, and `a >= b` is `not a.less(&b)`; both sides are still worked out left to right.
 
-`==`, `and`, `or`, `not` and `is` are part of the language and not functions.
+`==` compares the parts of two values, unless their type has [`equal` and `hash`](values.md#equality). `and`, `or`, `not` and `is` are part of the language and not functions.
 
 ## Instructions are library data
 The compiler writes programs for Linux on two machines, `x86_64-linux` and `aarch64-linux`. Each has a directory of the compiler, `x86/` and `arm/`, that gives its instructions by their bytes. Nothing in the language depends on it: a program means the same on every target.

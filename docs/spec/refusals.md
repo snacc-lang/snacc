@@ -96,6 +96,7 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `copy.unique` | a type with `drop!` would be copied, or go into an `any` |
 | `drop.apart` | a value with `drop!` would be taken apart |
 | `drop.call` | `drop!` is called |
+| `equal.shape` | `equal` or `hash` stands alone or away from its type, or is no function that `==` or `bits.hash` can call |
 | `drop.shape` | `drop!` is not a function of the whole type, or takes or gives something |
 | `borrow.busy` | the name is borrowed |
 | `borrow.outlives` | the reference would outlive what it points at |

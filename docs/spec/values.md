@@ -92,4 +92,21 @@ sum := point.x + point.y
 Its type looks the same: `(int, int)`, `(x: int, y: int)`. The order is part of the type: `(y: int, x: int)` is another one. The empty tuple `()` means "nothing to say".
 
 ## Equality
-`==` compares contents, also through references. It works for every type that holds no functions and no `any`, and it cannot be redefined. A type parameter says so with a bound: `same(T: Eq)`. `bits.hash(&a)` gives one `int` for such a value, the same for two that are equal. It is no secret and may differ from one version to the next.
+`==` compares contents, also through references. It works for every type that holds no functions and no `any`. A type parameter says so with a bound: `same(T: Eq)`. `bits.hash(&a)` gives one `int` for such a value, the same for two that are equal. It is no secret and may differ from one version to the next.
+
+A type whose fields do not say what it is has two functions, `equal` and `hash`, and wherever a value of it is compared or hashed, also inside of another one, they are asked:
+
+```
+use std.sort
+Bag := (items: List(int)) {
+    equal := (&self, other: &Self) -> bool { self.items.sorted() == other.items.sorted() }
+    hash := (&self) -> int { bits.hash(&self.items.sorted()) }
+}
+test "the order means nothing" { Some(Bag([1, 2])) == Some(Bag([2, 1])) }
+main := () { }
+```
+```tests
+1 passed, 0 failed
+```
+
+They stand together in one block in the file of the type, since what is equal has the same hash. A type parameter that is not `Eq` there is refused by `==`.
