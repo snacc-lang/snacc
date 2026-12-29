@@ -1,6 +1,6 @@
 # Editors
 
-`snacc lsp` speaks the Language Server Protocol over its input and output. It shows what is wrong, one mistake for each function, says what can stand where you type, offers what a refusal says to write instead, and lays a file out. It knows for each name what it is, where it comes from and where else it stands, gives it another name everywhere, and colors it. It needs no settings: the program of a file is the closest directory above it with a `main.sn`, or the file alone.
+`snacc lsp` speaks the Language Server Protocol over its input and output. It shows what is wrong, one mistake for each function, says what can stand where you type, offers what a refusal says to write instead, and lays a file out. It knows for each name what it is, where it comes from and where else it stands, gives it another name everywhere, and colors it. That goes for the library too: its files stand in `~/.cache/snacc/library`. Inside of a call it shows what that takes, behind a name the type that nobody wrote, and it searches a program for what it defines. A module that is not used yet is offered too, and comes with its `use`. It needs no settings: the program of a file is the closest directory above it with a `main.sn`, or the file alone.
 
 ## Neovim
 From 0.11 on, in `init.lua`:
@@ -9,6 +9,7 @@ From 0.11 on, in `init.lua`:
 vim.filetype.add({ extension = { sn = 'snacc' } })
 vim.lsp.config('snacc', { cmd = { 'snacc', 'lsp' }, filetypes = { 'snacc' }, root_markers = { 'main.sn' } })
 vim.lsp.enable('snacc')
+vim.lsp.inlay_hint.enable() -- the types that nobody wrote
 ```
 
 ## Helix
@@ -52,4 +53,4 @@ vim.api.nvim_create_autocmd('FileType', { pattern = 'snacc', callback = function
 ## Others
 Start `snacc lsp` for files that end with `.sn`.
 
-A program that is no editor asks `snacc check --json`. It says nothing and ends with 0 when all is right. Else it ends with 1 and says one object a line for each mistake, or for each thing that is unused. `level` says which of the two it is. With `--open` the input is a JSON object from paths to texts, which go before the files of the directory. `snacc query names --json` says what each name stands for, one object a line, and `snacc query complete --at main.sn:3:9 --json` what can stand there. Both take the same options.
+A program that is no editor asks `snacc check --json`. It says nothing and ends with 0 when all is right. Else it ends with 1 and says one object a line for each mistake, or for each thing that is unused. `level` says which of the two it is. With `--open` the input is a JSON object from paths to texts, which go before the files of the directory. `snacc query names --json` says what each name stands for, one object a line, `snacc query complete --at main.sn:3:9 --json` what can stand there, and `snacc query call --at main.sn:3:9 --json` what the call around that place takes. All of them take the same options.

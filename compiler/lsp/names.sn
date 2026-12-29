@@ -1,223 +1,140 @@
-use check
 use facts
 use facts.said
-use lexer
 use lsp.judge
 use lsp.places
 use lsp.shapes
-use sign
 use std.json
 use std.lists
 use std.maps
+use std.paths
 use std.strings
-use tree
 use view.refused
 
 // What an editor asks about names. `snacc query names` answers all of it, also of the functions that are right in a program that is not.
 
-Names := (sys: &System, open: &judge.Open, by: &places.Encoding) {
-    _texts := (&self) -> judge.Texts { judge.Texts(&self.sys.fs, self.open) }
-    _range := (&self, at: &refused.Place) -> shapes.Range { places.range(self._texts().of(at.file), at, self.by) }
+// `library` is the directory where the library stands as files, or "". `last` is the program that was asked about before: what stands in the library is seen
+// from there. `kept` are the answers since something changed.
+Names := (sys: &System, open: judge.Open, by: places.Encoding, library: str = "", last: str = "", kept: maps.Map(str, str) = maps.Map.new()) {
+    texts := (&self) -> judge.Texts { judge.Texts(&self.sys.fs, &self.open) }
+    range := (&self, at: &refused.Place) -> shapes.Range { places.range(self.texts().of(at.file), at, self.by) }
+    // Whether a file is one of the library, which nobody changes here.
+    is_library := (&self, path: &str) -> bool { self.library != "" and judge.within(self.library, path) is Some(_) }
+    root := (&self, path: &str) -> str { self.is_library(path) => self.last.copy(), judge.root(&self.sys.fs, &self.open, path) }
 
-    // What is asked for is an option with the name of the file, and what stands behind that.
-    _asked(T) := (&self, path: &str, command: List(str), option: str, behind: str = "") -> Option(List(T)) {
-        root := judge.root(&self.sys.fs, path)
-        file := judge.within(root, path)?
-        Ok(got) := judge.about(self.sys, command, root, self.open, &[option, "{file}{behind}"]) else => return None
-        if got.code != 0 { return None }
+    // What the compiler says of a program, a line for each thing, or nothing when it cannot. What is asked again is not worked out again.
+    said!(T) := (&var self, root: &str, command: List(str), more: List(str)) -> Option(List(T)) {
+        if root == "" { return None }
+        key := "{command.join(" ")} {root} {more.join(" ")}"
+        text := self.kept.get(&key) is {
+            Some(it) => it.copy()
+            None => {
+                Ok(got) := judge.about(self.sys, command, root, &self.open, &self.library, &more) else => return None
+                if got.code != 0 { return None }
+                self.kept.set!(key.copy(), got.stdout.copy())
+                got.stdout.copy()
+            }
+        }
         var out: List(T) = []
-        for line in got.stdout.split('\n') {
-            if line == "" { continue }
+        for line in &text.lines() {
             read: Result(T, json.Error) = json.parse(line)
-            Ok(one) := read else => return None
-            out.push!(one)
+            out.push!(read.ok()?)
         }
         Some(out)
+    }
+    // What is asked for is an option with the name of the file, and what stands behind that.
+    asked!(T) := (&var self, path: &str, command: List(str), option: str, behind: str = "") -> Option(List(T)) {
+        root := self.root(path)
+        // All of the path, since a file of the program can be called like one of the library.
+        self.last = root
+        self.said!(&root, command, [option, "{path}{behind}"])
     }
     // All names of a file.
-    _inside := (&self, document: &shapes.Document) -> Option(List(said.Fact)) {
-        self._asked(places.path(document.uri)?, ["query", "names"], "--within")
-    }
-    // The name at a place, and every one that means the same.
-    _same := (&self, asked: &shapes.Points) -> Option(List(said.Fact)) {
-        self._alike(places.path(asked.document.uri)?, self._place(asked)?)
-    }
-    _alike := (&self, path: &str, place: str) -> Option(List(said.Fact)) { self._asked(path, ["query", "names"], "--at", place) }
+    inside! := (&var self, path: &str) -> Option(List(said.Fact)) { self.asked!(path, ["query", "names"], "--within") }
+    // Every name of the program that means the same as the one at a place.
+    same! := (&var self, asked: &shapes.Points) -> Option(List(said.Fact)) { self.alike!(places.path(asked.document.uri)?, self.place(asked)?) }
+    alike! := (&var self, path: &str, place: str) -> Option(List(said.Fact)) { self.asked!(path, ["query", "names"], "--at", place) }
     // Where an editor means, as it stands behind the name of the file.
-    _place := (&self, asked: &shapes.Points) -> Option(str) {
-        line := self._texts().of(places.path(asked.document.uri)?).split('\n').get(asked.position.line)?
+    place := (&self, asked: &shapes.Points) -> Option(str) {
+        line := self.texts().of(places.path(asked.document.uri)?).split('\n').get(asked.position.line)?
         Some(":{asked.position.line + 1}:{places.column(line, asked.position.character, self.by)}")
     }
-    // The one of them that stands where the editor asks.
-    _here := (&self, asked: &shapes.Points) -> Option(said.Fact) {
-        path := places.path(asked.document.uri)?
-        for one in self._same(asked)? {
-            if one.at.file != path or one.at.from.line != asked.position.line + 1 { continue }
-            range := self._range(one.at)
-            if range.start.character <= asked.position.character and asked.position.character <= range.end.character { return Some(one) }
+    // The name where the editor asks. At the end of one that is the next, if another one begins there.
+    here! := (&var self, asked: &shapes.Points) -> Option(said.Fact) {
+        all := self.inside!(places.path(asked.document.uri)?)?
+        var out: Option(said.Fact) = None
+        for one in &all {
+            if one.at.from.line != asked.position.line + 1 { continue }
+            range := self.range(&one.at)
+            if range.start.character <= asked.position.character and asked.position.character <= range.end.character { out = Some(one) }
         }
-        None
+        out
     }
     // Where it stands, when that is a file: a library that the compiler holds has none.
-    _location := (&self, at: &refused.Place) -> Option(shapes.Location) {
-        self.sys.fs.has(at.file) => Some(shapes.Location(places.uri(at.file), self._range(at)))
+    location := (&self, at: &refused.Place) -> Option(shapes.Location) {
+        paths.is_absolute(&at.file) => Some(shapes.Location(places.uri(at.file), self.range(at)))
         None
     }
 
-    hover := (&self, asked: &shapes.Points) -> Option(shapes.Hover) {
-        one := self._here(asked)?
-        Some(shapes.Hover(shapes.Markup("markdown", "```snacc\n{one.says}\n```{ one.doc == "" => "", "\n{one.doc}" }"), self._range(one.at)))
+    hover! := (&var self, asked: &shapes.Points) -> Option(shapes.Hover) {
+        one := self.here!(asked)?
+        Some(shapes.Hover(shapes.Markup("markdown", "```snacc\n{one.says}\n```{ one.doc == "" => "", "\n{one.doc}" }"), self.range(&one.at)))
     }
-    definition := (&self, asked: &shapes.Points) -> Option(shapes.Location) { self._location(self._here(asked)?.from?) }
-    references := (&self, asked: &shapes.Points) -> Option(List(shapes.Location)) {
+    definition! := (&var self, asked: &shapes.Points) -> Option(shapes.Location) {
+        from := self.here!(asked)?.from?
+        self.location(&from)
+    }
+    references! := (&var self, asked: &shapes.Points) -> Option(List(shapes.Location)) {
         var out: List(shapes.Location) = []
-        for one in self._same(asked)? {
+        for one in self.same!(asked)? {
             if not asked.context.declaration and one.from == Some(one.at) { continue }
-            if self._location(one.at) is Some(it) { out.push!(it) }
+            if self.location(&one.at) is Some(it) { out.push!(it) }
         }
         Some(out)
     }
-    highlights := (&self, asked: &shapes.Points) -> Option(List(shapes.Highlight)) {
-        path := places.path(asked.document.uri)?
+    highlights! := (&var self, asked: &shapes.Points) -> Option(List(shapes.Highlight)) {
+        here := self.here!(asked)?
+        all := self.inside!(places.path(asked.document.uri)?)?
         var out: List(shapes.Highlight) = []
-        for one in self._same(asked)? { if one.at.file == path { out.push!(shapes.Highlight(self._range(one.at))) } }
+        for one in &all { if one.at == here.at or (one.from == here.from and one.from != None) { out.push!(shapes.Highlight(self.range(&one.at))) } }
         Some(out)
     }
     // What can stand where somebody types. It is asked for while the program is not right.
-    choices := (&self, asked: &shapes.Points) -> Option(List(shapes.Choice)) {
+    choices! := (&var self, asked: &shapes.Points) -> Option(List(shapes.Choice)) {
         path := places.path(asked.document.uri)?
+        place := self.place(asked)?
+        all: List(said.Offer) = self.asked!(path, ["query", "complete"], "--at", place)?
         var out: List(shapes.Choice) = []
-        all: List(said.Offer) = self._asked(path, ["query", "complete"], "--at", self._place(asked)?)?
-        for one in all {
-            out.push!(shapes.Choice(one.name, _choice(one.what), one.says, one.doc, shapes.Edit(self._range(one.at), one.name)))
+        for i in 0..all.len() {
+            one := &all[i]
+            also := one.also.map((help) { shapes.Edit(self.range(&help.at), help.write) })
+            // The nearest first, as they came.
+            out.push!(shapes.Choice(one.name, _choice(one.what), one.says, one.doc, shapes.Edit(self.range(&one.at), one.name), i.str().pad_start(_wide, "0"), also))
         }
         Some(out)
     }
-    // Every place that means the same gets the new name. An error is why not.
-    renamed := (&self, asked: &shapes.Points) -> Result(shapes.Changes, str) {
-        one := self._here(asked).ok_or("no name that is known stands here")?
-        from := one.from.copy().ok_or("{one.name} is a part of the language")?
-        path := places.path(asked.document.uri).or("")
-        root := judge.root(&self.sys.fs, path)
-        if one.what == facts.Module { return Err("{one.name} is a file, so the file has to move") }
-        if one.name == "self" { return Err("self is a part of the language") }
-        if judge.within(root, from.file) == None { return Err("{one.name} is defined outside of this program, in {from.file}") }
-        self._fits(one.name, asked.name)?
-        // Of a program with a mistake not every place is known.
-        if _first(&judge.check(self.sys, root, self.open)?) is Some(what) { return Err("first the program has to be right: {what}") }
-        all := self._same(asked).or([])
-        var after := self.open.copy()
-        for file in _files(&all) { after.set!(file, _written(self._texts().of(file), &all, file, asked.name)) }
-        // Another meaning of the new name shows here: the program is refused, or the same places do not mean the same any more.
-        if _first(&judge.check(self.sys, root, &after)?) is Some(what) { return Err("then the program is wrong: {what}") }
-        wanted := _moved(&all, asked.name)
-        mine := wanted[all.find((it) { it.at == one.at }).ok_or("{one.name} is not among its own places")?]
-        now := Names(self.sys, &after, self.by)._alike(mine.file, ":{mine.line}:{mine.column}").or([])
-        if now.map((it) { _Start(it.at.file, it.at.from.line, it.at.from.column) }) != wanted { return Err("{asked.name} means something else in some of these places already") }
-        var changes: maps.Map(str, List(shapes.Edit)) = maps.Map.new()
-        for it in all {
-            uri := places.uri(it.at.file)
-            var edits := changes.remove!(uri).or([])
-            edits.push!(shapes.Edit(self._range(it.at), asked.name))
-            changes.set!(uri, edits)
+    // What the call takes that somebody types in, and which of it comes next.
+    signature! := (&var self, asked: &shapes.Points) -> Option(shapes.Signatures) {
+        path := places.path(asked.document.uri)?
+        place := self.place(asked)?
+        all: List(said.Called) = self.asked!(path, ["query", "call"], "--at", place)?
+        one := all.get(0)?
+        var parameters: List(shapes.Parameter) = []
+        // They stand in the same order there, behind the name.
+        var from := one.name.len()
+        for text in &one.takes {
+            from += one.says.slice(from, one.says.len()).find(text)?
+            to := from + text.len()
+            parameters.push!(shapes.Parameter((places.width(one.says.slice(0, from), self.by), places.width(one.says.slice(0, to), self.by))))
+            from = to
         }
-        Ok(shapes.Changes(changes))
-    }
-    // Whether this can be a name in the place of the other: a word, and with a capital when that has one.
-    _fits := (&self, old: &str, new: &str) -> Result((), str) {
-        for c in new { if not tree.joins(c) { return Err("{new} is no name") } }
-        if new == "" or not lexer.Class.of(new[0]).starts_word() { return Err("a name begins with a letter: {new}") }
-        for word in sign.reserved { if word.text == new { return Err("{new} is a word of the language") } }
-        if check.big(old) != check.big(new) { return Err("{new}: { check.big(old) => "a type or a variant begins with a capital", "only types and variants begin with a capital" }") }
-        Ok(())
-    }
-    // What a file defines for others to see.
-    symbols := (&self, document: &shapes.Document) -> Option(List(shapes.Symbol)) {
-        var out: List(shapes.Symbol) = []
-        for one in self._inside(document)? {
-            kind := _symbol(one.what)
-            if one.from != Some(one.at) or kind == 0 { continue }
-            range := self._range(one.at)
-            out.push!(shapes.Symbol(one.name, kind, range, range))
-        }
-        Some(out)
-    }
-    // Five numbers for each name: how many lines and characters it is from the last one, how long it is, and what.
-    tokens := (&self, document: &shapes.Document) -> Option(shapes.Tokens) {
-        lines := self._texts().of(places.path(document.uri)?).split('\n')
-        var data: List(int) = []
-        var line := 1
-        var start := 0
-        for one in self._inside(document)? {
-            text := lines.get(one.at.from.line - 1).or("")
-            from := self.by.before(text, one.at.from.column)
-            to := self.by.before(text, one.at.to.column)
-            if one.at.from.line != line { start = 0 }
-            defines := { one.from == Some(one.at) => 1, 0 }
-            data.extend!(&[one.at.from.line - line, from - start, to - from, _color(one.what), defines])
-            line = one.at.from.line
-            start = from
-        }
-        Some(shapes.Tokens(data))
+        Some(shapes.Signatures([shapes.Signature(one.says, shapes.Markup("markdown", one.doc), parameters)], 0, one.next))
     }
 }
-_first := (all: &List(refused.Refused)) -> Option(str) { Some(all.get(0)?.what) }
-_files := (all: &List(said.Fact)) -> List(str) {
-    var out: maps.Set(str) = maps.Set.new()
-    for one in all { out.push!(one.at.file) }
-    out.items().copy()
-}
-_Start := (file: str, line: int, column: int)
-// Where each of these places begins once all of them have the new name. They stand in order, and those before one on its line push it along.
-_moved := (all: &List(said.Fact), name: &str) -> List(_Start) {
-    var out: List(_Start) = []
-    size := name.chars().len()
-    var pushed := 0
-    for i in 0..all.len() {
-        at := &all[i].at
-        if i > 0 and (all[i - 1].at.file != at.file or all[i - 1].at.from.line != at.from.line) { pushed = 0 }
-        out.push!(_Start(at.file, at.from.line, at.from.column + pushed))
-        pushed = pushed + size - (at.to.column - at.from.column)
-    }
-    out
-}
-// A text with the new name at each of these places. They stand in order, so what is behind goes first.
-_written := (text: &str, all: &List(said.Fact), file: &str, name: &str) -> str {
-    var lines := text.split('\n')
-    for back in 0..all.len() {
-        at := &all[all.len() - 1 - back].at
-        if at.file != file { continue }
-        line := lines[at.from.line - 1]
-        (from, to) := (places.Bytes.before(line, at.from.column), places.Bytes.before(line, at.to.column))
-        lines[at.from.line - 1] = "{line.slice(0, from)}{name}{line.slice(to, line.len())}"
-    }
-    lines.join("\n")
-}
-// The numbers of the protocol for what is worth a line of its own, or 0.
-_symbol := (what: &facts.What) -> int {
-    what is { facts.Type => 23, facts.Interface => 11, facts.Variant => 22, facts.Function => 12, facts.Method => 6, facts.Value => 14, _ => 0 }
-}
+_wide := 5
+// The numbers of the protocol.
 _choice := (what: &facts.What) -> int {
     what is {
         facts.Method => 2, facts.Function => 3, facts.Field => 5, facts.Local | facts.Parameter => 6, facts.Interface => 8, facts.Module => 9
         facts.Variant => 20, facts.Value => 21, facts.Type => 22, facts.TypeParameter => 25
     }
-}
-_colors := ["namespace", "type", "interface", "enumMember", "typeParameter", "function", "method", "property", "variable", "parameter"]
-legend := () -> shapes.Legend { shapes.Legend(_colors.copy(), ["declaration"]) }
-_color := (what: &facts.What) -> int {
-    name := what is {
-        facts.Module => "namespace"
-        facts.Type => "type"
-        facts.Interface => "interface"
-        facts.Variant => "enumMember"
-        facts.TypeParameter => "typeParameter"
-        facts.Function => "function"
-        facts.Method => "method"
-        facts.Field => "property"
-        facts.Value | facts.Local => "variable"
-        facts.Parameter => "parameter"
-    }
-    for i in 0.._colors.len() { if _colors[i] == name { return i } }
-    panic("no color for {name}")
 }
