@@ -1,5 +1,6 @@
 use cases
 use refusals
+use std.fs
 use std.io
 use std.json
 use std.process
@@ -11,10 +12,17 @@ use std.strings
 library := "compiler"
 // The same with a runtime that checks every piece of memory.
 guarded := "bin/guarded"
+// The one here, for programs that have to start threads. They say it in a file of this name.
+threaded := "bin/threaded"
+mark := "threads"
 // How a program is made. A function that is asked for once is written out there, so without the second way calls would hardly be tried.
 // With --verify the compiler also looks at its own work.
 ways: List(List(str)) = [["--verify"], ["--verify", "--no-inline"]]
 _memory := Some(1024 * 1024 * 1024)
+// The stack of a thread, as std/_threads.sn asks for it. With less a program has no threads, and its case is wrong.
+_stack := 1024 * 1024 * 1024
+// What a program gets that uses this many cores, and the compiler too: `Judge(.., memory = judge.parallel(by.cores))`.
+parallel := (cores: int) -> Option(int) { _memory.map((some) { some + cores * _stack }) }
 // For a compiler that is guarded itself. It gives no memory back, so what counts is all that it ever asks for.
 plenty := Some(4 * 1024 * 1024 * 1024)
 // What a machine can have beyond what every one has, where the suite runs. ARM has one level.
@@ -23,7 +31,8 @@ levels: List(str) = { process.arch == "x86_64" => ["v2", "v3"], [] }
 _stopped := 101
 
 // With a `level` all programs are made for it. `path` is where the compiler stands, `time` is how long each program may take, in nanoseconds, and `memory` how much the compiler gets.
-Judge := (sys: &System, snacc: process.Program, path: str, time: int, memory: Option(int) = _memory, level: Option(str) = None) {
+// `cores` is how many threads a case that needs some has room for.
+Judge := (sys: &System, snacc: process.Program, path: str, time: int, memory: Option(int) = _memory, level: Option(str) = None, cores: int = 0) {
     // The compiler reads the files from its input and writes the program to its output.
     make := (&self, files: &List(cases.File), from: str = "", more: List(str) = [], command: List(str) = ["build"]) -> Result(process.Captured, str) {
         built := command == ["build"]
@@ -140,11 +149,20 @@ Judge := (sys: &System, snacc: process.Program, path: str, time: int, memory: Op
         if not own { out.push_str!("\n{start}") }
         for file in &var files { if file.name == "main" { file = cases.File("main", { own => start, str.from(&out) }) } }
         if own { files.push!(cases.File("tested", str.from(&out))) }
-        for way in by { self._answers(c, self.built(&files, guarded, way.copy())?).map_err((what) { "{way.join(" ")} {what}" })? }
+        for way in by { self._answers(c, &self.built(&files, guarded, way.copy())?).map_err((what) { "{way.join(" ")} {what}" })? }
         Ok(())
     }
     _answers := (&self, c: &cases.Case, program: &process.Captured) -> Result((), str) {
-        all := self.run(program, how = process.Options(stdin = "{c.asks.len()}"))?
+        if c.threads { return self._placed(c, (how) { self._answered(c, program, how) }) }
+        self._answered(c, program, &process.Options())
+    }
+    _answered := (&self, c: &cases.Case, program: &process.Captured, how: &process.Options) -> Result((), str) {
+        asked := (number: int) -> Result(process.Captured, str) {
+            var one := how.copy()
+            one.stdin = "{number}"
+            self.run(program, how = one)
+        }
+        all := asked(c.asks.len())?
         var k := 0
         for i in 0..c.asks.len() {
             what := c.asks[i].what
@@ -156,7 +174,7 @@ Judge := (sys: &System, snacc: process.Program, path: str, time: int, memory: Op
                     k += 1
                 }
                 cases.Panics(code, places) => {
-                    got := self.run(program, how = process.Options(stdin = "{i}"))?
+                    got := asked(i)?
                     stopped(&got, what, code, places)?
                 }
             }
@@ -169,14 +187,25 @@ Judge := (sys: &System, snacc: process.Program, path: str, time: int, memory: Op
         Ok(())
     }
     _shown := (&self, c: &cases.Case, said: str, more: List(str)) -> Result((), str) {
-        program := self.built(&c.files, more = more)?
-        // An empty directory, for programs that write files.
+        program := self.built(&c.files, { c.threads => threaded, "" }, more)?
+        self._placed(c, (how) {
+            var one := how.copy()
+            one.merged = True
+            _same(self.run(&program, c.given.copy(), one)?, said, c.code)
+        })
+    }
+    // Runs something in an empty directory, for programs that write files, and with the memory that the case needs.
+    _placed := (&self, c: &cases.Case, work: (&process.Options) -> Result((), str)) -> Result((), str) {
         dir := "bin/run/{self.sys.random.seed()}"
         broken := (e: io.Error) -> str { "{e}" }
         self.sys.fs.make_dir(dir).map_err(broken)?
-        got := self.run(program, c.given.copy(), process.Options(dir = dir, merged = True))
+        if c.threads { fs.write_str(&self.sys.fs, "{dir}/{mark}", "").map_err(broken)? }
+        done := work(&process.Options(dir = dir, memory = { c.threads => parallel(self.cores), None }))
+        began := not c.threads or self.sys.fs.read("{dir}/{mark}").map_err(broken)?.len() > 0
         self.sys.fs.remove_all(dir).map_err(broken)?
-        _same(got?, said, c.code)
+        done?
+        began => Ok(())
+        Err("no thread started")
     }
     _tested := (&self, c: &cases.Case, only: str) -> Result((), str) {
         program := self.built(&c.files, guarded, ["--tests"])?
