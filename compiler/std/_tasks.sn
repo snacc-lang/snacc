@@ -1,0 +1,127 @@
+use std._groups
+use std._linux
+use std._lock
+use std._waits
+use std.lists
+
+// Work that waits for the world, many at once.
+
+// What gives items, one after the other. They may not point into it.
+Source(T) := interface { next!: (&var self) -> Option(T) }
+
+Tasks := (_all: ()) {
+    drop! := (&var self) { }
+    // Calls `by` with each item, `count` at once: `for result in sys.tasks.over(&items, 8, (item) { .. })`.
+    over(T, R) := (&self, items: &List(T), count: int, by: (&T) -> R) -> Group(&T, _Items(T), R) { _started(_Items(items, 0), count, by) }
+    // The same with the items of anything that has `next!`.
+    from(T, I: Source(T), R) := (&self, items: I, count: int, by: (T) -> R) -> Group(T, _Rest(T, I), R) { _started(_Rest(items, None), count, by) }
+    // Whether the loop around this task was left.
+    stopped := (&self) -> bool { _waits.is_stopped() }
+}
+// Puts an `Option` of the next item to an address, so that nobody asks what it points at.
+_Pull := interface { pull!: (&var self, to: int) -> () }
+_Items(T) := (_of: &List(T), _at: int) {
+    pull! := (&var self, to: int) {
+        raw.back(to, self._of.get(self._at))
+        self._at += 1
+    }
+}
+_Rest(T, I: Source(T)) := (_items: I, _next: Option(T)) {
+    pull! := (&var self, to: int) {
+        // A `T` with references is refused here: it could point into `_items`.
+        self._next = self._items.next!()
+        raw.back(to, replace(&var self._next, None))
+    }
+}
+_State(T, I: _Pull, R) := (items: I, by: (T) -> R, results: List(R), group: List(int))
+// The results, each when it is there.
+Group(T, I: _Pull, R) := (_state: List(_State(T, I, R)), _ready: List(R)) {
+    drop! := (&var self) { _groups.close(self._group()) }
+    next! := (&var self) -> Option(R) {
+        group := self._group()
+        if self._ready.len() == 0 {
+            if not _groups.has_news(group) {
+                if _groups.has_ended(group) { return None }
+                // The system gave no thread.
+                return _alone(&self._state[0])
+            }
+            at := raw.address(&self._state[0].results)
+            var all: List(R) = raw.read(raw.point(at))
+            none: List(R) = []
+            raw.back(at, none)
+            _groups.shut(group)
+            all.reverse!()
+            self._ready = all
+        }
+        _groups.gave(group)
+        self._ready.pop!()
+    }
+    _group := (&self) -> int { _linux.address(&self._state[0].group) }
+    _start := (&self) {
+        work: (&_State(T, I, R)) -> () = _work
+        _groups.start(self._group(), raw.word(raw.address(&work)), raw.address(&self._state[0]))
+    }
+}
+_started(T, I: _Pull, R) := (items: I, count: int, by: (T) -> R) -> Group(T, I, R) {
+    out := Group([_State(items, by, [], _groups.new(count))], [])
+    out._start()
+    out
+}
+_work(T, I: _Pull, R) := (state: &_State(T, I, R)) {
+    group := _linux.address(&state.group)
+    while _groups.may_take(group) {
+        item := _item(state)
+        if not _groups.took(group, item is Some(_)) { return }
+        Some(one) := item else => return
+        out := (state.by)(one)
+        _groups.open(group)
+        at := raw.address(&state.results)
+        var all: List(R) = raw.read(raw.point(at))
+        all.push!(out)
+        raw.back(at, all)
+        _groups.put(group)
+    }
+}
+// Only one at a time gets here.
+_item(T, I: _Pull, R) := (state: &_State(T, I, R)) -> Option(T) {
+    at := raw.address(&state.items)
+    var items: I = raw.read(raw.point(at))
+    var out: Option(T) = raw.blank()
+    items.pull!(raw.address(&var out))
+    raw.back(at, items)
+    out
+}
+_alone(T, I: _Pull, R) := (state: &_State(T, I, R)) -> Option(R) {
+    Some(one) := _item(state) else => { _groups.end(_linux.address(&state.group)), return None }
+    Some((state.by)(one))
+}
+
+// Counts what is taken from it.
+_Counted := (at: int, left: int) {
+    next! := (&var self) -> Option(int) {
+        if self.left == 0 { return None }
+        self.left -= 1
+        Some(raw.fetch_add(self.at, 1))
+    }
+}
+test "each item once, whatever comes first" {
+    xs := [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    all := Tasks(())
+    for count in [1, 3, 20] {
+        var sum := 0
+        for n in all.over(&xs, count, (n) { "{n}" }) { sum += int.parse(n).or(0) }
+        sum == 55
+    }
+}
+test "nothing more is taken when nobody takes the results" {
+    taken := [0]
+    all := Tasks(())
+    var group := all.from(_Counted(_linux.address(&taken), 1000), 3, (n: int) { "{n}" })
+    group.next!() is Some(_)
+    _ = _waits.sleep(20000000)
+    // One that was given, three that wait, and what others were at by then.
+    now := _lock.look(_linux.address(&taken))
+    now <= 7
+    _ = _waits.sleep(20000000)
+    _lock.look(_linux.address(&taken)) == now
+}

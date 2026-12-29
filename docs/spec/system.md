@@ -46,7 +46,7 @@ What this does not promise: a program that is started has every right of the use
 | `lines(from: &Reader, max: int = int.max())` | goes through the lines, each a `Result(str, Error)`: `for line in io.lines(&sys.stdin) { sys.stdout.print("{line?}\n") }` in a function that gives a `Result`. It reads ahead, so whoever stops in the middle asks the same one for the rest: `next!()`, `exact!(count)` for so many bytes, `rest!()` for all of them. A line with more than `max` bytes is `TooLong`, for what strangers send |
 | `buffered(to: &Writer)` | a buffered `Writer`. `flush()` writes the rest, and so does dropping it, which panics on an error |
 | `Error` | `what`, the path or name it was about, and `kind`. Written out it says both, so nobody has to add the path |
-| `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotFile`, `NotEmpty`, `NotExec`, `NotLink`, `BadPath`, `Outside`, `CrossDevice`, `Busy`, `Full`, `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `BadAddress`, `TooLong`, `Closed`, or `Other(number)` |
+| `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotFile`, `NotEmpty`, `NotExec`, `NotLink`, `BadPath`, `Outside`, `CrossDevice`, `Busy`, `Full`, `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `BadAddress`, `TooLong`, `Closed`, `Stopped`, which is what a wait in a [task](concurrency.md) gives once its loop was left, or `Other(number)` |
 
 ## std.fs
 | On a `Dir` | Gives |
@@ -92,7 +92,7 @@ settings := (dir: &fs.Reader) -> Result(str, io.Error) {
 | `sys.net.listen(port, address = "127.0.0.1")` | `Result(Listener, io.Error)`; port 0 is any that is free. Others only reach it at an address that they know, and `"0.0.0.0"` is all of them |
 | `sys.net.resolve(name, timeout = 30 * time.second)` | `Result(List(str), io.Error)`, the addresses of a host name |
 | `door.accept()`, `door.port()` | `Result(Stream, io.Error)`, the next one that connects; `Result(int, io.Error)` |
-| `for stream in door` | everyone who connects, for ever, each a `Result(Stream, io.Error)`, since one that goes wrong is no reason to stop |
+| `for stream in door` | everyone who connects, for ever or until the [task](concurrency.md) is stopped, each a `Result(Stream, io.Error)`, since one that goes wrong is no reason to stop |
 | `door.set_timeout(Some(nanoseconds))` | `Result((), io.Error)`; nobody who comes in time is `io.TimedOut`. `None` waits for ever |
 
 A `Stream` is a `io.Reader` and a `io.Writer`. `finish()` says that nothing more will come from here, and `peer_addr()` gives a `Result(Addr, io.Error)` with `host` and `port`. `set_timeout(read = Some(nanoseconds), write = Some(nanoseconds))` sets the timeouts, after which reading and writing are `io.TimedOut`. One that is left out is removed. An accepted stream has none. It is closed when nobody has it any more. What goes through it is not encrypted.

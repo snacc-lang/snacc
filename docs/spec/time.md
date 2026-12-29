@@ -3,7 +3,7 @@
 Who may ask for the time has a `&time.Clock`, see [system](system.md). What comes out is a number.
 
 ## std.time
-`Clock` has `now()` since the start of 1970, `steady()`, which never goes back, and `sleep(nanoseconds)`. Time is an `int` of nanoseconds: `2 * time.second`, and `microsecond`, `millisecond`, `minute`, `hour`, `day`.
+`Clock` has `now()` since the start of 1970, `steady()`, which never goes back, and `sleep(nanoseconds)`, a `Result((), io.Error)` that is only an error when a [task](concurrency.md) is stopped. Time is an `int` of nanoseconds: `2 * time.second`, and `microsecond`, `millisecond`, `minute`, `hour`, `day`.
 
 | Function | Gives |
 |---|---|

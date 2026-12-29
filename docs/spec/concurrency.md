@@ -19,3 +19,34 @@ use std.parallel
 
 sizes := (texts: &List(str)) -> List(int) { parallel.map(texts, (text) { text.len() }) }
 ```
+
+## sys.tasks
+Work that waits for the world, many at once. It comes from `System`, since what is done first depends on the outside.
+
+| Function | Gives |
+|---|---|
+| `over(&items, count, (item) { .. })` | a loop over the results, each when it is there. The function gets a `&` of each item, `count` at once |
+| `from(source, count, (item) { .. })` | the same for anything with `next!`, like a `net.Listener`. The function gets the item itself, which holds no references |
+| `stopped()` | `bool`, whether the loop around this task was left. For long work that never waits |
+
+```parts
+use std.io
+use std.net
+use std.tasks
+
+answer := (stream: Result(net.Stream, io.Error)) -> Result((), io.Error) {
+    one := stream?
+    one.write(&one.read(4096)?)
+}
+serve := (all: &tasks.Tasks, door: net.Listener) -> Result((), io.Error) {
+    for done in all.from(door, 64, (stream) { answer(stream) }) { done? }
+    Ok(())
+}
+```
+
+- The loop ends when all is done. **Leaving it early stops the rest and waits for it.**
+- In a task that is stopped, every wait gives the error `io.Stopped`, and so does each one after it: for a stream, a listener, a clock, a program, its pipes and stdin. A program that it ran is ended. Files, stdout and stderr are not cut off, since half of what is written would be worse.
+- A group that a task makes is stopped with it.
+- When as many results wait as there are tasks, no new item is taken until the loop takes one.
+- A panic in a task ends the program. Several tasks that write to one stream mix what they write.
+- When the system gives no more threads, fewer work at once. `count` below 1 panics.

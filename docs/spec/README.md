@@ -24,7 +24,7 @@ How it is used from a shell is in [commands](../commands.md). The compiler in `c
 | [lists](lists.md) | What `std.lists` and `std.sort` add to a list |
 | [json](json.md) | How values are read from JSON and written as it |
 | [std](std.md) | What comes with the compiler and is asked for |
-| [concurrency](concurrency.md) | `std.parallel`: work on all cores |
+| [concurrency](concurrency.md) | `std.parallel`: work on all cores, `sys.tasks`: work that waits |
 | [floats](floats.md) | `std.floats`: powers, logarithms and angles |
 | [system](system.md) | Files, the network and the rest of the world, and who may touch them |
 | [process](process.md) | Other programs, and the variables around this one |
