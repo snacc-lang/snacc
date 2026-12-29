@@ -83,6 +83,7 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `compile.late` | what stands behind an `@` uses something that is only known when the program runs |
 | `compile.failed` | it panics, never ends, or takes too much memory |
 | `compile.circle` | it is needed to work itself out |
+| `compile.already` | an `@` in front of a value of a file, which is evaluated while compiling anyway |
 | `compile.kept` | what came out cannot stand in a program |
 | `arm.nowhere` | an arm gives a value in a block that has none |
 | `block.value` | no value is given when no arm holds |

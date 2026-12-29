@@ -8,10 +8,12 @@ use spec
 use std.cli
 use std.fs
 use std.json
+use std.lists
 use std.process
 use std.strings
 use std.testing
 use std.time
+use together
 use whole
 
 @cli.Name("tests") @cli.Help("The test suite of snacc.")
@@ -24,11 +26,12 @@ Config := (
     @cli.Value("N") @cli.Help("shard index, internal") part: Option(int)
 )
 // One thing to judge.
-_Job := Case(one: cases.Case, by: List(List(str))) | Example(spec.Example) | Whole(whole.Check) {
-    name := (&self) -> str { self is { Case(c, _) => "{c.where}: {c.name}", Example(one) => "spec: {one.at}", Whole(one) => "whole: {one.name}" } }
-}
+_Job := Case(one: cases.Case, by: List(List(str))) | Together(all: List(cases.Case), way: List(str)) | Seeds(family: families.Seeded, from: int) | Example(spec.Example) | Whole(whole.Check)
+_name := (c: &cases.Case) -> str { "{c.where}: {c.name}" }
 // What one copy found out. `said` is what each refusal says.
-_Found := (wrong: List(str), said: List((name: str, text: str)), programs: int, checks: int)
+_Found := (wrong: List(str), said: List((name: str, text: str)), programs: int, checks: int) {
+    judged! := (&var self, checks: int) { self.programs += 1, self.checks += checks }
+}
 
 _said := "tests/suite/said.txt"
 // After so many wrong things a copy gives up: a compiler that is broken this far would only run into time limits.
@@ -52,48 +55,95 @@ _written := (dir: &fs.Reader) -> Result(List(cases.Case)) {
     }
     Ok(out)
 }
-_jobs := (sys: &System, by: &judge.Judge) -> Result(List(_Job)) {
+_jobs := (sys: &System, by: &judge.Judge, only: &str) -> Result(List(_Job)) {
     var out: List(_Job) = []
     // The long ones first, so that no copy is left with one at the end.
-    for one in whole.checks { out.push!(Whole(one)) }
-    lanes := levels.ways(by)
-    for one in _written(&sys.fs)? {
-        ways := { one.where == levels.about => lanes.copy(), judge.ways.copy() }
-        out.push!(Case(one, ways))
+    for one in whole.checks { if "whole: {one.name}".has(only) { out.push!(Whole(one)) } }
+    written := _written(&sys.fs)?
+    for way in judge.ways { for some in _grouped(&written, only) { out.push!(Together(some, way.copy())) } }
+    lanes := written.filter((one) { one.where == levels.about })
+    higher := levels.ways(by)
+    for way in &higher { for some in _grouped(&lanes, only) { out.push!(Together(some, way.copy())) } }
+    for one in &written {
+        if together.fits(one) or not _name(one).has(only) { continue }
+        var ways := judge.ways.copy()
+        if one.where == levels.about { ways.extend!(&higher) }
+        out.push!(Case(one.copy(), ways))
     }
-    // Those of a family are many of one sort, so they take turns.
-    for one in families.all() { out.push!(Case(one, [judge.ways[out.len() % judge.ways.len()].copy()])) }
-    for one in spec.examples(&sys.fs)? { out.push!(Example(one)) }
+    // Those of a family are many of one sort, so the ways take turns.
+    listed := families.listed()
+    for some in _grouped(&listed, only) { out.push!(Together(some, judge.ways[out.len() % judge.ways.len()].copy())) }
+    for one in &listed { if not together.fits(one) and _name(one).has(only) { out.push!(Case(one.copy(), [judge.ways[out.len() % judge.ways.len()].copy()])) } }
+    for family in families.seeded { for i in 0..(family.seeds + together.most - 1) / together.most { out.push!(Seeds(family, i * together.most)) } }
+    for one in spec.examples(&sys.fs)? { if "spec: {one.at}".has(only) { out.push!(Example(one)) } }
     Ok(out)
+}
+// Those that fit into a program with others, in lists that are one program each.
+_grouped := (all: &List(cases.Case), only: &str) -> List(List(cases.Case)) {
+    var out: List(List(cases.Case)) = []
+    var some: List(cases.Case) = []
+    for one in all {
+        if not together.fits(one) or not _name(one).has(only) { continue }
+        some.push!(one.copy())
+        if some.len() == together.most { out.push!(some), some = [] }
+    }
+    if some.len() > 0 { out.push!(some) }
+    out
 }
 
 // Judges its share and says as JSON what it found out.
 _copy := (sys: &System, config: &Config, snacc: str, part: int) -> Result {
-    by := judge.Judge(sys, sys.process.program(snacc)?, snacc, 5 * time.second, level = config.level.copy())
-    slow := judge.Judge(sys, sys.process.program(snacc)?, snacc, 60 * time.second, level = config.level.copy())
-    said := fs.read_str(&sys.fs, _said).or("")
-    all := _jobs(sys, &by)?
+    share := _Share(
+        judge.Judge(sys, sys.process.program(snacc)?, snacc, 5 * time.second, level = config.level.copy())
+        judge.Judge(sys, sys.process.program(snacc)?, snacc, 60 * time.second, level = config.level.copy())
+        fs.read_str(&sys.fs, _said).or("")
+        config.only
+    )
+    all := _jobs(sys, &share.by, config.only)?
     var out := _Found([], [], 0, 0)
     copies := config.jobs.or(1)
     for i in 0..all.len() {
-        job := &all[i]
-        if i % copies != part or not job.name().has(config.only) { continue }
-        out.programs += 1
-        out.checks += { job is Case(c, _) and c.asks.len() > 0 => c.asks.len(), 1 }
-        done := job is {
-            Case(c, ways) => by.case(c, ways.copy())
-            Example(one) => one.judge(&by, said).map((_nothing) { "" })
-            Whole(one) => { check := one.judge, check(&slow).map((_nothing) { "" }) }
-        }
-        done is {
-            Ok(text) => { if text != "" { out.said.push!((name = job.name(), text = text)) } }
-            Err(what) => out.wrong.push!("{job.name()}: {what}")
-        }
-        if out.wrong.len() == _enough { out.wrong.push!("and more: this copy gives up after {_enough}"), break }
+        if i % copies != part { continue }
+        share.judge(&all[i], &var out)
+        if out.wrong.len() >= _enough { out.wrong.push!("and more: this copy gives up after {_enough}"), break }
     }
     sys.stdout.print(json.print(&out)?)
     Ok(())
 }
+_Share := (by: judge.Judge, slow: judge.Judge, said: str, only: str) {
+    judge := (&self, job: &_Job, out: &var _Found) {
+        job is {
+            Case(c, ways) => self._one(c, ways, &var out)
+            Together(some, way) => self._some(some, way, &var out)
+            Seeds(family, from) => {
+                way := &judge.ways[(from / together.most) % judge.ways.len()]
+                var some: List(cases.Case) = []
+                for seed in from..from + together.most {
+                    make := family.one
+                    if seed == family.seeds { break }
+                    Some(c) := make(seed) else => continue
+                    if not _name(&c).has(self.only) { continue }
+                    if together.fits(&c) { some.push!(c) } else { self._one(&c, &[way.copy()], &var out) }
+                }
+                if some.len() > 0 { self._some(&some, way, &var out) }
+            }
+            Example(one) => { out.judged!(1), _noted(&var out, "spec: {one.at}", one.judge(&self.by, self.said)) }
+            Whole(one) => { check := one.judge, out.judged!(1), _noted(&var out, "whole: {one.name}", check(&self.slow)) }
+        }
+    }
+    _one := (&self, c: &cases.Case, ways: &List(List(str)), out: &var _Found) {
+        out.judged!({ c.asks.len() > 0 => c.asks.len(), 1 })
+        self.by.case(c, ways.copy()) is {
+            Ok(text) => { if text != "" { out.said.push!((name = _name(c), text = text)) } }
+            Err(what) => out.wrong.push!("{_name(c)}: {what}")
+        }
+    }
+    _some := (&self, some: &List(cases.Case), way: &List(str), out: &var _Found) {
+        for c in some { out.judged!(c.asks.len()) }
+        for one in together.judged(&self.by, some, way) { out.wrong.push!("{one.name}: {one.what}") }
+    }
+}
+_noted := (out: &var _Found, name: str, done: Result((), str)) { if done is Err(what) { out.wrong.push!("{name}: {what}") } }
 _cores := (sys: &System) -> int { sys.process.program("nproc") is Ok(program) and program.capture(&[]) is Ok(got) => int.parse(got.stdout.trim()).or(1), 1 }
 
 _all := (sys: &System, config: &Config, snacc: str) -> Result {
