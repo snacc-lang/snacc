@@ -1,3 +1,5 @@
+use std._lock
+
 // Allocator: size classes with free lists, cut from one small arena and then from huge pages; above `_large`, mmap.
 _large := 1048576
 _huge := 2097152
@@ -6,7 +8,8 @@ _alloc := (count: int) -> int {
     small := count <= 512
     size := { small => bits.and(count + 15, -16), _size_class(count) }
     list := { small => raw.heap() + 8 + bits.shr(size, 1), _free_list(size) }
-    piece := raw.word(list)
+    var piece := raw.word(list)
+    if raw.threaded() { if piece == 0 { piece = _refill(list) } }
     if piece != 0 {
         raw.put(list, raw.word(piece))
         return piece
@@ -25,8 +28,41 @@ _alloc := (count: int) -> int {
 _free := (at: int, count: int) {
     if count > _large { _unmap(at, count), return }
     list := { count <= 512 => raw.heap() + 8 + bits.shr(bits.and(count + 15, -16), 1), _free_list(_size_class(count)) }
+    if raw.threaded() { _share_full(list, at, count) }
     raw.put(at, raw.word(list))
     raw.put(list, at)
+}
+// Per thread and size: a free list and one full spare. More goes to a list for all threads, which hands out full ones.
+// The second word of a free piece: how many bytes its list has. Of the first one of a shared list: the next list.
+_spare := 400
+_shared := 1024
+_full := 65536
+_refill := (list: int) -> int {
+    kept := raw.word(list + _spare)
+    raw.put(list + _spare, 0)
+    kept != 0 => kept
+    from := list - raw.heap() + raw.base() + _shared
+    raw.word(from) == 0 => 0
+    _lock.take(raw.base() + _shared)
+    got := raw.word(from)
+    if got != 0 { raw.put(from, raw.word(got + 8)), raw.put(got + 8, _full) }
+    _lock.give(raw.base() + _shared)
+    got
+}
+_share_full := (list: int, at: int, count: int) {
+    first := raw.word(list)
+    held := { first == 0 => 0, raw.word(first + 8) }
+    raw.put(at + 8, { held >= _full => 0, held } + _usable(count))
+    if held < _full { return }
+    kept := raw.word(list + _spare)
+    raw.put(list + _spare, first)
+    raw.put(list, 0)
+    if kept == 0 { return }
+    to := list - raw.heap() + raw.base() + _shared
+    _lock.take(raw.base() + _shared)
+    raw.put(kept + 8, raw.word(to))
+    raw.put(to, kept)
+    _lock.give(raw.base() + _shared)
 }
 _size_class := (count: int) -> int {
     var size := 1024
@@ -118,7 +154,7 @@ _str_alloc := (size: int) -> int {
 // Grow a string, in place when uniquely owned.
 _str_realloc := (place: int, size: int) -> int {
     (at, old) := (raw.word(place), raw.word(place + 8))
-    if at > raw.heap() and raw.word(at - 8) == 1 {
+    if at > raw.base() and raw.word(at - 8) == 1 {
         if _fits(at - 8, old + 8, size + 8) { return at }
         if old + 8 > _large { return _realloc(at - 8, old + 8, size + 8) + 8 }
     }
@@ -130,7 +166,12 @@ _str_realloc := (place: int, size: int) -> int {
 // Decrement the refcount; literals are never freed.
 _str_drop := (place: int) {
     at := raw.word(place)
-    at <= raw.heap() => return
+    at <= raw.base() => return
+    if raw.threaded() {
+        // Nobody else can copy what has one owner.
+        if raw.word(at - 8) == 1 or raw.release(at) == 0 { _free(at - 8, raw.word(place + 8) + 8) }
+        return
+    }
     owners := raw.word(at - 8) - 1
     if owners == 0 { _free(at - 8, raw.word(place + 8) + 8) } else { raw.put(at - 8, owners) }
 }

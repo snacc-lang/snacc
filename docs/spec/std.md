@@ -1,6 +1,6 @@
 # std
 
-What comes with the compiler and is asked for with `use`. Every file has its tests in it. What reaches outside of a program has a page of its own: [system](system.md).
+What comes with the compiler and is asked for with `use`. Every file has its tests in it. What reaches outside of a program has a page of its own: [system](system.md). So has work on all cores: [concurrency](concurrency.md).
 
 ## std.strings
 Adds functions to `str`. A place and a length are counted in bytes, except where it says characters.
