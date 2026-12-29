@@ -23,7 +23,8 @@ One word for each thing, in the code, the messages and the docs. A new thing get
 ## Names
 These hold for all code in snacc. A name that others see is read far from where it is written, so in `core` and `std` it has to say enough by itself.
 
-- A thing has the name that the field gave it, in its shortest common form: `op`, `args`, `src`. No plain word stands in for a precise one.
+- **[review]** A thing has its established technical name, in the shortest common form: `op`, `args`, `src`, `xor`, `atan2`. Of two names in use the short one wins: `zip`, not `interleave`. Never a plain word that paraphrases it. When Rust, Go and Zig agree on a name, that is the name.
+- **[review]** Help, titles and doc comments say what a thing is in a few words, with no subject and no explanation of the obvious: `format source files`. A comment that repeats the code goes.
 - **[gate]** What a function gives stands in its type and not in its name. A conversion is called after its result, `n.str()`, never `to_str` or `as_int`. That it may fail is said by `Option` and `Result`, never by `try_read` or `read_or_fail`.
 - **[gate]** What starts with `is_`, `has_` or `can_` gives a `bool`.
 - **[review]** A question reads as one: `is_missing()`, `has(key)`.

@@ -28,6 +28,27 @@ A field can have a default, like a [parameter](functions.md#calls): with `Config
 
 A type can contain itself: `Tree := Leaf | Node(Tree, int, Tree)`.
 
+## Leaving the type out
+Where a type is expected it need not be repeated. That is behind `name: Type =`, in an argument, a field, an item, and in what a function returns.
+
+```
+Point := (x: int, y: int)
+Light := Red | Green
+
+start: Point = (x = 3, y = 4)
+row: Simd(f32, 4) = [1, 2, 3, 4]
+zeros: Array(u8, 16) = .repeat(0)
+light: Light = .Red
+```
+
+| Written | Means |
+|---|---|
+| `.name`, `.Variant(..)` | `Type.name`, `Type.Variant(..)` |
+| `(..)` | `Type(..)`, for a record |
+| `[..]` | `Type([..])`, for a record whose only field is a list or an array |
+
+Nothing else converts: `3` is never a `Meters`. Private fields stay private. A line that begins with a dot continues the one before.
+
 ## Methods
 A word of the language can be the name of a method, since it stands behind a dot: `o.or(0)`. A block after a type holds its functions. `self` is the value left of the dot.
 
