@@ -1,0 +1,277 @@
+use arm
+use arm.calls
+use arm.filling
+use arm.floats
+use arm.packed
+use arm.words
+use form
+use machine
+use machine.body
+use machine.seats
+use step
+
+// Chooses the instructions for the operations of a function.
+
+_number := (w: &seats.Work, v: int) -> Option(int) { w.f.ops[v].what == form.Number => Some(w.f.ops[v].n), None }
+// Both values in registers, and where the result goes.
+_three := (w: &var seats.Work, v: int, code: int) {
+    op := w.f.ops[v]
+    (one, other) := w.both!(op)
+    w.body.three!(code, w.goal(v), one, other)
+}
+// The same for adding and taking away, which also take a number. A number below 0 turns the one into the other.
+_sum := (w: &var seats.Work, v: int, code: int, turned: int) {
+    op := w.f.ops[v]
+    if _number(w, op.b) is Some(n) and _adds(n) {
+        one := w.register!(op.a, arm.spare)
+        w.body.with_number!(bits.differ({ n < 0 => turned, code }, _as_number), w.goal(v), one, { n < 0 => -n, n })
+        return
+    }
+    _three(w, v, code)
+}
+// Whether this number, or the one below 0 turned around, stands in the instruction.
+_adds := (n: int) -> bool { words.adds(n) or (n > -0x1000000 and words.adds(-n)) }
+// What turns an instruction with two registers into the one with a number, for sums and for bits.
+_as_number := 0x1A000000
+_bits := (w: &var seats.Work, v: int, code: int) {
+    op := w.f.ops[v]
+    if _number(w, op.b) is Some(n) and words.pattern(n) is Some(fields) {
+        one := w.register!(op.a, arm.spare)
+        w.body.word!(bits.differ(code, 0x18000000) + fields + one * 32 + w.goal(v))
+        return
+    }
+    _three(w, v, code)
+}
+// A product fits when its higher half says nothing but the sign of the lower one.
+_multiply := (w: &var seats.Work, v: int) {
+    op := w.f.ops[v]
+    (one, other) := w.both!(op)
+    w.body.three!(words.high_signed, arm.helper, one, other)
+    // Neither of the two is needed any more, so the result can stand where one of them did.
+    w.body.three!(words.multiply, arm.second, one, other)
+    // The higher half against the lower one, shifted down by 63.
+    w.body.three!(words.subtract_flags + 0x800000, words.nothing, arm.helper, arm.second, 63)
+    w.check!(words.differs, op.n)
+    w.body.copy!(w.goal(v), arm.second)
+}
+_shift := (w: &var seats.Work, v: int, code: int) {
+    op := w.f.ops[v]
+    to := w.goal(v)
+    if _number(w, op.b) is Some(all) {
+        n := bits.both(all, 63)
+        one := w.register!(op.a, arm.spare)
+        op.what is {
+            form.ShiftLeft => w.body.field!(False, to, one, bits.both(-n, 63), 63 - n)
+            _ => w.body.field!(op.what == form.ShiftRightSigned, to, one, n, 63)
+        }
+        return
+    }
+    _three(w, v, code)
+}
+_divide := (w: &var seats.Work, v: int, code: int, rest: bool) {
+    op := w.f.ops[v]
+    (one, other) := w.both!(op)
+    // Only the least number by -1 does not fit: then this counts as an overflow.
+    if op.what == form.DivideChecked and other != words.nothing {
+        w.body.with_number!(0xB1000000, words.nothing, other, 1)
+        w.body.word!(0xFA410800 + one * 32)
+        w.check!(words.overflow, op.n)
+    }
+    if not rest { w.body.three!(code, w.goal(v), one, other), return }
+    w.body.three!(code, arm.helper, one, other)
+    // one - helper * other
+    w.body.three!(0x9B008000 + one * 0x400, w.goal(v), arm.helper, other)
+}
+_item := (w: &var seats.Work, v: int) {
+    op := w.f.ops[v]
+    p := w.item!(op, 0)
+    w.fill!(w.goal(v), seats.Lies(p))
+}
+
+_condition := (what: form.What) -> int {
+    what is {
+        form.Same => words.equal
+        form.Differs => words.differs
+        form.Less => words.less
+        form.AtLeast => words.at_least
+        form.AtMost => words.at_most
+        form.More => words.more
+        form.Above => words.above
+        form.NotAbove => words.at_most_plain
+        form.Outside => words.at_least_plain
+        _ => words.below
+    }
+}
+// Compares, and gives the condition under which it holds.
+_compare := (w: &var seats.Work, v: int) -> int {
+    op := w.f.ops[v]
+    if _number(w, op.b) is Some(n) and (n != 0 or _is_narrow(w, op.a)) and _adds(n) and _number(w, op.a) == None {
+        one := _narrow(w, op.a)
+        w.body.with_number!({ n < 0 => 0xB1000000, 0xF1000000 }, words.nothing, one, { n < 0 => -n, n })
+        return _condition(op.what)
+    }
+    (one, other) := w.both!(op)
+    w.body.three!(words.subtract_flags, words.nothing, one, other)
+    _condition(op.what)
+}
+// One that is folded into this can have less than a word.
+_is_narrow := (w: &seats.Work, v: int) -> bool { op := &w.f.ops[v], op.what == form.Load and op.c != step.word and w.l.folded[v] }
+_narrow := (w: &var seats.Work, v: int) -> int {
+    _is_narrow(w, v) => {
+        op := w.f.ops[v]
+        w.known = -1
+        p := w.place!(op.a, op.n)
+        _load(w, arm.spare, p, op.c)
+        w.known = -1
+        arm.spare
+    }
+    w.from!(v, arm.spare)
+}
+// The bit with this number comes to the right end.
+_bit := (w: &var seats.Work, v: int) {
+    op := w.f.ops[v]
+    all := w.register!(op.b, arm.second)
+    which := w.register!(op.a, arm.spare)
+    w.body.three!(words.shift_right, arm.second, all, which)
+}
+// The condition under which a value is not 0. A jump can look at a register itself, so what is compared with 0 is not compared.
+holds := (w: &var seats.Work, v: int) -> int {
+    op := w.f.ops[v]
+    not w.l.folded[v] => { r := w.register!(v, arm.second), body.opposite(words.zero(r)) }
+    op.what == form.Holds => {
+        _number(w, op.a) is Some(n) => { all := w.register!(op.b, arm.second), body.opposite(words.bit_clear(all, bits.both(n, 63))) }
+        _bit(w, v)
+        body.opposite(words.bit_clear(arm.second, 0))
+    }
+    not op.what.compares() => floats.compare(w, op)
+    _number(w, op.b) == Some(0) and op.what is form.Same | form.Differs | form.Less | form.AtLeast => {
+        r := _narrow(w, op.a)
+        op.what is {
+            form.Same => words.zero(r)
+            form.Differs => body.opposite(words.zero(r))
+            // The highest bit says whether it is below 0.
+            form.AtLeast => words.bit_clear(r, 63)
+            _ => body.opposite(words.bit_clear(r, 63))
+        }
+    }
+    _compare(w, v)
+}
+// Goes to the block with this number in the table that follows. Its rows say how far each is from its begin.
+switch := (w: &var seats.Work, v: int, blocks: &List(int)) {
+    which := w.register!(v, arm.spare)
+    // The table begins behind these four.
+    w.body.word!(0x10000080 + arm.second)
+    w.body.word!(0xB8A07800 + which * 0x10000 + arm.second * 32 + arm.spare)
+    w.body.three!(words.add, arm.second, arm.second, arm.spare)
+    w.body.word!(0xD61F0000 + arm.second * 32)
+    for i in 0..blocks.len() { w.body.row!(blocks[i], i * _row) }
+}
+_row := 4
+
+_load := (w: &var seats.Work, to: int, p: &body.Place, width: int) {
+    code := width is { 1 => 0x39400000, 2 => 0x79400000, 4 => 0xB9400000, -1 => 0x39800000, -2 => 0x79800000, -4 => 0xB9800000, _ => words.load }
+    w.at!(code, to, p, step.bits_of(width) / 8)
+}
+_store := (w: &var seats.Work, v: int) {
+    op := w.f.ops[v]
+    p := w.place!(op.a, op.n)
+    seat := w.seat!(op.b)
+    size := step.bits_of(op.c) / 8
+    if seat is seats.Real(x) { w.at!({ size == step.word => words.store_real, words.store_single }, x, p, size), return }
+    r := { seat is { seats.In(r) => r, seats.Is(0) => words.nothing, _ => { w.fill!(arm.second, seat), arm.second } } }
+    w.at!(size is { 1 => 0x39000000, 2 => 0x79000000, 4 => 0xB9000000, _ => words.store }, r, p, size)
+}
+// Goes on to the next place behind what is a call, or looks like one.
+_next_return := (w: &var seats.Work, v: int) {
+    seat := w.seat!(w.f.ops[v].a)
+    w.fill!(arm.spare, seat)
+    (again, done) := (w.body.spot!(), w.body.spot!())
+    w.body.here!(again)
+    // ldr w17, [x16], 4
+    w.body.word!(0xB8404611)
+    // bl: the highest six bits.
+    w.body.field!(False, arm.helper, arm.second, 26, 31)
+    w.body.with_number!(0xF1000000, words.nothing, arm.helper, 0x25)
+    w.body.go!(words.equal, done)
+    // blr: all but the register.
+    w.body.number!(arm.helper, 0xFFFFFC1F)
+    w.body.three!(words.both, arm.second, arm.second, arm.helper)
+    w.body.number!(arm.helper, 0xD63F0000)
+    w.body.three!(words.subtract_flags, words.nothing, arm.second, arm.helper)
+    w.body.go!(words.differs, again)
+    w.body.here!(done)
+    w.body.copy!(w.goal(v), arm.spare)
+}
+// One more or one less in memory.
+_bump := (w: &var seats.Work, p: &body.Place, by: int) {
+    there := w.reach!(p, step.word)
+    w.body.at!(words.load, arm.second, there, step.word)
+    w.body.plus!(arm.second, arm.second, by, arm.second)
+    w.body.at!(words.store, arm.second, there, step.word)
+}
+
+operation := (w: &var seats.Work, v: int) {
+    op := w.f.ops[v]
+    // Those that write no value of their own leave here.
+    op.what is {
+        form.Store => return _store(w, v)
+        form.Bump => { p := w.place!(op.a, op.n), _bump(w, p, op.b), return }
+        form.OwnText => {
+            // One more owner, unless the string stands in the program itself.
+            r := w.register!(op.a, arm.spare)
+            done := w.body.spot!()
+            w.body.number!(arm.helper, machine.free)
+            w.body.three!(words.subtract_flags, words.nothing, r, arm.helper)
+            w.body.go!(words.at_most_plain, done)
+            _bump(w, body.Place(r, -1, 1, -step.word), 1)
+            w.body.here!(done)
+            return
+        }
+        form.Stop => { when := holds(w, op.a), w.check!(when, op.n, { op.b > 0 => v, -1 }), return }
+        form.CopyWords => return calls.copy_words(w, op.a, op.b, op.n)
+        form.CopyBytes => return calls.copy_bytes(w, v)
+        form.Onto => { from := w.register!(op.a, arm.spare), w.body.plus!(words.stack, from, 0, arm.helper), return }
+        form.Join | form.Low | form.Upper | form.Lanes | form.LoadLanes | form.StoreLanes => return packed.operation(w, v)
+        form.Kernel => return calls.kernel(w, v)
+        _ => ()
+    }
+    if op.what.takes_float() or op.what.gives_float() { floats.operation(w, v), return }
+    to := w.goal(v)
+    op.what is {
+        form.Item => _item(w, v)
+        form.Load => {
+            p := w.place!(op.a, op.n)
+            if w.home(v) is seats.Real(x) { w.at!({ op.c == step.word => words.load_real, words.load_single }, x, p, op.c), return }
+            _load(w, to, p, op.c)
+        }
+        form.Extend => {
+            if w.seat!(op.a) is seats.At(p) { _load(w, to, p, op.n) } else { from := w.register!(op.a, arm.spare), w.body.field!(op.n < 0, to, from, 0, step.bits_of(op.n) - 1) }
+        }
+        form.Subtract => _sum(w, v, words.subtract, words.add)
+        form.AddChecked => { _sum(w, v, words.add_flags, words.subtract_flags), w.check!(words.overflow, op.n) }
+        form.SubtractChecked => { _sum(w, v, words.subtract_flags, words.add_flags), w.check!(words.overflow, op.n) }
+        form.Multiply => _three(w, v, words.multiply)
+        form.MultiplyChecked => _multiply(w, v)
+        form.Both => _bits(w, v, words.both)
+        form.Either => _bits(w, v, words.either)
+        form.Differ => _bits(w, v, words.differ)
+        form.ShiftLeft => _shift(w, v, words.shift_left)
+        form.ShiftRight => _shift(w, v, words.shift_right)
+        form.ShiftRightSigned => _shift(w, v, words.shift_right_signed)
+        form.Divide | form.DivideChecked => _divide(w, v, words.divide, False)
+        form.Rest | form.RestChecked => _divide(w, v, words.divide, True)
+        form.DivideUnsigned => _divide(w, v, words.divide_plain, False)
+        form.RestUnsigned => _divide(w, v, words.divide_plain, True)
+        form.High => _three(w, v, words.high)
+        form.HighSigned => _three(w, v, words.high_signed)
+        form.Flip => { from := w.register!(op.a, arm.spare), w.body.three!(words.either_not, to, words.nothing, from) }
+        form.NegateChecked => { from := w.register!(op.a, arm.spare), w.body.three!(words.subtract_flags, to, words.nothing, from), w.check!(words.overflow, op.n) }
+        form.Pointer => w.body.copy!(to, words.frame)
+        form.Top => w.body.plus!(to, words.stack, 0, to)
+        form.NextReturn => _next_return(w, v)
+        form.Holds => { _bit(w, v), w.body.field!(False, to, arm.second, 0, 0) }
+        _ and op.what.compares() => { when := _compare(w, v), w.body.set!(to, when) }
+        _ => panic("no instruction for {op.what}")
+    }
+    w.put!(v, to)
+}

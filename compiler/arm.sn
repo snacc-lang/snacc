@@ -1,0 +1,144 @@
+use arm.calls
+use arm.filling
+use arm.packed
+use arm.pick
+use arm.words
+use form
+use form.homes
+use machine
+use machine.body
+use machine.image
+use machine.seats
+use std.lists
+use step
+
+// 64-bit Arm: everything that `target` asks a machine for.
+
+// The registers, by their numbers: those that a call may ruin, those it may not, what a function gets and what it gives. x15, x16 and x17 are left out,
+// since they help within one operation, x18, which some systems keep, and those of the frame, the way back and the stack.
+_free := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+_kept := [19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
+_given := [0, 1, 2, 3, 4, 5, 6, 7]
+_returned := [0, 1, 2, 3]
+around := 14
+// Where a place is worked out that one instruction does not reach.
+helper := 15
+spare := 16
+second := 17
+
+described := () -> machine.Machine {
+    // Those for floats, of which the first three help within one operation as well.
+    var reals: List(int) = []
+    for r in 0..32 { reals.push!(homes.real_register + r) }
+    ruined := bits.either(homes.set(&_free), homes.set(&reals))
+    registers := homes.Registers(_free.copy(), _kept.copy(), reals.slice(3, reals.len()))
+    machine.Machine(183, 4, registers, _given.copy(), _returned.copy(), around, spare, second, words.frame, ruined, machine.Sizes(4, 4))
+}
+ruined := (what: form.What) -> int {
+    what is {
+        form.Kernel => @homes.set(&calls.for_system)
+        form.CopyBytes => @homes.set(&calls.for_copy)
+        _ => 0
+    }
+}
+has := packed.has
+
+// Values into registers and into memory.
+fill := (w: &var seats.Work, to: int, from: &seats.Seat) { w.fill!(to, from) }
+fill_real := (w: &var seats.Work, to: int, from: &seats.Seat) { w.fill_real!(to, from) }
+fill_wide := (w: &var seats.Work, to: int, from: &seats.Seat) { w.fill_wide!(to, from) }
+store := (w: &var seats.Work, to: &body.Place, from: &seats.Seat, by: int) { w.store!(to, from, by) }
+store_wide := (w: &var seats.Work, to: &body.Place, from: int) { w.at!(words.store_wide, from, to, 16) }
+
+operation := pick.operation
+holds := pick.holds
+switch := pick.switch
+
+// What a function has on the stack below its frame: its words, and under them the registers it keeps for its caller. The stack stands at multiples of 16.
+frame_size := (w: &seats.Work) -> int { rounded(w.homes.words + w.homes.saved.len()) * step.word }
+rounded := (words: int) -> int { words + words % 2 }
+// Less than what nobody can touch, `_guard` in `core/stack.sn`.
+_look := 8388608
+enter := (w: &var seats.Work) {
+    // stp x29, x30, [sp, -16]!
+    w.body.word!(0xA9BF7BFD)
+    w.body.plus!(words.frame, words.stack, 0, helper)
+    size := frame_size(w)
+    // So that a large frame cannot step over what stands below the stack.
+    for i in 1..size / _look + 1 { w.body.plus!(helper, words.frame, -i * _look, helper), w.body.word!(0xF9400000 + helper * 32 + words.nothing) }
+    w.body.plus!(words.stack, words.stack, -size, helper)
+    for i in 0..w.homes.saved.len() { r := w.homes.saved[i], w.at!(words.store, r, body.Place(words.stack, -1, 1, i * step.word), step.word) }
+}
+leave := (w: &var seats.Work, bare: bool) {
+    if not bare {
+        for i in 0..w.homes.saved.len() { r := w.homes.saved[i], w.at!(words.load, r, body.Place(words.stack, -1, 1, i * step.word), step.word) }
+        if frame_size(w) > 0 { w.body.plus!(words.stack, words.frame, 0, helper) }
+        // ldp x29, x30, [sp], 16
+        w.body.word!(0xA8C17BFD)
+    }
+    w.body.word!(0xD65F03C0)
+}
+finish := calls.finish
+push := calls.push
+drop := (w: &var seats.Work, count: int) { w.body.plus!(words.stack, words.stack, rounded(count) * step.word, helper) }
+call_register := (w: &var seats.Work, register: int) { w.body.word!(0xD63F0000 + register * 32) }
+
+// How far a jump goes, in words: 26 bits always, 19 with a condition or with a register that is 0, 14 with a bit of one. One that does not reach
+// goes around one that does.
+_bits := (when: int) -> int { when == body.always => 26, when >= 128 => 14, 19 }
+_reaches := (way: int, count: int) -> bool { most := bits.shift_left(1, count + 1), way >= -most and way < most }
+jump_size := (when: int, way: int) -> int { _reaches(way, _bits(when)) => 4, 8 }
+jump := (out: &var List(u8), when: int, way: int, size: int) {
+    if size == 8 { jump(out, body.opposite(when), 8, 4), jump(out, body.always, way - 4, 4), return }
+    if not _reaches(way, _bits(when)) { panic("a jump of {way} bytes does not reach") }
+    field := bits.both(way / 4, bits.shift_left(1, _bits(when)) - 1)
+    turned := bits.both(when, 1) * 0x1000000
+    word := {
+        when == body.always => 0x14000000 + field
+        when >= 128 => {
+            (bit, register) := ((when - 128) / 64, ((when - 128) / 2) % 32)
+            0x36000000 + turned + bit / 32 * 0x80000000 + (bit % 32) * 0x80000 + field * 32 + register
+        }
+        when >= 32 => 0xB4000000 + turned + field * 32 + (when - 32) / 2
+        0x54000000 + field * 32 + when
+    }
+    image.little(out, word, 4)
+}
+call := (code: &var machine.Code, label: int) { code.fixes.push!(machine.Fix(code.image.len(), label, True)), image.little(&var code.image, 0x94000000, 4) }
+// Two instructions, each with a half of the address.
+address_size := 8
+say := (code: &var machine.Code, label: int, to: int) {
+    code.fixes.push!(machine.Fix(code.image.len(), label, False))
+    image.little(&var code.image, 0xD2800000 + to, 4)
+    image.little(&var code.image, 0xF2A00000 + to, 4)
+}
+mend := (out: &var List(u8), fix: &machine.Fix, to: int) {
+    if fix.way {
+        way := to - fix.at
+        if not _reaches(way, 26) { panic("a call of {way} bytes does not reach") }
+        image.patch(out, fix.at, 0x94000000 + bits.both(way / 4, 0x3FFFFFF), 4)
+        return
+    }
+    address := machine.base + to
+    for i in 0..2 {
+        at := fix.at + i * 4
+        register := bits.both(out[at], 31)
+        image.patch(out, at, { i == 0 => 0xD2800000, 0xF2A00000 } + bits.both(bits.shift_right(address, i * 16), 0xFFFF) * 32 + register, 4)
+    }
+}
+
+pass_on := (out: &var List(u8), offset: int) {
+    // ldr x14, [x0, 8]; ldr x0, [x0]; ldr x16, [x14, offset]; br x16
+    if offset >= 4096 * step.word { panic("an interface with too many functions") }
+    for n in [0xF940040E, 0xF9400000, 0xF94001D0 + offset / step.word * 0x400, 0xD61F0200] { image.little(out, n, 4) }
+}
+next_return := (code: &machine.Code, at: int) -> int {
+    var to := at + 4 - machine.base
+    while to <= code.image.len() {
+        // bl, and blr.
+        is_call := bits.both(code.image[to - 1], 0xFC) == 0x94 or (code.image[to - 1] == 0xD6 and code.image[to - 2] == 0x3F and bits.both(code.image[to - 3], 0xFC) == 0 and bits.both(code.image[to - 4], 31) == 0)
+        if is_call { return machine.base + to }
+        to = to + 4
+    }
+    0
+}

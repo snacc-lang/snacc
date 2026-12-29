@@ -52,7 +52,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[gate]** A file uses every module that it names.
 - **[gate]** Every file has the layout that `snacc format` gives.
 - **[gate]** A right, which is a type of `std` with `drop!` or a handle, has no field that others see.
-- **[gate]** Only `target.sn` and the directory of a machine name it. Everything else speaks in the steps of `step.sn`.
+- **[gate]** Only `target.sn` and the directory of a machine use it. Everything else speaks in the steps of `step.sn`, and asks `target`.
 - **[review]** A large type keeps its parts and its smallest functions. The rest stands in a directory of the same name, one file for each concern: `check.sn` and `check/`.
 - **[review]** Inline until the third caller. One home for each fact.
 

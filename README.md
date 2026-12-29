@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-A small language and its compiler, for x86-64 Linux. The compiler is written in snacc, compiles itself in about a second and fits in about 1 MB (the library is in there as source, and about 100 of them are there to explain what went wrong, yours or its own). No libc, no linker, no runtime to install. A hello world is about 7 KB.
+A small language and its compiler, for Linux on x86-64 and 64-bit ARM. The compiler is written in snacc, compiles itself in about a second and fits in about 1 MB (the library is in there as source, and about 100 of them are there to explain what went wrong, yours or its own). No libc, no linker, no runtime to install. A hello world is about 7 KB.
 
 ```
 main := (sys: System) {
@@ -31,4 +31,4 @@ It's one file. The standard library is in there too (as source), so there's noth
 
 The spec is in [`docs/spec`](docs/spec/README.md). It's short, start with [philosophy](docs/spec/philosophy.md). [library](docs/spec/library.md) lists everything that is there before you write anything, [std](docs/spec/std.md) what you can ask for. There are bigger programs in `bench/`, and the compiler itself is in `compiler/`.
 
-It's young. The language still changes, and there is no package manager, no editor support and no Windows or ARM.
+It's young. The language still changes, and there is no package manager, no macOS and no Windows.
