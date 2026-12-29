@@ -34,7 +34,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `List(u8)` | `xs.push_str!(&t)` adds the bytes of a string |
 | `Array(T, n)` | `n` items side by side, where the value itself stands: `key: Array(u8, 32) = Array.repeat(0)`, `Array.from(&list, at)`, and a literal `[1, 2, 3]` where one is wanted. `a.len()`, `a.get(i)`, `a[i]`, `a.swap!(one, other)`, `a.list()`. All of it takes a megabyte at most |
 | `Simd(T, n)` | `n` numbers that are worked on at once, a power of two: see [lanes](lanes.md) |
-| `List(T)` | `List.repeat(0, 9)`, each item a copy of the first, `xs.len()`, `xs.get(i)`, `xs[i]`, `xs.push!(item)`, `xs.pop!() -> Option(T)`, `xs.swap!(one, other)`, `xs.pushed(item) -> List(T)`, which takes the list and gives it back one longer |
+| `List(T)` | `List.repeat(0, 9)`, each item a copy of the first, `xs.len()`, `xs.get(i)`, `xs[i]`, `xs.push!(item)`, `xs.pop!() -> Option(T)`, `xs.truncate!(len)`, `xs.swap!(one, other)`, `xs.pushed(item) -> List(T)`, which takes the list and gives it back one longer |
 
 ## Every value as a string
 Every value has `str`, and can stand in a string: `"{config}"`. That only looks at it. A type says how it looks with a `str` of its own. Any other is shown as it would be written in a program, with all of its fields:
