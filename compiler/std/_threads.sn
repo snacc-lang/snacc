@@ -5,7 +5,7 @@ use std.numbers
 // A pool of threads that starts with the first job and lives as long as the program.
 
 // Words of the pool, from `raw.base()` on: its lock, the first job, a count of all jobs that idle threads wait on, and the number of threads.
-_guarded := 1400
+guarded := 1400
 _first := 1408
 _bell := 1416
 _many := 1424
@@ -17,6 +17,8 @@ guard_end := 1000
 _current := 1440
 _number := 1448
 _block := 2048
+// From `raw.base()` on: the thread that ends the program.
+_ending := 1504
 
 // Words of a job. A slot is the first item that a thread works on, or a bound below it: a panic waits for all that are lower.
 _next := 0
@@ -33,9 +35,10 @@ _slots := 80
 _idle := 0x3FFFFFFFFFFFFFFF
 
 // Mapped for each thread: a stack for signals, a guard, and the stack.
-signal_room := 65536
-guard := 16777216
-stack_max := 1073741824
+signal_room := 64 * 1024
+guard := 16 * 1024 * 1024
+stack_max := 1024 * 1024 * 1024
+stack_min := 32 * 1024 * 1024
 
 // Calls `by` with ranges that cover 0..count, on all cores.
 run := (count: int, by: (int, int) -> ()) {
@@ -57,21 +60,21 @@ run := (count: int, by: (int, int) -> ()) {
 }
 _offer := (job: int) {
     pool := raw.base()
-    _lock.take(pool + _guarded)
+    _lock.take(pool + guarded)
     raw.put(job + _after, raw.word(pool + _first))
     raw.put(pool + _first, job)
-    _lock.give(pool + _guarded)
+    _lock.give(pool + guarded)
     _ = raw.fetch_add(pool + _bell, 1)
     _lock.wake(pool + _bell, 1)
 }
 // Nobody comes to the job from now on, and those that are at it finish.
 _withdraw := (job: int) {
     pool := raw.base()
-    _lock.take(pool + _guarded)
+    _lock.take(pool + guarded)
     var at := pool + _first
     while raw.word(at) != job { at = raw.word(at) + _after }
     raw.put(at, raw.word(job + _after))
-    _lock.give(pool + _guarded)
+    _lock.give(pool + guarded)
     while True {
         left := _lock.look(job + _inside)
         left == 0 => return
@@ -81,11 +84,11 @@ _withdraw := (job: int) {
 // A job with items left, which stays until this thread leaves it.
 _enter := () -> int {
     pool := raw.base()
-    _lock.take(pool + _guarded)
+    _lock.take(pool + guarded)
     var job := raw.word(pool + _first)
     while job != 0 and raw.word(job + _next) >= raw.word(job + _count) { job = raw.word(job + _after) }
     if job != 0 { _ = raw.fetch_add(job + _inside, 1) }
-    _lock.give(pool + _guarded)
+    _lock.give(pool + guarded)
     job
 }
 _take_part := (job: int) {
@@ -116,7 +119,7 @@ _take_part := (job: int) {
 _slot := (job: int, number: int) -> int { job + _slots + number * 8 }
 _set_slot := (job: int, slot: int, from: int) {
     _ = _lock.swap(slot, from)
-    if _lock.look(job + _watched) != 0 { _lock.wake(slot, 1000000) }
+    if _lock.look(job + _watched) != 0 { _lock.wake(slot, _lock.all) }
 }
 // Waits until nothing runs that comes before this in order. What ends the program does that first.
 turn := () {
@@ -135,38 +138,50 @@ turn := () {
         number = raw.word(job + _caller)
         job = raw.word(job + _outer)
     }
+    // Only one tells why, and the others never go on.
+    ending := raw.base() + _ending
+    first := raw.compare_swap(ending, 0, raw.heap())
+    while first != 0 and first != raw.heap() { _lock.wait(ending, first) }
 }
 
 // How many threads work, and the one that asks. The first call starts them.
 _threads := () -> int {
     pool := raw.base()
     if _lock.look(pool + _many) == 0 {
-        _lock.take(pool + _guarded)
+        _lock.take(pool + guarded)
         if raw.word(pool + _many) == 0 {
             var many := 1
-            while many < _linux.cpus() and _start(many) { many += 1 }
+            while many < _linux.cpus() and start(many, _number, many, stack_max, _work) { many += 1 }
             _ = _lock.swap(pool + _many, many)
         }
-        _lock.give(pool + _guarded)
+        _lock.give(pool + guarded)
     }
     raw.word(pool + _many)
 }
-_start := (number: int) -> bool {
-    at := _linux.map_stack(stack_max)
-    if at <= 0 { return False }
+// Starts a thread with this number, and `given` in one more word of its own. Where memory is short its stack has only `least`.
+start := (number: int, word: int, given: int, least: int, work: () -> ()) -> bool {
+    var size := stack_max
+    var at := _linux.map_stack(size)
+    if at <= 0 {
+        size = least
+        at = _linux.map_stack(size)
+        if at <= 0 { return False }
+    }
     _linux.protect(at + signal_room, guard)
-    end := at + stack_max
+    end := at + size
     heap := end - _block
     raw.put(heap + itself, heap)
     raw.put(heap + guard_end, at + signal_room + guard)
     raw.put(heap + _number, number)
-    work: () -> () = _work
+    raw.put(heap + word, given)
     if raw.start_thread(heap, raw.word(raw.address(&work)), heap) > 0 { return True }
     _linux.unmap(at, end - at)
     False
 }
+// What a new thread does first.
+settle := () { _linux.signal_stack(raw.word(raw.heap() + guard_end) - guard - signal_room, signal_room) }
 _work := () {
-    _linux.signal_stack(raw.word(raw.heap() + guard_end) - guard - signal_room, signal_room)
+    settle()
     bell := raw.base() + _bell
     while True {
         rung := _lock.look(bell)

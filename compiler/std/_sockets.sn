@@ -1,18 +1,23 @@
 use std._syscalls
 use std._linux
+use std._waits
 use std.io
 use std.lists
+use std.time
 
 // Socket syscalls.
 
-_cloexec := 524288
-_nosignal := 16384
+_cloexec := 0x80000
+_nosignal := 0x4000
 _sol_socket := 1
 _reuseaddr := 2
 _rcvtimeo := 20
 _sndtimeo := 21
 _tcp := 6
 _at_once := 1
+_failed := 4
+// MSG_DONTWAIT.
+_dontwait := 64
 
 sockaddr := (address: &List(u8), port: int) -> List(u8) {
     var out := [{ address.len() == 4 => u8(2), 10 }, 0, u8.truncate(port / 256), u8.truncate(port)]
@@ -26,17 +31,32 @@ open := (address: &List(u8), streams: bool) -> Result(_linux.Handle, io.Kind) {
     family := { address.len() == 4 => 2, 10 }
     Ok(_linux.Handle(_linux.check(_linux.ask(_syscalls.socket, family, { streams => 1, 2 } + _cloexec, 0))?))
 }
-connect := (socket: &_linux.Handle, to: &List(u8)) -> Result((), io.Kind) { _linux.check_unit(_linux.ask(_syscalls.connect, socket.number, _linux.address(to), to.len())) }
+// `until`: monotonic deadline.
+connect := (socket: &_linux.Handle, to: &List(u8), until: int) -> Result((), io.Kind) {
+    _linux.set_nonblocking(socket, True)?
+    got := _linux.ask(_syscalls.connect, socket.number, _linux.address(to), to.len())
+    // EINPROGRESS.
+    if got != -115 { _linux.check_unit(got)? } else {
+        if not _waits.ready(socket.number, _waits.to_write, &Some(until))? { return Err(io.TimedOut) }
+        failed := _option(socket, _failed, 1)?[0]
+        if failed != 0 { return Err(_linux.kind(failed)) }
+    }
+    _linux.set_nonblocking(socket, False)
+}
 bind := (socket: &_linux.Handle, to: &List(u8)) -> Result((), io.Kind) {
     // SO_REUSEADDR.
     _set(socket, _sol_socket, _reuseaddr, &[1])?
     _linux.check_unit(_linux.ask(_syscalls.bind, socket.number, _linux.address(to), to.len()))?
-    _linux.check_unit(_linux.ask(_syscalls.listen, socket.number, 128))
+    _linux.check_unit(_linux.ask(_syscalls.listen, socket.number, 128))?
+    // Another task can take the connection that this one saw.
+    _linux.set_nonblocking(socket, True)
 }
 accept := (socket: &_linux.Handle) -> Result(_linux.Handle, io.Kind) {
     while True {
-        got := _linux.check(_linux.ask(_syscalls.accept4, socket.number, 0, 0, _cloexec))
-        got is {
+        _comes(socket, _waits.to_read, _rcvtimeo)?
+        got := _linux.ask(_syscalls.accept4, socket.number, 0, 0, _cloexec)
+        got == -11 => continue
+        _linux.check(got) is {
             Ok(number) => {
                 one := _linux.Handle(number)
                 // An accepted socket inherits the timeout of its listener.
@@ -64,17 +84,48 @@ set_timeout := (socket: &_linux.Handle, read: &Option(int), write: &Option(int))
 }
 _wait := (socket: &_linux.Handle, what: int, most: &Option(int)) -> Result((), io.Kind) {
     // The system takes 0 as forever, so the minimum is a microsecond.
-    time := most is { None => [0, 0], Some(n) and n < 1000 => [0, 1], Some(n) => [n / 1000000000, (n % 1000000000) / 1000] }
-    _set(socket, _sol_socket, what, &time)
+    timeout := most is { None => [0, 0], Some(n) and n < 1000 => [0, 1], Some(n) => [n / time.second, (n % time.second) / time.microsecond] }
+    _set(socket, _sol_socket, what, &timeout)
 }
 set_nodelay := (socket: &_linux.Handle) -> Result((), io.Kind) { _set(socket, _tcp, _at_once, &[1]) }
 _set := (socket: &_linux.Handle, of: int, what: int, to: &List(int)) -> Result((), io.Kind) {
     _linux.check_unit(_linux.ask(_syscalls.setsockopt, socket.number, of, what, _linux.address(to), to.len() * 8))
 }
+_option := (socket: &_linux.Handle, what: int, words: int) -> Result(List(int), io.Kind) {
+    out := List.repeat(0, words)
+    size := [words * 8]
+    _linux.check_unit(_linux.ask(_syscalls.getsockopt, socket.number, _sol_socket, what, _linux.address(&out), _linux.address(&size)))?
+    Ok(out)
+}
+// Waits as long as this timeout of the socket says.
+_comes := (socket: &_linux.Handle, what: int, timeout: int) -> Result((), io.Kind) {
+    found := _option(socket, timeout, 2)?
+    most := found[0] * time.second + found[1] * time.microsecond
+    until := { most == 0 => None, Some(_linux.clock(True) + most) }
+    _waits.ready(socket.number, what, &until)? => Ok(())
+    Err(io.TimedOut)
+}
+// A task never waits in the call itself, where nothing could stop it.
+_asked := (socket: &_linux.Handle, call: int, at: int, size: int, how: int) -> Result(int, io.Kind) {
+    if not _waits.is_task() { return _linux.check(_linux.ask(call, socket.number, at, size, how)) }
+    while True {
+        if _waits.is_stopped() { return Err(io.Stopped) }
+        got := _linux.ask(call, socket.number, at, size, how + _dontwait)
+        if got != -11 { return _linux.check(got) }
+        if call == _syscalls.sendto { _comes(socket, _waits.to_write, _sndtimeo)? } else { _comes(socket, _waits.to_read, _rcvtimeo)? }
+    }
+}
+receive := (out: &var List(u8), socket: &_linux.Handle, most: int) -> Result((), io.Kind) {
+    out.reserve!(most)
+    size := out.len()
+    got := _asked(socket, _syscalls.recvfrom, _linux.address(out) + size, most, 0)?
+    raw.put(raw.address(out) + 8, size + got)
+    Ok(())
+}
 send := (socket: &_linux.Handle, bytes: &List(u8)) -> Result((), io.Kind) {
     var at := 0
     while at < bytes.len() {
-        at += _linux.check(_linux.ask(_syscalls.sendto, socket.number, _linux.address(bytes) + at, bytes.len() - at, _nosignal))?
+        at += _asked(socket, _syscalls.sendto, _linux.address(bytes) + at, bytes.len() - at, _nosignal)?
     }
     Ok(())
 }

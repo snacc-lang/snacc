@@ -53,6 +53,8 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[gate]** A file of snacc has at most 300 lines, one of Markdown at most 160, `HANDOFF.md` at most 40.
 - **[gate]** A file is named after what it is about, never `util`, `common`, `misc`, `helpers`, `manager` or `shared`.
 - **[gate]** A file uses every module that it names.
+- **[gate]** A decimal number with more than four digits has `_` in it: `100_000`.
+- **[review]** A number shows what it is. A size is a product, `64 * 1024`, a time comes from `std.time`, `20 * time.millisecond`, and flags are hexadecimal, `0x80000`.
 - **[gate]** Every file has the layout that `snacc format` gives.
 - **[gate]** A right, which is a type of `std` with `drop!` or a handle, has no field that others see.
 - **[gate]** A public file of `std` begins with what it is for, with an empty line behind it: `snacc doc` lists it with that.
