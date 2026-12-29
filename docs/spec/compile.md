@@ -47,7 +47,7 @@ They can all be used on the way there.
 ## When it fails
 A panic while compiling refuses the program, and says which calls led there. So a check that costs nothing at run time is a function that panics.
 
-Something that never ends is refused too, after 100 million steps, 256 MB of memory at once or 64 MB of calls. Copying takes a step for eight bytes.
+Something that never ends is refused too, after 150 million steps, 256 MB of memory at once or 64 MB of calls. Copying takes a step for eight bytes.
 
 Only what the program needs is worked out: an unused value of a file is left out.
 
