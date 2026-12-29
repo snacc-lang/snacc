@@ -14,8 +14,9 @@ Adds functions to `str`:
 | `repeat(times: int)` | `str` |
 | `parse_int()` | `Option(int)` |
 | `distance(other: &str)` | `int`, how many letters have to change |
+| `nearest(of: &List(str))` | `Option(str)`, the one that was probably meant |
 
-and `join(between: &str) -> str` to `List(str)`.
+and `join(between: &str) -> str` to `List(str)`. `int_in(src: &str, from: int, to: int)` is the number between two places, of the type that is expected.
 
 ## std.maps
 ```parts
@@ -98,44 +99,46 @@ All of them only look at the string of a path. `sys.fs` knows what is there.
 `Colors(on)` has `bold`, `faint`, `red`, `green`, `yellow`, `blue` and `cyan`, each `(text: str) -> str`. When it is off, the string stays as it is. `fitting(&sys.env, sys.stdout.is_tty())` gives one that is on when a person looks, and off where `NO_COLOR` is set.
 
 ## std.cli
-Reads what was written after the name of a program, by asking for it. The help is made from the questions:
+Reads the command line into a type of the program. The options, the commands and the help are all made of that type.
 
 ```parts
-use std.ansi
 use std.cli
 
-Ask := Greet(name: str, loud: bool) | Nothing
+@cli.Help("Greets people.")
+Config := (
+    @cli.Arg @cli.Help("who to greet")
+    names: List(str)
+    @cli.Short('l') @cli.Help("in capitals")
+    loud: bool
+    times: u8 = 1
+)
 
-ask := (given: &var cli.Given) -> Ask {
-    given.command!("greet", "say hello to somebody") => {
-        given.letter!("l", "loud")
-        loud := given.flag!("loud", "in capitals")
-        Greet(given.needed!("NAME", "who to greet"), loud)
-    }
-    Nothing
-}
-
-main := (sys: System) -> int {
-    var given := cli.Given.new("hi", "Greets people.", sys.args())
-    asked := ask(&var given)
-    given.done!(&ansi.fitting(&sys.env, sys.stdout.is_tty())) is {
-        cli.Shown(text) => { sys.stdout.print(text), 0 }
-        cli.Wrong(text) => { sys.stderr.print(text), 2 }
-        cli.Ready => { sys.stdout.print("{asked is Greet(name, _) => "hello {name}\n", ""}"), 0 }
-    }
+main := (sys: System) {
+    config: Config = cli.args(&sys)
+    for name in &config.names { for _ in 0..config.times { sys.stdout.print("hello {name}{ config.loud => "!", "" }\n") } }
 }
 ```
 
-| Function of `Given` | Gives |
+| Function | Gives |
 |---|---|
-| `command!(name, about)` | `bool`, whether this one comes next |
-| `flag!(name, about)` | `bool`, for `--name` |
-| `option!(name, value, about)` | `Option(str)`, for `--name VALUE` and `--name:=VALUE` |
-| `letter!(letter, option)` | nothing: `-l` stands for `--loud` from here on |
-| `needed!(name, about)` | `str`, the next word that is no option |
-| `optional!(name, about)` | `Option(str)`, the same when it can be left out |
-| `rest!(name, about)` | `List(str)`, everything behind the last argument, as it is |
-| `wrong!(what)` | nothing: keeps one more mistake |
-| `done!(paint)` | `Ready`, `Shown(text)` for help, or `Wrong(text)` with every mistake |
+| `args(sys: &System)` | the value. For `--help`, `--version` or a mistake it says so and ends the program, with 0 or 2 |
+| `parse(words: List(str), name: str = "", paint: ansi.Colors)` | `Result(T, cli.Stop)`, for a test or a program that goes on |
 
-Options are asked for before arguments, since only then it is known which words belong to them. After `--` nothing is an option.
+| Field | On the command line |
+|---|---|
+| `dry_run: bool` | `--dry-run`, and `--no-dry-run` when it is `True` by default |
+| `out: str`, `jobs: u8` | `--out FILE`, `--out=FILE`. It is needed, unless it has a default or is an `Option` |
+| `only: List(str)` | `--only a --only b` |
+| `form: Form`, whose variants have no fields | `--form plain`, one of their names |
+
+| Attribute | Does |
+|---|---|
+| `Help(text)` | what the help says of a field, a command or the program |
+| `Short(letter)` | `-l` for `--loud`. `-lt 3` and `-lt3` work |
+| `Name(name)`, `Value(name)` | another name, and what the help calls the value. The program itself is called what it was started as |
+| `Arg`, `Rest` | the next word that is no option, and everything behind the last one, options too |
+| `Flat` | the fields of this record are options here |
+| `Command` | the field is a command. `Option(Tool)` can be left out |
+| `Version(number)` | what `--version` shows |
+
+A type with several variants is a choice of commands, `Tool := Run(...) | NewFile(...)` for `run` and `new-file`. After `--` nothing is an option. A type that no word can stand for is refused while compiling.

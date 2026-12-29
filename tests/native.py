@@ -312,12 +312,12 @@ def commands(compiler):
         for name in re.findall(r'^  (\w+) ', said.partition('Options')[0], re.M):
             code, more = typed(f'{name} --help')
             if code or f'Usage  snacc {name}' not in more: return f'{name} --help says {more!r}'
-USED = [('new hello', 0, 'hello is made, start it with: snacc run hello\n'), ('new hello', 1, 'wrong: hello: this is there already\n'), ('run hello', 0, 'hello world\n'), ('test hello', 0, '1 passed, 0 failed\n'),
-    ('build hello', 0, 'hello/hello is made, N bytes\n'), ('./hello/hello', 0, 'hello world\n'), ('build hello --out hello', 1, 'wrong: hello: this is a directory\n'), ('check hello', 0, ''),
+USED = [('new hello', 0, 'hello is made, start it with: snacc run hello\n'), ('new hello', 1, 'error: hello: this is there already\n'), ('run hello', 0, 'hello world\n'), ('test hello', 0, '1 passed, 0 failed\n'),
+    ('build hello', 0, 'hello/hello is made, N bytes\n'), ('./hello/hello', 0, 'hello world\n'), ('build hello --out hello', 1, 'error: hello: this is a directory\n'), ('check hello', 0, ''),
     ('main := (sys: System) -> int { for a in sys.args() { sys.stdout.print(a) }, 3 } > args.sn', 0, ''), ('run args.sn a --help -o', 3, 'a--help-o'), ('build args.sn', 0, 'args is made, N bytes\n'), ('./args', 3, ''),
     ('use other\nmain := () { other.go() } > two.sn', 0, ''), ('check two.sn', 1, 'two.sn:1:1: there is no file other.sn [use.unknown]\n  1 | use other\n    | ^^^^^^^^^\n'),
     ('own := () -> int { 3 } > std/_linux.sn', 0, ''), ('use std.fs\nmain := (sys: System) { sys.stdout.print("{sys.fs.has("none")}\\n") } > trust.sn', 0, ''), ('run trust.sn', 0, 'False\n'), ('x := 1 > hello/empty.sn', 0, ''), ('run hello/empty.sn', 1, 'hello/empty.sn:1:1: a program starts at its main, and this file has none [name.unknown]\n  1 | x := 1\n    | ^\n'),
-    ('run none', 1, 'wrong: none/main.sn: there is no such file, and a program starts there\n'), ('biuld', 2, 'wrong: there is no command biuld, did you mean build?\nsee snacc --help\n'), ('--version', 0, 'snacc 0.1.0\n')]
+    ('run none', 1, 'error: none/main.sn: there is no such file, and a program starts there\n'), ('biuld', 2, 'error: there is no command biuld, did you mean build?\n  snacc biuld\n        ^^^^^\nsee snacc --help\n'), ('--version', 0, 'snacc 0.1.0\n')]
 REACHES = """use std.io
 use std.process
 use std.testing

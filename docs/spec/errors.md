@@ -31,7 +31,7 @@ A library gives an enum, so that whoever calls it can match every variant. A pro
 checked(name) is { Ok(v) => v, Err(e) => return Err(e) }
 ```
 
-and on an `Option`, `Some(v) => v, None => return None`. It works for these two types, in a function that gives the same one. It converts nothing by itself. As after any `return`, an error goes into an `any Error`, and one enum does not become another: `checked(name).map_err(Name)?` does that, where `Name` is a variant that holds a `Broken`.
+and on an `Option`, `Some(v) => v, None => return None`. It works for these two types, in a function that gives the same one. It converts nothing by itself. An error goes into an `any Error` like any value does, and so does the error of a whole `Result`: where a `Result(str)` is wanted, a `Result(str, Broken)` can stand. One enum does not become another: `checked(name).map_err(Name)?` does that, where `Name` is a variant that holds a `Broken`.
 
 ## Saying more
 `context` says what was being done. The outer one is printed first:

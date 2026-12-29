@@ -69,6 +69,6 @@ Only `main` gets the one `System`. Nobody can make or copy one. Everything outsi
 | `clock`, `random` | time, and what nobody can know before | [std.time](system.md#stdtime), [std.random](system.md#stdrandom) |
 | `process`, `env` | other programs, and the settings of the shell | [std.process](system.md#stdprocess) |
 
-`args() -> List(str)` is what follows the name of the program where it was started, and `cwd() -> Result(str, io.Error)` the directory where that was, from the root.
+`args() -> List(str)` is what follows the name of the program where it was started, `name() -> str` that name without its directory, and `cwd() -> Result(str, io.Error)` the directory where that was, from the root.
 
 `xs.reserve!(more)` makes room in a list for so many more items, and `xs.extend!(&other)` adds a copy of every item of another one.
