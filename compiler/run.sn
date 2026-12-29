@@ -1,24 +1,23 @@
 use form
 use machine
+use run.code
 use run.memory
 use run.reals
 use run.sums
 use std.lists
-use std.maps
 use step
 
 // SSA interpreter for comptime.
 
 Host := Ask | GiveBack | Stay | Say | Trace | Leave
-// PassesOn calls the function behind an `any` whose entry in the table is this far from its start. `begins` has what the values of a function are when it is
-// called: the numbers in it, which hold everywhere, wherever they stand.
-Known := Runs(form: form.Form, begins: List(int)) | Does(Host) | PassesOn(int)
+// PassesOn calls the function behind an `any` whose entry in the table is this far from its start.
+Known := Unknown | Runs(code.Code) | Does(Host) | PassesOn(int)
 // Why it did not come to its end: what it said, the code that it left with, or that it takes too long, too much memory, or too many calls in calls.
 // `Astray` is an address that a wrong `raw` used, and `Machine` a `raw` that needs one.
 End := Panicked(str) | Left(int) | Long | Large | Deep | Astray(int) | Machine
 // With the calls that led there, the innermost first.
 Failure := (end: End, calls: List(int))
-most_steps := 150000000
+most_steps := 100000000
 // All that stands for calls that are not done: the frames of the program, and what is kept here for each.
 most_stack := 0x4000000
 // How many words a frame has here.
@@ -26,210 +25,177 @@ _kept := 8
 // Of a long way to a failure only the end is told.
 _told := 16
 
-// A frame: `values`, then its arguments, lent to `on!` while it is on top. `point` and `top` bound its stack.
-_Frame := (label: int, values: List(int), point: int, top: int, at: int, here: int, around: int, gift: int, call: int)
-// What the function is asked to do, by a call or by a check that failed.
-_Call := (label: int, given: List(int), around: int, gift: int, number: int)
+// A frame: its slots begin at `base`, `at` is its next step, and `point` and `top` bound its stack.
+_Frame := (label: int, base: int, at: int, point: int, top: int, around: int, gift: int, call: int)
+// What a function is asked to do, by a call or by a check that failed. The words that it is given are in `given`.
+_Call := (label: int, around: int, gift: int, number: int)
 
-runs := (f: form.Form) -> Known {
-    var begins: List(int) = []
-    begins.reserve!(f.ops.len())
-    for op in &f.ops { begins.push!({ op.what == form.Number => op.n, 0 }) }
-    Runs(f, begins)
-}
-
-// The values of frames that ended, by the label of the function. The numbers among them are right for its next frame.
-Spare := List(List(List(int)))
-// Runs the function with this label, which takes and gives nothing: what it leaves behind is in the memory.
-run := (known: &maps.Map(int, Known), fixed: &memory.Fixed, at: &var memory.Memory, spare: &var Spare, label: int) -> Result((), Failure) {
-    var m := _Machine([], 0, replace(spare, []), [], "", most_steps)
-    _ = m.call!(known, fixed, at, _Call(label, [], 0, 0, -1))
+// Runs the function with this label, which takes and gives nothing: what it leaves behind is in the memory. `known` has the functions by their labels.
+run := (known: &List(Known), fixed: &memory.Fixed, at: &var memory.Memory, label: int) -> Result((), Failure) {
+    var m := _Machine([], [], [], [], "", most_steps)
+    _ = m.call!(known, fixed, at, _Call(label, 0, 0, -1))
     while m.frames.len() > 0 {
-        Some(Runs(f, _)) := known.get(m.frames[m.frames.len() - 1].label) else => panic("a function without a form")
+        Runs(f) := &known[m.frames[m.frames.len() - 1].label] else => panic("a function without its code")
         if m.on!(known, fixed, at, f) is Some(end) { return Err(Failure(end, m.trail())) }
     }
-    _ = replace(spare, replace(&var m.spare, []))
     Ok(())
 }
-// `held` counts the values of all frames.
-_Machine := (frames: List(_Frame), held: int, spare: Spare, gave: List(int), said: str, left: int) {
+// `slots` are those of all frames, one behind the other, and what is behind the last one is left from before. `given` goes into a call, and `gave` comes out.
+_Machine := (frames: List(_Frame), slots: List(int), given: List(int), gave: List(int), said: str, left: int) {
     trail := (&self) -> List(int) {
         self.frames.reversed().take(_told).map((one) { one.call })
     }
     // Does what was asked, or puts a frame on top for it.
-    call! := (&var self, known: &maps.Map(int, Known), fixed: &memory.Fixed, at: &var memory.Memory, asked: _Call) -> Option(End) {
-        _Call(label, given, around, gift, number) := asked
-        known.get(label) is {
-            Some(Runs(f, begins)) => {
-                bottom := { self.frames.len() == 0 => memory.stack, self.frames[self.frames.len() - 1].top }
+    call! := (&var self, known: &List(Known), fixed: &memory.Fixed, at: &var memory.Memory, asked: _Call) -> Option(End) {
+        _Call(label, around, gift, number) := asked
+        &known[label] is {
+            Runs(f) => {
+                (bottom, base) := self._over(known)
                 point := bottom + f.words * step.word
-                for i in f.quick..given.len() { at.store!(point + step.given + (i - f.quick) * step.word, given[i], step.word) }
-                while self.spare.len() <= label { self.spare.push!([]) }
-                // Nothing is read before it is written, but for the numbers, and those are still there.
-                var values := self.spare[label].pop!() is {
-                    Some(before) => before
-                    None => { self._moves!(begins.len() * step.word), begins.copy() }
-                }
-                values.truncate!(begins.len())
-                values.extend!(&given)
-                self.held += values.len()
-                top := point + step.given + given.len() * step.word
-                top - memory.stack + (self.held + self.frames.len() * _kept) * step.word > most_stack => Some(Deep)
-                self.frames.push!(_Frame(label, values, point, top, f.blocks[f.order[0]].from, 0, around, gift, number))
+                count := self.given.len()
+                for i in f.quick..count { at.store!(point + step.given + (i - f.quick) * step.word, self.given[i], step.word) }
+                while self.slots.len() < base + f.slots { self.slots.push!(0) }
+                for i in 0..f.given { self.slots[base + i] = self.given[i] }
+                for i in 0..f.numbers.len() { self.slots[base + f.given + i] = f.numbers[i] }
+                top := point + step.given + count * step.word
+                top - memory.stack + (base + f.slots + self.frames.len() * _kept) * step.word > most_stack => Some(Deep)
+                self.frames.push!(_Frame(label, base, 0, point, top, around, gift, number))
                 None
             }
-            Some(PassesOn(offset)) => {
-                table := at.word(fixed, given[0] + step.word)
-                var all := given
-                all[0] = at.word(fixed, all[0])
-                self.call!(known, fixed, at, _Call(memory.label(at.word(fixed, table + offset)), all, around, gift, number))
+            PassesOn(offset) => {
+                table := at.word(fixed, self.given[0] + step.word)
+                self.given[0] = at.word(fixed, self.given[0])
+                self.call!(known, fixed, at, _Call(memory.label(at.word(fixed, table + offset)), around, gift, number))
             }
-            Some(Does(host)) => {
+            Does(host) => {
                 host is {
                     Ask => {
-                        Some(piece) := at.ask!(given[0]) else => return Some(Large)
+                        Some(piece) := at.ask!(self.given[0]) else => return Some(Large)
                         self.gave = [piece]
                         None
                     }
-                    GiveBack => { at.give_back!(given[1], given[0]), None }
-                    Say => { self.said = "{self.said}{str.from(&at.bytes(fixed, given[1], given[0]))}", None }
+                    GiveBack => { at.give_back!(self.given[1], self.given[0]), None }
+                    Say => { self.said = "{self.said}{str.from(&at.bytes(fixed, self.given[1], self.given[0]))}", None }
                     Stay => { self.gave = [-1], None }
                     Trace => None
-                    Leave => Some({ self.said == "" => Left(given[0]), Panicked(self.said) })
+                    Leave => Some({ self.said == "" => Left(self.given[0]), Panicked(self.said) })
                 }
             }
-            None => panic("a function that nobody wrote is called while compiling")
+            Unknown => panic("a function that nobody wrote is called while compiling")
         }
     }
-    // So many bytes take as long as if a loop went through their words.
-    _moves! := (&var self, size: int) { self.left -= step.words_for(size) }
-    // The way into a block: its phis take their values as if at once. Gives where it goes on.
-    go := (&self, f: &form.Form, values: &var List(int), from: int, to: int) -> int {
-        block := &f.blocks[to]
-        if block.phis.len() > 0 {
-            var way := 0
-            while block.ways[way] != from { way += 1 }
-            var new: List(int) = []
-            for phi in block.phis { new.push!(values[f.links[f.ops[phi].a + way]]) }
-            for i in 0..new.len() { values[block.phis[i]] = new[i] }
-        }
-        block.from
+    // Where the stack and the slots of the next frame begin.
+    _over := (&self, known: &List(Known)) -> (int, int) {
+        self.frames.len() == 0 => (memory.stack, 0)
+        last := &self.frames[self.frames.len() - 1]
+        (last.top, last.base + { &known[last.label] is { Runs(f) => f.slots, _ => 0 } })
     }
-
-    // What the call of a stop is told, the last one first.
-    told := (&self, f: &form.Form, values: &List(int), stop: int) -> List(int) {
-        f.ops[stop].b == 0 => []
-        Some((first, limit, more)) := f.told(stop) else => return [-1, 0]
-        [values[limit] + { more => 1, 0 }, values[first]]
-    }
-
     // Goes on in the function on top until it calls another or ends.
-    on! := (&var self, known: &maps.Map(int, Known), fixed: &memory.Fixed, at: &var memory.Memory, f: &form.Form) -> Option(End) {
-        number := self.frames.len() - 1
-        var values := replace(&var self.frames[number].values, [])
-        (point, around, gift) := (self.frames[number].point, self.frames[number].around, self.frames[number].gift)
-        var i := self.frames[number].at
-        var here := self.frames[number].here
+    on! := (&var self, known: &List(Known), fixed: &memory.Fixed, at: &var memory.Memory, f: &code.Code) -> Option(End) {
+        frame := self.frames[self.frames.len() - 1]
+        (base, point) := (frame.base, frame.point)
+        var i := frame.at
+        var slots := replace(&var self.slots, [])
+        var left := self.left
         while True {
-            self.left -= 1
-            self.left < 0 => return Some(Long)
-            v := i
-            op := &f.ops[i]
+            left -= 1
+            if left < 0 { return Some(Long) }
+            one := &f.steps[i]
             i += 1
-            op.what is {
-                form.Nothing | form.Unset | form.Phi | form.Number => ()
-                form.Start => here = op.n
-                form.Frame => values[v] = point + op.n
-                form.Code => values[v] = memory.address(op.n)
-                form.Given => values[v] = values[f.ops.len() + op.n]
-                form.Around => values[v] = around
-                form.Gift => values[v] = gift
-                form.Pointer => values[v] = point
-                form.Item => values[v] = values[op.a] +% { op.b >= 0 => values[op.b] *% op.c, 0 } +% op.n
-                form.Load => {
-                    from := values[op.a] + op.n
-                    if not fixed.reads(from, step.bits_of(op.c) / 8) { return Some(Astray(from)) }
-                    values[v] = at.load(fixed, from, op.c)
+            one.do is {
+                code.Move => slots[base + one.to] = slots[base + one.a]
+                code.Item => slots[base + one.to] = slots[base + one.a] +% one.n
+                code.Scaled => slots[base + one.to] = slots[base + one.a] +% slots[base + one.b] *% one.c +% one.n
+                code.Frame => slots[base + one.to] = point + one.n
+                code.Load => {
+                    from := slots[base + one.a] +% one.n +% { one.b < 0 => 0, slots[base + one.b] *% one.c }
+                    if not fixed.reads(from, step.bits_of(one.size) / 8) { return Some(Astray(from)) }
+                    slots[base + one.to] = at.load(fixed, from, one.size)
                 }
-                form.Store => {
-                    at.store!(values[op.a] + op.n, values[op.b], op.c)
+                code.Store => {
+                    at.store!(slots[base + one.a] +% one.n +% { one.b < 0 => 0, slots[base + one.b] *% one.c }, slots[base + one.to], one.size)
                     if at.astray != 0 { return Some(Astray(at.astray)) }
                 }
-                form.Bump => { to := values[op.a] + op.n, if to >= machine.free { at.store!(to, at.word(fixed, to) + op.b, step.word) } }
-                form.OwnText => { to := values[op.a], if to > machine.free { at.store!(to - step.word, at.word(fixed, to - step.word) + 1, step.word) } }
-                form.Extend => values[v] = step.cut(values[op.a], op.n)
-                form.Roll => values[v] = sums.rolled(values[op.a], values[op.b], op.n)
-                form.Flip => values[v] = bits.not(values[op.a])
-                form.AddChecked | form.SubtractChecked | form.MultiplyChecked | form.DivideChecked | form.NegateChecked => {
-                    other := { op.what == form.NegateChecked => 0, values[op.b] }
-                    sums.checked(op.what, values[op.a], other) is {
-                        Some(n) => values[v] = n
-                        None => return self.asks!(known, fixed, at, values, i, here, _Call(fixed.code.calls[op.n].label, [], 0, 0, op.n))
-                    }
+                code.Jump => i = one.n
+                code.IfTrue => i = { slots[base + one.a] != 0 => one.b, one.c }
+                code.IfSame => i = { slots[base + one.a] == slots[base + one.to] => one.b, one.c }
+                code.IfLess => i = { slots[base + one.a] < slots[base + one.to] => one.b, one.c }
+                code.IfBelow => i = { bits.xor(slots[base + one.a], sums.lowest) < bits.xor(slots[base + one.to], sums.lowest) => one.b, one.c }
+                code.Switch => i = f.tables[one.n][slots[base + one.a]]
+                code.Within => {
+                    (first, limit) := (slots[base + one.a], slots[base + one.b])
+                    if bits.xor(first, sums.lowest) < bits.xor(limit, sums.lowest) { continue }
+                    self._puts!(slots, left, i)
+                    self.given = [limit, first]
+                    return self.call!(known, fixed, at, _Call(fixed.code.calls[one.n].label, 0, 0, one.n))
                 }
-                form.Stop => {
-                    if values[op.a] == 0 { continue }
-                    asked := _Call(fixed.code.calls[op.n].label, self.told(f, &values, i - 1), 0, 0, op.n)
-                    return self.asks!(known, fixed, at, values, i, here, asked)
+                code.Stop => {
+                    if slots[base + one.a] == 0 { continue }
+                    self.given = { one.b >= 0 => [slots[base + one.c] + one.to, slots[base + one.b]], one.b == code.unknown => [-1, 0], [] }
+                    self._puts!(slots, left, i)
+                    return self.call!(known, fixed, at, _Call(fixed.code.calls[one.n].label, 0, 0, one.n))
                 }
-                form.Call | form.CallValue => {
-                    skipped := { op.what == form.CallValue => 2, 0 }
-                    given := _all(f, &values, op.a + skipped, op.b - op.c - skipped)
-                    last := { op.c > 0 => values[f.links[op.a + op.b - 1]], 0 }
+                code.Call | code.CallValue => {
+                    skipped := { one.do == code.CallValue => 2, 0 }
+                    self.given.clear!()
+                    for j in one.a + skipped..one.a + one.b - one.c { self.given.push!(slots[base + f.links[j]]) }
+                    gift := { one.c > 0 => slots[base + f.links[one.a + one.b - 1]], 0 }
                     asked := {
-                        skipped == 0 => _Call(fixed.code.calls[op.n].label, given, 0, last, op.n)
-                        _Call(memory.label(values[f.links[op.a]]), given, values[f.links[op.a + 1]], last, op.n)
+                        skipped == 0 => _Call(fixed.code.calls[one.n].label, 0, gift, one.n)
+                        _Call(memory.label(slots[base + f.links[one.a]]), slots[base + f.links[one.a + 1]], gift, one.n)
                     }
-                    return self.asks!(known, fixed, at, values, i, here, asked)
+                    self._puts!(slots, left, i)
+                    return self.call!(known, fixed, at, asked)
                 }
-                form.Gained => values[v] = self.gave[op.n]
-                form.CopyBytes => {
-                    all := _all(f, &values, op.a, 3)
-                    self._moves!(all[0])
-                    if self.left < 0 { return Some(Long) }
-                    if not fixed.reads(all[2], all[0]) { return Some(Astray(all[2])) }
-                    at.copy!(fixed, all[2], all[1], all[0])
-                    if at.astray != 0 { return Some(Astray(at.astray)) }
-                }
-                form.CopyWords => {
-                    (from, to) := (values[op.a], values[op.b])
-                    self._moves!(op.n * step.word)
-                    if not fixed.reads(from, op.n * step.word) { return Some(Astray(from)) }
-                    for j in 0..op.n { back := (op.n - 1 - j) * step.word, at.store!(to + back, at.word(fixed, from + back), step.word) }
-                    if at.astray != 0 { return Some(Astray(at.astray)) }
-                }
-                form.Jump => i = self.go(f, &var values, here, op.n)
-                form.Branch => i = self.go(f, &var values, here, { values[op.a] != 0 => op.b, op.c })
-                form.Switch => i = self.go(f, &var values, here, f.tables[op.n][values[op.a]])
-                form.Leave => {
-                    self.gave = _all(f, &values, op.a, op.b)
-                    label := self.frames[number].label
+                code.Gained => slots[base + one.to] = self.gave[one.n]
+                code.Leave => {
+                    self.gave.clear!()
+                    for j in one.a..one.a + one.b { self.gave.push!(slots[base + f.links[j]]) }
+                    self._puts!(slots, left, i)
                     _ = self.frames.pop!()
-                    self.held -= values.len()
-                    self.spare[label].push!(values)
                     return None
                 }
-                form.Kernel | form.Thread | form.Top | form.Onto | form.NextReturn | form.Finish | form.Dead => return Some(Machine)
-                form.AddFloat | form.SubtractFloat | form.MultiplyFloat | form.DivideFloat | form.SameFloat | form.LessFloat | form.AtMostFloat | form.RootFloat | form.MakeFloat | form.CutFloat | form.TurnFloat => {
-                    values[v] = reals.work(op.what, op.n, values[op.a], values[op.b])
+                code.Rest => one.what is {
+                    form.AddChecked | form.SubtractChecked | form.MultiplyChecked | form.DivideChecked | form.NegateChecked => {
+                        other := { one.what == form.NegateChecked => 0, slots[base + one.b] }
+                        sums.checked(one.what, slots[base + one.a], other) is {
+                            Some(n) => slots[base + one.to] = n
+                            None => { self._puts!(slots, left, i), self.given.clear!(), return self.call!(known, fixed, at, _Call(fixed.code.calls[one.n].label, 0, 0, one.n)) }
+                        }
+                    }
+                    form.CopyBytes => {
+                        (count, to, from) := (slots[base + f.links[one.a]], slots[base + f.links[one.a + 1]], slots[base + f.links[one.a + 2]])
+                        left -= step.words_for(count)
+                        if left < 0 { return Some(Long) }
+                        if at.copies!(fixed, from, to, count) is Some(astray) { return Some(Astray(astray)) }
+                    }
+                    form.CopyWords => {
+                        left -= one.n
+                        if at.copies!(fixed, slots[base + one.a], slots[base + one.b], one.n * step.word) is Some(astray) { return Some(Astray(astray)) }
+                    }
+                    form.Bump => { to := slots[base + one.a] + one.n, if to >= machine.free { at.store!(to, at.word(fixed, to) + one.b, step.word) } }
+                    form.OwnText => { to := slots[base + one.a], if to > machine.free { at.store!(to - step.word, at.word(fixed, to - step.word) + 1, step.word) } }
+                    form.Code => slots[base + one.to] = memory.address(one.n)
+                    form.Around => slots[base + one.to] = frame.around
+                    form.Gift => slots[base + one.to] = frame.gift
+                    form.Pointer => slots[base + one.to] = point
+                    form.Extend => slots[base + one.to] = step.cut(slots[base + one.a], one.n)
+                    form.Roll => slots[base + one.to] = sums.rolled(slots[base + one.a], slots[base + one.b], one.n)
+                    form.Flip => slots[base + one.to] = bits.not(slots[base + one.a])
+                    form.Kernel | form.Thread | form.Top | form.Onto | form.NextReturn | form.Finish | form.Dead => return Some(Machine)
+                    form.AddFloat | form.SubtractFloat | form.MultiplyFloat | form.DivideFloat | form.SameFloat | form.LessFloat | form.AtMostFloat | form.RootFloat | form.MakeFloat | form.CutFloat | form.TurnFloat => {
+                        slots[base + one.to] = reals.work(one.what, one.n, slots[base + one.a], { one.what.has_second() => slots[base + one.b], 0 })
+                    }
+                    _ and one.what.compares() => slots[base + one.to] = { sums.compare(one.what, slots[base + one.a], slots[base + one.b]) => 1, 0 }
+                    _ => slots[base + one.to] = sums.plain(one.what, slots[base + one.a], slots[base + one.b])
                 }
-                _ and op.what.compares() => values[v] = { sums.compare(op.what, values[op.a], values[op.b]) => 1, 0 }
-                _ => values[v] = sums.plain(op.what, values[op.a], values[op.b])
             }
         }
     }
-    // Remembers where the function on top goes on, and calls.
-    asks! := (&var self, known: &maps.Map(int, Known), fixed: &memory.Fixed, at: &var memory.Memory, values: List(int), i: int, here: int, asked: _Call) -> Option(End) {
-        top := self.frames.len() - 1
-        self.frames[top].values = values
-        self.frames[top].at = i
-        self.frames[top].here = here
-        self.call!(known, fixed, at, asked)
+    // Gives back what `on!` took to itself, and remembers where the function on top goes on.
+    _puts! := (&var self, slots: List(int), left: int, i: int) {
+        self.slots = slots
+        self.left = left
+        self.frames[self.frames.len() - 1].at = i
     }
-}
-_all := (f: &form.Form, values: &List(int), from: int, count: int) -> List(int) {
-    var out: List(int) = []
-    out.reserve!(count)
-    for i in from..from + count { out.push!(values[f.links[i]]) }
-    out
 }
