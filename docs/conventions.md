@@ -50,6 +50,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[gate]** A file of snacc has at most 300 lines, one of Python at most 400, one of Markdown at most 160, `HANDOFF.md` at most 40.
 - **[gate]** A file is named after what it is about, never `util`, `common`, `misc`, `helpers`, `manager` or `shared`.
 - **[gate]** A file uses every module that it names.
+- **[gate]** A right, which is a type of `std` with `drop!` or a handle, has no field that others see.
 - **[gate]** Only `target.sn` and the directory of a machine name it. Everything else speaks in the steps of `step.sn`.
 - **[review]** A large type keeps its parts and its smallest functions. The rest stands in a directory of the same name, one file for each concern: `check.sn` and `check/`.
 - **[review]** Inline until the third caller. One home for each fact.

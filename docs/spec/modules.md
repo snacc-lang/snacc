@@ -18,7 +18,7 @@ Everything in a file is visible to other files of its package, except names star
 help := use "help.txt"
 ```
 
-The path starts at the file that says it. `..` leads out of its directory, and never out of the directory of the program. No `{ }` in the file is code, and its bytes stay as they are.
+The path starts at the file that says it. `..` leads out of its directory, and never out of the directory of the program, not by a link either. No `{ }` in the file is code, and its bytes stay as they are.
 
 ## Packages
 A package is a directory with a `package.sn`. That file is what others see, and nothing else is:

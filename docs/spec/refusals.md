@@ -48,6 +48,7 @@ A reason on a line that is already shown is one more mark below it. The compiler
 | `type.interface` | the type does not fit the interface, or an interface that speaks of `Self` is used with `any` |
 | `type.equal` | the type cannot be compared |
 | `type.enum` | the type has no variants |
+| `type.hidden` | a test asks for a type that has `drop!` |
 | `type.leaves` | a type that only an arm or a round knows is needed outside of it |
 | `type.integer` | an integer is needed |
 | `type.growing` | a function or type uses itself with ever larger types, so there is no last one |

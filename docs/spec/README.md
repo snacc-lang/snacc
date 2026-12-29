@@ -7,7 +7,8 @@ The compiler in `compiler/` is written in it and compiles itself.
 | [philosophy](philosophy.md) | What decides every close call |
 | [syntax](syntax.md) | Names, casing, lines, symbols, keywords, operators, grammar |
 | [values](values.md) | Definitions, variables, integers, `str`, lists, tuples |
-| [types](types.md) | Records, variants, functions on types, interfaces, type parameters |
+| [types](types.md) | Records, variants, functions on types, interfaces |
+| [generics](generics.md) | Parameters that are types or values |
 | [control](control.md) | Blocks, arms, `if`, `is`, `for`, `while`, leaving |
 | [errors](errors.md) | What can fail: `Result`, `?`, saying more, `main` |
 | [functions](functions.md) | Functions, calls, `!`, surrounding names, the outside world |

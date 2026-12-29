@@ -65,15 +65,15 @@ done := (src: str) -> Result(str) {
 |---|---|
 | a record, a tuple with names | an object. Members come in any order, and one that is left out gets its default |
 | a tuple without names, `List` | a list |
-| `Option` | the value or `null`, and it can be left out |
+| `Option` | the value or `null`, and it can be left out. An `Option` in an `Option` is refused, since there is only one `null` |
 | a variant without fields | its name, `"Up"` |
-| a variant with fields | an object with one member, `{"Move": {"x": 1}}`, `{"Left": 3}` for one field without a name |
+| a variant with fields | an object with one member: `{"Move": {"x": 1}}`, `{"Left": 3}` for one field without a name, `{"Both": [1, 2]}` for several |
 | `maps.Map(str, V)` | an object |
 | `json.Value` | anything: `Null`, `Bool`, `Number` with the digits as they are, `String`, `Array`, `Object` |
 
 `@json.Key("user-id")` in front of a field or a variant is its name in JSON. A member that no field has is an error, as is one that is given twice. `@json.Ignored` in front of a type leaves the unknown ones out.
 
-The error says the line, the column and the way through the value: `3:14: tasks[0].title: expected a string, found a number`. A type with a function, an `any`, or fields that only its own file sees is refused while compiling.
+The error says the line, the column and the way through the value: `3:14: [0].title: expected a string, found a number`. A type with a function, an `any`, or fields that only its own file sees is refused while compiling.
 
 ## std.sort
 Adds functions to `List(T)`. Items that are equal keep their order.
@@ -121,7 +121,7 @@ main := (sys: System) {
 
 | Function | Gives |
 |---|---|
-| `args(sys: &System)` | the value. For `--help`, `--version` or a mistake it says so and ends the program, with 0 or 2 |
+| `args(sys: &System)` | the value. For `--help` and `--version` it says so and ends the program with 0. A mistake ends it with 2 |
 | `parse(words: List(str), name: str = "", paint: ansi.Colors)` | `Result(T, cli.Stop)`, for a test or a program that goes on |
 
 | Field | On the command line |
@@ -141,4 +141,4 @@ main := (sys: System) {
 | `Command` | the field is a command. `Option(Tool)` can be left out |
 | `Version(number)` | what `--version` shows |
 
-A type with several variants is a choice of commands, `Tool := Run(...) | NewFile(...)` for `run` and `new-file`. After `--` nothing is an option. A type that no word can stand for is refused while compiling.
+A type with several variants is a choice of commands, `Tool := Run(...) | NewFile(...)` for `run` and `new-file`. After `--` nothing is an option. A type that no word can stand for is refused while compiling, and so are two options with one name.

@@ -304,6 +304,7 @@ def commands(compiler):
             r = subprocess.run([Path(compiler).resolve(), *line.split()], cwd=t, input=given, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=SECONDS); return r.returncode, r.stdout.decode()
         for line, code, said in USED:
             if line.startswith('./'): r = subprocess.run([line], cwd=t, capture_output=True, timeout=SECONDS); got = r.returncode, r.stdout.decode()
+            elif ' links ' in line: path, _, to = line.partition(' links '); (Path(t) / path).symlink_to(to); continue
             elif ' > ' in line: text, _, path = line.partition(' > '); (Path(t) / path).parent.mkdir(exist_ok=True); (Path(t) / path).write_text(text); continue
             else: got = typed(line); got = got[0], re.sub(r'\d+ bytes', 'N bytes', got[1])
             if got != (code, said): return f'{line}: ends with {got[0]} and says {got[1]!r}, not {code} and {said!r}'
@@ -316,6 +317,8 @@ USED = [('new hello', 0, 'hello is made, start it with: snacc run hello\n'), ('n
     ('build hello', 0, 'hello/hello is made, N bytes\n'), ('./hello/hello', 0, 'hello world\n'), ('build hello --out hello', 1, 'error: hello: this is a directory\n'), ('check hello', 0, ''),
     ('main := (sys: System) -> int { for a in sys.args() { sys.stdout.print(a) }, 3 } > args.sn', 0, ''), ('run args.sn a --help -o', 3, 'a--help-o'), ('build args.sn', 0, 'args is made, N bytes\n'), ('./args', 3, ''),
     ('use other\nmain := () { other.go() } > two.sn', 0, ''), ('check two.sn', 1, 'two.sn:1:1: there is no file other.sn [use.unknown]\n  1 | use other\n    | ^^^^^^^^^\n'),
+    ('hidden > secret.txt', 0, ''), ('hello/link.txt links ../secret.txt', 0, ''), ('x := use "link.txt"\nmain := () { _ = x } > hello/linked.sn', 0, ''),
+    ('run hello/linked.sn', 1, 'hello/linked.sn:1:10: hello/link.txt: this leads out of the directory [use.unknown]\n  1 | x := use "link.txt"\n    |          ^\n'),
     ('own := () -> int { 3 } > std/_linux.sn', 0, ''), ('use std.fs\nmain := (sys: System) { sys.stdout.print("{sys.fs.has("none")}\\n") } > trust.sn', 0, ''), ('run trust.sn', 0, 'False\n'), ('x := 1 > hello/empty.sn', 0, ''), ('run hello/empty.sn', 1, 'hello/empty.sn:1:1: a program starts at its main, and this file has none [name.unknown]\n  1 | x := 1\n    | ^\n'),
     ('run none', 1, 'error: none/main.sn: there is no such file, and a program starts there\n'), ('biuld', 2, 'error: there is no command biuld, did you mean build?\n  snacc biuld\n        ^^^^^\nsee snacc --help\n'), ('--version', 0, 'snacc 0.1.0\n')]
 REACHES = """use std.io

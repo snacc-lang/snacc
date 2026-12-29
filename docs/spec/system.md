@@ -60,7 +60,7 @@ What this does not promise: a program that is started has every right of the use
 
 `Reader` has `read`, `list`, `has` and `dir`. `Writer` has `write`, `make_dir`, `move` and `remove`. An absolute path, a `..` that leaves the directory and a link that leads out are `io.Outside`. The system checks that while it walks the path, so nobody can swap a link in between. `sys.fs` alone has no such border.
 
-A `File` has `read(most)`, `write(bytes)`, `len()`, `path`, and `allow_running()`, after which it can be started. It is closed when nobody has it any more.
+A `File` has `read(most)`, `write(bytes)`, `len()`, `path()`, and `allow_running()`, after which it can be started. It is closed when nobody has it any more.
 
 ```parts
 use std.fs

@@ -74,20 +74,7 @@ smallest := () -> Option(int) { [3, 1, 2].least() }
 - **Only what stands in the file of a type makes it fit an interface.** So all files agree on how two values compare.
 - Private fields stay private.
 
-## Type parameters
-```
-Pair(T) := (first: T, second: T)
-Tree(T) := Leaf | Node(Tree(T), T, Tree(T))
-
-swap(T) := (pair: Pair(T)) -> Pair(T) {
-    Pair(a, b) := pair
-    Pair(first = b, second = a)
-}
-```
-
-They are never passed: a call works them out from its values and from what is expected of it.
-
-Each match of types is a copy of its own, so no function or type may use itself with ever larger types, even if nothing uses it: `grow(T)` cannot call `grow([x])`, and `Nest(T) := End | More(Nest(List(T)))` is refused. The rule: draw an arrow from a type parameter to each parameter that is given a type with it inside, and call the arrow growing when that type is larger than the parameter alone. No cycle of arrows may have a growing one. Passing `T` on, swapping two parameters and a fixed type like `List(int)` are all fine. In a type only what a value holds counts, not what a function type or an `any` names.
+Types and functions can have [type parameters](generics.md): `Pair(T) := (first: T, second: T)`.
 
 ## Interfaces
 An interface names what a type can do. A type fits when it has those functions; nothing has to be declared. It is used in two ways: as a bound, `T: Area`, or as `any Area`. An interface can stand in another file, like every type: `T: shapes.Area`.

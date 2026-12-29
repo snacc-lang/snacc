@@ -73,6 +73,14 @@ def held(path, text):
         if f'use "{name}"' not in text: yield f'does not hold {name}'
 
 
+# Whoever holds a right could aim it elsewhere by a field that everybody sees.
+def aimed(path, text):
+    if not path.as_posix().startswith('compiler/std/') or path.name.startswith('_'): return
+    for name, fields, body in re.findall(r'^([A-Z]\w*) := \(([^\n]*)\) \{\n(.*?)^\}', text, re.M | re.S):
+        right = 'drop! := ' in body or '_linux.Handle' in fields
+        if right and (seen := re.search(r'(?:^|, )([a-z]\w*): ', fields)): yield f'{name} is a right, and everybody can change its {seen[1]}'
+
+
 # Each rule with a file that breaks it, so that a rule which stopped working is noticed.
 RULES = {
     long: ('a.sn', '\n' * 301),
@@ -81,6 +89,7 @@ RULES = {
     told: ('a.sn', 'to_text := (n: int) -> str { "" }\n'),
     alike: ('compiler/std/map.sn', 'Map := (n: int) {\n    length := (&self) -> int { 0 }\n}\n'),
     unheard: ('compiler/parser/habits.sn', '_Habit("unless", "it is not", "")'),
+    aimed: ('compiler/std/a.sn', 'Host := (name: str, _port: int) {\n    drop! := (&var self) { }\n}\n'),
     held: ('compiler/library.sn', 'std := 1\n'),
     tied: ('compiler/check/a.sn', 'use x86\n'),
     prose: ('a.md', 'one \u2014 two\n'),
