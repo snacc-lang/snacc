@@ -57,6 +57,8 @@ listed(T) := (value: &T) -> List(str) {
 
 A record is a type of one variant. So is a tuple, whose variant has no name. An integer, a `str`, a list, an `Rc`, a function and an `any` have no variants.
 
+A type can be asked by its name too: `Kind.variants`, `Kind.name`, `Kind.attr()`. When it has a function of that name, that one is meant. A type with type parameters is one only together with them, so there it takes a `T` that stands for the whole.
+
 Every round has types of its own: `value.@f` is an `int` in one and a `str` in the next. `break`, `continue` and `return` work as in any loop.
 
 `value.@f` panics when the value is another variant, with the code `variant.other`. Ask `v.has` first.
