@@ -42,6 +42,7 @@ A reason on a line that is already shown is one more mark below it. The compiler
 | `name.private` | the name is private to another file, or the file to another directory |
 | `name.circle` | a value is defined by itself |
 | `use.unknown` | there is no such file |
+| `main.missing` | a program has no `main` in its first file |
 | `type.mismatch` | another type is needed |
 | `type.unclear` | the type cannot be worked out |
 | `type.count` | the number of type parameters is wrong |

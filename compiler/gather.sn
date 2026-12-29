@@ -7,6 +7,8 @@ use std.ansi
 use std.cli
 use std.fs
 use std.io
+use std.json
+use std.maps
 use std.paths
 use std.strings
 use tree
@@ -18,33 +20,60 @@ Asked := (
 )
 // Where the files of a program are looked for: all of them came on the input, or they stand in a directory.
 Place := Given | Folder(str)
-Where := (program: Place, library: library.Library)
+// `open` are files that go before those of the directory.
+Where := (program: Place, library: library.Library, open: List(source.Held))
+// How a refusal is said, and whether the input has files that are open somewhere.
+Way := (json: bool = False, open: bool = False)
 
 // Where a program starts. A mistake is a string.
-start := (sys: &System, asked: &Asked, paint: ansi.Colors) -> Result((source.Source, Where), str) {
+start := (sys: &System, asked: &Asked, way: Way) -> Result((source.Source, Where), str) {
     from := &asked.path
     held := library.Library(asked.library)
-    var out := source.Source(&sys.stderr, [], [], source.Look(paint, True))
+    said_to := { way.json => &sys.stdout, &sys.stderr }
+    paint := { way.json => ansi.Colors(False), ansi.fitting(&sys.env, sys.stderr.is_tty()) }
+    var out := source.Source(said_to, [], [], source.Look(paint, True, way.json))
     // Core goes first, so that a file of the program hears that a name is taken.
     for one in held.core(&sys.fs).map_err(said)? { out.add!(one.path, one.text, source.Library, held.dir()) }
     if from == "-" {
-        split(&var out, &str.from(&io.read_all(&sys.stdin).map_err(said)?))?
-        return Ok((out, Where(Given, held)))
+        for one in parts(&_input(sys)?) { _hold(&var out, &one, "")? }
+        return Ok((out, Where(Given, held, [])))
     }
     is_file := from.ends_with(&".sn")
     base := { is_file => paths.dir(from), paths.normalize(from) }
     dir := { base == "." => "", base }
     path := { is_file => from, paths.join(&dir, &"main.sn") }
-    sys.fs.read(path) is {
-        Ok(bytes) => {
-            out.add!(paths.without_ext(&paths.name(&path)), str.from(&bytes), source.Program, dir)
-            Ok((out, Where(Folder(dir), held)))
+    name := paths.name(&path)
+    var open: List(source.Held) = []
+    if way.open { open = _opened(&_input(sys)?)? }
+    text := _among(&open, &name) is { Some(it) => Ok(it), None => fs.read_str(&sys.fs, path) }
+    text is {
+        Ok(first) => {
+            out.add!(paths.without_ext(&name), first, source.Program, dir)
+            // One that is open is part of the program, whether somebody uses it yet or not.
+            for one in &open { if one.path != name { _hold(&var out, &one, dir)? } }
+            Ok((out, Where(Folder(dir), held, open)))
         }
         Err(fault) and fault.kind == io.NotFound and not is_file => Err("{fault.str()}, and a program starts there")
         Err(fault) => Err(fault.str())
     }
 }
 said := (error: io.Error) -> str { error.str() }
+_input := (sys: &System) -> Result(str, str) { Ok(str.from(&io.read_all(&sys.stdin).map_err(said)?)) }
+// Files that are open somewhere: an object from their paths, seen from the program, to their texts.
+_opened := (input: &str) -> Result(List(source.Held), str) {
+    read: Result(maps.Map(str, str), json.Error) = json.parse(input)
+    texts := read.map_err((error: json.Error) -> str { "the open files: {error.str()}" })?
+    var out: List(source.Held) = []
+    for i in 0..texts.len() {
+        path := &texts.keys()[i]
+        out.push!(source.Held({ path.ends_with(&".sn") => path.copy(), "\"{path}\"" }, texts.values()[i].copy()))
+    }
+    Ok(out)
+}
+_among := (open: &List(source.Held), path: &str) -> Option(str) {
+    for one in open { if one.path == path { return Some(one.text) } }
+    None
+}
 
 // Reads files until every one that is used is there, and gives where the tokens of each start. One that is nowhere is left out, and whoever reads the
 // `use` says so.
@@ -91,6 +120,7 @@ seen_from := (file: &str, path: &str) -> str { paths.normalize(&paths.join(&path
 found := (root: &fs.Reader, lexed: &lexer.Lexer, where: &Where, path: &str, at: tree.Span) -> Option(str) {
     where.program is {
         Given => None
+        Folder(_) and _among(&where.open, path) is Some(text) => Some(text)
         Folder(dir) => fs.read_str(root, path) is {
             Ok(text) => Some(text)
             Err(fault) and fault.kind == io.NotFound => None
@@ -100,8 +130,8 @@ found := (root: &fs.Reader, lexed: &lexer.Lexer, where: &Where, path: &str, at: 
 }
 
 // Finds the files of one string: main, then each further file after a line `--- path.sn`, and a file that is held as a string after `--- "path"`.
-split := (out: &var source.Source, input: &str) -> Result((), str) {
-    var parts := [source.Held("main.sn", "")]
+parts := (input: &str) -> List(source.Held) {
+    var out := [source.Held("main.sn", "")]
     var from := 0
     var at := 0
     while at < input.len() {
@@ -109,17 +139,18 @@ split := (out: &var source.Source, input: &str) -> Result((), str) {
         while end < input.len() and input[end] != '\n' { end = end + 1 }
         if end - at > 7 and input.slice(at, at + 4) == "--- " and (input.slice(end - 3, end) == ".sn" or (input[at + 4] == '"' and input[end - 1] == '"')) {
             // The line end in front belongs to the mark.
-            parts[parts.len() - 1].text = input.slice(from, { at > from => at - 1, from })
-            parts.push!(source.Held(input.slice(at + 4, end), ""))
+            out[out.len() - 1].text = input.slice(from, { at > from => at - 1, from })
+            out.push!(source.Held(input.slice(at + 4, end), ""))
             from = { end < input.len() => end + 1, end }
         }
         at = end + 1
     }
-    parts[parts.len() - 1].text = input.slice(from, input.len())
-    for one in parts {
-        source.Held(path, text) := one
-        path.starts_with(&"std/") => return Err("{path}: std is the library, and a program has no files there")
-        if path[0] == '"' { out.held.push!(source.Held(path.slice(1, path.len() - 1), text)) } else { out.add!(paths.without_ext(&path), text, source.Program, "") }
-    }
+    out[out.len() - 1].text = input.slice(from, input.len())
+    out
+}
+_hold := (out: &var source.Source, one: &source.Held, dir: str) -> Result((), str) {
+    path := &one.path
+    path.starts_with(&"std/") => Err("{path}: std is the library, and a program has no files there")
+    if path[0] == '"' { out.held.push!(source.Held(path.slice(1, path.len() - 1), one.text)) } else { out.add!(paths.without_ext(path), one.text, source.Program, dir) }
     Ok(())
 }
