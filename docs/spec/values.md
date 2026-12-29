@@ -51,7 +51,7 @@ The two sides of an operator meet in the wider type. `u64` and `int` do not mix,
 ## Floats
 `f32` and `f64` are those of IEEE 754. `1.5`, `1e9` and `2.5e-3` are literals, with a digit on both sides of the point, and an `f64` when nothing else is asked for. `x: f32 = 3` works too, since 3 is one.
 
-**A result is rounded to the nearest float, and nothing panics.** `1.0 / 0` is infinite and `0.0 / 0` is a NaN, which is equal to nothing. So a float can be compared with `==` and `<`, but it is not `Eq`: it is no key of a map.
+**A result is rounded to the nearest float, and nothing panics.** `1.0 / 0` is infinite and `0.0 / 0` is a NaN, which is equal to nothing. All NaNs are one: `x.bits()` gives the same number for each. So a float can be compared with `==` and `<`, but it is not `Eq`: it is no key of a map.
 
 An `f32` goes into an `f64` by itself. An integer that is no literal does not, since `7 / 2` would then be 3 or 3.5 by what it is wanted as.
 
