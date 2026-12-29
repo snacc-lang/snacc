@@ -8,15 +8,28 @@ What it has no function for is a `for`.
 | Function | Needs | Gives |
 |---|---|---|
 | `map(to: (&T) -> U)` | nothing | `List(U)`, one for each |
+| `filter_map(to: (&T) -> Option(U))` | nothing | `List(U)`, without the ones that gave nothing |
+| `flat_map(to: (&T) -> List(U))` | nothing | `List(U)`, all that came in one list |
+| `fold(start: A, with: (A, &T) -> A)` | nothing | `A`, one value out of all |
 | `filter(fits: (&T) -> bool)` | nothing | `List(T)`, copies of those that fit |
+| `partition(fits)` | nothing | `(List(T), List(T))`, copies of those that fit and of the others |
 | `any(fits)`, `all(fits)` | nothing | `bool` |
-| `find(fits)` | nothing | `Option(int)`, where the first one stands |
+| `count(fits)` | nothing | `int` |
+| `find(fits)`, `find_last(fits)` | nothing | `Option(int)`, where the first one stands, or the last |
 | `first()`, `last()` | nothing | `Option(&T)` |
 | `least()`, `most()` | `T: Ord` | `Option(&T)`, the first of them when there are several |
 | `sum()` | `T: Number` | `T` |
 | `slice(from: int, to: int)` | nothing | `List(T)`, copies up to, not including, `to`. Both have to be in the list, in this order |
+| `take(count: int)`, `skip(count: int)` | nothing | `List(T)`, copies of the first so many, or of all but those |
+| `take_while(fits)`, `skip_while(fits)` | nothing | `List(T)`, up to the first that does not fit, or from there on |
+| `chunks(size: int)`, `windows(size: int)` | a size from 1 on | `List(List(T))`, pieces one behind the other, or every row of so many |
+| `enumerate()` | nothing | each with its place: `for (i, item) in all.enumerate()` |
+| `zip(other: &List(U))` | nothing | both at once: `for (a, b) in one.zip(&other)`, up to the end of the shorter one |
 | `insert!(at: int, item: T)`, `remove!(at: int)` | a place that is there | nothing; the item, and all behind it move |
-| `reverse!()` | nothing | nothing |
+| `reverse!()`, `reversed()` | nothing | nothing; a copy the other way round |
+| `truncate!(len: int)`, `clear!()` | nothing | nothing. Drops what stands behind so many items, or everything |
+| `retain!(fits)` | nothing | nothing. Drops what does not fit |
+| `dedup!()` | `T: Eq` | nothing. Drops every item that is equal to the one before it |
 
 ## std.sort
 Items that are equal keep their order.
@@ -25,4 +38,7 @@ Items that are equal keep their order.
 |---|---|---|
 | `sort!()`, `sorted()` | `T: Ord` | nothing; a sorted copy |
 | `search(item: &T)` | `T: Ord`, a sorted list | `Ok(place)`, or `Err(place)` where it would go |
-| `sort_by!(before: (&T, &T) -> bool)` | nothing | nothing |
+| `sort_by!(before: (&T, &T) -> bool)`, `sorted_by(before)` | nothing | nothing; a sorted copy |
+| `sort_on!(key: (&T) -> K)`, `sorted_on(key)` | `K: Ord` | the same by a key, which is asked for once for each item |
+| `least_on(key)`, `most_on(key)` | `K: Ord` | `Option(&T)`, the first of them when there are several |
+| `is_sorted()` | `T: Ord` | `bool` |

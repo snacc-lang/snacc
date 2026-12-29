@@ -22,6 +22,7 @@ The compiler in `compiler/` is written in it and compiles itself.
 | [packages](packages.md) | What others see of a directory, and what a program consists of |
 | [library](library.md) | Every name that is there before you write anything |
 | [lists](lists.md) | What `std.lists` and `std.sort` add to a list |
+| [json](json.md) | How values are read from JSON and written as it |
 | [std](std.md) | What comes with the compiler and is asked for |
 | [system](system.md) | Files, programs, time and the rest of the world, and who may touch them |
 | [machine](machine.md) | How `+` is defined |

@@ -27,7 +27,7 @@ snacc run hello
 
 It's one file. The standard library is in there too (as source), so there's nothing else to install.
 
-`snacc package add NAME URL` gets a package with git and writes its commit and hash into your `package.sn`. There's no registry, and only `add` and `fetch` ever touch the network. More in [packages](docs/spec/packages.md).
+`snacc package add NAME URL` gets a package with git and writes its commit and hash into your `package.sn`. There's no registry, and only `snacc package` ever touches the network. More in [packages](docs/spec/packages.md).
 
 ## The language
 

@@ -124,10 +124,26 @@ A `Program` is the right to start that one. What a program starts never outlives
 `process.machine` is the machine that the program was made for, as `uname -m` says it: `x86_64` or `aarch64`.
 
 ## std.time
-`Clock` has `now()` since the start of 1970, `steady()`, which never goes back, and `sleep(nanoseconds)`. Time is an `int` of nanoseconds: `2 * time.second`, and `microsecond`, `millisecond`, `minute`, `hour`.
+`Clock` has `now()` since the start of 1970, `steady()`, which never goes back, and `sleep(nanoseconds)`. Time is an `int` of nanoseconds: `2 * time.second`, and `microsecond`, `millisecond`, `minute`, `hour`, `day`.
+
+| Function | Gives |
+|---|---|
+| `time.print(nanoseconds)` | `str` for people: `1h30m`, `2.5s`, `40ms` |
+| `time.parse(text)` | `Option(int)`, what `print` gives or any row of numbers with a unit each |
+| `time.Stopwatch.new(&clock)` | one with `elapsed()`, and `lap!()`, which gives the same and starts again |
+| `time.Deadline.new(&clock, after)` | one with `left()`, which is 0 at the end, and `has_passed()` |
 
 ## std.random
-`Source` has `bytes(count) -> List(u8)`, good enough for keys, and `seed() -> u64`. A `Generator` gives the same numbers for the same seed, for games and tests: `var dice := random.Generator.new(sys.random.seed())`, then `next!()`, `below!(limit)` and `shuffle!(&var list)`.
+`Source` has `bytes(count) -> List(u8)`, good enough for keys, and `seed() -> u64`. A `Generator` gives the same numbers for the same seed, for games and tests: `var dice := random.Generator.new(sys.random.seed())`, then:
+
+| Function | Gives |
+|---|---|
+| `next!()`, `bytes!(count)` | a `u64` of any bits, and so many bytes |
+| `below!(limit)`, `between!(from, to)` | an `int` up to, not including, the last |
+| `float!()`, `chance!(part)` | an `f64` from 0.0 up to 1.0, and `True` in that part of all cases |
+| `choose!(&list)` | `Option(T)`, a copy of one item |
+| `sample!(&list, count)` | `List(T)`, copies of so many different items |
+| `shuffle!(&var list)` | nothing |
 
 ## std.testing
 What stands in for the world in a test, which has no `System`:
