@@ -59,7 +59,7 @@ The first place is the operation that panicked, then each call that led there, u
 
 `xs.get(i)` is an `Option(&T)`, which is [read](references.md#references) as an `Option(T)` when `T` is copied freely. `t.slice(from, to)` runs up to, not including, `to`, and panics outside the string. It copies its bytes, so a small piece never keeps a large string in memory.
 
-`bits` works on the bits of any integer, and gives the same type: `and` (and), `or` (or), `xor` (xor), `not` (not), `shift_left`, `shift_right`, which fills with zeros. A shift below 0, or by as many bits as there are, panics.
+`bits` works on the bits of any integer, and gives the same type: `and`, `or`, `xor`, `not`, `shl` and `shr`, which fills with zeros. A shift below 0, or by as many bits as there are, panics.
 
 `bits.hash(&x)` gives one number for a value that `==` can compare, and `bits.tag(&x)` says which variant a value is, counted from 0 in the order of its type.
 

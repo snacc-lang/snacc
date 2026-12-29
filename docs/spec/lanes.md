@@ -29,7 +29,7 @@ dot := (a: &List(f32), b: &List(f32)) -> f32 {
 | `a.trunc()`, `a.floor()`, `a.ceil()`, `a.round()` | to whole numbers, as for one float |
 | `a +% b`, `a -% b`, `a *% b` | integers, which wrap around. No lane panics, so there is no plain `+` |
 | `a.saturating_add(b)`, `a.saturating_sub(b)` | integers, which stop at the ends of the type |
-| `a.and(b)`, `a.or(b)`, `a.xor(b)`, `a.not()`, `a.shift_left(n)`, `a.shift_right(n)` | the bits of integers. Zeros come in |
+| `a.and(b)`, `a.or(b)`, `a.xor(b)`, `a.not()`, `a.shl(n)`, `a.shr(n)` | the bits of integers. Zeros come in |
 | `a.min(b)`, `a.max(b)` | of each two lanes. Where one is a NaN, or both are a zero, it is what `b` has |
 | `a.sum()`, `a.product()`, `a.reduce_min()`, `a.reduce_max()` | one number. `sum` adds the first half of the lanes to the second, and then the halves of that, until one is left |
 
@@ -51,7 +51,7 @@ dot := (a: &List(f32), b: &List(f32)) -> f32 {
 digits := (block: Simd(u8, 16)) -> int { (block -% Simd.splat('0')).lt(Simd.splat(10)).count() }
 
 // Pixels at half their light, without going around.
-dim := (pixels: Simd(u8, 16), by: u8) -> Simd(u8, 16) { pixels.shift_right(1).saturating_sub(Simd.splat(by)) }
+dim := (pixels: Simd(u8, 16), by: u8) -> Simd(u8, 16) { pixels.shr(1).saturating_sub(Simd.splat(by)) }
 ```
 
 `a == b` is one `bool`, as for every type. For an answer in every lane there are `a.eq(b)`, `a.lt(b)` and `a.le(b)`, which give a `Mask(T, n)`:
