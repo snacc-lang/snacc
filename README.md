@@ -1,8 +1,6 @@
 <h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="brand/made/midnight/logo-dark.png">
-    <img src="brand/made/midnight/logo.png" alt="snacc" width="380">
-  </picture>
+  <img src="brand/made/midnight/logo.png#gh-light-mode-only" alt="snacc" width="380">
+  <img src="brand/made/midnight/logo-dark.png#gh-dark-mode-only" alt="snacc" width="380">
 </h1>
 
 A small language and its compiler, for Linux on x86-64 and 64-bit ARM. The compiler is written in snacc, compiles itself in a second or two and is about 5 MB (most of that is the library, already parsed, checked and partly compiled, so a small program builds in a millisecond or two). No libc, no linker, no runtime to install. A hello world is about 8 KB.
@@ -18,9 +16,9 @@ main := (sys: System) {
 ## Try it
 
 ```sh
-./build                    # makes bin/snacc, put it on your PATH
-snacc new hello
-snacc run hello
+./build          # makes bin/snacc, put it on your PATH
+snacc new hello  # a directory with a program and a test
+snacc run hello  # compiles it and runs it
 ```
 
 `new` gives you a `hello/main.sn` with a test in it. `snacc test hello` runs that, `snacc build hello` leaves an executable in `hello/hello`, and `snacc --help` has the rest. If it refuses your program it says where, why, and often what to write instead.
