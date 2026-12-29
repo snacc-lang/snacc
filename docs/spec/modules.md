@@ -34,7 +34,7 @@ write := writer.write
 A package names the packages it uses, each pinned by the hash of its content. Building runs no code from a package. Packages cannot use each other in circles.
 
 ## Conventions
-- `snacc format` has one layout and no options: 4 spaces, one item per line once a line is longer than 100.
+- `snacc format` has one layout and no options: 4 spaces for each bracket that is open, one space between words, at most one empty line. Where a line ends is up to whoever writes it. `--check` changes nothing, and says which files are not laid out so.
 - Lints are on by default. A project can turn one off, with a reason, or add its own.
 - Names are whole words. The path gives the context, so `reader.Token`, not `reader.JsonToken`.
 - A function that makes a value of its type is `new`, or `from_...` when it converts.

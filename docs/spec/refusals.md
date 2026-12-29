@@ -99,3 +99,5 @@ A running program can panic. It never carries on with a wrong answer.
 | `variant.other` | `value.@f` is a field of another variant than the value is |
 | `panic` | the program called `panic` |
 | `memory` | there is no memory left |
+| `memory.place` | a place was used where there is no memory, which only a mistake in the compiler or in `core` can do |
+| `stack` | there are too many calls inside each other: together they took more than 1 GB |
