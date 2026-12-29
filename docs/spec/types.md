@@ -61,7 +61,7 @@ Lock := (name: str, log: &List(str)) {
 }
 ```
 
-`drop!` runs once for each value, so there is only ever one of it. It has no `copy()` and does not go into an `any`, and neither does whatever has one inside, except an `Rc`: its owners share the one value, and the last one drops it. A pattern does not take it apart, but it can take one out of what holds it, as in `Some(file) := found`. `_ = lock` drops one early. Nothing is dropped when a program panics or calls `exit`, since the system takes back everything then. When a `drop!` panics itself, the trace names where the value was held: the name or the parameter that had it, or the call that gave it to nobody.
+`drop!` runs once for each value, so there is only ever one of it. It has no `copy()` and does not go into an `any`, and neither does whatever has one inside, except an `Rc`: its owners share the one value, and the last one drops it. A pattern does not take it apart, but it can take one out of what holds it, as in `Some(file) := found`. What a function or a block owns goes when it is left, on every way out, and what came last goes first. `_ = lock` drops one early. Nothing is dropped when a program panics or calls `exit`, since the system takes back everything then. When a `drop!` panics itself, the trace names where the value was held: the name or the parameter that had it, or the call that gave it to nobody.
 
 ### For a type that is there already
 The name of a type and a block, without `:=`, gives it more functions. That works for every type, also for those of `core` and of other files (`shapes.Square { ... }`):
