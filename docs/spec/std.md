@@ -40,6 +40,40 @@ A key can be of any type that `==` compares, and so can an item of a `Set`. Goin
 
 `Set(T)` has `new()`, `len()`, `has(item)`, `items()`, and `push!(item)` and `remove!(item)`, which say whether that changed anything.
 
+## std.json
+Reads JSON into the types of a program, and writes them. There is nothing to declare.
+
+```parts
+use std.json
+
+Task := (id: int, title: str, tags: List(str) = [], due: Option(int))
+
+done := (src: str) -> Result(str) {
+    var tasks: List(Task) = json.parse(src)?
+    _ = tasks.pop!()
+    Ok(json.print(&tasks, indent = 2))
+}
+```
+
+| Function | Gives |
+|---|---|
+| `parse(src: str, depth: int = 128)` | `Result(T, json.Error)`, where `T` is what is expected. `depth` is how far lists and objects may stand in each other |
+| `print(value: &T, indent: int = 0)` | `str`, on one line without an indent |
+
+| Type | JSON |
+|---|---|
+| a record, a tuple with names | an object. Members come in any order, and one that is left out gets its default |
+| a tuple without names, `List` | a list |
+| `Option` | the value or `null`, and it can be left out |
+| a variant without fields | its name, `"Up"` |
+| a variant with fields | an object with one member, `{"Move": {"x": 1}}`, `{"Left": 3}` for one field without a name |
+| `maps.Map(str, V)` | an object |
+| `json.Value` | anything: `Null`, `Bool`, `Number` with the digits as they are, `String`, `Array`, `Object` |
+
+`@json.Key("user-id")` in front of a field or a variant is its name in JSON. A member that no field has is an error, as is one that is given twice. `@json.Ignored` in front of a type leaves the unknown ones out.
+
+The error says the line, the column and the way through the value: `3:14: tasks[0].title: expected a string, found a number`. A type with a function, an `any`, or fields that only its own file sees is refused while compiling.
+
 ## std.sort
 Adds functions to `List(T)`. Items that are equal keep their order.
 

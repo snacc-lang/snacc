@@ -15,6 +15,18 @@ table := @squares(256)
 
 A value of a file without an `@` is worked out when the program first uses it. With one it costs nothing at run time.
 
+## Deciding what is written
+An `@` in front of the whole condition of an `if` or of an arm decides it while compiling, and only what holds is written into the program:
+
+```
+printed(T) := (value: &T) -> str {
+    if @(T.variants.len() == 0) { return T.name }
+    "{value}"
+}
+```
+
+Everything is still checked. What is left out is not worked out though, so `@panic("...")` in a place that is written refuses the program, and in one that is not does nothing.
+
 ## What it can see
 Everything that a file defines, and the type parameters around it. A name of the function around it is refused, since it is only known when the program runs.
 

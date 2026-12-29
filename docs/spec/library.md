@@ -28,6 +28,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `bool` | `b.str()` |
 | `Option(T)`, `Result(T, E)` | [`or`, `map`, `map_err`, `context`, `ok`, `ok_or`](errors.md#handling-one) |
 | `str` | `t.str()`, `t.len()` in bytes, `t.get(i) -> Option(u8)`, `t[i]`, `t.slice(from, to)`, `t.bytes() -> List(u8)`, `t.less(&u)` byte by byte, and on the type `str.from(&bytes)` |
+| `List(u8)` | `xs.push_str!(&t)` adds the bytes of a string |
 | `List(T)` | `xs.len()`, `xs.get(i)`, `xs[i]`, `xs.push!(item)`, `xs.pop!() -> Option(T)`, `xs.swap!(one, other)`, `xs.pushed(item) -> List(T)`, which takes the list and gives it back one longer |
 
 ## Every value as a string

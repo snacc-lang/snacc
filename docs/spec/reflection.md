@@ -45,6 +45,8 @@ listed(T) := (value: &T) -> List(str) {
 | Written | Is |
 |---|---|
 | `v.name`, `f.name` | its name, and `""` when it has none |
+| `T.variants.len()`, `v.fields.len()` | how many there are |
+| `v.sealed` | whether it has fields that this file cannot see |
 | `v.has(&value)` | whether the value is this variant |
 | `v.attr()`, `f.attr()`, `T.attr()` | the [attribute](#attributes) of the type that is expected |
 | `f.default()` | what it gets when it is left out, an `Option` |
@@ -98,6 +100,6 @@ It is worked out while compiling, like everything behind an [`@`](compile.md), a
 `f.default()` is an `Option` too: what the field gets when a call leaves it out.
 
 ## What stays closed
-A field that starts with `_` is not in `v.fields` outside of its file, and `v.new` is refused for a type that has one. So nobody can make a capability this way.
+A field that starts with `_` is not in `v.fields` outside of its file, `v.sealed` says that there is one, and `v.new` is refused for a type that has one. So nobody can make a capability this way.
 
 Nobody sees through an `any`: which type stands behind it is not known while compiling.

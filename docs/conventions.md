@@ -42,7 +42,8 @@ These hold for all code in snacc. A name that others see is read far from where 
 | `push!` and `pop!` | adds and takes at the end | `append!`, `add!` |
 | `remove!` | takes out by key, and gives an `Option` | `delete!`, `erase!`, `discard!` |
 | `has` | whether it is in there | `contains`, `includes`, `exists` |
-| `read` and `write` | from bytes or string to a value, and back | `parse`, `load`, `decode`, `encode`, `serialize` |
+| `read` and `write` | bytes from something outside, and back | `load`, `store`, `save` |
+| `parse` and `print` | from a string to a value, and back | `decode`, `deserialize`, `encode`, `serialize` |
 | `str` | shows it to people | `string`, `text`, `format` |
 
 ## Structure

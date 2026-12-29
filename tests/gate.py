@@ -41,7 +41,7 @@ def told(path, text):
         if re.match('_*(is|has|can)_', name) and gives != 'bool': yield f'{name} reads as a question, but gives {gives or "nothing"}'
 # What the library calls each act, and what others call it.
 ACTS = {'new': 'create make init', 'len': 'length size count', 'get': 'lookup fetch', 'set!': 'insert! put! assign!', 'push!': 'append! add!', 'remove!': 'delete! erase! discard!',
-        'has': 'contains includes exists', 'read': 'parse load decode', 'write': 'encode serialize', 'str': 'string text show format'}
+        'has': 'contains includes exists', 'read': 'load', 'write': 'store save', 'parse': 'decode deserialize', 'print': 'encode serialize', 'str': 'string text show format'}
 def alike(path, text):
     if path.suffix != '.sn' or not re.match(r'compiler/(?:std/|core[./])', path.as_posix()): return
     for name, _ in DEFINED.findall(text):

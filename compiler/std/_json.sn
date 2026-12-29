@@ -1,0 +1,294 @@
+use std.strings
+
+// The characters of JSON, for `std.json`: where a reader stands in a string, and what a writer has written so far.
+
+// Why something is no JSON, or not what was asked for.
+Problem := Expected(what: str, found: str) | Missing(name: str) | Unknown(name: str, near: Option(str)) | Twice(name: str) | OutOfRange(number: str, type: str) |
+    BadEscape | BadUtf8 | Control(byte: u8) | Unclosed | TooDeep(most: int) {
+    str := (&self) -> str {
+        self is {
+            Expected(what, found) => "expected {what}, found {found}"
+            Missing(name) => "{name} is missing"
+            Unknown(name, Some(near)) => "nothing is called {name}, did you mean {near}?"
+            Unknown(name, None) => "nothing is called {name}"
+            Twice(name) => "{name} is given twice"
+            OutOfRange(number, type) => "{number} does not fit into {type}"
+            BadEscape => "this escape does not exist"
+            BadUtf8 => "this is not UTF-8"
+            Control(byte) => "the character {byte} has to be escaped in a string"
+            Unclosed => "this string does not end"
+            TooDeep(most) => "this is nested deeper than {most}"
+        }
+    }
+}
+// `at` is the place in the source, and `path` the way there through the value: `tasks[3].title`.
+Found := (at: int, path: str, problem: Problem)
+// One word, since every function of a reader hands one on.
+Fault := (of: Rc(Found)) {
+    new := (at: int, problem: Problem) -> Fault { Fault(Rc(Found(at, "", problem))) }
+    // Seen from what this stands in.
+    in_field := (&self, name: &str) -> Fault { self._behind(name) }
+    in_item := (&self, number: int) -> Fault { self._behind(&"[{number}]") }
+    _behind := (&self, step: &str) -> Fault {
+        found := self.of.value()
+        path := { found.path == "" or found.path[0] == '[' => "{step}{found.path}", "{step}.{found.path}" }
+        Fault(Rc(Found(found.at, path, found.problem)))
+    }
+}
+
+Reader := (src: str, at: int, left: int, most: int) {
+    fault := (&self, problem: Problem) -> Fault { Fault.new(self.at, problem) }
+    expected := (&self, what: str) -> Fault { self.fault(Expected(what, self._found())) }
+    _found := (&self) -> str {
+        Some(c) := self.src.get(self.at) else => "the end"
+        c is {
+            '"' => "a string"
+            '\{' => "an object"
+            '[' => "a list"
+            '-' => "a number"
+            _ and _digit(c) => "a number"
+            _ and _letter(c) => {
+                var to := self.at
+                while self.src.get(to) is Some(one) and _letter(one) { to = to + 1 }
+                self.src.slice(self.at, to)
+            }
+            _ and (c <= ' ' or c > '~') => "the byte {c}"
+            _ => "`{str.from(&[c])}`"
+        }
+    }
+    // The next character that is no space, or 0 at the end. That stays where it is.
+    peek! := (&var self) -> u8 {
+        while self.at < self.src.len() {
+            c := self.src[self.at]
+            if c != ' ' and c != '\n' and c != '\t' and c != '\r' { return c }
+            self.at = self.at + 1
+        }
+        0
+    }
+    eat! := (&var self, c: u8) -> bool {
+        if self.peek!() != c or self.at == self.src.len() { return False }
+        self.at = self.at + 1
+        True
+    }
+    need! := (&var self, c: u8, what: str) -> Result((), Fault) {
+        self.eat!(c) => Ok(())
+        Err(self.expected(what))
+    }
+    // The start of a list or an object, and its end.
+    open! := (&var self, c: u8, what: str) -> Result((), Fault) {
+        self.need!(c, what)?
+        if self.left == 0 { return Err(self.fault(TooDeep(self.most))) }
+        self.left = self.left - 1
+        Ok(())
+    }
+    close! := (&var self, c: u8, what: str) -> Result((), Fault) {
+        self.need!(c, what)?
+        self.left = self.left + 1
+        Ok(())
+    }
+    // Whether another one follows, before the end or behind the one before.
+    more! := (&var self, first: bool, shut: u8) -> Result(bool, Fault) {
+        if self.peek!() == shut { self.close!(shut, "")?, return Ok(False) }
+        if not first and not self.eat!(',') { return Err(self.expected("`,` or `{str.from(&[shut])}`")) }
+        Ok(True)
+    }
+    word! := (&var self, word: &str) -> bool {
+        _ = self.peek!()
+        to := self.at + word.len()
+        if to > self.src.len() { return False }
+        for i in 0..word.len() { if self.src[self.at + i] != word[i] { return False } }
+        if self.src.get(to) is Some(c) and (_letter(c) or _digit(c)) { return False }
+        self.at = to
+        True
+    }
+
+    // Goes behind a number and gives where it starts, and whether it is a whole one.
+    number! := (&var self) -> Result((from: int, whole: bool), Fault) {
+        c := self.peek!()
+        if c != '-' and not _digit(c) { return Err(self.expected("a number")) }
+        from := self.at
+        if c == '-' { self.at = self.at + 1 }
+        first := self.at
+        self._digits!()?
+        if self.src[first] == '0' and self.at > first + 1 { self.at = first, return Err(self.expected("a number without a 0 in front")) }
+        var whole := True
+        if self.src.get(self.at) == Some('.') { whole = False, self.at = self.at + 1, self._digits!()? }
+        if self.src.get(self.at) is Some('e' | 'E') {
+            whole = False
+            self.at = self.at + 1
+            if self.src.get(self.at) is Some('+' | '-') { self.at = self.at + 1 }
+            self._digits!()?
+        }
+        Ok((from = from, whole = whole))
+    }
+    _digits! := (&var self) -> Result((), Fault) {
+        from := self.at
+        while self.src.get(self.at) is Some(c) and _digit(c) { self.at = self.at + 1 }
+        self.at == from => Err(self.expected("a digit"))
+        Ok(())
+    }
+
+    string! := (&var self) -> Result(str, Fault) {
+        self.need!('"', "a string")?
+        var from := self.at
+        var out: List(u8) = []
+        while self.at < self.src.len() {
+            c := self.src[self.at]
+            if c == '"' {
+                self.at = self.at + 1
+                last := self.src.slice(from, self.at - 1)
+                out.len() == 0 => return Ok(last)
+                out.extend!(&last.bytes())
+                return Ok(str.from(&out))
+            }
+            if c < ' ' { return Err(self.fault(Control(c))) }
+            if c == '\\' {
+                out.extend!(&self.src.slice(from, self.at).bytes())
+                self._escape!(&var out)?
+                from = self.at
+            } else if c < 128 { self.at = self.at + 1 } else {
+                size := utf8_size(&self.src, self.at)
+                if size == 0 { return Err(self.fault(BadUtf8)) }
+                self.at = self.at + size
+            }
+        }
+        Err(self.fault(Unclosed))
+    }
+    _escape! := (&var self, out: &var List(u8)) -> Result((), Fault) {
+        Some(c) := self.src.get(self.at + 1) else => Err(self.fault(Unclosed))
+        if c == 'u' {
+            var code := self._unit!()?
+            // Two units stand for one character that needs more than 16 bits.
+            if 0xD800 <= code and code < 0xDC00 {
+                start := self.at - 6
+                low := { self.src.get(self.at) == Some('\\') and self.src.get(self.at + 1) == Some('u') => self._unit!()?, 0 }
+                if low < 0xDC00 or low > 0xDFFF { self.at = start, return Err(self.fault(BadEscape)) }
+                code = 0x10000 + (code - 0xD800) * 1024 + low - 0xDC00
+            } else if 0xDC00 <= code and code <= 0xDFFF { self.at = self.at - 6, return Err(self.fault(BadEscape)) }
+            push_utf8(out, code)
+            return Ok(())
+        }
+        byte := c is { '"' | '\\' | '/' => c, 'n' => '\n', 't' => '\t', 'r' => '\r', 'b' => 8, 'f' => 12, _ => return Err(self.fault(BadEscape)) }
+        out.push!(byte)
+        self.at = self.at + 2
+        Ok(())
+    }
+    // Four digits behind a `\u`.
+    _unit! := (&var self) -> Result(int, Fault) {
+        var out := 0
+        for i in self.at + 2..self.at + 6 {
+            digit := self.src.get(i) is { Some(c) and _digit(c) => c - '0', Some(c) and 'a' <= c and c <= 'f' => c - 'a' + 10, Some(c) and 'A' <= c and c <= 'F' => c - 'A' + 10, _ => return Err(self.fault(BadEscape)) }
+            out = out * 16 + digit
+        }
+        self.at = self.at + 6
+        Ok(out)
+    }
+
+    // Goes behind any value.
+    skip! := (&var self) -> Result((), Fault) {
+        c := self.peek!()
+        if c == '"' { _ = self.string!()?, return Ok(()) }
+        if c == '[' {
+            self.open!('[', "")?
+            var first := True
+            while self.more!(first, ']')? { self.skip!()?, first = False }
+            return Ok(())
+        }
+        if c == '\{' {
+            self.open!('\{', "")?
+            var first := True
+            while self.more!(first, '\}')? { _ = self.key!()?, self.skip!()?, first = False }
+            return Ok(())
+        }
+        if self.word!(&"null") or self.word!(&"true") or self.word!(&"false") { return Ok(()) }
+        if c == '-' or _digit(c) { _ = self.number!()?, return Ok(()) }
+        Err(self.expected("a value"))
+    }
+    // Goes behind the name of a member when it is this one, as it stands in the source.
+    this_key! := (&var self, name: &str) -> bool {
+        end := self.at + name.len() + 1
+        if self.src.get(self.at) != Some('"') or self.src.get(end) != Some('"') or self.src.get(end + 1) != Some(':') { return False }
+        for i in 0..name.len() { if self.src[self.at + 1 + i] != name[i] { return False } }
+        self.at = end + 2
+        True
+    }
+    // The name of a member and the `:` behind it.
+    key! := (&var self) -> Result(str, Fault) {
+        if self.peek!() != '"' { return Err(self.expected("the name of a member")) }
+        name := self.string!()?
+        self.need!(':', "`:`")?
+        Ok(name)
+    }
+}
+_digit := (c: u8) -> bool { '0' <= c and c <= '9' }
+_letter := (c: u8) -> bool { ('a' <= c and c <= 'z') or ('A' <= c and c <= 'Z') or c == '_' }
+
+// How many bytes the character has that starts here, or 0 when it is not UTF-8.
+utf8_size := (src: &str, at: int) -> int {
+    c := src[at]
+    (size, least) := { c < 0x80 => (1, 0), 0xC2 <= c and c < 0xE0 => (2, 0x80), 0xE0 <= c and c < 0xF0 => (3, 0x800), 0xF0 <= c and c < 0xF5 => (4, 0x10000), return 0 }
+    var code := { size == 1 => int(c), size == 2 => c - 0xC0, size == 3 => c - 0xE0, c - 0xF0 }
+    for i in at + 1..at + size {
+        src.get(i) is { Some(more) and 0x80 <= more and more < 0xC0 => code = code * 64 + more - 0x80, _ => return 0 }
+    }
+    code < least or code > 0x10FFFF or (0xD800 <= code and code <= 0xDFFF) => 0
+    size
+}
+push_utf8 := (out: &var List(u8), code: int) {
+    if code < 0x80 { out.push!(u8(code)), return }
+    if code < 0x800 { out.push!(u8(0xC0 + code / 64)) } else {
+        if code < 0x10000 { out.push!(u8(0xE0 + code / 4096)) } else {
+            out.push!(u8(0xF0 + code / 262144))
+            out.push!(u8(0x80 + (code / 4096) % 64))
+        }
+        out.push!(u8(0x80 + (code / 64) % 64))
+    }
+    out.push!(u8(0x80 + code % 64))
+}
+
+// What was written so far. Without an indent all of it is one line.
+Writer := (bytes: List(u8), indent: int, level: int, empty: bool) {
+    text! := (&var self, text: &str) { self.bytes.push_str!(text) }
+    open! := (&var self, c: u8) { self.bytes.push!(c), self.level = self.level + 1, self.empty = True }
+    // In front of every item.
+    item! := (&var self) {
+        if not self.empty { self.bytes.push!(','), if self.indent == 0 { self.bytes.push!(' ') } }
+        self.empty = False
+        self._line!()
+    }
+    close! := (&var self, c: u8) {
+        self.level = self.level - 1
+        if not self.empty { self._line!() }
+        self.empty = False
+        self.bytes.push!(c)
+    }
+    _line! := (&var self) {
+        if self.indent == 0 { return }
+        self.bytes.push!('\n')
+        for _ in 0..self.level * self.indent { self.bytes.push!(' ') }
+    }
+    key! := (&var self, name: &str) { self.item!(), self.string!(name), self.text!(&": ") }
+    string! := (&var self, text: &str) {
+        self.bytes.push!('"')
+        var from := 0
+        for i in 0..text.len() {
+            c := text[i]
+            if c >= ' ' and c != '"' and c != '\\' { continue }
+            // Most strings have nothing of the kind, and go there as a whole.
+            if from < i { self.bytes.push_str!(&text.slice(from, i)) }
+            from = i + 1
+            c is {
+                '"' | '\\' => { self.bytes.push!('\\'), self.bytes.push!(c) }
+                '\n' => self.text!(&"\\n")
+                '\t' => self.text!(&"\\t")
+                '\r' => self.text!(&"\\r")
+                _ => {
+                    self.text!(&"\\u00")
+                    for digit in [c / 16, c % 16] { self.bytes.push!({ digit < 10 => '0' + digit, 'a' + digit - 10 }) }
+                }
+            }
+        }
+        if from == 0 { self.bytes.push_str!(text) } else if from < text.len() { self.bytes.push_str!(&text.slice(from, text.len())) }
+        self.bytes.push!('"')
+    }
+}
