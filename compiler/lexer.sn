@@ -1,6 +1,7 @@
 use names
-use types.floats
+use lexer.bodies
 use lexer.foreign
+use lexer.numbers
 use refusal
 use sign
 use source
@@ -30,20 +31,24 @@ hex := (c: u8) -> int {
     16
 }
 
-// `reserved` says what the first names are: the reserved words are named before any other, so their numbers are their places.
-// `input` is the string of the file that is read, which stands at `base`. `classes` has one for each byte, and `symbols` where those begin that start with it.
-Lexer := (source: source.Source, input: str, base: int, names: names.Names, strings: List(str), tokens: List(Token), at: int, end: int, reserved: List(sign.Sign), classes: List(Class), symbols: List(int), brace: int = -1) {
+// The class of each byte.
+_classes := {
+    var out: List(Class) = []
+    for c in 0..256 { out.push!(Class.of(u8(c))) }
+    out
+}
+// The first symbol that starts with each byte.
+_symbols := sign.starts()
+
+// The reserved words are named before any other, so their numbers are their places. `input` is the text of the file at `base`. `lazy` skips function bodies.
+Lexer := (source: source.Source, input: str, base: int, names: names.Names, strings: List(str), tokens: List(Token), at: int, end: int, brace: int = -1, lazy: bool = False) {
     new := (given: source.Source) -> Lexer {
         var all := names.Names.new()
-        var reserved: List(sign.Sign) = []
-        for w in sign.reserved {
-            _ = all.id!(w.text)
-            reserved.push!(w.sign)
-        }
-        var classes: List(Class) = []
-        for c in 0..256 { classes.push!(Class.of(u8(c))) }
-        Lexer(given, "", 0, all, [], [], 0, 0, reserved, classes, sign.starts())
+        for w in sign.reserved { _ = all.id!(w.text) }
+        Lexer.over(given, all, [])
     }
+    // One that goes on with these names and strings.
+    over := (given: source.Source, all: names.Names, strings: List(str)) -> Lexer { Lexer(given, "", 0, all, strings, [], 0, 0) }
 
     // `from` is where the mistake starts. It goes up to where the reader is.
     bad := (&self, from: int, code: str, what: str) -> refusal.Refusal {
@@ -51,26 +56,38 @@ Lexer := (source: source.Source, input: str, base: int, names: names.Names, stri
     }
     refuse := (&self, r: refusal.Refusal) -> Never { self.source.refuse(r) }
     see := (&self, ahead: int) -> u8 { self.at + ahead < self.end => self.input[self.at + ahead - self.base], 0 }
-    class := (&self) -> Class { self.at < self.end => self.classes[self.input[self.at - self.base]], Newline }
+    class := (&self) -> Class { self.at < self.end => _classes[self.input[self.at - self.base]], Newline }
     // The token ends where the reader is.
     add! := (&var self, kind: sign.Sign, value: int, from: int) {
-        if kind.continues() and self.tokens.len() > 0 and self.tokens[self.tokens.len() - 1].kind == sign.Line { _ = self.tokens.pop!() }
+        if self.tokens.len() > 0 and self.tokens[self.tokens.len() - 1].kind == sign.Line and kind.continues() { _ = self.tokens.pop!() }
         self.tokens.push!(Token(kind, value, tree.Span(from, self.at)))
     }
 
     // Reads one file up to its end and gives where its tokens start.
     file! := (&var self, number: int) -> int {
         first := self.tokens.len()
-        self.input = self.source.files[number].text
-        self.base = self.source.files[number].from
-        self.at = self.base
-        self.end = self.source.files[number].to()
+        self.enter!(number, self.source.files[number].from, self.source.files[number].to())
+        self.lazy = self.source.files[number].lazy
         // A refusal quotes the source, and whoever reads that has to be able to.
         if self.source.files[number].origin == source.Program and not self.input.is_utf8() { self.unreadable(number) }
         while self.at < self.end { self.token!(first) }
-        for _ in 0..5 { self.add!(sign.End, 0, self.end) }
+        self.finish!()
         first
     }
+    // Reads a block that was skipped.
+    block! := (&var self, span: tree.Span) {
+        self.enter!(self.source.file_at(span.from), span.from, span.to)
+        while self.at < self.end { self.token!(0) }
+        self.finish!()
+    }
+    enter! := (&var self, number: int, from: int, to: int) {
+        self.input = self.source.files[number].text
+        self.base = self.source.files[number].from
+        self.at = from
+        self.end = to
+    }
+    // So many that the parser can look ahead.
+    finish! := (&var self) { for _ in 0..5 { self.add!(sign.End, 0, self.end) } }
 
     token! := (&var self, first: int) {
         self.class() is {
@@ -85,7 +102,7 @@ Lexer := (source: source.Source, input: str, base: int, names: names.Names, stri
                 while i < size and self.input[i] != '\n' { i += 1 }
                 self.at = self.base + i
             }
-            Digit => self.number!()
+            Digit => numbers.read(self)
             Capital | Little | Under => self.word!()
             Tick => self.character!()
             Quote => self.quote!()
@@ -93,97 +110,32 @@ Lexer := (source: source.Source, input: str, base: int, names: names.Names, stri
         }
     }
 
-    // Where the digits end that begin here.
-    digits := (&self, from: int) -> int {
-        var i := from
-        while digit(self.see(i)) or self.see(i) == '_' { i += 1 }
-        i
-    }
-    // How long the float is that begins here, or 0 for an integer: 0.5, 1e9, 2.5e-3.
-    float := (&self) -> int {
-        whole := self.digits(0)
-        var to := whole
-        if self.see(to) == '.' and digit(self.see(to + 1)) { to = self.digits(to + 1) }
-        if self.see(to) == 'e' {
-            signed := { self.see(to + 1) == '-' or self.see(to + 1) == '+' => 2, 1 }
-            if digit(self.see(to + signed)) { to = self.digits(to + signed) }
-        }
-        { to == whole => 0, to }
-    }
-    float! := (&var self, size: int) {
-        from := self.at
-        self.at = from + size
-        if self.class().in_word() { self.refuse(self.bad(from, "lexer.number", "this is not a number")) }
-        text := self.input.slice(from - self.base, self.at - self.base)
-        for i in 0..text.len() {
-            if text[i] == '_' and not (i > 0 and i + 1 < text.len() and digit(text[i - 1]) and digit(text[i + 1])) { self.refuse(self.bad(from, "lexer.number", "this is not a number")) }
-        }
-        floats.all[1].read(text) is {
-            Some(word) => self.add!(sign.Float, word, from)
-            None => self.refuse(self.bad(from, "lexer.number_size", "this number is too large for an f64"))
-        }
-    }
-
-    number! := (&var self) {
-        from := self.at
-        size := self.float()
-        if size > 0 { self.float!(size), return }
-        base := {
-            self.see(0) != '0' => 10
-            self.see(1) == 'x' => 16
-            self.see(1) == 'b' => 2
-            10
-        }
-        if base != 10 { self.at += 2 }
-        var value := 0
-        var last: u8 = '_'
-        while self.class().in_word() {
-            c := self.see(0)
-            if c == '_' {
-                if last == '_' { self.refuse(self.bad(from, "lexer.number", "this is not a number")) }
-            } else {
-                more := hex(c)
-                if more >= base { self.refuse(foreign.suffix(self, self.bad(from, "lexer.number", "this is not a number"))) }
-                value = self.grown(value, base, more, from)
-            }
-            last = c
-            self.at += 1
-        }
-        if last == '_' { self.refuse(self.bad(from, "lexer.number", "this is not a number")) }
-        if self.see(0) == '.' and self.see(1) is ' ' | '\n' | ',' | ')' | ']' | '\}' {
-            written := self.input.slice(from - self.base, self.at - self.base)
-            self.refuse(self.bad(from, "lexer.number", "a float has a digit on both sides of the point").try("write it", tree.Span(self.at, self.at + 1), ".0").since(refusal.Cause(tree.Span(from, self.at + 1), "{written} alone is an integer", [])))
-        }
-        // From 2 to the 63 on, an int holds it only as a number below 0.
-        self.add!({ value < 0 => sign.Huge, sign.Number }, value, from)
-    }
-
-    // One more digit, up to 64 bits.
-    grown := (&self, value: int, base: int, digit_value: int, at: int) -> int {
-        most := 9223372036854775807
-        value >= 0 and value <= (most - digit_value / 2) / (base / 2) => value *% base +% digit_value
-        self.refuse(self.bad(at, "lexer.number_size", "this number does not fit in 64 bits"))
-    }
-
     word! := (&var self) {
         from := self.at
-        var to := from - self.base
+        begin := from - self.base
         size := self.input.len()
-        while to < size and self.classes[self.input[to]].in_word() { to += 1 }
-        self.at = self.base + to
-        if self.see(0) == '!' and self.see(1) != '=' { self.at += 1 }
-        word := self.input.slice(from - self.base, self.at - self.base)
-        var start := 0
-        while start < word.len() and word[start] == '_' { start += 1 }
-        is_big := start < word.len() and capital(word[start])
-        for i in start..word.len() {
-            c := word[i]
-            wrong := { is_big => c == '_' or c == '!', capital(c) }
-            if wrong { self.refuse(self.bad(from, "name.case", "a name is written LikeThis or like_this")) }
+        var to := begin
+        while to < size and self.input[to] == '_' { to += 1 }
+        is_big := to < size and capital(self.input[to])
+        var hash := names.started(to - begin)
+        var wrong := False
+        while to < size {
+            c := self.input[to]
+            class := _classes[c]
+            if not class.in_word() { break }
+            if class is { Capital => not is_big, Under => is_big, _ => False } { wrong = True }
+            hash = names.mixed(hash, c)
+            to += 1
         }
-        name := self.names.id!(word)
-        kind := { name < self.reserved.len() => self.reserved[name], is_big => sign.Big, sign.Small }
-        self.add!(kind, name, from)
+        if to < size and self.input[to] == '!' and not (to + 1 < size and self.input[to + 1] == '=') {
+            hash = names.mixed(hash, '!')
+            to += 1
+            if is_big { wrong = True }
+        }
+        self.at = self.base + to
+        if wrong { self.refuse(self.bad(from, "name.case", "a name is written LikeThis or like_this")) }
+        name := self.names.found!(&self.input, begin, to, hash)
+        self.add!({ name < sign.reserved.len() => sign.reserved[name].sign, is_big => sign.Big, sign.Small }, name, from)
     }
 
     character! := (&var self) {
@@ -291,8 +243,9 @@ Lexer := (source: source.Source, input: str, base: int, names: names.Names, stri
 
     symbol! := (&var self, c: u8) {
         from := self.at
-        Some(found) := sign.symbol(self.symbols[c], c, self.see(1), self.see(2)) else => self.refuse(self.foreign(c, self.bad(from, "lexer.symbol", "this symbol has no meaning in snacc")))
+        Some(found) := sign.symbol(_symbols[c], c, self.see(1), self.see(2)) else => self.refuse(self.foreign(c, self.bad(from, "lexer.symbol", "this symbol has no meaning in snacc")))
         self.at = from + found.text.len()
         self.add!(found.sign, 0, from)
+        if self.lazy and found.sign == sign.OpenBlock { bodies.skip(self, from) }
     }
 }
