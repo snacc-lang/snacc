@@ -88,7 +88,7 @@ count := (n: int) -> int {
 `for x in y` goes through a list, a string, a range, or any value with `next: (&var self) -> Option(T)`. Its left side is like that of `:=`, so `for (a, b) in pairs` takes each item apart. The pattern has to fit every item: a loop skips nothing. `break` ends the innermost loop and `continue` starts its next round. A loop has no value.
 
 ## Leaving
-`return value`, `break` and `continue` can stand wherever a value can, because nothing is ever done with it. A line after one of them in the same block is refused. `while True` without a `break` never ends either, so it can close a function that returns from inside it. Only the word `True` itself counts, no other condition that happens to hold.
+`return value`, `break` and `continue` can stand wherever a whole value can, because nothing is ever done with it. They are no side of an operator. A line after one of them in the same block is refused. `while True` without a `break` never ends either, so it can close a function that returns from inside it. Only the word `True` itself counts, no other condition that happens to hold.
 
 A function that never comes back gives `Never`, and a call of it can stand wherever a value can too:
 

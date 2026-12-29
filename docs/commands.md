@@ -1,64 +1,55 @@
 # Commands
 
-Each one explains itself behind `--help`, also a group: `snacc debug --help`. This page says which one to reach for.
+`snacc COMMAND --help` lists all options. `PATH` is a package directory, a file, or `-` for stdin. It defaults to `.`.
 
-A PATH is a directory with a `main.sn`, a file, or `-` for the input. Without one it is the directory where you are.
-
-## Every day
-
-| Command | Use it to |
+| Command | |
 |---|---|
-| `snacc new NAME` | begin a program in a directory of its own |
-| `snacc run PATH` | make a program and start it. What stands behind the path goes to the program |
-| `snacc check PATH` | hear what is wrong, and what nobody uses. `--fix` first writes what the messages say to try, wherever there is only one way |
-| `snacc test PATH` | run the tests. `--only NAME` takes those with this in their name |
-| `snacc build PATH` | make a program that can be started. `--out FILE` says where, `--target` for which machine, `--level v3` that it may use AVX2, `--tests` makes the program that runs the tests, `--symbols` keeps the names for `perf` and `gdb` |
-| `snacc format PATH` | give every file the one layout. `--check` only says which files have another one |
-| `snacc doc NAME` | read what the library says about a module, a type or a function. `--of PATH` asks a program or a package instead |
+| `snacc new NAME` | create a package |
+| `snacc run PATH [ARGUMENT...]` | compile and run |
+| `snacc check PATH` | report errors and unused names. `--fix` applies unambiguous suggestions |
+| `snacc test PATH` | run tests, `--only NAME` filters |
+| `snacc build PATH` | compile. `--out FILE`, `--target TARGET`, `--level LEVEL`, `--tests` for the test binary, `--symbols` for `perf` and `gdb` |
+| `snacc format PATH` | format source files, `--check` only lists them |
+| `snacc doc NAME` | document a module, type or function. `--of PATH` for a package |
 
 ## Packages
+See [packages](spec/packages.md) for `package.sn`.
 
-What is in a `package.sn` and why is in [packages](spec/packages.md).
-
-| Command | Use it to |
+| Command | |
 |---|---|
-| `snacc package add NAME URL` | write a package into `package.sn`, or give it another version |
-| `snacc package remove NAME` | take one out |
-| `snacc package update` | give packages from an address their newest version |
-| `snacc package list` | see which ones there are, and where they come from |
-| `snacc package fetch` | get those that are not on this machine |
+| `snacc package add NAME URL` | add a dependency or change its version |
+| `snacc package remove NAME` | remove a dependency |
+| `snacc package update` | update dependencies |
+| `snacc package list` | list dependencies |
+| `snacc package fetch` | download dependencies |
 
-## Asking about a program
+## Queries
+The [editors](editors.md) use these. All take `--json`.
 
-These are what the [editors](editors.md) use. All of them have `--json`, for programs of your own.
-
-| Command | Use it to |
+| Command | |
 |---|---|
-| `snacc query names PATH` | see what each name stands for. `--at FILE:LINE:COLUMN` finds every place that means the same, `--defined` lists what the program defines |
-| `snacc query complete PATH` | see what can stand at a place |
-| `snacc query call PATH` | see what the call around a place asks for |
-| `snacc query modules PATH` | see the files, how large they are and what they use |
+| `snacc query names PATH` | resolve names. `--at FILE:LINE:COLUMN` for references, `--defined` for definitions |
+| `snacc query complete PATH` | completions at a position |
+| `snacc query call PATH` | signature of the enclosing call |
+| `snacc query modules PATH` | list modules, sizes and imports |
 
-## Looking inside
+## Debugging
+`--no-inline` disables inlining for all of them.
 
-For a program that is slower or larger than it should be, and for work on the compiler.
-
-| Command | Use it to |
+| Command | |
 |---|---|
-| `snacc debug why PATH` | see what was decided about each call and name, like what is written out in place, and the reason |
-| `snacc debug size PATH` | see how many bytes each function has |
-| `snacc debug profile PATH` | see where a program spends its time. It needs `perf` |
-| `snacc debug time PATH` | see how long each stage of the compiler takes |
-| `snacc debug passes PATH` | see what each pass leaves of the middle form, and how long it takes |
-| `snacc debug tokens PATH`, `snacc debug tree PATH` | see what the lexer and the parser make |
-| `snacc debug steps PATH`, `snacc debug form PATH` | see what the generator writes, and the middle form |
+| `snacc debug why PATH` | inlining and register allocation |
+| `snacc debug size PATH` | code size |
+| `snacc debug profile PATH` | profile with `perf` |
+| `snacc debug time PATH` | time of each compiler stage |
+| `snacc debug passes PATH` | size and time of each pass |
+| `snacc debug tokens PATH`, `snacc debug tree PATH` | tokens, syntax tree |
+| `snacc debug steps PATH`, `snacc debug form PATH` | stack code, SSA form |
 
-`--no-inline` in front of them leaves every call a call.
+## Setup
 
-## Once
-
-| Command | Use it to |
+| Command | |
 |---|---|
-| `snacc util completion SHELL` | get the lines that make a shell complete all of this |
-| `snacc util library DIR` | write `core` and `std` as files, to read them or to build with a changed copy: `--library DIR` |
-| `snacc lsp` | let an [editor](editors.md) ask |
+| `snacc util completion SHELL` | generate shell completions |
+| `snacc util library DIR` | write `core` and `std` to a directory, for `--library DIR` |
+| `snacc lsp` | start the language server for an [editor](editors.md) |

@@ -24,7 +24,9 @@ How it is used from a shell is in [commands](../commands.md). The compiler in `c
 | [lists](lists.md) | What `std.lists` and `std.sort` add to a list |
 | [json](json.md) | How values are read from JSON and written as it |
 | [std](std.md) | What comes with the compiler and is asked for |
-| [system](system.md) | Files, programs, the network and the rest of the world, and who may touch them |
+| [floats](floats.md) | `std.floats`: powers, logarithms and angles |
+| [system](system.md) | Files, the network and the rest of the world, and who may touch them |
+| [process](process.md) | Other programs, and the variables around this one |
 | [time](time.md) | Clocks, lengths of time, and dates |
 | [machine](machine.md) | How `+` is defined |
 | [refusals](refusals.md) | Every way a program is refused or panics, with its code |

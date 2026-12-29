@@ -3,6 +3,7 @@ use std.fs
 use std.io
 use std.lists
 use std.maps
+use std.numbers
 use std.paths
 use std.random
 use std.sort
@@ -32,10 +33,15 @@ Dir := (_tree: Rc(_cell.Cell(_Tree)), _at: str) {
         at := self._new(&path, _bare(&path))?
         // Whoever writes a `/` behind a name means a directory, whatever stands there.
         path.ends_with("/") or self._is_dir(&at) => Err(io.Error(path, io.IsDir))
-        var tree := self._tree.value().get()
-        tree.files.set!(at, bytes.copy())
-        self._tree.value().set(tree)
+        self._tree.value().change((tree) { tree.files.set!(at, bytes.copy()) })
         Ok(())
+    }
+    write_atomic := (&self, path: str, bytes: &List(u8)) -> Result((), io.Error) { self.write(path, bytes) }
+    // `modified` is always 0.
+    stat := (&self, path: str) -> Result(fs.Stat, io.Error) {
+        at := self._full(&path)?
+        self._is_dir(&at) => Ok(fs.Stat(0, 0, fs.mode(7, 5, 5), True, False))
+        Ok(fs.Stat(self.read(path)?.len(), 0, fs.mode(6, 4, 4), False, True))
     }
     list := (&self, path: str) -> Result(List(fs.Entry), io.Error) {
         at := self._full(&path)?
@@ -55,36 +61,31 @@ Dir := (_tree: Rc(_cell.Cell(_Tree)), _at: str) {
     }
     make_dir := (&self, path: str) -> Result((), io.Error) {
         at := self._named(&path, &path)?
-        var tree := self._tree.value().get()
-        self._is_dir(&at) or tree.files.has(&at) => Err(io.Error(path, io.Exists))
-        tree.dirs.push!(at)
-        self._tree.value().set(tree)
+        self._is_dir(&at) or self._tree.value().get().files.has(&at) => Err(io.Error(path, io.Exists))
+        self._tree.value().change((tree) { tree.dirs.push!(at) })
         Ok(())
     }
     // As on a disk: a file takes the place of a file, and a directory that of an empty one.
     move := (&self, path: str, to: str) -> Result((), io.Error) {
         (from, at) := (self._named(&path, &path)?, self._named(&path, &to)?)
-        var tree := self._tree.value().get()
         if self._is_dir(&from) {
+            tree := self._tree.value().get()
             tree.files.has(&at) => return Err(io.Error(path, io.NotDir))
             at == from => return Ok(())
             at.starts_with("{from}/") => return Err(io.Error(path, io.BadPath))
             _holds(&tree, &at) => return Err(io.Error(path, io.NotEmpty))
-            self._tree.value().set(_moved(&tree, &from, &at))
+            self._tree.value().change((all) { _ = replace(all, _moved(all, &from, &at)) })
             return Ok(())
         }
         self._is_dir(&at) => Err(io.Error(path, io.IsDir))
-        Some(bytes) := tree.files.remove!(&from) else => Err(io.Error(path, io.NotFound))
-        tree.files.set!(at, bytes)
-        self._tree.value().set(tree)
-        Ok(())
+        done := self._tree.value().change((tree) { tree.files.remove!(&from) is { Some(bytes) => { tree.files.set!(at, bytes), True }, None => False } })
+        done => Ok(())
+        Err(io.Error(path, io.NotFound))
     }
     remove := (&self, path: str) -> Result((), io.Error) {
         at := self._named(&path, &path)?
         if self._is_dir(&at) and self.list(path)?.len() > 0 { return Err(io.Error(path, io.NotEmpty)) }
-        var tree := self._tree.value().get()
-        gone := { tree.files.remove!(&at) is Some(_) => True, tree.dirs.remove!(&at) }
-        self._tree.value().set(tree)
+        gone := self._tree.value().change((tree) { tree.files.remove!(&at) is Some(_) => True, tree.dirs.remove!(&at) })
         gone => Ok(())
         Err(io.Error(path, io.NotFound))
     }
@@ -141,48 +142,51 @@ clock := (now: int) -> Clock { Clock(_cell.Cell.new(now)) }
 Clock := (_now: _cell.Cell(int)) {
     now := (&self) -> int { self._now.get() }
     steady := (&self) -> int { self._now.get() }
-    sleep := (&self, nanoseconds: int) { self._now.set(self._now.get() + nanoseconds) }
+    sleep := (&self, nanoseconds: int) { self._now.change((now) { now += nanoseconds }) }
 }
 env := (all: List((name: str, value: str))) -> Env { Env(all) }
 Env := (_all: List((name: str, value: str))) {
+    names := (&self) -> List(str) { self._all.map((one) { one.name }) }
     get := (&self, name: str) -> Option(str) { for one in &self._all { if one.name == name { return Some(one.value) } }, None }
 }
 // The same bytes each time for the same seed.
 entropy := (seed: u64) -> Source { Source(_cell.Cell.new(random.Generator.new(seed))) }
 Source := (_numbers: _cell.Cell(random.Generator)) {
     bytes := (&self, count: int) -> List(u8) {
-        var numbers := self._numbers.get()
-        var out: List(u8) = []
-        for _ in 0..count { out.push!(u8.truncate(numbers.next!())) }
-        self._numbers.set(numbers)
-        out
+        self._numbers.change((numbers) {
+            var out: List(u8) = []
+            for _ in 0..count { out.push!(u8.truncate(numbers.next!())) }
+            out
+        })
     }
-    seed := (&self) -> u64 {
-        var numbers := self._numbers.get()
-        out := numbers.next!()
-        self._numbers.set(numbers)
-        out
-    }
+    seed := (&self) -> u64 { self._numbers.change((numbers) { numbers.next!() }) }
 }
-// What a program would read, and one that keeps what is written.
-input := (text: str) -> Input { Input(_cell.Cell.new(text.bytes())) }
-Input := (_left: _cell.Cell(List(u8))) {
+// A reader that returns at most `chunk` bytes per read, and fails at the end when there is an `error`.
+input := (text: str, chunk: int = int.most(), error: Option(io.Kind) = None) -> Input { Input(_cell.Cell.new(_Text(text.bytes(), 0)), chunk, error) }
+_Text := (bytes: List(u8), at: int)
+Input := (_held: _cell.Cell(_Text), _chunk: int, _error: Option(io.Kind)) {
     read := (&self, most: int) -> Result(List(u8), io.Error) {
-        left := self._left.get()
-        var out: List(u8) = []
-        var later: List(u8) = []
-        for i in 0..left.len() { if i < most { out.push!(left[i]) } else { later.push!(left[i]) } }
-        self._left.set(later)
+        out := self._held.change((held) {
+            at := held.at
+            held.at += numbers.least(held.bytes.len() - at, numbers.least(most, self._chunk))
+            held.bytes.slice(at, held.at)
+        })
+        if out.len() == 0 and most > 0 and self._error is Some(kind) { return Err(io.Error("input", kind)) }
         Ok(out)
     }
 }
-output := () -> Output { Output(_cell.Cell.new([])) }
-Output := (_all: _cell.Cell(List(u8))) {
+// A writer that keeps what is written, and is `io.Full` past its capacity.
+output := (capacity: int = int.most()) -> Output { Output(_cell.Cell.new([]), capacity) }
+Output := (_all: _cell.Cell(List(u8)), _capacity: int) {
     write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
-        var all := self._all.get()
-        all.extend!(bytes)
-        self._all.set(all)
-        Ok(())
+        fits := self._all.change((all) {
+            left := self._capacity - all.len()
+            bytes.len() <= left => { all.extend!(bytes), True }
+            all.extend!(&bytes.slice(0, left))
+            False
+        })
+        fits => Ok(())
+        Err(io.Error("output", io.Full))
     }
     str := (&self) -> str { str.from(&self._all.get()) }
 }
@@ -198,6 +202,7 @@ test "a directory in memory is like one on a disk" {
     all.read("a") is Err(is_dir) and is_dir.kind == io.IsDir
     all.list(".") == Ok([fs.Entry("a", True), fs.Entry("c", False)])
     all.write("a/d", &[1]) == Ok(())
+    all.stat("a/d") is Ok(known) and known.size == 1 and known.is_file
     all.write("x/d", &[1]) is Err(_)
     Ok(below) := all.dir("a") else => panic("no directory")
     below.has("d") and not below.has("../c")
@@ -224,7 +229,7 @@ test "the others" {
     time := clock(5)
     time.sleep(10)
     time.now() == 15
-    env([("A", "1")]).get("A") == Some("1")
+    env([("A", "1")]).get("A") == Some("1") and env([("A", "1")]).names() == ["A"]
     entropy(3).bytes(4) == entropy(3).bytes(4)
     var count := 0
     for line in io.lines(&input("a\n\nb")) { if line is Ok(_) { count += 1 } }
@@ -248,4 +253,23 @@ test "what comes behind a line" {
     text.next!() == Some(Ok(" bytes and"))
     text.rest!() == Ok("more".bytes()) and text.rest!() == Ok([])
     text.exact!(1) is Err(none) and none.kind == io.Closed
+}
+test "input in pieces, and what goes wrong at the end" {
+    slow := input("one\ntwo", chunk = 1, error = Some(io.Closed))
+    slow.read(9) == Ok("o".bytes()) and slow.read(0) == Ok([])
+    var text := io.lines(&slow)
+    text.next!() == Some(Ok("ne"))
+    text.next!() is Some(Err(why)) and why.kind == io.Closed
+}
+test "output that is full, and one that is written in large pieces" {
+    small := output(capacity = 3)
+    io.write_str(&small, "ab") == Ok(())
+    io.write_str(&small, "cd") is Err(why) and why.kind == io.Full
+    small.str() == "abc"
+    out := output()
+    held := io.buffered(&out)
+    io.write_str(&held, "one") == Ok(())
+    out.str() == ""
+    held.flush() == Ok(())
+    out.str() == "one"
 }

@@ -39,13 +39,14 @@ What this does not promise: a program that is started has every right of the use
 | `Reader` | interface: `read(most: int) -> Result(List(u8), Error)`, nothing at the end |
 | `Writer` | interface: `write(bytes: &List(u8)) -> Result((), Error)` |
 | `Input` | `sys.stdin`, a `Reader` |
-| `Output` | `sys.stdout` and `sys.stderr`, a `Writer` with `print(text: str)` for people, which panics when it cannot write and ends the program with 141, without a word, when the reader is gone, and `is_tty()`, whether a person is likely to |
+| `Output` | `sys.stdout` and `sys.stderr`, a `Writer` with `print(text: str)` for people, which panics when it cannot write and ends the program with 141, without a word, when the reader is gone, `is_tty()`, whether a person is likely to, and `width()`, an `Option(int)` with how many characters fit in a line of the terminal |
 | `read_all(from: &Reader)`, `read_str(from)` | everything that comes, as `Result(List(u8), Error)`, or as a `str` |
 | `write_str(to: &Writer, text: &str)` | `Result((), Error)` |
 | `copy(from: &Reader, to: &Writer)` | `Result(int, Error)`: everything goes from one to the other, piece by piece |
 | `lines(from: &Reader, most: int = int.most())` | goes through the lines, each a `Result(str, Error)`: `for line in io.lines(&sys.stdin) { sys.stdout.print("{line?}\n") }` in a function that gives a `Result`. It reads ahead, so whoever stops in the middle asks the same one for the rest: `next!()`, `exact!(count)` for so many bytes, `rest!()` for all of them. A line with more than `most` bytes is `TooLong`, for what strangers send |
+| `buffered(to: &Writer)` | a buffered `Writer`. `flush()` writes the rest, and so does dropping it, which panics on an error |
 | `Error` | `what`, the path or name it was about, and `kind`. Written out it says both, so nobody has to add the path |
-| `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotFile`, `NotEmpty`, `NotProgram`, `BadPath`, `Outside`, `OtherDisk`, `Busy`, `Full`, `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `BadAddress`, `TooLong`, `Closed`, or `Other(number)` |
+| `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotFile`, `NotEmpty`, `NotProgram`, `NotLink`, `BadPath`, `Outside`, `OtherDisk`, `Busy`, `Full`, `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `BadAddress`, `TooLong`, `Closed`, or `Other(number)` |
 
 ## std.fs
 | On a `Dir` | Gives |
@@ -55,15 +56,20 @@ What this does not promise: a program that is started has every right of the use
 | `list(path)` | `Result(List(Entry), io.Error)` by name; an `Entry` has `name`, `is_dir` and `is_link`. A link to a directory is both |
 | `has(path)` | `bool` |
 | `write(path, bytes)` | `Result((), io.Error)`; makes the file or replaces what it held |
+| `write_atomic(path, bytes)` | the same, atomically, also across a crash. Keeps the mode. A symlink is replaced itself |
+| `copy(path, to)` | the same with what another file holds, and who can do what with that |
+| `stat(path)` | `Result(Stat, io.Error)` with `size`, `modified`, in nanoseconds since 1970, `mode`, `is_dir` and `is_file`. Follows symlinks |
+| `symlink(path, to)`, `read_link(path)` | `Result((), io.Error)`, `Result(str, io.Error)`: makes a symlink at `path` with the target `to`, and returns the target of one |
+| `temp_dir(path)` | `Result(Temp, io.Error)`, a new directory below `path` with `dir`, the right to it, and `path`. It goes with all that is in it when nobody has it any more |
 | `make_dir(path)` | the same, in a directory that is there |
 | `move(path, to)` | the same, in the place of a file that stood there, all at once |
 | `remove(path)` | the same, for a file or an empty directory |
 | `remove_all(path)` | the same, with everything below. A link goes, and what it leads to stays |
-| `open(path, how = Read)` | `Result(File, io.Error)`, with `Read`, `Write`, `Append`, or `New`, which is `io.Exists` when anything stands there, a link too |
+| `open(path, how = Read, mode = fs.mode(6, 4, 4))` | `Result(File, io.Error)`, with `Read`, `Write`, `Append`, or `New`, which is `io.Exists` when anything stands there, a link too. `mode` is for a file that is made: what the owner, the group and all others can do, 4 to read, 2 to write and 1 to run |
 
 `Reader` has `read`, `list`, `has` and `dir`. `Writer` has `write`, `make_dir`, `move` and `remove`. `fs.read_str(&dir, path)` gives a file as a string, and `fs.write_str(&dir, path, text)` makes one of it. `fs.walk(&dir, path)` lists every file below a directory, by its path in it, and goes through no link. `fs.make_dirs(&dir, path)` makes a directory and all above it that are missing, and is fine with one that is there. An absolute path, a `..` that leaves the directory and a link that leads out are `io.Outside`. The system checks that while it walks the path, so nobody can swap a link in between. `sys.fs` alone has no such border.
 
-A `File` has `read(most)`, `write(bytes)`, `len()`, `path()`, and `allow_running()`, after which it can be started. It is closed when nobody has it any more.
+A `File` has `read(most)`, `write(bytes)`, `seek(to)` from the start, `sync()`, which is `fsync`, `len()`, `stat()`, `path()`, `set_mode(mode)`, and `allow_running()`, after which it can be started. It is closed when nobody has it any more.
 
 ```parts
 use std.fs
@@ -84,9 +90,12 @@ settings := (dir: &fs.Reader) -> Result(str, io.Error) {
 | `sys.net.host(name, port)` | `Host`, the right to connect to this port of this machine and to nothing else |
 | `host.connect(timeout = 30 * time.second)` | `Result(Stream, io.Error)`; asks for the address of the name and tries each one, old and new. All of that takes `timeout` at most, and so may the other side say nothing later |
 | `sys.net.listen(port, address = "127.0.0.1")` | `Result(Listener, io.Error)`; port 0 is any that is free. Others only reach it at an address that they know, and `"0.0.0.0"` is all of them |
-| `door.accept()`, `door.port()` | `Result(Stream, io.Error)`, the next one that connects; `Result(int, io.Error)`. After `door.set_timeout(nanoseconds)` nobody who comes in time is `io.TimedOut` |
+| `sys.net.resolve(name, timeout = 30 * time.second)` | `Result(List(str), io.Error)`, the addresses of a host name |
+| `door.accept()`, `door.port()` | `Result(Stream, io.Error)`, the next one that connects; `Result(int, io.Error)` |
+| `for stream in door` | everyone who connects, for ever, each a `Result(Stream, io.Error)`, since one that goes wrong is no reason to stop |
+| `door.set_timeout(Some(nanoseconds))` | `Result((), io.Error)`; nobody who comes in time is `io.TimedOut`. `None` waits for ever |
 
-A `Stream` is a `io.Reader` and a `io.Writer`. `finish()` says that nothing more will come from here, and `set_timeout(nanoseconds)` how long the other side may say nothing before that is `io.TimedOut`. It is closed when nobody has it any more. What goes through it is not encrypted.
+A `Stream` is a `io.Reader` and a `io.Writer`. `finish()` says that nothing more will come from here, and `peer_addr()` gives a `Result(Addr, io.Error)` with `host` and `port`. `set_timeout(read = Some(nanoseconds), write = Some(nanoseconds))` sets the timeouts, after which reading and writing are `io.TimedOut`. One that is left out is removed. An accepted stream has none. It is closed when nobody has it any more. What goes through it is not encrypted.
 
 ```parts
 use std.io
@@ -99,31 +108,6 @@ ask := (host: &net.Host, what: str) -> Result(str) {
     Ok(io.read_str(&stream)?)
 }
 ```
-
-## std.process
-| Function | Gives |
-|---|---|
-| `sys.process.program(name)` | `Result(Program, io.Error)`: the one that a shell finds under a name without `/`, or `one` at a path, which is looked up when it starts, from the directory where it starts |
-| `sys.process.from_bytes(name, image: &List(u8))` | the same, for a program without a file |
-| `one.run(args: &List(str), how = How())` | `Result(int, io.Error)`, the code it ends with, or 128 and the signal that ended it. It writes where this program does, and reads there too unless `how` has an `input`. `joined` changes nothing |
-| `one.capture(args, how = How())` | `Result(Captured, io.Error)` with `code`, `stdout` and `stderr` |
-| `one.start(args, how = How())` | `Result(Running, io.Error)`, while it goes on; `wait!()` on that gives what `capture` does |
-| `sys.env.get(name)` | `Option(str)`. A function that only needs this takes a `&process.Env` |
-
-`How` says what a program is started with, and every part can be left out:
-
-| Part | Is |
-|---|---|
-| `input = ""` | what it reads |
-| `dir = "."` | where it starts |
-| `joined = False` | whether what it writes for people goes to `stdout` too, in the order in which it came |
-| `time: Option(int)` | how many nanoseconds it may take. After that it is ended, and `wait!` gives `io.TimedOut` |
-| `memory: Option(int)` | how many bytes it may ask for |
-| `without = []` | the names of variables that it does not get, others it does |
-
-A `Program` is the right to start that one. What a program starts never outlives it: a `Running` that nobody has any more is ended, and so is every one when the program itself ends.
-
-`process.machine` is the machine that the program was made for, as `uname -m` says it: `x86_64` or `aarch64`.
 
 ## std.random
 `Source` has `bytes(count) -> List(u8)`, good enough for keys, and `seed() -> u64`. A `Generator` gives the same numbers for the same seed, for games and tests: `var dice := random.Generator.new(sys.random.seed())`, then:
@@ -143,7 +127,8 @@ What stands in for the world in a test, which has no `System`:
 | Function | Fits |
 |---|---|
 | `dir([("a/b.txt", "hello")])` | `fs.Reader` and `fs.Writer` |
-| `input("text")`, `output()` with `str()` | `io.Reader`, `io.Writer` |
+| `input("text", chunk = int.most(), error = None)` | `io.Reader`, which returns at most `chunk` bytes per read, and fails at the end with the `io.Kind` in `error` |
+| `output(capacity = int.most())` with `str()` | `io.Writer`, which is `io.Full` after so many bytes |
 | `clock(now)`, which stands still until somebody sleeps | `time.Clock` |
 | `env([("PORT", "80")])` | `process.Env` |
 | `entropy(seed)` | `random.Source` |
