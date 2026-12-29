@@ -67,6 +67,7 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `type.integer` | an integer is needed |
 | `type.number` | a number is needed |
 | `type.float` | a float is needed, or has no such operator |
+| `type.large` | the values of a function take more than 64 MB of the stack |
 | `type.growing` | a function or type uses itself with ever larger types, so there is no last one |
 | `field.unknown` | the value has no such part or function |
 | `field.function` | the name is a function of the value and is not called |
