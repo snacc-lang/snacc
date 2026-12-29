@@ -1,5 +1,4 @@
-// Memory. Small sizes are rounded to 16 bytes and middle ones to a power of two, and each size has a list of the pieces that were given back.
-// Up to `_shared` bytes they are cut from what the system gave at once. Those above `_large` go back to it.
+// Allocator: size classes with free lists; above `_large`, mmap.
 _small_max := 65536
 _large := 1048576
 _alloc := (count: int) -> int {
@@ -50,11 +49,11 @@ _map := (count: int) -> int {
 }
 _unmap := (at: int, count: int) { _linux.unmap(at, _page_align(count)) }
 _page_align := (count: int) -> int { bits.and(count + 4095, -4096) }
-// How many bytes a piece has that is asked for so many.
+// Usable size for a request.
 _usable := (count: int) -> int { count <= 512 => bits.and(count + 15, -16), count > _large => _page_align(count), _size_class(count) }
-// Whether a piece has room for so many bytes. Then it has that size from now on.
+// Whether the block already fits.
 _fits := (_: int, old: int, count: int) -> bool { count <= _usable(old) }
-// Memory of the system with more room. Its pages move, and nothing is copied unless the system cannot do that.
+// Grow with mremap.
 _realloc := (at: int, old: int, count: int) -> int {
     moved := _remap(at, _page_align(old), _page_align(count))
     moved > 0 => moved
@@ -64,12 +63,12 @@ _realloc := (at: int, old: int, count: int) -> int {
     to
 }
 _remap := (at: int, old: int, count: int) -> int { _linux.remap(at, old, count) }
-// Makes room for `more` items in a list.
+// Reserve room in a list.
 _reserve := (list: int, stride: int, more: int) {
     size := raw.word(list + 8)
     old := raw.word(list + 16)
     size + more <= old => return
-    // What a piece has beyond that would lie idle.
+    // Use the slack.
     asked := (size * 2 + more + 4) * stride
     count := { stride == 0 => size * 2 + more + 4, _usable(asked) / stride }
     from := raw.word(list)
@@ -81,9 +80,9 @@ _reserve := (list: int, stride: int, more: int) {
     raw.put(list, to)
     raw.put(list + 16, count)
 }
-// Gives the room of a list back. The same for every type, so that only the items are gone through once for each.
+// Free a list buffer.
 _drop_list := (list: int, stride: int) { if raw.word(list) != 0 { _free(raw.word(list), raw.word(list + 16) * stride) } }
-// Copies bytes to a place that does not overlap, words first. The machine's own instruction takes long to start, so only much is left to it.
+// Non-overlapping copy; `rep movs` only for large sizes.
 _copy := (from: int, to: int, size: int) {
     if size > 256 { raw.copy(from, to, size), return }
     var left := size
@@ -98,7 +97,7 @@ _copy := (from: int, to: int, size: int) {
         raw.write(to + left, raw.byte(from + left))
     }
 }
-// Whether the bytes of two strings are the same. Before every string there is something that can be read: its owners, or the program.
+// Byte equality; reading 8 bytes before a string is safe.
 _eq := (a: int, b: int, size: int) -> bool {
     var left := size
     while left > 8 {
@@ -109,14 +108,13 @@ _eq := (a: int, b: int, size: int) -> bool {
     other := 64 - left * 8
     bits.shr(raw.word(a + left - 8), other) == bits.shr(raw.word(b + left - 8), other)
 }
-// Room for the bytes of a string. The number of its owners stands in front.
+// String buffer, refcount in front.
 _str_alloc := (size: int) -> int {
     at := _alloc(size + 8)
     raw.put(at, 1)
     at + 8
 }
-// Room for so many bytes that begin with those of the string at this place, which is used up. When nobody else owns that one and its piece has the room,
-// it stays where it is.
+// Grow a string, in place when uniquely owned.
 _str_realloc := (place: int, size: int) -> int {
     (at, old) := (raw.word(place), raw.word(place + 8))
     if at > raw.heap() and raw.word(at - 8) == 1 {
@@ -128,14 +126,14 @@ _str_realloc := (place: int, size: int) -> int {
     _str_drop(place)
     to
 }
-// One owner less for the string that stands at this place. Those of the program itself stand below the heap and are never given back.
+// Decrement the refcount; literals are never freed.
 _str_drop := (place: int) {
     at := raw.word(place)
     at <= raw.heap() => return
     owners := raw.word(at - 8) - 1
     if owners == 0 { _free(at - 8, raw.word(place + 8) + 8) } else { raw.put(at - 8, owners) }
 }
-// One number out of two, such that every bit of both counts.
+// Hash combine.
 _hash_mix := (a: int, b: int) -> int {
     all := bits.xor(a, b) *% 0x9E3779B97F4A7C1
     bits.xor(all, bits.shr(all, 32))
