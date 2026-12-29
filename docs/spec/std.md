@@ -16,6 +16,7 @@ Adds functions to `str`. A place and a length are counted in bytes, except where
 | `split(at: u8)`, `split_by(between: &str)` | `List(str)`, one more than there are marks |
 | `words()`, `lines()` | `List(str)`, what stands between blanks, and between line ends |
 | `char(at: int)` | `Option(str)`, the character that starts there |
+| `code(at: int)`, `str.from_code(code: int)` | `Option(int)`, the number of the character that starts there; `Option(str)`, the character with that number |
 | `chars()` | `List(str)`, its characters; a byte that is not UTF-8 is one of its own |
 | `lower()`, `upper()` | `str` with the letters from A to Z as small ones, or large ones |
 | `trim()`, `trim_start()`, `trim_end()` | `str` without spaces, tabs and line ends around it, or on one side |
@@ -51,6 +52,7 @@ A key can be of any type that `==` compares, and so can an item of a `Set`. Goin
 | `map(to: (&K, &V) -> W)` | `Map(K, W)` with the same keys |
 | `keys()`, `values()` | `&List(K)` and `&List(V)`, in the same order |
 | `pairs()` | both together, in that order: `for (key, value) in ages.pairs()` |
+| `entries()` | `List((K, V))`, copies of both, for a list that is sorted: `counts.entries().sorted_on((one) { (word, n) := one, (-n, word.copy()) })` |
 
 `Set(T)` has `new()`, `from(&items)`, `len()`, `has(item)`, `items()`, `push!(item)`, `place!(item)`, which puts it there if it is new and says where it stands in `items()`, and `remove!(item)`, which says whether it was there. `union(&other)`, `intersection(&other)` and `difference(&other)` give a new one, and `is_subset(&other)` compares. Two maps, or two sets, are equal when they have the same in them, in whatever order it came. `extend!`, `retain!` and `clear!` are those of a map.
 
@@ -66,6 +68,7 @@ A key can be of any type that `==` compares, and so can an item of a `Set`. Goin
 | `join(base, path)` | the path seen from the directory `base` |
 | `relative(from, to)` | `Option(str)`, the way from a directory to a path: `"../c"` from `"a/b"` to `"a/c"` |
 | `normalize(path)` | the same path without `.`, `..` and empty parts |
+| `matches(path, pattern)` | `bool`: `*` is any row of characters in one part, `?` one of them, and a part `**` any number of parts, as in `"src/**/*.sn"` |
 | `is_absolute(path)`, `escapes(path)` | `bool`; whether a plain path leaves the directory it starts in |
 
 All of them only look at the string of a path. `sys.fs` knows what is there.
@@ -137,12 +140,16 @@ A type with several variants is a choice of commands, `Tool := Run(...) | NewFil
 ## std.hex
 `hex.print(&bytes)` gives two hex digits for each byte, and `hex.parse(&text)` an `Option(List(u8))`.
 
+## std.base64
+`base64.print(&bytes)` and `base64.parse(&text)` do the same with four characters for three bytes. With `url = True` they write and read what addresses and file names want: `-` and `_` instead of `+` and `/`, and no `=` at the end. Only what `print` writes is read.
+
 ## std.numbers
 | Function | Gives |
 |---|---|
 | `least(a, b)`, `most(a, b)` | one of them, for every kind of number. With a NaN on either side it is a NaN |
 | `clamp(n, low, high)` | `n`, or the end that it is beyond |
 | `abs(n)`, `pow(base, times: int)`, `gcd(a, b)` | an integer. What does not fit panics |
+| `checked_add(a, b)`, `checked_sub(a, b)`, `checked_mul(a, b)` | `Option(T)`, None when it does not fit, for sizes that somebody else gives |
 | `print(n, base: int)`, `parse(src: &str, base: int)` | `str` and `Option(T)` with the digits of a base from 2 to 36 |
 
 ## std.package
