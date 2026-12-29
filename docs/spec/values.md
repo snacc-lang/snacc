@@ -46,7 +46,22 @@ The two sides of an operator meet in the wider type. `u64` and `int` do not mix,
 
 `+%`, `-%` and `*%` wrap around, for hashes and ciphers. `u16.least()` and `u16.most()` are the ends of a type.
 
-`1_000`, `0xFF` and `0b1010` are literals, and `'a'` is the `u8` of that character. A literal is whatever integer it stands beside or is wanted as, if it fits.
+`1_000`, `0xFF` and `0b1010` are literals, and `'a'` is the `u8` of that character. A literal is whatever number it stands beside or is wanted as, if it fits.
+
+## Floats
+`f32` and `f64` are those of IEEE 754. `1.5`, `1e9` and `2.5e-3` are literals, with a digit on both sides of the point, and an `f64` when nothing else is asked for. `x: f32 = 3` works too, since 3 is one.
+
+**A result is rounded to the nearest float, and nothing panics.** `1.0 / 0` is infinite and `0.0 / 0` is a NaN, which is equal to nothing. So a float can be compared with `==` and `<`, but it is not `Eq`: it is no key of a map.
+
+An `f32` goes into an `f64` by itself. An integer that is no literal does not, since `7 / 2` would then be 3 or 3.5 by what it is wanted as.
+
+| | |
+|---|---|
+| `f64(n)`, `f32(x)` | the nearest float |
+| `int(x)` | the same number, and panics when `x` is not whole or does not fit |
+| `int(x.floor())` | says how to round: also `ceil`, `trunc`, and `round`, away from 0 in the middle |
+
+`x.str()` has the fewest digits that lead back to the same float: `0.1`, `3.0`, `1e23`. There is no `%`.
 
 ## str
 `str` is a read-only run of bytes, normally UTF-8. It never changes, so copying one copies no bytes; `t.slice(from, to)` copies what it gives, so a small piece never keeps a large string.

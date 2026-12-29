@@ -51,6 +51,8 @@ A reason on a line that is already shown is one more mark below it. The compiler
 | `type.hidden` | a test asks for a type that has `drop!` |
 | `type.leaves` | a type that only an arm or a round knows is needed outside of it |
 | `type.integer` | an integer is needed |
+| `type.number` | a number is needed |
+| `type.float` | a float is needed, or has no such operator |
 | `type.growing` | a function or type uses itself with ever larger types, so there is no last one |
 | `field.unknown` | the value has no such part or function |
 | `call.count` | a value is missing or too many are given |
@@ -89,6 +91,7 @@ A running program can panic. It never carries on with a wrong answer.
 |---|---|
 | `number.overflow` | a result does not fit |
 | `number.range` | a number does not fit the type it is made into |
+| `number.whole` | a float that is made into an integer is not a whole number that fits |
 | `number.zero` | something was divided by zero |
 | `number.shift` | a shift is below 0, or as wide as the integer or wider |
 | `index.bounds` | an item or part is outside the list or string |
