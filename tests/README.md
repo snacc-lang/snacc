@@ -6,9 +6,12 @@
 |---|---|
 | `snacc run tests matches` | only what has that word in its name |
 | `snacc run tests --accept` | everything, and takes what refusals say now into `suite/said.txt` |
+| `snacc run tests --failed` | what failed last time |
+| `snacc run tests --list` | nothing, and lists the names |
+| `snacc run tests --slowest 10` | everything, and shows what took longest |
 | `snacc run tests --level v3` | everything, with every program built for that CPU level |
 
-Programs run with a runtime that checks sizes, spoils memory that was given back and never uses it again, and counts what is still alive (`guard.txt`). One that is written by hand is made twice, as always and with `--no-inline`. Of those that the suite makes itself, every other one is made with `--no-inline`. The compiler checks its own middle form while it does that (`--verify`). So a leak, a wrong free and a use after free are all found, in every case. Cases that only ask questions share a program with up to 40 others, one module each (`together.sn`). When something is wrong in it, each is made by itself, and says what. The suite starts as many copies of itself as there are cores, or `--jobs N`, and each takes the next case that nobody has. A program gets 1 GB and 5 s, and a copy gives up after 25 wrong things.
+Programs run with a runtime that checks sizes, spoils memory that was given back and never uses it again, and counts what is still alive (`guard.txt`). One that is written by hand is made twice, as always and with `--no-inline`. Of those that the suite makes itself, every other one is made with `--no-inline`. The compiler checks its own middle form while it does that (`--verify`). So a leak, a wrong free and a use after free are all found, in every case. Cases that only ask questions share a program with up to 40 others, one module each (`together.sn`). When something is wrong in it, each is made by itself, and says what. It judges as many at once as there are cores, or `--jobs N` (`jobs.sn`), and shows each failure when it is found (`report.sn`). A program gets 1 GB and 5 s, and a run gives up after 100 failures.
 
 - `suite/*.test` are written by hand, one file per part of the spec. `misses.test` holds what broken compilers showed that nobody was watching.
 - `families/` makes the cases that are too many to write. A family works out every answer itself and never asks the compiler that is judged.
