@@ -1,0 +1,57 @@
+# std.cli
+
+```test
+use std.ansi
+use std.cli
+use std.strings
+
+@cli.Help("Greets people.") @cli.Version("1.0")
+Config := (
+    @cli.Arg @cli.Help("who to greet")
+    names: List(str)
+    @cli.Short('l') @cli.Help("in capitals")
+    loud: bool
+    @cli.Env("TIMES")
+    times: u8 = 1
+)
+_read := (words: List(str)) -> Result(Config, cli.Stop) { cli.parse(words, name = "greet") }
+
+// In a program: `config: Config = cli.args(&sys)`.
+test "a command line" {
+    _read(["ann", "bob", "-l", "--times", "2"]) == Ok(Config(["ann", "bob"], True, 2))
+    _read(["--help"]) is Err(cli.Shown(text)) and text.has("Greets people.")
+    _read(["--laud"]) is Err(cli.Wrong(text)) and text.has("--loud")
+}
+test "from the environment" {
+    config: Result(Config, cli.Stop) = cli.parse(["ann"], env = (name) { { name == "TIMES" => Some("3"), None } })
+    config.map((it) { it.times }) == Ok(3)
+}
+
+@cli.Name("notes")
+Tool := (@cli.Count @cli.Short('v') verbose: int, @cli.Command does: Command)
+Command := @cli.Help("add a note") @cli.Alias("new") Add(@cli.Rest text: List(str)) | @cli.Help("list notes") Show(@cli.OneOf("how") all: bool, @cli.OneOf("how") @cli.Value("N") last: Option(int))
+
+test "commands" {
+    read := (words: List(str)) -> Result(Tool, cli.Stop) { cli.parse(words) }
+    read(["-vv", "new", "buy", "tea"]) == Ok(Tool(2, Add(["buy", "tea"])))
+    read(["show", "--last", "3"]) == Ok(Tool(0, Show(False, Some(3))))
+    read(["show", "--all", "--last", "3"]) is Err(cli.Wrong(_))
+}
+test "a type of its own" {
+    read: Result(_Sized, cli.Stop) = cli.parse(["--size", "2x3"])
+    read == Ok(_Sized(_Size(2, 3)))
+}
+_Sized := (size: _Size)
+_Size := (width: int, height: int) {
+    parse := (text: &str) -> Result(_Size, str) {
+        Some((width, height)) := text.cut("x") else => Err("expected WIDTHxHEIGHT")
+        Ok(_Size(int.parse(width).ok_or("no width")?, int.parse(height).ok_or("no height")?))
+    }
+}
+test "completion in a shell" {
+    none: Option(Tool) = None
+    cli.complete(&["sh"], &none)?.len() == 1
+    cli.script(cli.Bash, "notes", "notes complete").has("complete")
+    cli.quoted("a b") == "'a b'"
+}
+```
