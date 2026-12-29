@@ -6,6 +6,7 @@ use std.time
 
 test "durations" {
     time.print(90 * time.second) == "1m30s"
+    time.brief(26_312 * time.millisecond) == "26.3s"
     time.parse("1m30s") == Some(90 * time.second)
     time.parse("soon") == None
 }

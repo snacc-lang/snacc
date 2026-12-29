@@ -1,0 +1,148 @@
+use std._os
+use std._syscalls
+use std._pointers
+use std.io
+use std.time
+
+// Files of Linux.
+
+// Open flags, all O_CLOEXEC.
+reading := 0x80000
+writing := 0x80241
+appending := 0x80441
+// O_EXCL.
+exclusive := 0x800C1
+// O_NONBLOCK.
+_nonblock := 2048
+_as_dir := reading + _syscalls.o_directory
+// O_PATH.
+path_only := 0x280000
+_standing_dir := path_only + _syscalls.o_directory
+// AT_FDCWD.
+_here := -100
+// RESOLVE_BENEATH and no magic links.
+_beneath := 10
+
+_number := (at: &Option(_os.Handle)) -> int { at is { Some(handle) => handle.number, None => _here } }
+_chunk := 64 * 1024
+
+open := (at: &Option(_os.Handle), path: &str, how: int, mode: int = 420) -> Result(_os.Handle, io.Kind) {
+    name := _pointers.cstr(path)?
+    // The mode is only valid together with O_CREAT.
+    new_mode := { bits.and(how, 64) != 0 => mode, 0 }
+    at is None => Ok(_os.Handle(_os.check(_os.ask(_syscalls.openat, _here, _pointers.address(&name), how, new_mode, 0, 0))?))
+    asked := [how, new_mode, _beneath]
+    while True {
+        got := _os.ask(_syscalls.openat2, _number(at), _pointers.address(&name), _pointers.address(&asked), 24, 0, 0)
+        // EAGAIN.
+        got != -11 => return Ok(_os.Handle(_os.check(got)?))
+    }
+}
+open_dir := (at: &Option(_os.Handle), path: &str) -> Result(_os.Handle, io.Kind) { open(at, path, _as_dir) }
+set_mode := (file: &_os.Handle, mode: int) -> Result((), io.Kind) { _os.check_unit(_os.ask(_syscalls.fchmod, file.number, mode)) }
+seek := (file: &_os.Handle, to: int) -> Result((), io.Kind) { _os.check_unit(_os.ask(_syscalls.lseek, file.number, to, 0)) }
+sync := (file: &_os.Handle) -> Result((), io.Kind) { _os.check_unit(_os.ask(_syscalls.sync, file.number)) }
+is_executable := (path: &str) -> bool {
+    Ok(name) := _pointers.cstr(path) else => False
+    _os.ask(_syscalls.faccessat, _here, _pointers.address(&name), 1) == 0 and not open_dir(&None, path) is Ok(_)
+}
+// Parent fd and name.
+_parent := (at: &Option(_os.Handle), path: &str) -> Result((Option(_os.Handle), List(u8)), io.Kind) {
+    at is None => Ok((None, _pointers.cstr(path)?))
+    var end := path.len()
+    while end > 0 and path[end - 1] == '/' { end -= 1 }
+    var from := end
+    while from > 0 and path[from - 1] != '/' { from -= 1 }
+    name := path.slice(from, end)
+    if name == ".." or name == "." or name == "" { return Err(io.BadPath) }
+    dir := { from == 0 => ".", path.slice(0, from) }
+    Ok((Some(open(at, dir, _standing_dir)?), _pointers.cstr(name)?))
+}
+make_dir := (at: &Option(_os.Handle), path: &str, mode: int = 493) -> Result((), io.Kind) {
+    (dir, name) := _parent(at, path)?
+    _os.check_unit(_os.ask(_syscalls.mkdirat, _number(&dir), _pointers.address(&name), mode))
+}
+remove := (at: &Option(_os.Handle), path: &str) -> Result((), io.Kind) {
+    (dir, name) := _parent(at, path)?
+    gone := _os.check_unit(_os.ask(_syscalls.unlinkat, _number(&dir), _pointers.address(&name)))
+    gone == Err(io.IsDir) => _os.check_unit(_os.ask(_syscalls.unlinkat, _number(&dir), _pointers.address(&name), 512))
+    gone
+}
+rename := (at: &Option(_os.Handle), path: &str, to: &str) -> Result((), io.Kind) {
+    (dir, name) := _parent(at, path)?
+    (other, new_name) := _parent(at, to)?
+    gone := _os.check_unit(_os.ask(_syscalls.renameat, _number(&dir), _pointers.address(&name), _number(&other), _pointers.address(&new_name)))
+    gone == Err(io.Outside) => Err(io.CrossDevice)
+    gone
+}
+symlink := (at: &Option(_os.Handle), path: &str, to: &str) -> Result((), io.Kind) {
+    (dir, name) := _parent(at, path)?
+    _os.check_unit(_os.ask(_syscalls.symlink, _pointers.address(&_pointers.cstr(to)?), _number(&dir), _pointers.address(&name)))
+}
+read_link := (at: &Option(_os.Handle), path: &str) -> Result(str, io.Kind) {
+    (dir, name) := _parent(at, path)?
+    // PATH_MAX, and `readlink` writes no 0 at the end.
+    room := List.repeat(u8(0), 4097)
+    got := _os.ask(_syscalls.read_link, _number(&dir), _pointers.address(&name), _pointers.address(&room), 4096)
+    got == -22 => Err(io.NotLink)
+    _ = _os.check(got)?
+    Ok(_pointers.str_at(_pointers.address(&room)))
+}
+// fstatat.
+_stat := (at: int, name: &List(u8), how: int) -> Result(List(int), io.Kind) {
+    room := List.repeat(0, 18)
+    _os.check_unit(_os.ask(_syscalls.fstatat, at, _pointers.address(name), _pointers.address(&room), how))?
+    Ok(room)
+}
+_of_file := (file: &_os.Handle) -> Result(List(int), io.Kind) { _stat(file.number, &[0], 4096) }
+_no_follow := 256
+_regular := 0x8000
+_directory := 0x4000
+_symlink := 0xA000
+_file_type := (status: &List(int)) -> int { bits.and(status[_syscalls.mode], 0xF000) }
+is_link := (dir: &Option(_os.Handle), name: &str) -> bool { _pointers.cstr(name) is Ok(it) and _stat(_number(dir), &it, _no_follow) is Ok(status) and _file_type(&status) == _symlink }
+Stat := (size: int, modified: int, mode: int, is_dir: bool, is_file: bool)
+stat := (file: &_os.Handle) -> Result(Stat, io.Kind) {
+    all := _of_file(file)?
+    form := _file_type(&all)
+    Ok(Stat(all[6], all[11] * time.second + all[12], bits.and(all[_syscalls.mode], 511), form == _directory, form == _regular))
+}
+// Regular files only.
+read_file := (at: &Option(_os.Handle), path: &str) -> Result(List(u8), io.Kind) {
+    file := open(at, path, reading + _nonblock)?
+    form := _file_type(&_of_file(&file)?)
+    form == _directory => Err(io.IsDir)
+    form != _regular => Err(io.NotFile)
+    _os.read_all(file.number)
+}
+// Unsorted.
+read_dir := (dir: &Option(_os.Handle)) -> Result(List(str), io.Kind) {
+    var out: List(str) = []
+    var piece: List(u8) = []
+    piece.reserve!(_chunk)
+    from := _pointers.address(&piece)
+    while True {
+        got := _os.check(_os.ask(_syscalls.getdents64, _number(dir), from, _chunk))?
+        got == 0 => break
+        var at := from
+        while at < from + got {
+            name := _pointers.str_at(at + 19)
+            if name != "." and name != ".." { out.push!(name) }
+            at = at + raw.byte(at + 16) + int(raw.byte(at + 17)) * 256
+        }
+    }
+    Ok(out)
+}
+memfd := (bytes: &List(u8)) -> Result(_os.Handle, io.Kind) {
+    name := _pointers.cstr("held")?
+    file := _os.Handle(_os.check(_os.ask(_syscalls.memfd_create, _pointers.address(&name), 1, 0))?)
+    _os.write_bytes(file.number, bytes)?
+    _os.rewind(&file)?
+    Ok(file)
+}
+// An empty one for what others write. Without O_APPEND two threads can write to the same place.
+output := () -> Result(_os.Handle, io.Kind) {
+    file := memfd(&[])?
+    _os.set_flags(&file, _os.append)?
+    Ok(file)
+}

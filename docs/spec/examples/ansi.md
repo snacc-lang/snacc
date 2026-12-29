@@ -10,6 +10,7 @@ test "colors" {
     on.bold(on.green("a")) == "\x1B[1m\x1B[32ma\x1B[39m\x1B[22m"
     [on.dim(""), on.yellow(""), on.blue(""), on.cyan("")] == ["", "", "", ""]
     ansi.Colors(False).red("a") == "a"
+    ansi.Colors(False).bar(1, 2, 4) == "━━━━"
 }
 test "when to use them" {
     env := testing.env([])
