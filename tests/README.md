@@ -12,6 +12,7 @@ Programs run with a runtime that checks sizes, spoils memory that was given back
 - `suite/*.test` are written by hand, one file per part of the spec. `misses.test` holds what broken compilers showed that nobody was watching.
 - `families/` makes the cases that are too many to write. A family works out every answer itself and never asks the compiler that is judged.
 - `whole/` and `whole.sn` are checks that no single case shows, like the compiler compiling itself.
+- `whole/grammar.sn` needs `tree-sitter` (`cargo binstall tree-sitter-cli`), the only thing here that does not come with snacc.
 - `spec.sn` tries every example of the spec.
 - `rules.sn` has the rules of `docs/conventions.md` that a program can check, each with a page that breaks it.
 - `suite/said.txt` holds what each refusal says, word for word.

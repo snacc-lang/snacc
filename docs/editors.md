@@ -30,5 +30,24 @@ language-servers = ["snacc"]
 auto-format = true
 ```
 
+## Colors without the server
+The server colors names exactly, once a program is right. The grammar in `editors/tree-sitter/` colors, folds and selects before that, and in half a program too. The [tree-sitter tool](https://tree-sitter.github.io) makes it, from the root of this repository:
+
+```sh
+(cd editors/tree-sitter && tree-sitter generate --js-runtime native)
+tree-sitter build --output snacc.so editors/tree-sitter
+```
+
+| Editor | `snacc.so` goes to | `queries/` goes to | Then |
+|---|---|---|---|
+| Neovim | `~/.config/nvim/parser/` | `~/.config/nvim/queries/snacc/` | the line below in `init.lua` |
+| Helix | `~/.config/helix/runtime/grammars/` | `~/.config/helix/runtime/queries/snacc/` | nothing |
+
+```lua
+vim.api.nvim_create_autocmd('FileType', { pattern = 'snacc', callback = function() vim.treesitter.start() end })
+```
+
+`editors/textmate/snacc.tmLanguage.json` is for what reads TextMate grammars, like VS Code. It knows words, strings, numbers, comments and calls.
+
 ## Others
 Start `snacc lsp` for files that end with `.sn`. What a program needs instead of an editor is `snacc check --json`: nothing and 0 when all is right, else one object and 1. With `--open` the input is a JSON object from paths to texts, which go before the files of the directory. `snacc facts --json` says what each name stands for, one object a line, with the same options.
