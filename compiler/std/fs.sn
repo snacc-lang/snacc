@@ -1,4 +1,6 @@
+use std._files
 use std._linux
+use std.hex
 use std.io
 use std.paths
 use std.sort
@@ -44,25 +46,55 @@ make_dirs(D: Reader + Writer) := (dir: &D, path: str) -> Result((), io.Error) {
 Entry := (name: str, is_dir: bool, is_link: bool = False)
 // `Write` makes the file, or empties it. `Append` makes it, or goes on at its end. `New` makes it, and fails when anything stands there.
 How := Read | Write | Append | New
+// What stands at a path. `changed` is a moment as a clock gives it, `mode` is what `fs.mode` makes, and a device or a pipe is neither a directory nor a file.
+Status := _files.Status
+// Who can do what with a file: 4 to read, 2 to write and 1 to run, added up. `fs.mode(6, 0, 0)` is for the owner alone.
+mode := (owner: int, group: int, others: int) -> int { owner * 64 + group * 8 + others }
 
 // `_at` is nothing for the one that `main` gets, which goes wherever a path leads.
 Dir := (_at: Option(_linux.Handle)) {
     // The directory at this path, as a right of its own.
-    dir := (&self, path: str) -> Result(Dir, io.Error) { Ok(Dir(Some(_told(_linux.open_dir(&self._at, path), path)?))) }
+    dir := (&self, path: str) -> Result(Dir, io.Error) { Ok(Dir(Some(_told(_files.open_dir(&self._at, path), path)?))) }
 
     // Only what has an end: a pipe or a device is `open` and read piece by piece.
-    read := (&self, path: str) -> Result(List(u8), io.Error) { _told(_linux.whole(&self._at, path), path) }
+    read := (&self, path: str) -> Result(List(u8), io.Error) { _told(_files.whole(&self._at, path), path) }
     // Makes the file, or puts this in the place of what it held.
     write := (&self, path: str, bytes: &List(u8)) -> Result((), io.Error) { self.open(path, Write)?.write(bytes) }
+    // The same, but whoever reads it finds all of the old or all of the new, also when the machine stops meanwhile. Who can do what with it stays, and of a link
+    // only the link is replaced.
+    replace := (&self, path: str, bytes: &List(u8)) -> Result((), io.Error) {
+        before := { self.status(path) is Ok(it) => it.mode, mode(6, 4, 4) }
+        self._anew(path, before, (file) { file.write(bytes)?, file.sync() })
+    }
+    // Puts what a file holds at another path, with who can do what, in the place of a file that stood there.
+    copy := (&self, path: str, to: str) -> Result((), io.Error) {
+        before := self.status(path)?
+        not before.is_file => Err(io.Error(path, { before.is_dir => io.IsDir, io.NotFile }))
+        from := self.open(path)?
+        self._anew(to, before.mode, (file) { _ = io.copy(&from, file)?, Ok(()) })
+    }
+    // Of a link, this is what it leads to.
+    status := (&self, path: str) -> Result(Status, io.Error) { _told(_status(&self._at, path), path) }
     // By name, so that it is the same order everywhere.
     list := (&self, path: str) -> Result(List(Entry), io.Error) { _told(_entries(&self._at, path), path) }
-    has := (&self, path: str) -> bool { _linux.open(&self._at, path, _linux.standing) is Ok(_) }
+    has := (&self, path: str) -> bool { _files.open(&self._at, path, _files.standing) is Ok(_) }
     // Makes a directory in one that is there.
-    make_dir := (&self, path: str) -> Result((), io.Error) { _told(_linux.make_dir(&self._at, path), path) }
+    make_dir := (&self, path: str) -> Result((), io.Error) { _told(_files.make_dir(&self._at, path), path) }
+    // Makes a link at `path` that leads to `to`, as seen from where the link stands. Nothing has to be there.
+    make_link := (&self, path: str, to: str) -> Result((), io.Error) { _told(_files.make_link(&self._at, path, to), path) }
+    // Where a link leads.
+    read_link := (&self, path: str) -> Result(str, io.Error) { _told(_files.read_link(&self._at, path), path) }
+    // Makes a directory with a name of its own below this one, for the owner alone. It goes, with all that is in it, when nobody has it any more.
+    temp_dir := (&self, path: str) -> Result(Temp, io.Error) {
+        above := self.dir(path)?
+        name := _name()
+        _told(_files.make_dir(&above._at, name, mode(7, 0, 0)), path)?
+        Ok(Temp(above.dir(name)?, paths.join(path, name), above, name))
+    }
     // Gives a file or a directory another path, and takes the place of a file that stood there. Nobody ever finds half of it.
-    move := (&self, path: str, to: str) -> Result((), io.Error) { _told(_linux.move(&self._at, path, to), path) }
+    move := (&self, path: str, to: str) -> Result((), io.Error) { _told(_files.move(&self._at, path, to), path) }
     // Takes a file away, or a directory with nothing in it.
-    remove := (&self, path: str) -> Result((), io.Error) { _told(_linux.remove(&self._at, path), path) }
+    remove := (&self, path: str) -> Result((), io.Error) { _told(_files.remove(&self._at, path), path) }
     // Takes it away with all that is in it. Of a link only the link goes, and what is not there is gone already.
     remove_all := (&self, path: str) -> Result((), io.Error) {
         gone := self.remove(path)
@@ -75,29 +107,50 @@ Dir := (_at: Option(_linux.Handle)) {
     }
 
     // Files that are read or written piece by piece.
-    open := (&self, path: str, how: How = Read) -> Result(File, io.Error) {
-        flags := how is { Read => _linux.reading, Write => _linux.writing, Append => _linux.adding, New => _linux.fresh }
-        Ok(File(_told(_linux.open(&self._at, path, flags), path)?, path))
+    // `mode` is for one that is made, and the system may take away from it.
+    open := (&self, path: str, how: How = Read, mode: int = 420) -> Result(File, io.Error) {
+        flags := how is { Read => _files.reading, Write => _files.writing, Append => _files.adding, New => _files.fresh }
+        Ok(File(_told(_files.open(&self._at, path, flags, mode), path)?, path))
+    }
+    // Fills a new file next to it, and moves that there when it is whole.
+    _anew := (&self, path: str, mode: int, fill: (&File) -> Result((), io.Error)) -> Result((), io.Error) {
+        near := paths.join(paths.dir(path), _name())
+        file := self.open(near, New, mode).map_err((error) { io.Error(path, error.kind) })?
+        // The system may have taken away from it.
+        done := { file.set_mode(mode) is Err(error) => Err(error), fill(&file) is Err(error) => Err(error), _told(_files.move(&self._at, near, path), path) }
+        if done is Err(_) { _ = self.remove(near) }
+        done
     }
 }
+// What `temp_dir` gives.
+Temp := (dir: Dir, path: str, _above: Dir, _name: str) { drop! := (&var self) { _ = self._above.remove_all(self._name) } }
 // A file that is open, and closed when nobody has it any more.
 File := (_handle: _linux.Handle, _path: str) {
     path := (&self) -> str { self._path }
-    len := (&self) -> Result(int, io.Error) { _told(_linux.len(&self._handle), self._path) }
+    len := (&self) -> Result(int, io.Error) { Ok(self.status()?.size) }
+    status := (&self) -> Result(Status, io.Error) { _told(_files.status(&self._handle), self._path) }
     read := (&self, most: int) -> Result(List(u8), io.Error) {
         var out: List(u8) = []
         _ = _told(_linux.read(&var out, self._handle.number, most), self._path)?
         Ok(out)
     }
     write := (&self, bytes: &List(u8)) -> Result((), io.Error) { _told(_linux.write_bytes(self._handle.number, bytes), self._path) }
+    // Goes on at this byte, counted from the start.
+    seek := (&self, to: int) -> Result((), io.Error) { _told(_files.seek(&self._handle, to), self._path) }
+    // Waits until the disk has all that was written.
+    sync := (&self) -> Result((), io.Error) { _told(_files.sync(&self._handle), self._path) }
+    set_mode := (&self, mode: int) -> Result((), io.Error) { _told(_files.set_mode(&self._handle, mode), self._path) }
     // Lets it be started as a program, by whoever may read it.
-    allow_running := (&self) -> Result((), io.Error) { _told(_linux.allow_running(&self._handle), self._path) }
+    allow_running := (&self) -> Result((), io.Error) { self.set_mode(mode(7, 5, 5)) }
 }
 
 _told(T) := (done: Result(T, io.Kind), path: str) -> Result(T, io.Error) { done.map_err((kind) { io.Error(path, kind) }) }
+_status := (at: &Option(_linux.Handle), path: &str) -> Result(Status, io.Kind) { _files.status(&_files.open(at, path, _files.standing)?) }
+// One that nobody else has.
+_name := () -> str { ".{hex.print(&_linux.random(8))}" }
 _entries := (at: &Option(_linux.Handle), path: &str) -> Result(List(Entry), io.Kind) {
-    dir := Some(_linux.open_dir(at, path)?)
+    dir := Some(_files.open_dir(at, path)?)
     var out: List(Entry) = []
-    for name in _linux.names(&dir)?.sorted() { out.push!(Entry(name, _linux.open_dir(&dir, name) is Ok(_), _linux.is_link(&dir, name))) }
+    for name in _files.names(&dir)?.sorted() { out.push!(Entry(name, _files.open_dir(&dir, name) is Ok(_), _files.is_link(&dir, name))) }
     Ok(out)
 }

@@ -45,7 +45,7 @@ What this does not promise: a program that is started has every right of the use
 | `copy(from: &Reader, to: &Writer)` | `Result(int, Error)`: everything goes from one to the other, piece by piece |
 | `lines(from: &Reader, most: int = int.most())` | goes through the lines, each a `Result(str, Error)`: `for line in io.lines(&sys.stdin) { sys.stdout.print("{line?}\n") }` in a function that gives a `Result`. It reads ahead, so whoever stops in the middle asks the same one for the rest: `next!()`, `exact!(count)` for so many bytes, `rest!()` for all of them. A line with more than `most` bytes is `TooLong`, for what strangers send |
 | `Error` | `what`, the path or name it was about, and `kind`. Written out it says both, so nobody has to add the path |
-| `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotFile`, `NotEmpty`, `NotProgram`, `BadPath`, `Outside`, `OtherDisk`, `Busy`, `Full`, `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `BadAddress`, `TooLong`, `Closed`, or `Other(number)` |
+| `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotFile`, `NotEmpty`, `NotProgram`, `NotLink`, `BadPath`, `Outside`, `OtherDisk`, `Busy`, `Full`, `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `BadAddress`, `TooLong`, `Closed`, or `Other(number)` |
 
 ## std.fs
 | On a `Dir` | Gives |
@@ -55,15 +55,20 @@ What this does not promise: a program that is started has every right of the use
 | `list(path)` | `Result(List(Entry), io.Error)` by name; an `Entry` has `name`, `is_dir` and `is_link`. A link to a directory is both |
 | `has(path)` | `bool` |
 | `write(path, bytes)` | `Result((), io.Error)`; makes the file or replaces what it held |
+| `replace(path, bytes)` | the same, but whoever reads it finds all of the old or all of the new, also after a crash. Who can do what with it stays. Of a link, the link is replaced |
+| `copy(path, to)` | the same with what another file holds, and who can do what with that |
+| `status(path)` | `Result(Status, io.Error)` with `size`, `changed`, which is a moment as a clock gives it, `mode`, `is_dir` and `is_file` |
+| `make_link(path, to)`, `read_link(path)` | `Result((), io.Error)`, `Result(str, io.Error)`: a link at `path` that leads to `to`, as seen from where it stands |
+| `temp_dir(path)` | `Result(Temp, io.Error)`, a new directory below `path` with `dir`, the right to it, and `path`. It goes with all that is in it when nobody has it any more |
 | `make_dir(path)` | the same, in a directory that is there |
 | `move(path, to)` | the same, in the place of a file that stood there, all at once |
 | `remove(path)` | the same, for a file or an empty directory |
 | `remove_all(path)` | the same, with everything below. A link goes, and what it leads to stays |
-| `open(path, how = Read)` | `Result(File, io.Error)`, with `Read`, `Write`, `Append`, or `New`, which is `io.Exists` when anything stands there, a link too |
+| `open(path, how = Read, mode = fs.mode(6, 4, 4))` | `Result(File, io.Error)`, with `Read`, `Write`, `Append`, or `New`, which is `io.Exists` when anything stands there, a link too. `mode` is for a file that is made: what the owner, the group and all others can do, 4 to read, 2 to write and 1 to run |
 
 `Reader` has `read`, `list`, `has` and `dir`. `Writer` has `write`, `make_dir`, `move` and `remove`. `fs.read_str(&dir, path)` gives a file as a string, and `fs.write_str(&dir, path, text)` makes one of it. `fs.walk(&dir, path)` lists every file below a directory, by its path in it, and goes through no link. `fs.make_dirs(&dir, path)` makes a directory and all above it that are missing, and is fine with one that is there. An absolute path, a `..` that leaves the directory and a link that leads out are `io.Outside`. The system checks that while it walks the path, so nobody can swap a link in between. `sys.fs` alone has no such border.
 
-A `File` has `read(most)`, `write(bytes)`, `len()`, `path()`, and `allow_running()`, after which it can be started. It is closed when nobody has it any more.
+A `File` has `read(most)`, `write(bytes)`, `seek(to)`, which goes on at that byte, `sync()`, which waits for the disk, `len()`, `status()`, `path()`, `set_mode(mode)`, and `allow_running()`, after which it can be started. It is closed when nobody has it any more.
 
 ```parts
 use std.fs
