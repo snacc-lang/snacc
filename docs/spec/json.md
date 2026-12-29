@@ -34,7 +34,7 @@ done := (src: str) -> Result(str) {
 
 `@json.Key("user-id")` in front of a field or a variant is its name in JSON. Two with one name are refused while compiling. A member that no field has is an error, as is one that is given twice. `@json.Ignored` in front of a type leaves the unknown ones out.
 
-The error says the line, the column and the way through the value: `3:14: [0].title: expected a string, found a number`. A type with a function, an `any`, or fields that only its own file sees is refused while compiling.
+The error says the line, the column and the way through the value: `3:14: [0].title: expected a string, found a number`. A name in it that is more than letters, digits, `_` and `-` stands in quotes with escapes, `["a b"]` on the way, so an error never sends a terminal what the source holds. A type with a function, an `any`, or fields that only its own file sees is refused while compiling.
 
 ## Any JSON
 A `json.Value` is looked into with these. Each is `None` when nothing stands there, or when the value is no object or no list.

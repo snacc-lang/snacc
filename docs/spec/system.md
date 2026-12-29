@@ -94,7 +94,7 @@ ask := (host: &net.Host, what: str) -> Result(str) {
     stream := host.connect()?
     stream.write(&what.bytes())?
     stream.finish()?
-    Ok(io.read_all(&stream)?.str())
+    Ok(str.from(&io.read_all(&stream)?))
 }
 ```
 
@@ -129,9 +129,9 @@ A `Program` is the right to start that one. What a program starts never outlives
 | Function | Gives |
 |---|---|
 | `time.print(nanoseconds)` | `str` for people: `1h30m`, `2.5s`, `40ms` |
-| `time.parse(text)` | `Option(int)`, what `print` gives or any row of numbers with a unit each |
+| `time.parse(text)` | `Option(int)`, what `print` gives or any row of numbers with a unit each. A part of a nanosecond is `None` |
 | `time.Stopwatch.new(&clock)` | one with `elapsed()`, and `lap!()`, which gives the same and starts again |
-| `time.Deadline.new(&clock, after)` | one with `left()`, which is 0 at the end, and `has_passed()` |
+| `time.Deadline.new(&clock, after)` | one with `left()`, which is 0 at the end, and `has_passed()`. `int.most()` never comes |
 
 ## std.random
 `Source` has `bytes(count) -> List(u8)`, good enough for keys, and `seed() -> u64`. A `Generator` gives the same numbers for the same seed, for games and tests: `var dice := random.Generator.new(sys.random.seed())`, then:

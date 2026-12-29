@@ -107,11 +107,11 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 
 | Code | Said because |
 |---|---|
-| `unused.name` | nothing reads a local name, which may still get new values, or nothing uses what only its own directory can see |
+| `unused.name` | nothing reads a parameter or a local name, which may still get new values, or nothing uses what only its own directory can see |
 | `unused.var` | a `var` never changes |
 | `unused.use` | nothing in the file needs what a `use` brings |
 
-A local name that starts with `_` is left alone, and so are parameters, since whoever calls a function decides on them.
+A local name or a parameter that starts with `_` is left alone. A parameter only counts where nobody else decides on it: not in a function without a name, in one that is handed on as a value, or in a method with the name of one that an interface asks for.
 
 A running program can panic. It never carries on with a wrong answer.
 

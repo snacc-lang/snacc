@@ -8,7 +8,7 @@ Adds functions to `str`. A place and a length are counted in bytes, except where
 | Function | Gives |
 |---|---|
 | `starts_with(with: &str)`, `ends_with(with: &str)`, `has(what: &str)` | `bool` |
-| `find(what: &str, from: int = 0)`, `find_last(what: &str)` | `Option(int)`, the first place from `from` on, and the last |
+| `find(what: &str, from: int = 0)`, `find_last(what: &str)` | `Option(int)`, the first place from `from` on, and the last. `from` outside of the string panics |
 | `count(what: &str)` | `int`, how often it stands there, none of them in another |
 | `after(start: &str)`, `before(end: &str)` | `Option(str)`, the rest when it starts, or ends, with that |
 | `cut(at: &str)`, `cut_last(at: &str)` | `Option((str, str))`, what stands before and behind the first one, or the last |
@@ -18,13 +18,13 @@ Adds functions to `str`. A place and a length are counted in bytes, except where
 | `chars()` | `List(str)`, its characters; a byte that is not UTF-8 is one of its own |
 | `lower()`, `upper()` | `str` with the letters from A to Z as small ones, or large ones |
 | `trim()`, `trim_start()`, `trim_end()` | `str` without spaces, tabs and line ends around it, or on one side |
-| `pad_start(width: int, with: str = " ")`, `pad_end(width, with)` | `str` that is at least so many characters wide |
+| `pad_start(width: int, with: str = " ")`, `pad_end(width, with)` | `str` that is at least so many characters wide. A longer `with` is cut where it is wide enough |
 | `repeat(times: int)` | `str` |
 | `is_utf8()` | `bool`: a string can hold any bytes |
-| `distance(other: &str)` | `int`, how many letters have to change |
-| `nearest(of: &List(str))` | `Option(str)`, the one that was probably meant |
+| `distance(other: &str)` | `int`, how many characters have to change |
+| `nearest(of: &List(str))` | `Option(str)`, the one that was probably meant, and the first of several that are as close |
 
-and `join(between: &str) -> str` to `List(str)`. A `u8` gets `is_digit()`, `is_letter()` and `is_blank()`, which know ASCII only.
+and `join(between: &str) -> str` to `List(str)`. A `u8` gets `is_digit()`, `is_letter()` and `is_blank()`, which know ASCII only, and `is_in(of: &str)` for whether it is one of these bytes: `c.is_in("+-.eE")`.
 
 ## std.maps
 ```parts
@@ -60,7 +60,7 @@ A key can be of any type that `==` compares, and so can an item of a `Set`. Goin
 |---|---|
 | `dir(path)`, `name(path)` | `"a"`, `"b.sn"` |
 | `ext(path)`, `stem(path)` | `"sn"`, `"b"` |
-| `without_ext(path)`, `with_ext(path, "c")` | `"a/b"`, `"a/b.c"` |
+| `without_ext(path)`, `with_ext(path, "c")` | `"a/b"`, `"a/b.c"`. What names no file, like `"a/"` and `".."`, stays |
 | `parts(path)` | `["a", "b.sn"]`. An absolute one starts with `"/"` |
 | `join(base, path)` | the path seen from the directory `base` |
 | `relative(from, to)` | `Option(str)`, the way from a directory to a path: `"../c"` from `"a/b"` to `"a/c"` |
@@ -137,7 +137,7 @@ A type with several variants is a choice of commands, `Tool := Run(...) | NewFil
 ## std.numbers
 | Function | Gives |
 |---|---|
-| `least(a, b)`, `most(a, b)` | one of them, for every kind of number |
+| `least(a, b)`, `most(a, b)` | one of them, for every kind of number. With a NaN on either side it is a NaN |
 | `clamp(n, low, high)` | `n`, or the end that it is beyond |
 | `abs(n)`, `pow(base, times: int)`, `gcd(a, b)` | an integer. What does not fit panics |
 | `print(n, base: int)`, `parse(src: &str, base: int)` | `str` and `Option(T)` with the digits of a base from 2 to 36 |
