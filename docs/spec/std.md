@@ -70,7 +70,7 @@ A key can be of any type that `==` compares, and so can an item of a `Set`. Goin
 All of them only look at the string of a path. `sys.fs` knows what is there.
 
 ## std.ansi
-`Colors(on)` has `bold`, `faint`, `red`, `green`, `yellow`, `blue` and `cyan`, each `(text: str) -> str`. When it is off, the string stays as it is. `fitting(&sys.env, sys.stdout.is_tty(), when)` gives one for what somebody asks for with `when: ansi.When`: `Always`, `Never`, or `Auto`, the default, which is on when a person looks and off where `NO_COLOR` is set.
+`Colors(on)` has `bold`, `faint`, `red`, `green`, `yellow`, `blue` and `cyan`, each `(text: str) -> str`. When it is off, the string stays as it is. `fitting(&sys.env, sys.stdout.is_tty(), when)` gives one for what somebody asks for with `when: ansi.When`: `Always`, `Never`, or `Auto`, the default, which is on when a person looks or `FORCE_COLOR` is set, and off where `NO_COLOR` is.
 
 ## std.cli
 Reads the command line into a type of the program. The options, the commands and the help are all made of that type.
@@ -97,7 +97,8 @@ main := (sys: System) {
 |---|---|
 | `args(sys: &System)` | the value. For `--help` and `--version` it says so and ends the program with 0. A mistake ends it with 2 |
 | `parse(words, name, paint, env, width)` | `Result(T, cli.Stop)`, for a test or a program that goes on. Only `words` is needed. `env` is a function from a name to an `Option(str)`, and `width` is where the help breaks its lines |
-| `offers(&words, &none)` | what can stand as the last of the words, or `None` for a path. `none: Option(Tool) = None` says which type |
+| `offers(&words, &none)` | `Ok` with what can stand as the last of the words, or `Err` with the way to what is asked for, like `"run [PATH]"`. `none: Option(Tool) = None` says which type |
+| `quoted(word)` | `str`, the word as somebody has to type it in a shell |
 | `script(shell, program, asks)` | the lines that make a `Bash`, `Zsh`, `Fish` or `Nushell` complete a program. `asks` are the words of its command that prints the offers |
 
 | Field | On the command line |
@@ -119,13 +120,13 @@ main := (sys: System) {
 | `Version(number)` | what `--version` shows |
 | `Alias(name)` | a second name of a command |
 | `Count` | how often it stands there: `-vv` is 2 |
-| `Env(name)` | what the environment has under that name, when the option is not given. For a `bool`, `0`, `false`, `no` and nothing at all are `False` |
-| `OneOf(word)` | of the options of a command with the same word only one can be given |
+| `Env(name)` | what the environment has under that name, when the option is not given. A `bool` takes `1`, `true`, `yes`, `on` and `0`, `false`, `no`, `off` or nothing at all, and `Count` a number |
+| `OneOf(word)` | of the options of a command with the same word only one can be given. One on the command line goes before one in the environment |
 | `Group(title)` | the help lists it under that title |
 | `Seen.Hidden` | it works, and nothing speaks of it |
 | `More(text)`, `Examples([(line = "tool run", about = "start it")])` | what the help says above and below |
 
-A type with several variants is a choice of commands, `Tool := Run(...) | NewFile(...)` for `run` and `new-file`. Commands can have commands, and an option of an outer one can stand anywhere behind it, so the help calls it global. `tool help run` is `tool run --help`. After `--` nothing is an option. A type that no word can stand for is refused while compiling, and so are two options with one name.
+A type with several variants is a choice of commands, `Tool := Run(...) | NewFile(...)` for `run` and `new-file`. Commands can have commands, and an option of an outer one can stand anywhere behind it, so the help calls it global. `tool help run` is `tool run --help`. An option of the type `ansi.When` also decides whether the help and the mistakes have colors. After `--` nothing is an option. A type that no word can stand for is refused while compiling, and so are two options with one name.
 
 ## std.sha256
 `sha256.of(&bytes)` gives the `Digest` of a `List(u8)`: `"{digest}"` is its 64 hex digits, and `digest.bytes` an `Array(u8, 32)`. For what comes in pieces there is `Sum`, with `new()`, `push!(&bytes)` and `done()`, which gives the digest of all that came so far. `Digest.parse(&text)` reads the 64 digits again. `sha256.hmac(&key, &bytes)` is a digest that only who has the key can make. `==` takes the same time however much of one is right.

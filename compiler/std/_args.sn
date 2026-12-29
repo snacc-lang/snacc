@@ -1,6 +1,7 @@
 use std.numbers
 use std._table
 use std.ansi
+use std.lists
 use std.strings
 
 // A command line, read against a table of what it can have. `std.cli` makes a value out of what is found.
@@ -54,7 +55,7 @@ Reader := (words: List(str), levels: List(Level), depth: int) {
             if not plain and is_option(word) and not self._rest_begins() {
                 if word == "--help" or word == "-h" { return Err(Help) }
                 if word == "--version" and self.levels[0].table.version != "" { return Err(Version) }
-                i = { word[1] == '-' => self._long!(i), self._short!(i) }.map_err(Wrong)?
+                i = { word[1] == '-' => self._long!(i).map_err(Wrong), self._short!(i) }?
                 continue
             }
             if self._takes_rest() {
@@ -68,7 +69,6 @@ Reader := (words: List(str), levels: List(Level), depth: int) {
             }
             i = i + 1
         }
-        self._together().map_err(Wrong)?
         last := &self.levels[self.levels.len() - 1]
         not last.table.needed or last.command >= 0 => Ok(())
         self.words.len() == 0 => Err(Unsaid)
@@ -104,26 +104,35 @@ Reader := (words: List(str), levels: List(Level), depth: int) {
                 if word == "" or level.given[k].len() == 0 { continue }
                 for j in 0..k {
                     if level.table.opts[j].one_of != word or level.given[j].len() == 0 { continue }
-                    (one, other) := (level.given[j][0].at, level.given[k][0].at)
-                    return Err(Mistake(numbers.most(one, other), "--{level.table.opts[j].name} and --{level.table.opts[k].name} exclude each other"))
+                    (one, other) := (&level.given[j][0], &level.given[k][0])
+                    called := (n: int, it: &Given) -> str { it.env == "" => "--{level.table.opts[n].name}", "{it.env} in the environment" }
+                    return Err(Mistake(numbers.most(one.at, other.at), "{called(j, one)} and {called(k, other)} exclude each other"))
                 }
             }
         }
         Ok(())
     }
-    // What was not given can stand in the environment.
-    fill! := (&var self, env: (&str) -> Option(str)) {
+    // What was not given can stand in the environment, unless the command line has another one that excludes it.
+    fill! := (&var self, env: (&str) -> Option(str)) -> Result((), Mistake) {
         for level in &var self.levels {
+            var typed: List(str) = []
+            for k in 0..level.table.opts.len() { if level.given[k].len() > 0 { typed.push!(level.table.opts[k].one_of) } }
             for k in 0..level.table.opts.len() {
                 opt := &level.table.opts[k]
-                if opt.env == "" or level.given[k].len() > 0 { continue }
+                if opt.env == "" or level.given[k].len() > 0 or (opt.one_of != "" and typed.has(&opt.one_of)) { continue }
                 Some(text) := env(&opt.env) else => continue
-                name := opt.env.copy()
-                off := text is "" | "0" | "false"
-                if opt.kind.is_flag() and off { continue }
-                level.given[k].push!(Given(text, -1, name))
+                given := Given(text, -1, opt.env)
+                // How often an option without a value stands there then.
+                times := opt.kind is {
+                    _table.Flag => { _truth(&given)? => 1, 0 }
+                    _table.Off => 1 - { _truth(&given)? => 1, 0 }
+                    _table.Count => int.parse(&given.text).ok_or(given.wrong("{shown(&given.text)} is no number"))?
+                    _ => 1
+                }
+                for _ in 0..times { level.given[k].push!(given.copy()) }
             }
         }
+        self._together()
     }
     // The command that knows this option, the innermost first, and which one it is there.
     _find := (&self, name: &str, letter: bool) -> Option((int, int)) {
@@ -153,13 +162,18 @@ Reader := (words: List(str), levels: List(Level), depth: int) {
         self._valued!(level, k, at, { with => Some(word.slice(name.len() + 3, word.len())), None })
     }
     // `-v`, `-n 5`, `-n5`, and several in one word.
-    _short! := (&var self, at: int) -> Result(int, Mistake) {
+    _short! := (&var self, at: int) -> Result(int, Stop) {
         word := self.words[at]
         for i in 1..word.len() {
             letter := word.slice(i, i + 1)
-            Some((level, k)) := self._find(letter, True) else => return Err(Mistake(at, "there is no option -{letter}"))
+            Some((level, k)) := self._find(letter, True) else => {
+                letter == "h" => return Err(Help)
+                return Err(Wrong(Mistake(at, "there is no option -{letter}")))
+            }
             if self.levels[level].table.opts[k].kind.is_flag() { self._give!(level, k, Given("", at)), continue }
-            return self._valued!(level, k, at, { i + 1 < word.len() => Some(word.slice(i + 1, word.len())), None })
+            // `-n=5` is what many programs take, and nobody means a value that begins with the sign.
+            behind := word.slice(i + 1, word.len())
+            return self._valued!(level, k, at, { behind == "" => None, Some(behind.after("=").or(behind)) }).map_err(Wrong)
         }
         Ok(at + 1)
     }
@@ -215,8 +229,30 @@ Reader := (words: List(str), levels: List(Level), depth: int) {
 // A lone `-` often stands for the input, and `-1` is a number.
 is_option := (word: &str) -> bool { word.len() > 1 and word[0] == '-' and (word[1] < '0' or word[1] > '9') }
 _unknown := (what: &str, name: &str, names: &List(str), before: str) -> str { "there is no {what} {before}{shown(name)}{name.nearest(names) is { Some(near) => ", did you mean {before}{near}?", None => "" }}" }
-// A word as somebody would have to type it.
-shown := (word: &str) -> str { word == "" or word.has(" ") => "'{word}'", word.copy() }
+// What somebody asks for with the option that says when to write in colors, wherever it stands, since a mistake in front of it is written in colors too.
+shade := (table: &_table.Table, words: &List(str)) -> Option(str) {
+    Some(k) := table.opts.find((opt: &_table.Opt) -> bool { opt.shades }) else => None
+    name := "--{table.opts[k].name}"
+    for i in 0..words.len() {
+        if words[i] == "--" { return None }
+        if words[i] == name { return Some(words.get(i + 1)?.copy()) }
+        if words[i].after("{name}=") is Some(when) { return Some(when) }
+    }
+    None
+}
+_truth := (given: &Given) -> Result(bool, Mistake) {
+    given.text.lower() is {
+        "1" | "true" | "yes" | "on" => Ok(True)
+        "" | "0" | "false" | "no" | "off" => Ok(False)
+        _ => Err(given.wrong("{shown(&given.text)} is neither true nor false"))
+    }
+}
+// A word as somebody would have to type it in a shell.
+shown := (word: &str) -> str {
+    word != "" and not word.bytes().any((c: &u8) -> bool { _special.has(str.from(&[c])) }) => word.copy()
+    "'{word.replace("'", "'\\''")}'"
+}
+_special := " \t\n\"'$`\\\\!*?[]\{\}()<>|&;#~"
 _listed := (table: &_table.Table) -> str {
     _names(table).join(", ")
 }
