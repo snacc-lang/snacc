@@ -23,7 +23,7 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `lexer.number_size` | a number does not fit its type |
 | `lexer.character` | a character is not one byte |
 | `lexer.unclosed` | a string does not end on its line |
-| `lexer.brace` | a `}` in a string has no `\` |
+| `lexer.brace` | a `{` or `}` that is meant as a character has no `\` |
 | `lexer.symbol` | a symbol has no meaning |
 | `grammar.expected` | something else has to come here |
 | `grammar.value` | a value is missing |
@@ -93,7 +93,7 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 
 | Code | Said because |
 |---|---|
-| `unused.name` | nothing reads a local name, or uses what only its own directory can see |
+| `unused.name` | nothing reads a local name, which may still get new values, or nothing uses what only its own directory can see |
 | `unused.var` | a `var` never changes |
 | `unused.use` | nothing in the file needs what a `use` brings |
 
