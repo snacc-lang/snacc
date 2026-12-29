@@ -89,9 +89,12 @@ settings := (dir: &fs.Reader) -> Result(str, io.Error) {
 | `sys.net.host(name, port)` | `Host`, the right to connect to this port of this machine and to nothing else |
 | `host.connect(timeout = 30 * time.second)` | `Result(Stream, io.Error)`; asks for the address of the name and tries each one, old and new. All of that takes `timeout` at most, and so may the other side say nothing later |
 | `sys.net.listen(port, address = "127.0.0.1")` | `Result(Listener, io.Error)`; port 0 is any that is free. Others only reach it at an address that they know, and `"0.0.0.0"` is all of them |
-| `door.accept()`, `door.port()` | `Result(Stream, io.Error)`, the next one that connects; `Result(int, io.Error)`. After `door.set_timeout(nanoseconds)` nobody who comes in time is `io.TimedOut` |
+| `sys.net.addresses(name, timeout = 30 * time.second)` | `Result(List(str), io.Error)`, the numbers of all machines that the name means |
+| `door.accept()`, `door.port()` | `Result(Stream, io.Error)`, the next one that connects; `Result(int, io.Error)` |
+| `for stream in door` | everyone who connects, for ever, each a `Result(Stream, io.Error)`, since one that goes wrong is no reason to stop |
+| `door.set_timeout(Some(nanoseconds))` | `Result((), io.Error)`; nobody who comes in time is `io.TimedOut`. `None` waits for ever |
 
-A `Stream` is a `io.Reader` and a `io.Writer`. `finish()` says that nothing more will come from here, and `set_timeout(nanoseconds)` how long the other side may say nothing before that is `io.TimedOut`. It is closed when nobody has it any more. What goes through it is not encrypted.
+A `Stream` is a `io.Reader` and a `io.Writer`. `finish()` says that nothing more will come from here, and `peer()` gives a `Result(Address, io.Error)` with the `host` and the `port` of the other side. `set_timeout(read = Some(nanoseconds), write = Some(nanoseconds))` is how long the other side may say nothing, and take nothing, before that is `io.TimedOut`. One that is left out waits for ever, and so does all that comes from a door. It is closed when nobody has it any more. What goes through it is not encrypted.
 
 ```parts
 use std.io
