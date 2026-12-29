@@ -35,7 +35,8 @@ These hold for all code in snacc. A name that others see is read far from where 
 | Name | Means | Not |
 |---|---|---|
 | `new` | makes an empty one, called on the type | `create`, `make`, `init` |
-| `len` | how many there are | `length`, `size`, `count` |
+| `len` | how many there are | `length`, `size` |
+| `count` | how many of them are what is asked for | `tally` |
 | `get` | looks, and gives an `Option` | `lookup`, `fetch` |
 | `find` | the first place where something stands, as an `Option` | `position`, `index_of` |
 | `set!` | puts a value under a key | `put!`, `assign!` |

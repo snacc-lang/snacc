@@ -3,26 +3,28 @@
 What comes with the compiler and is asked for with `use`. Every file has its tests in it. What reaches outside of a program has a page of its own: [system](system.md).
 
 ## std.strings
-Adds functions to `str`:
+Adds functions to `str`. A place and a length are counted in bytes, except where it says characters.
 
 | Function | Gives |
 |---|---|
 | `starts_with(with: &str)`, `ends_with(with: &str)`, `has(what: &str)` | `bool` |
-| `find(what: &str, from: int)` | `Option(int)`, the first place from `from` on |
-| `after(start: &str)` | `Option(str)`, what follows when it starts with that |
-| `cut(at: &str)` | `Option((str, str))`, what stands before and behind the first one |
+| `find(what: &str, from: int = 0)`, `find_last(what: &str)` | `Option(int)`, the first place from `from` on, and the last |
+| `count(what: &str)` | `int`, how often it stands there, none of them in another |
+| `after(start: &str)`, `before(end: &str)` | `Option(str)`, the rest when it starts, or ends, with that |
+| `cut(at: &str)`, `cut_last(at: &str)` | `Option((str, str))`, what stands before and behind the first one, or the last |
 | `replace(what: &str, with: &str)` | `str` with every one of them replaced |
-| `lines()` | `List(str)`, its lines without what ends them |
+| `split(at: u8)`, `split_by(between: &str)` | `List(str)`, one more than there are marks |
+| `words()`, `lines()` | `List(str)`, what stands between blanks, and between line ends |
 | `chars()` | `List(str)`, its characters; a byte that is not UTF-8 is one of its own |
-| `lower()` | `str` with the letters from A to Z as small ones |
-| `split(at: u8)` | `List(str)`, one more than there are marks |
-| `trim()` | `str` without spaces, tabs and line ends around it |
+| `lower()`, `upper()` | `str` with the letters from A to Z as small ones, or large ones |
+| `trim()`, `trim_start()`, `trim_end()` | `str` without spaces, tabs and line ends around it, or on one side |
+| `pad_start(width: int, with: str = " ")`, `pad_end(width, with)` | `str` that is at least so many characters wide |
 | `repeat(times: int)` | `str` |
 | `is_utf8()` | `bool`: a string can hold any bytes |
 | `distance(other: &str)` | `int`, how many letters have to change |
 | `nearest(of: &List(str))` | `Option(str)`, the one that was probably meant |
 
-and `join(between: &str) -> str` to `List(str)`. `strings.int_in(src: &str, from: int, to: int)` is the number between two places, of the type that is expected.
+and `join(between: &str) -> str` to `List(str)`. A `u8` gets `is_digit()`, `is_letter()` and `is_blank()`, which know ASCII only.
 
 ## std.maps
 ```parts
@@ -39,55 +41,30 @@ A key can be of any type that `==` compares, and so can an item of a `Set`. Goin
 
 | Function of `Map(K, V)` | Gives |
 |---|---|
-| `new()`, `len()` | an empty map; `int` |
+| `new()`, `from(pairs: &List((K, V)))`, `len()` | an empty map; one with these; `int` |
 | `has(key: &K)`, `get(key: &K)` | `bool`; `Option(&V)` |
-| `set!(key: K, value: V)` | nothing |
+| `set!(key: K, value: V)`, `extend!(other: &Map(K, V))` | nothing. The later value counts |
+| `update!(key: K, start: V, change: (V) -> V)` | nothing. Puts there what `change` makes of the value, or of `start` when there is none |
 | `remove!(key: &K)` | `Option(V)`, what stood there |
+| `retain!(fits: (&K, &V) -> bool)`, `clear!()` | nothing. Drops what does not fit, or everything |
+| `map(to: (&K, &V) -> W)` | `Map(K, W)` with the same keys |
+| `equal(other: &Map(K, V))` | `bool`: the same keys with the same values, in any order |
 | `keys()`, `values()` | `&List(K)` and `&List(V)`, in the same order |
 | `pairs()` | both together, in that order: `for (key, value) in ages.pairs()` |
 
-`Set(T)` has `new()`, `len()`, `has(item)`, `items()`, `push!(item)`, `place!(item)`, which puts it there if it is new and says where it stands in `items()`, and `remove!(item)`, which says whether it was there.
+`Set(T)` has `new()`, `from(&items)`, `len()`, `has(item)`, `items()`, `push!(item)`, `place!(item)`, which puts it there if it is new and says where it stands in `items()`, and `remove!(item)`, which says whether it was there. `union(&other)`, `intersection(&other)` and `difference(&other)` give a new one, and `is_subset(&other)` and `equal(&other)` compare. `extend!`, `retain!` and `clear!` are those of a map.
 
-## std.json
-Reads JSON into the types of a program, and writes them. There is nothing to declare.
-
-```parts
-use std.json
-
-Task := (id: int, title: str, tags: List(str) = [], due: Option(int))
-
-done := (src: str) -> Result(str) {
-    var tasks: List(Task) = json.parse(src)?
-    _ = tasks.pop!()
-    Ok(json.print(&tasks, indent = 2)?)
-}
-```
-
-| Function | Gives |
-|---|---|
-| `parse(src: str, depth: int = 128)` | `Result(T, json.Error)`, where `T` is what is expected. `depth` is how far lists and objects may stand in each other |
-| `print(value: &T, indent: int = 0)` | `Result(str, json.Unsaid)`, on one line without an indent. A NaN, an infinity and a string that is not UTF-8 are an error with the way to them, `[0].title: this string is not UTF-8` |
-
-| Type | JSON |
-|---|---|
-| a record, a tuple with names | an object. Members come in any order, and one that is left out gets its default |
-| a tuple without names, `List` | a list |
-| `Option` | the value or `null`, and it can be left out. An `Option` in an `Option` is refused, since there is only one `null` |
-| a variant without fields | its name, `"Up"` |
-| a variant with fields | an object with one member: `{"Move": {"x": 1}}`, `{"Left": 3}` for one field without a name, `{"Both": [1, 2]}` for several |
-| `maps.Map(str, V)` | an object |
-| `json.Value` | anything: `Null`, `Bool`, `Number` with the digits as they are, `String`, `Array`, `Object` |
-
-`@json.Key("user-id")` in front of a field or a variant is its name in JSON. A member that no field has is an error, as is one that is given twice. `@json.Ignored` in front of a type leaves the unknown ones out.
-
-The error says the line, the column and the way through the value: `3:14: [0].title: expected a string, found a number`. A type with a function, an `any`, or fields that only its own file sees is refused while compiling.
+`maps.group(&items, key)` gives a `Map(K, List(T))`: the items under what `key` gives for each.
 
 ## std.paths
 | Function | Of `"a/b.sn"` |
 |---|---|
 | `dir(path)`, `name(path)` | `"a"`, `"b.sn"` |
-| `ext(path)`, `without_ext(path)` | `"sn"`, `"a/b"` |
+| `ext(path)`, `stem(path)` | `"sn"`, `"b"` |
+| `without_ext(path)`, `with_ext(path, "c")` | `"a/b"`, `"a/b.c"` |
+| `parts(path)` | `["a", "b.sn"]`. An absolute one starts with `"/"` |
 | `join(base, path)` | the path seen from the directory `base` |
+| `relative(from, to)` | `Option(str)`, the way from a directory to a path: `"../c"` from `"a/b"` to `"a/c"` |
 | `normalize(path)` | the same path without `.`, `..` and empty parts |
 | `is_absolute(path)`, `escapes(path)` | `bool`; whether a plain path leaves the directory it starts in |
 
@@ -142,7 +119,18 @@ main := (sys: System) {
 A type with several variants is a choice of commands, `Tool := Run(...) | NewFile(...)` for `run` and `new-file`. After `--` nothing is an option. A type that no word can stand for is refused while compiling, and so are two options with one name.
 
 ## std.sha256
-`sha256.of(&bytes)` gives the `Digest` of a `List(u8)`: `"{digest}"` is its 64 hex digits, and `digest.bytes` an `Array(u8, 32)`. For what comes in pieces there is `Sum`, with `new()`, `push!(&bytes)` and `done()`, which gives the digest of all that came so far.
+`sha256.of(&bytes)` gives the `Digest` of a `List(u8)`: `"{digest}"` is its 64 hex digits, and `digest.bytes` an `Array(u8, 32)`. For what comes in pieces there is `Sum`, with `new()`, `push!(&bytes)` and `done()`, which gives the digest of all that came so far. `Digest.parse(&text)` reads the 64 digits again. `sha256.hmac(&key, &bytes)` is a digest that only who has the key can make, and `same(&other)` compares one without telling by its time how much of it is right.
+
+## std.hex
+`hex.print(&bytes)` gives two hex digits for each byte, and `hex.parse(&text)` an `Option(List(u8))`.
+
+## std.numbers
+| Function | Gives |
+|---|---|
+| `least(a, b)`, `most(a, b)` | one of them, for every kind of number |
+| `clamp(n, low, high)` | `n`, or the end that it is beyond |
+| `abs(n)`, `pow(base, times: int)`, `gcd(a, b)` | an integer. What does not fit panics |
+| `print(n, base: int)`, `parse(src: &str, base: int)` | `str` and `Option(T)` with the digits of a base from 2 to 36 |
 
 ## std.package
 What `package.sn` is written with: `package.Dir` and `package.Git`, see [packages](packages.md).
