@@ -149,7 +149,7 @@ A type with several variants is a choice of commands, `Tool := Run(...) | NewFil
 | `least(a, b)`, `most(a, b)` | one of them, for every kind of number. With a NaN on either side it is a NaN |
 | `clamp(n, low, high)` | `n`, or the end that it is beyond |
 | `abs(n)`, `pow(base, times: int)`, `gcd(a, b)` | an integer. What does not fit panics |
-| `checked_add(a, b)`, `checked_sub(a, b)`, `checked_mul(a, b)` | `Option(T)`, None when it does not fit, for sizes that somebody else gives |
+| `add(a, b)`, `sub(a, b)`, `mul(a, b)` | `Option(T)`, None when it does not fit, for sizes that somebody else gives |
 | `print(n, base: int)`, `parse(src: &str, base: int)` | `str` and `Option(T)` with the digits of a base from 2 to 36 |
 
 ## std.package

@@ -24,7 +24,8 @@ How it is used from a shell is in [commands](../commands.md). The compiler in `c
 | [lists](lists.md) | What `std.lists` and `std.sort` add to a list |
 | [json](json.md) | How values are read from JSON and written as it |
 | [std](std.md) | What comes with the compiler and is asked for |
-| [system](system.md) | Files, programs, time and the rest of the world, and who may touch them |
+| [system](system.md) | Files, programs, the network and the rest of the world, and who may touch them |
+| [time](time.md) | Clocks, lengths of time, and dates |
 | [machine](machine.md) | How `+` is defined |
 | [refusals](refusals.md) | Every way a program is refused or panics, with its code |
 
