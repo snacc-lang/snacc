@@ -16,6 +16,7 @@ Adds functions to `str`:
 | `trim()` | `str` without spaces, tabs and line ends around it |
 | `repeat(times: int)` | `str` |
 | `parse_int()` | `Option(int)` |
+| `is_utf8()` | `bool`: a string can hold any bytes |
 | `distance(other: &str)` | `int`, how many letters have to change |
 | `nearest(of: &List(str))` | `Option(str)`, the one that was probably meant |
 

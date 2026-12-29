@@ -13,14 +13,34 @@ use view.refused
 // each program, and nothing else: every answer is worked out anew.
 
 // `by` is how the editor counts characters, `wrong` has the mistake of each program that it shows, and `changed` the programs to look at.
-_Server := (sys: &System, wire: wire.Wire, open: judge.Open, by: places.Encoding, wrong: maps.Map(str, refused.Refused), changed: maps.Set(str), ending: bool) {
+_State := Waits | Serves | Ends
+_Server := (sys: &System, wire: wire.Wire, open: judge.Open, by: places.Encoding, wrong: maps.Map(str, refused.Refused), changed: maps.Set(str), state: _State) {
     // One message. Gives the code to end with when it is the last one.
-    take! := (&var self, message: str) -> Result(Option(int), json.Error) {
-        head: shapes.Head = json.parse(message)?
-        method := head.method is { Some(it) => it, None => return Ok(None) }
+    take! := (&var self, message: str) -> Option(int) {
+        read: Result(shapes.Head, json.Error) = json.parse(message)
+        head := read is {
+            Ok(it) => it
+            Err(error) => {
+                whole: Result(json.Value, json.Error) = json.parse(message)
+                whole is {
+                    Ok(json.Object(all)) => self.refuse(&{ all.get(&"id") is { Some(id) => id.copy(), None => json.Null } }, _no_request, error.str())
+                    _ => self.refuse(&json.Null, _no_json, error.str())
+                }
+                return None
+            }
+        }
+        // An answer to something that was asked from here has none.
+        method := head.method?
+        if method != "exit" and (self.state is Ends or (self.state is Waits and method != "initialize")) {
+            if head.id is Some(id) { self.refuse(id, { self.state is Waits => _not_yet, _no_request }, { self.state is Waits => "initialize comes first", "nothing comes after shutdown but exit" }) }
+            return None
+        }
         self._do!(&method, &head.id, message) is {
-            Err(error) and head.id is Some(id) => { self.refuse(id, _misfit, error.str()), Ok(None) }
-            done => done
+            Ok(done) => done
+            Err(error) => {
+                if head.id is Some(id) { self.refuse(id, _misfit, error.str()) } else { self.sys.stderr.print("{method}: {error.str()}\n") }
+                None
+            }
         }
     }
     _do! := (&var self, method: &str, id: &Option(json.Value), message: str) -> Result(Option(int), json.Error) {
@@ -46,8 +66,8 @@ _Server := (sys: &System, wire: wire.Wire, open: judge.Open, by: places.Encoding
                 asked: shapes.With(shapes.Points) = json.parse(message)?
                 self.names().renamed(&asked.params) is { Ok(all) => self.answer(id, &all), Err(why) => { if id is Some(it) { self.refuse(it, _failed, why) } } }
             }
-            "shutdown" => { self.ending = True, self.answer(id, &json.Null) }
-            "exit" => return Ok(Some({ self.ending => 0, 1 }))
+            "shutdown" => { self.state = Ends, self.answer(id, &json.Null) }
+            "exit" => return Ok(Some({ self.state is Ends => 0, 1 }))
             _ => { if id is Some(it) { self.refuse(it, _unknown, "{method} is not known here") } }
         }
         Ok(None)
@@ -58,8 +78,13 @@ _Server := (sys: &System, wire: wire.Wire, open: judge.Open, by: places.Encoding
 
     begin! := (&var self, id: &Option(json.Value), can: &shapes.Can) {
         if can.general is Some(general) and general.encodings is Some(all) {
-            for one in all { if one == places.Bytes.called() { self.by = places.Bytes } }
+            // The one that the editor likes most stands first. Every one of them knows units.
+            for one in all {
+                if one == places.Units.called() { break }
+                if one == places.Bytes.called() { self.by = places.Bytes, break }
+            }
         }
+        self.state = Serves
         offers := shapes.Offers(self.by.called(), _whole_texts, True, True, True, True, True, True, True, True, shapes.Colors(names.legend(), True))
         self.answer(id, &shapes.Info(shapes.Server("snacc", compile.version), offers))
     }
@@ -95,12 +120,11 @@ _Server := (sys: &System, wire: wire.Wire, open: judge.Open, by: places.Encoding
     names := (&self) -> names.Names { names.Names(self.sys, &self.open, &self.by) }
     texts := (&self) -> judge.Texts { judge.Texts(&self.sys.fs, &self.open) }
 
-    // Nothing to change when the file cannot be read: what is wrong with it is shown already.
-    formatted := (&self, uri: &str) -> List(shapes.Edit) {
-        Some(path) := places.path(uri) else => return []
-        text := self.texts().of(&path)
-        judge.asked(self.sys, &["format", "-"], text) is Ok(got) and got.code == 0 and got.stdout != text => [shapes.Edit(places.whole(&text), got.stdout)]
-        []
+    // Nothing when there is no such file, and nothing to change when it is refused: what is wrong with it is shown already.
+    formatted := (&self, uri: &str) -> Option(List(shapes.Edit)) {
+        text := self.texts().read(&places.path(uri)?)?
+        judge.asked(self.sys, &["format", "-"], text) is Ok(got) and got.code == 0 and got.stdout != text => Some([shapes.Edit(places.whole(&text), got.stdout)])
+        Some([])
     }
     // What a refusal says that could be written there.
     actions := (&self, about: &shapes.Asks) -> List(shapes.Action) {
@@ -121,17 +145,20 @@ _Server := (sys: &System, wire: wire.Wire, open: judge.Open, by: places.Encoding
 _version := "2.0"
 _unknown := -32601
 _misfit := -32602
+_no_json := -32700
+_no_request := -32600
+_not_yet := -32002
 _failed := -32803
 _whole_texts := 1
 _error := 1
 
 run := (sys: &System) -> Result(int, str) {
-    var server := _Server(sys, wire.Wire(&sys.stdin, &sys.stdout, ""), maps.Map.new(), places.Units, maps.Map.new(), maps.Set.new(), False)
-    while server.wire.next!()? is Some(message) {
-        server.take!(message) is {
-            Ok(Some(code)) => return Ok(code)
-            Ok(None) => ()
-            Err(error) => sys.stderr.print("a message that cannot be read: {error.str()}\n")
+    var server := _Server(sys, wire.Wire(&sys.stdin, &sys.stdout, ""), maps.Map.new(), places.Units, maps.Map.new(), maps.Set.new(), Waits)
+    while True {
+        server.wire.next!()? is {
+            wire.Message(message) => { if server.take!(message) is Some(code) { return Ok(code) } }
+            wire.Broken(why) => server.refuse(&json.Null, _no_json, why)
+            wire.Ended => break
         }
         // Whoever types fast sends several, and only the last text matters.
         if not server.wire.has_more() { server.look!() }
