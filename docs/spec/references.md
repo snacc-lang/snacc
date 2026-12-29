@@ -30,7 +30,9 @@ demo := () -> int {
 
 A function whose first parameter is a `&var` ends in `!`, with or without a dot.
 
-- **Reading a reference reads what it points at.** There is no symbol for following one.
+- **Reading a reference reads what it points at.** There is no symbol for following one. `y := x` takes the value when that is copied freely, whatever `x` is, and so do an item, an argument and the end of a block. What moves is not taken: there `y` is a reference too.
+- `&x` is always a reference, and so is what a type says: `r: &int = first(&xs)`.
+- An `Option` of a reference that a call gives is read like the reference: `xs.get(i)` and `ages.get(&name)` give an `Option(int)`, and an `Option(&List(int))` for a list of lists.
 - `=` on a name holding a `&var` changes what it points at.
 - `&var x` needs `x` to be a `var`, or a `&var` itself.
 - A `&var` used again is borrowed on: until the new one is gone, the old one rests.
