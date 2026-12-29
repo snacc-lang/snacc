@@ -1,0 +1,149 @@
+use form
+use step
+use std.maps
+
+// Between two pieces of work on lanes a value of 16 bytes is two words. Here it stays one: what is taken apart and joined again never was apart, two
+// loads that stand side by side are one, and so are two stores, and what goes around a loop goes around whole.
+_Pairs := (known: maps.Map((int, int), int), same: List(int), before: List(int), first: int) {
+    // A new operation, in front of this one. A phi stands in front of none.
+    new! := (&var self, f: &var form.Form, op: form.Op, at: int) -> int {
+        self.same.push!(-1)
+        self.before.push!(at)
+        f.ops.push!(op)
+        f.ops.len() - 1
+    }
+    root := (&self, v: int) -> int {
+        var at := v
+        while self.same[at] >= 0 { at = self.same[at] }
+        at
+    }
+}
+
+join := (f: &var form.Form) {
+    var some := False
+    for op in &f.ops { if op.what == form.Join { some = True } }
+    if not some { return }
+    count := f.ops.len()
+    var p := _Pairs(maps.Map.new(), [], [], count)
+    for _ in 0..count { p.same.push!(-1) }
+    stamps := _stamps(f)
+    for b in f.order.copy() {
+        for v in f.blocks[b].from..f.blocks[b].to {
+            if f.ops[v].what != form.Join { continue }
+            one := _whole(&var p, f, &stamps, f.ops[v].a, f.ops[v].b, v)
+            if one != v { p.same[v] = one }
+        }
+    }
+    for i in 0..f.links.len() { f.links[i] = p.root(f.links[i]) }
+    for v in 0..f.ops.len() {
+        op := f.ops[v]
+        if op.what.has_first() { f.ops[v].a = p.root(op.a) }
+        if op.what.has_second() and op.b >= 0 { f.ops[v].b = p.root(op.b) }
+    }
+    for b in f.order.copy() { _stores(f, b) }
+    f.prune!(&p.same)
+    _insert(f, &p)
+}
+// One value for these two words. When there is none yet it is joined in front of the operation `at`.
+_whole := (p: &var _Pairs, f: &var form.Form, stamps: &List(int), a: int, b: int, at: int) -> int {
+    (low, high) := (p.root(a), p.root(b))
+    if p.known.get(&(low, high)) is Some(v) { return v }
+    (one, other) := (f.ops[low], f.ops[high])
+    one.what == form.Low and other.what == form.Upper and p.root(one.a) == p.root(other.a) => p.root(one.a)
+    if one.what == form.Load and other.what == form.Load and one.c == step.word and other.c == step.word and stamps[low] == stamps[high] and _place(f, &other) == _behind(_place(f, &one)) {
+        v := p.new!(f, form.Op(form.LoadLanes, one.a, 0, 0, one.n), { low < high => high, low })
+        _ = p.known.set!((low, high), v)
+        return v
+    }
+    if one.what == form.Phi and other.what == form.Phi and one.n == other.n and low != high {
+        block := one.n
+        v := p.new!(f, form.Op(form.Phi, 0, one.b, form.wide, block), -1)
+        f.blocks[block].phis.push!(v)
+        _ = p.known.set!((low, high), v)
+        var all: List(int) = []
+        for i in 0..one.b {
+            way := f.blocks[f.blocks[block].ways[i]].to
+            (x, y) := (p.root(f.links[one.a + i]), p.root(f.links[other.a + i]))
+            all.push!({ f.ops[x].what == form.Nothing and f.ops[y].what == form.Nothing => x, _whole(p, f, stamps, x, y, way) })
+        }
+        f.ops[v].a = f.links.len()
+        for x in all { f.links.push!(x) }
+        // Whoever wants a word of it takes it out of the whole.
+        start := f.blocks[block].from + 1
+        p.same[low] = p.new!(f, form.Op(form.Low, v, 0, 0, 0), start)
+        p.same[high] = p.new!(f, form.Op(form.Upper, v, 0, 0, 0), start)
+        return v
+    }
+    if f.ops[at].what == form.Join and p.root(f.ops[at].a) == low and p.root(f.ops[at].b) == high { return at }
+    p.new!(f, form.Op(form.Join, low, high, 0, 0), at)
+}
+// Where a load or a store goes: what it counts from, and how far.
+_Place := (from: int, of: form.What, off: int)
+_place := (f: &form.Form, op: &form.Op) -> _Place {
+    base := f.ops[op.a]
+    base.what is form.Frame | form.Number => _Place(0, base.what, base.n + op.n)
+    _Place(op.a, form.Load, op.n)
+}
+_behind := (place: _Place) -> _Place { _Place(place.from, place.of, place.off + step.word) }
+// Loads with the same number have nothing between them that writes.
+_stamps := (f: &form.Form) -> List(int) {
+    var out: List(int) = []
+    for _ in 0..f.ops.len() { out.push!(-1) }
+    var stamp := 0
+    for b in &f.order {
+        stamp = stamp + 1
+        for v in f.blocks[b].from..f.blocks[b].to + 1 { out[v] = stamp, if f.ops[v].what.writes() { stamp = stamp + 1 } }
+    }
+    out
+}
+// Two stores of one value, with nothing between them that could see the first.
+_stores := (f: &var form.Form, b: int) {
+    var last := -1
+    for v in f.blocks[b].from..f.blocks[b].to {
+        op := f.ops[v]
+        if op.what == form.Store and op.c == step.word and last >= 0 {
+            before := f.ops[last]
+            (one, other) := (f.ops[before.b], f.ops[op.b])
+            there := one.what is form.Low | form.Upper and other.what is form.Low | form.Upper and one.a == other.a
+            forth := there and one.what == form.Low and other.what == form.Upper and _place(f, &op) == _behind(_place(f, &before))
+            back := there and one.what == form.Upper and other.what == form.Low and _place(f, &before) == _behind(_place(f, &op))
+            if forth or back {
+                (from, off) := { forth => (before.a, before.n), (op.a, op.n) }
+                f.ops[v] = form.Op(form.StoreLanes, from, one.a, 0, off)
+                f.ops[last] = form.Op(form.Nothing, 0, 0, 0, 0)
+                last = -1
+                continue
+            }
+        }
+        if op.what == form.Store and op.c == step.word { last = v } else if op.what.acts() or op.what is form.Load | form.LoadLanes { last = -1 }
+    }
+}
+
+// The operations with the new ones among them. All that say a number of one say its new number.
+_insert := (f: &var form.Form, p: &_Pairs) {
+    var here: List(List(int)) = []
+    for _ in 0..p.first { here.push!([]) }
+    var phis: List(int) = []
+    for i in 0..p.before.len() { if p.before[i] < 0 { phis.push!(p.first + i) } else { here[p.before[i]].push!(p.first + i) } }
+    var order: List(int) = []
+    for v in 0..p.first { order.extend!(&here[v]), order.push!(v) }
+    order.extend!(&phis)
+    var place: List(int) = []
+    for _ in &order { place.push!(0) }
+    for i in 0..order.len() { place[order[i]] = i }
+    var ops: List(form.Op) = []
+    for v in &order {
+        var op := f.ops[v]
+        if op.what.has_first() { op.a = place[op.a] }
+        if op.what.has_second() and op.b >= 0 { op.b = place[op.b] }
+        ops.push!(op)
+    }
+    f.ops = ops
+    for i in 0..f.links.len() { f.links[i] = place[f.links[i]] }
+    for b in 0..f.blocks.len() {
+        if f.blocks[b].from >= 0 { f.blocks[b].from = place[f.blocks[b].from] }
+        if f.blocks[b].to >= 0 { f.blocks[b].to = place[f.blocks[b].to] }
+        for i in 0..f.blocks[b].phis.len() { f.blocks[b].phis[i] = place[f.blocks[b].phis[i]] }
+    }
+    for i in 0..f.loops.len() { f.loops[i].from = place[f.loops[i].from], f.loops[i].to = place[f.loops[i].to] }
+}

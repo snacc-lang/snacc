@@ -4,8 +4,13 @@ use form.lives
 use step
 use x86.bytes
 
-// Where a value is when it is used: in a register, in one for floats, in memory, a number, an address that is worked out, or the address of a label.
-Seat := In(int) | Real(int) | At(bytes.Place) | Is(int) | Lies(bytes.Place) | Says(int)
+// Where a value is when it is used: in a register, in one for floats, in memory, a number, an address that is worked out, or the address of a label. One of
+// 16 bytes is in all of a register for floats or in two words of memory.
+Seat := In(int) | Real(int) | At(bytes.Place) | Is(int) | Lies(bytes.Place) | Says(int) | Wide(int) | Span(bytes.Place) {
+    // The two words of one of 16 bytes.
+    low := (&self) -> Seat { self is { Wide(x) => Real(x), Span(p) => At(p), _ => panic("no 16 bytes") } }
+    high := (&self) -> Seat { self is { Span(p) => At(bytes.Place(p.base, p.index, p.scale, p.off + step.word)), _ => panic("no 16 bytes in memory") } }
+}
 
 // A function on its way to bytes. Of the calls of its checks, in `stubs`, so many are
 // `written`.
@@ -30,7 +35,11 @@ Work := (f: form.Form, l: lives.Lives, homes: homes.Homes, body: bytes.Body, stu
             _ => self.home(v)
         }
     }
-    home := (&self, v: int) -> Seat { seated(self.homes.homes[v]) }
+    home := (&self, v: int) -> Seat {
+        at := seated(self.homes.homes[v])
+        not self.f.is_wide(v) => at
+        at is { Real(x) => Wide(x), At(p) => Span(p), _ => at }
+    }
     // A register that holds the value. One from memory comes into the spare that is given.
     register! := (&var self, v: int, spare: int) -> int {
         seat := self.seat!(v)
@@ -49,6 +58,7 @@ Work := (f: form.Form, l: lives.Lives, homes: homes.Homes, body: bytes.Body, stu
                 self.body.into!(to)
                 self.body.say!(label)
             }
+            Wide(_) | Span(_) => panic("16 bytes do not go into a word")
         }
     }
     // The same into a register for floats. An f32 in one has zeros above it, like one in a word.
@@ -59,6 +69,15 @@ Work := (f: form.Form, l: lives.Lives, homes: homes.Homes, body: bytes.Body, stu
             Is(0) => self.body.halves!(0x157, to, to, False)
             In(r) => self.body.real_from!(to, r)
             _ => { self.fill!(bytes.second, seat), self.body.real_from!(to, bytes.second) }
+        }
+    }
+    // A word with zeros behind it.
+    fill_word! := (&var self, to: int, seat: &Seat) { if seat is Real(x) { self.body.byte!(0xF3), self.body.halves!(0x17E, to, x, False) } else { self.fill_real!(to, seat) } }
+    fill_wide! := (&var self, to: int, seat: &Seat) {
+        seat is {
+            Wide(x) => { if x != to { self.body.halves!(0x128, to, x, False) } }
+            Span(p) => self.body.load_wide!(to, &p)
+            _ => panic("a word where 16 bytes have to be")
         }
     }
     // The place in memory that is n behind what this value says. It uses the first spare register when a part of it is not in one.
@@ -98,13 +117,29 @@ Work := (f: form.Form, l: lives.Lives, homes: homes.Homes, body: bytes.Body, stu
             if not done {
                 // What stands where the first one goes is put aside.
                 to := left[0].to
-                self.fill!(spare, &seated(to))
-                for j in 0..left.len() { if reads(&left[j].from, to) { left[j].from = In(spare) } }
+                aside := _aside(&left, to, spare)
+                self.put_aside!(&aside, to)
+                for j in 0..left.len() { if reads(&left[j].from, to) { left[j].from = aside } }
             }
+        }
+    }
+    put_aside! := (&var self, aside: &Seat, to: int) {
+        aside is {
+            Wide(x) => { from := seated(to) is { At(p) => Span(p), Real(y) => Wide(y), other => other }, self.fill_wide!(x, &from) }
+            Real(x) => self.fill_real!(x, &seated(to))
+            In(r) => self.fill!(r, &seated(to))
+            _ => panic("nothing is put aside there")
         }
     }
     settle! := (&var self, to: int, from: &Seat) {
         if to == homes.nowhere { return }
+        if from is Wide(_) | Span(_) {
+            if homes.is_real(to) { self.fill_wide!(homes.register(to) - homes.real_register, from), return }
+            x := { from is Wide(x) => x, _spare_real }
+            self.fill_wide!(x, from)
+            self.body.store_wide!(&bytes.Place(bytes.frame, -1, 1, to), x)
+            return
+        }
         if homes.in_register(to) { self.fill!(to, from) } else if homes.is_real(to) { self.fill_real!(homes.register(to) - homes.real_register, from) } else { self.store!(&bytes.Place(bytes.frame, -1, 1, to), from, bytes.spare) }
     }
     store! := (&var self, to: &bytes.Place, from: &Seat, spare: int) {
@@ -120,6 +155,14 @@ Work := (f: form.Form, l: lives.Lives, homes: homes.Homes, body: bytes.Body, stu
         }
     }
 }
+// The registers for floats that hold nothing from one operation to the next: one for what goes from memory to memory, one for what is put aside.
+_spare_real := 0
+_aside_real := 1
+// Where to put what stands where a move goes: whoever reads it says how much of it there is.
+_aside := (all: &List(Move), to: int, spare: int) -> Seat {
+    for one in all { if reads(&one.from, to) { return one.from is { Wide(_) | Span(_) => Wide(_aside_real), Real(_) => Real(_aside_real), _ => In(spare) } } }
+    In(spare)
+}
 // The call behind a check, and where it is written.
 Stub := (call: int, spot: int)
 Move := (to: int, from: Seat)
@@ -128,6 +171,8 @@ reads := (seat: &Seat, home: int) -> bool {
     seat is {
         In(r) => r == home
         Real(_) => seat == &seated(home)
+        Wide(x) => seated(home) == Real(x)
+        Span(p) => p.base == bytes.frame and p.index < 0 and p.off == home
         At(p) => p.base == home or p.index == home or (p.base == bytes.frame and p.index < 0 and p.off == home)
         Lies(p) => p.base == home or p.index == home
         _ => False
