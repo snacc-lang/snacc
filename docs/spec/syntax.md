@@ -117,5 +117,5 @@ variant     = Name types?
 ```
 
 - After `if`, `for ... in` and `while`, a `{` always opens the body. A condition that needs a block goes in parentheses.
-- A `(` opens a function when it holds a `:` or a parameter `self` first, or when it is `()` followed by `->` or `{`.
+- A `(` opens a function when a name with a `:` comes first, or a `self` that ends there or goes on with such a name. `()` and `(self)` open one when `->` or `{` follows.
 - A tuple with one unnamed field is that field: `(a + b)` is `a + b`.

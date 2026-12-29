@@ -28,7 +28,7 @@ use std.maps
 
 ages := () -> maps.Map(str, int) {
     var out := maps.Map.new()
-    _ = out.set!("ann", 31)
+    out.set!("ann", 31)
     out
 }
 ```
@@ -39,11 +39,12 @@ A key can be of any type that `==` compares, and so can an item of a `Set`. Goin
 |---|---|
 | `new()`, `len()` | an empty map; `int` |
 | `has(key: &K)`, `get(key: &K)` | `bool`; `Option(&V)` |
-| `set!(key: K, value: V)` | `Option(V)`, what stood there before |
+| `set!(key: K, value: V)` | nothing |
 | `remove!(key: &K)` | `Option(V)`, what stood there |
 | `keys()`, `values()` | `&List(K)` and `&List(V)`, in the same order |
+| `pairs()` | both together, in that order: `for (key, value) in ages.pairs()` |
 
-`Set(T)` has `new()`, `len()`, `has(item)`, `items()`, and `push!(item)` and `remove!(item)`, which say whether that changed anything.
+`Set(T)` has `new()`, `len()`, `has(item)`, `items()`, `push!(item)`, and `remove!(item)`, which says whether it was there.
 
 ## std.json
 Reads JSON into the types of a program, and writes them. There is nothing to declare.
