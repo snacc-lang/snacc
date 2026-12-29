@@ -55,6 +55,7 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `package.twice` | two lines name one package, or one directory |
 | `package.circle` | packages use each other in circles |
 | `raw.denied` | `raw` in a file that may not reach the machine |
+| `parallel.effect` | something with an effect, or a function or `any` that may have one, is used in [parallel](concurrency.md) |
 | `main.missing` | a program has no `main` in its first file |
 | `type.mismatch` | another type is needed |
 | `type.unclear` | the type cannot be worked out |

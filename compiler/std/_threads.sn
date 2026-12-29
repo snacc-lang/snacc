@@ -1,0 +1,187 @@
+use std._linux
+use std._lock
+use std.numbers
+
+// A pool of threads that starts with the first job and lives as long as the program.
+
+// Words of the pool, from `raw.base()` on: its lock, the first job, a count of all jobs that idle threads wait on, and the number of threads.
+_guarded := 1400
+_first := 1408
+_bell := 1416
+_many := 1424
+// Words of a thread, from `raw.heap()` on. A thread outside of the pool has the number 0.
+itself := 1008
+guard_end := 1000
+_current := 1440
+_number := 1448
+_block := 2048
+
+// Words of a job. A slot is the first item that a thread works on, or a bound below it: a panic waits for all that are lower.
+_next := 0
+_count := 8
+_chunk := 16
+_by := 24
+_inside := 32
+_after := 40
+_frame := 48
+_outer := 56
+_caller := 64
+_watched := 72
+_slots := 80
+_idle := 0x3FFFFFFFFFFFFFFF
+
+// Mapped for each thread: a stack for signals, a guard, and the stack.
+signal_room := 65536
+guard := 16777216
+stack_max := 1073741824
+
+// Calls `by` with ranges that cover 0..count, on all cores.
+run := (count: int, by: (int, int) -> ()) {
+    if not raw.threaded() or count < 2 { by(0, count), return }
+    many := _threads()
+    heap := raw.heap()
+    room := List.repeat(0, _slots / 8 + many)
+    job := _linux.address(&room)
+    raw.put(job + _count, count)
+    raw.put(job + _chunk, numbers.max(count / (many * 8), 1))
+    raw.put(job + _by, raw.address(&by))
+    raw.put(job + _frame, raw.frame())
+    raw.put(job + _outer, raw.word(heap + _current))
+    raw.put(job + _caller, raw.word(heap + _number))
+    for i in 0..many { raw.put(job + _slots + i * 8, _idle) }
+    if many > 1 { _offer(job) }
+    _take_part(job)
+    if many > 1 { _withdraw(job) }
+}
+_offer := (job: int) {
+    pool := raw.base()
+    _lock.take(pool + _guarded)
+    raw.put(job + _after, raw.word(pool + _first))
+    raw.put(pool + _first, job)
+    _lock.give(pool + _guarded)
+    _ = raw.fetch_add(pool + _bell, 1)
+    _lock.wake(pool + _bell, 1)
+}
+// Nobody comes to the job from now on, and those that are at it finish.
+_withdraw := (job: int) {
+    pool := raw.base()
+    _lock.take(pool + _guarded)
+    var at := pool + _first
+    while raw.word(at) != job { at = raw.word(at) + _after }
+    raw.put(at, raw.word(job + _after))
+    _lock.give(pool + _guarded)
+    while True {
+        left := _lock.look(job + _inside)
+        left == 0 => return
+        _lock.wait(job + _inside, left)
+    }
+}
+// A job with items left, which stays until this thread leaves it.
+_enter := () -> int {
+    pool := raw.base()
+    _lock.take(pool + _guarded)
+    var job := raw.word(pool + _first)
+    while job != 0 and raw.word(job + _next) >= raw.word(job + _count) { job = raw.word(job + _after) }
+    if job != 0 { _ = raw.fetch_add(job + _inside, 1) }
+    _lock.give(pool + _guarded)
+    job
+}
+_take_part := (job: int) {
+    heap := raw.heap()
+    before := raw.word(heap + _current)
+    raw.put(heap + _current, job)
+    slot := _slot(job, raw.word(heap + _number))
+    // A trace goes on with whoever asked for the job, on every thread.
+    frame := raw.frame()
+    (up, back) := (raw.word(frame), raw.word(frame + 8))
+    asked := raw.word(job + _frame)
+    raw.put(frame, raw.word(asked))
+    raw.put(frame + 8, raw.word(asked + 8))
+    by: &((int, int) -> ()) = raw.point(raw.word(job + _by))
+    (count, chunk) := (raw.word(job + _count), raw.word(job + _chunk))
+    while True {
+        _ = _lock.swap(slot, raw.word(job + _next))
+        from := raw.fetch_add(job + _next, chunk)
+        if from >= count { break }
+        _set_slot(job, slot, from)
+        by(from, numbers.min(from + chunk, count))
+    }
+    _set_slot(job, slot, _idle)
+    raw.put(frame, up)
+    raw.put(frame + 8, back)
+    raw.put(heap + _current, before)
+}
+_slot := (job: int, number: int) -> int { job + _slots + number * 8 }
+_set_slot := (job: int, slot: int, from: int) {
+    _ = _lock.swap(slot, from)
+    if _lock.look(job + _watched) != 0 { _lock.wake(slot, 1000000) }
+}
+// Waits until nothing runs that comes before this in order. What ends the program does that first.
+turn := () {
+    var job := raw.word(raw.heap() + _current)
+    var number := raw.word(raw.heap() + _number)
+    while job != 0 {
+        from := raw.word(_slot(job, number))
+        _ = raw.fetch_add(job + _watched, 1)
+        for i in 0..raw.word(raw.base() + _many) {
+            while i != number {
+                other := _lock.look(_slot(job, i))
+                if other >= from { break }
+                _lock.wait(_slot(job, i), other)
+            }
+        }
+        number = raw.word(job + _caller)
+        job = raw.word(job + _outer)
+    }
+}
+
+// How many threads work, and the one that asks. The first call starts them.
+_threads := () -> int {
+    pool := raw.base()
+    if _lock.look(pool + _many) == 0 {
+        _lock.take(pool + _guarded)
+        if raw.word(pool + _many) == 0 {
+            var many := 1
+            while many < _linux.cpus() and _start(many) { many += 1 }
+            _ = _lock.swap(pool + _many, many)
+        }
+        _lock.give(pool + _guarded)
+    }
+    raw.word(pool + _many)
+}
+_start := (number: int) -> bool {
+    at := _linux.map_stack(stack_max)
+    if at <= 0 { return False }
+    _linux.protect(at + signal_room, guard)
+    end := at + stack_max
+    heap := end - _block
+    raw.put(heap + itself, heap)
+    raw.put(heap + guard_end, at + signal_room + guard)
+    raw.put(heap + _number, number)
+    work: () -> () = _work
+    if raw.start_thread(heap, raw.word(raw.address(&work)), heap) > 0 { return True }
+    _linux.unmap(at, end - at)
+    False
+}
+_work := () {
+    _linux.signal_stack(raw.word(raw.heap() + guard_end) - guard - signal_room, signal_room)
+    bell := raw.base() + _bell
+    while True {
+        rung := _lock.look(bell)
+        job := _enter()
+        if job == 0 { _lock.wait(bell, rung), continue }
+        // One wakes the next, as long as something is left.
+        if raw.word(job + _next) < raw.word(job + _count) { _lock.wake(bell, 1) }
+        _take_part(job)
+        if raw.fetch_add(job + _inside, -1) == 1 { _lock.wake(job + _inside, 1) }
+    }
+}
+
+test "a job starts the threads" {
+    done := [0, 0, 0]
+    at := _linux.address(&done)
+    run(3, (from, end) { for i in from..end { _ = raw.fetch_add(at + i * 8, i + 1) } })
+    done == [1, 2, 3]
+    raw.threaded()
+    raw.word(raw.base() + _many) == numbers.max(_linux.cpus(), 1)
+}
