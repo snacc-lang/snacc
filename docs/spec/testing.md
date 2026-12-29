@@ -22,7 +22,7 @@ In a test, **a line that is a `bool` is an assertion: it has to be `True`**. Tha
 There is no `return` in a test, since there is no function to return from, and `?` is refused, since there is nobody to pass the failure to.
 
 ## Running
-Each test runs in a process of its own, one after the other: the tests of `main.sn` first, then those of the other files. When all hold, one line says how many passed and failed, and the exit code is 0. Each test that failed says its file and name and then why, and the exit code is 1. A string given to the run picks the tests whose name contains it.
+Each test runs in a process of its own, one after the other: the tests of `main.sn` first, then those of the other files. When all hold, one line says how many passed and failed, and the exit code is 0. Each test that failed says its file and name and then why, and the exit code is 1. `snacc test --only size` runs those whose name contains that.
 
 A test fails when an assertion does not hold, when it panics, and when it ends the process itself. What a panic says is passed on.
 
@@ -52,10 +52,10 @@ main.sn:3:5: assertion failed
 | `x is pattern` | what `x` is |
 | anything else | nothing more |
 
-A side is left out when its source already says it, as `3` or `[1, 2]`, and when not all of it can be shown.
+A side is left out when its source already says it, as `3` or `[1, 2]`.
 
 ## How values are shown
-A value is written the way a program writes it. A type with a `text` function of its own says what that gives.
+A value is written the way a program writes it. A type with a `str` function of its own says what that gives.
 
 | Type | Shown as |
 |---|---|
@@ -65,4 +65,4 @@ A value is written the way a program writes it. A type with a `text` function of
 | tuple | `(1, "a")`, `(x = 1, y = 2)` |
 | record | `Point(x = 1, y = 2)` |
 | variant | `None`, `Some(3)`, `Circle(radius = 2)` |
-| function, `any` without `text` | cannot be shown, nor can what holds one |
+| function | its type, `(int) -> int` |

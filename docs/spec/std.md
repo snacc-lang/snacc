@@ -23,7 +23,7 @@ Adds functions to `str`:
 | `distance(other: &str)` | `int`, how many letters have to change |
 | `nearest(of: &List(str))` | `Option(str)`, the one that was probably meant |
 
-and `join(between: &str) -> str` to `List(str)`. `int_in(src: &str, from: int, to: int)` is the number between two places, of the type that is expected.
+and `join(between: &str) -> str` to `List(str)`. `strings.int_in(src: &str, from: int, to: int)` is the number between two places, of the type that is expected.
 
 ## std.maps
 ```parts

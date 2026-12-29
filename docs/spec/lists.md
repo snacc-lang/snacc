@@ -14,7 +14,7 @@ What it has no function for is a `for`.
 | `first()`, `last()` | nothing | `Option(&T)` |
 | `least()`, `most()` | `T: Ord` | `Option(&T)`, the first of them when there are several |
 | `sum()` | `T: Number` | `T` |
-| `slice(from: int, to: int)` | nothing | `List(T)`, copies up to, not including, `to` |
+| `slice(from: int, to: int)` | nothing | `List(T)`, copies up to, not including, `to`. Both have to be in the list, in this order |
 | `insert!(at: int, item: T)`, `remove!(at: int)` | a place that is there | nothing; the item, and all behind it move |
 | `reverse!()` | nothing | nothing |
 
