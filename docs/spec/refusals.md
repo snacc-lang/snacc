@@ -48,7 +48,7 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `type.mismatch` | another type is needed |
 | `type.unclear` | the type cannot be worked out |
 | `type.count` | the number of type parameters is wrong |
-| `type.interface` | the type does not fit the interface, or an interface that speaks of `Self` is used with `any` |
+| `type.interface` | the type does not fit the interface, or `any` is used with an interface that speaks of `Self` or has a function without `self` |
 | `type.equal` | the type cannot be compared |
 | `type.enum` | the type has no variants |
 | `type.hidden` | a test asks for a type that has `drop!` |

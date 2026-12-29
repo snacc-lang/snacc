@@ -98,6 +98,23 @@ total := (shapes: &List(any Area)) -> int {
 
 `any Area` holds a value of any fitting type. A value becomes one where an `any` is expected. Inside an interface, `Self` is the fitting type. An interface that speaks of `Self` can only be a bound: behind `any` nobody knows which type stands there.
 
+A function without `self` is asked of the type, not of a value. So a function can make a `T`, or read what is known of it before there is one:
+
+```
+Hash := interface { new: () -> Self, push!: (&var self, u8) -> (), done: (&self) -> int, block: () -> int }
+
+Mac(H: Hash) := (inner: H) {
+    new := (key: str) -> Mac(H) {
+        var inner := H.new()
+        for b in key.bytes() { inner.push!(b) }
+        Mac(inner)
+    }
+    room := () -> int { @(H.block() * 2) }
+}
+```
+
+Such an interface can only be a bound too.
+
 An interface can also be the type of a parameter. That is a type parameter without a name: any type that fits can be given, and the function can use what the interface has and nothing else.
 
 ```parts

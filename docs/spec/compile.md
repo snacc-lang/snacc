@@ -51,3 +51,8 @@ Something that never ends is refused too, after 50 million steps, 256 MB of memo
 
 ## Both times agree
 The compiler turns every function into one middle form. The machine code is made of that, and so is what runs here. There is no second meaning of `+` that could differ.
+
+## The same each time
+The same files built for the same target give the same bytes, on every machine, in every directory and on every day. Nothing about where or when it was built goes into a program.
+
+A function that is given no clock, no random source and no files gives the same for the same values. Maps go through their keys in the order in which those came, `list` gives names in order, and floats have the same bits on every machine and behind an `@`. What differs from run to run comes from the [system](system.md), so it stands in a signature.
