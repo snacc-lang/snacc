@@ -80,15 +80,6 @@ done := (src: str) -> Result(str) {
 
 The error says the line, the column and the way through the value: `3:14: [0].title: expected a string, found a number`. A type with a function, an `any`, or fields that only its own file sees is refused while compiling.
 
-## std.sort
-Adds functions to `List(T)`. Items that are equal keep their order.
-
-| Function | Needs | Gives |
-|---|---|---|
-| `sort!()`, `sorted()` | `T: Ord` | nothing; a sorted copy |
-| `search(item: &T)` | `T: Ord`, a sorted list | `Ok(place)`, or `Err(place)` where it would go |
-| `sort_by!(before: (&T, &T) -> bool)` | nothing | nothing |
-
 ## std.paths
 | Function | Of `"a/b.sn"` |
 |---|---|

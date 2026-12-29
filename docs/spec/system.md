@@ -12,7 +12,7 @@ titles := (dir: &fs.Reader) -> Result(List(str)) {
     var out: List(str) = []
     for one in dir.list(".")? {
         file := dir.read(one.name)?
-        out.push!(file.str())
+        out.push!(str.from(&file))
     }
     Ok(out)
 }
@@ -69,7 +69,7 @@ use std.io
 
 settings := (dir: &fs.Reader) -> Result(str, io.Error) {
     dir.read("settings") is {
-        Ok(bytes) => Ok(bytes.str())
+        Ok(bytes) => Ok(str.from(&bytes))
         Err(error) and error.kind == io.NotFound => Ok("")
         Err(error) => Err(error)
     }

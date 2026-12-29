@@ -9,7 +9,7 @@ double := (n: int) -> int { n * 2 }
 Color := Red | Green | Blue
 ```
 
-In a file, order does not matter. In a block, a name exists from the next line onward. A type that is left out is worked out from how the value is made and used. If that is not enough, the compiler asks.
+In a file, order does not matter. In a block, a name exists from the next line onward. A type that is left out is worked out from how the value is made: `xs := [1, 2]` is a `List(int)`, whatever it is given to later. Only what that leaves open, as `[]` and `None` do, comes from how the name is used. If that is not enough, the compiler asks.
 
 The left side can be a pattern: `(value, panic) := pair`.
 

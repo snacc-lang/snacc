@@ -19,6 +19,7 @@ The compiler in `compiler/` is written in it and compiles itself.
 | [testing](testing.md) | `test`, asserts, what a failed one says |
 | [modules](modules.md) | Files, packages, conventions, the shape of the standard library |
 | [library](library.md) | Every name that is there before you write anything |
+| [lists](lists.md) | What `std.lists` and `std.sort` add to a list |
 | [std](std.md) | What comes with the compiler and is asked for |
 | [system](system.md) | Files, programs, time and the rest of the world, and who may touch them |
 | [machine](machine.md) | How `+` is defined |
