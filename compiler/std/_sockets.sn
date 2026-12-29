@@ -1,6 +1,7 @@
 use std._calls
 use std._linux
 use std.io
+use std.lists
 
 // What Linux is asked for about the network. An address here is what the system wants: the family, the port and the number of the machine.
 
@@ -10,6 +11,8 @@ _socket := 1
 _reuse := 2
 _read_time := 20
 _write_time := 21
+_tcp := 6
+_at_once := 1
 
 // Of 4 bytes, or 16.
 place := (address: &List(u8), port: int) -> List(u8) {
@@ -23,45 +26,58 @@ place := (address: &List(u8), port: int) -> List(u8) {
 // A stream when `streams`, and single messages otherwise.
 open := (address: &List(u8), streams: bool) -> Result(_linux.Handle, io.Kind) {
     family := { address.len() == 4 => 2, 10 }
-    Ok(_linux.Handle(_linux.gave(_linux.ask(_calls.socket, [family, { streams => 1, 2 } + _closed_in_children, 0]))?))
+    Ok(_linux.Handle(_linux.gave(_linux.ask(_calls.socket, family, { streams => 1, 2 } + _closed_in_children, 0))?))
 }
-connect := (socket: &_linux.Handle, to: &List(u8)) -> Result((), io.Kind) { _linux.done(_linux.ask(_calls.connect, [socket.number, _linux.address(to), to.len()])) }
+connect := (socket: &_linux.Handle, to: &List(u8)) -> Result((), io.Kind) { _linux.done(_linux.ask(_calls.connect, socket.number, _linux.address(to), to.len())) }
 bind := (socket: &_linux.Handle, to: &List(u8)) -> Result((), io.Kind) {
     // The port of a program that just ended can be taken at once.
-    _set(socket, _reuse, &[1])?
-    _linux.done(_linux.ask(_calls.bind, [socket.number, _linux.address(to), to.len()]))?
-    _linux.done(_linux.ask(_calls.listen, [socket.number, 128]))
+    _set(socket, _socket, _reuse, &[1])?
+    _linux.done(_linux.ask(_calls.bind, socket.number, _linux.address(to), to.len()))?
+    _linux.done(_linux.ask(_calls.listen, socket.number, 128))
 }
 accept := (socket: &_linux.Handle) -> Result(_linux.Handle, io.Kind) {
     while True {
-        got := _linux.gave(_linux.ask(_calls.accept, [socket.number, 0, 0, _closed_in_children]))
+        got := _linux.gave(_linux.ask(_calls.accept, socket.number, 0, 0, _closed_in_children))
         got is {
-            Ok(number) => return Ok(_linux.Handle(number))
+            Ok(number) => {
+                one := _linux.Handle(number)
+                // An accepted socket inherits the timeout of its listener.
+                _wait(&one, _read_time, &None)?
+                return Ok(one)
+            }
             // Somebody who hung up before we answered is no reason to stop.
             Err(kind) => { if kind != io.Closed { return Err(kind) } }
         }
     }
 }
-port := (socket: &_linux.Handle) -> Result(int, io.Kind) {
-    room := place(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0)
+port := (socket: &_linux.Handle) -> Result(int, io.Kind) { Ok(_named(_calls.socket_name, socket)?.port) }
+peer := (socket: &_linux.Handle) -> Result((bytes: List(u8), port: int), io.Kind) { _named(_calls.peer_name, socket) }
+_named := (call: int, socket: &_linux.Handle) -> Result((bytes: List(u8), port: int), io.Kind) {
+    room := place(&List.repeat(u8(0), 16), 0)
     size := [room.len()]
-    _linux.done(_linux.ask(_calls.socket_name, [socket.number, _linux.address(&room), _linux.address(&size)]))?
-    Ok(int(room[2]) * 256 + int(room[3]))
+    _linux.done(_linux.ask(call, socket.number, _linux.address(&room), _linux.address(&size)))?
+    bytes := { room[0] == 2 => room.slice(4, 8), room.slice(8, 24) }
+    Ok((bytes = bytes, port = int(room[2]) * 256 + int(room[3])))
 }
-// Who takes longer than this to say or to take something has gone. To the system no time at all means for ever, so the least is a microsecond.
-set_timeout := (socket: &_linux.Handle, nanoseconds: int) -> Result((), io.Kind) {
-    time := { nanoseconds < 1000 => [0, 1], [nanoseconds / 1000000000, (nanoseconds % 1000000000) / 1000] }
-    _set(socket, _read_time, &time)?
-    _set(socket, _write_time, &time)
+// None waits forever.
+set_timeout := (socket: &_linux.Handle, read: &Option(int), write: &Option(int)) -> Result((), io.Kind) {
+    _wait(socket, _read_time, read)?
+    _wait(socket, _write_time, write)
 }
-_set := (socket: &_linux.Handle, what: int, to: &List(int)) -> Result((), io.Kind) {
-    _linux.done(_linux.ask(_calls.set_socket, [socket.number, _socket, what, _linux.address(to), to.len() * 8]))
+_wait := (socket: &_linux.Handle, what: int, most: &Option(int)) -> Result((), io.Kind) {
+    // The system takes 0 as forever, so the minimum is a microsecond.
+    time := most is { None => [0, 0], Some(n) and n < 1000 => [0, 1], Some(n) => [n / 1000000000, (n % 1000000000) / 1000] }
+    _set(socket, _socket, what, &time)
+}
+set_nodelay := (socket: &_linux.Handle) -> Result((), io.Kind) { _set(socket, _tcp, _at_once, &[1]) }
+_set := (socket: &_linux.Handle, of: int, what: int, to: &List(int)) -> Result((), io.Kind) {
+    _linux.done(_linux.ask(_calls.set_socket, socket.number, of, what, _linux.address(to), to.len() * 8))
 }
 send := (socket: &_linux.Handle, bytes: &List(u8)) -> Result((), io.Kind) {
     var at := 0
     while at < bytes.len() {
-        at += _linux.gave(_linux.ask(_calls.send, [socket.number, _linux.address(bytes) + at, bytes.len() - at, _no_signal]))?
+        at += _linux.gave(_linux.ask(_calls.send, socket.number, _linux.address(bytes) + at, bytes.len() - at, _no_signal))?
     }
     Ok(())
 }
-finish := (socket: &_linux.Handle) -> Result((), io.Kind) { _linux.done(_linux.ask(_calls.shutdown, [socket.number, 1])) }
+finish := (socket: &_linux.Handle) -> Result((), io.Kind) { _linux.done(_linux.ask(_calls.shutdown, socket.number, 1)) }
