@@ -32,7 +32,7 @@ done := (src: str) -> Result(str) {
 | `maps.Map(str, V)` | an object |
 | `json.Value` | anything: `Null`, `Bool`, `Number` with the digits as they are, `String`, `Array`, `Object` |
 
-`@json.Key("user-id")` in front of a field or a variant is its name in JSON. A member that no field has is an error, as is one that is given twice. `@json.Ignored` in front of a type leaves the unknown ones out.
+`@json.Key("user-id")` in front of a field or a variant is its name in JSON. Two with one name are refused while compiling. A member that no field has is an error, as is one that is given twice. `@json.Ignored` in front of a type leaves the unknown ones out.
 
 The error says the line, the column and the way through the value: `3:14: [0].title: expected a string, found a number`. A type with a function, an `any`, or fields that only its own file sees is refused while compiling.
 
