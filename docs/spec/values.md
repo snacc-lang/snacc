@@ -46,7 +46,7 @@ The two sides of an operator meet in the wider type. `u64` and `int` do not mix,
 
 `+%`, `-%` and `*%` wrap around, for hashes and ciphers. `u16.least()` and `u16.most()` are the ends of a type.
 
-`1_000`, `0xFF` and `0b1010` are literals, and `'a'` is the `u8` of that character. A literal is whatever number it stands beside or is wanted as, if it fits.
+`1_000`, `0xFF` and `0b1010` are literals, and `'a'` is the `u8` of that character. A literal is whatever number it stands beside or is wanted as, if it fits. That holds in a list and between the arms of a block or a match, in any order: `[1, n]` is a list of what `n` is.
 
 ## Floats
 `f32` and `f64` are those of IEEE 754. `1.5`, `1e9` and `2.5e-3` are literals, with a digit on both sides of the point, and an `f64` when nothing else is asked for. `x: f32 = 3` works too, since 3 is one.
