@@ -25,9 +25,10 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `lexer.unclosed` | a string does not end on its line |
 | `lexer.brace` | a `{` or `}` that is meant as a character has no `\` |
 | `lexer.symbol` | a symbol has no meaning |
+| `lexer.encoding` | a source has a byte that is no part of a character |
 | `grammar.expected` | something else has to come here |
 | `grammar.value` | a value is missing |
-| `grammar.type` | a type is missing |
+| `grammar.type` | no type can stand here, or not this one |
 | `grammar.pattern` | this cannot be a pattern |
 | `grammar.file` | only definitions stand in a file, and a test stands nowhere else |
 | `grammar.attribute` | an attribute stands where nothing can read it |
@@ -49,6 +50,7 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `use.both` | a name is a package and a file |
 | `package.plain` | what `package.sn` says of a package is not written out |
 | `package.unknown` | there is no package in that directory |
+| `package.absent` | a package from an address is not on this machine |
 | `package.missing` | a package uses one that the program does not name |
 | `package.twice` | two lines name one package, or one directory |
 | `package.circle` | packages use each other in circles |

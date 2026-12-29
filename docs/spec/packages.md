@@ -24,6 +24,8 @@ uses := [
 ]
 ```
 
+A package from somewhere else has a line that `snacc add` writes, see [below](#from-an-address).
+
 - **Every package stands there once**, those that others bring along too. So the length of the list says what a program depends on. When a package needs one that is not there, the refusal writes the line.
 - The name is the one that all files use. A path is seen from the file that says it.
 - The compiler reads this before anything runs, so names, paths and `raw` are written out.
@@ -36,6 +38,24 @@ Packages cannot use each other in circles. A name cannot be a package and a file
 A package has none of its own. What it can touch is what its functions take, so its signatures say all of it. `use "file"` reaches only what is in its directory.
 
 The exception is `raw`, the way to the machine, which no signature shows. A package has it only when the program says `raw = True` for it, and then only in files that start with `_`. That counts for this package alone: one that it brings along needs a line that says so itself.
+
+## From an address
+```sh
+snacc add toml https://example.org/toml --at v1.2
+```
+
+This fetches the package with `git` and writes its line, and one for each package that it brings along:
+
+```parts
+package.Git("toml", "https://example.org/toml", at = "4f2a...", hash = "9c01...")
+```
+
+- `at` is the commit, since a tag or a branch can mean something else tomorrow. `--dir` is for a package that does not stand at the top there, and becomes `dir = "..."`.
+- **`hash` decides.** It is the SHA-256 of all files with their paths and sizes. Files with another hash are refused, and the right ones are right wherever they came from.
+- For a name that is there already, `add` puts the new version in the place of the old one. What a package brings along never does that: the line that the program has stays.
+- `add` never writes `raw = True`. It says when a package asks for it.
+
+`snacc fetch` gets what the list names and this machine does not have, for somebody who just got the program. No other command uses the network, so a build is the same without one. Fetched packages stand in `~/.cache/snacc/packages`, or below `XDG_CACHE_HOME`, once for all programs.
 
 ## Working on one
 `snacc check` and `snacc test` in the directory of a package start at its `package.sn`. Its tests are not part of a program that uses it.

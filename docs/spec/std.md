@@ -140,3 +140,9 @@ main := (sys: System) {
 | `Version(number)` | what `--version` shows |
 
 A type with several variants is a choice of commands, `Tool := Run(...) | NewFile(...)` for `run` and `new-file`. After `--` nothing is an option. A type that no word can stand for is refused while compiling, and so are two options with one name.
+
+## std.sha256
+`sha256.of(&bytes)` gives the `Digest` of a `List(u8)`: `"{digest}"` is its 64 hex digits, and `digest.bytes` an `Array(u8, 32)`. For what comes in pieces there is `Sum`, with `new()`, `push!(&bytes)` and `done()`, which gives the digest of all that came so far.
+
+## std.package
+What `package.sn` is written with: `package.Dir` and `package.Git`, see [packages](packages.md).

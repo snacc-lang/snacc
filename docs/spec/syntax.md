@@ -75,7 +75,7 @@ typedef     = (Name | name) params_of? ":=" (interface | type members?)
 named       = name params_of? init
 params_of   = "(" (Name (":" bound ("+" bound)*)? ("=" type)?),* ")"
 bound       = (name ".")* Name ("(" type,* ")")?
-members     = "{" ((name | word) params_of? init),* "}"
+members     = "{" ((name | word) params_of? ":=" function),* "}"
 interface   = "interface" "{" ((name | word) ":" type),* "}"
 
 block       = "{" line,* "}"
