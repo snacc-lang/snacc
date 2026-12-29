@@ -6,6 +6,8 @@ Work on all cores. The result is that of one core.
 | Function | Gives |
 |---|---|
 | `map(&items, (item) { .. })` | `List(R)`, the result of each item, in their order |
+| `map_or(&items, (item, stop) { .. }, () { .. })` | the same. An item can call `stop.now()`: once the items in front of it are done, the last function runs and ends the program |
+| `extend(&var out, &items, (item) { count }, (item, i) { .. })` | nothing. Adds so many results of each item to `out`, in their order |
 | `each(&var items, (item) { .. })` | nothing. The function gets a `&var` of each item |
 | `both(() { .. }, () { .. })` | `(A, B)`, the results of two functions |
 
