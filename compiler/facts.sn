@@ -1,0 +1,173 @@
+use check
+use facts.homes
+use std.json
+use std.sort
+use tree
+use types
+
+// What each name in the source stands for, and where that was defined. The checker found all of it out for the generator: here it is only collected.
+
+What := @json.Key("module") Module | @json.Key("type") Type | @json.Key("interface") Interface | @json.Key("variant") Variant | @json.Key("type parameter") TypeParameter |
+    @json.Key("function") Function | @json.Key("method") Method | @json.Key("field") Field | @json.Key("value") Value | @json.Key("parameter") Parameter | @json.Key("local") Local
+// Where something comes from: the node that defines it, a file, or nothing that somebody wrote.
+From := Nowhere | Whole(int) | Node(int)
+// The name at a place. `type` is that of its value, or -1.
+Fact := (at: tree.Span, what: What, type: int, from: From)
+
+// All names of these files, in order.
+all := (c: &check.Checker, files: (int) -> bool) -> List(Fact) {
+    var out := Facts(List.repeat(False, c.tree.source.files.len()), homes.Ups.new(&c.tree.nodes), [])
+    for i in 0..out.files.len() { out.files[i] = files(i) }
+    _defined(c, &var out)
+    for e in 1..c.tree.nodes.len() {
+        file := c.tree.source.file_at(c.tree.nodes[e].span.from)
+        if out.files[file] { _used(c, &var out, e, c.tree.source.files[file].home) }
+    }
+    out.found.sort_by!((a: &Fact, b: &Fact) -> bool { a.at.from < b.at.from })
+    // The checker makes nodes of its own where others stand, and looks at some of them twice.
+    var last := -1
+    var clean: List(Fact) = []
+    for one in out.found { if one.at.from != last { last = one.at.from, clean.push!(one) } }
+    clean
+}
+
+// `files` says which ones are asked for.
+Facts := (files: List(bool), ups: homes.Ups, found: List(Fact)) {
+    // The checker also has values that nobody named, like a default, an attribute or a `_`.
+    add! := (&var self, c: &check.Checker, at: tree.Span, what: What, type: int, from: From) {
+        if self.files[c.tree.source.file_at(at.from)] and _is_word(&c.tree.str(at)) { self.found.push!(Fact(at, what, type, from)) }
+    }
+    // The name that a node defines.
+    node! := (&var self, c: &check.Checker, node: int, what: What, type: int) { if node > 0 { self.add!(c, homes.name(c, node), what, type, Node(node)) } }
+}
+
+_is_word := (text: &str) -> bool {
+    for at in text { if not tree.joins(at) { return False } }
+    text != "" and text != "_"
+}
+
+// What stands in the lists of the checker, at the places that define it.
+_defined := (c: &check.Checker, out: &var Facts) {
+    // A value of a file is a local of its own body too.
+    for i in 0..c.values.len() { one := c.values[i], out.node!(c, one.node, _value(c, i), one.type) }
+    for i in 0..c.locals.len() {
+        one := c.locals[i]
+        if one.at > 0 and one.name >= 0 and c.tree.str(homes.name(c, one.at)) == c.word(one.name) { out.node!(c, one.at, _local(c, one.at), one.type) }
+    }
+    for d in 0..c.types.declarations.len() {
+        one := c.types.declarations[d]
+        out.node!(c, one.node, { one.shape == types.Interface => Interface, Type }, -1)
+        for node in homes.parts(c, one.node) { out.node!(c, node, { c.kind(node) is tree.Item(_, _) => Field, Variant }, -1) }
+    }
+    for i in 0..c.types.members.len() { one := c.types.members[i], out.node!(c, out.ups.member(c, &one), Method, one.type) }
+    for e in 1..c.tree.nodes.len() { if c.kind(e) is tree.TypeParameter(_, _, _) | tree.ValueParameter(_, _, _) { out.node!(c, e, TypeParameter, -1) } }
+}
+_local := (c: &check.Checker, node: int) -> What { c.kind(node) is tree.Parameter(_, _, _) => Parameter, Local }
+_value := (c: &check.Checker, v: int) -> What { c.kind(c.values[v].body) is tree.Function(_, _, _) => Function, Value }
+
+// What the names in a node stand for. `file` is the number of the one whose names it sees.
+_used := (c: &check.Checker, out: &var Facts, e: int, file: int) {
+    span := c.tree.nodes[e].span
+    c.kind(e) is {
+        tree.Name(name) => c.facts[e] is {
+            check.IsLocal(id) => { one := c.locals[id], if one.at > 0 { out.add!(c, span, _local(c, one.at), one.type, Node(one.at)) } }
+            check.IsValue(v, _) => out.add!(c, span, _value(c, v), c.values[v].type, Node(c.values[v].node))
+            check.IsGiven(_) => out.add!(c, span, TypeParameter, c.typed[e], homes.known(out.ups.parameter(c, e, name)))
+            _ => _word(c, out, e, file, name)
+        }
+        tree.Capital(name) => _capital(c, out, e, span, file, name)
+        tree.Field(base, name) => {
+            at := c.tree.mark(e)
+            c.facts[e] is {
+                check.IsValue(v, _) => out.add!(c, at, _value(c, v), c.values[v].type, Node(c.values[v].node))
+                check.IsOwn(m, _) => _member(c, out, at, m)
+                check.IsNative(_) => out.add!(c, at, Function, c.typed[e], Nowhere)
+                _ => {
+                    other := homes.ahead(c, file, base)
+                    if other >= 0 { _capital(c, out, e, at, other, name) } else if c.typed[base] >= 0 { _part(c, out, at, c.typed[base], name, c.typed[e]) }
+                }
+            }
+        }
+        tree.Call(of, items) => {
+            if c.kind(of) is tree.Field(base, _) and c.facts[e] is check.IsDot(_, _, _) {
+                homes.member(c, e, base) is { Some(m) => _member(c, out, c.tree.mark(of), m), None => out.add!(c, c.tree.mark(of), Method, -1, Nowhere) }
+            }
+            _given(c, out, items, homes.asked(c, e, of, file))
+        }
+        tree.NamedType(path, _, _) => _path(c, out, e, path, file)
+        tree.Shape(path, items, _) => {
+            _path(c, out, e, path, file)
+            _given(c, out, items, homes.made(c, homes.along(c, path, file), c.link(path.to - 1)))
+        }
+        tree.Adds(path, _, _) => _path(c, out, e, path, file)
+        tree.Use(path) => { if homes.module(c, file, c.link(path.to - 1)) is other and other >= 0 { out.add!(c, tree.Span(span.to - c.word(c.link(path.to - 1)).len(), span.to), Module, -1, Whole(other)) } }
+        _ => ()
+    }
+}
+// A name that is no value: a module, or a type that is called or asked.
+_word := (c: &check.Checker, out: &var Facts, e: int, file: int, name: int) {
+    at := c.tree.nodes[e].span
+    found := { c.entry(file, name) is Some(it) => Some(it), c.entry(0, name) }
+    found is {
+        Some(check.Uses(other)) => out.add!(c, at, Module, -1, Whole(other))
+        Some(check.Kinds(d)) => out.add!(c, at, Type, -1, homes.known(c.types.declarations[d].node))
+        _ => {
+            if name == c.words.bits or name == c.words.raw { out.add!(c, at, Module, -1, Nowhere), return }
+            early := out.ups.early(c, e, name)
+            if early > 0 { out.add!(c, at, Local, -1, Node(early)) }
+        }
+    }
+}
+_member := (c: &check.Checker, out: &var Facts, at: tree.Span, m: int) {
+    one := c.types.members[m]
+    out.add!(c, at, Method, one.type, homes.known(out.ups.member(c, &one)))
+}
+// A field or a function of a value.
+_part := (c: &check.Checker, out: &var Facts, at: tree.Span, of: int, name: int, type: int) {
+    if homes.of_type(c, of, name) is Some(m) { _member(c, out, at, m), return }
+    if c.types.see(c.types.bare(of)) is types.Known(d, _) {
+        for node in homes.parts(c, c.types.declarations[d].node) {
+            if c.kind(node) is tree.Item(n, _) and n == name { out.add!(c, at, Field, type, Node(node)), return }
+        }
+    }
+    // A field of a tuple, or what a type is asked while compiling.
+    if type >= 0 { out.add!(c, at, Field, type, Nowhere) }
+}
+_capital := (c: &check.Checker, out: &var Facts, e: int, at: tree.Span, file: int, name: int) {
+    parameter := out.ups.parameter(c, e, name)
+    if parameter > 0 and file == c.tree.source.files[c.tree.source.file_at(at.from)].home { out.add!(c, at, TypeParameter, -1, Node(parameter)), return }
+    found := { c.entry(file, name) is Some(it) => Some(it), c.entry(0, name) }
+    found is {
+        Some(check.Kinds(d)) => { one := c.types.declarations[d], out.add!(c, at, { one.shape == types.Interface => Interface, Type }, -1, homes.known(one.node)) }
+        Some(check.Makes(d, number)) => out.add!(c, at, Variant, -1, homes.known(homes.variant(c, d, number)))
+        _ => {
+            early := out.ups.early(c, e, name)
+            if early > 0 { out.add!(c, at, TypeParameter, -1, Node(early)) }
+        }
+    }
+}
+// Modules, and at the end a type or a variant.
+_path := (c: &check.Checker, out: &var Facts, e: int, path: tree.Span, file: int) {
+    span := c.tree.nodes[e].span
+    var home := file
+    var from := span.from
+    for i in path.from..path.to {
+        at := c.tree.word(tree.Span(from, span.to), c.word(c.link(i)))
+        from = at.to
+        if i + 1 == path.to { _capital(c, out, e, at, home, c.link(i)), return }
+        home = homes.module(c, home, c.link(i))
+        if home < 0 { return }
+        out.add!(c, at, Module, -1, Whole(home))
+    }
+}
+// The names in front of what is given.
+_given := (c: &check.Checker, out: &var Facts, items: tree.Span, all: tree.Span) {
+    for i in items.from..items.to {
+        tree.Item(name, _) := c.kind(c.link(i)) else => continue
+        if name < 0 { continue }
+        for j in all.from..all.to {
+            what := c.kind(c.link(j)) is { tree.Parameter(n, _, _) and n == name => Parameter, tree.Item(n, _) and n == name => Field, _ => continue }
+            out.add!(c, homes.name(c, c.link(i)), what, -1, Node(c.link(j)))
+        }
+    }
+}

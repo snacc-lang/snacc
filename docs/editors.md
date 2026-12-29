@@ -1,6 +1,6 @@
 # Editors
 
-`snacc lsp` speaks the Language Server Protocol over its input and output. It shows what is wrong, offers what a refusal says to write instead, and lays a file out. It needs no settings: the program of a file is the closest directory above it with a `main.sn`, or the file alone.
+`snacc lsp` speaks the Language Server Protocol over its input and output. It shows what is wrong, offers what a refusal says to write instead, and lays a file out. It knows for each name what it is, where it comes from and where else it stands, gives it another name everywhere, and colors it. It needs no settings: the program of a file is the closest directory above it with a `main.sn`, or the file alone.
 
 ## Neovim
 From 0.11 on, in `init.lua`:
@@ -31,4 +31,4 @@ auto-format = true
 ```
 
 ## Others
-Start `snacc lsp` for files that end with `.sn`. What a program needs instead of an editor is `snacc check --json`: nothing and 0 when all is right, else one object and 1. With `--open` the input is a JSON object from paths to texts, which go before the files of the directory.
+Start `snacc lsp` for files that end with `.sn`. What a program needs instead of an editor is `snacc check --json`: nothing and 0 when all is right, else one object and 1. With `--open` the input is a JSON object from paths to texts, which go before the files of the directory. `snacc facts --json` says what each name stands for, one object a line, with the same options.
