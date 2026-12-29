@@ -4,7 +4,7 @@
 
 ```
 dot := (a: &List(f32), b: &List(f32)) -> f32 {
-    var sum: Simd(f32, 8) = Simd.all(0)
+    var sum: Simd(f32, 8) = Simd.repeat(0)
     var i := 0
     while i + 8 <= a.len() { sum = sum + Simd.from(a, i) * Simd.from(b, i), i = i + 8 }
     var out := sum.sum()
@@ -18,7 +18,7 @@ dot := (a: &List(f32), b: &List(f32)) -> f32 {
 | To make one | |
 |---|---|
 | `Simd([1, 2, 3, 4])` | from an `Array`, which `a.lanes` gives back |
-| `Simd.all(x)` | the same number in every lane |
+| `Simd.repeat(x)` | the same number in every lane |
 | `Simd.from(&xs, at)`, `a.put(&var xs, at)` | from the items of a list that begin at `at`, and back into one. Panics when they are not all in it |
 
 | To work with it | |

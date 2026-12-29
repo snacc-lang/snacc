@@ -8,6 +8,7 @@ use generate.lines
 use generate.owners
 use generate.sites
 use generate.values
+use std.maps
 use tree
 use types
 use watch
@@ -16,13 +17,17 @@ use watch
 _longest := 12
 // One that is written out as a whole has to be about as short as the call itself, which takes a move for every word that goes there and back.
 _short := 3
+// One that is only called at a single place costs nothing there but what is written once anyway.
+_alone := 60
 // Counting ends here, and this is never written out.
 _enough := 1000
 _never := 1000000
 
 short := (g: &var generate.Generator, e: int) -> bool {
     callee := calls.target(g, e)
-    why := against(g, callee, _allowed(g, callee))
+    // Only a name that is written stands at a place of its own: an operator does not say which function it calls.
+    alone := callee.function > 0 and _is_alone(g, callee.function)
+    why := { g.no_inline => Some(watch.Asked), against(g, callee, { alone => _alone, _allowed(g, callee) }) }
     if g.record.on() and (callee.function > 0 or _open(g, e)) {
         g.record.see!(e, g.writing, why is { None => watch.WrittenOut(callee.function), Some(reason) => watch.Called(callee.function, reason) })
     }
@@ -38,6 +43,28 @@ _allowed := (g: &var generate.Generator, callee: generate.Callee) -> int {
     }
     out := _short + { words > 1 => words, 0 }
     { out > _longest => _longest, out }
+}
+// Whether this function is asked for at one place only.
+_is_alone := (g: &generate.Generator, function: int) -> bool { g.asked.get(&function) == Some(1) }
+// How often each function of a file is asked for. Nothing hides the names of a file, so what is written is enough to know,
+// and it is the same for a library of which only a part was checked. Those of a type have names that many share, and nobody counts them.
+asked := (c: &check.Checker) -> maps.Map(int, int) {
+    var times := List.repeat(0, c.values.len())
+    var file := 0
+    files := &c.tree.source.files
+    for node in &c.tree.nodes {
+        at := node.span.from
+        if at < files[file].from or at >= files[file].to() { file = c.tree.source.file_at(at) }
+        meant := node.kind is {
+            tree.Name(name) => c.entry(files[file].home, name)
+            tree.Field(of, name) => { c.tree.nodes[of].kind is tree.Name(first) and c.entry(files[file].home, first) is Some(check.Uses(other)) => c.entry(other, name), None }
+            _ => None
+        }
+        if meant is Some(check.Defines(v)) { times[v] = times[v] + 1 }
+    }
+    var out: maps.Map(int, int) = maps.Map.new()
+    for v in 0..times.len() { _ = out.set!(c.values[v].body, times[v]) }
+    out
 }
 // Whether only the running program knows which function this call goes to.
 _open := (g: &var generate.Generator, e: int) -> bool {
@@ -57,7 +84,7 @@ against := (g: &var generate.Generator, callee: generate.Callee, most: int) -> O
     for f in g.inside { if f == function { return Some(watch.Around) } }
     heft := weight(g, function)
     heft >= _never => Some(watch.Branched)
-    heft >= _enough => Some(watch.Longer(_longest))
+    heft >= _enough => Some(watch.Longer(_alone))
     heft > most => Some(watch.Long(heft, most))
     parameters := parameters_of(g, function)
     for i in parameters.from..parameters.to {
@@ -129,8 +156,7 @@ _back := (g: &var generate.Generator, before: _Before) {
 }
 _bind := (g: &var generate.Generator, function: int, places: &List(int)) {
     parameters := parameters_of(g, function)
-    while g.frame.len() < g.c.locals.len() { g.frame.push!(generate.Slot(0)) }
-    for i in 0..parameters.len() { g.frame[g.c.types.at(parameters, i)] = generate.Slot(places[i]) }
+    for i in 0..parameters.len() { g.spots.set!(g.c.types.at(parameters, i), generate.Slot(places[i])) }
 }
 
 // An operator that a type brings, with where its two values stand.
@@ -140,7 +166,7 @@ operator := (g: &var generate.Generator, e: int, callee: generate.Callee, places
     if g.kind(callee.function) is tree.Function(_, _, body) { lines.block(g, body, g.owned.len()) }
     _back(g, before)
 }
-fits_here := (g: &var generate.Generator, callee: generate.Callee) -> bool { against(g, callee, _allowed(g, callee)) == None }
+fits_here := (g: &var generate.Generator, callee: generate.Callee) -> bool { not g.no_inline and against(g, callee, _allowed(g, callee)) == None }
 // Writes the function out where this call stands.
 emit_body := (g: &var generate.Generator, e: int) {
     callee := calls.target(g, e)
@@ -229,7 +255,7 @@ changes := (g: &generate.Generator, name: int) -> bool {
 // How many nodes a function has, or `_never` for one that needs a frame of its own.
 weight := (g: &var generate.Generator, function: int) -> int {
     if g.weights.get(&function) is Some(w) { return w }
-    w := g.kind(function) is { _ and g.early.hosts.has(&function) => _never, tree.Function(_, _, body) => heavy(g, body, _longest + 1), _ => _never }
+    w := g.kind(function) is { _ and g.early.hosts.has(&function) => _never, tree.Function(_, _, body) => heavy(g, body, _alone + 1), _ => _never }
     _ = g.weights.set!(function, w)
     w
 }
@@ -246,6 +272,9 @@ heavy := (g: &generate.Generator, e: int, left: int) -> int {
         // What `raw` and `bits` do is an instruction, or nothing at all.
         tree.Call(of, items) and (g.c.facts[of] is check.IsNative(_) or g.c.facts[e] is check.Converts) => several(g, items, left)
         tree.Call(of, items) => 1 + heavy(g, of, left - 1) + several(g, items, left - 1)
+        tree.If(cond, body, 0) => 1 + both(g, cond, body, left - 1)
+        tree.If(cond, body, other) => 1 + both(g, cond, body, left - 1) + heavy(g, other, left - 1)
+        tree.Define(_, _, value, 0) => 1 + heavy(g, value, left - 1)
         tree.Fits(value, _) => 3 + heavy(g, value, left - 3)
         _ => _never
     }
