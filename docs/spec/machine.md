@@ -56,3 +56,14 @@ main := () { }
 The compiler writes programs for Linux on two machines, `x86_64-linux` and `aarch64-linux`. Each has a directory of the compiler, `x86/` and `arm/`, that gives its instructions by their bytes. Nothing in the language depends on it: a program means the same on every target.
 
 `snacc build --target aarch64-linux` makes a program for the other machine, and any `snacc` can make both. Without `--target` it is the machine that the compiler itself runs on.
+
+`--level` lets a program use what newer CPUs have. The default is what every CPU of the target has.
+
+| Target | Level | What it adds |
+|---|---|---|
+| `x86_64-linux` | `v1` | the default |
+| | `v2` | SSE4.2, POPCNT |
+| | `v3` | AVX2, BMI2: `Simd` works on 32 bytes at once |
+| `aarch64-linux` | `v8` | the only one |
+
+The levels are those of the x86-64 psABI. The result is the same at every level, to the last bit. So a multiplication and an addition never become one FMA, which rounds once instead of twice. A program asks the CPU at start, and ends with the code 101 and `machine.level` when the CPU lacks something of its level.

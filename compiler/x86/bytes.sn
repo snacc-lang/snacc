@@ -1,5 +1,8 @@
+use machine
 use machine.body
 use machine.seats
+use target
+use x86.levels
 
 // How instructions are written.
 
@@ -28,11 +31,18 @@ fits_byte := (n: int) -> bool { n >= -128 and n <= 127 }
 _group_wide := 0x81
 _group_small := 0x83
 
+// An SSE or AVX instruction. `quad` is REX.W or VEX.W, and `size` 16 or 32 bytes; a scalar has 16.
+Vector := (prefix: int, opcode: int, quad: bool = False, size: int = 16)
+
 body.Body {
     all! := (&var self, all: List(int)) { for n in all { self.byte!(n) } }
 
-    // Two bytes when the code is above 255: then it has 0F in front.
-    code! := (&var self, code: int) { if code > 255 { self.byte!(0x0F) }, self.byte!(code) }
+    // 0x1xx is the 0F map, 0x2xx 0F 38, 0x3xx 0F 3A.
+    code! := (&var self, code: int) {
+        if code > 255 { self.byte!(0x0F) }
+        if code >= 0x200 { self.byte!({ code < 0x300 => 0x38, 0x3A }) }
+        self.byte!(code)
+    }
     _prefix! := (&var self, wide: bool, must: bool, register: int, index: int, base: int) {
         n := { wide => 0x48, 0x40 } + { register > 7 => 4, 0 } + { index > 7 => 2, 0 } + { base > 7 => 1, 0 }
         if n != 0x40 or must { self.byte!(n) }
@@ -72,14 +82,39 @@ body.Body {
     }
 
     // Between a word and a register for floats, and between that and memory, where a float has 4 bytes or 8.
-    real_from! := (&var self, to: int, from: int) { self.byte!(0x66), self.two!(0x16E, to, from) }
-    word_from! := (&var self, to: int, from: int) { self.byte!(0x66), self.two!(0x17E, from, to) }
-    load_real! := (&var self, to: int, p: &body.Place, size: int) { if size == 8 { self.byte!(0xF3), self.at_plain!(0x17E, to, p) } else { self.byte!(0x66), self.at_plain!(0x16E, to, p) } }
-    store_real! := (&var self, p: &body.Place, from: int, size: int) { self.byte!(0x66), self.at_plain!({ size == 8 => 0x1D6, 0x17E }, from, p) }
+    real_from! := (&var self, to: int, from: int) { self.vector!(Vector(0x66, 0x16E, quad = True), to, -1, from) }
+    word_from! := (&var self, to: int, from: int) { self.vector!(Vector(0x66, 0x17E, quad = True), from, -1, to) }
+    load_real! := (&var self, to: int, p: &body.Place, size: int) { self.vector_at!({ size == 8 => Vector(0xF3, 0x17E), Vector(0x66, 0x16E) }, to, -1, p) }
+    store_real! := (&var self, p: &body.Place, from: int, size: int) { self.vector_at!(Vector(0x66, { size == 8 => 0x1D6, 0x17E }), from, -1, p) }
 
-    // All 16 bytes.
-    load_wide! := (&var self, to: int, p: &body.Place) { self.at_plain!(0x110, to, p) }
-    store_wide! := (&var self, p: &body.Place, from: int) { self.at_plain!(0x111, from, p) }
+    copy_wide! := (&var self, to: int, from: int, size: int) { if to != from { self.vector!(Vector(0, 0x128, size = size), to, -1, from) } }
+    load_wide! := (&var self, to: int, p: &body.Place, size: int) { self.vector_at!(Vector(0, 0x110, size = size), to, -1, p) }
+    store_wide! := (&var self, p: &body.Place, from: int, size: int) { self.vector_at!(Vector(0, 0x111, size = size), from, -1, p) }
+
+    // With AVX everything is VEX encoded, so there is never a transition penalty and no need for vzeroupper.
+    vex := (&self) -> bool { self.level >= levels.v3 }
+    // `first` is the first source, or -1 for an instruction with one. Without VEX it has to be `to`.
+    vector! := (&var self, of: Vector, to: int, first: int, from: int) { self._vector!(&of, to, first, 0, from), self.byte!(0xC0 + (to % 8) * 8 + from % 8) }
+    vector_at! := (&var self, of: Vector, to: int, first: int, p: &body.Place) { self._vector!(&of, to, first, p.index, p.base), self._place!(to, p) }
+    _vector! := (&var self, of: &Vector, to: int, first: int, index: int, base: int) {
+        if not self.vex() {
+            if (first >= 0 and first != to) or of.size > 16 { panic("SSE has no such instruction") }
+            if of.prefix > 0 { self.byte!(of.prefix) }
+            self._prefix!(of.quad, False, to, index, base)
+            self.code!(of.opcode)
+            return
+        }
+        // R, X, B and vvvv are inverted.
+        high := { to > 7 => 0, 0x80 }
+        prefix := of.prefix is { 0x66 => 1, 0xF3 => 2, 0xF2 => 3, _ => 0 }
+        last := (15 - { first < 0 => 0, first }) * 8 + { of.size > 16 => 4, 0 } + prefix
+        if of.opcode < 0x200 and index <= 7 and base <= 7 and not of.quad { self.byte!(0xC5), self.byte!(high + last) } else {
+            self.byte!(0xC4)
+            self.byte!(high + { index > 7 => 0, 0x40 } + { base > 7 => 0, 0x20 } + of.opcode / 0x100)
+            self.byte!({ of.quad => 0x80, 0 } + last)
+        }
+        self.byte!(of.opcode)
+    }
 
     copy! := (&var self, to: int, from: int) { if to != from { self.two!(0x8B, to, from) } }
     number! := (&var self, to: int, n: int) {
@@ -111,4 +146,28 @@ body.Body {
     }
     push! := (&var self, r: int) { self._prefix!(False, False, 0, 0, r), self.byte!(0x50 + r % 8) }
     pop! := (&var self, r: int) { self._prefix!(False, False, 0, 0, r), self.byte!(0x58 + r % 8) }
+}
+
+// What stands here is what the GNU assembler writes for the instruction of each line.
+_written := (level: int, write: (&var body.Body) -> ()) -> List(int) {
+    var out := body.Body.new(&machine.Code.new(target.X86, level))
+    write(&var out)
+    var all: List(int) = []
+    for one in &out.bytes { all.push!(one) }
+    all
+}
+_row := body.Place(3, 9, 4, 0)
+test "SSE encoding" {
+    // pmulld xmm10, [rbx + r9 * 4]; pcmpgtq xmm1, xmm9
+    _written(levels.v2, (b) { b.vector_at!(Vector(0x66, 0x240), 10, 10, &_row), b.vector!(Vector(0x66, 0x237), 1, 1, 9) }) == [0x66, 0x46, 0x0F, 0x38, 0x40, 0x14, 0x8B, 0x66, 0x41, 0x0F, 0x38, 0x37, 0xC9]
+}
+test "VEX encoding" {
+    // vaddps ymm1, ymm2, ymm3; vpaddd xmm12, xmm8, xmm9
+    _written(levels.v3, (b) { b.vector!(Vector(0, 0x158, size = 32), 1, 2, 3), b.vector!(Vector(0x66, 0x1FE), 12, 8, 9) }) == [0xC5, 0xEC, 0x58, 0xCB, 0xC4, 0x41, 0x39, 0xFE, 0xE1]
+    // vpmulld ymm10, ymm2, [rbx + r9 * 4]; vmovups ymm15, [rbp + 8]
+    _written(levels.v3, (b) { b.vector_at!(Vector(0x66, 0x240, size = 32), 10, 2, &_row), b.load_wide!(15, &body.Place(frame, -1, 1, 8), 32) }) == [0xC4, 0x22, 0x6D, 0x40, 0x14, 0x8B, 0xC5, 0x7C, 0x10, 0x7D, 0x08]
+    // vmovq xmm6, r11; vmovq rax, xmm9; vcvtsi2sd xmm3, xmm3, r11
+    _written(levels.v3, (b) { b.real_from!(6, 11), b.word_from!(0, 9), b.vector!(Vector(0xF2, 0x12A, quad = True), 3, 3, 11) }) == [0xC4, 0xC1, 0xF9, 0x6E, 0xF3, 0xC4, 0x61, 0xF9, 0x7E, 0xC8, 0xC4, 0xC1, 0xE3, 0x2A, 0xDB]
+    // vsqrtps ymm5, ymm4; vucomisd xmm9, xmm1; vinsertf128 ymm3, ymm2, xmm9, without its number
+    _written(levels.v3, (b) { b.vector!(Vector(0, 0x151, size = 32), 5, -1, 4), b.vector!(Vector(0x66, 0x12E), 9, -1, 1), b.vector!(Vector(0x66, 0x318, size = 32), 3, 2, 9) }) == [0xC5, 0xFC, 0x51, 0xEC, 0xC5, 0x79, 0x2E, 0xC9, 0xC4, 0xC3, 0x6D, 0x18, 0xD9]
 }

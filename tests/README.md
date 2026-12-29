@@ -6,13 +6,15 @@
 |---|---|
 | `snacc run tests matches` | only what has that word in its name |
 | `snacc run tests --accept` | everything, and takes what refusals say now into `suite/said.txt` |
+| `snacc run tests --level v3` | everything, with every program built for that CPU level |
 
 Programs run with a runtime that checks sizes, spoils memory that was given back and never uses it again, and counts what is still alive (`guard.txt`). One that is written by hand is made twice, as always and with `--no-inline`. Of those that the suite makes itself, every other one is made with `--no-inline`. The compiler checks its own middle form after every pass while it does that (`--verify`). So a leak, a wrong free and a use after free are all found, in every case. The suite starts as many copies of itself as there are cores, or `--jobs N`, and each judges its share. A program gets 1 GB and 5 s, and a copy gives up after 25 wrong things.
 
 - `suite/*.test` are written by hand, one file per part of the spec. `misses.test` holds what broken compilers showed that nobody was watching.
 - `families/` makes the cases that are too many to write. A family works out every answer itself and never asks the compiler that is judged.
 - `whole/` and `whole.sn` are checks that no single case shows, like the compiler compiling itself.
-- `whole/grammar.sn` needs `tree-sitter` (`cargo binstall tree-sitter-cli`), the only thing here that does not come with snacc.
+- `whole/grammar.sn` needs `tree-sitter` (`cargo binstall tree-sitter-cli`).
+- `levels.sn` builds the cases of `lanes.test` for every level that this CPU has, and runs programs on emulated CPUs that lack their level. It needs `qemu-x86_64`.
 - `spec.sn` tries every example of the spec.
 - `rules.sn` has the rules of `docs/conventions.md` that a program can check, each with a page that breaks it.
 - `suite/said.txt` holds what each refusal says, word for word.

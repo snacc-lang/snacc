@@ -12,7 +12,7 @@ A PATH is a directory with a `main.sn`, a file, or `-` for the input. Without on
 | `snacc run PATH` | make a program and start it. What stands behind the path goes to the program |
 | `snacc check PATH` | hear what is wrong, and what nobody uses. `--fix` first writes what the messages say to try, wherever there is only one way |
 | `snacc test PATH` | run the tests. `--only NAME` takes those with this in their name |
-| `snacc build PATH` | make a program that can be started. `--out FILE` says where, `--target` for which machine, `--tests` makes the program that runs the tests, `--symbols` keeps the names for `perf` and `gdb` |
+| `snacc build PATH` | make a program that can be started. `--out FILE` says where, `--target` for which machine, `--level v3` that it may use AVX2, `--tests` makes the program that runs the tests, `--symbols` keeps the names for `perf` and `gdb` |
 | `snacc format PATH` | give every file the one layout. `--check` only says which files have another one |
 | `snacc doc NAME` | read what the library says about a module, a type or a function. `--of PATH` asks a program or a package instead |
 

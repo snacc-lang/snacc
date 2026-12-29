@@ -3,6 +3,7 @@ use lanes
 use machine.seats
 use x86.bytes
 use x86.filling
+use x86.levels
 
 // Work on lanes. As with floats, two registers help within one operation.
 _first := 0
@@ -12,6 +13,12 @@ _second := 1
 _Code := (front: int, number: int, behind: int, turned: bool)
 _wide := 0x66
 
+// Opcodes by lane size, 1, 2, 4 and 8 bytes, or 0 for none.
+_row := (work: lanes.Work, size: int, all: Array(int, 4)) -> Option(_Code) {
+    number := all[{ size == 8 => 3, size / 2 }]
+    number == 0 => None
+    Some(_Code(_wide, 0x100 + number, -1, work == lanes.Less))
+}
 // The instruction for this work, if there is one: what every x86 with 64 bits has.
 _find := (n: int) -> Option(_Code) {
     (work, kind) := (lanes.work(n), lanes.kind(n))
@@ -35,12 +42,7 @@ _find := (n: int) -> Option(_Code) {
             _ => None
         }
     }
-    // By how many bytes a lane has: 1, 2, 4 and 8.
-    row := (all: Array(int, 4)) -> Option(_Code) {
-        number := all[{ kind.size == 8 => 3, kind.size / 2 }]
-        number == 0 => None
-        Some(_Code(_wide, 0x100 + number, -1, work == lanes.Less))
-    }
+    row := (all: Array(int, 4)) -> Option(_Code) { _row(work, kind.size, all) }
     work is {
         lanes.Add => row([0xFC, 0xFD, 0xFE, 0xD4])
         lanes.Subtract => row([0xF8, 0xF9, 0xFA, 0xFB])
@@ -58,64 +60,128 @@ _find := (n: int) -> Option(_Code) {
         _ => None
     }
 }
-has := (n: int) -> bool { _find(n) is Some(_) }
+// SSE4.1 and SSE4.2.
+_sse4 := (n: int) -> Option(_Code) {
+    (work, kind) := (lanes.work(n), lanes.kind(n))
+    if kind.real { return None }
+    row := (all: Array(int, 4)) -> Option(_Code) { _row(work, kind.size, all) }
+    work is {
+        lanes.Multiply => row([0, 0, 0x140, 0])
+        lanes.Same => row([0, 0, 0, 0x129])
+        lanes.Less and kind.signed => row([0, 0, 0, 0x137])
+        lanes.Least => { kind.signed => row([0x138, 0, 0x139, 0]), row([0, 0x13A, 0x13B, 0]) }
+        lanes.Most => { kind.signed => row([0x13C, 0, 0x13D, 0]), row([0, 0x13E, 0x13F, 0]) }
+        _ => None
+    }
+}
+_opcode := (level: int, n: int) -> Option(_Code) {
+    _find(n) is Some(code) => Some(code)
+    level >= levels.v2 => _sse4(n)
+    None
+}
+// AVX2 has all of it for 32 bytes.
+has := (level: int, n: int, size: int) -> bool { (size <= 16 or level >= levels.v3) and _opcode(level, n) is Some(_) }
 
-_low_join := 0x16C
-_high_join := 0x16D
-_do := (w: &var seats.Work, front: int, code: int, x: int, y: int) { if front > 0 { w.body.byte!(front) }, w.body.halves!(code, x, y, False) }
-_put := (w: &var seats.Work, v: int, from: int) { w.settle!(w.homes.homes[v], seats.Wide(from)) }
+_punpcklqdq := 0x16C
+_punpckhqdq := 0x16D
+_vinsertf128 := 0x318
+_vextractf128 := 0x319
+_do := (w: &var seats.Work, code: int, to: int, x: int, y: int) { w.body.vector!(bytes.Vector(_wide, code), to, x, y) }
+// The register that has the value, which comes into the spare one when it is in none.
+_held := (w: &var seats.Work, seat: &seats.Seat, spare: int) -> int {
+    seat is {
+        seats.Wide(x, _) | seats.Real(x) => x
+        seats.Span(_, _) => { w.fill_wide!(spare, seat), spare }
+        _ => { w.fill_real!(spare, seat), spare }
+    }
+}
 
 operation := (w: &var seats.Work, v: int) {
     op := w.f.ops[v]
-    to := { w.home(v) is seats.Wide(x) => x, _first }
+    home := w.homes.homes[v]
+    to := { w.home(v) is seats.Wide(x, _) => x, _first }
     op.what is {
         form.Join => {
             (low, high) := (w.seat!(op.a), w.seat!(op.b))
-            // The second word first, since the first goes where the result does.
-            if high is seats.Is(0) { w.fill_word!(to, low) } else if low == high { w.fill_real!(to, low), _do(w, _wide, _low_join, to, to) } else {
-                w.fill_real!(_second, high)
-                w.fill_real!(to, low)
-                _do(w, _wide, _low_join, to, _second)
-            }
-            _put(w, v, to)
+            if op.c > 16 { _join_halves(w, to, low, high) } else { _join_words(w, to, low, high) }
+            w.settle!(home, seats.Wide(to, op.c))
         }
-        form.Low => { from := w.seat!(op.a), w.settle!(w.homes.homes[v], from.low()) }
+        form.Low => { from := w.seat!(op.a), w.settle!(home, from.low()) }
         form.Upper => {
             from := w.seat!(op.a)
             from is {
-                seats.Wide(x) => {
-                    w.fill_wide!(_second, from)
-                    _do(w, _wide, _high_join, _second, x)
-                    w.settle!(w.homes.homes[v], seats.Real(_second))
+                seats.Wide(x, 32) => {
+                    out := { w.home(v) is seats.Wide(y, _) => y, _second }
+                    w.body.vector!(bytes.Vector(_wide, _vextractf128, size = 32), x, -1, out)
+                    w.body.byte!(1)
+                    w.settle!(home, seats.Wide(out, 16))
                 }
-                _ => w.settle!(w.homes.homes[v], from.high())
+                seats.Wide(x, _) => {
+                    if w.body.vex() { _do(w, _punpckhqdq, _second, x, x) } else { w.fill_wide!(_second, from), _do(w, _punpckhqdq, _second, _second, x) }
+                    w.settle!(home, seats.Real(_second))
+                }
+                _ => w.settle!(home, from.high())
             }
         }
-        form.LoadLanes => { p := w.place!(op.a, op.n), w.body.load_wide!(to, p), _put(w, v, to) }
+        form.LoadLanes => { p := w.place!(op.a, op.n), w.body.load_wide!(to, p, op.c), w.settle!(home, seats.Wide(to, op.c)) }
         form.StoreLanes => {
             from := w.seat!(op.b)
-            x := { from is seats.Wide(x) => x, _first }
-            w.fill_wide!(x, from)
+            x := _held(w, from, _first)
             p := w.place!(op.a, op.n)
-            w.body.store_wide!(p, x)
+            w.body.store_wide!(p, x, op.c)
         }
-        _ => _work(w, v, op, to)
+        _ => { _work(w, op, to), w.settle!(home, seats.Wide(to, op.c)) }
     }
 }
-_work := (w: &var seats.Work, v: int, op: &form.Op, to: int) {
-    Some(code) := _find(op.n) else => panic("no instruction for this work on lanes")
+_join_words := (w: &var seats.Work, to: int, low: &seats.Seat, high: &seats.Seat) {
+    if high is seats.Is(0) { w.fill_word!(to, low), return }
+    if low == high { x := _held(w, low, to), if w.body.vex() { _do(w, _punpcklqdq, to, x, x) } else { w.fill_real!(to, seats.Real(x)), _do(w, _punpcklqdq, to, to, to) }, return }
+    if w.body.vex() {
+        (x, y) := (_held(w, low, _first), _held(w, high, _second))
+        _do(w, _punpcklqdq, to, x, y)
+        return
+    }
+    // The second word first, since the first goes where the result does.
+    w.fill_real!(_second, high)
+    w.fill_real!(to, low)
+    _do(w, _punpcklqdq, to, to, _second)
+}
+_join_halves := (w: &var seats.Work, to: int, low: &seats.Seat, high: &seats.Seat) {
+    x := _held(w, low, _first)
+    how := bytes.Vector(_wide, _vinsertf128, size = 32)
+    high is {
+        seats.Span(p, _) => w.body.vector_at!(how, to, x, p)
+        _ => { y := _held(w, high, _second), w.body.vector!(how, to, x, y) }
+    }
+    w.body.byte!(1)
+}
+_work := (w: &var seats.Work, op: &form.Op, to: int) {
+    Some(code) := _opcode(w.body.level, op.n) else => panic("no instruction for this work on lanes")
+    how := bytes.Vector(code.front, code.number, size = op.c)
     (a, b) := { code.turned => (op.b, op.a), (op.a, op.b) }
     (one, other) := (w.seat!(a), w.seat!(b))
+    if lanes.work(op.n) == lanes.Root {
+        x := _held(w, one, _first)
+        w.body.vector!(how, to, -1, x)
+        return
+    }
+    if w.body.vex() {
+        x := _held(w, one, _first)
+        other is {
+            seats.Span(p, _) => w.body.vector_at!(how, to, x, p)
+            _ => { y := _held(w, other, _second), w.body.vector!(how, to, x, y) }
+        }
+        if code.behind >= 0 { w.body.byte!(code.behind) }
+        return
+    }
     // The first is worked on where the result goes, unless the second stands there.
-    crossed := other == seats.Wide(to) and one != other
+    crossed := other == seats.Wide(to, op.c) and one != other
     turns := crossed and lanes.work(op.n).turns()
     (first, second) := { turns => (other, one), (one, other) }
     x := { crossed and not turns => _first, to }
     w.fill_wide!(x, first)
-    y := { second is seats.Wide(y) => y, _second }
-    w.fill_wide!(y, second)
-    _do(w, code.front, code.number, x, y)
+    y := _held(w, second, _second)
+    w.body.vector!(how, x, x, y)
     if code.behind >= 0 { w.body.byte!(code.behind) }
-    w.fill_wide!(to, seats.Wide(x))
-    _put(w, v, to)
+    w.fill_wide!(to, seats.Wide(x, op.c))
 }

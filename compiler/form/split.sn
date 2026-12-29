@@ -1,18 +1,34 @@
 use form
 use form.build
 use lanes
+use std.lists
+use step
 
 // Work on lanes, for a machine that may not have it. What it does not do in one instruction is made of what it does, and in the end each lane is
 // worked on as a number of its own. So a machine without any still does all of it, and so does the compiler while it compiles.
-Pair := (low: int, high: int)
+// The words of a value, two or four, the first one first.
+Row := List(int)
 
-work := (b: &var build.Builder, n: int, x: Pair, y: Pair) -> Pair {
-    has := b.has
+work := (b: &var build.Builder, n: int, x: &Row, y: &Row) -> Row {
+    size := x.len() * step.word
+    known := b.has
+    has := (code: int) -> bool { known(code, size) }
     if has(n) {
-        one := b.f.add!(form.Join, x.low, x.high, 0, 0)
-        other := b.f.add!(form.Join, y.low, y.high, 0, 0)
-        out := b.f.add!(form.Lanes, one, other, 0, n)
-        return Pair(b.f.add!(form.Low, out, 0, 0, 0), b.f.add!(form.Upper, out, 0, 0, 0))
+        one := _join(b, x, 0, x.len())
+        // How far to shift stands in the first word for all.
+        other := _join(b, y, 0, { lanes.work(n).shifts() => _least, y.len() })
+        made := b.f.add!(form.Lanes, one, other, size, n)
+        var out: Row = []
+        _split(b, made, size, &var out)
+        return out
+    }
+    // Where there is no work of this size at all, each half is done on its own.
+    if x.len() > _least and not has(lanes.code(lanes.Both, lanes.plain(8))) {
+        half := x.len() / 2
+        high := work(b, n, &x.slice(half, x.len()), &{ lanes.work(n).shifts() => y.slice(0, half), y.slice(half, y.len()) })
+        var out := work(b, n, &x.slice(0, half), &y.slice(0, half))
+        out.extend!(&high)
+        return out
     }
     (what, kind, type) := (lanes.work(n), lanes.kind(n), lanes.type(n))
     signed := { kind.real => type, lanes.signed(kind.size) }
@@ -26,40 +42,83 @@ work := (b: &var build.Builder, n: int, x: Pair, y: Pair) -> Pair {
         lanes.Less and compares and not kind.real => {
             top := lanes.spread(bits.shift_left(1, kind.bits() - 1), kind.size)
             (one, other) := (_with(b, lanes.Differ, x, top), _with(b, lanes.Differ, y, top))
-            work(b, lanes.code(lanes.Less, signed), one, other)
+            work(b, lanes.code(lanes.Less, signed), &one, &other)
         }
-        lanes.AtMost and compares and not kind.real => { more := work(b, lanes.code(lanes.Less, type), y, x), _with(b, lanes.Differ, more, -1) }
+        // What is no more than the other is the lower one of both.
+        lanes.AtMost and not kind.real and has(lanes.code(lanes.Least, type)) and has(lanes.code(lanes.Same, type)) => { low := work(b, lanes.code(lanes.Least, type), x, y), work(b, lanes.code(lanes.Same, type), &low, x) }
+        lanes.AtMost and compares and not kind.real => { more := work(b, lanes.code(lanes.Less, type), y, x), _with(b, lanes.Differ, &more, -1) }
         lanes.Least | lanes.Most and compares => {
             when := { what == lanes.Least => work(b, lanes.code(lanes.Less, type), x, y), work(b, lanes.code(lanes.Less, type), y, x) }
             both := work(b, lanes.code(lanes.Differ, word), x, y)
-            some := work(b, lanes.code(lanes.Both, word), both, when)
-            work(b, lanes.code(lanes.Differ, word), y, some)
+            some := work(b, lanes.code(lanes.Both, word), &both, &when)
+            work(b, lanes.code(lanes.Differ, word), y, &some)
         }
         lanes.Multiply and kind.size == 4 and not kind.real and has(lanes.code(lanes.Evens, word)) => {
             half := 32
             low := bits.shift_right(-1, half)
             evens := work(b, lanes.code(lanes.Evens, word), x, y)
             (one, other) := (_shift(b, lanes.ShiftRight, x, half), _shift(b, lanes.ShiftRight, y, half))
-            odds := work(b, lanes.code(lanes.Evens, word), one, other)
-            (first, second) := (_with(b, lanes.Both, evens, low), _shift(b, lanes.ShiftLeft, odds, half))
-            work(b, lanes.code(lanes.Either, word), first, second)
+            odds := work(b, lanes.code(lanes.Evens, word), &one, &other)
+            (first, second) := (_with(b, lanes.Both, &evens, low), _shift(b, lanes.ShiftLeft, &odds, half))
+            work(b, lanes.code(lanes.Either, word), &first, &second)
+        }
+        // The lower halves of both, and each lower one with the upper one of the other, which counts for the upper half only.
+        lanes.Multiply and kind.size == 8 and not kind.real and has(lanes.code(lanes.Evens, word)) => {
+            half := 32
+            (one, other) := (_shift(b, lanes.ShiftRight, x, half), _shift(b, lanes.ShiftRight, y, half))
+            (first, second) := (work(b, lanes.code(lanes.Evens, word), &one, y), work(b, lanes.code(lanes.Evens, word), x, &other))
+            upper := work(b, lanes.code(lanes.Add, word), &first, &second)
+            (low, high) := (work(b, lanes.code(lanes.Evens, word), x, y), _shift(b, lanes.ShiftLeft, &upper, half))
+            work(b, lanes.code(lanes.Add, word), &low, &high)
+        }
+        // Two bytes at once, first for the lower one of them and then for the upper one.
+        lanes.Multiply and kind.size == 1 and has(lanes.code(lanes.Multiply, lanes.plain(2))) => {
+            twice := lanes.plain(2)
+            (one, other) := (_shift_lanes(b, lanes.ShiftRight, twice, x, 8), _shift_lanes(b, lanes.ShiftRight, twice, y, 8))
+            (evens, odds) := (work(b, lanes.code(lanes.Multiply, twice), x, y), work(b, lanes.code(lanes.Multiply, twice), &one, &other))
+            (first, second) := (_with(b, lanes.Both, &evens, lanes.spread(0xFF, 2)), _shift_lanes(b, lanes.ShiftLeft, twice, &odds, 8))
+            work(b, lanes.code(lanes.Either, word), &first, &second)
+        }
+        // Two bytes at once too, without the bits that would go from one into the other.
+        lanes.ShiftLeft | lanes.ShiftRight and kind.size == 1 and has(lanes.code(what, lanes.plain(2))) => {
+            whole := b.number!(0xFF)
+            kept := { what == lanes.ShiftLeft => b.f.add!(form.ShiftRight, whole, y[0], 0, 0), { moved := b.f.add!(form.ShiftLeft, whole, y[0], 0, 0), b.f.add!(form.Both, moved, whole, 0, 0) } }
+            every := b.number!(lanes.ones(1))
+            mask := b.f.add!(form.Multiply, kept, every, 0, 0)
+            stays := work(b, lanes.code(lanes.Both, word), x, &List.repeat(mask, x.len()))
+            work(b, lanes.code(what, lanes.plain(2)), &stays, y)
         }
         _ => {
-            // How far to shift stands in the first word for all.
-            high := { what.shifts() => y.low, y.high }
-            Pair(_each(b, what, kind, x.low, y.low), _each(b, what, kind, x.high, high))
+            var out: Row = []
+            for i in 0..x.len() { out.push!(_each(b, what, kind, x[i], y[{ what.shifts() => 0, i }])) }
+            out
         }
     }
 }
-_words := (b: &var build.Builder, what: form.What, x: Pair, y: Pair) -> Pair { Pair(b.f.add!(what, x.low, y.low, 0, 0), b.f.add!(what, x.high, y.high, 0, 0)) }
-_with := (b: &var build.Builder, what: lanes.Work, x: Pair, word: int) -> Pair {
-    v := b.number!(word)
-    work(b, lanes.code(what, lanes.plain(8)), x, Pair(v, v))
+_least := 2
+// From words to one value, and back.
+_join := (b: &var build.Builder, x: &Row, from: int, to: int) -> int {
+    to - from == 1 => x[from]
+    half := (from + to) / 2
+    (low, high) := (_join(b, x, from, half), _join(b, x, half, to))
+    b.f.add!(form.Join, low, high, (to - from) * step.word, 0)
 }
-_shift := (b: &var build.Builder, what: lanes.Work, x: Pair, far: int) -> Pair {
+_split := (b: &var build.Builder, v: int, size: int, out: &var Row) {
+    if size == step.word { out.push!(v), return }
+    for what in [form.Low, form.Upper] { one := b.f.add!(what, v, 0, size / 2, 0), _split(b, one, size / 2, out) }
+}
+_words := (b: &var build.Builder, what: form.What, x: &Row, y: &Row) -> Row { var out: Row = [], for i in 0..x.len() { out.push!(b.f.add!(what, x[i], y[i], 0, 0)) }, out }
+_with := (b: &var build.Builder, what: lanes.Work, x: &Row, word: int) -> Row {
+    v := b.number!(word)
+    work(b, lanes.code(what, lanes.plain(8)), x, &List.repeat(v, x.len()))
+}
+_shift := (b: &var build.Builder, what: lanes.Work, x: &Row, far: int) -> Row { _shift_lanes(b, what, lanes.plain(8), x, far) }
+_shift_lanes := (b: &var build.Builder, what: lanes.Work, type: int, x: &Row, far: int) -> Row {
     v := b.number!(far)
     none := b.number!(0)
-    work(b, lanes.code(what, lanes.plain(8)), x, Pair(v, none))
+    var by := List.repeat(none, x.len())
+    by[0] = v
+    work(b, lanes.code(what, type), x, &by)
 }
 // The lanes of one word, each on its own.
 _each := (b: &var build.Builder, what: lanes.Work, kind: &lanes.Kind, x: int, y: int) -> int {
