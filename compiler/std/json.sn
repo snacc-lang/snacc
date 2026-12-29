@@ -1,4 +1,5 @@
 use std._json
+use std._members
 use std.maps
 use std.strings
 
@@ -138,26 +139,17 @@ _read(T) := (from: &var _json.Reader) -> Result(T, _json.Fault) {
     }
     if @(T.variants.len() == 0) { @panic("JSON has no {T.name}") }
     several := @(T.variants.len() > 1)
-    // Which variant it is: a string for one without fields, and else an object with one member.
-    var tag := ""
-    var inside := False
-    _ = from.peek!()
-    at := from.at
-    if several {
-        inside = from.peek!() == '\{'
-        if inside { from.open!('\{', "")? } else if from.peek!() != '"' { return Err(from.expected("one of {_names(&@{ var all: List(str) = [], for v in @T.variants { all.push!(_called(v.attr(), v.name)) }, all })}")) }
-        tag = { inside => from.key!()?, from.string!()? }
-    }
+    names := @{ var all: List(str) = [], for v in @T.variants { all.push!(_called(v.attr(), v.name)) }, all }
+    tag := { several => _tag(from, &names)?, _Tag("", from.at, False) }
     for v in @T.variants {
         name := @_called(v.attr(), v.name)
-        if several and tag != name { continue }
+        if several and tag.name != name { continue }
         bare := @(v.fields.len() == 0)
-        if several and not inside and not bare { return Err(_json.Fault.new(at, _json.Expected("an object with the fields of {name}", "its name"))) }
-        if bare and inside { return Err(_json.Fault.new(at, _json.Expected("\"{name}\" alone, since it has no fields", "an object"))) }
+        if several and tag.inside == bare { return Err(tag.other()) }
         if bare and not several and not from.word!("null") { return Err(from.expected("null")) }
         named := @{ var named := False, for f in @v.fields { named = f.name != "" }, named }
         alone := @(v.fields.len() == 1) and not named
-        var members := _Members([], [], -1, False)
+        var members := _members.Members([], [], -1, False)
         if named { from.open!('\{', "an object")? } else if not alone and not bare { from.open!('[', "a list")? }
         start := from.at
         var number := 0
@@ -166,18 +158,37 @@ _read(T) := (from: &var _json.Reader) -> Result(T, _json.Fault) {
             key := @_called(f.attr(), f.name)
             members.find!(from, key)? => _member(from, &var members, key)?
             f.default() is Some(other) => other
-            _none() is { Some(none) => none, None => return Err(_json.Fault.new(start - 1, _json.Missing(key))) }
+            _none() is { Some(none) => none, None => return Err(_missing(start, key)) }
         })
         if named {
             skips := T.attr() is Some(Ignored) or v.attr() is Some(Ignored)
             members.finish!(from, skips)?
         } else if not alone and not bare and from.more!(number == 0, ']')? { return Err(from.expected("{number} items")) }
-        if inside { from.close!('\}', "`\}`, since a variant is one member")? }
+        if several and not bare { from.close!('\}', "`\}`, since a variant is one member")? }
         return Ok(value)
     }
-    all := @{ var all: List(str) = [], for v in @T.variants { all.push!(_called(v.attr(), v.name)) }, all }
-    Err(_json.Fault.new(at, _json.Unknown(tag, tag.nearest(&all))))
+    Err(_json.Fault.new(tag.at, _json.Unknown(tag.name, tag.name.nearest(&names))))
 }
+// Which variant it is and where that is said: a string for one without fields, and else an object with one member.
+_Tag := (name: str, at: int, inside: bool) {
+    // It says a variant with fields as one without, or the other way round.
+    other := (&self) -> _json.Fault {
+        self.inside => _json.Fault.new(self.at, _json.Expected("\"{self.name}\" alone, since it has no fields", "an object"))
+        _json.Fault.new(self.at, _json.Expected("an object with the fields of {self.name}", "its name"))
+    }
+}
+_tag := (from: &var _json.Reader, names: &List(str)) -> Result(_Tag, _json.Fault) {
+    first := from.peek!()
+    at := from.at
+    if first == '\{' {
+        from.open!('\{', "")?
+        return Ok(_Tag(from.key!()?, at, True))
+    }
+    if first != '"' { return Err(from.expected("one of {names.join(", ")}")) }
+    Ok(_Tag(from.string!()?, at, False))
+}
+// A member that has to be there. `start` is behind the brace of its object.
+_missing := (start: int, name: str) -> _json.Fault { _json.Fault.new(start - 1, _json.Missing(name)) }
 // Fields without names are a list, and one alone is just its value.
 _item(T) := (from: &var _json.Reader, number: int, count: int) -> Result(T, _json.Fault) {
     if count > 1 and not from.more!(number == 1, ']')? { return Err(_json.Fault.new(from.at - 1, _json.Expected("{count} items", "{number - 1}"))) }
@@ -186,7 +197,7 @@ _item(T) := (from: &var _json.Reader, number: int, count: int) -> Result(T, _jso
     got
 }
 // The value of a member that was found.
-_member(T) := (from: &var _json.Reader, members: &var _Members, name: &str) -> Result(T, _json.Fault) {
+_member(T) := (from: &var _json.Reader, members: &var _members.Members, name: &str) -> Result(T, _json.Fault) {
     got: Result(T, _json.Fault) = _read(from)
     if got is Err(fault) { return Err(fault.in_field(name)) }
     members.behind!(from)
@@ -210,55 +221,6 @@ _any := (from: &var _json.Reader) -> Result(Value, _json.Fault) {
     Ok(Number(from.src.slice(start, from.at)))
 }
 
-// The members of an object, which can come in any order. `taken` are the fields that were asked for, `passed` what stood in front of one, and `behind` where to go on
-// after going back to one of those, or -1.
-_Members := (taken: List(str), passed: List((name: str, at: int, value: int, used: bool)), behind: int, ended: bool) {
-    // Goes to the value of this member, or says that there is none.
-    find! := (&var self, from: &var _json.Reader, name: &str) -> Result(bool, _json.Fault) {
-        self.taken.push!(name)
-        for i in 0..self.passed.len() {
-            if self.passed[i].name == name {
-                self.behind = from.at
-                from.at = self.passed[i].value
-                self.passed[i].used = True
-                return Ok(True)
-            }
-        }
-        while self._next!(from, name)? is Some((key, at)) {
-            if key == name { return Ok(True) }
-            self.passed.push!((name = key, at = at, value = from.at, used = False))
-            from.skip!()?
-        }
-        Ok(False)
-    }
-    behind! := (&var self, from: &var _json.Reader) { if self.behind >= 0 { from.at = self.behind, self.behind = -1 } }
-    _next! := (&var self, from: &var _json.Reader, wanted: &str) -> Result(Option((str, int)), _json.Fault) {
-        if self.ended { return Ok(None) }
-        if not from.more!(self.taken.len() <= 1 and self.passed.len() == 0, '\}')? { self.ended = True, return Ok(None) }
-        _ = from.peek!()
-        at := from.at
-        // The members mostly come in the order of the fields.
-        if from.this_key!(wanted) { return Ok(Some((wanted, at))) }
-        name := from.key!()?
-        for one in &self.taken { if one == name and not self._last(name) { return Err(_json.Fault.new(at, _json.Twice(name))) } }
-        for one in &self.passed { if one.name == name { return Err(_json.Fault.new(at, _json.Twice(name))) } }
-        Ok(Some((name, at)))
-    }
-    // Whether this is the one that is being looked for.
-    _last := (&self, name: &str) -> bool { not self.ended and self.taken[self.taken.len() - 1] == name }
-    // Everything has to be a field.
-    finish! := (&var self, from: &var _json.Reader, skips: bool) -> Result((), _json.Fault) {
-        self.taken.push!("")
-        while self._next!(from, "")? is Some((key, at)) {
-            self.passed.push!((name = key, at = at, value = from.at, used = False))
-            from.skip!()?
-        }
-        if skips { return Ok(()) }
-        for one in &self.passed { if not one.used { return Err(_json.Fault.new(one.at, _json.Unknown(one.name, one.name.nearest(&self.taken)))) } }
-        Ok(())
-    }
-}
-_names := (all: &List(str)) -> str { all.join(", ") }
 _Task := (id: int, title: str, done: bool = False, tags: List(str) = [], due: Option(u8), @Key("user-id") user: u8 = 7)
 _Shape := Dot | Circle(int) | Rect(w: int, h: int) | @Key("two") Pair(int, str)
 @Ignored _Loose := (a: int = 1)
