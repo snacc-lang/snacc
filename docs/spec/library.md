@@ -4,7 +4,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 
 | Name | Meaning |
 |---|---|
-| `int`, `i8` to `i64`, `u8` to `u64`, `str`, `List(T)` | see [values](values.md) |
+| `int`, `i8` to `i64`, `u8` to `u64`, `str`, `List(T)`, `Array(T, n)` | see [values](values.md) |
 | `bool := True \| False` | the value of a condition |
 | `Option(T) := Some(T) \| None` | something that may be missing |
 | `Result(T = (), E = any Error) := Ok(T) \| Err(E)` | something that may fail, and why: [errors](errors.md) |
@@ -30,6 +30,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `Option(T)`, `Result(T, E)` | [`or`, `map`, `map_err`, `context`, `ok`, `ok_or`](errors.md#handling-one) |
 | `str` | `t.str()`, `t.len()` in bytes, `t.get(i) -> Option(u8)`, `t[i]`, `t.slice(from, to)`, `t.bytes() -> List(u8)`, `t.less(&u)` byte by byte, and on the type `str.from(&bytes)` |
 | `List(u8)` | `xs.push_str!(&t)` adds the bytes of a string |
+| `Array(T, n)` | `n` items side by side, where the value itself stands: `key: Array(u8, 32) = Array.all(0)`, `Array.from(&list, at)`, and a literal `[1, 2, 3]` where one is wanted. `a.len()`, `a.get(i)`, `a[i]`, `a.swap!(one, other)`, `a.list()`. All of it takes a megabyte at most |
 | `List(T)` | `xs.len()`, `xs.get(i)`, `xs[i]`, `xs.push!(item)`, `xs.pop!() -> Option(T)`, `xs.swap!(one, other)`, `xs.pushed(item) -> List(T)`, which takes the list and gives it back one longer |
 
 ## Every value as a string
