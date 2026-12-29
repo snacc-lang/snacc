@@ -22,7 +22,15 @@ In a test, **a line that is a `bool` is an assertion: it has to be `True`**. Tha
 There is no `return` in a test, since there is no function to return from. A `?` that meets a `None` or an `Err` ends the test, which failed then, and its run says what it met.
 
 ## Running
-Each test runs in a process of its own, one after the other: the tests of `main.sn` first, then those of the other files. When all hold, one line says how many passed and failed, and the exit code is 0. Each test that failed says its file and name and then why, and the exit code is 1. `snacc test --only size` runs those whose name contains that.
+`snacc test` runs each test in a process of its own, as many at once as there are cores. Each one that failed says its file and name and then why, in the order of the files with `main.sn` first, and the exit code is 1. When all hold it is 0.
+
+| Option | Does |
+|---|---|
+| `--only size` | runs those whose name contains that |
+| `--timeout 5` | stops a test after so many seconds, 60 without it |
+| `--jobs 1` | runs so many at once |
+
+`snacc build --tests` makes a program that runs them one after the other, without a time limit, and counts them in its last line. What follows is what it says.
 
 A test fails when an assertion does not hold, when a `?` in it meets a failure, when it panics, and when it ends the process itself. What a panic says is passed on.
 
