@@ -35,7 +35,8 @@ A package names the packages it uses, each pinned by the hash of its content. Bu
 
 ## Conventions
 - `snacc format` has one layout and no options: 4 spaces for each bracket that is open, one space between words, at most one empty line, none behind a line. Where a line ends is up to whoever writes it. `--check` changes nothing, and says which files are not laid out so.
-- Lints are on by default. A project can turn one off, with a reason, or add its own.
+- `snacc check` needs no `main`, so it goes through a library too.
+- It also says what is [unused](refusals.md) in a program that is right.
 - Names are whole words. The path gives the context, so `reader.Token`, not `reader.JsonToken`.
 - A function that makes a value of its type is `new`, or `from_...` when it converts.
 - A [test](testing.md) stands in the same file.

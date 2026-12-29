@@ -12,6 +12,9 @@ Adds functions to `str`:
 | `after(start: &str)` | `Option(str)`, what follows when it starts with that |
 | `cut(at: &str)` | `Option((str, str))`, what stands before and behind the first one |
 | `replace(what: &str, with: &str)` | `str` with every one of them replaced |
+| `lines()` | `List(str)`, its lines without what ends them |
+| `chars()` | `List(str)`, its characters; a byte that is not UTF-8 is one of its own |
+| `lower()` | `str` with the letters from A to Z as small ones |
 | `split(at: u8)` | `List(str)`, one more than there are marks |
 | `trim()` | `str` without spaces, tabs and line ends around it |
 | `repeat(times: int)` | `str` |
@@ -44,7 +47,7 @@ A key can be of any type that `==` compares, and so can an item of a `Set`. Goin
 | `keys()`, `values()` | `&List(K)` and `&List(V)`, in the same order |
 | `pairs()` | both together, in that order: `for (key, value) in ages.pairs()` |
 
-`Set(T)` has `new()`, `len()`, `has(item)`, `items()`, `push!(item)`, and `remove!(item)`, which says whether it was there.
+`Set(T)` has `new()`, `len()`, `has(item)`, `items()`, `push!(item)`, `place!(item)`, which puts it there if it is new and says where it stands in `items()`, and `remove!(item)`, which says whether it was there.
 
 ## std.json
 Reads JSON into the types of a program, and writes them. There is nothing to declare.

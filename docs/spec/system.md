@@ -59,7 +59,7 @@ What this does not promise: a program that is started has every right of the use
 | `remove_all(path)` | the same, with everything below. A link goes, and what it leads to stays |
 | `open(path, how = Read)` | `Result(File, io.Error)`, with `Read`, `Write` or `Append` |
 
-`Reader` has `read`, `list`, `has` and `dir`. `Writer` has `write`, `make_dir`, `move` and `remove`. `fs.make_dirs(&dir, path)` makes a directory and all above it that are missing, and is fine with one that is there. An absolute path, a `..` that leaves the directory and a link that leads out are `io.Outside`. The system checks that while it walks the path, so nobody can swap a link in between. `sys.fs` alone has no such border.
+`Reader` has `read`, `list`, `has` and `dir`. `Writer` has `write`, `make_dir`, `move` and `remove`. `fs.read_str(&dir, path)` gives a file as a string. `fs.make_dirs(&dir, path)` makes a directory and all above it that are missing, and is fine with one that is there. An absolute path, a `..` that leaves the directory and a link that leads out are `io.Outside`. The system checks that while it walks the path, so nobody can swap a link in between. `sys.fs` alone has no such border.
 
 A `File` has `read(most)`, `write(bytes)`, `len()`, `path()`, and `allow_running()`, after which it can be started. It is closed when nobody has it any more.
 

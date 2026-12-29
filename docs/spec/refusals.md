@@ -89,6 +89,16 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `borrow.behind` | a reference would go behind a `&var` or into an `any` |
 | `borrow.inside` | a `&var` would be a part, an item or a `T` |
 
+`snacc check` also says what is unused, once nothing is wrong, and then ends with 1 too. `run`, `build` and `test` never speak of it, so a half-written program runs.
+
+| Code | Said because |
+|---|---|
+| `unused.name` | nothing reads a local name, or uses what only its own directory can see |
+| `unused.var` | a `var` never changes |
+| `unused.use` | nothing in the file needs what a `use` brings |
+
+A local name that starts with `_` is left alone, and so are parameters, since whoever calls a function decides on them.
+
 A running program can panic. It never carries on with a wrong answer.
 
 | Code | Stops because |
