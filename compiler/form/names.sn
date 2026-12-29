@@ -1,66 +1,139 @@
 use form
+use form.changes
+use std.maps
 
 // Finds what a variable is in a block, as the blocks are built: Braun and others, "Simple and Efficient Construction of Static Single
 // Assignment Form", 2013. A block can be read once it has begun, and is closed once every way that leads into it is known.
+//
+// A block asks no further than it has to. What nobody sets on the way from the last block that every way goes through is what it was there, so a loop
+// or a branch costs nothing for a variable that it does not touch.
 
-// What a variable is at the end of a block. Those of one variable hang together in the order in which their blocks began.
-_Said := (block: int, value: int, before: int, after: int)
 _Open := (block: int, variable: int, phi: int)
 
-// `began` has when each block began, or -1, and `near` the one of each variable that was asked for last: the next one is mostly close to it.
-Names := (said: List(_Said), near: List(int), began: List(int), closed: List(bool), open: List(_Open)) {
-    new := () -> Names { Names([], [], [], [], []) }
-    block! := (&var self) { self.began.push!(-1), self.closed.push!(False) }
+// Where a block stands: the step at which it begins, how many ways lead there from before, the last block that all of these go through, one further up to
+// get to any of them in few steps, and how many there are above it. A loop has its last step and the loop around it, and every block has the innermost one.
+_Place := (step: int, into: int, above: int, far: int, depth: int, last: int, loop: int, around: int)
+_nowhere := _Place(-1, 0, -1, -1, 0, -1, -1, -1)
 
-    // The last one that was said in this block or before it, or -1: then the first one of all is near.
-    _below! := (&var self, variable: int, when: int) -> int {
-        var i := self.near[variable]
-        if i < 0 { return -1 }
-        while self.began[self.said[i].block] > when {
-            before := self.said[i].before
-            if before < 0 { self.near[variable] = i, return -1 }
-            i = before
+// The value, the other and the third are set by nearly every step, so nobody writes down where.
+_anywhere := 3
+
+// What each variable is at the end of a block: `often` for the first few of each block, with -1 for one that nobody asked for, and for the others `near` where
+// it was asked for last, and `said` before that. `began` has when each block began, or -1. `now` is the step that is being done, and `loop` the innermost
+// loop there.
+Names := (changes: changes.Changes, said: maps.Map((block: int, variable: int), int), near: List((block: int, value: int)), often: List(int), began: List(int), places: List(_Place), closed: List(bool), open: List(_Open), now: int, loop: int) {
+    new := (changes: changes.Changes) -> Names { Names(changes, maps.Map.new(), [], [], [], [], [], [], -1, -1) }
+    block! := (&var self) { self.began.push!(-1), self.places.push!(_nowhere), self.closed.push!(False), for _ in 0.._anywhere { self.often.push!(-1) } }
+    // A block begins, and `last` is the step that goes back to it last, or -1.
+    begin! := (&var self, f: &form.Form, block: int, last: int) {
+        self.began[block] = f.order.len()
+        ways := &f.blocks[block].ways
+        while self.loop >= 0 and self.places[self.loop].last <= self.now { self.loop = self.places[self.loop].around }
+        around := self.loop
+        if last >= 0 { self.loop = block }
+        // From the last one on: where many come together out of a row of tests, each then meets close to the one before.
+        var above := -1
+        for back in 0..ways.len() { way := ways[ways.len() - 1 - back], above = { above < 0 => way, self._meet(above, way) } }
+        // Skips twice as far when the two below it skip equally far.
+        (far, depth) := {
+            above < 0 => (block, 0)
+            next := self.places[above].far
+            after := self.places[next].far
+            even := self.places[above].depth - self.places[next].depth == self.places[next].depth - self.places[after].depth
+            ({ even => after, above }, self.places[above].depth + 1)
         }
-        var after := self.said[i].after
-        while after >= 0 and self.began[self.said[after].block] <= when { i = after, after = self.said[i].after }
-        self.near[variable] = i
-        i
+        self.places[block] = _Place(self.now, ways.len(), { above < 0 => block, above }, far, depth, last, self.loop, around)
+    }
+    _meet := (&self, a: int, b: int) -> int {
+        var one := a
+        var other := b
+        while one != other {
+            (low, high) := { self.began[one] < self.began[other] => (one, other), (other, one) }
+            far := self.places[high].far
+            one = low
+            other = { self.began[far] >= self.began[low] => far, self.places[high].above }
+        }
+        one
+    }
+    // The first block that has what this one begins with: from there on nothing sets the variable on any way here.
+    _first := (&self, variable: int, block: int) -> int {
+        if variable < _anywhere { return block }
+        step := self.places[block].step
+        var low := self.changes.before(variable, step) is { Some(at) => at + 1, None => -1 }
+        // What a loop around it sets further down comes back to where that begins.
+        var loop := self.places[block].loop
+        if loop >= 0 and self.changes.after(variable, step) is Some(next) {
+            while loop >= 0 and self.places[loop].last < next { loop = self.places[loop].around }
+            if loop >= 0 and self.places[loop].step > low { low = self.places[loop].step }
+        }
+        var at := block
+        while True {
+            place := &self.places[at]
+            to := { self.places[place.far].step >= low => place.far, place.above }
+            to == at or self.places[to].step < low => break
+            at = to
+        }
+        at
+    }
+    // Whether the block is where a loop begins that sets the variable.
+    _turns := (&self, variable: int, block: int) -> bool {
+        place := &self.places[block]
+        place.last < 0 => False
+        variable < _anywhere => True
+        self.changes.after(variable, place.step) is Some(next) and next <= place.last
+    }
+
+    // Sets a variable in the block that is being written.
+    write! := (&var self, variable: int, block: int, value: int) {
+        // Reading relies on it.
+        if variable >= _anywhere and self.now >= 0 and self.changes.after(variable, self.now) != Some(self.now) { panic("a step sets a word, and nobody wrote that down") }
+        self.set!(variable, block, value)
     }
     set! := (&var self, variable: int, block: int, value: int) {
-        while self.near.len() <= variable { self.near.push!(-1) }
+        if variable < _anywhere { self.often[block * _anywhere + variable] = value, return }
+        while self.near.len() <= variable { self.near.push!((block = -1, value = -1)) }
         last := self.near[variable]
-        if last >= 0 and self.said[last].block == block { self.said[last].value = value, return }
-        i := self._below!(variable, self.began[block])
-        if i >= 0 and self.said[i].block == block { self.said[i].value = value, return }
-        above := { i >= 0 => self.said[i].after, self.near[variable] }
-        new := self.said.len()
-        self.said.push!(_Said(block, value, i, above))
-        if i >= 0 { self.said[i].after = new }
-        if above >= 0 { self.said[above].before = new }
-        self.near[variable] = new
+        if last.block >= 0 and last.block != block { self.said.set!((block = last.block, variable = variable), last.value) }
+        self.near[variable] = (block = block, value = value)
+    }
+    _known := (&self, variable: int, block: int) -> Option(int) {
+        if variable < _anywhere {
+            value := self.often[block * _anywhere + variable]
+            return { value < 0 => None, Some(value) }
+        }
+        variable >= self.near.len() => None
+        last := self.near[variable]
+        last.block == block => Some(last.value)
+        self.said.get((block = block, variable = variable))
     }
     get! := (&var self, f: &var form.Form, variable: int, block: int) -> int {
-        while self.near.len() <= variable { self.near.push!(-1) }
-        last := self.near[variable]
-        last >= 0 and self.said[last].block == block => self.said[last].value
-        i := self._below!(variable, self.began[block])
-        i >= 0 and self.said[i].block == block => self.said[i].value
-        value := {
-            not self.closed[block] => {
-                phi := self.phi!(f, variable, block)
-                self.open.push!(_Open(block, variable, phi))
-                phi
-            }
-            f.blocks[block].ways.len() == 0 => f.add!(form.Unset, 0, 0, 0, 0)
-            f.blocks[block].ways.len() == 1 => self.get!(f, variable, f.blocks[block].ways[0])
-            {
-                phi := self.phi!(f, variable, block)
-                self.fill!(f, variable, phi)
-                phi
-            }
-        }
+        if self._known(variable, block) is Some(value) { return value }
+        var passed: List(int) = []
+        value := self._sought!(f, variable, block, &var passed)
         self.set!(variable, block, value)
+        for one in &passed { self.set!(variable, one, value) }
         value
+    }
+    // What a variable is where a block begins, and `passed` gets the blocks where it is the same.
+    _sought! := (&var self, f: &var form.Form, variable: int, block: int, passed: &var List(int)) -> int {
+        var at := block
+        while True {
+            first := self._first(variable, at)
+            if first != at {
+                if self._known(variable, first) is Some(value) { return value }
+                passed.push!(first)
+            }
+            into := self.places[first].into
+            if into == 0 { return f.add!(form.Unset, 0, 0, 0, 0) }
+            if into > 1 or self._turns(variable, first) {
+                phi := self.phi!(f, variable, first)
+                if self.closed[first] { self.fill!(f, variable, phi) } else { self.open.push!(_Open(first, variable, phi)) }
+                return phi
+            }
+            at = f.blocks[first].ways[0]
+            if self._known(variable, at) is Some(value) { return value }
+            passed.push!(at)
+        }
     }
     // It is set before its ways are asked, so that a loop finds it.
     phi! := (&var self, f: &var form.Form, variable: int, block: int) -> int {
