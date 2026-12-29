@@ -14,6 +14,8 @@ main.sn:4:7: l cannot be borrowed as a &var while it is borrowed [borrow.busy]
 
 A reason on a line that is already shown is one more mark below it. The compiler then ends with 1.
 
+After a mistake the compiler goes on: with the next file when it cannot read one, and with the next function or test when it can read all of them. So one function gives one refusal, a mistake in a type ends it, and it stops at ten.
+
 | Code | Refused because |
 |---|---|
 | `lexer.escape` | an escape does not exist |
