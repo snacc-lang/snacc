@@ -83,7 +83,7 @@ module.exports = grammar({
     variable: $ => seq('var', field('name', $.name), $._sets),
     // What stands on the left is read as a value, as the compiler does it: what it is shows only behind it.
     let: $ => seq(field('left', $._value), $._sets, optional(seq('else', '=>', field('else', $._value)))),
-    change: $ => seq(field('place', $._value), '=', field('value', $._value)),
+    change: $ => seq(field('place', $._value), choice('=', '+=', '-=', '*=', '/=', '%=', '+%=', '-%=', '*%='), field('value', $._value)),
     arm: $ => seq(field('test', $._value), '=>', field('value', $._result)),
     _result: $ => choice($._value, $.change, $.if, $.for, $.while),
     if: $ => seq('if', field('test', $._value), field('body', $.block), optional(seq('else', field('else', choice($.if, $.block))))),

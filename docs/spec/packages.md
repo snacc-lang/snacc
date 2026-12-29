@@ -53,7 +53,8 @@ package.Git("toml", "https://example.org/toml", at = "4f2a...", hash = "9c01..."
 - `at` is the commit, since a tag or a branch can mean something else tomorrow. `--dir` is for a package that does not stand at the top there, and becomes `dir = "..."`.
 - **`hash` decides.** It is the SHA-256 of all files with their paths and sizes. Files with another hash are refused, and the right ones are right wherever they came from.
 - For a name that is there already, `add` puts the new version in the place of the old one. What a package brings along never does that: the line that the program has stays.
-- `add` never writes `raw = True`. It says when a package asks for it.
+- `add` never writes `raw = True`. It says when a package asks for it. A line that has it keeps it only for the same files: after another version somebody looks and allows it again.
+- Addresses are `https`, `http`, `ssh`, `git` or a path. Nothing else is asked, also not when the settings of `git` allow it, since a package that comes along brings an address that nobody here wrote.
 
 `snacc package fetch` gets what the list names and this machine does not have, for somebody who just got the program. No other command uses the network, so a build is the same without one. Fetched packages stand in `~/.cache/snacc/packages`, or below `XDG_CACHE_HOME`, once for all programs.
 

@@ -72,6 +72,8 @@ All of them only look at the string of a path. `sys.fs` knows what is there.
 ## std.ansi
 `Colors(on)` has `bold`, `faint`, `red`, `green`, `yellow`, `blue` and `cyan`, each `(text: str) -> str`. When it is off, the string stays as it is. `fitting(&sys.env, sys.stdout.is_tty(), when)` gives one for what somebody asks for with `when: ansi.When`: `Always`, `Never`, or `Auto`, the default, which is on when a person looks or `FORCE_COLOR` is set, and off where `NO_COLOR` is.
 
+`visible(text)` is for text from somewhere else: every control character but the ends of lines and tabs becomes one mark, like `␛`, so a terminal shows it and obeys nothing in it.
+
 ## std.cli
 Reads the command line into a type of the program. The options, the commands and the help are all made of that type.
 

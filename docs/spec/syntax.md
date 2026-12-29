@@ -81,7 +81,7 @@ interface   = "interface" "{" ((name | word) ":" type),* "}"
 block       = "{" line,* "}"
 line        = "var" name init
             | pattern init ("else" "=>" expr)?
-            | place "=" expr
+            | place becomes expr
             | expr "=>" expr
             | if | for | while | expr
 if          = "if" expr block ("else" (if | block))?
@@ -95,7 +95,8 @@ both        = "not" both | compare
 compare     = (name ".")* Name "is" (type | kinds) | range (("==" | "!=" | "<" | "<=" | ">" | ">=") range)? | range "is" (pattern | cases)
 cases       = "{" (pattern ("and" either)? "=>" result),* "}"
 kinds       = "{" ((type | "_") ("and" either)? "=>" result),* "}"
-result      = place "=" expr | expr
+result      = place becomes expr | expr
+becomes     = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "+%=" | "-%=" | "*%="
 range       = sum (".." sum)?
 sum         = product (("+" | "-" | "+%" | "-%") product)*
 product     = prefix (("*" | "*%" | "/") prefix)* | prefix "%" prefix

@@ -68,7 +68,7 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `type.number` | a number is needed |
 | `type.float` | a float is needed, or has no such operator |
 | `type.large` | the values of a function take more than 64 MB of the stack |
-| `type.growing` | a function or type uses itself with ever larger types, so there is no last one |
+| `type.growing` | a function or type uses itself with ever larger types, so there is no last one, or a value needs functions that call 500 deep |
 | `field.unknown` | the value has no such part or function |
 | `field.function` | the name is a function of the value and is not called |
 | `call.count` | a value is missing or too many are given |
@@ -99,7 +99,7 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `equal.shape` | `equal` or `hash` stands alone or away from its type, or is no function that `==` or `bits.hash` can call |
 | `drop.shape` | `drop!` is not a function of the whole type, or takes or gives something |
 | `borrow.busy` | the name is borrowed |
-| `borrow.outlives` | the reference would outlive what it points at |
+| `borrow.outlives` | the reference would outlive what it points at, or a `drop!` could still look through it |
 | `borrow.behind` | a reference would go behind a `&var` or into an `any` |
 | `borrow.inside` | a `&var` would be a part, an item or a `T` |
 
