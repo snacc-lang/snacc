@@ -1,6 +1,6 @@
 # Compile time
 
-`@` in front of a value means: work it out while compiling. What follows is ordinary code, and the program only has what came out.
+Values of a file, and values behind an `@`, are evaluated while compiling. The code is ordinary, and the program contains only the result.
 
 ```
 squares := (n: int) -> List(int) {
@@ -8,12 +8,12 @@ squares := (n: int) -> List(int) {
     for i in 0..n { out.push!(i * i) }
     out
 }
-table := @squares(256)
+table := squares(256)
 ```
 
 `@` stands like `&` and `-`: it takes everything up to the next operator, so `@squares(4)[1]` is one number, and `@(a + b)` needs the parentheses.
 
-A value of a file without an `@` is worked out when the program first uses it. With one it costs nothing at run time.
+A value of a file is always evaluated while compiling, so it has no `@` and costs nothing at run time. Inside a function an `@` does the same for one value.
 
 ## Deciding what is written
 An `@` in front of the whole condition of an `if` or of an arm decides it while compiling, and only what holds is written into the program:
@@ -33,11 +33,11 @@ Everything that a file defines, and the type parameters around it. A name of the
 Nothing outside can be reached: there is no `System` while compiling. Building a program can therefore do nothing to the machine it is built on. That holds for a package with `raw` too: an address that is no place of the program and a call of the system are refused with `compile.failed`.
 
 ## What can stay
-Numbers, `str`, lists, tuples, records and variants, however deep. A map too: it is a record of lists. These cannot:
+Numbers, `str`, functions, lists, tuples, records and variants, however deep. A map too: it is a record of lists. These cannot:
 
 | Value | Why |
 |---|---|
-| a function, an `any` | it can hold what is only there while compiling |
+| an `any` | it holds what is only there while compiling |
 | a reference | what it points at is gone |
 | an `Rc` | it counts its owners, and nothing in the program itself changes |
 | a type with `drop!` | there is one of each, and it would go before the program runs |
@@ -49,7 +49,7 @@ A panic while compiling refuses the program, and says which calls led there. So 
 
 Something that never ends is refused too, after 50 million steps, 256 MB of memory at once or 64 MB of calls. Copying takes a step for eight bytes.
 
-Only what the program needs is worked out: a value of a file that nobody uses is left out, with or without an `@`.
+Only what the program needs is worked out: an unused value of a file is left out.
 
 ## Both times agree
 The compiler turns every function into one middle form. The machine code is made of that, and so is what runs here. There is no second meaning of `+` that could differ.
