@@ -1,7 +1,7 @@
-use form
 use machine
+use machine.waves
 use machine.write
-use std.maps
+use std.lists
 use step
 use target
 
@@ -32,41 +32,18 @@ patch := (out: &var List(u8), at: int, value: int, count: int) {
     }
 }
 
-// Makes the machine code of these functions and of all that they call, which `finish` then only puts in its place.
-prepare := (code: &var machine.Code, labels: &List(int), without: &maps.Set(int)) {
+// Makes the machine code of these functions, which `finish` then only puts in its place.
+prepare := (code: &var machine.Code, numbers: List(int), threaded: bool) {
+    _for(code, threaded)
     _begin(code)
-    var begun := List.repeat(False, code.functions.len())
-    for label in without.items() { if code.numbers[label] >= 0 { begun[code.numbers[label]] = True } }
-    for label in labels { _make_label(code, label, &var begun) }
+    waves.make(code, numbers.filter((i) { not is_made(code, i) }))
 }
-_make_label := (code: &var machine.Code, label: int, begun: &var List(bool)) {
-    i := code.numbers.get(label).or(-1)
-    if i < 0 {
-        for table in code.tables.copy() { if table.label == label { for one in table.entries { _make_label(code, one, begun) } } }
-        return
-    }
-    if begun[i] { return }
-    begun[i] = True
-    made := _made(code, i, begun, False)
-    while code.made.len() <= i { code.made.push!(None) }
-    code.ruined[label] = made.ruined
-    code.made[i] = Some(made)
-}
-// The machine code of a function, after that of all that it calls, which `puts` places too: so it knows which registers it can keep. One of a circle has to
-// guess.
-_made := (code: &var machine.Code, i: int, begun: &var List(bool), puts: bool) -> write.Written {
-    if not code.threaded and i < code.made.len() and code.made[i].copy() is Some(made) {
-        _callees(code, &made.asked, begun, puts)
-        return made
-    }
-    shaped := write.shaped(&code.functions[i], code)
-    asked := _asked(&shaped, &code.calls)
-    _callees(code, &asked, begun, puts)
-    write.function(&code.functions[i], shaped, code, asked)
-}
-_callees := (code: &var machine.Code, labels: &List(int), begun: &var List(bool), puts: bool) { for label in labels { if puts { _label(code, label, begun) } else { _make_label(code, label, begun) } } }
+is_made := (code: &machine.Code, i: int) -> bool { code.made.get(i) is Some(Some(_)) }
+// A program with threads has other machine code.
+_for := (code: &var machine.Code, threaded: bool) { if code.threaded != threaded { code.threaded = threaded, code.made = [] } }
 _begin := (code: &var machine.Code) {
     code.marks = List.repeat(0, code.labels)
+    while code.made.len() < code.functions.len() { code.made.push!(None) }
     code.ruined = List.repeat(code.machine.ruined, code.labels)
     while code.checks.len() < code.labels { code.checks.push!(-1) }
     while code.numbers.len() < code.labels { code.numbers.push!(-1), code.shapes.push!(step.Shape(0, False, 0)) }
@@ -75,7 +52,14 @@ _begin := (code: &var machine.Code) {
 finish := (code: &var machine.Code) {
     var firsts: List(int) = []
     for i in 0..code.functions.len() { if code.functions[i].first { firsts.push!(i) } }
-    begun := _put(code, &firsts, &List.repeat(False, code.functions.len()))
+    _for(code, _threaded(&code.functions))
+    // Most of them are known, so few have to be looked for one after the other.
+    var numbers: List(int) = []
+    for i in 0..code.functions.len() { if code.functions[i].live { numbers.push!(i) } }
+    for one in &code.pointers { if code.numbers.get(one.label) is Some(i) and i >= 0 { numbers.push!(i) } }
+    _begin(code)
+    waves.make_all(code, numbers)
+    begun := _put(code, &firsts, &List.repeat(False, code.functions.len()), False)
     // What nobody comes to is left out.
     for i in 0..code.functions.len() { code.functions[i].live = begun[i] }
 }
@@ -83,13 +67,14 @@ finish := (code: &var machine.Code) {
 // the first, and it gives nothing when that would ruin registers that callers count on. Those in `closed` become `stop`, which never comes back.
 apart := (code: &var machine.Code, label: int, instead: &List((int, int)), closed: &List(int), stop: int) -> Option((image: List(u8), marks: List(int))) {
     calls := code.calls.len()
-    var skipped := List.repeat(False, code.functions.len())
+    var skipped: List(bool) = []
+    for i in 0..code.functions.len() { skipped.push!(not is_made(code, i)) }
     for (old, _) in instead { if code.numbers[old] >= 0 { skipped[code.numbers[old]] = True } }
     for old in closed { if code.numbers[old] >= 0 { skipped[code.numbers[old]] = True } }
     (space, texts) := (code.space, code.texts.len())
     var labels := [code.numbers[label], code.numbers[stop]]
     for (_, new) in instead { labels.push!(code.numbers[new]) }
-    _ = _put(code, &labels, &skipped)
+    _ = _put(code, &labels, &skipped, True)
     patch(&var code.image, _entry, code.address(label), 8)
     var fits := True
     for (old, new) in instead {
@@ -113,15 +98,15 @@ _fits := (code: &machine.Code, old: int, new: int) -> bool {
     kept := { code.numbers[old] >= 0 and code.made.get(code.numbers[old]) is Some(Some(made)) => made.ruined, code.machine.ruined }
     bits.and(code.ruined[new], bits.not(kept)) == 0
 }
-_put := (code: &var machine.Code, firsts: &List(int), skipped: &List(bool)) -> List(bool) {
+// Without `keeps` the machine code moves out of `code.made`.
+_put := (code: &var machine.Code, firsts: &List(int), skipped: &List(bool), keeps: bool) -> List(bool) {
     _begin(code)
     while code.texts.len() % code.machine.aligned != 0 { code.texts.push!(0) }
     _header(&var code.image, code.machine.number, code.address(0) + code.entry(), code.space - machine.free)
     code.image.extend!(&code.texts)
-    code.threaded = _threaded(&code.functions)
     var begun := skipped.copy()
-    for i in firsts { _function(code, i, &var begun) }
-    for one in code.pointers.copy() { _label(code, one.label, &var begun) }
+    for i in firsts { _function(code, i, &var begun, keeps) }
+    for one in code.pointers.copy() { _label(code, one.label, &var begun, keeps) }
     for one in code.passes { code.marks[one.label] = code.image.len(), target.pass_on(code.target, &var code.image, one.offset) }
     for table in code.tables {
         code.marks[table.label] = code.image.len()
@@ -146,10 +131,12 @@ settle := (code: &var machine.Code) {
     for at in _sizes { patch(&var code.image, at, size, 8) }
 }
 // Writes a function behind all that it calls.
-_function := (code: &var machine.Code, i: int, begun: &var List(bool)) {
+_function := (code: &var machine.Code, i: int, begun: &var List(bool), keeps: bool) {
     if begun[i] { return }
     begun[i] = True
-    write.Written(body, ruined, held, all, _) := _made(code, i, begun, True)
+    Some(made) := { keeps => code.made[i].copy(), replace(&var code.made[i], None) } else => panic("a function without its machine code")
+    write.Written(body, ruined, held, all, asked) := made
+    for label in asked { _label(code, label, begun, keeps) }
     label := code.functions[i].label
     node := code.functions[i].node
     code.ruined[label] = ruined
@@ -159,25 +146,10 @@ _function := (code: &var machine.Code, i: int, begun: &var List(bool)) {
     var one := body
     one.write!(code)
 }
-// The labels that a function goes to or hands out.
-_asked := (f: &form.Form, all: &List(step.Called)) -> List(int) {
-    var out: List(int) = []
-    for b in &f.order {
-        for v in f.blocks[b].from..f.blocks[b].to + 1 {
-            op := f.ops[v]
-            op.what is {
-                form.Code => out.push!(op.n)
-                form.Call | form.Stop | form.AddChecked | form.SubtractChecked | form.MultiplyChecked | form.NegateChecked | form.DivideChecked => out.push!(all[op.n].label)
-                _ => ()
-            }
-        }
-    }
-    out
-}
-_label := (code: &var machine.Code, label: int, begun: &var List(bool)) {
+_label := (code: &var machine.Code, label: int, begun: &var List(bool), keeps: bool) {
     number := code.numbers.get(label).or(-1)
-    if number >= 0 { _function(code, number, begun), return }
-    for table in code.tables.copy() { if table.label == label { for one in table.entries { _label(code, one, begun) } } }
+    if number >= 0 { _function(code, number, begun, keeps), return }
+    for table in code.tables.copy() { if table.label == label { for one in table.entries { _label(code, one, begun, keeps) } } }
 }
 
 _header := (out: &var List(u8), number: int, entry: int, space: int) {
