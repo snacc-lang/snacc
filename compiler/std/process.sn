@@ -16,6 +16,8 @@ Env := interface { get: (&self, name: str) -> Option(str) }
 Vars := (_around: int) {
     drop! := (&var self) { }
     get := (&self, name: str) -> Option(str) { _children.setting(self._around, name) }
+    // Of all that are set, in the order in which they came.
+    names := (&self) -> List(str) { _children.names(self._around) }
 }
 
 Process := (_around: int) {
@@ -37,8 +39,9 @@ Process := (_around: int) {
     }
 }
 // How a program is started: what it reads, the directory it starts in, whether what it writes to both outputs stands together in `stdout` as it came,
-// how many nanoseconds it may take, how many bytes of memory, and which variables it does not get.
-How := (input: str = "", dir: str = ".", joined: bool = False, time: Option(int) = None, memory: Option(int) = None, without: List(str) = [])
+// how many nanoseconds it may take, how many bytes of memory, and which variables it does not get, and
+// which it gets besides, or with another value: `env = [("LANG", "C")]`.
+How := (input: str = "", dir: str = ".", joined: bool = False, time: Option(int) = None, memory: Option(int) = None, without: List(str) = [], env: List((name: str, value: str)) = [])
 
 // The right to start this one program, as often as wanted.
 Program := (_name: str, _path: str, _file: Option(_linux.Handle), _around: int) {
@@ -62,12 +65,21 @@ Program := (_name: str, _path: str, _file: Option(_linux.Handle), _around: int) 
         child := self._started(args, [files[0].number, files[1].number, files[{ how.joined => 1, 2 }].number], &how)?
         Ok(Running(self._name, child, files, until, None))
     }
+    // Goes on while it runs, and can be written to and read from meanwhile. What it writes for people goes where this program does, unless `how` joins it.
+    stream := (&self, args: &List(str), how: How = How()) -> Result(Stream, io.Error) {
+        (out, theirs) := _told(self._name, _linux.pipe())?
+        (own, to) := { how.input == "" => _told(self._name, _linux.pipe())?, (_told(self._name, _files.hold(&how.input.bytes()))?, _told(self._name, _files.hold(&[]))?) }
+        _told(self._name, _children.never_wait(&to))?
+        until := _until(&how)
+        child := self._started(args, { how.joined => [own.number, theirs.number, theirs.number], [own.number, theirs.number] }, &how)?
+        Ok(Stream(Running(self._name, child, [], until, None), { how.input == "" => Some(to), None }, out))
+    }
     _started := (&self, args: &List(str), streams: List(int), how: &How) -> Result(int, io.Error) {
         var all := [self._name]
         all.extend!(args)
         dir := { how.dir == "." => None, Some(_told(how.dir, _files.open_dir(&None, how.dir))?) }
         kept := self._file is { Some(file) => Some(file.number), None => None }
-        _told(self._name, _children.start(self._path, &_children.Start(all, self._around, streams, dir, how.memory.copy(), kept, how.without.copy())))
+        _told(self._name, _children.start(self._path, &_children.Start(all, self._around, streams, dir, how.memory.copy(), kept, how.without.copy(), how.env.copy())))
     }
 }
 // A program that was started from here. When nobody has it any more, it is ended.
@@ -75,9 +87,22 @@ Running := (_name: str, _child: int, _files: List(_linux.Handle), _until: Option
     drop! := (&var self) { if self._code is None { _ = _children.end(self._child) } }
     // Waits until it ends, and gives what it wrote. One that takes longer than it may is ended, and that is an `io.TimedOut`.
     wait! := (&var self) -> Result(Captured, io.Error) {
-        code := self._code is { Some(before) => _told(self._name, before.copy())?, None => self._ended!()? }
+        code := self._code_of!()?
         Ok(Captured(code, self._written(1)?, self._written(2)?))
     }
+    // The code that it ended with, or None while it runs. Waits for nothing.
+    code! := (&var self) -> Result(Option(int), io.Error) {
+        if self._code is None and _told(self._name, _linux.ended_already(self._child))? is Some(code) { self._code = Some(Ok(code)) }
+        self._code is { Some(before) => Ok(Some(_told(self._name, before.copy())?)), None => Ok(None) }
+    }
+    // Tells it something. One that has ended hears nothing, and that is no error.
+    signal := (&self, which: Signal) -> Result((), io.Error) {
+        self._code is Some(_) => Ok(())
+        number := which is { Hangup => 1, Interrupt => 2, Quit => 3, Kill => 9, User1 => 10, User2 => 12, Terminate => 15 }
+        _told(self._name, _children.signal(self._child, number))
+    }
+    // The code that it ends with, asked for as often as wanted.
+    _code_of! := (&var self) -> Result(int, io.Error) { self._code is { Some(before) => _told(self._name, before.copy()), None => self._ended!() } }
     _ended! := (&var self) -> Result(int, io.Error) {
         code := _ended(self._child, &self._until)
         self._code = Some(code.copy())
@@ -86,6 +111,35 @@ Running := (_name: str, _child: int, _files: List(_linux.Handle), _until: Option
     _written := (&self, i: int) -> Result(str, io.Error) {
         _told(self._name, _linux.rewind(&self._files[i]))?
         Ok(str.from(&_told(self._name, _linux.read_all(self._files[i].number))?))
+    }
+}
+// `Terminate` asks it to end, which it can do in its own time, and `Kill` asks nobody.
+Signal := Hangup | Interrupt | Quit | Kill | User1 | User2 | Terminate
+// A program that this one talks with. Between them is room for some 64 KB on each side: one who writes more than that without reading may wait for ever, as may the
+// other. After the time that it may take, reading and writing are `io.TimedOut`. When nobody has it any more, the program is ended.
+Stream := (_run: Running, _to: Option(_linux.Handle), _from: _linux.Handle) {
+    read := (&self, most: int) -> Result(List(u8), io.Error) {
+        var out: List(u8) = []
+        _told(self._run._name, _children.read(&var out, &self._from, most, &self._run._until))?
+        Ok(out)
+    }
+    write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        &self._to is { Some(to) => _told(self._run._name, _children.write(to, bytes, &self._run._until)), None => Err(io.Error(self._run._name, io.Closed)) }
+    }
+    // Says that nothing more will come from here, and still reads.
+    finish! := (&var self) { self._to = None }
+    signal := (&self, which: Signal) -> Result((), io.Error) { self._run.signal(which) }
+    // Says the same, lets go what it still writes, and gives the code that it ends with.
+    wait! := (&var self) -> Result(int, io.Error) {
+        self.finish!()
+        while self._run._code is None {
+            self.read(65536) is {
+                Ok(piece) => { if piece.len() == 0 { break } }
+                Err(error) and error.kind == io.TimedOut => break
+                Err(error) => return Err(error)
+            }
+        }
+        self._run._code_of!()
     }
 }
 // The moment when its time is over.
