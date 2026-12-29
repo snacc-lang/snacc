@@ -1,58 +1,108 @@
 use form
+use form.homes
 use x86.bytes
 use x86.seats
 
-// Floats, in the first two registers that the machine has for them. They come out of a word and go back into one.
+// Work on floats. Two registers for floats are kept free: the first is where a result is made that lives elsewhere, the second is for what is not in one.
+_first := 0
+_second := 1
 
 _double := 0xF2
 _single := 0xF3
-// Between a word and a register for floats.
-_into := 0x16E
-_out := 0x17E
+_root := 0x151
 _from_integer := 0x12A
 _to_integer := 0x12C
 _compare := 0x1C2
 _highest := -0x8000000000000000
-
-_load := (w: &var seats.Work, x: int, v: int) {
-    seat := w.seat!(v)
-    r := { seat is seats.In(r) => r, { w.fill!(bytes.second, &seat), bytes.second } }
-    w.body.byte!(0x66)
-    w.body.two!(_into, x, r)
-}
-// Half a word is all of an f32, and what is above it becomes 0.
-_store := (w: &var seats.Work, to: int, x: int, size: int) {
-    w.body.byte!(0x66)
-    if size == 8 { w.body.two!(_out, x, to) } else { w.body.halves!(_out, x, to, False) }
-}
 _prefix := (size: int) -> int { size == 8 => _double, _single }
 _do := (w: &var seats.Work, code: int, size: int, x: int, y: int) { w.body.byte!(_prefix(size)), w.body.halves!(code, x, y, False) }
-
-// The result is worked out in the register `to`.
-operation := (w: &var seats.Work, op: &form.Op, to: int) {
-    size := { op.n < 0 => -op.n, op.n }
-    if op.what == form.MakeFloat { _make(w, op, to, size), return }
-    _load(w, 0, op.a)
-    code := op.what is {
-        form.CutFloat => { _cut(w, op, to, size), return }
-        form.TurnFloat => { _do(w, 0x15A, size, 0, 0), _store(w, to, 0, 12 - size), return }
-        form.RootFloat => { _do(w, 0x151, size, 0, 0), _store(w, to, 0, size), return }
-        form.AddFloat => 0x158
-        form.SubtractFloat => 0x15C
-        form.MultiplyFloat => 0x159
-        form.DivideFloat => 0x15E
-        _ => _compare
+// The register that has the value, which comes into the spare one when it is in none.
+_held := (w: &var seats.Work, v: int, spare: int) -> int {
+    seat := w.seat!(v)
+    seat is seats.Real(x) => return x
+    w.fill_real!(spare, &seat)
+    spare
+}
+_with := (w: &var seats.Work, code: int, size: int, x: int, seat: &seats.Seat) {
+    seat is {
+        seats.Real(y) => _do(w, code, size, x, y)
+        seats.At(p) => { w.body.byte!(_prefix(size)), w.body.at_plain!(code, x, &p) }
+        _ => { w.fill_real!(_second, seat), _do(w, code, size, x, _second) }
     }
-    _load(w, 1, op.b)
-    _do(w, code, size, 0, 1)
-    if code == _compare { w.body.byte!(op.what is { form.SameFloat => 0, form.LessFloat => 1, _ => 2 }) }
-    _store(w, to, 0, size)
-    // A comparison that holds sets every bit.
-    if code == _compare { w.body.with_number!(4, to, 1) }
+}
+_put := (w: &var seats.Work, v: int, from: int) { w.settle!(w.homes.homes[v], &seats.Real(from)) }
+
+operation := (w: &var seats.Work, v: int) {
+    op := w.f.ops[v]
+    size := { op.n < 0 => -op.n, op.n }
+    to := { w.home(v) is seats.Real(x) => x, _first }
+    op.what is {
+        _ and op.what.reckons() => {
+            code := op.what is { form.AddFloat => 0x158, form.SubtractFloat => 0x15C, form.MultiplyFloat => 0x159, _ => 0x15E }
+            (one, other) := (w.seat!(op.a), w.seat!(op.b))
+            // The first is worked on where the result goes, unless the second stands there.
+            crossed := other == seats.Real(to) and one != other
+            turns := crossed and op.what is form.AddFloat | form.MultiplyFloat
+            if turns { _with(w, code, size, to, &one) } else {
+                x := { crossed => _first, to }
+                w.fill_real!(x, &one)
+                _with(w, code, size, x, &other)
+                w.fill_real!(to, &seats.Real(x))
+            }
+            _put(w, v, to)
+        }
+        form.RootFloat => {
+            from := w.seat!(op.a)
+            w.fill_real!(to, &from)
+            _do(w, _root, size, to, to)
+            _put(w, v, to)
+        }
+        form.TurnFloat => {
+            x := _held(w, op.a, _second)
+            // Going to an f32 it takes two at once, since that leaves zeros above the result.
+            if size == 8 { w.body.byte!(0x66), w.body.halves!(0x15A, to, x, False) } else { _do(w, 0x15A, size, to, x) }
+            _put(w, v, to)
+        }
+        form.MakeFloat => { _make(w, &op, to, size), _put(w, v, to) }
+        form.CutFloat => {
+            home := w.homes.homes[v]
+            word := { homes.in_register(home) => home, bytes.spare }
+            _cut(w, &op, word, size)
+            w.settle!(home, &seats.In(word))
+        }
+        _ => {
+            home := w.homes.homes[v]
+            word := { homes.in_register(home) => home, bytes.spare }
+            one := w.seat!(op.a)
+            w.fill_real!(_first, &one)
+            other := w.seat!(op.b)
+            _with(w, _compare, size, _first, &other)
+            w.body.byte!(op.what is { form.SameFloat => 0, form.LessFloat => 1, _ => 2 })
+            // One that holds sets every bit.
+            w.body.word_from!(word, _first)
+            w.body.with_number!(4, word, 1)
+            w.settle!(home, &seats.In(word))
+        }
+    }
+}
+// Compares, and gives the condition under which it holds. The second is held against the first, since then a NaN looks like one that is below.
+decide := (w: &var seats.Work, v: int) -> int {
+    op := w.f.ops[v]
+    x := _held(w, op.b, _first)
+    seat := w.seat!(op.a)
+    if op.n == 8 { w.body.byte!(0x66) }
+    seat is {
+        seats.Real(y) => w.body.halves!(0x12E, x, y, False)
+        seats.At(p) => w.body.at_plain!(0x12E, x, &p)
+        _ => { w.fill_real!(_second, &seat), w.body.halves!(0x12E, x, _second, False) }
+    }
+    { op.what == form.LessFloat => bytes.above, bytes.at_least_plain }
 }
 _make := (w: &var seats.Work, op: &form.Op, to: int, size: int) {
     from := w.seat!(op.a)
     w.fill!(bytes.second, &from)
+    // What was there before would stay above the result, and be waited for.
+    w.body.halves!(0x157, to, to, False)
     done := w.body.spot!()
     if op.n < 0 {
         // Without a sign: half of it, with the last bit kept for the rounding, and twice that.
@@ -63,28 +113,27 @@ _make := (w: &var seats.Work, op: &form.Op, to: int, size: int) {
         w.body.two!(0xD1, 5, bytes.second)
         w.body.with_number!(4, bytes.spare, 1)
         w.body.two!(0x0B, bytes.second, bytes.spare)
-        _from(w, size)
-        _do(w, 0x158, size, 0, 0)
+        _from(w, to, size)
+        _do(w, 0x158, size, to, to)
         w.body.go!(bytes.always, done)
         w.body.here!(plain)
     }
-    _from(w, size)
+    _from(w, to, size)
     w.body.here!(done)
-    _store(w, to, 0, size)
 }
-_from := (w: &var seats.Work, size: int) { w.body.byte!(_prefix(size)), w.body.two!(_from_integer, 0, bytes.second) }
+_from := (w: &var seats.Work, to: int, size: int) { w.body.byte!(_prefix(size)), w.body.two!(_from_integer, to, bytes.second) }
 _cut := (w: &var seats.Work, op: &form.Op, to: int, size: int) {
+    from := w.seat!(op.a)
+    w.fill_real!(_first, &from)
     done := w.body.spot!()
     if op.n < 0 {
         plain := w.body.spot!()
         // 2 to the 63, from where on an integer with a sign ends.
-        w.body.number!(bytes.second, { size == 8 => 0x43E0000000000000, 0x5F000000 })
-        w.body.byte!(0x66)
-        w.body.two!(_into, 1, bytes.second)
+        w.fill_real!(_second, &seats.Is({ size == 8 => 0x43E0000000000000, 0x5F000000 }))
         if size == 8 { w.body.byte!(0x66) }
-        w.body.halves!(0x12E, 0, 1, False)
+        w.body.halves!(0x12E, _first, _second, False)
         w.body.go!(bytes.below, plain)
-        _do(w, 0x15C, size, 0, 1)
+        _do(w, 0x15C, size, _first, _second)
         _to(w, to, size)
         w.body.number!(bytes.second, _highest)
         w.body.two!(0x33, to, bytes.second)
@@ -94,4 +143,4 @@ _cut := (w: &var seats.Work, op: &form.Op, to: int, size: int) {
     _to(w, to, size)
     w.body.here!(done)
 }
-_to := (w: &var seats.Work, to: int, size: int) { w.body.byte!(_prefix(size)), w.body.two!(_to_integer, to, 0) }
+_to := (w: &var seats.Work, to: int, size: int) { w.body.byte!(_prefix(size)), w.body.two!(_to_integer, to, _first) }
