@@ -1,6 +1,6 @@
 # Editors
 
-`snacc lsp` speaks the Language Server Protocol over its input and output. It shows what is wrong, one mistake for each function, says what can stand where you type, offers what a refusal says to write instead, and lays a file out. It knows for each name what it is, where it comes from and where else it stands, gives it another name everywhere, and colors it. That goes for the library too: its files stand in `~/.cache/snacc/library`. Inside of a call it shows what that takes, behind a name the type that nobody wrote, and it searches a program for what it defines. A module that is not used yet is offered too, and comes with its `use`. It needs no settings: the program of a file is the closest directory above it with a `main.sn`, or the file alone.
+`snacc lsp` speaks the Language Server Protocol over its input and output. It shows what is wrong, one mistake for each function, says what can stand where you type, offers what a refusal says to write instead, and lays a file out. It knows for each name what it is, where it comes from and where else it stands, gives it another name everywhere, and colors it. That goes for the library too: its files stand in `~/.cache/snacc/library`. Inside of a call it shows what that takes, behind a name the type that nobody wrote, and it searches a program for what it defines. It goes to the type of a value, and from an interface to the types that fit it. A module that is not used yet is offered too, and comes with its `use`. `source.organizeImports` removes unused `use` lines and adds missing ones. A module renamed in the text takes its file along, and a file renamed in the editor its uses. It needs no settings: the program of a file is the closest directory above it with a `main.sn`, or the file alone.
 
 ## Neovim
 From 0.11 on, in `init.lua`:
@@ -10,6 +10,24 @@ vim.filetype.add({ extension = { sn = 'snacc' } })
 vim.lsp.config('snacc', { cmd = { 'snacc', 'lsp' }, filetypes = { 'snacc' }, root_markers = { 'main.sn' } })
 vim.lsp.enable('snacc')
 vim.lsp.inlay_hint.enable() -- the types that nobody wrote
+```
+
+Imports on save:
+
+```lua
+vim.api.nvim_create_autocmd('BufWritePre', {
+  pattern = '*.sn',
+  callback = function(event)
+    local client = vim.lsp.get_clients({ bufnr = event.buf, name = 'snacc' })[1]
+    if not client then return end
+    local params = vim.lsp.util.make_range_params(0, client.offset_encoding)
+    params.context = { only = { 'source.organizeImports' }, diagnostics = {} }
+    local answer = client:request_sync('textDocument/codeAction', params, 1000, event.buf)
+    for _, action in ipairs(answer and answer.result or {}) do
+      vim.lsp.util.apply_workspace_edit(action.edit, client.offset_encoding)
+    end
+  end,
+})
 ```
 
 ## Helix
