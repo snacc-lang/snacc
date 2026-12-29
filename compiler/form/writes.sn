@@ -1,45 +1,61 @@
 use form
+use form.escape
 use step
 
 // Which writes clobber a load.
 
-// One write into the frame: from where, how many bytes, its number, and the one before it.
-_Into := (at: int, size: int, number: int, before: int)
-// How memory stands: the last write, the last one that may have been anywhere, and the last one into the frame after that.
-Now := (number: int, anywhere: int, into: int)
+// What an operation may write: these areas of the frame, and with `anywhere` all that is not private.
+Written := (anywhere: bool, areas: List(form.Area))
+written := (f: &form.Form, op: &form.Op, same: &List(int)) -> Written {
+    op.what is {
+        form.Store => _to(f, form.root(same, op.a), op.n, step.bits_of(op.c) / 8)
+        form.StoreLanes => _to(f, form.root(same, op.a), op.n, op.c)
+        form.CopyWords => _to(f, form.root(same, op.b), 0, op.n * step.word)
+        // The owners are counted in front of what they own, which is never in the frame.
+        form.OwnText | form.Bump => Written(False, [])
+        form.Call => {
+            var areas: List(form.Area) = []
+            if f.private.len() > 0 { for i in op.a..op.a + op.b { if f.placed(form.root(same, f.links[i])) is Some(at) and escape.find(&f.private, at) is Some(area) { areas.push!(f.private[area].copy()) } } }
+            Written(True, areas)
+        }
+        _ => Written(True, [])
+    }
+}
+_to := (f: &form.Form, to: int, more: int, size: int) -> Written { f.placed(to) is Some(at) => Written(False, [form.Area(at + more, size)]), Written(True, []) }
+// What a load reads of the frame, and whether that is private.
+read := (f: &form.Form, load: &form.Op, same: &List(int)) -> Option((form.Area, bool)) {
+    at := f.placed(form.root(same, load.a))?
+    Some((form.Area(at + load.n, step.bits_of(load.c) / 8), escape.find(&f.private, at) != None))
+}
+
+// One write into the frame: its number, and the one before it.
+_Into := (area: form.Area, number: int, before: int)
+// How memory stands: the last write, the last one of which nothing is known, the last one that may have been anywhere, and the last one into the frame.
+Now := (number: int, unknown: int, anywhere: int, into: int)
 Writes := (now: Now, all: List(_Into), count: int) {
-    new := () -> Writes { Writes(Now(0, 0, -1), [], 0) }
+    new := () -> Writes { Writes(Now(0, 0, 0, -1), [], 0) }
     _next! := (&var self) -> int { self.count += 1, self.now.number = self.count, self.count }
-    anywhere! := (&var self) { number := self._next!(), self.now = Now(number, number, -1) }
+    // Ways meet here on which other things were written.
+    unknown! := (&var self) { number := self._next!(), self.now = Now(number, number, number, -1) }
 
     write! := (&var self, f: &form.Form, op: &form.Op, same: &List(int)) {
-        op.what is {
-            form.Store => self._put!(f, form.root(same, op.a), op.n, step.bits_of(op.c) / 8)
-            form.StoreLanes => self._put!(f, form.root(same, op.a), op.n, op.c)
-            form.CopyWords => self._put!(f, form.root(same, op.b), 0, op.n * step.word)
-            // The owners are counted in front of what they own, which is never in the frame.
-            form.OwnText | form.Bump => _ = self._next!()
-            _ => self.anywhere!()
-        }
-    }
-    _put! := (&var self, f: &form.Form, to: int, more: int, size: int) {
-        if f.ops[to].what != form.Frame { self.anywhere!(), return }
         number := self._next!()
-        self.all.push!(_Into(f.ops[to].n + more, size, number, self.now.into))
-        self.now.into = self.all.len() - 1
+        all := written(f, op, same)
+        if all.anywhere { self.now.anywhere = number }
+        for area in &all.areas {
+            self.all.push!(_Into(area.copy(), number, self.now.into))
+            self.now.into = self.all.len() - 1
+        }
     }
     // The number of the last write that may have changed what this loads.
     when := (&self, f: &form.Form, load: &form.Op, same: &List(int)) -> int {
-        from := &f.ops[form.root(same, load.a)]
-        if from.what != form.Frame { return self.now.number }
-        at := from.n + load.n
-        size := step.bits_of(load.c) / 8
+        Some((area, private)) := read(f, load, same) else => return self.now.number
+        least := { private => self.now.unknown, self.now.anywhere }
         var i := self.now.into
         for _ in 0.._far {
-            i < 0 => return self.now.anywhere
-            one := &self.all[i]
-            if one.at < at + size and at < one.at + one.size { return one.number }
-            i = one.before
+            if i < 0 or self.all[i].number <= least { return least }
+            if self.all[i].area.meets(&area) { return self.all[i].number }
+            i = self.all[i].before
         }
         // Too far back to look: as if it was the last one.
         self.now.number
