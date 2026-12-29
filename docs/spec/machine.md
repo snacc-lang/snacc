@@ -5,15 +5,47 @@
 
 | Operator | Function | Operator | Function |
 |---|---|---|---|
-| `+` | `add` | `/` | `divide` |
-| `-` | `subtract` | `%` | `remainder` |
-| `*` | `multiply` | `-x` | `negate` |
-| `<` `<=` `>` `>=` | `less` | | |
+| `+` | `add` | `%` | `rem` |
+| `-` | `sub` | `-x` | `neg` |
+| `*` | `mul` | `+%` | `wrapping_add` |
+| `/` | `div` | `-%` | `wrapping_sub` |
+| `<` `<=` `>` `>=` | `less` | `*%` | `wrapping_mul` |
 
 ```
 Vector := (x: int, y: int) {
     add := (self, other: Vector) -> Vector { Vector(x = self.x + other.x, y = self.y + other.y) }
 }
+```
+
+A type with all of them:
+
+```
+Hour := (n: int) {
+    add := (self, other: Hour) -> Hour { Hour((self.n + other.n) % 24) }
+    sub := (self, other: Hour) -> Hour { self + -other }
+    mul := (self, times: int) -> Hour { Hour((self.n * times) % 24) }
+    div := (self, other: Hour) -> int { self.n / other.n }
+    rem := (self, other: Hour) -> Hour { Hour(self.n % other.n) }
+    neg := (self) -> Hour { Hour((24 - self.n) % 24) }
+    less := (&self, other: &Hour) -> bool { self.n < other.n }
+    wrapping_add := (self, other: Hour) -> int { self.n +% other.n }
+    wrapping_sub := (self, other: Hour) -> int { self.n -% other.n }
+    wrapping_mul := (self, other: Hour) -> int { self.n *% other.n }
+}
+test "a clock" {
+    (a, b) := (Hour(20), Hour(7))
+    a + b == Hour(3)
+    b - a == Hour(11)
+    b * 4 == Hour(4)
+    a / b == 2
+    a % b == Hour(6)
+    b < a and a >= b
+    (a +% b, b -% a, a *% b) == (27, -13, 140)
+}
+main := () { }
+```
+```tests
+1 passed, 0 failed
 ```
 
 `a > b` is `b.less(&a)`, `a <= b` is `not b.less(&a)`, and `a >= b` is `not a.less(&b)`; both sides are still worked out left to right.
