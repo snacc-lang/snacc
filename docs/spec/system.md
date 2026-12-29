@@ -27,7 +27,7 @@ main := (sys: System) -> Result {
 ```
 
 - **A right only gets smaller.** `sys.fs.dir("notes")?` reaches what is below `notes`. There is no way from it to what is above.
-- **An interface hides the rest.** Whoever gets a `&fs.Reader` can read, whatever stands behind it, and cannot find out what that is.
+- **An interface hides the rest.** Whoever gets a `&fs.Reader` can read, whatever stands behind it, and cannot reach more of it. All that shows is the name of its type, in a string like `"{reader}"`.
 - **What is lent comes back.** A `&dir` is gone when the call returns, since no reference outlives what it was lent to. Nothing here can be copied. Handing over `dir` itself gives it away for good.
 - **Nobody makes one.** The fields are private, and `raw`, which reaches the machine, is there in `core` and in the files of `std` that start with `_` only.
 
@@ -41,23 +41,23 @@ What this does not promise: a program that is started has every right of the use
 | `Input` | `sys.stdin`, a `Reader` |
 | `Output` | `sys.stdout` and `sys.stderr`, a `Writer` with `print(text: str)` for people, which panics when nobody can read it any more, and `is_tty()`, whether a person is likely to |
 | `read_all(from: &Reader)` | everything that comes, as `Result(List(u8), Error)` |
-| `lines(from: &Reader)` | goes through the lines: `for line in io.lines(&sys.stdin) { sys.stdout.print("{line?}\n") }` |
+| `lines(from: &Reader)` | goes through the lines, each a `Result(str, Error)`: `for line in io.lines(&sys.stdin) { sys.stdout.print("{line?}\n") }` in a function that gives a `Result` |
 | `Error` | `what`, the path or name it was about, and `kind` |
-| `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotEmpty`, `NotProgram`, `BadPath`, `Outside`, `OtherDisk`, `Busy`, `Full`, `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `Closed`, or `Other(number)` |
+| `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotFile`, `NotEmpty`, `NotProgram`, `BadPath`, `Outside`, `OtherDisk`, `Busy`, `Full`, `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `Closed`, or `Other(number)` |
 
 ## std.fs
 | On a `Dir` | Gives |
 |---|---|
 | `dir(path)` | `Result(Dir, io.Error)`, the right to what is below |
-| `read(path)` | `Result(List(u8), io.Error)` |
-| `list(path)` | `Result(List(Entry), io.Error)` by name; an `Entry` has `name` and `is_dir` |
+| `read(path)` | `Result(List(u8), io.Error)`, all of an ordinary file. A pipe or a device may never end, so that is `io.NotFile`, and `open` reads it piece by piece |
+| `list(path)` | `Result(List(Entry), io.Error)` by name; an `Entry` has `name`, `is_dir` and `is_link`. A link to a directory is both |
 | `has(path)` | `bool` |
 | `write(path, bytes)` | `Result((), io.Error)`; makes the file or replaces what it held |
 | `make_dir(path)` | the same, in a directory that is there |
 | `move(path, to)` | the same, in the place of a file that stood there, all at once |
 | `remove(path)` | the same, for a file or an empty directory |
 | `remove_all(path)` | the same, with everything below. A link goes, and what it leads to stays |
-| `open(path, how = Read)` | `Result(File, io.Error)`, with `Read`, `Write` or `Append` |
+| `open(path, how = Read)` | `Result(File, io.Error)`, with `Read`, `Write`, `Append`, or `New`, which is `io.Exists` when anything stands there, a link too |
 
 `Reader` has `read`, `list`, `has` and `dir`. `Writer` has `write`, `make_dir`, `move` and `remove`. `fs.read_str(&dir, path)` gives a file as a string. `fs.make_dirs(&dir, path)` makes a directory and all above it that are missing, and is fine with one that is there. An absolute path, a `..` that leaves the directory and a link that leads out are `io.Outside`. The system checks that while it walks the path, so nobody can swap a link in between. `sys.fs` alone has no such border.
 
@@ -80,7 +80,7 @@ settings := (dir: &fs.Reader) -> Result(str, io.Error) {
 | Function | Gives |
 |---|---|
 | `sys.net.host(name, port)` | `Host`, the right to connect to this port of this machine and to nothing else |
-| `host.connect(timeout = 30 * time.second)` | `Result(Stream, io.Error)`; asks for the address of the name and tries each one, old and new |
+| `host.connect(timeout = 30 * time.second)` | `Result(Stream, io.Error)`; asks for the address of the name and tries each one, old and new. All of that takes `timeout` at most, and so may the other side say nothing later |
 | `sys.net.listen(port, address = "127.0.0.1")` | `Result(Listener, io.Error)`; port 0 is any that is free. Others only reach it at an address that they know, and `"0.0.0.0"` is all of them |
 | `door.accept()`, `door.port()` | `Result(Stream, io.Error)`, the next one that connects; `Result(int, io.Error)` |
 
@@ -101,11 +101,11 @@ ask := (host: &net.Host, what: str) -> Result(str) {
 ## std.process
 | Function | Gives |
 |---|---|
-| `sys.process.program(name)` | `Result(Program, io.Error)`: the one at a path, or the one that a shell finds under a name without `/` |
+| `sys.process.program(name)` | `Result(Program, io.Error)`: the one that a shell finds under a name without `/`, or `one` at a path, which is looked up when it starts, from the directory where it starts |
 | `sys.process.from_bytes(name, image: &List(u8))` | the same, for a program without a file |
-| `git.run(args: &List(str))` | `Result(int, io.Error)`, the code it ends with, or 128 and the signal that ended it. It reads and writes where this program does |
-| `git.capture(args, how = How())` | `Result(Captured, io.Error)` with `code`, `stdout` and `stderr` |
-| `git.start(args, how = How())` | `Result(Running, io.Error)`, while it goes on; `one.wait!()` gives what `capture` does |
+| `one.run(args: &List(str))` | `Result(int, io.Error)`, the code it ends with, or 128 and the signal that ended it. It reads and writes where this program does |
+| `one.capture(args, how = How())` | `Result(Captured, io.Error)` with `code`, `stdout` and `stderr` |
+| `one.start(args, how = How())` | `Result(Running, io.Error)`, while it goes on; `wait!()` on that gives what `capture` does |
 | `sys.env.get(name)` | `Option(str)`. A function that only needs this takes a `&process.Env` |
 
 `How` says what a program is started with, and every part can be left out:

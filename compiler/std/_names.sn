@@ -10,22 +10,23 @@ _port := 53
 _old := 1
 _new := 28
 
-addresses := (name: &str) -> Result(List(List(u8)), io.Kind) {
+// `until` is a moment of the clock that never goes back, and nothing is waited for after that.
+addresses := (name: &str, until: int) -> Result(List(List(u8)), io.Kind) {
     if address(name) is Some(one) { return Ok([one]) }
     var out: List(List(u8)) = []
-    for words in _rows("/etc/hosts") {
+    for words in _rows("/etc/hosts")? {
         for i in 1..words.len() { if _is_same(words[i], name) and address(words[0]) is Some(one) { out.push!(one) } }
     }
     out.len() > 0 => Ok(out)
     for part in name.split('.') { if part.len() == 0 or part.len() > 63 { return Err(io.BadPath) } }
     var servers: List(List(u8)) = []
-    for words in _rows("/etc/resolv.conf") { if words.len() > 1 and words[0] == "nameserver" and address(words[1]) is Some(one) { servers.push!(one) } }
+    for words in _rows("/etc/resolv.conf")? { if words.len() > 1 and words[0] == "nameserver" and address(words[1]) is Some(one) { servers.push!(one) } }
     // Without any, there may still be one on this machine.
     if servers.len() == 0 { servers.push!([127, 0, 0, 1]) }
     var last := io.TimedOut
     for _ in 0.._tries {
         for server in &servers {
-            _both(name, server) is {
+            _both(name, server, until) is {
                 Ok(found) => return { found.len() == 0 => Err(io.UnknownHost), Ok(found) }
                 Err(kind) => last = kind
             }
@@ -33,23 +34,32 @@ addresses := (name: &str) -> Result(List(List(u8)), io.Kind) {
     }
     Err(last)
 }
-_both := (name: &str, server: &List(u8)) -> Result(List(List(u8)), io.Kind) {
-    var out := _asked(name, server, _old)?
-    out.extend!(&_asked(name, server, _new)?)
+_both := (name: &str, server: &List(u8), until: int) -> Result(List(List(u8)), io.Kind) {
+    var out := _asked(name, server, _old, until)?
+    out.extend!(&_asked(name, server, _new, until)?)
     Ok(out)
 }
-_asked := (name: &str, server: &List(u8), kind: int) -> Result(List(List(u8)), io.Kind) {
+_asked := (name: &str, server: &List(u8), kind: int, until: int) -> Result(List(List(u8)), io.Kind) {
     question := _question(name, kind, &_linux.random(2))
     socket := _sockets.open(server, False)?
-    _sockets.set_timeout(&socket, _wait)?
     _sockets.connect(&socket, &_sockets.place(server, _port))?
     _sockets.send(&socket, &question)?
+    patience := _linux.clock(True) + _wait
+    ends := { patience < until => patience, until }
     while True {
+        left := ends - _linux.clock(True)
+        if left <= 0 { return Err(io.TimedOut) }
+        _sockets.set_timeout(&socket, left)?
         var answer: List(u8) = []
         _ = _linux.read(&var answer, socket.number, 65536)?
-        // An answer to something else that was asked before is no answer.
-        if answer.len() > 11 and answer[0] == question[0] and answer[1] == question[1] { return found(&answer, kind) }
+        if _is_answer(&answer, &question) { return found(&answer, kind) }
     }
+}
+// Whether it is one to this question. Anybody can send something: it has to have the number, say that it answers, and hold the question again.
+_is_answer := (answer: &List(u8), question: &List(u8)) -> bool {
+    if answer.len() < question.len() or answer[0] != question[0] or answer[1] != question[1] or answer[2] < 0x80 or _two(answer, 4) != 1 { return False }
+    for i in 12..question.len() { if _small(answer[i]) != _small(question[i]) { return False } }
+    True
 }
 _question := (name: &str, kind: int, number: &List(u8)) -> List(u8) {
     var out := number.copy()
@@ -91,15 +101,15 @@ _after := (answer: &List(u8), from: int) -> int {
 _two := (answer: &List(u8), at: int) -> int { at + 1 < answer.len() => int(answer[at]) * 256 + int(answer[at + 1]), 0 }
 
 // The words of each line of a file, without what stands behind a `#`. A file that is not there has none.
-_rows := (path: str) -> List(List(str)) {
+_rows := (path: str) -> Result(List(List(str)), io.Kind) {
     var out: List(List(str)) = []
-    file := _linux.open(&None, path, _linux.reading) is { Ok(it) => it, Err(_) => return out }
-    for line in str.from(&_linux.read_all(file.number).or([])).split('\n') {
+    text := _linux.whole(&None, path) is { Ok(it) => it, Err(io.NotFound) => return Ok(out), Err(kind) => return Err(kind) }
+    for line in str.from(&text).split('\n') {
         var words: List(str) = []
         for part in line.split('#')[0].split(' ') { for word in part.split('\t') { if word != "" { words.push!(word) } } }
         if words.len() > 0 { out.push!(words) }
     }
-    out
+    Ok(out)
 }
 _is_same := (a: &str, b: &str) -> bool {
     if a.len() != b.len() { return False }
@@ -165,6 +175,18 @@ test "addresses" {
     address("1:2:3:4:5:6:7") == None
     address("1::2::3") == None
     address("12345::") == None
+}
+test "an answer belongs to its question" {
+    question := _question("a.b", _old, &[7, 7])
+    var answer := question.copy()
+    answer[2] = 0x81
+    answer[13] = 'A'
+    _is_answer(&answer, &question)
+    not _is_answer(&question, &question)
+    not _is_answer(&answer, &_question("a.b", _old, &[7, 8]))
+    not _is_answer(&answer, &_question("a.c", _old, &[7, 7]))
+    not _is_answer(&answer, &_question("a.b", _new, &[7, 7]))
+    not _is_answer(&[7, 7, 0x81], &question)
 }
 test "an answer" {
     head: List(u8) = [7, 7, 129, 128, 0, 1, 0, 2, 0, 0, 0, 0, 1, 'a', 0, 0, 1, 0, 1]

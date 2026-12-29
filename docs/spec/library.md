@@ -18,7 +18,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `Number` | the same for every integer and every float |
 | `Error` | interface: `str: (&self) -> str` |
 | `Never` | what a function gives that does not come back |
-| `exit(code: int) -> Never` | ends the program with a code from 0 to 255 |
+| `exit(code: u8) -> Never` | ends the program with this code |
 | `panic(message: str) -> Never` | ends it with 101 and a message, for what should not happen |
 | `replace(place: &var T, new: T) -> T` | puts `new` in the place and gives what was there, so that a field can be taken out of what is only borrowed |
 
