@@ -1,18 +1,21 @@
 # The suite
 
-`python3 tests/gate.py` runs everything that has to hold before a change lands. In parts:
+`snacc run tests` runs everything that has to hold before a change lands, from the root of the repository. The compiler that runs it should be one that is known to work; `--snacc FILE` says which one is judged, `bin/snacc` when it is left out.
 
 | Command | Judges |
 |---|---|
-| `python3 tests/suite.py` | `bin/snacc` |
-| `SNACC=/path/to/snacc python3 tests/suite.py` | another compiler |
-| `python3 tests/suite.py matches` | only what has that word in its name |
+| `snacc run tests -- matches` | only what has that word in its name |
+| `snacc run tests -- --accept` | everything, and takes what refusals say now into `suite/said.txt` |
+| `snacc test tests` | the parts of the suite itself |
 
-Programs run with a runtime that checks sizes, spoils memory that was given back and never uses it again, and counts what is still alive. So a leak, a wrong free and a use after free are all found, in every case. The suite runs 8 processes of at most 1 GB each.
+Programs run with a runtime that checks sizes, spoils memory that was given back and never uses it again, and counts what is still alive (`guard.txt`). So a leak, a wrong free and a use after free are all found, in every case. The suite starts as many copies of itself as there are cores, or `--jobs N`, and each judges its share. A program gets 1 GB and 5 s, and a copy gives up after 25 wrong things.
 
 - `suite/*.test` are written by hand, one file per part of the spec. `misses.test` holds what broken compilers showed that nobody was watching.
-- `families/` makes the cases that are too many to write, and `generated.py` lists them. A family works out every answer itself and never asks the compiler.
-- `suite/said.txt` holds what each refusal says, word for word. `SNAPSHOTS=overwrite` takes what is said now.
+- `families/` makes the cases that are too many to write. A family works out every answer itself and never asks the compiler that is judged.
+- `whole/` and `whole.sn` are checks that no single case shows, like the compiler compiling itself.
+- `spec.sn` tries every example of the spec.
+- `rules.sn` has the rules of `docs/conventions.md` that a program can check, each with a page that breaks it.
+- `suite/said.txt` holds what each refusal says, word for word.
 - Every code in `docs/spec/refusals.md` must have a case written by hand, or the suite fails.
 
 ```

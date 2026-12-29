@@ -1,6 +1,6 @@
 # Conventions
 
-Every rule stands here and nowhere else. **[gate]**: `python3 tests/gate.py` fails when it is broken. **[review]**: a reviewer refuses it. A rule that needs an exception is the wrong rule: change it here and say why in `decisions/`.
+Every rule stands here and nowhere else. **[gate]**: `snacc run tests` fails when it is broken. **[review]**: a reviewer refuses it. A rule that needs an exception is the wrong rule: change it here and say why in `decisions/`.
 
 ## Words
 One word for each thing, in the code, the messages and the docs. A new thing gets a row before it gets a type.
@@ -47,7 +47,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 | `str` | shows it to people | `string`, `text`, `format` |
 
 ## Structure
-- **[gate]** A file of snacc has at most 300 lines, one of Python at most 400, one of Markdown at most 160, `HANDOFF.md` at most 40.
+- **[gate]** A file of snacc has at most 300 lines, one of Markdown at most 160, `HANDOFF.md` at most 40.
 - **[gate]** A file is named after what it is about, never `util`, `common`, `misc`, `helpers`, `manager` or `shared`.
 - **[gate]** A file uses every module that it names.
 - **[gate]** A right, which is a type of `std` with `drop!` or a handle, has no field that others see.
@@ -69,8 +69,8 @@ These hold for all code in snacc. A name that others see is read far from where 
 
 ## Tests
 - **[gate]** Every word of another language that `parser/habits.sn` knows has a case in `newcomers.test`.
-- **[gate]** Every rule of the gate has a control that breaks it on purpose.
-- **[gate]** Every code of `spec/refusals.md` has a case, and what each refusal says is recorded word for word in `tests/suite/said.txt`. `SNAPSHOTS=overwrite` takes the new words, and the diff is read.
+- **[gate]** Every rule of the gate has a control that breaks it on purpose. They stand together in `tests/rules.sn`.
+- **[gate]** Every code of `spec/refusals.md` has a case, and what each refusal says is recorded word for word in `tests/suite/said.txt`. `--accept` takes the new words, and the diff is read.
 - **[review]** The whole gate takes under a minute and little memory. What grows without a limit is a bug of the test.
 
 ## Prose

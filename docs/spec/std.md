@@ -9,6 +9,9 @@ Adds functions to `str`:
 |---|---|
 | `starts_with(with: &str)`, `ends_with(with: &str)`, `has(what: &str)` | `bool` |
 | `find(what: &str, from: int)` | `Option(int)`, the first place from `from` on |
+| `after(start: &str)` | `Option(str)`, what follows when it starts with that |
+| `cut(at: &str)` | `Option((str, str))`, what stands before and behind the first one |
+| `replace(what: &str, with: &str)` | `str` with every one of them replaced |
 | `split(at: u8)` | `List(str)`, one more than there are marks |
 | `trim()` | `str` without spaces, tabs and line ends around it |
 | `repeat(times: int)` | `str` |

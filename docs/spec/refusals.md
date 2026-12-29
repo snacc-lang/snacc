@@ -55,6 +55,7 @@ A reason on a line that is already shown is one more mark below it. The compiler
 | `type.float` | a float is needed, or has no such operator |
 | `type.growing` | a function or type uses itself with ever larger types, so there is no last one |
 | `field.unknown` | the value has no such part or function |
+| `field.function` | the name is a function of the value and is not called |
 | `call.count` | a value is missing or too many are given |
 | `call.name` | no parameter has this name |
 | `call.function` | this is not a function |

@@ -1,0 +1,151 @@
+use cases
+use families
+use judge
+use rules
+use sources
+use spec
+use std.cli
+use std.fs
+use std.json
+use std.process
+use std.strings
+use std.time
+use whole
+
+@cli.Name("tests") @cli.Help("Everything that has to hold before a change lands.")
+Config := (
+    @cli.Arg @cli.Help("only what has this in its name") only: str = ""
+    @cli.Value("FILE") @cli.Help("the compiler that is judged") snacc: str = "bin/snacc"
+    @cli.Help("take what refusals say now as right") accept: bool
+    @cli.Help("how many programs run at once, as many as there are cores when it is left out") jobs: Option(int)
+    @cli.Value("N") @cli.Help("judge each n-th case, as the copies do that this program starts of itself") part: Option(int)
+)
+// One thing to judge.
+_Job := Case(cases.Case) | Example(spec.Example) | Whole(whole.Check) {
+    name := (&self) -> str { self is { Case(c) => "{c.where}: {c.name}", Example(one) => "spec: {one.at}", Whole(one) => "whole: {one.name}" } }
+}
+// What one copy found out. `said` is what each refusal says.
+_Found := (wrong: List(str), said: List((name: str, text: str)), programs: int, checks: int)
+
+_said := "tests/suite/said.txt"
+_suite := "tests/suite"
+// After so many wrong things a copy gives up: a compiler that is broken this far would only run into time limits.
+_enough := 25
+
+main := (sys: System) -> Result {
+    config: Config = cli.args(&sys)
+    snacc := { config.snacc[0] == '/' => config.snacc, "{sys.cwd()?}/{config.snacc}" }
+    config.part is {
+        Some(part) => _copy(&sys, &config, snacc, part)
+        None => _all(&sys, &config, snacc)
+    }
+}
+_written := (dir: &fs.Reader) -> Result(List(cases.Case)) {
+    var out: List(cases.Case) = []
+    for file in dir.list(_suite)? {
+        if file.name.ends_with(&".test") { out.extend!(&cases.read(file.name.replace(&".test", &""), &fs.read_str(dir, "{_suite}/{file.name}")?)?) }
+    }
+    Ok(out)
+}
+_jobs := (sys: &System) -> Result(List(_Job)) {
+    var out: List(_Job) = []
+    // The long ones first, so that no copy is left with one at the end.
+    for one in whole.checks { out.push!(Whole(one)) }
+    for one in _written(&sys.fs)? { out.push!(Case(one.copy())) }
+    for one in families.all() { out.push!(Case(one.copy())) }
+    for one in spec.examples(&sys.fs)? { out.push!(Example(one)) }
+    Ok(out)
+}
+
+// Judges its share and says as JSON what it found out.
+_copy := (sys: &System, config: &Config, snacc: str, part: int) -> Result {
+    by := judge.Judge(sys, sys.process.program(snacc)?, 5 * time.second)
+    slow := judge.Judge(sys, sys.process.program(snacc)?, 60 * time.second)
+    said := fs.read_str(&sys.fs, _said).or("")
+    all := _jobs(sys)?
+    var out := _Found([], [], 0, 0)
+    copies := config.jobs.or(1)
+    for i in 0..all.len() {
+        job := &all[i]
+        if i % copies != part or not job.name().has(&config.only) { continue }
+        out.programs = out.programs + 1
+        out.checks = out.checks + { job is Case(c) and c.asks.len() > 0 => c.asks.len(), 1 }
+        done := job is {
+            Case(c) => by.case(c)
+            Example(one) => one.judge(&by, &said).map((_nothing: ()) -> str { "" })
+            Whole(one) => { check := one.judge, check(&slow).map((_nothing: ()) -> str { "" }) }
+        }
+        done is {
+            Ok(text) => { if text != "" { out.said.push!((name = job.name(), text = text)) } }
+            Err(what) => out.wrong.push!("{job.name()}: {what}")
+        }
+        if out.wrong.len() == _enough { out.wrong.push!("and more: this copy gives up after {_enough}"), break }
+    }
+    sys.stdout.print(json.print(&out))
+    Ok(())
+}
+_cores := (sys: &System) -> int { sys.process.program("nproc") is Ok(program) and program.capture(&[]) is Ok(got) => got.stdout.trim().parse_int().or(1), 1 }
+
+_all := (sys: &System, config: &Config, snacc: str) -> Result {
+    began := sys.clock.steady()
+    sources.write(&sys.fs, &sources.guarded(&sys.fs)?, judge.guarded)?
+    if not sys.fs.has("bin/run") { sys.fs.make_dir("bin/run")? }
+    copies := config.jobs.or(_cores(sys))
+    self := sys.process.program("/proc/self/exe")?
+    var running: List(process.Running) = []
+    for i in 0..copies { running.push!(self.start(&["--part", "{i}", "--jobs", "{copies}", "--snacc", snacc, "--", config.only])?) }
+    var all := _Found([], [], 0, 0)
+    for one in &var running {
+        got := one.wait!()?
+        if got.code != 0 { all.wrong.push!("a copy ends with {got.code}: {got.stderr}"), continue }
+        found: _Found = json.parse(got.stdout)?
+        all.wrong.extend!(&found.wrong)
+        all.said.extend!(&found.said)
+        all.programs = all.programs + found.programs
+        all.checks = all.checks + found.checks
+    }
+    written := _written(&sys.fs)?
+    if config.only == "" {
+        all.wrong.extend!(&_unlisted(&written, &spec.codes(&sys.fs)?))
+        all.wrong.extend!(&rules.broken(&sys.fs)?)
+        all.wrong.extend!(&_wordings(sys, &written, &all.said, config.accept)?)
+    }
+    for what in &all.wrong { sys.stdout.print("{what}\n") }
+    seconds := (sys.clock.steady() - began) / (time.second / 10)
+    sys.stdout.print("{all.programs} programs, {all.checks} checks, {all.wrong.len()} wrong, {seconds / 10}.{seconds % 10} s\n")
+    if all.wrong.len() > 0 { exit(1) }
+    Ok(())
+}
+// Every code that the spec lists needs a case, and no case may use one that it does not list.
+_unlisted := (written: &List(cases.Case), listed: &List(str)) -> List(str) {
+    var used: List(str) = []
+    for c in written {
+        if c.refused is Some(how) { used.push!(how.code) }
+        for one in &c.asks { if one.answer is cases.Panics(code, _) { used.push!(code) } }
+    }
+    var out: List(str) = []
+    // Memory that runs out is a check of its own.
+    used.push!("memory")
+    for one in listed { if not _holds(&used, &one) { out.push!("spec: {one} has no case") } }
+    for one in &used { if not _holds(listed, &one) { out.push!("suite: {one} is not in the spec") } }
+    out
+}
+_holds := (all: &List(str), what: &str) -> bool {
+    for one in all { if one == what { return True } }
+    False
+}
+// What people read when a program is refused, word for word.
+_wordings := (sys: &System, written: &List(cases.Case), said: &List((name: str, text: str)), accept: bool) -> Result(List(str)) {
+    var now: List(str) = []
+    for c in written {
+        name := "{c.where}: {c.name}"
+        for one in said { if one.name == name { now.push!("=== {name}\n{one.text.trim()}\n") } }
+    }
+    if accept { sys.fs.write(_said, &now.join(&"\n").bytes())?, return Ok([]) }
+    var before: List(str) = []
+    for piece in "\n{fs.read_str(&sys.fs, _said)?}".replace(&"\n=== ", &"\x00").split('\x00') { if piece != "" { before.push!("=== {piece.trim()}\n") } }
+    var out: List(str) = []
+    for one in &now { if not _holds(&before, &one) { out.push!("said: now {one}") } }
+    for one in &before { if not _holds(&now, &one) { out.push!("said: before {one}") } }
+    Ok(out)
+}

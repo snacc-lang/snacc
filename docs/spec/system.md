@@ -56,6 +56,7 @@ What this does not promise: a program that is started has every right of the use
 | `make_dir(path)` | the same, in a directory that is there |
 | `move(path, to)` | the same, in the place of a file that stood there, all at once |
 | `remove(path)` | the same, for a file or an empty directory |
+| `remove_all(path)` | the same, with everything below. A link goes, and what it leads to stays |
 | `open(path, how = Read)` | `Result(File, io.Error)`, with `Read`, `Write` or `Append` |
 
 `Reader` has `read`, `list`, `has` and `dir`. `Writer` has `write`, `make_dir`, `move` and `remove`. An absolute path, a `..` that leaves the directory and a link that leads out are `io.Outside`. The system checks that while it walks the path, so nobody can swap a link in between. `sys.fs` alone has no such border.
@@ -103,10 +104,21 @@ ask := (host: &net.Host, what: str) -> Result(str) {
 | `sys.process.program(name)` | `Result(Program, io.Error)`: the one at a path, or the one that a shell finds under a name without `/` |
 | `sys.process.from_bytes(name, image: &List(u8))` | the same, for a program without a file |
 | `git.run(args: &List(str))` | `Result(int, io.Error)`, the code it ends with, or 128 and the signal that ended it. It reads and writes where this program does |
-| `git.capture(args, input = "")` | `Result(Captured, io.Error)` with `code`, `stdout` and `stderr` |
+| `git.capture(args, how = How())` | `Result(Captured, io.Error)` with `code`, `stdout` and `stderr` |
+| `git.start(args, how = How())` | `Result(Running, io.Error)`, while it goes on; `one.wait!()` gives what `capture` does |
 | `sys.env.get(name)` | `Option(str)`. A function that only needs this takes a `&process.Env` |
 
-A `Program` is the right to start that one.
+`How` says what a program is started with, and every part can be left out:
+
+| Part | Is |
+|---|---|
+| `input = ""` | what it reads |
+| `dir = "."` | where it starts |
+| `joined = False` | whether what it writes for people goes to `stdout` too, in the order in which it came |
+| `time: Option(int)` | how many nanoseconds it may take. After that it is ended, and `wait!` gives `io.TimedOut` |
+| `memory: Option(int)` | how many bytes it may ask for |
+
+A `Program` is the right to start that one. What a program starts never outlives it: a `Running` that nobody has any more is ended, and so is every one when the program itself ends.
 
 ## std.time
 `Clock` has `now()` since the start of 1970, `steady()`, which never goes back, and `sleep(nanoseconds)`. Time is an `int` of nanoseconds: `2 * time.second`, and `microsecond`, `millisecond`, `minute`, `hour`.
