@@ -26,7 +26,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 |---|---|
 | every type | `x.str()`, see [below](#every-value-as-a-string), and `x.copy()`, unless it has a [`drop!`](types.md#owning-something) |
 | `Rc(T)` | `s.value()`, a `&T` |
-| every integer | `n.str()`, `n.less(&m)`, and on the type `u16.from(n)`, `u16.truncate(n)`, `u16.least()`, `u16.most()` |
+| every integer | `n.str()`, `n.less(&m)`, and on the type `u16.parse(&t) -> Option(u16)`, `u16.from(n)`, `u16.truncate(n)`, `u16.least()`, `u16.most()` |
 | `f32`, `f64` | `x.str()`, `x.abs()`, `x.sqrt()`, `x.floor()`, `x.ceil()`, `x.trunc()`, `x.round()`, `x.is_nan()`, `x.is_finite()`, `x.bits()`, and on the type `f64.parse(&t) -> Option(f64)`, `f64.from_bits(n)`, `f64.most()`, `f64.inf()`, `f64.nan()` |
 | `bool` | `b.str()` |
 | `Option(T)`, `Result(T, E)` | [`or`, `map`, `map_err`, `context`, `ok`, `ok_or`](errors.md#handling-one) |

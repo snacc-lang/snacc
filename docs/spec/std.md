@@ -18,7 +18,6 @@ Adds functions to `str`:
 | `split(at: u8)` | `List(str)`, one more than there are marks |
 | `trim()` | `str` without spaces, tabs and line ends around it |
 | `repeat(times: int)` | `str` |
-| `parse_int()` | `Option(int)` |
 | `is_utf8()` | `bool`: a string can hold any bytes |
 | `distance(other: &str)` | `int`, how many letters have to change |
 | `nearest(of: &List(str))` | `Option(str)`, the one that was probably meant |
@@ -60,14 +59,14 @@ Task := (id: int, title: str, tags: List(str) = [], due: Option(int))
 done := (src: str) -> Result(str) {
     var tasks: List(Task) = json.parse(src)?
     _ = tasks.pop!()
-    Ok(json.print(&tasks, indent = 2))
+    Ok(json.print(&tasks, indent = 2)?)
 }
 ```
 
 | Function | Gives |
 |---|---|
 | `parse(src: str, depth: int = 128)` | `Result(T, json.Error)`, where `T` is what is expected. `depth` is how far lists and objects may stand in each other |
-| `print(value: &T, indent: int = 0)` | `str`, on one line without an indent |
+| `print(value: &T, indent: int = 0)` | `Result(str, json.Unsaid)`, on one line without an indent. A NaN, an infinity and a string that is not UTF-8 are an error with the way to them, `[0].title: this string is not UTF-8` |
 
 | Type | JSON |
 |---|---|
