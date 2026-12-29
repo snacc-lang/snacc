@@ -63,6 +63,8 @@ The first place is the operation that panicked, then each call that led there, u
 
 `bits.hash(&x)` gives one number for a value that `==` can compare, and `bits.which(&x)` says which variant a value is, counted from 0 in the order of its type.
 
+`xs.has(&item)` says whether an item that is equal stands in the list. `xs.reserve!(more)` makes room in a list for so many more items, and `xs.extend!(&other)` adds a copy of every item of another one.
+
 ## System
 Only `main` gets the one `System`. Nobody can make or copy one. Everything outside of the program is a field of it:
 
@@ -75,5 +77,3 @@ Only `main` gets the one `System`. Nobody can make or copy one. Everything outsi
 | `process`, `env` | other programs, and the settings of the shell | [std.process](system.md#stdprocess) |
 
 `args() -> List(str)` is what follows the name of the program where it was started, `name() -> str` that name without its directory, and `cwd() -> Result(str, io.Error)` the directory where that was, from the root.
-
-`xs.reserve!(more)` makes room in a list for so many more items, and `xs.extend!(&other)` adds a copy of every item of another one.

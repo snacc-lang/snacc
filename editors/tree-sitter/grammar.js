@@ -85,7 +85,7 @@ module.exports = grammar({
     let: $ => seq(field('left', $._value), $._sets, optional(seq('else', '=>', field('else', $._value)))),
     change: $ => seq(field('place', $._value), '=', field('value', $._value)),
     arm: $ => seq(field('test', $._value), '=>', field('value', $._result)),
-    _result: $ => choice($._value, $.change),
+    _result: $ => choice($._value, $.change, $.if, $.for, $.while),
     if: $ => seq('if', field('test', $._value), field('body', $.block), optional(seq('else', field('else', choice($.if, $.block))))),
     for: $ => seq('for', field('left', $._value), 'in', field('over', $._value), field('body', $.block)),
     while: $ => seq('while', field('test', $._value), field('body', $.block)),

@@ -57,7 +57,7 @@ describe := (n: Option(int)) -> str {
 ```
 
 - `|` joins patterns that bind the same names. `and` adds a condition.
-- The value after `=>` can be a change: `None => best = 0`.
+- After `=>` can also stand a line that has no value: `None => best = 0`, `Some(n) => if n > best { best = n }`. The same holds for every arm.
 - A small name is always new, and a capital name is always an existing variant or type. To compare with an existing value, use `==`.
 
 A definition whose pattern may not fit says what happens then, following the rule for arms:
