@@ -38,7 +38,7 @@ What this does not promise: a program that is started has every right of the use
 |---|---|
 | `Reader` | interface: `read(max: int) -> Result(List(u8), Error)`, nothing at the end |
 | `Writer` | interface: `write(bytes: &List(u8)) -> Result((), Error)` |
-| `Input` | `sys.stdin`, a `Reader` |
+| `Input` | `sys.stdin`, a `Reader` with `ready(within: int) -> Result(bool, Error)`: whether `read` would not wait, now or within so many nanoseconds. The end counts too |
 | `Output` | `sys.stdout` and `sys.stderr`, a `Writer` with `print(text: str)` for people, which panics when it cannot write and ends the program with 141, without a word, when the reader is gone, `is_tty()`, whether a person is likely to, and `width()`, an `Option(int)` with how many characters fit in a line of the terminal |
 | `read_all(from: &Reader)`, `read_str(from)` | everything that comes, as `Result(List(u8), Error)`, or as a `str` |
 | `write_str(to: &Writer, text: &str)` | `Result((), Error)` |

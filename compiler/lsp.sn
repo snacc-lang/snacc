@@ -12,16 +12,21 @@ use std.json
 use std.lists
 use std.maps
 use std.paths
+use std.process
 use std.strings
+use std.time
 use view.refused
 
 // `names` has the open files and answers about them. `wrong` has the mistakes of each program that the editor shows, `changed` the programs to look at,
 // `folders` the directories that are open, and `cancelled` the questions that nobody waits for any more. `watches` says whether the editor tells of files that
-// somebody else changes, once it is asked to.
+// somebody else changes, once it is asked to. `running` is the check that nobody waits for, and `shown` has the files where something else is wrong
+// than the editor was told. `asked` are the questions about mistakes, which wait for the check while others are answered.
 _State := Waits | Serves | Ends
+_Running := (root: str, child: process.Child, until: int)
 _Server := (
     sys: &System, wire: wire.Wire, names: names.Names, state: _State = Waits, watches: bool = False
     wrong: maps.Map(str, List(refused.Refused)) = maps.Map.new(), changed: maps.Set(str) = maps.Set.new(), folders: List(str) = [], cancelled: List(json.Value) = []
+    running: Option(_Running) = None, shown: maps.Set(str) = maps.Set.new(), asked: List((id: Option(json.Value), about: shapes.Asks)) = []
 ) {
     // One message. Gives the code to end with when it is the last one.
     take! := (&var self, message: str) -> Option(int) {
@@ -64,7 +69,7 @@ _Server := (
             "textDocument/didClose" => { asked: shapes.With(shapes.About) = json.parse(message)?, self.hold!(asked.params.document.uri, None) }
             "textDocument/didSave" => { asked: shapes.With(shapes.About) = json.parse(message)?, self.touch!(asked.params.document.uri, False) }
             "textDocument/formatting" => { asked: shapes.With(shapes.About) = json.parse(message)?, self.answer(id, &self.formatted(asked.params.document.uri)) }
-            "textDocument/codeAction" => { asked: shapes.With(shapes.Asks) = json.parse(message)?, self.look!(), self.answer(id, &self.actions(&asked.params)) }
+            "textDocument/codeAction" => { asked: shapes.With(shapes.Asks) = json.parse(message)?, self.asked.push!((id = id.copy(), about = asked.params.copy())) }
             "textDocument/documentSymbol" => { asked: shapes.With(shapes.About) = json.parse(message)?, self.answer(id, &self.names.symbols!(asked.params.document)) }
             "textDocument/semanticTokens/full" => { asked: shapes.With(shapes.About) = json.parse(message)?, self.answer(id, &self.names.tokens!(asked.params.document)) }
             "textDocument/inlayHint" => { asked: shapes.With(shapes.Asks) = json.parse(message)?, self.answer(id, &self.names.hints!(&asked.params)) }
@@ -82,7 +87,7 @@ _Server := (
                 for one in &asked.params.changes { self.touch!(one.uri, True) }
             }
             "initialized" => { if self.watches { self.wire.say(&shapes.Request(_version, _watch, "client/registerCapability", shapes.Registrations([shapes.Registration(_watch, "workspace/didChangeWatchedFiles", shapes.Watchers([shapes.Watcher("**/*.sn")]))]))) } }
-            "shutdown" => { self.look!(), self.state = Ends, self.answer(id, &json.Null) }
+            "shutdown" => { self.settle!(), self.look!(), self.state = Ends, self.answer(id, &json.Null) }
             "exit" => return Ok(Some({ self.state is Ends => 0, 1 }))
             _ => { if id is Some(it) { self.refuse(it, _unknown, "unknown method {method}") } }
         }
@@ -115,9 +120,22 @@ _Server := (
             shapes.Colors(colors.legend(), True)
         )))
     }
+    // Answers what waited for the check.
+    settle! := (&var self) {
+        for (id, about) in replace(&var self.asked, []) {
+            self.look!()
+            self.answer(&id, &self.actions!(&about))
+        }
+    }
+    cancel! := (&var self, all: List(json.Value)) {
+        for one in replace(&var self.asked, []) { if one.id is Some(id) and all.has(&id) { self.refuse(&id, _cancelled, "request cancelled") } else { self.asked.push!(one) } }
+        self.cancelled = all
+    }
     // A file is open with this text, or not any more.
     hold! := (&var self, uri: &str, text: Option(str)) {
         Some(path) := places.path(uri) else => return
+        // What waits is about how it was.
+        self.settle!()
         was := self.names.open.has(&path)
         is_open := text != None
         text is { Some(it) => self.names.open.set!(path, it), None => _ = self.names.open.remove!(&path) }
@@ -126,7 +144,10 @@ _Server := (
     // Something about a file is another one than before. Where one with a main.sn comes or goes, the others beside it belong to another program.
     touch! := (&var self, uri: &str, comes: bool) {
         Some(path) := places.path(uri) else => return
-        self.names.kept.clear!()
+        self.settle!()
+        self.names.forget!()
+        // What it finds out is no longer so.
+        if replace(&var self.running, None) is Some(old) { self.changed.push!(old.root) }
         root := self.names.root(&path)
         // What nobody has open is not shown either.
         if self.names.open.has(&path) or self.wrong.has(&root) or self.names.open.keys().any((one) { self.names.root(one) == root }) { self.changed.push!(root) }
@@ -141,30 +162,52 @@ _Server := (
     }
 
     // Looks at each program where something changed, and says what is wrong or that nothing is any more.
-    look! := (&var self) {
-        // The files where something else is shown from now on.
-        var shown: maps.Set(str) = maps.Set.new()
-        for root in self.wrong.keys().copy() { if not judge.stands(&self.sys.fs, &self.names.open, &root) { self.shows!(&var shown, &root, []) } }
-        for root in self.changed.items().copy() {
+    look! := (&var self) { while self.busy!() { self.finish!() } }
+    // Whether a check runs. The next one starts when none does.
+    busy! := (&var self) -> bool {
+        while self.running is None {
+            for root in self.wrong.keys().copy() { if not judge.stands(&self.sys.fs, &self.names.open, &root) { self.shows!(&root, []) } }
+            Some(root) := self.changed.items().get(0) else => { self.publish!(), return False }
+            _ = self.changed.remove!(&root)
             // Of a file that was never saved nothing is left once it is closed.
-            if not judge.stands(&self.sys.fs, &self.names.open, &root) { self.shows!(&var shown, &root, []), continue }
-            judge.check(self.sys, &root, &self.names.open, &self.names.library) is {
-                Ok(all) => self.shows!(&var shown, &root, all)
-                // Nobody knows more than before, so what was wrong stays there.
-                Err(what) => self.notify("window/showMessage", &shapes.Shown(_error, what))
+            known := { judge.stands(&self.sys.fs, &self.names.open, &root) => self.names.checked.get(&root).map((all) { all.copy() }), Some([]) }
+            if known is Some(all) { self.shows!(&root, all.copy()) } else {
+                judge.start(self.sys, ["check"], &root, &self.names.open, &self.names.library, &[]) is {
+                    Ok(child) => self.running = Some(_Running(root, child, self.sys.clock.steady() + judge.longest))
+                    Err(what) => self.failed(what)
+                }
             }
         }
-        self.changed.clear!()
-        for path in shown.items() {
+        True
+    }
+    // Whether the check has ended, or takes too long.
+    ended! := (&var self) -> bool {
+        &var self.running is { Some(it) => it.child.poll!() != Ok(None) or self.sys.clock.steady() > it.until, None => False }
+    }
+    finish! := (&var self) {
+        Some(_Running(root, child, _)) := replace(&var self.running, None) else => return
+        got := judge.ended(child) is { Ok(it) => judge.mistakes(&it), Err(why) => Err(why) }
+        got is {
+            Ok(all) => {
+                self.shows!(&root, all.copy())
+                self.names.checked.set!(root, all.copy())
+            }
+            // Nobody knows more than before, so what was wrong stays there.
+            Err(what) => self.failed(what)
+        }
+    }
+    failed := (&self, what: str) { self.notify("window/showMessage", &shapes.Shown(_error, what)) }
+    publish! := (&var self) {
+        for path in replace(&var self.shown, maps.Set.new()).items() {
             // Two programs can have a file in common, and mostly the same is wrong with it for both.
             var all: List(shapes.Diagnostic) = []
             for of_root in self.wrong.values() { for one in of_root { if one.at.file == path and not all.has(&self.diagnostic(one)) { all.push!(self.diagnostic(one)) } } }
             self.notify("textDocument/publishDiagnostics", &shapes.Diagnostics(places.uri(path), all))
         }
     }
-    shows! := (&var self, shown: &var maps.Set(str), root: &str, now: List(refused.Refused)) {
-        for one in self.wrong.remove!(root).or([]) { shown.push!(one.at.file) }
-        for one in &now { shown.push!(one.at.file) }
+    shows! := (&var self, root: &str, now: List(refused.Refused)) {
+        for one in self.wrong.remove!(root).or([]) { self.shown.push!(one.at.file) }
+        for one in &now { self.shown.push!(one.at.file) }
         if now.len() > 0 { self.wrong.set!(root.copy(), now) }
     }
     diagnostic := (&self, one: &refused.Refused) -> shapes.Diagnostic { judge.diagnostic(one, &self.names.texts(), &self.names.by) }
@@ -176,7 +219,7 @@ _Server := (
         Some([])
     }
     // What a refusal says that could be written, where it stands or where that would be.
-    actions := (&self, about: &shapes.Asks) -> List(shapes.Action) {
+    actions! := (&var self, about: &shapes.Asks) -> List(shapes.Action) {
         var out: List(shapes.Action) = []
         Some(path) := places.path(about.document.uri) else => return out
         // Who asks for a kind means those in it too: `quickfix` is in ``.
@@ -186,7 +229,7 @@ _Server := (
                 for help in &r.help {
                     if not (_touches(&r.at, &path, &about.range) or _touches(&help.at, &path, &about.range)) or self.names.is_library(&help.at.file) { continue }
                     uri := { help.at.file == path => about.document.uri.copy(), places.uri(help.at.file) }
-                    changes := maps.Map.from(&[(uri, [shapes.Edit(self.names.range(&help.at), help.write)])])
+                    changes := maps.Map.from(&[(uri, [shapes.Edit(self.names.range!(&help.at), help.write)])])
                     out.push!(shapes.Action(help.what, _fix, [self.diagnostic(r)], r.help.len() == 1, shapes.Changes(changes)))
                 }
             }
@@ -209,11 +252,20 @@ _watch := "watch"
 _whole_texts := 1
 _error := 1
 
+// How long nobody looks whether the check has ended.
+_moment := 2 * time.millisecond
+
 run := (sys: &System) -> Result(int, str) {
-    var server := _Server(sys, wire.Wire(&sys.stdin, &sys.stdout), names.Names(sys, maps.Map.new(), places.Units))
+    var server := _Server(sys, wire.Wire(&sys.stdin, &sys.stdout), names.Names.of(sys, maps.Map.new(), places.Units, ""))
     while True {
+        // The check runs beside the session, and what the editor says goes first.
+        while not server.wire.has_more() {
+            if not server.busy!() { server.settle!(), break }
+            if sys.stdin.ready(_moment).map_err((error) { error.str() })? { break }
+            if server.ended!() { server.finish!() }
+        }
         came := server.wire.all!()?
-        server.cancelled = came.filter_map(_cancels)
+        server.cancel!(came.filter_map(_cancels))
         for one in came {
             one is {
                 wire.Message(message) => { if server.take!(message) is Some(code) { return Ok(code) } }
@@ -221,8 +273,6 @@ run := (sys: &System) -> Result(int, str) {
                 wire.Ended => return Ok(1)
             }
         }
-        // Whoever types fast sends several, and only the last text matters.
-        if not server.wire.has_more() { server.look!() }
     }
 }
 // The question that a message takes back.
