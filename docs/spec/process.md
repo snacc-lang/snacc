@@ -10,7 +10,7 @@
 | `one.run(args: &List(str), how = How())` | `Result(int, io.Error)`, the code it ends with, or 128 and the signal that ended it. It writes where this program does, and reads there too unless `how` has an `input`. `joined` changes nothing |
 | `one.capture(args, how = How())` | `Result(Captured, io.Error)` with `code`, `stdout` and `stderr` |
 | `one.start(args, how = How())` | `Result(Running, io.Error)`, while it goes on; `wait!()` on that gives what `capture` does |
-| `one.stream(args, how = How())` | `Result(Stream, io.Error)`, to talk with it while it runs. What it writes for people goes where this program does, unless `how` joins it |
+| `one.stream(args, how = How())` | `Result(Stream, io.Error)`, with pipes for its input and output. Its stderr is inherited, unless `how` has `joined` |
 | `sys.env.get(name)` | `Option(str)`. A function that only needs this takes a `&process.Env` |
 | `sys.env.names()` | `List(str)`, of all that are set |
 
@@ -32,10 +32,10 @@ A `Program` is the right to start that one. What a program starts never outlives
 | On a `Running` | Gives |
 |---|---|
 | `wait!()` | `Result(Captured, io.Error)`, when it has ended |
-| `code!()` | `Result(Option(int), io.Error)`, the code that it ended with, or `None` while it runs. Waits for nothing |
+| `poll!()` | `Result(Option(int), io.Error)`, the exit code, or `None` while it runs |
 | `signal(which)` | `Result((), io.Error)`, with `Terminate`, which asks it to end, `Kill`, which does not ask, `Hangup`, `Interrupt`, `Quit`, `User1` or `User2`. One that has ended hears nothing, and that is no error |
 
-A `Stream` is an `io.Reader` and an `io.Writer`, with `signal` as well. `finish!()` says that nothing more will come from here, and `wait!()` says the same, lets go what the program still writes, and gives its code. There is room for some 64 KB each way: when both sides write more than that and nobody reads, both wait. `how.time` ends that with `io.TimedOut`, and `capture` never has the trouble, since what it gives to a program and gets from it are files in memory.
+A `Stream` is an `io.Reader` and an `io.Writer`, with `signal` as well. `finish!()` closes its stdin. `wait!()` does that too, discards the rest of the output and returns the exit code. A pipe holds 64 KB: writing more than that without reading can deadlock, until `how.time` makes it `io.TimedOut`. `capture` cannot, since it uses files in memory.
 
 ```parts
 use std.io
