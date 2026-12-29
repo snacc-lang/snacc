@@ -17,7 +17,7 @@ turned := (p: Point, by: f64) -> Point { Point(p.x * by.cos() - p.y * by.sin(), 
 | `x.pow(y)`, `x.cbrt()` | `x` to the power of `y`, and the cube root. The square root is `x.sqrt()`, which needs no `use` |
 | `x.sin()`, `x.cos()`, `x.tan()` | of an angle, where a whole turn is `2.0 * floats.pi` |
 | `x.asin()`, `x.acos()`, `x.atan()` | the angle back |
-| `y.atan_over(x)` | the angle of the point `(x, y)`, in all four quarters |
+| `y.atan2(x)` | the angle of the point `(x, y)`, in all four quarters |
 | `x.sinh()`, `x.cosh()`, `x.tanh()` | the same for the hyperbola |
 | `x.hypot(y)` | the long side of a right triangle, also where a square would be too large |
 | `x.rem(by)` | what is left of `x / by`, exact and with the sign of `x` |

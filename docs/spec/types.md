@@ -104,7 +104,7 @@ List(T: Ord) {
 smallest := () -> Option(int) { [3, 1, 2].least() }
 ```
 
-- The brackets hold new names for the type parameters. A bound limits the block to types that fit it: `least` is there for a list of numbers and not for one of functions.
+- The brackets hold new names for the type parameters. A bound limits the block to types that fit it: `min` is there for a list of numbers and not for one of functions.
 - For one filled-in type, give it a name first: `Words := List(str)`, then `Words { ... }`.
 - In the file of the type such a function is like any other. From another file it is seen there and in every file that uses that one. When two of them give a type the same name, a call of it is refused.
 - **Only what stands in the file of a type makes it fit an interface.** So all files agree on how two values compare.

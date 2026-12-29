@@ -47,7 +47,7 @@ snacc package add toml https://example.org/toml --at v1.2
 This fetches the package with `git` and writes its line, and one for each package that it brings along:
 
 ```parts
-package.Git("toml", "https://example.org/toml", at = "4f2a...", hash = "9c01...")
+package.Git("toml", "https://example.org/toml", rev = "4f2a...", hash = "9c01...")
 ```
 
 - `at` is the commit, since a tag or a branch can mean something else tomorrow. `--dir` is for a package that does not stand at the top there, and becomes `dir = "..."`.

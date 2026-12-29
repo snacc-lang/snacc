@@ -46,7 +46,7 @@ The two sides of an operator meet in the wider type. `u64` and `int` do not mix,
 
 `n += 1` is `n = n + 1`, for each of these operators, for floats and for a type that has the function of one. The place can be a field or an item, and what says which item runs once: `counts[next()] += 1` asks `next` one time.
 
-`+%`, `-%` and `*%` wrap around, for hashes and ciphers. `u16.least()` and `u16.most()` are the ends of a type.
+`+%`, `-%` and `*%` wrap around, for hashes and ciphers. `u16.min()` and `u16.max()` are the ends of a type.
 
 `1_000`, `0xFF` and `0b1010` are literals, and `'a'` is the `u8` of that character. A literal is whatever number it stands beside or is wanted as, if it fits. That holds in a list and between the arms of a block or a match, in any order: `[1, n]` is a list of what `n` is.
 

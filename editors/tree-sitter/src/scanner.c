@@ -33,7 +33,11 @@ static bool continues(TSLexer *lexer) {
     }
     if (lexer->lookahead == '!') return false;
     word[size] = 0;
-    return !strcmp(word, "else") || !strcmp(word, "and") || !strcmp(word, "or") || !strcmp(word, "is") || !strcmp(word, "in");
+    if (!strcmp(word, "else")) return true;
+    // `and := ` defines a method of that name.
+    while (lexer->lookahead == ' ') lexer->advance(lexer, false);
+    if (lexer->lookahead == ':') return false;
+    return !strcmp(word, "and") || !strcmp(word, "or") || !strcmp(word, "is") || !strcmp(word, "in");
 }
 
 bool tree_sitter_snacc_external_scanner_scan(void *payload, TSLexer *lexer, const bool *valid) {

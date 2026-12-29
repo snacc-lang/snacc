@@ -10,13 +10,13 @@ Adds functions to `str`. A place and a length are counted in bytes, except where
 | `starts_with(with: &str, at: int = 0)`, `ends_with(with: &str)`, `has(what: &str)` | `bool`. `at` is another place than the start |
 | `find(what: &str, from: int = 0)`, `find_last(what: &str)` | `Option(int)`, the first place from `from` on, and the last. `from` outside of the string panics |
 | `count(what: &str)` | `int`, how often it stands there, none of them in another |
-| `after(start: &str)`, `before(end: &str)` | `Option(str)`, the rest when it starts, or ends, with that |
+| `strip_prefix(start: &str)`, `strip_suffix(end: &str)` | `Option(str)`, the rest when it starts, or ends, with that |
 | `cut(at: &str)`, `cut_last(at: &str)` | `Option((str, str))`, what stands before and behind the first one, or the last |
 | `replace(what: &str, with: &str)` | `str` with every one of them replaced |
-| `split(at: u8)`, `split_by(between: &str)` | `List(str)`, one more than there are marks |
+| `split(between: &str)` | `List(str)`, one more than there are of `between` |
 | `words()`, `lines()` | `List(str)`, what stands between blanks, and between line ends |
 | `char(at: int)` | `Option(str)`, the character that starts there |
-| `code(at: int)`, `str.from_code(code: int)` | `Option(int)`, the number of the character that starts there; `Option(str)`, the character with that number |
+| `rune(at: int)`, `str.from_rune(code: int)` | `Option(int)`, the number of the character that starts there; `Option(str)`, the character with that number |
 | `chars()` | `List(str)`, its characters; a byte that is not UTF-8 is one of its own |
 | `lower()`, `upper()` | `str` with the letters from A to Z as small ones, or large ones |
 | `trim()`, `trim_start()`, `trim_end()` | `str` without spaces, tabs and line ends around it, or on one side |
@@ -26,7 +26,7 @@ Adds functions to `str`. A place and a length are counted in bytes, except where
 | `distance(other: &str)` | `int`, how many characters have to change |
 | `nearest(of: &List(str))` | `Option(str)`, the one that was probably meant: at most one character in three differs, and the first of several that are as close |
 
-and `join(between: &str) -> str` to `List(str)`. A `u8` gets `is_digit()`, `is_letter()` and `is_blank()`, which know ASCII only, and `is_in(of: &str)` for whether it is one of these bytes: `c.is_in("+-.eE")`.
+and `join(between: &str) -> str` to `List(str)`. A `u8` gets `is_digit()`, `is_letter()` and `is_space()`, which know ASCII only, and `is_in(of: &str)` for whether it is one of these bytes: `c.is_in("+-.eE")`.
 
 ## std.maps
 ```parts
@@ -54,7 +54,7 @@ A key can be of any type that `==` compares, and so can an item of a `Set`. Goin
 | `pairs()` | both together, in that order: `for (key, value) in ages.pairs()` |
 | `entries()` | `List((K, V))`, copies of both, for a list that is sorted: `counts.entries().sorted_on((one) { (word, n) := one, (-n, word.copy()) })` |
 
-`Set(T)` has `new()`, `from(&items)`, `len()`, `has(item)`, `items()`, `push!(item)`, `place!(item)`, which puts it there if it is new and says where it stands in `items()`, and `remove!(item)`, which says whether it was there. `union(&other)`, `intersection(&other)` and `difference(&other)` give a new one, and `is_subset(&other)` compares. Two maps, or two sets, are equal when they have the same in them, in whatever order it came. `extend!`, `retain!` and `clear!` are those of a map.
+`Set(T)` has `new()`, `from(&items)`, `len()`, `has(item)`, `items()`, `push!(item)`, `intern!(item)`, which puts it there if it is new and says where it stands in `items()`, and `remove!(item)`, which says whether it was there. `union(&other)`, `intersection(&other)` and `difference(&other)` give a new one, and `is_subset(&other)` compares. Two maps, or two sets, are equal when they have the same in them, in whatever order it came. `extend!`, `retain!` and `clear!` are those of a map.
 
 `maps.group(&items, key)` gives a `Map(K, List(T))`: the items under what `key` gives for each.
 
@@ -74,9 +74,9 @@ A key can be of any type that `==` compares, and so can an item of a `Set`. Goin
 All of them only look at the string of a path. `sys.fs` knows what is there.
 
 ## std.ansi
-`Colors(on)` has `bold`, `faint`, `red`, `green`, `yellow`, `blue` and `cyan`, each `(text: str) -> str`. When it is off, the string stays as it is. `fitting(&sys.env, sys.stdout.is_tty(), when)` gives one for what somebody asks for with `when: ansi.When`: `Always`, `Never`, or `Auto`, the default, which is on when a person looks or `FORCE_COLOR` is set, and off where `NO_COLOR` is.
+`Colors(on)` has `bold`, `dim`, `red`, `green`, `yellow`, `blue` and `cyan`, each `(text: str) -> str`. When it is off, the string stays as it is. `detect(&sys.env, sys.stdout.is_tty(), when)` gives one for what somebody asks for with `when: ansi.When`: `Always`, `Never`, or `Auto`, the default, which is on when a person looks or `FORCE_COLOR` is set, and off where `NO_COLOR` is.
 
-`visible(text)` is for text from somewhere else: every control character but the ends of lines and tabs becomes one mark, like `␛`, so a terminal shows it and obeys nothing in it.
+`sanitize(text)` is for text from somewhere else: every control character but the ends of lines and tabs becomes one mark, like `␛`, so a terminal shows it and obeys nothing in it.
 
 ## std.cli
 Reads the command line into a type of the program. The options, the commands and the help are all made of that type.
@@ -103,7 +103,7 @@ main := (sys: System) {
 |---|---|
 | `args(sys: &System)` | the value. For `--help` and `--version` it says so and ends the program with 0. A mistake ends it with 2 |
 | `parse(words, name, paint, env, width)` | `Result(T, cli.Stop)`, for a test or a program that goes on. Only `words` is needed. `env` is a function from a name to an `Option(str)`, and `width` is where the help breaks its lines |
-| `offers(&words, &none)` | `Ok` with what can stand as the last of the words, or `Err` with the way to what is asked for, like `"run [PATH]"`. `none: Option(Tool) = None` says which type |
+| `complete(&words, &none)` | `Ok` with what can stand as the last of the words, or `Err` with the way to what is asked for, like `"run [PATH]"`. `none: Option(Tool) = None` says which type |
 | `quoted(word)` | `str`, the word as somebody has to type it in a shell |
 | `script(shell, program, asks)` | the lines that make a `Bash`, `Zsh`, `Fish` or `Nushell` complete a program. `asks` are the words of its command that prints the offers |
 
@@ -135,7 +135,7 @@ main := (sys: System) {
 A type with several variants is a choice of commands, `Tool := Run(...) | NewFile(...)` for `run` and `new-file`. Commands can have commands, and an option of an outer one can stand anywhere behind it, so the help calls it global. `tool help run` is `tool run --help`. An option of the type `ansi.When` also decides whether the help and the mistakes have colors. After `--` nothing is an option. A type that no word can stand for is refused while compiling, and so are two options with one name.
 
 ## std.sha256
-`sha256.of(&bytes)` gives the `Digest` of a `List(u8)`: `"{digest}"` is its 64 hex digits, and `digest.bytes` an `Array(u8, 32)`. For what comes in pieces there is `Sum`, with `new()`, `push!(&bytes)` and `done()`, which gives the digest of all that came so far. `Digest.parse(&text)` reads the 64 digits again. `sha256.hmac(&key, &bytes)` is a digest that only who has the key can make. `==` takes the same time however much of one is right.
+`sha256.of(&bytes)` gives the `Digest` of a `List(u8)`: `"{digest}"` is its 64 hex digits, and `digest.bytes` an `Array(u8, 32)`. For what comes in pieces there is `Hasher`, with `new()`, `push!(&bytes)` and `finish()`, which gives the digest of all that came so far. `Digest.parse(&text)` reads the 64 digits again. `sha256.hmac(&key, &bytes)` is a digest that only who has the key can make. `==` takes the same time however much of one is right.
 
 ## std.hex
 `hex.print(&bytes)` gives two hex digits for each byte, and `hex.parse(&text)` an `Option(List(u8))`.
@@ -146,7 +146,7 @@ A type with several variants is a choice of commands, `Tool := Run(...) | NewFil
 ## std.numbers
 | Function | Gives |
 |---|---|
-| `least(a, b)`, `most(a, b)` | one of them, for every kind of number. With a NaN on either side it is a NaN |
+| `min(a, b)`, `max(a, b)` | one of them, for every kind of number. With a NaN on either side it is a NaN |
 | `clamp(n, low, high)` | `n`, or the end that it is beyond |
 | `abs(n)`, `pow(base, times: int)`, `gcd(a, b)` | an integer. What does not fit panics |
 | `add(a, b)`, `sub(a, b)`, `mul(a, b)` | `Option(T)`, None when it does not fit, for sizes that somebody else gives |

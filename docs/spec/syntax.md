@@ -57,7 +57,7 @@ From tightest to loosest:
 - Levels 1 to 3 are school arithmetic, read left to right.
 - What people get wrong needs parentheses: mixing `and` with `or`, mixing `%` with `*`, `/` or another `%`, and comparing twice (`a < b < c`).
 - Everything is worked out left to right: operands, arguments as written, fields of tuples. In `place = value` the value comes first. `and` and `or` skip the right side when the left side decides.
-- Bit operations are functions with names: `bits.both(a, b)`.
+- Bit operations are functions with names: `bits.and(a, b)`.
 
 ## Grammar
 `word` is any of the keywords. A separator is one or more new lines, or a comma with any new lines around it. `x,*` is any number of `x` with separators between them; one more is allowed at the end.

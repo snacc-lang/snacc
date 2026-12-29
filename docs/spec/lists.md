@@ -17,7 +17,7 @@ What it has no function for is a `for`.
 | `count(fits)` | nothing | `int` |
 | `find(fits)`, `find_last(fits)` | nothing | `Option(int)`, where the first one stands, or the last |
 | `first()`, `last()` | nothing | `Option(&T)` |
-| `least()`, `most()` | `T: Ord` | `Option(&T)`, the first of them when there are several |
+| `min()`, `max()` | `T: Ord` | `Option(&T)`, the first of them when there are several |
 | `sum()` | `T: Number` | `T` |
 | `slice(from: int, to: int)` | nothing | `List(T)`, copies up to, not including, `to`. Both have to be in the list, in this order |
 | `take(count: int)`, `skip(count: int)` | nothing | `List(T)`, copies of the first so many, or of all but those |
@@ -40,5 +40,5 @@ Items that are equal keep their order.
 | `search(item: &T)` | `T: Ord`, a sorted list | `Ok(place)`, or `Err(place)` where it would go |
 | `sort_by!(before: (&T, &T) -> bool)`, `sorted_by(before)` | nothing | nothing; a sorted copy |
 | `sort_on!(key: (&T) -> K)`, `sorted_on(key)` | `K: Ord` | the same by a key, which is asked for once for each item |
-| `least_on(key)`, `most_on(key)` | `K: Ord` | `Option(&T)`, the first of them when there are several |
+| `min_on(key)`, `max_on(key)` | `K: Ord` | `Option(&T)`, the first of them when there are several |
 | `is_sorted()` | `T: Ord` | `bool` |

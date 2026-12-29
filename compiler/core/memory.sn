@@ -1,21 +1,21 @@
 // Memory. Small sizes are rounded to 16 bytes and middle ones to a power of two, and each size has a list of the pieces that were given back.
 // Up to `_shared` bytes they are cut from what the system gave at once. Those above `_large` go back to it.
-_shared := 65536
+_small_max := 65536
 _large := 1048576
-_allocate := (count: int) -> int {
-    count > _large => _ask(count)
+_alloc := (count: int) -> int {
+    count > _large => _map(count)
     small := count <= 512
-    size := { small => bits.both(count + 15, -16), _rounded(count) }
-    list := { small => raw.heap() + 8 + bits.shift_right(size, 1), _pieces(size) }
+    size := { small => bits.and(count + 15, -16), _size_class(count) }
+    list := { small => raw.heap() + 8 + bits.shr(size, 1), _free_list(size) }
     piece := raw.word(list)
     if piece != 0 {
         raw.put(list, raw.word(piece))
         return piece
     }
-    size > _shared => _ask(size)
+    size > _small_max => _map(size)
     heap := raw.heap()
     if raw.word(heap) + size > raw.word(heap + 8) {
-        got := _ask(_large)
+        got := _map(_large)
         raw.put(heap, got)
         raw.put(heap + 8, got + _large)
     }
@@ -24,56 +24,56 @@ _allocate := (count: int) -> int {
     at
 }
 _free := (at: int, count: int) {
-    if count > _large { _unask(at, count), return }
-    list := { count <= 512 => raw.heap() + 8 + bits.shift_right(bits.both(count + 15, -16), 1), _pieces(_rounded(count)) }
+    if count > _large { _unmap(at, count), return }
+    list := { count <= 512 => raw.heap() + 8 + bits.shr(bits.and(count + 15, -16), 1), _free_list(_size_class(count)) }
     raw.put(at, raw.word(list))
     raw.put(list, at)
 }
-_rounded := (count: int) -> int {
+_size_class := (count: int) -> int {
     var size := 1024
     while size < count { size *= 2 }
     size
 }
-_pieces := (size: int) -> int {
+_free_list := (size: int) -> int {
     var list := raw.heap() + 272
-    var left := bits.shift_right(size, 10)
+    var left := bits.shr(size, 10)
     while left > 0 {
         list += 8
-        left = bits.shift_right(left, 1)
+        left = bits.shr(left, 1)
     }
     list
 }
-_ask := (count: int) -> int {
-    got := _linux.map(_pages(count))
-    if got < 0 { _end("panic: there is no memory left [memory]") }
+_map := (count: int) -> int {
+    got := _linux.map(_page_align(count))
+    if got < 0 { _die("panic: there is no memory left [memory]") }
     got
 }
-_unask := (at: int, count: int) { _linux.unmap(at, _pages(count)) }
-_pages := (count: int) -> int { bits.both(count + 4095, -4096) }
+_unmap := (at: int, count: int) { _linux.unmap(at, _page_align(count)) }
+_page_align := (count: int) -> int { bits.and(count + 4095, -4096) }
 // How many bytes a piece has that is asked for so many.
-_given := (count: int) -> int { count <= 512 => bits.both(count + 15, -16), count > _large => _pages(count), _rounded(count) }
+_usable := (count: int) -> int { count <= 512 => bits.and(count + 15, -16), count > _large => _page_align(count), _size_class(count) }
 // Whether a piece has room for so many bytes. Then it has that size from now on.
-_stretched := (_: int, old: int, count: int) -> bool { count <= _given(old) }
+_fits := (_: int, old: int, count: int) -> bool { count <= _usable(old) }
 // Memory of the system with more room. Its pages move, and nothing is copied unless the system cannot do that.
-_grown := (at: int, old: int, count: int) -> int {
-    moved := _remap(at, _pages(old), _pages(count))
+_realloc := (at: int, old: int, count: int) -> int {
+    moved := _remap(at, _page_align(old), _page_align(count))
     moved > 0 => moved
-    to := _allocate(count)
+    to := _alloc(count)
     _copy(at, to, old)
     _free(at, old)
     to
 }
 _remap := (at: int, old: int, count: int) -> int { _linux.remap(at, old, count) }
 // Makes room for `more` items in a list.
-_room := (list: int, stride: int, more: int) {
+_reserve := (list: int, stride: int, more: int) {
     size := raw.word(list + 8)
     old := raw.word(list + 16)
     size + more <= old => return
     // What a piece has beyond that would lie idle.
     asked := (size * 2 + more + 4) * stride
-    count := { stride == 0 => size * 2 + more + 4, _given(asked) / stride }
+    count := { stride == 0 => size * 2 + more + 4, _usable(asked) / stride }
     from := raw.word(list)
-    to := { old * stride > _large => _grown(from, old * stride, count * stride), _allocate(count * stride) }
+    to := { old * stride > _large => _realloc(from, old * stride, count * stride), _alloc(count * stride) }
     if to != from and old * stride <= _large {
         _copy(from, to, size * stride)
         if old > 0 { _free(from, old * stride) }
@@ -82,10 +82,10 @@ _room := (list: int, stride: int, more: int) {
     raw.put(list + 16, count)
 }
 // Gives the room of a list back. The same for every type, so that only the items are gone through once for each.
-_room_gone := (list: int, stride: int) { if raw.word(list) != 0 { _free(raw.word(list), raw.word(list + 16) * stride) } }
+_drop_list := (list: int, stride: int) { if raw.word(list) != 0 { _free(raw.word(list), raw.word(list + 16) * stride) } }
 // Copies bytes to a place that does not overlap, words first. The machine's own instruction takes long to start, so only much is left to it.
 _copy := (from: int, to: int, size: int) {
-    if size > 256 { raw.move(from, to, size), return }
+    if size > 256 { raw.copy(from, to, size), return }
     var left := size
     while left >= 8 {
         left -= 8
@@ -99,7 +99,7 @@ _copy := (from: int, to: int, size: int) {
     }
 }
 // Whether the bytes of two strings are the same. Before every string there is something that can be read: its owners, or the program.
-_same := (a: int, b: int, size: int) -> bool {
+_eq := (a: int, b: int, size: int) -> bool {
     var left := size
     while left > 8 {
         left -= 8
@@ -107,36 +107,36 @@ _same := (a: int, b: int, size: int) -> bool {
     }
     left == 0 => True
     other := 64 - left * 8
-    bits.shift_right(raw.word(a + left - 8), other) == bits.shift_right(raw.word(b + left - 8), other)
+    bits.shr(raw.word(a + left - 8), other) == bits.shr(raw.word(b + left - 8), other)
 }
 // Room for the bytes of a string. The number of its owners stands in front.
-_text := (size: int) -> int {
-    at := _allocate(size + 8)
+_str_alloc := (size: int) -> int {
+    at := _alloc(size + 8)
     raw.put(at, 1)
     at + 8
 }
 // Room for so many bytes that begin with those of the string at this place, which is used up. When nobody else owns that one and its piece has the room,
 // it stays where it is.
-_text_grown := (place: int, size: int) -> int {
+_str_realloc := (place: int, size: int) -> int {
     (at, old) := (raw.word(place), raw.word(place + 8))
     if at > raw.heap() and raw.word(at - 8) == 1 {
-        if _stretched(at - 8, old + 8, size + 8) { return at }
-        if old + 8 > _large { return _grown(at - 8, old + 8, size + 8) + 8 }
+        if _fits(at - 8, old + 8, size + 8) { return at }
+        if old + 8 > _large { return _realloc(at - 8, old + 8, size + 8) + 8 }
     }
-    to := _text(size)
+    to := _str_alloc(size)
     _copy(at, to, old)
-    _text_gone(place)
+    _str_drop(place)
     to
 }
 // One owner less for the string that stands at this place. Those of the program itself stand below the heap and are never given back.
-_text_gone := (place: int) {
+_str_drop := (place: int) {
     at := raw.word(place)
     at <= raw.heap() => return
     owners := raw.word(at - 8) - 1
     if owners == 0 { _free(at - 8, raw.word(place + 8) + 8) } else { raw.put(at - 8, owners) }
 }
 // One number out of two, such that every bit of both counts.
-_mixed := (a: int, b: int) -> int {
-    all := bits.differ(a, b) *% 0x9E3779B97F4A7C1
-    bits.differ(all, bits.shift_right(all, 32))
+_hash_mix := (a: int, b: int) -> int {
+    all := bits.xor(a, b) *% 0x9E3779B97F4A7C1
+    bits.xor(all, bits.shr(all, 32))
 }

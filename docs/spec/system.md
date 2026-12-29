@@ -36,17 +36,17 @@ What this does not promise: a program that is started has every right of the use
 ## std.io
 | Name | Is |
 |---|---|
-| `Reader` | interface: `read(most: int) -> Result(List(u8), Error)`, nothing at the end |
+| `Reader` | interface: `read(max: int) -> Result(List(u8), Error)`, nothing at the end |
 | `Writer` | interface: `write(bytes: &List(u8)) -> Result((), Error)` |
 | `Input` | `sys.stdin`, a `Reader` |
 | `Output` | `sys.stdout` and `sys.stderr`, a `Writer` with `print(text: str)` for people, which panics when it cannot write and ends the program with 141, without a word, when the reader is gone, `is_tty()`, whether a person is likely to, and `width()`, an `Option(int)` with how many characters fit in a line of the terminal |
 | `read_all(from: &Reader)`, `read_str(from)` | everything that comes, as `Result(List(u8), Error)`, or as a `str` |
 | `write_str(to: &Writer, text: &str)` | `Result((), Error)` |
 | `copy(from: &Reader, to: &Writer)` | `Result(int, Error)`: everything goes from one to the other, piece by piece |
-| `lines(from: &Reader, most: int = int.most())` | goes through the lines, each a `Result(str, Error)`: `for line in io.lines(&sys.stdin) { sys.stdout.print("{line?}\n") }` in a function that gives a `Result`. It reads ahead, so whoever stops in the middle asks the same one for the rest: `next!()`, `exact!(count)` for so many bytes, `rest!()` for all of them. A line with more than `most` bytes is `TooLong`, for what strangers send |
+| `lines(from: &Reader, max: int = int.max())` | goes through the lines, each a `Result(str, Error)`: `for line in io.lines(&sys.stdin) { sys.stdout.print("{line?}\n") }` in a function that gives a `Result`. It reads ahead, so whoever stops in the middle asks the same one for the rest: `next!()`, `exact!(count)` for so many bytes, `rest!()` for all of them. A line with more than `max` bytes is `TooLong`, for what strangers send |
 | `buffered(to: &Writer)` | a buffered `Writer`. `flush()` writes the rest, and so does dropping it, which panics on an error |
 | `Error` | `what`, the path or name it was about, and `kind`. Written out it says both, so nobody has to add the path |
-| `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotFile`, `NotEmpty`, `NotProgram`, `NotLink`, `BadPath`, `Outside`, `OtherDisk`, `Busy`, `Full`, `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `BadAddress`, `TooLong`, `Closed`, or `Other(number)` |
+| `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotFile`, `NotEmpty`, `NotExec`, `NotLink`, `BadPath`, `Outside`, `CrossDevice`, `Busy`, `Full`, `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `BadAddress`, `TooLong`, `Closed`, or `Other(number)` |
 
 ## std.fs
 | On a `Dir` | Gives |
@@ -62,14 +62,14 @@ What this does not promise: a program that is started has every right of the use
 | `symlink(path, to)`, `read_link(path)` | `Result((), io.Error)`, `Result(str, io.Error)`: makes a symlink at `path` with the target `to`, and returns the target of one |
 | `temp_dir(path)` | `Result(Temp, io.Error)`, a new directory below `path` with `dir`, the right to it, and `path`. It goes with all that is in it when nobody has it any more |
 | `make_dir(path)` | the same, in a directory that is there |
-| `move(path, to)` | the same, in the place of a file that stood there, all at once |
+| `rename(path, to)` | the same, in the place of a file that stood there, all at once |
 | `remove(path)` | the same, for a file or an empty directory |
 | `remove_all(path)` | the same, with everything below. A link goes, and what it leads to stays |
 | `open(path, how = Read, mode = fs.mode(6, 4, 4))` | `Result(File, io.Error)`, with `Read`, `Write`, `Append`, or `New`, which is `io.Exists` when anything stands there, a link too. `mode` is for a file that is made: what the owner, the group and all others can do, 4 to read, 2 to write and 1 to run |
 
-`Reader` has `read`, `list`, `has` and `dir`. `Writer` has `write`, `make_dir`, `move` and `remove`. `fs.read_str(&dir, path)` gives a file as a string, and `fs.write_str(&dir, path, text)` makes one of it. `fs.walk(&dir, path)` lists every file below a directory, by its path in it, and goes through no link. `fs.make_dirs(&dir, path)` makes a directory and all above it that are missing, and is fine with one that is there. An absolute path, a `..` that leaves the directory and a link that leads out are `io.Outside`. The system checks that while it walks the path, so nobody can swap a link in between. `sys.fs` alone has no such border.
+`Reader` has `read`, `list`, `has` and `dir`. `Writer` has `write`, `make_dir`, `rename` and `remove`. `fs.read_str(&dir, path)` gives a file as a string, and `fs.write_str(&dir, path, text)` makes one of it. `fs.walk(&dir, path)` lists every file below a directory, by its path in it, and goes through no link. `fs.make_dirs(&dir, path)` makes a directory and all above it that are missing, and is fine with one that is there. An absolute path, a `..` that leaves the directory and a link that leads out are `io.Outside`. The system checks that while it walks the path, so nobody can swap a link in between. `sys.fs` alone has no such border.
 
-A `File` has `read(most)`, `write(bytes)`, `seek(to)` from the start, `sync()`, which is `fsync`, `len()`, `stat()`, `path()`, `set_mode(mode)`, and `allow_running()`, after which it can be started. It is closed when nobody has it any more.
+A `File` has `read(max)`, `write(bytes)`, `seek(to)` from the start, `sync()`, which is `fsync`, `len()`, `stat()`, `path()`, `set_mode(mode)`, and `set_executable()`, after which it can be started. It is closed when nobody has it any more.
 
 ```parts
 use std.fs
@@ -104,18 +104,18 @@ use std.net
 ask := (host: &net.Host, what: str) -> Result(str) {
     stream := host.connect()?
     io.write_str(&stream, what)?
-    stream.finish()?
+    stream.shutdown()?
     Ok(io.read_str(&stream)?)
 }
 ```
 
 ## std.random
-`Source` has `bytes(count) -> List(u8)`, good enough for keys, and `seed() -> u64`. A `Generator` gives the same numbers for the same seed, for games and tests: `var dice := random.Generator.new(sys.random.seed())`, then:
+`Source` has `bytes(count) -> List(u8)`, good enough for keys, and `seed() -> u64`. A `Rng` gives the same numbers for the same seed, for games and tests: `var dice := random.Rng.new(sys.random.seed())`, then:
 
 | Function | Gives |
 |---|---|
 | `next!()`, `bytes!(count)` | a `u64` of any bits, and so many bytes |
-| `below!(limit)`, `between!(from, to)` | an `int` up to, not including, the last |
+| `below!(limit)`, `range!(from, to)` | an `int` up to, not including, the last |
 | `float!()`, `chance!(part)` | an `f64` from 0.0 up to 1.0, and `True` in that part of all cases |
 | `choose!(&list)` | `Option(T)`, a copy of one item |
 | `sample!(&list, count)` | `List(T)`, copies of so many different items |
@@ -127,8 +127,8 @@ What stands in for the world in a test, which has no `System`:
 | Function | Fits |
 |---|---|
 | `dir([("a/b.txt", "hello")])` | `fs.Reader` and `fs.Writer` |
-| `input("text", chunk = int.most(), error = None)` | `io.Reader`, which returns at most `chunk` bytes per read, and fails at the end with the `io.Kind` in `error` |
-| `output(capacity = int.most())` with `str()` | `io.Writer`, which is `io.Full` after so many bytes |
+| `input("text", chunk = int.max(), error = None)` | `io.Reader`, which returns at most `chunk` bytes per read, and fails at the end with the `io.Kind` in `error` |
+| `output(capacity = int.max())` with `str()` | `io.Writer`, which is `io.Full` after so many bytes |
 | `clock(now)`, which stands still until somebody sleeps | `time.Clock` |
 | `env([("PORT", "80")])` | `process.Env` |
 | `entropy(seed)` | `random.Source` |

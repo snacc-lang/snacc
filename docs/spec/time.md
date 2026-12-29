@@ -10,15 +10,15 @@ Who may ask for the time has a `&time.Clock`, see [system](system.md). What come
 | `time.print(nanoseconds)` | `str` for people: `1h30m`, `2.5s`, `40ms` |
 | `time.parse(text)` | `Option(int)`, what `print` gives or any row of numbers with a unit each. A part of a nanosecond is `None` |
 | `time.Stopwatch.new(&clock)` | one with `elapsed()`, and `lap!()`, which gives the same and starts again |
-| `time.Deadline.new(&clock, after)` | one with `left()`, which is 0 at the end, and `has_passed()`. `int.most()` never comes |
+| `time.Deadline.new(&clock, after)` | one with `left()`, which is 0 at the end, and `has_passed()`. `int.max()` never comes |
 
 ## std.date
 A `Date` has `year`, `month`, `day`, `hour`, `minute`, `second` and `nanosecond`, in UTC, and the ones behind the day can be left out: `date.Date(2026, 12, 29)`. The earlier one is less.
 
 | Function | Gives |
 |---|---|
-| `date.of(moment)` | the `Date` of what a clock gives: `date.of(sys.clock.now())` |
-| `day.moment()` | the nanoseconds since the start of 1970. What is out of range goes on in what follows, so `Date(2026, 1, 32)` is the first of February. It panics more than 292 years from there |
+| `date.from_unix(moment)` | the `Date` of what a clock gives: `date.from_unix(sys.clock.now())` |
+| `day.unix()` | the nanoseconds since the start of 1970. What is out of range goes on in what follows, so `Date(2026, 1, 32)` is the first of February. It panics more than 292 years from there |
 | `"{day}"` | as RFC 3339 has it: `2026-12-29T14:06:00Z` |
 | `date.parse(text)` | `Option(Date)`, of that or of a day alone. A distance like `+01:00` is taken off |
 | `day.weekday()` | `date.Monday` to `date.Sunday` |
