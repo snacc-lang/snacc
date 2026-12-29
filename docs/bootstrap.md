@@ -1,17 +1,23 @@
 # The first compiler
 
-snacc is written in snacc, so `./build` starts from a compiler that is there: `bin/snacc`, or the one that it is given, `./build path/to/snacc`.
+snacc is written in snacc, so it takes a compiler to build one. `seed/` has one for each machine, packed with `gzip`, and `./build` starts from it. `./build path/to/snacc` starts from another.
 
-Without any, it can be made from the history of this repository. Every revision is built by the one before it, except where the language changed so much that a revision in between was written for it:
+The seed is older than the source around it. `./build` lets the compiler make itself until it writes the same bytes twice, so nothing of the seed is left in `bin/snacc`.
 
-| Revision | Built by | Speaks | Is written in |
-|---|---|---|---|
-| `docs: draft 3 is accepted, ...` | `./build`, which runs its `reference/`, an interpreter in Python | draft 2 | draft 2 |
-| `feat: a bridge that speaks draft 3 ...` | `snacc build compiler --out bridge` with the one above | draft 3 | draft 2 |
-| those after it | `./build` with the one before | draft 3 | draft 3 |
-| `feat: a bridge whose library ...` | `snacc build compiler --out bridge` with the one before | draft 3 | the `System` of before, which its own library no longer has |
-| everything after it | `./build` with the one before | draft 3 | draft 3 |
+## A new seed
+The source may use only what the seed can compile. `snacc run tests` checks that. When the compiler wants to use something newer of the language itself, the seed is renewed first, in a commit that changes nothing else:
 
-The library no longer needs such steps: `./build` gives `--library compiler`, so that the source is compiled with the `core` and `std` next to it.
+```sh
+./build
+bin/snacc build compiler --library compiler --out /tmp/snacc --target x86_64-linux
+gzip -9nc /tmp/snacc > seed/x86_64.gz
+```
 
-Each step gives the same bytes on every machine.
+and the same with `aarch64`. The bytes do not depend on the machine or the day, so anybody can check a seed: go to the commit that brought it, run `./build` with a compiler you trust, and compare.
+
+## Where it came from
+| Decided | Why |
+|---|---|
+| A binary stands in the repository | A clone builds without a download, and there is no second compiler in another language to keep. Zig does the same |
+| It is not renewed with every change | Each renewal stays in the history for good, at about 1.3 MB for both machines |
+| The history is no way to build one | The first compiler was run by an interpreter in Python, and each one after it made the next. Some revisions stand for several of those steps at once, so that a compiler of before them cannot build them |

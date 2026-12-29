@@ -117,6 +117,7 @@ ask := (host: &net.Host, what: str) -> Result(str) {
 | `joined = False` | whether what it writes for people goes to `stdout` too, in the order in which it came |
 | `time: Option(int)` | how many nanoseconds it may take. After that it is ended, and `wait!` gives `io.TimedOut` |
 | `memory: Option(int)` | how many bytes it may ask for |
+| `without = []` | the names of variables that it does not get, others it does |
 
 A `Program` is the right to start that one. What a program starts never outlives it: a `Running` that nobody has any more is ended, and so is every one when the program itself ends.
 
