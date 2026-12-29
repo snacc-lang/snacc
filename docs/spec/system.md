@@ -39,7 +39,7 @@ What this does not promise: a program that is started has every right of the use
 | `Reader` | interface: `read(most: int) -> Result(List(u8), Error)`, nothing at the end |
 | `Writer` | interface: `write(bytes: &List(u8)) -> Result((), Error)` |
 | `Input` | `sys.stdin`, a `Reader` |
-| `Output` | `sys.stdout` and `sys.stderr`, a `Writer` with `print(text: str)` for people, which panics when nobody can read it any more, and `is_tty()`, whether a person is likely to |
+| `Output` | `sys.stdout` and `sys.stderr`, a `Writer` with `print(text: str)` for people, which panics when it cannot write and ends the program with 141, without a word, when the reader is gone, and `is_tty()`, whether a person is likely to |
 | `read_all(from: &Reader)` | everything that comes, as `Result(List(u8), Error)` |
 | `lines(from: &Reader)` | goes through the lines, each a `Result(str, Error)`: `for line in io.lines(&sys.stdin) { sys.stdout.print("{line?}\n") }` in a function that gives a `Result` |
 | `Error` | `what`, the path or name it was about, and `kind` |
