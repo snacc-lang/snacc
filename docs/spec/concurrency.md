@@ -29,6 +29,7 @@ Work that waits for the world, many at once. It comes from `System`, since what 
 |---|---|
 | `over(&items, count, (item) { .. })` | a loop over the results, each when it is there. The function gets a `&` of each item, `count` at once |
 | `from(source, count, (item) { .. })` | the same for anything with `next!`, like a `net.Listener`. The function gets the item itself, which holds no references |
+| `shared(value)` | a `Shared(T)`, for what several tasks change |
 | `stopped()` | `bool`, whether the loop around this task was left. For long work that never waits |
 
 ```parts
@@ -52,3 +53,26 @@ serve := (all: &tasks.Tasks, door: net.Listener) -> Result((), io.Error) {
 - When as many results wait as there are tasks, no new item is taken until the loop takes one.
 - A panic in a task ends the program. Several tasks that write to one stream mix what they write.
 - When the system gives no more threads, fewer work at once. `count` below 1 panics.
+
+## tasks.Shared
+A value that one task at a time can change. Tasks get a `&` of it, like of anything around them.
+
+| Method | Gives |
+|---|---|
+| `change((held) { .. })` | what the function gives, which gets a `&var` of the value once nobody else has it |
+| `change_with(item, (held, item) { .. })` | the same, with something that moves in |
+| `when((held) { yes }, (held) { .. }, timeout = None)` | `Result(R, io.Error)`: waits until the first function says yes, then does what `change` does. It looks again after each change. The error is `io.TimedOut` or `io.Stopped` |
+| `get()` | a copy |
+
+```parts
+use std.io
+use std.tasks
+
+take := (queue: &tasks.Shared(List(str))) -> Result(Option(str), io.Error) { queue.when((all) { all.len() > 0 }, (all) { all.pop!() }) }
+```
+
+- Neither the value nor what a function gives may hold a reference.
+- A task that waits for its turn is not stopped: `change` is meant to be short.
+- Tasks that hold a value each and wait for that of the other panic, and the calls of all of them are shown. So does a change of a value inside of its own change.
+- Inside of a change there is no loop over tasks and no `when` of another value: both panic, since others may need what is held.
+- Nobody notices when a `when` waits for something that never happens.

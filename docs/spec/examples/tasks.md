@@ -23,10 +23,17 @@ main := (sys: System) -> Result((), io.Error) {
     for n in sys.tasks.over(&[1, 2, 3, 4], 4, (n) { _ = sys.clock.sleep(200 * time.millisecond), n * 10 }) { sum += n }
     sys.stdout.print("{sum}, one after the other: {sys.clock.steady() - began >= 800 * time.millisecond}\n")
     sys.stdout.print("{_first(&sys.tasks) is Some(_)}, stopped: {sys.tasks.stopped()}\n")
+    // What several tasks change.
+    count := sys.tasks.shared(0)
+    for _ in sys.tasks.over(&[1, 2, 3], 3, (n) { count.change((all) { all += n }) }) { }
+    waiting := sys.tasks.shared(["a"])
+    waiting.change_with("b", (all, word) { all.push!(word) })
+    sys.stdout.print("{count.get()} {waiting.when((all) { all.len() == 2 }, (all) { all.pop!() })?}\n")
     Ok(())
 }
 ```
 ```output
 100, one after the other: False
 True, stopped: False
+6 Some("b")
 ```
