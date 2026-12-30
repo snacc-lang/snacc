@@ -61,7 +61,7 @@ A type can be asked by its name too: `Kind.variants`, `Kind.name`, `Kind.attr()`
 
 Every round has types of its own: `value.@f` is an `int` in one and a `str` in the next. `break`, `continue` and `return` work as in any loop.
 
-`value.@f` panics when the value is another variant, with the code `variant.other`. Ask `v.has` first.
+`value.@f` panics when the value is another variant, with the code `variant.field.other`. Ask `v.has` first.
 
 ```
 // A value of any type, with nothing in it.

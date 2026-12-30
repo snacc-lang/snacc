@@ -30,7 +30,7 @@ Everything is still checked. What is left out is not worked out though, so `@pan
 ## What it can see
 Everything that a file defines, and the type parameters around it. A name of the function around it is refused, since it is only known when the program runs.
 
-Nothing outside can be reached: there is no `System` while compiling. Building a program can therefore do nothing to the machine it is built on. That holds for a package with `raw` too: an address that is no place of the program and a call of the system are refused with `compile.failed`.
+Nothing outside can be reached: there is no `System` while compiling. Building a program can therefore do nothing to the machine it is built on. That holds for a package with `raw` too: an address that is no place of the program and a call of the system are refused with `compile.value.failed`.
 
 ## What can stay
 Numbers, `str`, functions, lists, tuples, records and variants, however deep. A map too: it is a record of lists. These cannot:
@@ -44,7 +44,7 @@ Numbers, `str`, functions, lists, tuples, records and variants, however deep. A 
 
 They can all be used on the way there.
 
-A program and its constants together have room for 252 MB. More is refused with `compile.kept`.
+A program and its constants together have room for 252 MB. More is refused with `compile.value.kept`.
 
 ## When it fails
 A panic while compiling refuses the program, and says which calls led there. So a check that costs nothing at run time is a function that panics.

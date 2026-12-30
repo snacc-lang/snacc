@@ -79,7 +79,7 @@ See [packages](packages.md): a directory with a `package.sn`, which says what ot
 ## Conventions
 - `snacc format` lays out every file: [format](format.md).
 - `snacc check` needs no `main`, so it goes through a library too.
-- It also says what is [unused](refusals.md) in a program that is right.
+- It also says what is [unused](checks.md) in a program that is right.
 - Names are whole words. The path gives the context, so `reader.Token`, not `reader.JsonToken`.
 - A function that makes a value of its type is `new`, or `from_...` when it converts.
 - A [test](testing.md) stands in the same file.

@@ -11,6 +11,7 @@
 | `snacc build PATH` | compile. `--out FILE`, `--target TARGET`, `--level LEVEL`, `--tests` for the test binary, `--symbols` for `perf` and `gdb` |
 | `snacc format PATH` | format source files, `--check` only lists them |
 | `snacc doc NAME` | document a module, type or function. `--of PATH` for a package |
+| `snacc explain CODE` | explain an error, a panic or a check, with an example. The beginning of a code lists all of them |
 
 ## Packages
 See [packages](spec/packages.md) for `package.sn`.

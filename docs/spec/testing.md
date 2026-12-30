@@ -17,7 +17,7 @@ test "twice doubles" {
 A test is read and checked in every build and adds nothing to the program. It is written and run only when asked for.
 
 ## Assertions
-In a test, **a line that is a `bool` is an assertion: it has to be `True`**. That holds for the lines of the test itself and of the blocks of `if`, `for` and `while` lines in it, however deep. A line of a function or of a block of arms written in a test is not one. Anywhere else, and for every other type, an unused value stays refused as `line.unused`.
+In a test, **a line that is a `bool` is an assertion: it has to be `True`**. That holds for the lines of the test itself and of the blocks of `if`, `for` and `while` lines in it, however deep. A line of a function or of a block of arms written in a test is not one. Anywhere else, and for every other type, an unused value stays refused as `block.line.unused`.
 
 There is no `return` in a test, since there is no function to return from. A `?` that meets a `None` or an `Err` ends the test, which failed then, and its run says what it met.
 

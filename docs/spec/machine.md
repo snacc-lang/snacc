@@ -60,4 +60,4 @@ The compiler writes programs for Linux on two machines, `x86_64-linux` and `aarc
 | | `v3` | AVX2, BMI2: `Simd` works on 32 bytes at once |
 | `aarch64-linux` | `v8` | the only one |
 
-The levels are those of the x86-64 psABI. The result is the same at every level, to the last bit. So a multiplication and an addition never become one FMA, which rounds once instead of twice. A program asks the CPU at start, and ends with the code 101 and `machine.level` when the CPU lacks something of its level.
+The levels are those of the x86-64 psABI. The result is the same at every level, to the last bit. So a multiplication and an addition never become one FMA, which rounds once instead of twice. A program asks the CPU at start, and ends with the code 101 and `machine.level.missing` when the CPU lacks something of its level.

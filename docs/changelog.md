@@ -12,6 +12,7 @@ The first version.
 - `sys.signals` waits for signals: [process](spec/process.md).
 - `std.crypto`: SHA-2, SHA-3, SHAKE, BLAKE2b, BLAKE3, HMAC, HKDF, Argon2id, ChaCha20-Poly1305, XChaCha20-Poly1305, AES-GCM, AES-GCM-SIV, X25519, Ed25519, ML-KEM, X-Wing, ML-DSA and SLH-DSA: [hashes](spec/hashes.md) and [crypto](spec/crypto.md).
 - `print` ends the line itself. `print(text, end = "")` does not.
+- Every error, panic and check has a code that goes from the subject to the problem, as in `call.argument.missing`, and `snacc explain CODE` shows a program that gives it: [refusals](spec/refusals.md).
 - `snacc check` finds much more than errors: 75 checks in seven layers, each with a level that `package.sn` chooses, and most with a fix: [checks](spec/checks.md).
 - `std.log` writes log lines with fields, `std.urls` takes URLs apart, and `std.terminal` reads keys and draws on the whole screen.
 - `std.c` calls functions of C libraries: [C](spec/c.md).
