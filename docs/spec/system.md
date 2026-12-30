@@ -46,7 +46,7 @@ What this does not promise: a program that is started has every right of the use
 | `lines(from: &Reader, max: int = int.max())` | goes through the lines, each a `Result(str, Error)`: `for line in io.lines(&sys.stdin) { sys.stdout.print("{line?}\n") }` in a function that gives a `Result`. It reads ahead, so whoever stops in the middle asks the same one for the rest: `next!()`, `exact!(count)` for so many bytes, `rest!()` for all of them. A line with more than `max` bytes is `TooLong`, for what strangers send |
 | `buffered(to: &Writer)` | a buffered `Writer`. `flush()` writes the rest, and so does dropping it, which panics on an error |
 | `Error` | `what`, the path or name it was about, and `kind`. Written out it says both, so nobody has to add the path |
-| `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotFile`, `NotEmpty`, `NotExec`, `NotLink`, `BadPath`, `Outside`, `CrossDevice`, `Busy`, `Full`, `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `BadAddress`, `TooLong`, `Closed`, `Stopped`, which is what a wait in a [task](concurrency.md) gives once its loop was left, or `Other(number)` |
+| `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotFile`, `NotEmpty`, `NotExec`, `NotLink`, `BadPath`, `Outside`, `CrossDevice`, `Busy`, `Full`, `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `BadAddress`, `TooLong`, `Closed`, `Stopped`, which is what a wait in a [task](concurrency.md) gives once its loop was left, `Unsupported`, for what the system cannot do, or `Other(number)` |
 
 ## std.fs
 | On a `Dir` | Gives |

@@ -1,0 +1,214 @@
+use std._os
+use std._os_calls
+use std._os_links
+use std._os_nt
+use std._os_paths
+use std._os_wide
+use std._pointers
+use std.hex
+use std.io
+use std.lists
+use std.strings
+
+// Files of Windows.
+
+// Its bytes are cut off after opening, since opening it for that would change its attributes.
+reading := _os_nt.How(_os_nt.all_read)
+writing := _os_nt.How(_os_nt.all_write + _os_nt.see, _os_nt.old_or_new, _os_nt.no_directory)
+appending := _os_nt.How(_os_nt.append + _os_nt.see + _os_nt.change, _os_nt.old_or_new, _os_nt.no_directory)
+exclusive := _os_nt.How(_os_nt.all_write + _os_nt.see, _os_nt.only_new, _os_nt.no_directory)
+path_only := _os_nt.How(_os_nt.see)
+_as_dir := _os_nt.How(_os_nt.list + _os_nt.traverse + _os_nt.see, options = _os_nt.directory)
+_readonly := 1
+_chunk := 64 * 1024
+
+_open := (at: &Option(_os.Handle), path: &str, how: &_os_nt.How) -> Result(_os.Handle, io.Kind) {
+    at is { Some(dir) => _os_nt.below(dir, path, how), None => _os_nt.open(0, &_os_nt.full(path)?, how) }
+}
+open := (at: &Option(_os.Handle), path: &str, how: &_os_nt.How, mode: int = 420) -> Result(_os.Handle, io.Kind) {
+    var own := how.copy()
+    // Only whether the owner may write has a meaning here.
+    if bits.and(mode, 128) == 0 { own.attributes = _readonly }
+    file := _open(at, path, &own)?
+    if how == &writing {
+        end: Array(int, 1) = [0]
+        // FileEndOfFileInfo. What has no size, as `NUL`, stays as it is.
+        if _os.type_of(file.number) == 1 { set(&file, 6, raw.address(&end), 8)? }
+    }
+    Ok(file)
+}
+open_dir := (at: &Option(_os.Handle), path: &str) -> Result(_os.Handle, io.Kind) { _open(at, path, &_as_dir) }
+set := (file: &_os.Handle, what: int, from: int, size: int) -> Result((), io.Kind) {
+    _os_calls.check(_os_calls.ask(raw.imported("kernel32.dll", "SetFileInformationByHandle"), file.number, what, from, size))
+}
+set_mode := (file: &_os.Handle, mode: int) -> Result((), io.Kind) {
+    before := _facts(file)?.attributes
+    after := { bits.and(mode, 128) == 0 => bits.or(before, _readonly), bits.and(before, bits.not(_readonly)) }
+    before == after => Ok(())
+    // Its own right may not be enough.
+    again := _os_nt.open(file.number, &[0, 0], &_os_nt.How(_os_nt.change))?
+    // FileBasicInfo. A time of 0 stays as it is.
+    basic: Array(int, 5) = [0, 0, 0, 0, { after == 0 => _os_nt.normal, after }]
+    set(&again, 0, raw.address(&basic), 40)
+}
+seek := (file: &_os.Handle, to: int) -> Result((), io.Kind) { _os.seek(file, to) }
+sync := (file: &_os.Handle) -> Result((), io.Kind) { _os_calls.check(_os_calls.ask(raw.imported("kernel32.dll", "FlushFileBuffers"), file.number)) }
+// The path of this program.
+itself := () -> Result(str, io.Kind) {
+    _os_wide.filled((size, at) { _os_calls.half(_os_calls.ask(raw.imported("kernel32.dll", "GetModuleFileNameW"), 0, at, size)) }) is Some(path) => Ok(path)
+    Err(_os_calls.last())
+}
+// The path of a program. `dirs` is the variable `Path`. What it finds is an `.exe`: a script would go to `cmd`, which reads its arguments in a way of its own.
+program := (name: &str, dirs: &Option(str)) -> Option(str) {
+    file := { _os_wide.fold(name).ends_with(".exe") => name.copy(), "{name}.exe" }
+    if name.bytes().any((c) { _os_paths.separates(c) }) { return Some({ _is_file(file) => file, name.copy() }) }
+    for dir in dirs.or("").split(";") {
+        path := "{dir.replace("\"", "")}/{file}"
+        if dir != "" and _is_file(path) { return Some(path) }
+    }
+    None
+}
+_is_file := (path: &str) -> bool { open(&None, path, &path_only) is Ok(file) and stat(&file) is Ok(it) and it.is_file }
+
+// The directory of the last name of a path, and that name. Without a directory to start from it is the whole path.
+parent := (at: &Option(_os.Handle), path: &str) -> Result((Option(_os.Handle), List(u8)), io.Kind) {
+    at is None => Ok((None, _os_nt.full(path)?))
+    if _os_paths.root(path) > 0 { return Err(io.Outside) }
+    all := _os_nt.parts(path)
+    if all.len() == 0 { return Err(io.BadPath) }
+    name := &all[all.len() - 1]
+    if name == ".." or name == "." or name.has(":") { return Err(io.BadPath) }
+    Ok((Some(open_dir(at, { all.len() == 1 => ".", all.slice(0, all.len() - 1).join("/") })?), _os_wide.print(name)?))
+}
+number := (at: &Option(_os.Handle)) -> int { at is { Some(handle) => handle.number, None => 0 } }
+// A new directory has the rights of the one that it is in.
+make_dir := (at: &Option(_os.Handle), path: &str, _: int = 493) -> Result((), io.Kind) {
+    (dir, name) := parent(at, path)?
+    _ = _os_nt.open(number(&dir), &name, &_os_nt.How(_os_nt.see, _os_nt.only_new, _os_nt.directory))?
+    Ok(())
+}
+// Asks the newer way first, which works while others have the file open. An older system or another kind of disk does not know it.
+_told := (file: &_os.Handle, newer: int, older: int, at: int, size: int, prepare: () -> ()) -> Result((), io.Kind) {
+    room: Array(int, 2) = [0, 0]
+    first := _os_calls.half(_os_calls.ask(raw.imported("ntdll.dll", "NtSetInformationFile"), file.number, raw.address(&room), at, size, newer))
+    // STATUS_NOT_IMPLEMENTED, STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER and STATUS_NOT_SUPPORTED.
+    got := first is {
+        0xC000_0002 | 0xC000_0003 | 0xC000_000D | 0xC000_00BB => {
+            prepare()
+            _os_calls.half(_os_calls.ask(raw.imported("ntdll.dll", "NtSetInformationFile"), file.number, raw.address(&room), at, size, older))
+        }
+        _ => first
+    }
+    // STATUS_NOT_SAME_DEVICE.
+    got == 0xC000_00D4 => Err(io.CrossDevice)
+    got >= 0x8000_0000 => Err(_os_calls.status(got))
+    Ok(())
+}
+remove := (at: &Option(_os.Handle), path: &str) -> Result((), io.Kind) {
+    (dir, name) := parent(at, path)?
+    file := _os_nt.open(number(&dir), &name, &_os_nt.How(_os_nt.delete + _os_nt.see, options = _os_nt.itself))?
+    // Delete, at once, and also when it is read only.
+    how := [0x13]
+    from := _pointers.address(&how)
+    _told(&file, 64, 13, from, 4, () { raw.put(from, 1) })
+}
+rename := (at: &Option(_os.Handle), path: &str, to: &str) -> Result((), io.Kind) {
+    (dir, name) := parent(at, path)?
+    (other, new_name) := parent(at, to)?
+    file := _os_nt.open(number(&dir), &name, &_os_nt.How(_os_nt.delete + _os_nt.see, options = _os_nt.itself))?
+    size := new_name.len() - 2
+    // Replace, at once, and also when it is read only. Then the directory, how long the name is, and the name.
+    room := List.repeat(0, 3 + size / 8 + 1)
+    from := _pointers.address(&room)
+    raw.put(from, 0x43)
+    raw.put(from + 8, number(&other))
+    raw.put(from + 16, size)
+    raw.copy(_pointers.address(&new_name), from + 20, size)
+    _told(&file, 65, 10, from, 24 + size, () { raw.put(from, 1) })
+}
+symlink := (at: &Option(_os.Handle), path: &str, to: &str) -> Result((), io.Kind) { _os_links.new(at, path, to) }
+read_link := (at: &Option(_os.Handle), path: &str) -> Result(str, io.Kind) {
+    (dir, name) := parent(at, path)?
+    _os_nt.target(&_os_nt.open(number(&dir), &name, &_os_nt.How(_os_nt.see, options = _os_nt.itself))?)
+}
+is_link := (dir: &Option(_os.Handle), name: &str) -> bool { read_link(dir, name) is Ok(_) }
+Stat := (size: int, modified: int, mode: int, is_dir: bool, is_file: bool)
+_Facts := (attributes: int, modified: int, size: int)
+_facts := (file: &_os.Handle) -> Result(_Facts, io.Kind) {
+    // The attributes, three times, the disk, and the size with its upper half first.
+    room: Array(int, 7) = Array.repeat(0)
+    at := raw.address(&room)
+    _os_calls.check(_os_calls.ask(raw.imported("kernel32.dll", "GetFileInformationByHandle"), file.number, at))?
+    Ok(_Facts(_os_calls.half(room[0]), _os.from_filetime(raw.word(at + 20)), bits.shl(_os_calls.half(raw.word(at + 32)), 32) + _os_calls.half(raw.word(at + 36))))
+}
+stat := (file: &_os.Handle) -> Result(Stat, io.Kind) {
+    _os.type_of(file.number) != 1 => Ok(Stat(0, 0, 438, False, False))
+    all := _facts(file)?
+    is_dir := _os_nt.is_dir(all.attributes)
+    may_write := bits.and(all.attributes, _readonly) == 0
+    // The same three bits for everybody.
+    Ok(Stat({ is_dir => 0, all.size }, all.modified, ({ is_dir => 5, 4 } + { may_write => 2, 0 }) * 73, is_dir, not is_dir))
+}
+// Regular files only.
+read_file := (at: &Option(_os.Handle), path: &str) -> Result(List(u8), io.Kind) {
+    file := open(at, path, &reading)?
+    form := stat(&file)?
+    form.is_dir => Err(io.IsDir)
+    not form.is_file => Err(io.NotFile)
+    var out: List(u8) = []
+    out.reserve!(form.size + 1)
+    while _os.read(&var out, file.number, _chunk)? > 0 { }
+    Ok(out)
+}
+// Unsorted.
+read_dir := (dir: &Option(_os.Handle)) -> Result(List(str), io.Kind) {
+    var out: List(str) = []
+    room := List.repeat(0, _chunk / 8)
+    from := _pointers.address(&room)
+    result: Array(int, 2) = [0, 0]
+    var starts := 1
+    while True {
+        // FileDirectoryInformation.
+        got := _os_calls.half(_os_calls.ask(raw.imported("ntdll.dll", "NtQueryDirectoryFile"), number(dir), 0, 0, 0, raw.address(&result), from, _chunk, 1, 0, 0, starts))
+        // STATUS_NO_MORE_FILES.
+        got == 0x8000_0006 => break
+        got >= 0x8000_0000 => return Err(_os_calls.status(got))
+        starts = 0
+        var at := from
+        while True {
+            name := _os_wide.parse(at + 64, _os_calls.half(raw.word(at + 60)) / 2)
+            if name != "." and name != ".." { out.push!(name) }
+            next := _os_calls.half(raw.word(at))
+            if next == 0 { break }
+            at += next
+        }
+    }
+    Ok(out)
+}
+// A file that is gone with its last handle, and its path. FILE_ATTRIBUTE_TEMPORARY keeps it in memory where there is room.
+_temporary := (rights: int, options: int, ext: str) -> Result((_os.Handle, str), io.Kind) {
+    Some(dir) := _os_wide.filled((size, at) { _os_calls.half(_os_calls.ask(raw.imported("kernel32.dll", "GetTempPathW"), size, at)) }) else => return Err(_os_calls.last())
+    path := "{dir}snacc-{hex.print(&_os.random(16))}{ext}"
+    file := _os_nt.open(0, &_os_nt.full(path)?, &_os_nt.How(rights, _os_nt.only_new, bits.or(_os_nt.no_directory, options), 0x100))?
+    Ok((file, path))
+}
+memfd := (bytes: &List(u8)) -> Result(_os.Handle, io.Kind) {
+    (file, _) := _temporary(_os_nt.all_read + _os_nt.all_write + _os_nt.delete, _os_nt.passing, "")?
+    _os.write_bytes(file.number, bytes)?
+    _os.rewind(&file)?
+    Ok(file)
+}
+// An empty one for what others write, always at its end.
+output := () -> Result(_os.Handle, io.Kind) {
+    (file, _) := _temporary(_os_nt.all_read + _os_nt.append + _os_nt.delete, _os_nt.passing, "")?
+    Ok(file)
+}
+// A program that stands in memory only, and the path that starts it as long as the file is open.
+image := (bytes: &List(u8)) -> Result((_os.Handle, str), io.Kind) {
+    (file, path) := _temporary(_os_nt.all_write, 0, ".exe")?
+    _os.write_bytes(file.number, bytes)?
+    // Nobody can start a file that is open for writing.
+    _ = file
+    held := _os_nt.open(0, &_os_nt.full(path)?, &_os_nt.How(_os_nt.all_read + _os_nt.delete, options = _os_nt.passing))?
+    Ok((held, path))
+}

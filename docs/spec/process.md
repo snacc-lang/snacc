@@ -6,6 +6,7 @@
 | Function | Gives |
 |---|---|
 | `sys.process.program(name)` | `Result(Program, io.Error)`: the one that a shell finds under a name without `/`, or `one` at a path, which is looked up when it starts, from the directory where it starts |
+| `sys.process.current()` | the same, for this program itself |
 | `sys.process.from_bytes(name, image: &List(u8))` | the same, for a program without a file |
 | `one.run(args: &List(str), how = Options())` | `Result(int, io.Error)`, the code it ends with, or 128 and the signal that ended it. It writes where this program does, and reads there too unless `how` has an `stdin`. `merged` changes nothing |
 | `one.capture(args, how = Options())` | `Result(Captured, io.Error)` with `code`, `stdout` and `stderr` |

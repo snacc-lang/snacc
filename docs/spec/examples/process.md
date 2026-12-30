@@ -7,6 +7,8 @@ use std.strings
 use std.time
 
 main := (sys: System) -> Result((), io.Error) {
+    if sys.args() == ["again"] { exit(4) }
+    sys.stdout.print("{sys.process.current()?.run(&["again"])?}\n")
     sh := sys.process.program("sh")?
     sys.stdout.print("{sh.run(&["-c", "exit 3"])?}\n")
     got := sh.capture(&["-c", "cat; echo $NAME"], process.Options(stdin = "in ", env = [("NAME", "value")], timeout = Some(10 * time.second)))?
@@ -30,6 +32,7 @@ main := (sys: System) -> Result((), io.Error) {
 }
 ```
 ```output
+4
 3
 0, in value
 None
