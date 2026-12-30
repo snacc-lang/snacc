@@ -11,13 +11,13 @@ test "a secret for the holder of a key" {
     // The other side has the bytes of the public key.
     public := mlkem.EncapsulationKey768.from(&key.public().bytes())?
     made := public.encapsulate(&source)
-    key.decapsulate(&made.ciphertext) == Some(made.secret.copy())
-    made.secret.len() == 32
+    key.decapsulate(&made.ciphertext)? == made.secret
+    made.secret.bytes().len() == 32
 }
 test "kept, and a ciphertext that is wrong" {
     key := mlkem.DecapsulationKey512.from(&List.repeat(u8(1), 64))?
     key.str() == "DecapsulationKey"
-    key == mlkem.DecapsulationKey512.from(&key.bytes())?
+    key == mlkem.DecapsulationKey512.from(key.bytes())?
     made := key.public().encapsulate(&testing.entropy(1))
     var changed := made.ciphertext.copy()
     changed[0] = bits.xor(changed[0], 1)

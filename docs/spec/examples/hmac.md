@@ -15,6 +15,8 @@ test "in pieces" {
     var hasher := hmac.Hasher.new(sha2.Sha512.new, &"key".bytes())
     hasher.push!(&"pay ".bytes())
     hasher.push!(&"5".bytes())
+    other := hasher.again()
+    other.finish() == hasher.finish()
     hasher.finish() == hmac.of(sha2.Sha512.new, &"key".bytes(), &"pay 5".bytes())
 }
 ```

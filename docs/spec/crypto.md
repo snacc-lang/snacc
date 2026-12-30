@@ -8,6 +8,7 @@ Hashes, codes, keys and sealed messages. Everything here is ordinary snacc, held
 | `std.crypto.sha3` | SHA3-256, SHA3-512, SHAKE128 and SHAKE256, FIPS 202 |
 | `std.crypto.hmac` | HMAC, RFC 2104: whether a message comes from who has the key |
 | `std.crypto.hkdf` | HKDF, RFC 5869: keys out of one secret |
+| `std.crypto.keys` | secret bytes that are wiped when nobody has them any more |
 | `std.crypto.chacha` | ChaCha20-Poly1305, RFC 8439, and XChaCha20-Poly1305: messages that others can neither read nor change |
 | `std.crypto.x25519` | X25519, RFC 7748: two sides agree on a secret |
 | `std.crypto.ed25519` | Ed25519, RFC 8032: signatures |
@@ -21,40 +22,48 @@ Hashes, codes, keys and sealed messages. Everything here is ordinary snacc, held
 | `sha3.sha256(&bytes)`, `sha512` | `sha3.Sha256`, `Sha512` | a `Digest(32)` or `Digest(64)` |
 | `sha3.shake128(&bytes, count)`, `shake256` | `sha3.Shake128`, `Shake256` | `count` bytes, a `List(u8)` |
 
-- In `"{digest}"` stand its hex digits, `digest.bytes` is an `Array` of its bytes, and `Digest.parse(&text)` reads the digits again. `==` takes the same time however much of one is right.
+- In `"{digest}"` stand its hex digits, `digest.bytes` is an `Array` of its bytes, `Digest.parse(&text)` reads the digits again, and `Digest.from(&bytes)` takes bytes that came from somewhere. Both give `None` for another length. `==` takes the same time however much of one is right.
 - The types have `new()`, `push!(&bytes)` and `finish()`, which gives the digest of all that came so far. That of a SHAKE is `finish(count)`.
+- `wipe!()` writes zeros over what one of them holds, for when that was a secret. HMAC and all that is built on it here do that by themselves.
 - More bytes of a SHAKE begin with the same ones, so two uses of one input need different inputs, and not different lengths.
 - No hash here is for passwords: all of them are fast, for an attacker too.
 
 ## HMAC
-`hmac.of(sha2.Sha256.new, &key, &bytes)` is the `Digest` that only who has the key can make. The first argument says which hash. `hmac.Hasher.new(sha2.Sha256.new, &key)` is the same for pieces. Any type that fits `hmac.Hash` can be given. Its `block()` is how many bytes it takes at once.
+`hmac.of(sha2.Sha256.new, &key, &bytes)` is the `Digest` that only who has the key can make. The first argument says which hash. `hmac.Hasher.new(sha2.Sha256.new, &key)` is the same for pieces. Any type that fits `hmac.Hash` can be given. Its `block()` is how many bytes it takes at once. `hasher.again()` is one more with the same key and all that came so far.
 
 Compare two of them as digests, with `==`. Two strings or lists stop at the first difference, and that tells an attacker how far a guess was right.
 
-## HKDF
-`hkdf.of(sha2.Sha512.new, &secret, &salt, &context, count)` gives `count` bytes. Another `context` gives bytes that say nothing of the first ones, so one secret is enough for many keys. `salt` can be known to everybody, and empty. More than 255 digests panic.
+## Keys
+`keys.Key(32)` is 32 secret bytes. All here that gives a secret gives one, and what takes a key takes one.
 
-`extract(hash, &secret, &salt)` and `expand(hash, &key, &context, count)` are its halves, for protocols that keep what is between them.
+- `Key.random(&sys.random)` makes one. `Key.from(&bytes)` takes bytes that `hkdf` or a random source gave, never a password as it is, and gives `None` for another length.
+- `key.bytes()` lends them, to use them somewhere or to keep them. Whoever copies them has a list as any other, which nobody wipes.
+- It writes zeros over its bytes when it is freed. In `"{key}"` stands `Key`, and `==` takes the same time however much of one is right. `bits.hash` gives the same for all keys.
+
+## HKDF
+`key: keys.Key(32) = hkdf.of(sha2.Sha512.new, &secret, &salt, &context)` makes a key out of what is secret and no good key, such as what two sides agreed on. The type says how long it is, 255 digests at most. Another `context` gives one that says nothing of the first, so one secret is enough for many keys. `salt` can be known to everybody, and empty.
+
+`extract(hash, &secret, &salt)` and `expand(hash, &key, &context)` are its halves, for protocols that keep what is between them.
 
 ## Sealed messages
-| | `chacha.Key` with `Nonce` | `chacha.XKey` with `XNonce` |
+| | With `chacha.Nonce` | With `chacha.XNonce` |
 |---|---|---|
 | Algorithm | ChaCha20-Poly1305 | XChaCha20-Poly1305 |
 | Nonce | 12 bytes, which have to be counted | 24 bytes, which can be random |
 | For | protocols that ask for it, and connections that count their messages | everything else |
 
-`key.seal(&nonce, &message, associated)` gives the message, encrypted, with 16 bytes behind it. `key.open(&nonce, &sealed, associated)` gives the message again, or `Err(chacha.Unauthentic)` for anything that was changed or made with something else, and then none of its bytes. What is shorter than 16 bytes is `Err(chacha.TooShort)`. `associated` is what both sides know anyway, such as a number or a name. It is not encrypted, but it has to be the same.
+`chacha.seal(&key, &nonce, &message, associated)` gives the message, encrypted with a `Key(32)`, and 16 bytes behind it. `chacha.open(&key, &nonce, &sealed, associated)` gives the message again, or `Err(chacha.Unauthentic)` for anything that was changed or made with something else, and then none of its bytes. What is shorter than 16 bytes is `Err(chacha.TooShort)`. `associated` is what both sides know anyway, such as a number or a name. It is not encrypted, but it has to be the same.
 
 - **Two messages with one key and one nonce give away both.** `chacha.Nonce.number(n)` is for whoever counts, and `chacha.XNonce.random(&sys.random)` for whoever does not. `nonce.bytes()` goes along with the message and is no secret.
-- `Key.random(&sys.random)` makes a key, `Key.from(&bytes)` takes one of 32 bytes, or gives `None`. Those come from `hkdf` or from a random source, and never from a password as it is.
-- A key writes zeros over its bytes when it is freed. In `"{key}"` stands `Key`, and `==` takes the same time however much of one is right.
+- **Whoever counts needs a key for each direction, and a new one after each start**, or the same number comes twice. `hkdf` makes them, with the direction in its context.
+- Use a key with one of the two nonces, not with both.
 
 ChaCha20 alone is not offered: without the tag a message can be changed bit by bit, and nobody notices.
 
 ## Key agreement
-Each side has an `x25519.PrivateKey` and gives the other one its `key.public()`. `key.shared(&other)` is then the same 32 bytes on both sides, and whoever listened cannot work them out.
+Each side has an `x25519.PrivateKey` and gives the other one its `key.public()`. `key.shared(&other)` is then the same `Key(32)` on both sides, and whoever listened cannot work them out.
 
-- **They are no key yet.** `hkdf.of(hash, &shared, &salt, &context, count)` makes one, with both public keys in `context`.
+- **They are no key yet.** `hkdf.of(hash, shared.bytes(), &salt, &context)` makes one, with both public keys in `context`.
 - `shared` gives `None` for a public key of low order. Such a key makes zeros of every private key, so no honest side has one.
 - **It does not say who the other side is.** Somebody in between can agree with both. A signature over the public keys tells that apart.
 
@@ -65,12 +74,12 @@ ML-KEM does what X25519 does, in one direction, and no quantum computer is known
 |---|---|
 | `mlkem.DecapsulationKey768.random(&sys.random)` | the private key. `bytes()` gives the 64 bytes to keep |
 | `key.public()`, `EncapsulationKey768.from(&bytes)` | the public one. `None` when it is not one in the standard's form |
-| `public.encapsulate(&sys.random)` | an `Encapsulation`: `secret`, 32 bytes, and `ciphertext`, which is sent |
+| `public.encapsulate(&sys.random)` | an `Encapsulation`: `secret`, a `Key(32)`, and `ciphertext`, which is sent |
 | `key.decapsulate(&ciphertext)` | the same `secret`. `None` for another length |
 
-- There are three sizes, `512`, `768` and `1024`, each with types of its own. Take 768 when nobody asks for another one.
+- There are three sizes, `512`, `768` and `1024`, and a key of one does not fit another. Take 768 when nobody asks for another one.
 - **A ciphertext that is wrong gives other bytes, and no error.** The standard wants that. The two sides notice when what they encrypt with it does not open.
-- `DecapsulationKey768.from` also takes the long form of 2400 bytes that other programs keep, and looks whether it fits itself.
+- `DecapsulationKey768.from` also takes the long form of 2400 bytes that other programs keep, and looks whether its public half is one and has the hash that stands behind it.
 - The `secret` can be a key as it is. It does not say who the other side is, as with X25519.
 
 ## Signatures
@@ -104,10 +113,10 @@ A `Choice` is a yes or no that no `if` takes. It is made by comparing, and only 
 | `select_item(&table, index)` | the item with a secret number. It reads the whole table, and gives 0 when there is none |
 | `wipe(&var n)`, `wipe_bytes(&var bytes)` | writes zeros that the compiler does not leave out |
 
-`wipe` reaches the value that it is given, and no copy. Registers, a value that was put together before it got its name, and the old memory of a list that grew keep theirs.
+`wipe` reaches the value that it is given, and no copy. Registers, the stack, and the old memory of a list that grew keep theirs. What `std.crypto` makes of a secret in memory of its own is wiped before that is free again. The suite looks for it in all that a program has but its stack.
 
 ## Secrets and time
-What runs, and where it reads and writes, does not depend on a key, a secret or the bytes that are hashed. The one exception is the matrix of ML-KEM: its seed comes from the private key and is a part of the public one. It depends on how many there are, and on whether a message was genuine, which `open` says. `verifies` works with what everybody knows, and is left out. The suite looks at that: it runs each function with several secrets under valgrind, compares every instruction and every address, and refuses a division on the way.
+What runs, and where it reads and writes, does not depend on a key, a secret or the bytes that are hashed. It does depend on how many bytes there are, and on whether a message was genuine, which `open` says. The one exception is the matrix of ML-KEM: its seed comes from the private key and is a part of the public one. `verifies` works with what everybody knows, and is left out. The suite looks at that: it runs each function with several secrets under valgrind, compares every instruction and every address, and refuses a division on the way.
 
 That holds for the functions here, on Linux, on x86-64 and ARM, for the secrets that were tried. The programs for macOS and Windows are made by the same compiler and are not looked at. **Nobody looks at your program**: a secret that it compares with `==` as a list, branches on or uses as an index shows in its time.
 
