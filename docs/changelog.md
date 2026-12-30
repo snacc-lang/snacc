@@ -15,6 +15,7 @@ The first version.
 - Every error, panic and check has a code that goes from the subject to the problem, as in `call.argument.missing`, and `snacc explain CODE` shows a program that gives it: [refusals](spec/refusals.md).
 - What the commands print is one design: errors as a frame with the source in color and places that can be clicked, tables as wide as the terminal, sizes and times with three digits, one line for what was done, and `-q` for results and problems only. `std.layout` has the tables for every program: [terminal](spec/terminal.md).
 - A function that a file adds to a type counts for interfaces, and the items of a list can differ where an `any` is wanted: [interfaces](spec/interfaces.md).
+- `snacc debug size --why NAME` says who needs a function and what would go with it.
 - `snacc doc --html DIR` writes the documentation of the library or a package as a website.
 - `std.html` makes pages out of values: [html](spec/html.md).
 - `std.bench` measures functions and compares with an earlier run: [bench](spec/bench.md).

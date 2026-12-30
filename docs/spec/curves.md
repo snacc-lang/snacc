@@ -1,16 +1,22 @@
-# The curves of NIST and Bitcoin
+# The other curves
 **Take [`ed25519` and `x25519`](crypto.md) when the choice is yours.** They are faster, and less can go wrong with them. These are for what others ask for: certificates, TLS, hardware keys, Bitcoin.
 
 | Module | What it is |
 |---|---|
+| `std.crypto.x448`, `std.crypto.ed448` | X25519 and Ed25519 on a larger curve, RFC 7748 and RFC 8032 |
 | `std.crypto.ecdh` | Agreement on a secret on P-256, P-384 and P-521 |
 | `std.crypto.ecdsa` | Signatures on the same curves, with SHA-256, SHA-384 and SHA-512 |
 | `std.crypto.secp256k1` | ECDSA on secp256k1 with SHA-256 |
 | `std.crypto.schnorr` | Schnorr signatures on secp256k1, BIP 340 |
 
-The types carry the size of the curve, as `ecdsa.PrivateKey256`, `ecdh.PublicKey384` or `ecdsa.Signature521`. A key of one curve does not fit another, and one for `ecdh` does not sign.
+The types of `ecdh` and `ecdsa` carry the size of the curve, as `ecdsa.PrivateKey256`, `ecdh.PublicKey384` or `ecdsa.Signature521`. A key of one curve does not fit another, and one for `ecdh` does not sign.
 
-## Keys
+## X448 and Ed448
+They have the functions of [`x25519` and `ed25519`](crypto.md), and the same rules: `shared` gives `None` for a public key of low order, `ed448.PublicKey.from` refuses one, and a signature is always the same for the same message. Keys of X448 have 56 bytes, those of Ed448 have 57, and a signature has 114. It is the one without a context, and `Ed448ph` is not here.
+
+They stand for 224 bits of strength, where the others have 128. **That is no reason to take them**: nobody breaks 128 bits, and a quantum computer breaks both.
+
+## Keys of the others
 `random(&sys.random)`, `from(&bytes)`, `bytes()` and `public()` are those of the other keys. A private key is a number with its high byte first, of 32, 48 or 66 bytes, and `from` gives `None` for 0 and for one that is too large.
 
 `PublicKey256.from` takes both forms of SEC 1: x and y behind a 4, or x alone behind a 2 or a 3. It gives `None` for what is no point of the curve. `bytes()` gives the long form and `short()` the other. A key of `schnorr` is x alone, 32 bytes.
