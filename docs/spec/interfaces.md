@@ -1,5 +1,5 @@
 # Interfaces
-An interface names what a type can do. A type fits when it has those functions; nothing has to be declared. It is used in two ways: as a bound, `T: Area`, or as `any Area`. An interface can stand in another file, like every type: `T: shapes.Area`.
+An interface names what a type can do. A type fits when it has those functions; nothing has to be declared. Functions that a file [adds](types.md) to a type count too, where that file is used. It is used in two ways: as a bound, `T: Area`, or as `any Area`. An interface can stand in another file, like every type: `T: shapes.Area`.
 
 ```
 Area := interface { area: (&self) -> int }
@@ -36,6 +36,18 @@ Mac(H: Hash) := (inner: H) {
 ```
 
 Such an interface can only be a bound too.
+
+The items of a list can differ where an `any Part` is wanted, when a list of `any Part` is a `Part` itself:
+
+```
+Part := interface { put: (&self) -> str }
+str { put := (&self) -> str { self.copy() } }
+int { put := (&self) -> str { "{self}" } }
+List(T: Part) { put := (&self) -> str { mut out := "", for one in self { out = "{out}{one.put()}" }, out } }
+
+line := (what: any Part) -> str { what.put() }
+said := (n: int) -> str { line(["found ", n, [" of ", "all"]]) }
+```
 
 An interface can also be the type of a parameter. That is a type parameter without a name: any type that fits can be given, and the function can use what the interface has and nothing else.
 

@@ -18,6 +18,7 @@ The [tour](../tour.md) is the way in. How it is used from a shell is in [command
 | [reflection](reflection.md) | `T is`, `T.variants`: generic code that asks what a type is |
 | [references](references.md) | Moving, copying, `&`, `&mut`, `Rc` |
 | [testing](testing.md) | `test`, asserts, what a failed one says |
+| [bench](bench.md) | How long functions take, and whether a change made them faster |
 | [modules](modules.md) | Files, conventions, the shape of the standard library |
 | [format](format.md) | The layout, its settings, and what editors get |
 | [packages](packages.md) | What others see of a directory, and what a program consists of |

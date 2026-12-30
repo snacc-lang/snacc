@@ -1,0 +1,137 @@
+use std.ansi
+use std.bench.kept
+use std.cli
+use std.fs
+use std.json
+use std.layout
+use std.lists
+use std.maps
+use std.numbers
+use std.sort
+use std.strings
+use std.time
+
+// How long functions take, measured often enough to tell a change from noise.
+
+// `run` does the work once. What it works out goes to `keep`, or the compiler leaves it out.
+pub Case := (name: str, run: () -> ())
+// What one run takes, in picoseconds since a fast one takes less than a nanosecond: the median of
+// all samples, and how far a sample is from that, by the median too, so a few slow ones say
+// nothing.
+pub Sample := (time: int, spread: int)
+
+pub keep := kept.keep
+
+Config := (
+    @cli.Arg @cli.Help("only those with this in their name") only: Option(str)
+    @cli.Value("MILLISECONDS") @cli.Help("how long each one is measured") time: u32 = 500
+    @cli.Value("FILE") @cli.Help("write the times to a file") save: Option(str)
+    @cli.Value("FILE") @cli.Help("compare with times that were written") against: Option(str)
+    @cli.Help("output as JSON lines") json: bool
+)
+
+// All that the `main` of a program that measures does. Gives its exit code.
+pub run := (sys: &System, cases: &List(Case)) -> int {
+    config: Config = cli.args(sys)
+    measured(sys, cases, &config) is {
+        Ok(_) => 0
+        Err(why) => { sys.stderr.print("error: {why}"), 1 }
+    }
+}
+measured := (sys: &System, cases: &List(Case), config: &Config) -> Result((), str) {
+    before: maps.Map(str, Sample) = {
+        &config.against is Some(path) => {
+            text := fs.read_str(&sys.fs, path).map_err((why) { why.str() })?
+            json.parse(&text).map_err((why) { "{path}: {why}" })?
+        }
+        maps.Map.new()
+    }
+    mut table := layout.Table([
+        layout.Column("name")
+        layout.Column("time", layout.Right)
+        layout.Column("spread", layout.Right)
+        layout.Column("change", layout.Right)
+    ])
+    mut now: maps.Map(str, Sample) = maps.Map.new()
+    colors := ansi.detect(&sys.env, sys.stdout.is_tty())
+    mut status := ansi.Status.new(&sys.stderr)
+    for one in cases {
+        if &config.only is Some(part) and not one.name.has(part) { continue }
+        if sys.stderr.is_tty() { _ = status.draw!(&one.name) }
+        got := measure(sys, one, int(config.time) * time.millisecond)
+        now.set!(one.name.copy(), got.copy())
+        change := { before.get(&one.name) is Some(old) => compared(&got, old), layout.Cell("") }
+        table.push!([
+            layout.Cell(one.name.copy(), ansi.Name)
+            layout.Cell(brief(got.time), ansi.Amount)
+            layout.Cell("±{percent(got.spread, got.time)}", ansi.Quiet)
+            change
+        ])
+        if config.json {
+            line := (name = one.name.copy(), time = got.time, spread = got.spread)
+            sys.stdout.print(json.print(&line).map_err((why) { why.str() })?)
+        }
+    }
+    _ = status.clear!()
+    now.len() == 0 => Err("nothing to measure")
+    if not config.json { sys.stdout.print(table.print(&colors, sys.stdout.width())) }
+    if &config.save is Some(path) {
+        said := json.print(&now).map_err((why) { why.str() })?
+        fs.write_str(&sys.fs, path, "{said}\n").map_err((why) { why.str() })?
+    }
+    Ok(())
+}
+
+// How long one run takes, measured for about so many nanoseconds.
+pub measure := (sys: &System, one: &Case, budget: int) -> Sample {
+    // As many runs in a row as the clock needs to say something.
+    mut runs := 1
+    mut took := timed(sys, one, runs)
+    while took < least and runs < int.max() / 16 {
+        runs *= { took * 10 < least => 10, 2 }
+        took = timed(sys, one, runs)
+    }
+    count := numbers.clamp(budget / numbers.max(took, 1), 11, 1001)
+    mut all: List(int) = []
+    for _ in 0..count { all.push!(timed(sys, one, runs) * 1000 / runs) }
+    summed(all)
+}
+// The time of one sample at least, in nanoseconds.
+least := 200 * time.microsecond
+timed := (sys: &System, one: &Case, runs: int) -> int {
+    began := sys.clock.steady()
+    for _ in 0..runs { one.run() }
+    sys.clock.steady() - began
+}
+summed := (all: List(int)) -> Sample {
+    middle := median(all.copy())
+    Sample(middle, median(all.map((one) { numbers.abs(one - middle) })))
+}
+median := (all: List(int)) -> int { all.sorted()[all.len() / 2] }
+
+// A change counts when it is more than what both vary by.
+compared := (now: &Sample, before: &Sample) -> layout.Cell {
+    change := now.time - before.time
+    is_noise := numbers.abs(change) <= 3 * numbers.max(now.spread, before.spread)
+        or numbers.abs(change) * 100 < before.time
+    is_noise => layout.Cell("same", ansi.Quiet)
+    said := percent(numbers.abs(change), before.time)
+    { change < 0 => layout.Cell("-{said}", ansi.Good), layout.Cell("+{said}", ansi.Wrong) }
+}
+percent := (part: int, whole: int) -> str {
+    thousandths := { whole == 0 => 0, part * 1000 / whole }
+    "{thousandths / 10}.{thousandths % 10}%"
+}
+brief := (picoseconds: int) -> str {
+    layout.scaled(picoseconds, &["ps", "ns", "µs", "ms", "s"], 1000)
+}
+
+test "the median says nothing of a slow one" {
+    summed([10, 11, 9, 10, 900]) == Sample(10, 1)
+}
+test "a change is more than what both vary by" {
+    compared(&Sample(100, 5), &Sample(110, 1)).text == "same"
+    compared(&Sample(50, 1), &Sample(100, 1)).text == "-50.0%"
+    compared(&Sample(200, 1), &Sample(100, 1)).text == "+100.0%"
+}
+test "times" { brief(1500) == "1.50 ns" and brief(320) == "320 ps" }

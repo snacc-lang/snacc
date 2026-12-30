@@ -106,7 +106,7 @@ smallest := () -> Option(int) { [3, 1, 2].least() }
 
 - The brackets hold new names for the type parameters. A bound limits the block to types that fit it: `min` is there for a list of numbers and not for one of functions. A `str` of such a block is not there for the other types, so core shows them. `drop!` asks nothing that the type does not ask.
 - For one filled-in type, give it a name first: `Words := List(str)`, then `Words { ... }`.
-- In the file of the type such a function is like any other. From another file it is seen there and in every file that uses that one. When two of them give a type the same name, a call of it is refused.
+- In the file of the type such a function is like any other. From another file it is seen there and in every file that uses that one. When two of them give a type the same name, a call of it is refused. An [interface](interfaces.md) counts it wherever the file that asks sees it, or the file of the interface does. A type has one function of a name for all interfaces, so two files that choose different ones are refused. `==`, `<`, `hash`, `str` and `drop!` only come from the file of the type.
 - **Only what stands in the file of a type makes it fit an interface.** So all files agree on how two values compare.
 - Private fields stay private.
 
