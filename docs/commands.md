@@ -49,7 +49,7 @@ The [editors](editors.md) use these. All take `--json`.
 | `snacc debug size PATH` | code size |
 | `snacc debug assembly PATH` | machine code beside its source. `--function NAME` for one. It needs `objdump` |
 | `snacc debug profile PATH` | profile with `perf`. `--flame FILE` writes a [flame graph](#flame-graphs) |
-| `snacc debug time PATH` | time of each compiler stage |
+| `snacc debug time PATH` | time of each compiler stage. With `--json`, `beside` says how many functions were written on several cores, and how many of them twice |
 | `snacc debug constants PATH` | how each constant was worked out: by a program, or by the slower evaluator and why |
 | `snacc debug passes PATH` | size and time of each pass |
 | `snacc debug tokens PATH`, `snacc debug tree PATH` | tokens, syntax tree |
