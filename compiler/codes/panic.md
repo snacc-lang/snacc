@@ -71,6 +71,10 @@ A place was used where there is no memory, which only a mistake in the compiler 
 ## `machine.level.missing`
 The CPU lacks something of the `--level` that the program was built for.
 
+## `foreign.callback.thread`
+C called a function back on a thread that it made itself. Such a thread has no memory of this
+program. Only a thread that runs the program can be given a callback, as `qsort` does.
+
 ## `stack`
 There are too many calls inside each other: together they took more than the setting `stack`.
 

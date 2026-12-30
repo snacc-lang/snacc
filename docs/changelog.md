@@ -50,7 +50,7 @@ The first version.
 - A match that is not complete names the arms that are missing, and `check --fix` writes them. A name that is only spelled almost so is offered and never written: `guess` in the JSON of a refusal.
 - `snacc check` finds much more than errors: checks in seven layers, each with a level that `acorn.sn` chooses, and most with a fix: [checks](spec/checks.md).
 - `std.log` writes log lines with fields, `std.urls` takes URLs apart, and `std.terminal` reads keys and draws on the whole screen.
-- `std.c` calls functions of C libraries: [C](spec/c.md).
+- `std.c` calls functions of C libraries, with callbacks and records by value: [C](spec/c.md).
 - A shift of lanes by a known number is one instruction.
 - `snacc format` keeps lines at 100 characters, or what `acorn.sn` says: [format](spec/format.md).
 - Editors get errors, completion, renames and hovers from `snacc lsp`: [editors](editors.md).

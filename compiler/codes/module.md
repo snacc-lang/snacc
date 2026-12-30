@@ -90,3 +90,19 @@ A function without a body does not say which library of C has it.
 
 ## `foreign.function.type`
 A function of C takes or gives something that C has not.
+
+## `foreign.callback.type`
+C cannot call a function of this type, or the function of C that takes one is a method. What C
+gives to a callback and gets back is a number, a `bool`, a `c.Pointer` or a record with one such
+field.
+
+## `foreign.callback.name`
+C is given the function that is written at the call, by its name, and it stands outside of all
+functions. C holds an address and nothing else, so what a closure captures would not be there.
+
+## `foreign.callback.generic`
+A function with type parameters is one function for each type, and C calls one.
+
+## `foreign.callback.value`
+A function of C that takes a function is only called by its name. As a value it could be given any
+function, and C can only be given one that is known while compiling.

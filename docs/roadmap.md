@@ -23,7 +23,7 @@ Has to be in it:
 | CI is green on all five systems on one commit | open |
 | No known bug that gives wrong results or lets something in | none known |
 | A borrow ends at its last use, and a method borrows only the fields it touches ([borrows](decisions/borrows.md)) | done |
-| C: callbacks, records by value, `--guard` | open |
+| C: variadic functions, bindings, `--guard` | open |
 | HTTP/1.1 and HTTP/2, client and server, with routes, forms, multipart, cookies and WebSocket | done |
 | Regular expressions, with the classes of Unicode | done |
 | `std.encoding` with JSON, hex, Base64, binary, TOML and CSV | done |
