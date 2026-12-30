@@ -25,6 +25,7 @@ The [tour](../tour.md) is the way in. How it is used from a shell is in [command
 | [library](library.md) | Every name that is there before you write anything |
 | [lists](lists.md) | What `std.lists` and `std.sort` add to a list |
 | [html](html.md) | Pages as values, with text escaped where it stands |
+| [markdown](markdown.md) | CommonMark as a tree, and as a page |
 | [json](json.md) | How values are read from JSON and written as it |
 | [log](log.md) | Log lines with a level and fields |
 | [terminal](terminal.md) | Keys one by one, and the whole screen |
@@ -36,6 +37,8 @@ The [tour](../tour.md) is the way in. How it is used from a shell is in [command
 | [system](system.md) | Files, the network and the rest of the world, and who may touch them |
 | [hashes](hashes.md) | SHA-2, SHA-3, BLAKE2b and BLAKE3, codes with a key, keys out of a secret, and passwords |
 | [curves](curves.md) | X448, Ed448, P-256, P-384, P-521 and secp256k1: ECDH, ECDSA and Schnorr signatures |
+| [x509](x509.md) | Certificates and PEM |
+| [rsa](rsa.md) | Signatures of RSA |
 | [ristretto255](ristretto255.md) | A group of a prime order, to build protocols on |
 | [hpke](hpke.md) | Messages for the holder of a public key |
 | [crypto](crypto.md) | Sealed messages, AES, key agreement, ML-KEM, X-Wing, ML-DSA, SLH-DSA and signatures |

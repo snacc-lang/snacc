@@ -1,0 +1,117 @@
+use std.compress
+use std.crypto.x509
+use std.date
+use std.json
+use std.lists
+use std.strings
+
+// Chains of certificates from x509-limbo. Without a name it is a client that shows one.
+
+Case := (id: str, roots: str, chain: str, at: str, name: Option(str), holds: bool)
+packed := use "limbo.json.gz"
+cases := () -> List(Case) {
+    src := compress.unpack(&packed.bytes()) is { Ok(it) => str.from(&it), Err(e) => panic("{e}") }
+    json.parse(&src) is { Ok(all) => all, Err(e) => panic("{e}") }
+}
+holds := (one: &Case) -> bool {
+    Some(roots) := x509.Roots.from(&one.roots) else => return False
+    Some(chain) := x509.Certificate.from_pem(&one.chain) else => return False
+    at := date.parse(&one.at) is { Some(it) => it, None => panic("{one.at} is no date") }
+    one.name is {
+        Some(name) => roots.verify(&chain, name, &at) is Ok(_)
+        None => roots.verify_client(&chain, &at) is Ok(_)
+    }
+}
+// Where we do not agree, by the beginning of the name, and why that is right here.
+apart := [
+    // Taken here. An extension that helps to find the next one is missing or has too much in it,
+    // or a number of the certificate is odd. None of it says whom to trust.
+    "rfc5280::aki::"
+    "rfc5280::ski::"
+    "rfc5280::serial::"
+    "webpki::aki::"
+    "webpki::malformed-aia"
+    // Something is critical that need not be, or the other way round. It is obeyed all the same.
+    "rfc5280::nc::permitted-dns-match-noncritical"
+    "rfc5280::root-non-critical-basic-constraints"
+    "rfc5280::san::noncritical-with-empty-subject"
+    "webpki::san::san-critical-with-nonempty-subject"
+    "webpki::eku::"
+    // The subject is not read, so it can be empty or have a name that is not among the others.
+    "rfc5280::ca-empty-subject"
+    "webpki::cn::"
+    // One for a server may say that it signs others. It is judged as one that does not.
+    "rfc5280::leaf-ku-keycertsign"
+    "webpki::ee-basicconstraints-ca"
+    // Lengths of RSA keys that are odd and not weak.
+    "webpki::forbidden-rsa-"
+    // Private names have underscores.
+    "rfc5280::san::underscore-dns"
+    // Policies are not read. When they are critical that is a refusal.
+    "rfc5280::pc::ica-noncritical-pc"
+    // It takes the list of public suffixes, which changes each week.
+    "webpki::san::public-suffix-"
+    // Refused here: its key may sign certificates and no messages, so it is of no use in TLS.
+    "rfc5280::ca-as-leaf"
+    "pathlen::validation-ignores-pathlen-in-leaf"
+]
+test "chains that hold and chains that do not" {
+    mut count := 0
+    mut others := 0
+    for one in &cases() {
+        count += 1
+        if holds(one) == one.holds { continue }
+        if not apart.any((begin) { one.id.starts_with(begin) }) {
+            panic("{one.id} is judged wrong")
+        }
+        others += 1
+    }
+    (count, others) == (448, 40)
+}
+// Authorities with the same name and other keys: what is wrong with one that did not sign is no
+// reason, and what is wrong with the one that did is.
+test "the reason that counts" {
+    all := cases()
+    get := (id: str) -> &Case {
+        all.find((one) { one.id == id }) is { Some(at) => &all[at], None => panic(id) }
+    }
+    old := get("rfc5280::validity::expired-root")
+    good := get("rfc5280::validity::notafter-exact")
+    said := (one: &Case, roots: str) -> Result((), x509.Refusal) {
+        chain := x509.Certificate.from_pem(&one.chain).expect("chain")
+        x509.Roots.from(&roots)
+            .expect("roots")
+            .verify(
+                &chain
+                &one.name.copy().expect("name")
+                &date.parse(&one.at).expect("at")
+            )
+    }
+    said(old, old.roots.copy()) == Err(x509.Expired)
+    said(good, old.roots.copy()) == Err(x509.BadSignature)
+    said(old, "{good.roots}{old.roots}") == Err(x509.Expired)
+}
+test "damaged certificates" {
+    all := cases()
+    Some(at) := all.find((one) { one.id == "online::google.com" }) else => panic("it is not there")
+    real := &all[at]
+    chain := x509.Certificate.from_pem(&real.chain)?
+    whole := chain[0].der()
+    for end in 0..whole.len() { x509.Certificate.from_der(&whole.slice(0, end)) is None }
+    roots := x509.Roots.from(&real.roots)?
+    moment := date.parse(&real.at)?
+    name := real.name.copy()?
+    roots.verify(&chain, &name, &moment) is Ok(_)
+    // One bit after the other, in every byte.
+    mut read := 0
+    for i in 0..whole.len() {
+        mut bytes := whole.copy()
+        bytes[i] = bits.xor(bytes[i], bits.shl(u8(1), i % 8))
+        Some(one) := x509.Certificate.from_der(&bytes) else => continue
+        read += 1
+        mut other := [one]
+        other.extend!(&chain.slice(1, chain.len()))
+        roots.verify(&other, &name, &moment) is Err(_)
+    }
+    read > whole.len() / 2
+}

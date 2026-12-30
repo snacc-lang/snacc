@@ -21,6 +21,11 @@ test "kept and sent" {
     key := mldsa.PrivateKey44.from(&List.repeat(u8(1), 32))?
     key.str() == "PrivateKey"
     key == mldsa.PrivateKey44.from(key.bytes())?
+    // From a file: `pem.parse(&text)?[0].bytes`.
+    mut file: List(u8) = [0x30, 52, 2, 1, 0, 0x30, 11, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 3, 17]
+    file.extend!(&[4, 34, 0x80, 32])
+    file.extend!(key.bytes())
+    mldsa.PrivateKey44.from_der(&file)? == key
     public := mldsa.PublicKey44.from(&key.public().bytes())?
     signature := mldsa.Signature44.from(&key.sign_deterministic(&[]).bytes())?
     public.verifies(&[], &signature)

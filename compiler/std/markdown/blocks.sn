@@ -1,0 +1,267 @@
+pub(std.markdown)
+
+use std.maps
+use std.markdown
+use std.markdown.inlines
+use std.markdown.leaves
+use std.markdown.lines
+use std.markdown.links
+use std.markdown.slugs
+use std.markdown.starts
+use std.markdown.tags
+use std.strings
+
+// The blocks of a document, line by line: the containers that a line goes on with, the blocks that
+// it begins, and its text. Spans are read at the end, when every link definition is known.
+
+pub Kind := Root | Quote | Items(start: Option(int), char: u8) | Item(width: int)
+// An open container. `last` is the last line of its last child and 0 without one, `seen` the last
+// line that went on with it. `items` and `loose` are those of a list.
+pub Frame := (
+    kind: Kind
+    seen: int
+    last: int = 0
+    blocks: List(markdown.Block) = []
+    items: List(List(markdown.Block)) = []
+    loose: bool = False
+)
+pub Parser := (
+    depth: int
+    // How many cells can still be made up for short rows, so that they stay as few as the bytes.
+    spare: int
+    stack: List(Frame) = [Frame(.Root, 0)]
+    leaf: leaves.Leaf = leaves.Leaf()
+    links: maps.Map(str, links.Target) = maps.Map.new()
+    line: int = 0
+    nested: int = 0
+)
+
+pub document := (text: &str, depth: int) -> List(markdown.Block) {
+    mut parser := Parser(depth, text.len())
+    for line in lines.split(text) { parser.read!(line) }
+    parser.close!(1)
+    parser.finish!()
+    Some(root) := parser.stack.pop!() else => panic("the root stays open")
+    Frame(_, _, _, read, _, _) := root
+    mut out := read
+    mut ids := slugs.Ids()
+    inlines.fill(&mut out, &parser.links, &mut ids, depth)
+    out
+}
+
+Parser {
+    read! := (&mut self, text: str) {
+        self.line += 1
+        mut at := lines.Cursor(text)
+        matched := self.matching!(&mut at)
+        whole := matched == self.stack.len()
+        if whole and self.goes!(&at) { return }
+        self.open!(&mut at, matched)
+    }
+    // How many of the open containers this line goes on with.
+    matching! := (&mut self, at: &mut lines.Cursor) -> int {
+        mut i := 1
+        while i < self.stack.len() {
+            ahead := at.ahead()
+            text := at.text
+            self.stack[i].kind is {
+                Quote => {
+                    if ahead.columns > 3 or ahead.at == text.len() or text[ahead.at] != '>' {
+                        return i
+                    }
+                    at.skip!(1)
+                    if at.at_blank() { at.advance!(1) }
+                    self.stack[i].seen = self.line
+                }
+                Item(width) => {
+                    if ahead.columns >= width {
+                        at.advance!(width)
+                    } else if ahead.at == text.len() and self.holds(i) {
+                        at.skip!()
+                    } else {
+                        return i
+                    }
+                }
+                _ => { }
+            }
+            i += 1
+        }
+        i
+    }
+    // An item that began with a blank line ends at the next one.
+    holds := (&self, i: int) -> bool {
+        i + 1 < self.stack.len() or self.stack[i].last > 0 or not self.leaf.is_idle()
+    }
+    open! := (&mut self, at: &mut lines.Cursor, matched: int) {
+        mut kept := matched
+        mut opened := False
+        while {
+            ahead := at.ahead()
+            ahead.at == at.text.len() => break
+            code := ahead.columns >= 4
+            prose := not opened and kept == self.stack.len() and self.leaf.is_prose()
+            if code {
+                // A line can go on a paragraph from further in.
+                if self.leaf.is_prose() and not opened { break }
+                self.close!(kept)
+                self.start!()
+                at.advance!(4)
+                self.leaf.begin!(.Indented, self.line)
+                self.leaf.push!(at.rest(), self.line)
+                return
+            }
+            text := at.text.copy()
+            from := ahead.at
+            if text[from] == '>' and self.nested < self.depth {
+                self.close!(kept)
+                self.start!()
+                at.skip!(1)
+                if at.at_blank() { at.advance!(1) }
+                self.stack.push!(Frame(.Quote, self.line))
+                self.nested += 1
+                kept = self.stack.len()
+                opened = True
+                continue
+            }
+            if starts.heading(&text, from) is Some((level, inner)) {
+                self.close!(kept)
+                self.start!()
+                self.push!(.Heading(markdown.Heading(level, "", [.Text(inner)])), self.line)
+                return
+            }
+            if starts.fence(&text, from, ahead.columns) is Some((fence, info)) {
+                self.close!(kept)
+                self.start!()
+                self.leaf.begin!(.Fenced(fence, info), self.line)
+                return
+            }
+            if tags.opens(&text, from) is Some(kind) and (kind != 7 or not self.leaf.is_prose()) {
+                self.close!(kept)
+                self.start!()
+                self.leaf.begin!(.Raw(kind), self.line)
+                self.raw!(at.rest(), kind)
+                return
+            }
+            if prose and starts.underline(&text, from) is Some(level) and self.setext!(level) {
+                return
+            }
+            if starts.is_break(&text, from) {
+                self.close!(kept)
+                self.start!()
+                self.push!(.Rule, self.line)
+                return
+            }
+            if self.nested < self.depth and starts.marker(&text, from, prose) is Some(marker) {
+                self.item!(at, marker, kept)
+                kept = self.stack.len()
+                opened = True
+                continue
+            }
+            if prose and self.table!(&text.slice(from, text.len())) { return }
+            break
+        }
+        self.text!(at, kept, opened)
+    }
+    item! := (&mut self, at: &mut lines.Cursor, marker: starts.Marker, kept: int) {
+        indent := at.ahead().columns
+        self.close!(kept)
+        self.finish!()
+        at.skip!(marker.len)
+        mut after := at.copy()
+        ahead := after.ahead()
+        width := {
+            ahead.at == at.text.len() or ahead.columns > 4 or ahead.columns == 0 => {
+                if at.at_blank() { at.advance!(1) }
+                indent + marker.len + 1
+            }
+            at.advance!(ahead.columns)
+            indent + marker.len + ahead.columns
+        }
+        kind := Kind.Items(marker.number, marker.char)
+        same := self.stack[self.stack.len() - 1].kind is {
+            Items(number, char) =>
+                char == marker.char and (number == None) == (marker.number == None)
+            _ => False
+        }
+        if same {
+            self.gap!()
+        } else {
+            self.start!()
+            self.stack.push!(Frame(kind, self.line))
+        }
+        self.stack.push!(Frame(.Item(width), self.line))
+        self.nested += 1
+    }
+    // Text that no block began with: it goes on a paragraph or a table, or starts a paragraph.
+    text! := (&mut self, at: &mut lines.Cursor, kept: int, opened: bool) {
+        ahead := at.ahead()
+        blank := ahead.at == at.text.len()
+        whole := kept == self.stack.len()
+        rest := at.text.slice(ahead.at, at.text.len())
+        if not opened and not whole and not blank and self.leaf.is_prose() {
+            self.leaf.push!(rest, self.line)
+            return
+        }
+        self.close!(kept)
+        // Code takes its blank lines before this. Every other block ends at one.
+        if blank {
+            self.finish!()
+            return
+        }
+        if self.leaf.is_table() and self.row!(&rest) { return }
+        if not self.leaf.is_prose() {
+            self.start!()
+            self.leaf.begin!(.Prose, self.line)
+        }
+        self.leaf.push!(rest, self.line)
+    }
+    // Ends the containers from the `kept`th on, and with them what is open in the last.
+    pub close! := (&mut self, kept: int) {
+        kept >= self.stack.len() => return
+        self.finish!()
+        while self.stack.len() > kept { self.pop!() }
+    }
+    pop! := (&mut self) {
+        Some(frame) := self.stack.pop!() else => return
+        Frame(kind, seen, last, blocks, items, loose) := frame
+        top := self.stack.len() - 1
+        kind is {
+            Root => panic("the root stays open")
+            Quote => {
+                self.nested -= 1
+                self.push!(.Quote(blocks), { last > seen => last, seen })
+            }
+            Item(_) => {
+                self.nested -= 1
+                self.stack[top].items.push!(blocks)
+                self.stack[top].last = { last > seen => last, seen }
+            }
+            Items(start, _) => {
+                self.push!(.Listing(markdown.Listing(start, not loose, items)), last)
+            }
+        }
+    }
+    // A block that ends at line `end` goes into the open container.
+    pub push! := (&mut self, block: markdown.Block, end: int) {
+        top := self.stack.len() - 1
+        self.stack[top].blocks.push!(block)
+        self.stack[top].last = end
+    }
+    // A block begins here. A list holds only items.
+    start! := (&mut self) {
+        self.finish!()
+        if self.stack[self.stack.len() - 1].kind is Items(_, _) { self.pop!() }
+        self.gap!()
+    }
+    // A blank line between two children makes the list around them loose.
+    gap! := (&mut self) {
+        top := self.stack.len() - 1
+        last := self.stack[top].last
+        last == 0 or self.line <= last + 1 => return
+        self.stack[top].kind is {
+            Items(_, _) => self.stack[top].loose = True
+            Item(_) => self.stack[top - 1].loose = True
+            _ => { }
+        }
+    }
+}

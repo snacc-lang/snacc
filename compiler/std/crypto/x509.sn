@@ -1,0 +1,183 @@
+use std.crypto.der
+use std.crypto.pem
+use std.crypto.x509.chains
+use std.crypto.x509.names
+use std.date
+use std.fs
+use std.io
+use std.lists
+use std.net.dns
+use std.os.trust
+use std.strings
+
+// Certificates, X.509 and RFC 5280: who says that a key belongs to a name.
+
+pub Refusal :=
+        Expired |
+        NotYet |
+        WrongName |
+        // Nobody that is trusted stands behind it.
+        Untrusted |
+        BadSignature |
+        // It, or one behind it, may not be used for this.
+        Unfit |
+        Unreadable {
+    pub str := (&self) -> str {
+        self is {
+            Expired => "the certificate has expired"
+            NotYet => "the certificate is not valid yet"
+            WrongName => "the certificate is for another name"
+            Untrusted => "nobody that is trusted stands behind the certificate"
+            BadSignature => "a signature in the chain of certificates is wrong"
+            Unfit => "the certificate may not be used for this"
+            Unreadable => "the certificate cannot be read"
+        }
+    }
+}
+
+pub Certificate := priv (content: List(u8), parts: chains.Parts) {
+    // From its DER. None for any version but the third, which all have since 1996.
+    pub from_der := (bytes: &List(u8)) -> Option(Certificate) {
+        mut all := der.Reader.of(bytes)
+        mut parts := all.next!(der.sequence)?
+        mut signed := parts
+        body := parts.whole!()?
+        way := parts.whole!()?
+        signature := parts.bits!()?.rest()
+        not all.is_done() or not parts.is_done() => None
+        mut inner := signed.next!(der.sequence)?
+        mut version := inner.next!(0xA0)?
+        version.natural!()? != [2] or not version.is_done() => None
+        _ = inner.next!(der.integer)?
+        // Who changes the one that is not signed would choose how it is checked.
+        inner.whole!()? != way => None
+        issuer := inner.whole!()?
+        mut dates := inner.next!(der.sequence)?
+        (begins, ends) := (moment(&mut dates)?, moment(&mut dates)?)
+        subject := inner.whole!()?
+        info := inner.whole!()?
+        // Two numbers of X.500 that nobody uses.
+        _ = inner.maybe!(0x81)
+        _ = inner.maybe!(0x82)
+        more := chains.Extensions.read(inner.maybe!(0xA3))?
+        not dates.is_done() or not inner.is_done() => None
+        read := chains.Parts(body, way, signature, issuer, subject, begins, ends, info, more)
+        Some(Certificate(bytes.copy(), read))
+    }
+    // All in a text of PEM, in their order. None when there is none, or one cannot be read.
+    pub from_pem := (text: &str) -> Option(List(Certificate)) {
+        mut out: List(Certificate) = []
+        for block in &pem.parse(text)? {
+            if block.label == "CERTIFICATE" { out.push!(Certificate.from_der(&block.bytes)?) }
+        }
+        out.len() > 0 => Some(out)
+        None
+    }
+    pub der := (&self) -> List(u8) { self.content.copy() }
+    pub == := (&self, other: &Self) -> bool { self.content == other.content }
+    pub hash := (&self) -> &List(u8) { &self.content }
+    // The first and the last second in which it is valid.
+    pub dates := (&self) -> (date.Date, date.Date) { (self.parts.begins, self.parts.ends) }
+    // The domains and the addresses that it is for.
+    pub names := (&self) -> List(str) {
+        mut out: List(str) = []
+        for one in &self.parts.more.names {
+            if one.kind == names.Domain { out.push!(str.from(&one.content)) }
+            if one.kind == names.Address and one.content.len() is 4 | 16 {
+                out.push!(dns.print(&one.content))
+            }
+        }
+        out
+    }
+    // Whether it is for this domain or address. The name of the subject does not count.
+    pub is_for := (&self, name: &str) -> bool {
+        dns.parse_ip(name) is Some(address) => self.parts.more.names.any((one) {
+            one.kind == names.Address and one.content == address
+        })
+        host := bare(name)
+        self.parts.more.names.any(
+            (one) { one.kind == names.Domain and names.is_for(&str.from(&one.content), &host) }
+        )
+    }
+    pub(std.crypto) inner := (&self) -> &chains.Parts { &self.parts }
+}
+
+// The dot at the end of a whole name says nothing here, and neither do large letters.
+bare := (name: &str) -> str {
+    { name.ends_with(".") => name.slice(0, name.len() - 1), name }.lower()
+}
+
+// Whom to trust.
+pub Roots := priv (source: Source) {
+    // Those in a text of PEM. None when there is none, or one cannot be read.
+    pub from := (text: &str) -> Option(Roots) { Some(Roots(Own(Certificate.from_pem(text)?))) }
+    // Those of the system: macOS and Windows judge themselves, and Linux has a file. `NotFound`
+    // when it is in none of the usual places.
+    pub system := (files: &fs.Reader) -> Result(Roots, io.Error) {
+        trust.judges => Ok(Roots(System))
+        for path in &places {
+            text := files.read(path) is { Ok(it) => str.from(&it), Err(_) => continue }
+            mut all: List(Certificate) = []
+            for block in &pem.parse(&text).or([]) {
+                // One that we cannot read is one that nobody here trusts.
+                if Certificate.from_der(&block.bytes) is Some(one) { all.push!(one) }
+            }
+            if all.len() > 0 { return Ok(Roots(Own(all))) }
+        }
+        Err(io.Error("certificates of the system", io.NotFound))
+    }
+    // Whether a server with this name may show the chain, whose first one is its own. The others
+    // may come in any order. **Nobody asks whether one was revoked.**
+    pub verify := (
+        &self
+        chain: &List(Certificate)
+        name: &str
+        at: &date.Date
+    ) -> Result((), Refusal) {
+        Some(own) := chain.first() else => return Err(Unreadable)
+        not own.is_for(name) => Err(WrongName)
+        self.judge(chain, Some(bare(name)), at, chains.Server)
+    }
+    // The same for a client, whose name is for the caller to look at.
+    pub verify_client := (&self, chain: &List(Certificate), at: &date.Date) -> Result((), Refusal) {
+        chain.len() == 0 => Err(Unreadable)
+        self.judge(chain, None, at, chains.Client)
+    }
+    judge := (
+        &self
+        chain: &List(Certificate)
+        name: Option(str)
+        at: &date.Date
+        purpose: chains.Purpose
+    ) -> Result((), Refusal) {
+        self.source is Own(all) => chains.judge(all, chain, at, purpose)
+        chains.fits(chain[0].inner(), at, &purpose)?
+        // A key that we cannot read may be a forged one: Windows took a curve that somebody had
+        // made up for the one of a root (CVE-2020-0601).
+        readable := chain.filter((one) { one.inner().key() is Some(_) }).map((one) { one.der() })
+        trust.judge(&readable, &name, at)
+    }
+}
+Source := Own(List(Certificate)) | System
+// Debian and Arch, Fedora, SUSE, Alpine.
+places := [
+    "/etc/ssl/certs/ca-certificates.crt"
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"
+    "/etc/ssl/ca-bundle.pem"
+    "/etc/ssl/cert.pem"
+]
+
+// UTCTime for 1950 to 2049 or GeneralizedTime, both to the second and in UTC.
+moment := (from: &mut der.Reader) -> Option(date.Date) {
+    tag := from.tag()
+    text := str.from(&from.next!(tag)?.rest())
+    full := tag is {
+        0x17 => { text.len() > 0 and text[0] < '5' => "20{text}", "19{text}" }
+        0x18 => text.copy()
+        _ => return None
+    }
+    full.len() != 15 or full[14] != 'Z' => None
+    (year, month, day) := (full.slice(0, 4), full.slice(4, 6), full.slice(6, 8))
+    (hour, minute, second) := (full.slice(8, 10), full.slice(10, 12), full.slice(12, 14))
+    date.parse("{year}-{month}-{day}T{hour}:{minute}:{second}Z")
+}

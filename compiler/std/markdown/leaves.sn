@@ -1,0 +1,181 @@
+pub(std.markdown)
+
+use std.markdown
+use std.markdown.blocks
+use std.markdown.escapes
+use std.markdown.lines
+use std.markdown.links
+use std.markdown.starts
+use std.markdown.tags
+use std.strings
+
+// The open block that holds lines: a paragraph, code, raw HTML or a table.
+
+pub Shape :=
+    Idle |
+    Prose |
+    Indented |
+    Fenced(starts.Fence, str) |
+    Raw(int) |
+    Grid(
+        aligns: List(markdown.Align)
+        head: List(List(markdown.Inline))
+        rows: List(List(List(markdown.Inline)))
+    )
+// `end` is the last line that belongs to it.
+pub Leaf := (shape: Shape = .Idle, held: List(str) = [], end: int = 0) {
+    pub is_idle := (&self) -> bool { self.shape is Idle }
+    pub is_prose := (&self) -> bool { self.shape is Prose }
+    pub is_table := (&self) -> bool { self.shape is Grid(_, _, _) }
+    pub begin! := (&mut self, shape: Shape, line: int) {
+        self.shape = shape
+        self.held = []
+        self.end = line
+    }
+    pub push! := (&mut self, text: str, line: int) {
+        self.held.push!(text)
+        self.end = line
+    }
+}
+
+blocks.Parser {
+    // Whether a line that goes on with all containers goes to the open block.
+    pub goes! := (&mut self, at: &lines.Cursor) -> bool {
+        ahead := at.ahead()
+        blank := ahead.at == at.text.len()
+        self.leaf.shape is {
+            Fenced(fence, _) => {
+                if ahead.columns < 4 and not blank and starts.closes(&at.text, ahead.at, fence) {
+                    self.leaf.end = self.line
+                    self.finish!()
+                    return True
+                }
+                mut from := at.copy()
+                from.advance!({ ahead.columns < fence.indent => ahead.columns, fence.indent })
+                self.leaf.push!(from.rest(), self.line)
+                True
+            }
+            Raw(kind) => {
+                blank and kind >= 6 => False
+                self.raw!(at.rest(), kind)
+                True
+            }
+            Indented => {
+                not blank and ahead.columns < 4 => False
+                mut from := at.copy()
+                from.advance!({ ahead.columns < 4 => ahead.columns, 4 })
+                self.leaf.held.push!(from.rest())
+                // Blank lines at the end are no part of it.
+                if not blank { self.leaf.end = self.line }
+                True
+            }
+            _ => False
+        }
+    }
+    // A line of raw HTML, which may be the one that ends the block.
+    pub raw! := (&mut self, text: str, kind: int) {
+        done := tags.ends(&text, kind)
+        self.leaf.push!(text, self.line)
+        if done { self.finish!() }
+    }
+    pub finish! := (&mut self) {
+        leaf := replace(&mut self.leaf, Leaf())
+        Leaf(shape, taken, end) := leaf
+        mut held := taken
+        top := self.stack.len() - 1
+        shape is {
+            Idle => return
+            Prose => {
+                text := self.define!(&held.join("\n"))
+                if text != "" { self.push!(.Paragraph([.Text(text)]), end) }
+            }
+            Indented => {
+                while held.len() > 0 and held[held.len() - 1].trim() == "" { _ = held.pop!() }
+                self.push!(.Code(markdown.Code("", "", ended(&held))), end)
+            }
+            // Closed blocks were turned into this, with what they are in the lines.
+            Fenced(_, info) => self.push!(.Code(coded(&info, &held)), end)
+            Raw(_) => self.push!(.Html(held.join("\n")), end)
+            Grid(aligns, head, rows) => {
+                self.push!(.Table(markdown.Table(aligns.copy(), head.copy(), rows.copy())), end)
+            }
+        }
+        self.stack[top].last = end
+    }
+    // Takes the link definitions off the front, and gives the text that is left.
+    define! := (&mut self, text: &str) -> str {
+        mut at := 0
+        while links.definition(text, at) is Some(found) {
+            if not self.links.has(&found.label) {
+                self.links.set!(found.label.copy(), found.target.copy())
+            }
+            at = found.end
+        }
+        text.slice(at, text.len()).trim()
+    }
+    // A paragraph with an underline is a heading, unless it is definitions only.
+    pub setext! := (&mut self, level: int) -> bool {
+        text := self.define!(&self.leaf.held.join("\n"))
+        if text == "" {
+            self.leaf.held = []
+            return False
+        }
+        self.leaf = Leaf()
+        self.push!(.Heading(markdown.Heading(level, "", [.Text(text)])), self.line)
+        True
+    }
+    // A delimiter row below a header row of as many cells begins a table.
+    pub table! := (&mut self, text: &str) -> bool {
+        Some(aligns) := starts.aligns(text) else => return False
+        count := self.leaf.held.len()
+        count == 0 => return False
+        head := starts.cells(&self.leaf.held[count - 1])
+        head.len() != aligns.len() => return False
+        _ = self.leaf.held.pop!()
+        self.finish!()
+        mut row: List(List(markdown.Inline)) = []
+        for cell in &head { row.push!([.Text(cell.copy())]) }
+        self.leaf.begin!(.Grid(aligns, row, []), self.line)
+        True
+    }
+    // False when the table has to end here.
+    pub row! := (&mut self, text: &str) -> bool {
+        columns := {
+            self.leaf.shape is Grid(aligns, _, _) => aligns.len()
+            return False
+        }
+        given := starts.cells(text)
+        missing := { given.len() < columns => columns - given.len(), 0 }
+        if missing > self.spare {
+            self.finish!()
+            return False
+        }
+        self.spare -= missing
+        mut row: List(List(markdown.Inline)) = []
+        for i in 0..columns {
+            row.push!({ i < given.len() => [markdown.Inline.Text(given[i])], [] })
+        }
+        &mut self.leaf.shape is {
+            Grid(_, _, rows) => rows.push!(row)
+            _ => return False
+        }
+        self.leaf.end = self.line
+        True
+    }
+}
+
+ended := (held: &List(str)) -> str {
+    mut out: List(u8) = []
+    for line in held {
+        out.push_str!(line)
+        out.push!('\n')
+    }
+    str.from(&out)
+}
+
+// A fenced block with its info string, where escapes and references count.
+coded := (info: &str, held: &List(str)) -> markdown.Code {
+    all := escapes.unescaped(info)
+    end := lines.word(&all, 0)
+    markdown.Code(all.slice(0, end), all.slice(end, all.len()).trim(), ended(held))
+}

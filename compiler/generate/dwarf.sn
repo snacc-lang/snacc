@@ -1,0 +1,355 @@
+pub(generate)
+
+use generate
+use machine
+use machine.image
+use source
+use std.maps
+use target
+
+// What a debugger reads, as DWARF 5 has it: the functions, which bytes are of which line, and how
+// to get from a frame to that of the caller. A path stays as it was given and none is absolute, so
+// a program is the same wherever it is made.
+
+// `at` is its first byte in the image, `line` where it is defined, or 0 when nobody wrote it.
+pub Function := (name: str, called: str, at: int, size: int, line: int, first: bool)
+pub Section := (name: str, bytes: List(u8))
+
+pub sections := (g: &generate.Generator, all: &List(Function), end: int) -> List(Section) {
+    mut files := Files()
+    // The unit is called by the file that the program starts in.
+    for file in &g.c.tree.source.files {
+        if file.origin == source.Program { _ = files.spot!(g, file.from), break }
+    }
+    code := lines(g, all, &mut files, end)
+    [
+        Section(".debug_abbrev", shapes())
+        Section(".debug_info", functions(g, all, &mut files, end))
+        // Behind the functions, since those name files too.
+        Section(".debug_line", program(&files, &code))
+        Section(".debug_frame", frames(g, all))
+    ]
+}
+
+// The files that something is from, in the order in which they come. The first one is what the
+// unit is called by.
+Files := (paths: List(str) = [], numbers: maps.Map(int, int) = maps.Map.new()) {
+    number! := (&mut self, file: int, path: () -> str) -> int {
+        self.numbers.get(&file) is Some(it) => it
+        self.paths.push!(path())
+        self.numbers.set!(file, self.paths.len() - 1)
+        self.paths.len() - 1
+    }
+    // The file and the line of a place in the source.
+    spot! := (&mut self, g: &generate.Generator, at: int) -> (int, int, int) {
+        spot := g.c.tree.source.spot(at)
+        path := () -> str {
+            // The library is called the same whether the compiler holds it or reads its files.
+            g.c.tree.source.files[spot.file].origin == source.Library =>
+                g.c.tree.source.called(&spot)
+            g.c.tree.source.path(&spot)
+        }
+        (self.number!(spot.file, path), spot.line, spot.column)
+    }
+}
+
+// Numbers of any size, seven bits in each byte.
+unsigned := (out: &mut List(u8), n: int) {
+    mut left := n
+    while left > 0x7F {
+        out.push!(u8.truncate(bits.or(left, 0x80)))
+        left = bits.shr(left, 7)
+    }
+    out.push!(u8.truncate(left))
+}
+signed := (out: &mut List(u8), n: int) {
+    mut left := n
+    while left < -64 or left > 63 {
+        out.push!(u8.truncate(bits.or(left, 0x80)))
+        // What is below 0 stays there.
+        left = { left < 0 => bits.not(bits.shr(bits.not(left), 7)), bits.shr(left, 7) }
+    }
+    out.push!(u8.truncate(bits.and(left, 0x7F)))
+}
+text := (out: &mut List(u8), it: &str) { out.push_str!(it), out.push!(0) }
+// A part whose length stands in front.
+sized := (bytes: &List(u8)) -> List(u8) {
+    mut out: List(u8) = []
+    image.little(&mut out, bytes.len(), 4)
+    out.extend!(bytes)
+    out
+}
+
+version := 5
+address := 8
+// Forms of attributes.
+of_address := 0x01
+of_8 := 0x07
+of_text := 0x08
+of_number := 0x0F
+of_offset := 0x17
+of_code := 0x18
+of_2 := 0x05
+unit := 0x11
+subprogram := 0x2E
+name := 0x03
+low := 0x11
+high := 0x12
+// Which tags there are, and what each has.
+shapes := () -> List(u8) {
+    mut out: List(u8) = []
+    // Producer, language, name, directory, first and last byte, lines.
+    shape(&mut out, 1, unit, True, &[
+        (0x25, of_text)
+        (0x13, of_2)
+        (name, of_text)
+        (0x1B, of_text)
+        (low, of_address)
+        (high, of_8)
+        (0x10, of_offset)
+    ])
+    // Name, first and last byte, where its frame is.
+    shape(&mut out, 2, subprogram, False, &[
+        (name, of_text)
+        (low, of_address)
+        (high, of_8)
+        (0x40, of_code)
+    ])
+    // The same with the file and line that it is defined at.
+    shape(&mut out, 3, subprogram, False, &[
+        (name, of_text)
+        (low, of_address)
+        (high, of_8)
+        (0x40, of_code)
+        (0x3A, of_number)
+        (0x3B, of_number)
+    ])
+    out.push!(0)
+    out
+}
+shape := (out: &mut List(u8), number: int, tag: int, inner: bool, has: &List((int, int))) {
+    unsigned(out, number)
+    unsigned(out, tag)
+    out.push!({ inner => 1, 0 })
+    for (what, form) in has { unsigned(out, what), unsigned(out, form) }
+    out.push!(0)
+    out.push!(0)
+}
+// Debuggers read expressions as they do for C, whose names and numbers look the same.
+language := 0x1D
+functions := (
+    g: &generate.Generator
+    all: &List(Function)
+    files: &mut Files
+    end: int
+) -> List(u8) {
+    mut out: List(u8) = []
+    image.little(&mut out, version, 2)
+    // A whole unit, whose shapes begin at 0.
+    out.push!(1)
+    image.little(&mut out, address, 1)
+    image.little(&mut out, 0, 4)
+    begin := g.code.entry()
+    unsigned(&mut out, 1)
+    text(&mut out, "snacc")
+    image.little(&mut out, language, 2)
+    text(&mut out, files.paths.get(0).or("main.sn"))
+    text(&mut out, ".")
+    image.little(&mut out, g.code.base + begin, 8)
+    image.little(&mut out, end - begin, 8)
+    image.little(&mut out, 0, 4)
+    for one in all {
+        unsigned(&mut out, { one.line == 0 => 2, 3 })
+        text(&mut out, one.name)
+        image.little(&mut out, g.code.base + one.at, 8)
+        image.little(&mut out, one.size, 8)
+        // The frame is what the section about frames says.
+        unsigned(&mut out, 1)
+        out.push!(0x9C)
+        if one.line > 0 {
+            (file, line, _) := files.spot!(g, one.line)
+            unsigned(&mut out, file)
+            unsigned(&mut out, line)
+        }
+    }
+    out.push!(0)
+    sized(&out)
+}
+
+// Opcodes of a line program.
+copied: u8 = 1
+advance: u8 = 2
+advance_line: u8 = 3
+set_file: u8 = 4
+set_column: u8 = 5
+// How many operands each of the usual opcodes has.
+operands := [0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1]
+// The rows of all functions. What no line is about gets line 0.
+lines := (g: &generate.Generator, all: &List(Function), files: &mut Files, end: int) -> List(u8) {
+    mut out: List(u8) = [0]
+    unsigned(&mut out, 1 + address)
+    // The address.
+    out.push!(2)
+    begin := g.code.entry()
+    image.little(&mut out, g.code.base + begin, 8)
+    mut state := State(begin)
+    mut next := 0
+    for one in all {
+        state.row!(g, files, &mut out, one.at, one.line)
+        while next < g.code.rows.len() and g.code.rows[next].at < one.at + one.size {
+            row := g.code.rows[next]
+            if row.at >= one.at { state.row!(g, files, &mut out, row.at, row.line) }
+            next += 1
+        }
+    }
+    out.push!(advance)
+    unsigned(&mut out, end - state.at)
+    // The end.
+    out.extend!(&[0, 1, 1])
+    out
+}
+State := (at: int, file: int = 1, line: int = 1, column: int = 0) {
+    row! := (
+        &mut self
+        g: &generate.Generator
+        files: &mut Files
+        out: &mut List(u8)
+        at: int
+        place: int
+    ) {
+        (file, line, column) := { place == 0 => (self.file, 0, 0), files.spot!(g, place) }
+        if at > self.at { out.push!(advance), unsigned(out, at - self.at) }
+        if file != self.file { out.push!(set_file), unsigned(out, file) }
+        if column != self.column { out.push!(set_column), unsigned(out, column) }
+        if line != self.line { out.push!(advance_line), signed(out, line - self.line) }
+        out.push!(copied)
+        self.at = at
+        self.file = file
+        self.line = line
+        self.column = column
+    }
+}
+program := (files: &Files, code: &List(u8)) -> List(u8) {
+    mut head: List(u8) = []
+    // Bytes are counted alone, and each row can be stopped at. No opcode moves the line and the
+    // address at once, so how far such a one goes does not matter.
+    for n in [1, 1, 1, 0, 1, operands.len() + 1] { head.push!(u8.truncate(n)) }
+    for n in &operands { head.push!(u8.truncate(n)) }
+    // Directories have a path, and files a path and the number of a directory.
+    head.extend!(&[1, 1, u8.truncate(of_text), 1])
+    text(&mut head, ".")
+    head.extend!(&[2, 1, u8.truncate(of_text), 2, u8.truncate(of_number)])
+    unsigned(&mut head, files.paths.len())
+    for path in &files.paths { text(&mut head, path), unsigned(&mut head, 0) }
+    mut out: List(u8) = []
+    image.little(&mut out, version, 2)
+    image.little(&mut out, address, 1)
+    image.little(&mut out, 0, 1)
+    out.extend!(&sized(&head))
+    out.extend!(code)
+    sized(&out)
+}
+
+// The numbers that DWARF has for registers: the stack, the frame and where a call comes back to.
+// `kept`: in the end of a frame, how many words below its end that one stands, or 0 for not at all.
+Machine := (stack: int, frame: int, back: int, pushed: int, moved: int, kept: int)
+machine_of := (cpu: target.Cpu) -> Machine {
+    cpu is {
+        target.X86 => Machine(7, 6, 16, 1, 3, 1)
+        target.Arm => Machine(31, 29, 30, 4, 4, 0)
+    }
+}
+word := 8
+// Opcodes of frames.
+define: u8 = 0x0C
+define_register: u8 = 0x0D
+define_offset: u8 = 0x0E
+undefined: u8 = 0x07
+advance_4: u8 = 0x04
+offset: u8 = 0x80
+same: u8 = 0x08
+frames := (g: &generate.Generator, all: &List(Function)) -> List(u8) {
+    of := machine_of(g.code.cpu)
+    // What holds for all of them.
+    mut head: List(u8) = [0xFF, 0xFF, 0xFF, 0xFF, 4, 0, u8.truncate(address), 0]
+    unsigned(&mut head, 1)
+    signed(&mut head, -word)
+    unsigned(&mut head, of.back)
+    bare(&mut head, &of)
+    mut out := entry(head)
+    mut next := 0
+    for one in all {
+        mut body: List(u8) = []
+        image.little(&mut body, 0, 4)
+        image.little(&mut body, g.code.base + one.at, 8)
+        image.little(&mut body, one.size, 8)
+        mut at := one.at
+        // Where a frame stands, what is pushed does not matter.
+        mut framed := False
+        // Nobody called the start.
+        if one.first { body.push!(undefined), unsigned(&mut body, of.back) }
+        while next < g.code.frames.len() and g.code.frames[next].at < one.at + one.size {
+            it := &g.code.frames[next]
+            next += 1
+            if it.at < one.at or one.first { continue }
+            if framed and it.of is machine.Pushed(_) { continue }
+            framed = it.of is machine.Made | machine.Within
+            move(&mut body, &mut at, it.at)
+            it.of is {
+                machine.Bare | machine.Over => bare(&mut body, &of)
+                machine.Pushed(count) => {
+                    body.push!(define_offset)
+                    unsigned(&mut body, (of.kept + count) * word)
+                }
+                machine.Made => {
+                    move(&mut body, &mut at, it.at + of.pushed)
+                    body.push!(define_offset)
+                    unsigned(&mut body, 2 * word)
+                    saved(&mut body, &of)
+                    move(&mut body, &mut at, it.at + of.pushed + of.moved)
+                    body.push!(define_register)
+                    unsigned(&mut body, of.frame)
+                }
+                machine.Within => {
+                    body.push!(define)
+                    unsigned(&mut body, of.frame)
+                    unsigned(&mut body, 2 * word)
+                    saved(&mut body, &of)
+                }
+            }
+        }
+        out.extend!(&entry(body))
+    }
+    out
+}
+move := (out: &mut List(u8), at: &mut int, to: int) {
+    if to > at { out.push!(advance_4), image.little(out, to - at, 4) }
+    at = to
+}
+// The frame of the caller stands right above, and above that where the call comes back to.
+saved := (out: &mut List(u8), of: &Machine) {
+    out.push!(offset + u8.truncate(of.frame))
+    unsigned(out, 2)
+    if of.kept == 0 { out.push!(offset + u8.truncate(of.back)), unsigned(out, 1) }
+}
+// Nothing is on the stack but where the call comes back to, and that only on some machines.
+bare := (out: &mut List(u8), of: &Machine) {
+    out.push!(define)
+    unsigned(out, of.stack)
+    unsigned(out, of.kept * word)
+    out.push!(same)
+    unsigned(out, of.frame)
+    if of.kept > 0 {
+        out.push!(offset + u8.truncate(of.back))
+        unsigned(out, of.kept)
+    } else {
+        out.push!(same)
+        unsigned(out, of.back)
+    }
+}
+// Filled up to a multiple of an address with what does nothing.
+entry := (bytes: List(u8)) -> List(u8) {
+    mut out := bytes
+    while (out.len() + 4) % address != 0 { out.push!(0) }
+    sized(&out)
+}

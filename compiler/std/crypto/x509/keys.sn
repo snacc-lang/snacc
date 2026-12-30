@@ -1,0 +1,155 @@
+pub(std.crypto)
+
+use std.crypto.der
+use std.crypto.ecdsa
+use std.crypto.ed25519
+use std.crypto.ed448
+use std.crypto.identifiers
+use std.crypto.mldsa
+use std.crypto.rsa
+use std.crypto.sha.hash
+use std.lists
+
+// The keys and the signatures of certificates: RFC 5480, 8017, 8410 and 9881.
+
+pub Key :=
+        Ed25519(ed25519.PublicKey) |
+        Ed448(ed448.PublicKey) |
+        P256(ecdsa.PublicKey256) |
+        P384(ecdsa.PublicKey384) |
+        P521(ecdsa.PublicKey521) |
+        Rsa(rsa.PublicKey) |
+        Mldsa44(mldsa.PublicKey44) |
+        Mldsa65(mldsa.PublicKey65) |
+        Mldsa87(mldsa.PublicKey87) {
+    // From a SubjectPublicKeyInfo. None for a kind that is not here and for what is no key.
+    pub from := (info: &List(u8)) -> Option(Key) {
+        mut all := der.Reader.of(info)
+        mut inner := all.next!(der.sequence)?
+        mut kind := inner.next!(der.sequence)?
+        name := kind.next!(der.identifier)?.rest()
+        bytes := inner.bits!()?.rest()
+        name == identifiers.rsa => Some(Rsa(rsa.PublicKey.from_der(info)?))
+        inner.is_done() and all.is_done() => {
+            if name == identifiers.elliptic {
+                curve := kind.next!(der.identifier)?.rest()
+                if not kind.is_done() or bytes.len() == 0 or bytes[0] != 4 { return None }
+                if curve == identifiers.curve(32) {
+                    return Some(P256(ecdsa.PublicKey256.from(&bytes)?))
+                }
+                if curve == identifiers.curve(48) {
+                    return Some(P384(ecdsa.PublicKey384.from(&bytes)?))
+                }
+                if curve == identifiers.curve(66) {
+                    return Some(P521(ecdsa.PublicKey521.from(&bytes)?))
+                }
+                return None
+            }
+            if not kind.is_done() { return None }
+            if name == identifiers.ed25519 { return Some(Ed25519(ed25519.PublicKey.from(&bytes)?)) }
+            if name == identifiers.ed448 { return Some(Ed448(ed448.PublicKey.from(&bytes)?)) }
+            if name == identifiers.mldsa(4) {
+                return Some(Mldsa44(mldsa.PublicKey44.from(&bytes)?))
+            }
+            if name == identifiers.mldsa(6) {
+                return Some(Mldsa65(mldsa.PublicKey65.from(&bytes)?))
+            }
+            if name == identifiers.mldsa(8) {
+                return Some(Mldsa87(mldsa.PublicKey87.from(&bytes)?))
+            }
+            None
+        }
+        None
+    }
+    // Whether this key signed the message, in the way that an AlgorithmIdentifier names.
+    pub verifies := (&self, message: &List(u8), signature: &List(u8), way: &List(u8)) -> bool {
+        self.tried(message, signature, way).or(False)
+    }
+    tried := (&self, message: &List(u8), signature: &List(u8), way: &List(u8)) -> Option(bool) {
+        mut all := der.Reader.of(way)
+        mut kind := all.next!(der.sequence)?
+        name := kind.next!(der.identifier)?.rest()
+        self is {
+            Rsa(key) => {
+                if name == identifiers.pss {
+                    for one in [rsa.Hash.Sha256, rsa.Hash.Sha384, rsa.Hash.Sha512] {
+                        if kind.rest() == pss(one) {
+                            return Some(key.verifies(message, signature, one))
+                        }
+                    }
+                    return None
+                }
+                // The null can be missing, RFC 4055.
+                if not kind.is_done() and not kind.next!(der.null)?.is_done() { return None }
+                if not kind.is_done() { return None }
+                Some(key.verifies_pkcs1(message, signature, hashed(&name, &rsa_with, 11)?))
+            }
+            P256(key) => {
+                sent := ecdsa.Signature256.from_der(signature)?
+                Some(key.accepts(message, &sent, plain(&kind, &name)?))
+            }
+            P384(key) => {
+                sent := ecdsa.Signature384.from_der(signature)?
+                Some(key.accepts(message, &sent, plain(&kind, &name)?))
+            }
+            P521(key) => {
+                sent := ecdsa.Signature521.from_der(signature)?
+                Some(key.accepts(message, &sent, plain(&kind, &name)?))
+            }
+            Ed25519(key) => {
+                sent := ed25519.Signature.from(signature)?
+                Some(is_own(&kind, &name, &identifiers.ed25519) and key.verifies(message, &sent))
+            }
+            Ed448(key) => {
+                sent := ed448.Signature.from(signature)?
+                Some(is_own(&kind, &name, &identifiers.ed448) and key.verifies(message, &sent))
+            }
+            Mldsa44(key) => {
+                sent := mldsa.Signature44.from(signature)?
+                Some(is_own(&kind, &name, &identifiers.mldsa(4)) and key.verifies(message, &sent))
+            }
+            Mldsa65(key) => {
+                sent := mldsa.Signature65.from(signature)?
+                Some(is_own(&kind, &name, &identifiers.mldsa(6)) and key.verifies(message, &sent))
+            }
+            Mldsa87(key) => {
+                sent := mldsa.Signature87.from(signature)?
+                Some(is_own(&kind, &name, &identifiers.mldsa(8)) and key.verifies(message, &sent))
+            }
+        }
+    }
+}
+// These have one way to sign, which is named as the key.
+is_own := (kind: &der.Reader, name: &List(u8), own: &List(u8)) -> bool {
+    kind.is_done() and name == own
+}
+// ecdsa-with-SHA256 and those behind it, without anything more.
+plain := (kind: &der.Reader, name: &List(u8)) -> Option(hash.Hash) {
+    kind.is_done() => hashed(name, &ecdsa_with, 2)
+    None
+}
+// The hash of a name whose last number counts from `first` for SHA-256.
+hashed := (name: &List(u8), family: &List(u8), first: int) -> Option(hash.Hash) {
+    size := family.len()
+    name.len() != size + 1 or name.slice(0, size) != family => None
+    last := int(name[size]) - first
+    last == 0 => Some(hash.Sha256)
+    last == 1 => Some(hash.Sha384)
+    last == 2 => Some(hash.Sha512)
+    None
+}
+// RSASSA-PSS-params for one hash all over, and a salt as long as that.
+pss := (hash: hash.Hash) -> List(u8) {
+    kind := hash is { Sha256 => 1, Sha384 => 2, Sha512 => 3 }
+    mut own := der.value(der.identifier, &[0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, u8(kind)])
+    own.extend!(&der.value(der.null, &[]))
+    hashing := der.value(der.sequence, &own)
+    mut mask := der.value(der.identifier, &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 1, 1, 8])
+    mask.extend!(&hashing)
+    mut out := der.value(0xA0, &hashing)
+    out.extend!(&der.value(0xA1, &der.value(der.sequence, &mask)))
+    out.extend!(&der.value(0xA2, &der.number(&[u8(hash.len())])))
+    der.value(der.sequence, &out)
+}
+rsa_with: List(u8) = [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 1, 1]
+ecdsa_with: List(u8) = [0x2A, 0x86, 0x48, 0xCE, 0x3D, 4, 3]

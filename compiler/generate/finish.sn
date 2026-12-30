@@ -1,24 +1,26 @@
 pub(generate)
 
 use generate
+use generate.dwarf
 use generate.early
-use generate.sites
+use generate.named
 use generate.sites.encoding
 use machine.image
+use std.sort
 
-// ELF output.
+// The end of a program, and what other programs read of it.
 pub finish := (g: &mut generate.Generator) {
     image.finish(&mut g.code)
     if g.trail.label > 0 { g.code.marks[g.trail.label] = g.code.image.len() }
     image.settle(&mut g.code)
-    end := g.code.base + g.code.image.len()
+    g.code.end = g.code.image.len()
     if g.trail.label > 0 {
         bytes := encoding.build(g)
         for c in bytes { g.code.image.push!(c) }
         image.settle(&mut g.code)
     }
     if not image.clears(&g.code, g.code.image.len()) { full(g) }
-    if g.symbols { symbol_table(g, end) }
+    if g.code.debug { debugging(g) }
     image.close(&mut g.code)
 }
 
@@ -35,54 +37,104 @@ size := (g: &generate.Generator, i: int) -> int {
     g.early.all[i].held.to - g.early.all[i].held.from
 }
 
-// Section headers and symbols for perf and gdb.
-symbol_table := (g: &mut generate.Generator, end: int) {
+// The functions of the program where they stand, in order. What only ran while compiling, or nobody
+// comes to, stands nowhere.
+functions := (g: &generate.Generator) -> List(dwarf.Function) {
+    starts := g.code.starts()
+    mut out: List(dwarf.Function) = []
+    for i in g.code.current() {
+        one := &g.code.functions[i]
+        if not g.code.is_written(one.label) { continue }
+        called := named.code(g, one)
+        out.push!(dwarf.Function(
+            { one.node > 0 => named.inside(g, one.node), called.copy() }
+            called
+            g.code.marks[one.label]
+            g.code.length(&starts, one.label)
+            { one.node > 0 => g.c.tree.node(one.node).at, 0 }
+            one.first
+        ))
+    }
+    out.sort_by!((a, b) { a.at < b.at })
+    out
+}
+// The table of symbols as it always was, for `perf`, and the sections of DWARF.
+debugging := (g: &mut generate.Generator) {
+    end := g.code.end
+    all := functions(g)
     mut strings: List(u8) = [0]
     mut symbols: List(u8) = List.repeat(0, 24)
-    // What only ran while compiling, or nobody comes to, has a name and stands nowhere.
-    mut functions: List(sites.Symbol) = []
-    for one in &g.trail.symbols { if g.code.is_written(one.label) { functions.push!(one.copy()) } }
-    starts := g.code.starts()
-    for one in &functions {
-        start := g.code.address(one.label)
+    for one in &all {
         image.little(&mut symbols, strings.len(), 4)
         // A local function, in the section of the code.
         image.little(&mut symbols, 2, 2)
         image.little(&mut symbols, 1, 2)
-        image.little(&mut symbols, start, 8)
-        image.little(&mut symbols, g.code.length(&starts, one.label, end - g.code.base), 8)
-        for c in &one.name { strings.push!(c) }
+        image.little(&mut symbols, g.code.base + one.at, 8)
+        image.little(&mut symbols, one.size, 8)
+        strings.push_str!(&one.called)
         strings.push!(0)
     }
-    mut names: List(u8) = []
-    for c in "\x00.text\x00.symtab\x00.strtab\x00.shstrtab\x00" { names.push!(c) }
-    at_symbols := put(g, &symbols)
-    at_strings := put(g, &strings)
-    at_names := put(g, &names)
+    mut names: List(u8) = [0]
     mut headers: List(u8) = List.repeat(0, 64)
     from := g.code.entry()
-    section(&mut headers, [
-        1
+    // Of the code itself only the header is new.
+    titled(&mut names, &mut headers, ".text", [
         1
         6
         g.code.base + from
         from
-        end - g.code.base - from
+        end - from
         0
         0
         1
         0
     ])
-    section(&mut headers, [7, 2, 0, 0, at_symbols, symbols.len(), 3, functions.len() + 1, 8, 24])
-    section(&mut headers, [15, 3, 0, 0, at_strings, strings.len(), 0, 0, 1, 0])
-    section(&mut headers, [23, 3, 0, 0, at_names, names.len(), 0, 0, 1, 0])
-    at := put(g, &headers)
+    at := put(g, &symbols)
+    titled(
+        &mut names
+        &mut headers
+        ".symtab"
+        [2, 0, 0, at, symbols.len(), 3, all.len() + 1, 8, 24]
+    )
+    beside(g, &mut names, &mut headers, ".strtab", 3, &strings)
+    for one in dwarf.sections(g, &all, end) {
+        beside(g, &mut names, &mut headers, &one.name, 1, &one.bytes)
+    }
+    // Its own name stands in it.
+    name := ".shstrtab"
+    whole := names.len() + name.len() + 1
+    title := names.len()
+    names.push_str!(name)
+    names.push!(0)
+    last := put(g, &names)
+    section(&mut headers, [title, 3, 0, 0, last, whole, 0, 0, 1, 0])
+    table := put(g, &headers)
+    count := headers.len() / 64
     // Where the header of the file says that the sections are, how large each is, how many, and
     // which one names them.
-    image.patch(&mut g.code.image, 40, at, 8)
+    image.patch(&mut g.code.image, 40, table, 8)
     image.patch(&mut g.code.image, 58, 64, 2)
-    image.patch(&mut g.code.image, 60, 5, 2)
-    image.patch(&mut g.code.image, 62, 4, 2)
+    image.patch(&mut g.code.image, 60, count, 2)
+    image.patch(&mut g.code.image, 62, count - 1, 2)
+}
+// A section that is never loaded.
+beside := (
+    g: &mut generate.Generator
+    names: &mut List(u8)
+    headers: &mut List(u8)
+    name: &str
+    kind: int
+    bytes: &List(u8)
+) {
+    at := put(g, bytes)
+    titled(names, headers, name, [kind, 0, 0, at, bytes.len(), 0, 0, 1, 0])
+}
+titled := (names: &mut List(u8), headers: &mut List(u8), name: &str, fields: List(int)) {
+    mut all := [names.len()]
+    all.extend!(&fields)
+    section(headers, all)
+    names.push_str!(name)
+    names.push!(0)
 }
 // Puts bytes at the end of the file, at a multiple of eight, and gives where.
 put := (g: &mut generate.Generator, bytes: &List(u8)) -> int {

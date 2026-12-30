@@ -1,0 +1,335 @@
+use std.crypto.der
+use std.crypto.identifiers
+use std.crypto.modulus
+use std.crypto.pkcs8
+use std.crypto.secrets
+use std.crypto.sha.hash
+use std.lists
+use std.random
+
+// RSA, RFC 8017: signatures with PSS, and checking the older ones of PKCS #1 v1.5.
+
+pub Hash := hash.Hash
+
+// A modulus of 2048 to 8192 bits.
+pub PublicKey := priv (width: Width, exponent: int, bits: int) {
+    // From the DER of a SubjectPublicKeyInfo, which begins with `BEGIN PUBLIC KEY` in PEM.
+    pub from_der := (bytes: &List(u8)) -> Option(PublicKey) {
+        mut all := der.Reader.of(bytes)
+        mut info := all.next!(der.sequence)?
+        algorithm(&mut info)?
+        mut content := info.bits!()?
+        info.is_done() and all.is_done() => read(&mut content)
+        None
+    }
+    // From both numbers, the high byte first.
+    pub from := (modulus: &List(u8), exponent: int) -> Option(PublicKey) {
+        mut from := 0
+        while from < modulus.len() and modulus[from] == 0 { from += 1 }
+        made(&modulus.slice(from, modulus.len()), exponent)
+    }
+    // RSASSA-PSS with a salt as long as the hash, as TLS and certificates have it.
+    pub verifies := (&self, message: &List(u8), signature: &List(u8), hash: Hash) -> bool {
+        Some(all) := self.width.raised(signature, self.exponent) else => return False
+        // One bit fewer than the modulus, which can be a byte fewer.
+        size := (self.bits + 6) / 8
+        size < all.len() and all[0] != 0 => False
+        is_padded(&all.slice(all.len() - size, all.len()), &hash.of(message), hash, self.bits - 1)
+    }
+    // RSASSA-PKCS1-v1_5, which certificates still have.
+    pub verifies_pkcs1 := (&self, message: &List(u8), signature: &List(u8), hash: Hash) -> bool {
+        Some(all) := self.width.raised(signature, self.exponent) else => return False
+        // What it has to be is made, and never what it is read.
+        all == filled(&hash.of(message), hash, all.len())
+    }
+}
+
+// A key of two primes.
+pub PrivateKey := priv (halves: Halves, counterpart: PublicKey) {
+    // From the DER of PKCS #8, `BEGIN PRIVATE KEY`, or PKCS #1, `BEGIN RSA PRIVATE KEY`. None also
+    // for one whose numbers do not belong together.
+    pub from_der := (bytes: &List(u8)) -> Option(PrivateKey) {
+        opened := pkcs8.open(bytes, identifiers.rsa.copy(), der.value(der.null, &[]))
+        (content, beside) := opened.or((der.Reader.of(bytes), None))
+        mut all := content
+        mut info := all.next!(der.sequence)?
+        info.natural!()? != [0] or not all.is_done() => None
+        if beside is Some(it) {
+            // Both begin with the same two numbers.
+            mut rest := info
+            mut both := rest.whole!()?
+            both.extend!(&rest.whole!()?)
+            if it != der.value(der.sequence, &both) { return None }
+        }
+        parsed(&mut info)
+    }
+    pub str := (&self) -> str { "PrivateKey" }
+    pub public := (&self) -> PublicKey { self.counterpart.copy() }
+    // RSASSA-PSS with a salt as long as the hash.
+    pub sign := (&self, message: &List(u8), hash: Hash, source: &random.Source) -> List(u8) {
+        key := &self.counterpart
+        salt := secrets.drawn(source, hash.len())
+        size := (key.bits + 6) / 8
+        padded := padding(&hash.of(message), &salt.list, hash, key.bits - 1)
+        mut whole := List.repeat(u8(0), key.width.len() - size)
+        whole.extend!(&padded)
+        self.halves.raised(&whole, key)
+    }
+}
+
+// Arithmetic for every length, and which one a key has: as many bits and up to 1024 more.
+Width := Short(Whole(40)) | Middle(Whole(60)) | Long(Whole(80)) | Longest(Whole(160)) {
+    of := (modulus: &List(u8)) -> Width {
+        modulus.len() <= 256 => Width.Short(Whole.of(modulus))
+        modulus.len() <= 384 => Width.Middle(Whole.of(modulus))
+        modulus.len() <= 512 => Width.Long(Whole.of(modulus))
+        Width.Longest(Whole.of(modulus))
+    }
+    len := (&self) -> int {
+        self is {
+            Short(it) => it.size
+            Middle(it) => it.size
+            Long(it) => it.size
+            Longest(it) => it.size
+        }
+    }
+    raised := (&self, bytes: &List(u8), exponent: int) -> Option(List(u8)) {
+        self is {
+            Short(it) => it.raised(bytes, exponent)
+            Middle(it) => it.raised(bytes, exponent)
+            Long(it) => it.raised(bytes, exponent)
+            Longest(it) => it.raised(bytes, exponent)
+        }
+    }
+}
+Whole(n: int) := (modulus: modulus.Modulus(n), size: int) {
+    of := (bytes: &List(u8)) -> Whole(n) {
+        Whole(modulus.Modulus.of(modulus.rising(bytes)), bytes.len())
+    }
+    // None for another length, and for a number that is not below the modulus.
+    raised := (&self, bytes: &List(u8), exponent: int) -> Option(List(u8)) {
+        bytes.len() != self.size => None
+        plain: Array(u64, n) = modulus.rising(bytes)
+        self.modulus.holds(&plain) == 0 => None
+        one := self.modulus.entered(&plain)
+        mut out := one
+        mut at := 62
+        while bits.shr(exponent, at) == 0 { at -= 1 }
+        for back in 1..at + 1 {
+            out = self.modulus.product(&out, &out)
+            if bits.and(bits.shr(exponent, at - back), 1) == 1 {
+                out = self.modulus.product(&out, &one)
+            }
+        }
+        Some(modulus.falling(&self.modulus.left(&out), self.size))
+    }
+}
+Halves := Short(Pair(40, 20)) | Middle(Pair(60, 30)) | Long(Pair(80, 40)) | Longest(Pair(160, 80)) {
+    // It is checked with the public key, since one that went wrong gives the primes away.
+    raised := (&self, bytes: &List(u8), key: &PublicKey) -> List(u8) {
+        out := self.tried(bytes, key)
+        if key.width.raised(&out, key.exponent) != Some(bytes.copy()) {
+            panic("this computer made a mistake with an RSA key")
+        }
+        out
+    }
+    tried := (&self, bytes: &List(u8), key: &PublicKey) -> List(u8) {
+        (self, &key.width) is {
+            (Short(it), Short(whole)) => it.raised(bytes, whole)
+            (Middle(it), Middle(whole)) => it.raised(bytes, whole)
+            (Long(it), Long(whole)) => it.raised(bytes, whole)
+            (Longest(it), Longest(whole)) => it.raised(bytes, whole)
+            _ => panic("a key has two lengths")
+        }
+    }
+}
+// `n` is twice `h`. `one` and `two` are the primes, `first` and `second` their exponents, and
+// `below` is 1 / two modulo one.
+Pair(n: int, h: int) := (
+    one: modulus.Modulus(h)
+    two: modulus.Modulus(h)
+    first: Array(u64, h)
+    second: Array(u64, h)
+    below: Array(u64, h)
+) {
+    drop! := (&mut self) {
+        self.one.wipe!()
+        self.two.wipe!()
+        modulus.wipe(&mut self.first)
+        modulus.wipe(&mut self.second)
+        modulus.wipe(&mut self.below)
+    }
+    of := (all: &List(secrets.Bytes)) -> Option(Pair(n, h)) {
+        // The parts have two bits to spare. How many bits a prime has is a secret, so only the
+        // result is looked at.
+        most := h * 52 - 2
+        size := (most + 7) / 8
+        for one in all {
+            one.list.len() > size => return None
+            one.list.len() < size => continue
+            bits.shr(int(one.list[0]), most - size * 8 + 8) != 0 => return None
+        }
+        Some(
+            Pair(
+                modulus.Modulus.of(modulus.rising(&all[0].list))
+                modulus.Modulus.of(modulus.rising(&all[1].list))
+                modulus.rising(&all[2].list)
+                modulus.rising(&all[3].list)
+                modulus.rising(&all[4].list)
+            )
+        )
+    }
+    raised := (&self, bytes: &List(u8), whole: &Whole(n)) -> List(u8) {
+        plain: Array(u64, n) = modulus.rising(bytes)
+        mut a := self.one.raised(&within(&self.one, &plain), &self.first)
+        mut b := self.two.left(&self.two.raised(&within(&self.two, &plain), &self.second))
+        // b + two * ((a - b) / two modulo one)
+        mut apart := self.one.difference(&a, &self.one.entered(&b))
+        mut times := self.one.product(&apart, &self.one.product(&self.one.once, &self.below))
+        f := &whole.modulus
+        mut over := f.product(&f.entered(&wide(&self.two.at)), &wide(&times))
+        out := f.sum(&over, &wide(&b))
+        modulus.wipe(&mut a)
+        modulus.wipe(&mut b)
+        modulus.wipe(&mut apart)
+        modulus.wipe(&mut times)
+        modulus.wipe(&mut over)
+        modulus.falling(&out, whole.size)
+    }
+}
+// Modulo a prime of half as many parts, in the form of Montgomery.
+within(n: int, h: int) := (by: &modulus.Modulus(h), a: &Array(u64, n)) -> Array(u64, h) {
+    mut low := by.zero
+    mut high := by.zero
+    for i in 0..h { low[i] = a[i], high[i] = a[h + i] }
+    by.entered(&by.sum(&by.product(&by.once, &low), &by.product(&by.again, &high)))
+}
+wide(n: int, h: int) := (a: &Array(u64, h)) -> Array(u64, n) {
+    mut out: Array(u64, n) = Array.repeat(0)
+    for i in 0..h { out[i] = a[i] }
+    out
+}
+
+// Reads that a key is for RSA: 1.2.840.113549.1.1.1 with a null, and nothing more.
+algorithm := (info: &mut der.Reader) -> Option(()) {
+    mut kind := info.next!(der.sequence)?
+    name := kind.next!(der.identifier)?.rest()
+    name != identifiers.rsa => None
+    kind.next!(der.null)?.is_done() and kind.is_done() => Some(())
+    None
+}
+// RSAPublicKey, with nothing behind it.
+read := (content: &mut der.Reader) -> Option(PublicKey) {
+    mut both := content.next!(der.sequence)?
+    modulus := both.natural!()?
+    exponent := small(&both.natural!()?)?
+    both.is_done() and content.is_done() => made(&modulus, exponent)
+    None
+}
+// How many bits a number has, whose first byte is not 0 unless it is the only one.
+width := (bytes: &List(u8)) -> int {
+    mut out := bytes.len() * 8
+    while out > 0 and bits.shr(int(bytes[0]), out - bytes.len() * 8 + 7) == 0 { out -= 1 }
+    out
+}
+small := (bytes: &List(u8)) -> Option(int) {
+    bytes.len() > 4 => None
+    mut out := 0
+    for one in bytes { out = out * 256 + int(one) }
+    Some(out)
+}
+// Of a modulus without zeros in front.
+made := (modulus: &List(u8), exponent: int) -> Option(PublicKey) {
+    size := modulus.len()
+    size < 256 or size > 1024 => None
+    count := width(modulus)
+    // 3 is still in old roots, and does no harm where the padding is compared as a whole.
+    count < 2048 or modulus[size - 1] % 2 == 0 => None
+    exponent < 3 or exponent % 2 == 0 or exponent > 0xFFFF_FFFF => None
+    Some(PublicKey(Width.of(modulus), exponent, count))
+}
+// What follows the version in an RSAPrivateKey.
+parsed := (info: &mut der.Reader) -> Option(PrivateKey) {
+    modulus := info.natural!()?
+    public := made(&modulus, small(&info.natural!()?)?)?
+    // The whole exponent is of no use next to those of the primes.
+    _ = secrets.Bytes(info.natural!()?)
+    mut all: List(secrets.Bytes) = []
+    for _ in 0..5 { all.push!(secrets.Bytes(info.natural!()?)) }
+    info.is_done() => {
+        halves := {
+            public.width is {
+                Short(_) => Halves.Short(Pair.of(&all)?)
+                Middle(_) => Halves.Middle(Pair.of(&all)?)
+                Long(_) => Halves.Long(Pair.of(&all)?)
+                Longest(_) => Halves.Longest(Pair.of(&all)?)
+            }
+        }
+        // Whether they belong together shows with any number.
+        mut tried := List.repeat(u8(0), modulus.len())
+        tried[modulus.len() - 1] = 2
+        public.width.raised(&halves.tried(&tried, &public), public.exponent)? == tried =>
+            Some(PrivateKey(halves, public))
+        None
+    }
+    None
+}
+
+// EMSA-PKCS1-v1_5: zeros and ones up to a DigestInfo, whose bytes are the same for each hash but
+// for three.
+filled := (digest: &List(u8), hash: Hash, size: int) -> List(u8) {
+    kind := hash is { Sha256 => 1, Sha384 => 2, Sha512 => 3 }
+    name: List(u8) = [0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, u8(kind)]
+    mut both := der.value(der.identifier, &name)
+    both.extend!(&der.value(der.null, &[]))
+    mut content := der.value(der.sequence, &both)
+    content.extend!(&der.value(der.octets, digest))
+    info := der.value(der.sequence, &content)
+    mut out: List(u8) = [0, 1]
+    out.extend!(&List.repeat(u8(255), size - info.len() - 3))
+    out.push!(0)
+    out.extend!(&info)
+    out
+}
+// EMSA-PSS for so many bits. RFC 8017, 9.1.1.
+padding := (digest: &List(u8), salt: &List(u8), hash: Hash, count: int) -> List(u8) {
+    size := (count + 7) / 8
+    sum := hash.of(&joined([&List.repeat(u8(0), 8), digest, salt]))
+    mut out := List.repeat(u8(0), size - salt.len() - sum.len() - 2)
+    out.push!(1)
+    out.extend!(salt)
+    mask(&mut out, &sum, hash, size * 8 - count)
+    out.extend!(&sum)
+    out.push!(0xBC)
+    out
+}
+// 9.1.2. Nothing here is a secret.
+is_padded := (all: &List(u8), digest: &List(u8), hash: Hash, count: int) -> bool {
+    size := hash.len()
+    end := all.len() - size - 1
+    all[all.len() - 1] != 0xBC => False
+    // The bits that are too many.
+    bits.shr(int(all[0]), 8 - (all.len() * 8 - count)) != 0 => False
+    sum := all.slice(end, end + size)
+    mut front := all.slice(0, end)
+    mask(&mut front, &sum, hash, all.len() * 8 - count)
+    // All else follows from the salt.
+    padding(digest, &front.slice(end - size, end), hash, count) == all
+}
+// MGF1 over it, and without the bits that are too many.
+mask := (out: &mut List(u8), seed: &List(u8), hash: Hash, over: int) {
+    mut at := 0
+    mut block: u8 = 0
+    while at < out.len() {
+        for one in hash.of(&joined([seed, &[0, 0, 0, block]])) {
+            if at < out.len() { out[at] = bits.xor(out[at], one), at += 1 }
+        }
+        block += 1
+    }
+    out[0] = bits.and(out[0], bits.shr(u8(255), over))
+}
+joined := (parts: List(&List(u8))) -> List(u8) {
+    mut out: List(u8) = []
+    for one in &parts { out.extend!(one) }
+    out
+}

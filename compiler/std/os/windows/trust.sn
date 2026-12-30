@@ -1,0 +1,127 @@
+pub(std)
+
+use std.crypto.x509
+use std.date
+use std.os.calls
+use std.os.wide
+use std.pointers
+
+// What Windows says about a chain of certificates.
+pub judges := True
+
+// The first is the one that is asked about. With a name it is one of a server.
+pub judge := (
+    chain: &List(List(u8))
+    name: &Option(str)
+    at: &date.Date
+) -> Result((), x509.Refusal) {
+    // CERT_STORE_PROV_MEMORY, and CERT_STORE_DEFER_CLOSE_UNTIL_LAST_FREE_FLAG.
+    store := Store(calls.ask(raw.imported("crypt32.dll", "CertOpenStore"), 2, 0, 0, 4))
+    store.at == 0 => Err(x509.Untrusted)
+    Some(own) := store.add(&chain[0]) else => return Err(x509.Unreadable)
+    for i in 1..chain.len() {
+        // One that the system cannot read is one that does not help.
+        if store.add(&chain[i]) is Some(one) { free(one) }
+    }
+    out := judged(&store, own, name, at)
+    free(own)
+    out
+}
+judged := (
+    store: &Store
+    own: int
+    name: &Option(str)
+    at: &date.Date
+) -> Result((), x509.Refusal) {
+    // serverAuth and clientAuth.
+    purpose := pointers.cstr({ name is Some(_) => "1.3.6.1.5.5.7.3.1", "1.3.6.1.5.5.7.3.2" })
+        .map_err((_) { x509.Unfit })?
+    purposes: Array(int, 1) = [pointers.address(&purpose)]
+    // CERT_CHAIN_PARA. The purpose has to be there, and each fetch has 10 seconds: the system gets
+    // a root only when somebody asks for it.
+    how: Array(int, 12) = [96, 0, 1, raw.address(&purposes), 0, 0, 0, 10_000, 0, 0, 0, 0]
+    // Steps of 100 nanoseconds since 1601.
+    Some(now) := at.unix() else => return Err(x509.Untrusted)
+    moment: Array(int, 1) = [now / 100 + 11_644_473_600 * 10_000_000]
+    found: Array(int, 1) = [0]
+    is_done := calls.done(calls.ask(
+        raw.imported("crypt32.dll", "CertGetCertificateChain")
+        0
+        own
+        raw.address(&moment)
+        store.at
+        raw.address(&how)
+        0
+        0
+        raw.address(&found)
+    ))
+    not is_done or found[0] == 0 => Err(x509.Untrusted)
+    out := allowed(found[0], name)
+    _ = calls.ask(raw.imported("crypt32.dll", "CertFreeCertificateChain"), found[0])
+    out
+}
+// Whether the chain that was found is one for TLS.
+allowed := (chain: int, name: &Option(str)) -> Result((), x509.Refusal) {
+    host := name is {
+        Some(it) => Some(wide.print(it).map_err((_) { x509.WrongName })?)
+        None => None
+    }
+    named := host is { Some(it) => pointers.address(it), None => 0 }
+    // SSL_EXTRA_CERT_CHAIN_POLICY_PARA: its size, whose certificate it is, and the name.
+    side := { named == 0 => 1, 2 }
+    extra: Array(int, 3) = [bits.or(24, bits.shl(side, 32)), 0, named]
+    // CERT_CHAIN_POLICY_PARA and CERT_CHAIN_POLICY_STATUS.
+    how: Array(int, 2) = [16, raw.address(&extra)]
+    said: Array(int, 3) = [24, 0, 0]
+    // CERT_CHAIN_POLICY_SSL.
+    is_done := calls.done(calls.ask(
+        raw.imported("crypt32.dll", "CertVerifyCertificateChainPolicy")
+        4
+        chain
+        raw.address(&how)
+        raw.address(&said)
+    ))
+    not is_done => Err(x509.Untrusted)
+    bits.and(bits.shr(said[0], 32), 0xFFFF_FFFF) is {
+        // It says nothing of a chain that ends nowhere, at least not in Wine. The chain does, with
+        // the errors behind its size.
+        0 => {
+            errors := bits.and(bits.shr(raw.word(chain), 32), 0xFFFF_FFFF)
+            { errors == 0 => Ok(()), Err(x509.Untrusted) }
+        }
+        // CERT_E_EXPIRED and CERT_E_VALIDITYPERIODNESTING.
+        0x800B_0101 | 0x800B_0102 => Err(x509.Expired)
+        // CERT_E_CN_NO_MATCH.
+        0x800B_010F => Err(x509.WrongName)
+        // TRUST_E_CERT_SIGNATURE.
+        0x8009_6004 => Err(x509.BadSignature)
+        // CERT_E_ROLE, CERT_E_PURPOSE, CERT_E_WRONG_USAGE, CERT_E_INVALID_NAME and
+        // TRUST_E_BASIC_CONSTRAINTS.
+        0x800B_0103 | 0x800B_0106 | 0x800B_0110 | 0x800B_0114 | 0x8009_6019 => Err(x509.Unfit)
+        _ => Err(x509.Untrusted)
+    }
+}
+// A store in memory. What is in it stays until it is let go of too.
+Store := (at: int) {
+    add := (&self, bytes: &List(u8)) -> Option(int) {
+        out: Array(int, 1) = [0]
+        // X509_ASN_ENCODING, and CERT_STORE_ADD_ALWAYS.
+        is_done := calls.done(calls.ask(
+            raw.imported("crypt32.dll", "CertAddEncodedCertificateToStore")
+            self.at
+            1
+            pointers.address(bytes)
+            bytes.len()
+            4
+            raw.address(&out)
+        ))
+        is_done and out[0] != 0 => Some(out[0])
+        None
+    }
+    drop! := (&mut self) {
+        if self.at != 0 { _ = calls.ask(raw.imported("crypt32.dll", "CertCloseStore"), self.at, 0) }
+    }
+}
+free := (certificate: int) {
+    _ = calls.ask(raw.imported("crypt32.dll", "CertFreeCertificateContext"), certificate)
+}

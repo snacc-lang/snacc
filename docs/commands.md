@@ -9,7 +9,7 @@
 | `snacc eval EXPRESSION` | run an expression and print its value. The usual modules of `std` are there, and `--use MODULE` adds one. `sys` is the system |
 | `snacc check PATH` | report errors, and what the [checks](spec/checks.md) find: `--list` has them all, `--only` picks some, `--fix` applies unambiguous suggestions, `--strict` fails on notes too, and `--target` checks for another system |
 | `snacc test PATH` | run tests. `--only NAME` filters, `--list` runs none, `--timeout SECONDS` limits each, `--repeat TIMES` finds those that fail by chance, `--slowest COUNT` shows where the time goes, and `--junit FILE` writes a report for CI |
-| `snacc build PATH` | compile. `--out FILE`, `--target TARGET`, `--level LEVEL`, `--tests` for the test binary, `--symbols` for `perf` and `gdb` |
+| `snacc build PATH` | compile. `--out FILE`, `--target TARGET`, `--level LEVEL`, `--tests` for the test binary, `--debug` with the lines, names and frames that `gdb`, `lldb` and `perf` read |
 | `snacc format PATH` | format source files, `--check` only lists them |
 | `snacc doc NAME` | document a module, type or function. `--of PATH` for a package. `--html DIR` writes a website with links and a search, for the library or a package |
 | `snacc explain CODE` | explain an error, a panic or a check, with an example. The beginning of a code lists all of them |
@@ -45,6 +45,7 @@ The [editors](editors.md) use these. All take `--json`.
 | `snacc debug settings PATH` | [settings](spec/packages.md#settings) of the build, and where each comes from |
 | `snacc debug why PATH` | inlining and register allocation |
 | `snacc debug size PATH` | code size |
+| `snacc debug assembly PATH` | machine code beside its source. `--function NAME` for one. It needs `objdump` |
 | `snacc debug profile PATH` | profile with `perf` |
 | `snacc debug time PATH` | time of each compiler stage |
 | `snacc debug passes PATH` | size and time of each pass |
@@ -66,5 +67,5 @@ The [editors](editors.md) use these. All take `--json`.
 |---|---|
 | `snacc util completion SHELL` | generate shell completions |
 | `snacc util info` | version, system, CPU and paths, for a bug report |
-| `snacc util library DIR` | write `core` and `std` to a directory, for `--library DIR` |
+| `snacc util library DIR` | write `core` and `std` without their tests to a directory, for `--library DIR` |
 | `snacc lsp` | start the language server for an [editor](editors.md) |

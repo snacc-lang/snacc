@@ -1,0 +1,297 @@
+pub(std.crypto)
+
+use std.crypto.der
+use std.lists
+use std.strings
+
+// The names in certificates, RFC 5280, 4.2.1.6 and 4.2.1.10, and RFC 9525.
+
+// Which kind of a GeneralName, by its tag.
+pub Kind := Email | Domain | Link | Address | Directory | Other(u8) {
+    of := (tag: u8) -> Kind {
+        tag == 0x81 => Email
+        tag == 0x82 => Domain
+        tag == 0x86 => Link
+        tag == 0x87 => Address
+        tag == 0xA4 => Directory
+        Other(tag)
+    }
+}
+pub Name := (kind: Kind, content: List(u8))
+
+pub read := (all: &mut der.Reader) -> Option(List(Name)) {
+    mut out: List(Name) = []
+    while not all.is_done() {
+        tag := all.tag()
+        out.push!(Name(Kind.of(tag), all.next!(tag)?.rest()))
+    }
+    Some(out)
+}
+// Whether the certificate for `pattern` is one for `host`, which is in small letters. A star stands
+// for the whole first label, and at least two follow.
+pub is_for := (pattern: &str, host: &str) -> bool {
+    all := pattern.lower()
+    // What is asked for has to be a name of a host itself, and no star.
+    not is_domain(&all) or not is_domain(host) or host.starts_with("*") => False
+    all == host => True
+    not all.starts_with("*.") => False
+    Some(dot) := host.find(".") else => return False
+    dot > 0 and host.slice(dot, host.len()) == all.slice(1, all.len())
+}
+// Letters, digits, hyphens and underscores between dots, with a star for the first label at most.
+pub is_domain := (name: &str) -> bool {
+    labels := name.split(".")
+    name.len() > 253 => False
+    for i in 0..labels.len() {
+        label := &labels[i]
+        if label == "*" and i == 0 and labels.len() > 2 { continue }
+        if label.len() < 1 or label.len() > 63 or label[0] == '-' or label[label.len() - 1] == '-' {
+            return False
+        }
+        for c in label.bytes() {
+            if not (c.is_letter() or c.is_digit() or c == '-' or c == '_') { return False }
+        }
+    }
+    True
+}
+
+// NameConstraints. What a certificate may say below the one that has them.
+pub Limits := (allowed: List(Name), refused: List(Name)) {
+    pub from := (bytes: &List(u8)) -> Option(Limits) {
+        mut all := der.Reader.of(bytes)
+        mut both := all.next!(der.sequence)?
+        out := Limits(trees(both.maybe!(0xA0))?, trees(both.maybe!(0xA1))?)
+        all.is_done() and both.is_done() and out.len() > 0 => Some(out)
+        None
+    }
+    pub len := (&self) -> int { self.allowed.len() + self.refused.len() }
+    // Of a certificate with these names all have to be below one that is allowed, if there is any
+    // of that kind, and none below one that is refused.
+    pub lets := (&self, names: &List(Name)) -> bool {
+        for name in names {
+            mut asked := False
+            mut found := False
+            for one in &self.allowed {
+                if one.kind == name.kind {
+                    asked = True
+                    if is_below(name, one, True) { found = True, break }
+                }
+            }
+            if asked and not found { return False }
+            for one in &self.refused {
+                if one.kind == name.kind and is_below(name, one, False) { return False }
+            }
+        }
+        True
+    }
+}
+// GeneralSubtrees with at least one in it, all without a minimum and a maximum.
+trees := (from: Option(der.Reader)) -> Option(List(Name)) {
+    Some(given) := from else => return Some([])
+    mut all := given
+    mut out: List(Name) = []
+    while not all.is_done() {
+        mut one := all.next!(der.sequence)?
+        name := read(&mut one)?
+        if name.len() != 1 or not is_base(&name[0]) { return None }
+        out.push!(name[0].copy())
+    }
+    out.len() > 0 => Some(out)
+    None
+}
+// Whether names can be compared with it.
+is_base := (base: &Name) -> bool {
+    text := str.from(&base.content)
+    base.kind is {
+        Domain => text == "" or (is_domain(text) and text[0] != '*')
+        Email => text.split("@").len() < 3 and is_host(&host(text))
+        Link => is_host(text)
+        Address => {
+            size := base.content.len()
+            if size != 8 and size != 32 { return False }
+            // Ones, and then only zeros.
+            mut ended := False
+            for i in size / 2 * 8..size * 8 {
+                one := bits.and(bits.shr(base.content[i / 8], 7 - i % 8), 1) == 1
+                if one and ended { return False }
+                if not one { ended = True }
+            }
+            True
+        }
+        Directory => plain(&base.content) is Some(_)
+        _ => True
+    }
+}
+is_host := (text: &str) -> bool {
+    is_domain(&{ text.starts_with(".") => text.slice(1, text.len()), text.copy() })
+}
+// Behind the last @, or all of it.
+host := (text: &str) -> str {
+    text.find_last("@") is { Some(at) => text.slice(at + 1, text.len()), None => text.copy() }
+}
+// Whether the name is one of those that `base` stands for. What cannot be compared counts as the
+// answer that refuses: `open` is what no doubt may be.
+is_below := (name: &Name, base: &Name, open: bool) -> bool {
+    (own, all) := (str.from(&name.content).lower(), str.from(&base.content).lower())
+    name.kind is {
+        Domain => {
+            if not is_domain(&own) { return not open }
+            if ends(&own, &all) { return True }
+            // A star can stand for the very name that is refused.
+            Some(dot) := all.find(".") else => return False
+            not open
+                and own.starts_with("*.")
+                and own.slice(1, own.len()) == all.slice(dot, all.len())
+        }
+        Email => {
+            if own.split("@").len() != 2 { return not open }
+            // In front of the @ large and small letters differ.
+            if all.has("@") {
+                return str.from(&name.content)
+                    .split("@")[0] == str
+                    .from(&base.content)
+                    .split("@")[0]
+                    and host(&own) == host(&all)
+            }
+            is_at(&host(&own), &all)
+        }
+        Link => {
+            Some(from) := own.find("://") else => return not open
+            mut to := from + 3
+            while to < own.len() and not own[to].is_in("/?#") { to += 1 }
+            // Only a domain with a port or without. What programs read differently, such as a name
+            // of a user in front, is not compared.
+            parts := own.slice(from + 3, to).split(":")
+            place := &parts[0]
+            if parts.len() > 2 or not is_domain(place) or place[place.len() - 1].is_digit() {
+                return not open
+            }
+            if parts.len() == 2 and not parts[1].bytes().all((c) { c.is_digit() }) {
+                return not open
+            }
+            is_at(place, &all)
+        }
+        Address => {
+            size := name.content.len()
+            if size != 4 and size != 16 { return not open }
+            // The other version of IP.
+            if base.content.len() != size * 2 { return False }
+            for i in 0..size {
+                apart := bits.xor(name.content[i], base.content[i])
+                if bits.and(apart, base.content[size + i]) != 0 { return False }
+            }
+            True
+        }
+        Directory => {
+            Some(long) := plain(&name.content) else => return not open
+            Some(short) := plain(&base.content) else => return not open
+            long.len() >= short.len() and long.slice(0, short.len()) == short
+        }
+        _ => not open
+    }
+}
+// The same name, or more labels in front of it.
+ends := (own: &str, base: &str) -> bool {
+    base == "" or own == base or own.ends_with(".{base}")
+}
+// With a dot in front all hosts below it, else only this one.
+is_at := (own: &str, base: &str) -> bool {
+    base.starts_with(".") => own.ends_with(base)
+    own == base
+}
+
+// A distinguished name for comparing, RFC 5280, 7.1: all kinds of text alike, in small letters and
+// with one space where there are more. It is still a row of values in DER, so the beginning of one
+// is the beginning of the other.
+plain := (bytes: &List(u8)) -> Option(List(u8)) {
+    mut all := der.Reader.of(bytes)
+    mut parts := all.next!(der.sequence)?
+    not all.is_done() => None
+    mut out: List(u8) = []
+    while not parts.is_done() {
+        mut part := parts.next!(set)?
+        mut inner: List(u8) = []
+        while not part.is_done() {
+            mut one := part.next!(der.sequence)?
+            mut pair := der.value(der.identifier, &one.next!(der.identifier)?.rest())
+            tag := one.tag()
+            value := one.next!(tag)?.rest()
+            if not one.is_done() { return None }
+            pair.extend!(
+                &{
+                    tag is 0x0C | 0x13 | 0x14 | 0x16 => {
+                        words := str.from(&value).lower().split(" ").filter((word) {
+                            word.len() > 0
+                        })
+                        der.value(0x0C, &words.join(" ").bytes())
+                    }
+                    der.value(tag, &value)
+                }
+            )
+            inner.extend!(&der.value(der.sequence, &pair))
+        }
+        out.extend!(&der.value(set, &inner))
+    }
+    Some(out)
+}
+set: u8 = 0x31
+
+// A name of an organization, in this kind of text.
+organization := (tag: u8, names: List(str)) -> Name {
+    mut out: List(u8) = []
+    for name in &names {
+        mut pair := der.value(der.identifier, &[0x55, 4, 10])
+        pair.extend!(&der.value(tag, &name.bytes()))
+        out.extend!(&der.value(set, &der.value(der.sequence, &pair)))
+    }
+    Name(Directory, der.value(der.sequence, &out))
+}
+test "names of organizations" {
+    allowed := Limits([organization(0x13, ["Example Ltd"])], [])
+    allowed.lets(&[organization(0x13, ["Example Ltd"])])
+    // Another kind of text, other letters and more spaces are the same name.
+    allowed.lets(&[organization(0x0C, ["EXAMPLE  ltd ", "Sales"])])
+    not allowed.lets(&[organization(0x13, ["Example"])])
+    not allowed.lets(&[organization(0x13, ["Sales", "Example Ltd"])])
+    refused := Limits([], [organization(0x13, ["Example Ltd"])])
+    not refused.lets(&[organization(0x0C, ["example ltd", "Sales"])])
+    refused.lets(&[organization(0x0C, ["Other"])])
+    // What cannot be read is refused by both.
+    broken := Name(Directory, [0x30, 5])
+    not allowed.lets(&[broken.copy()]) and not refused.lets(&[broken])
+}
+test "stars" {
+    is_for("*.example.com", "a.example.com") and is_for("A.example.com", "a.example.com")
+    not is_for("*.example.com", "example.com") and not is_for("*.example.com", "a.b.example.com")
+    not is_for("*.com", "example.com") and not is_for("a*.example.com", "ab.example.com")
+    not is_for("*.example.com", ".example.com") and not is_for("", "")
+    for host in ["a b", "a/b", "a\x00", "a@b", "a%41", "a:1", "é", "*"] {
+        not is_for("*.example.com", "{host}.example.com")
+    }
+}
+test "limits that cannot be compared refuse" {
+    base := Name(Link, "example.com".bytes())
+    (allowed, refused) := (Limits([base.copy()], []), Limits([], [base]))
+    for good in ["https://example.com", "https://EXAMPLE.com:443/a", "https://example.com?a@b"] {
+        one := [Name(Link, good.bytes())]
+        allowed.lets(&one) and not refused.lets(&one)
+    }
+    for odd in [
+        "https://evil.org\\@example.com/"
+        "https://example.com:443.evil.org/"
+        "https://example.com:1:2/"
+        "https://me@example.com/"
+        "https://10.1.2.3/"
+        "example.com"
+    ] {
+        one := [Name(Link, odd.bytes())]
+        not allowed.lets(&one) and not refused.lets(&one)
+    }
+    net := Name(Address, [10, 0, 0, 0, 255, 0, 0, 0])
+    (inside, outside) := (Limits([net.copy()], []), Limits([], [net]))
+    short := [Name(Address, [10, 1, 2])]
+    not inside.lets(&short) and not outside.lets(&short)
+    long := [Name(Address, List.repeat(0, 16))]
+    not inside.lets(&long) and outside.lets(&long)
+    inside.lets(&[Name(Address, [10, 1, 2, 3])]) and outside.lets(&[Name(Address, [11, 1, 2, 3])])
+}

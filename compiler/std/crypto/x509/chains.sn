@@ -1,0 +1,250 @@
+pub(std.crypto)
+
+use std.crypto.der
+use std.crypto.x509
+use std.crypto.x509.keys
+use std.crypto.x509.names
+use std.date
+
+// Which chains of certificates hold, RFC 5280, 6.1.
+
+pub Purpose := Server | Client {
+    // 1.3.6.1.5.5.7.3.1 and .2.
+    name := (&self) -> List(u8) { [0x2B, 6, 1, 5, 5, 7, 3, { self is Server => 1, 2 }] }
+}
+
+// What a certificate says about itself.
+pub Extensions := (
+    names: List(names.Name) = []
+    // May sign others, and how many more may stand between those and the one for a name.
+    signs: bool = False
+    most: Option(int) = None
+    // The first two bytes of KeyUsage, the first bit as the highest. None allows all.
+    usage: Option(int) = None
+    // What a key is for. None allows all.
+    purposes: Option(List(List(u8))) = None
+    limits: Option(names.Limits) = None
+    // Has something critical that is not known here.
+    is_strange: bool = False
+) {
+    pub read := (from: Option(der.Reader)) -> Option(Extensions) {
+        mut out := Extensions()
+        Some(given) := from else => return Some(out)
+        mut around := given
+        mut all := around.next!(der.sequence)?
+        not around.is_done() or all.is_done() => None
+        mut seen: List(List(u8)) = []
+        while not all.is_done() {
+            mut one := all.next!(der.sequence)?
+            name := one.next!(der.identifier)?.rest()
+            critical := { one.maybe!(der.boolean) is Some(it) => flag(&it)?, False }
+            value := one.next!(der.octets)?.rest()
+            if not one.is_done() or seen.has(&name) { return None }
+            out.take!(&name, critical, &value)?
+            seen.push!(name)
+        }
+        Some(out)
+    }
+    take! := (&mut self, name: &List(u8), critical: bool, value: &List(u8)) -> Option(()) {
+        mut all := der.Reader.of(value)
+        // 2.5.29 and one more.
+        kind := { name.len() == 3 and name[0] == 0x55 and name[1] == 0x1D => int(name[2]), 0 }
+        kind is {
+            15 => {
+                bytes := all.next!(der.bit_string)?.rest()
+                if bytes.len() < 2 or bytes[0] > 7 { return None }
+                self.usage = Some(int(bytes[1]) * 256 + int(bytes.get(2).or(&0)))
+            }
+            17 => {
+                mut inner := all.next!(der.sequence)?
+                self.names = names.read(&mut inner)?
+                if self.names.len() == 0 { return None }
+            }
+            19 => {
+                mut inner := all.next!(der.sequence)?
+                self.signs = { inner.maybe!(der.boolean) is Some(it) => flag(&it)?, False }
+                if not inner.is_done() {
+                    bytes := inner.natural!()?
+                    // More than that is as good as no limit.
+                    self.most = Some({ bytes.len() == 1 => int(bytes[0]), 255 })
+                }
+                if not inner.is_done() { return None }
+            }
+            30 => {
+                self.limits = Some(names.Limits.from(value)?)
+                return Some(())
+            }
+            37 => {
+                mut inner := all.next!(der.sequence)?
+                mut purposes: List(List(u8)) = []
+                while not inner.is_done() { purposes.push!(inner.next!(der.identifier)?.rest()) }
+                if purposes.len() == 0 { return None }
+                self.purposes = Some(purposes)
+            }
+            _ => {
+                if critical { self.is_strange = True }
+                return Some(())
+            }
+        }
+        all.is_done() => Some(())
+        None
+    }
+    may := (&self, bit: int) -> bool {
+        self.usage is { Some(usage) => bits.and(usage, bit) != 0, None => True }
+    }
+    is_meant := (&self, purpose: &Purpose) -> bool {
+        self.purposes is { Some(all) => all.has(&purpose.name()), None => True }
+    }
+}
+flag := (from: &der.Reader) -> Option(bool) {
+    bytes := from.rest()
+    bytes == [0xFF] => Some(True)
+    bytes == [0] => Some(False)
+    None
+}
+// Bits of KeyUsage: digitalSignature, those for encrypting and agreeing, and keyCertSign.
+signs_messages := 0x8000
+encrypts := 0x3800
+signs_others := 0x0400
+
+// What stands in a certificate.
+pub Parts := (
+    // What is signed, how, and the signature.
+    body: List(u8)
+    way: List(u8)
+    signature: List(u8)
+    issuer: List(u8)
+    subject: List(u8)
+    begins: date.Date
+    ends: date.Date
+    // The key with its kind.
+    info: List(u8)
+    more: Extensions
+) {
+    pub key := (&self) -> Option(keys.Key) { keys.Key.from(&self.info) }
+    is_own := (&self) -> bool { self.subject == self.issuer }
+    // When it is not valid at this moment, why. The last second counts to its end.
+    aged := (&self, at: &date.Date) -> Option(x509.Refusal) {
+        mut last := self.ends
+        last.nanosecond = 999_999_999
+        at < self.begins => Some(x509.NotYet)
+        last < at => Some(x509.Expired)
+        None
+    }
+}
+
+// Whether the one that is asked about may be used for this at all, whoever stands behind it.
+pub fits := (own: &Parts, at: &date.Date, purpose: &Purpose) -> Result((), x509.Refusal) {
+    own.aged(at) is Some(why) => Err(why)
+    more := &own.more
+    more.is_strange or not more.may(signs_messages) or not more.is_meant(purpose) => Err(x509.Unfit)
+    // Limits are for who signs others.
+    more.limits is Some(_) and not more.signs => Err(x509.Unfit)
+    Some(key) := own.key() else => return Err(x509.Unfit)
+    key is Mldsa44(_) | Mldsa65(_) | Mldsa87(_) and more.usage is Some(_) and more.may(encrypts) =>
+        Err(x509.Unfit)
+    Ok(())
+}
+// Whether one that is trusted stands behind the first of the chain.
+pub judge := (
+    roots: &List(x509.Certificate)
+    chain: &List(x509.Certificate)
+    at: &date.Date
+    purpose: Purpose
+) -> Result((), x509.Refusal) {
+    own := chain[0].inner()
+    fits(own, at, &purpose)?
+    // One that signed itself, and that somebody trusts as it is.
+    own.is_own() and roots.has(&chain[0]) => Ok(())
+    mut search := Search(roots, chain, at, purpose)
+    mut path := [0]
+    search.extend!(&mut path) => Ok(())
+    Err(search.why)
+}
+// Certificates are numbered: first those of the chain, then the roots.
+Search := (
+    roots: &List(x509.Certificate)
+    chain: &List(x509.Certificate)
+    moment: &date.Date
+    purpose: Purpose
+    // Whoever sends the chain chooses how much there is to try, so there is an end to it.
+    signatures: int = 100
+    names: int = 250_000
+    why: x509.Refusal = x509.Untrusted
+) {
+    // Whether the path, whose first is the one that is asked about, leads to a root.
+    extend! := (&mut self, path: &mut List(int)) -> bool {
+        count := self.chain.len()
+        issuer := self.at(path[path.len() - 1]).issuer.copy()
+        // The roots first: a way to one ends there.
+        for i in 1..count + self.roots.len() {
+            number := { i <= self.roots.len() => count + i - 1, i - self.roots.len() }
+            one := self.at(number)
+            if one.subject != issuer or self.is_there(path, number) { continue }
+            is_root := number >= count
+            if not is_root and path.len() > longest { continue }
+            if self.signatures == 0 { return False }
+            self.signatures -= 1
+            below := self.at(path[path.len() - 1])
+            // Somebody else can have the same name, so what is wrong with one that did not sign
+            // says nothing.
+            Some(key) := one.key() else => { self.note!(x509.Unfit), continue }
+            if not key.verifies(&below.body, &below.signature, &below.way) {
+                self.note!(x509.BadSignature)
+                continue
+            }
+            if self.refused!(path, number, is_root) is Some(why) { self.note!(why), continue }
+            if is_root { return True }
+            path.push!(number)
+            if self.extend!(path) { return True }
+            _ = path.pop!()
+        }
+        False
+    }
+    at := (&self, number: int) -> &Parts {
+        number < self.chain.len() => self.chain[number].inner()
+        self.roots[number - self.chain.len()].inner()
+    }
+    is_there := (&self, path: &List(int), number: int) -> bool {
+        own := self.at(number)
+        for one in path {
+            other := self.at(one)
+            if other.info == own.info and other.subject == own.subject { return True }
+        }
+        False
+    }
+    // The first thing that is wrong with one that signed says more than that another did not, and
+    // that more than that there is nobody else.
+    note! := (&mut self, why: x509.Refusal) {
+        if self.why is x509.Untrusted | x509.BadSignature { self.why = why }
+    }
+    // Why this one may not stand behind the path.
+    refused! := (&mut self, path: &List(int), number: int, is_root: bool) -> Option(x509.Refusal) {
+        one := self.at(number)
+        one.aged(self.moment) is Some(why) => Some(why)
+        more := &one.more
+        more.is_strange or not more.signs or not more.may(signs_others) => Some(x509.Unfit)
+        not is_root and not more.is_meant(&self.purpose) => Some(x509.Unfit)
+        mut between := 0
+        for i in 1..path.len() {
+            below := self.at(path[i])
+            if not below.is_own() { between += 1 }
+        }
+        more.most is Some(most) and between > most => Some(x509.Unfit)
+        Some(limits) := &more.limits else => return None
+        for i in 0..path.len() {
+            below := self.at(path[i])
+            if i > 0 and below.is_own() { continue }
+            mut all := below.more.names.copy()
+            // An empty one is a sequence without anything in it.
+            if below.subject.len() > 2 {
+                all.push!(names.Name(names.Directory, below.subject.copy()))
+            }
+            self.names -= all.len() * limits.len()
+            if self.names < 0 or not limits.lets(&all) { return Some(x509.Unfit) }
+        }
+        None
+    }
+}
+// How many may stand between a root and the one that is asked about.
+longest := 8

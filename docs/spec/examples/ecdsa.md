@@ -20,4 +20,13 @@ test "a signature as a certificate has it" {
     plain.len() == 64 and public.verifies(&message, &ecdsa.Signature256.from(&plain)?)
     ecdsa.PrivateKey256.from(key.bytes())? == key and key.str() == "PrivateKey"
 }
+test "a key from a file" {
+    // `pem.parse(&text)?[0].bytes` of one that begins with `BEGIN EC PRIVATE KEY`.
+    mut file: List(u8) = [0x30, 49, 2, 1, 1, 4, 32]
+    file.extend!(&List.repeat(u8(1), 32))
+    file.extend!(&[0xA0, 10, 6, 8, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 3, 1, 7])
+    ecdsa.PrivateKey256.from_der(&file)?.bytes() == &List.repeat(u8(1), 32)
+    // It says which curve it is for.
+    ecdsa.PrivateKey384.from_der(&file) is None
+}
 ```

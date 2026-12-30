@@ -90,6 +90,9 @@ These are the rules of libsodium. Signatures of an honest key hold by those of e
 
 `PrivateKey.from(&bytes)` takes the 32 bytes that RFC 8032 calls the private key. Some programs keep 64: these and the public key behind them.
 
+## Keys in files
+Programs like OpenSSL keep a private key as PEM, which [`pem.parse(&text)`](x509.md#stdcryptopem) turns into blocks. `from_der(&block.bytes)` of each `PrivateKey` in `ed25519`, `ed448`, `ecdsa`, `rsa` and `mldsa` reads one: PKCS #8, `BEGIN PRIVATE KEY`, and for `ecdsa` and `rsa` also the older `BEGIN EC PRIVATE KEY` and `BEGIN RSA PRIVATE KEY`. It gives `None` for a key of another kind or curve, for one with a password (`BEGIN ENCRYPTED PRIVATE KEY`), for a curve that is written out and not named, for the [sizes that `rsa` does not have](rsa.md), when a public key stands in the file that is not its own, and for whatever is no such file. The text and the blocks are not wiped.
+
 ## Signatures that a quantum computer does not forge
 ML-DSA is used like Ed25519, with larger keys and signatures:
 
@@ -140,9 +143,9 @@ A `Choice` is a yes or no that no `if` takes. It is made by comparing, and only 
 `wipe` reaches the value that it is given, and no copy. Registers, the stack, and the old memory of a list that grew keep theirs. What `std.crypto` makes of a secret in memory of its own is wiped before that is free again. The suite looks for it in all that a program has but its stack.
 
 ## Secrets and time
-What runs, and where it reads and writes, does not depend on a key, a secret or the bytes that are hashed. It does depend on how many bytes there are, and on whether a message was genuine, which `open` says. These are the exceptions, and none of them tells of the key: the matrix of ML-KEM and ML-DSA, whose seed is a part of the public key; how many attempts a signature of ML-DSA takes, and the hints and challenge in it; and which random bytes ML-DSA leaves out when it makes a key. SLH-DSA is not looked at: its secrets go nowhere but into SHA-2 and SHA-3, which are, and what else decides is in the signature. `verifies` works with what everybody knows, and is left out. The suite looks at that: it runs each function with several secrets under valgrind, compares every instruction and every address, and refuses a division on the way.
+What runs, and where it reads and writes, does not depend on a key, a secret or the bytes that are hashed. It does depend on how many bytes there are, on whether a message was genuine, which `open` says, and on whether bytes are a key at all. These are the exceptions, and none of them tells of the key: the matrix of ML-KEM and ML-DSA, whose seed is a part of the public key; how many attempts a signature of ML-DSA takes, and the hints and challenge in it; and which random bytes ML-DSA leaves out when it makes a key. SLH-DSA is not looked at: its secrets go nowhere but into SHA-2 and SHA-3, which are, and what else decides is in the signature. `verifies` works with what everybody knows, and is left out. The suite looks at that: it runs each function with several secrets under valgrind, compares every instruction and every address, and refuses a division on the way.
 
 That holds for the functions here, on Linux, on x86-64 and ARM, for the secrets that were tried. The programs for macOS and Windows are made by the same compiler and are not looked at. **Nobody looks at your program**: a secret that it compares with `==` as a list, branches on or uses as an index shows in its time.
 
 ## What is not here
-MD5, SHA-1, RSA and TLS. The first two are broken, and a format that still asks for SHA-1, as websockets do, needs a package. P-256 and its like are in [curves](curves.md).
+MD5, SHA-1 and TLS. The first two are broken, and a format that still asks for SHA-1, as websockets do, needs a package. P-256 and its like are in [curves](curves.md), and RSA is in [rsa](rsa.md).

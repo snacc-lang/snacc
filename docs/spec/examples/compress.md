@@ -30,4 +30,14 @@ test "zstandard" {
     twice.extend!(&text)
     compress.unpack(&both, compress.Zstd) == Ok(twice.copy())
 }
+test "a dictionary" {
+    shared := "content-type: text/html, content-length: ".bytes()
+    packer := compress.Packer.new(compress.Zstd, dictionary = &shared)
+    for size in [12, 3400] {
+        text := "content-length: {size}, content-type: text/html".bytes()
+        packed := packer.pack(&text)
+        packed.len() < 40
+        compress.unpack(&packed, compress.Zstd, dictionary = &shared) == Ok(text.copy())
+    }
+}
 ```

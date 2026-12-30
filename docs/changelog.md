@@ -6,7 +6,7 @@ The first version.
 - One executable of about 4.6 MB with the compiler, the library, the formatter, the test runner, the package commands and the language server in it. It compiles itself from its own sources.
 - Runs on and writes programs for `x86_64-linux` and `aarch64-linux`. `x86_64-windows` and `aarch64-macos` pass the suite on real machines in CI, `x86_64-macos` in Darling.
 - The language is in [spec](spec/README.md), and the [tour](tour.md) is the short way in.
-- `std.compress` for gzip, zlib, deflate and Zstandard, and `std.hash` with CRC-32, Adler-32, XXH64 and XXH3: [encoding](spec/encoding.md).
+- `std.compress` for gzip, zlib, deflate and Zstandard, with dictionaries and `compress.Packer` for many small texts, and `std.hash` with CRC-32, Adler-32, XXH64 and XXH3: [encoding](spec/encoding.md).
 - `std.binary` reads and writes integers in bytes, in either order.
 - `use std.(fs, maps.Map)` takes several modules, `old := use other.reader` gives one another name, and a type can be used alone: [modules](spec/modules.md).
 - `sys.signals` waits for signals: [process](spec/process.md).
@@ -15,9 +15,11 @@ The first version.
 - Every error, panic and check has a code that goes from the subject to the problem, as in `call.argument.missing`, and `snacc explain CODE` shows a program that gives it: [refusals](spec/refusals.md).
 - What the commands print is one design: errors as a frame with the source in color and places that can be clicked, tables as wide as the terminal, sizes and times with three digits, one line for what was done, and `-q` for results and problems only. `std.layout` has the tables for every program: [terminal](spec/terminal.md).
 - A function that a file adds to a type counts for interfaces, and the items of a list can differ where an `any` is wanted: [interfaces](spec/interfaces.md).
+- `snacc build --debug` writes what `gdb`, `lldb` and `perf` need to show lines, names and the way back to `main`, and `snacc debug assembly` shows machine code beside its source: [commands](commands.md).
 - `snacc debug size --why NAME` says who needs a function and what would go with it.
 - `snacc doc --html DIR` writes the documentation of the library or a package as a website.
 - `std.html` makes pages out of values: [html](spec/html.md).
+- `std.markdown` reads CommonMark 0.31.2 with the tables and strikethrough of GitHub: [markdown](spec/markdown.md).
 - `std.bench` measures functions and compares with an earlier run: [bench](spec/bench.md).
 - `testing.counterexample` tries a function with values by chance and gives the simplest one for which it fails: [tests](spec/testing.md).
 - `snacc util info` and `snacc package update --check`.

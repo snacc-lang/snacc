@@ -1,9 +1,11 @@
+use std.compress.chains
 use std.compress.deflate
 use std.compress.inflate
 use std.compress.reader
 use std.compress.writer
 use std.compress.zstd.frames
 use std.compress.zstd.packer
+use std.compress.zstd.parse
 use std.hash.adler32
 use std.hash.crc32
 use std.hex
@@ -11,36 +13,86 @@ use std.lists
 
 // DEFLATE, RFC 1951, alone or in zlib, RFC 1950, or gzip, RFC 1952. Zstandard, RFC 8878.
 
+none: List(u8) = []
 pub Format := Deflate | Zlib | Gzip | Zstd
-pub Error := Truncated | Invalid | WrongFormat(Format) | WrongChecksum | TooLarge(int) {
+pub Error :=
+        Truncated |
+        Invalid |
+        WrongFormat(Format) |
+        WrongChecksum |
+        WrongDictionary |
+        TooLarge(int) {
     pub str := (&self) -> str {
         self is {
             Truncated => "compressed data ends too early"
             Invalid => "invalid compressed data"
             WrongFormat(format) => "not {format} data"
             WrongChecksum => "checksum does not match"
+            WrongDictionary => "packed with another dictionary"
             TooLarge(most) => "more than {most} bytes when unpacked"
         }
     }
 }
 // `tries`: how many earlier places are searched for each match. More is smaller and slower.
-pub pack := (bytes: &List(u8), format: Format = Gzip, tries: int = 64) -> List(u8) {
-    format == Zstd => packer.all(bytes, tries)
+// `dictionary`: bytes that who unpacks has too. What stands there costs next to nothing, so small
+// data like that gets much smaller. The likeliest belong at its end.
+pub pack := (
+    bytes: &List(u8)
+    format: Format = Gzip
+    tries: int = 64
+    dictionary: &List(u8) = &none
+) -> List(u8) {
+    Packer.new(format, tries, dictionary).pack(bytes)
+}
+// Prepares the dictionary once, for many small pieces of data.
+pub Packer := priv (
+    format: Format
+    tries: int
+    dictionary: List(u8)
+    // Where what starts in the dictionary, for Zstandard.
+    seen: chains.Chains
+) {
+    pub new := (
+        format: Format = Gzip
+        tries: int = 64
+        dictionary: &List(u8) = &none
+    ) -> Packer {
+        size := dictionary.len()
+        if size > 0 { refuse_gzip(format) }
+        mut seen := parse.empty({ format == Zstd => size, 0 })
+        if format == Zstd { parse.enter(dictionary, 0, size, &mut seen) }
+        Packer(format, tries, dictionary.copy(), seen)
+    }
+    pub pack := (&self, bytes: &List(u8)) -> List(u8) {
+        from := self.dictionary.len()
+        from == 0 => self.packed(bytes, 0)
+        mut whole: List(u8) = []
+        whole.reserve!(from + bytes.len())
+        whole.extend!(&self.dictionary)
+        whole.extend!(bytes)
+        self.packed(&whole, from)
+    }
+    packed := (&self, bytes: &List(u8), from: int) -> List(u8) {
+        self.format == Zstd => packer.all(bytes, from, &self.seen, self.tries)
+        framed(bytes, from, self.format, self.tries)
+    }
+}
+framed := (bytes: &List(u8), from: int, format: Format, tries: int) -> List(u8) {
     mut to := writer.Writer()
     format is {
         Deflate | Zstd => ()
         // A window of 32 KB and the usual effort.
-        Zlib => { to.write!(0x9C78, 16) }
+        Zlib => {
+            to.write!({ from > 0 => 0xBB78, 0x9C78 }, 16)
+            if from > 0 { sum(&mut to, bytes, 0, from) }
+        }
         // No name, no time, no system.
         Gzip => { to.write!(0x88B1F, 32), to.write!(0, 32), to.write!(0xFF00, 16) }
     }
-    deflate.pack(&mut to, bytes, tries)
+    deflate.pack(&mut to, bytes, from, tries)
     format is {
         Deflate | Zstd => ()
-        Zlib => {
-            sum := int(adler32.of(bytes))
-            for i in 0..4 { to.write!(bits.shr(sum, 24 - i * 8) % 256, 8) }
-        }
+        Zlib => { sum(&mut to, bytes, from, bytes.len()) }
         Gzip => {
             to.write!(int(crc32.of(bytes)), 32)
             to.write!(bytes.len() % 0x100000000, 32)
@@ -48,36 +100,48 @@ pub pack := (bytes: &List(u8), format: Format = Gzip, tries: int = 64) -> List(u
     }
     replace(&mut to.out, [])
 }
-// `most`: refuses larger results, since a few bytes can stand for gigabytes.
+// The sum of zlib, the highest byte first.
+sum := (to: &mut writer.Writer, bytes: &List(u8), from: int, end: int) {
+    sum := int(adler32.of(&bytes.slice(from, end)))
+    for i in 0..4 { to.write!(bits.shr(sum, 24 - i * 8) % 256, 8) }
+}
+refuse_gzip := (format: Format) { if format == Gzip { panic("gzip has no dictionaries") } }
+// `most`: refuses larger results, since a few bytes can stand for gigabytes. `dictionary`: the one
+// that it was packed with.
 pub unpack := (
     bytes: &List(u8)
     format: Format = Gzip
     most: int = 1024 * 1024 * 1024
+    dictionary: &List(u8) = &none
 ) -> Result(List(u8), Error) {
-    format == Zstd => frames.all(bytes, most)
+    if dictionary.len() > 0 { refuse_gzip(format) }
+    format == Zstd => frames.all(bytes, most, dictionary)
     mut into := inflate.Inflater(reader.Reader(bytes, 0), most)
     format is {
         Zstd => ()
-        Deflate => { finish_inflate(&mut into)? }
+        Deflate => { finish_inflate(&mut into, dictionary)? }
         Zlib => {
             head := number(&mut into.from, 2)?
             method := head % 256
-            // A preset dictionary is agreed on elsewhere, so nobody can read that here.
             if method % 16 != 8 or method / 16 > 7 or (method * 256 + head / 256) % 31 != 0 {
                 return Err(WrongFormat(format))
             }
-            if bits.and(head, 0x2000) != 0 { return Err(Invalid) }
-            finish_inflate(&mut into)?
-            mut sum := 0
-            for _ in 0..4 { sum = sum * 256 + number(&mut into.from, 1)? }
-            if sum != int(adler32.of(&into.out)) { return Err(WrongChecksum) }
+            // It names the dictionary by its sum.
+            named := bits.and(head, 0x2000) != 0
+            if named and read_sum(&mut into.from)? != int(adler32.of(dictionary)) {
+                return Err(WrongDictionary)
+            }
+            finish_inflate(&mut into, { named => dictionary, &none })?
+            if read_sum(&mut into.from)? != int(adler32.of(&into.out)) {
+                return Err(WrongChecksum)
+            }
         }
         Gzip => {
             // Several one after the other are one, as `cat a.gz b.gz` makes them.
             while {
                 header(&mut into.from)?
                 before := into.out.len()
-                finish_inflate(&mut into)?
+                finish_inflate(&mut into, &[])?
                 own := crc32.of_slice(&into.out, before, into.out.len())
                 if number(&mut into.from, 4)? != int(own)
                         or number(&mut into.from, 4)? != (into.out.len() - before) % 0x100000000 {
@@ -90,8 +154,16 @@ pub unpack := (
     into.from.at < bytes.len() => Err(Invalid)
     Ok(replace(&mut into.out, []))
 }
-finish_inflate := (into: &mut inflate.Inflater) -> Result((), Error) {
+read_sum := (from: &mut reader.Reader) -> Result(int, Error) {
+    mut sum := 0
+    for _ in 0..4 { sum = sum * 256 + number(from, 1)? }
+    Ok(sum)
+}
+finish_inflate := (into: &mut inflate.Inflater, dictionary: &List(u8)) -> Result((), Error) {
+    size := dictionary.len()
+    if size > 0 { into.out = dictionary.copy(), into.most += size }
     into.all!()
+    if size > 0 { into.out = into.out.slice(size, into.out.len()), into.most -= size }
     into.from.wrong is {
         None => Ok(())
         Some(reader.Ends) => Err(Truncated)
@@ -189,8 +261,7 @@ test "what is refused" {
     unpack(&more) == Err(Truncated)
     more.extend!(&"hello".bytes())
     unpack(&more) == Err(Invalid)
-    // The window needs a dictionary that nobody can give.
-    unpack(&unhex("78f900000001"), Zlib) == Err(Invalid)
+    unpack(&unhex("78f900000002"), Zlib) == Err(WrongDictionary)
     for format in [Deflate, Zlib, Gzip, Zstd] {
         unpack(&pack(&"aaaa".bytes(), format), format, most = -1) == Err(TooLarge(-1))
     }
@@ -213,6 +284,57 @@ test "nothing that is broken stops the program" {
     wrong == 0
 }
 
+shared := "content-type: text/html, content-length: "
+test "there and back with a dictionary" {
+    text := "content-length: 12, content-type: text/html".bytes()
+    // One that is longer than a window of Deflate, and a content that is.
+    mut long: List(u8) = []
+    for i in 0..9000 { long.push_str!("{i * i} ") }
+    mut much := text.copy()
+    for i in 0..9000 { much.push_str!("{i * i * i} ") }
+    much.extend!(&text)
+    for before in [shared.bytes(), long] {
+        for format in [Deflate, Zlib, Zstd] {
+            for one in [text.copy(), much.copy(), before.copy(), []] {
+                packed := pack(&one, format, dictionary = &before)
+                unpack(&packed, format, dictionary = &before) == Ok(one.copy())
+                unpack(&packed, format, most = one.len(), dictionary = &before) is Ok(_)
+                if one.len() > 0 {
+                    small := unpack(&packed, format, most = one.len() - 1, dictionary = &before)
+                    small == Err(TooLarge(one.len() - 1))
+                }
+            }
+            pack(&before, format, dictionary = &before).len() < before.len() / 2
+        }
+    }
+    // Each frame starts with the dictionary again.
+    one := pack(&text, Zstd, dictionary = &shared.bytes())
+    mut both := one.copy()
+    both.extend!(&one)
+    mut twice := text.copy()
+    twice.extend!(&text)
+    unpack(&both, Zstd, dictionary = &shared.bytes()) == Ok(twice.copy())
+}
+test "what others wrote with a dictionary" {
+    text := "content-length: 12, content-type: text/html".bytes()
+    zlib := unhex("78f948dd0f3e43e71b1a21d4a069060056f40fa1")
+    unpack(&zlib, Zlib, dictionary = &shared.bytes()) == Ok(text.copy())
+    deflate := unhex("43e71b1a21d4a0690600")
+    unpack(&deflate, Deflate, dictionary = &shared.bytes()) == Ok(text.copy())
+    zstd := unhex("28b52ffd242b7d0000306331322c20630200405074bac9068f47bf9a")
+    unpack(&zstd, Zstd, dictionary = &shared.bytes()) == Ok(text.copy())
+}
+test "the wrong dictionary" {
+    text := shared.bytes()
+    other := "something else that is longer than the first one".bytes()
+    packed := pack(&text, Zlib, dictionary = &text)
+    unpack(&packed, Zlib) == Err(WrongDictionary)
+    unpack(&packed, Zlib, dictionary = &other) == Err(WrongDictionary)
+    // Zstandard finds it by the sum of the content.
+    frame := pack(&text, Zstd, dictionary = &text)
+    unpack(&frame, Zstd) == Err(Invalid)
+    unpack(&frame, Zstd, dictionary = &other) == Err(WrongChecksum)
+}
 test "what zstd wrote" {
     // Raw, then repeated, then compressed with the literals as they are, and no size in front.
     gives("28b52ffd0458190000666f7293f3d268", Zstd, "for")
@@ -300,7 +422,7 @@ test "what is refused of Zstandard" {
     unpack(&far, Zstd, most = 100) == Err(TooLarge(100))
     unpack(&far, Zstd, most = 131_100) == Err(TooLarge(131_100))
     // A dictionary, a reserved bit, and a size that no frame has.
-    unpack(&unhex("28b52ffd210100010000"), Zstd) == Err(Invalid)
+    unpack(&unhex("28b52ffd210100010000"), Zstd) == Err(WrongDictionary)
     unpack(&unhex("28b52ffd2800010000"), Zstd) == Err(Invalid)
     unpack(&unhex("28b52ffde0ffffffffffffffff010000"), Zstd) == Err(Invalid)
     unpack(&unhex("28b52ffde00000000000000080010000"), Zstd) is Err(TooLarge(_))

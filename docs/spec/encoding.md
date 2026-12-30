@@ -22,6 +22,8 @@ The low byte comes first. With `binary.Big` as the last argument the high byte d
 ## std.compress
 `compress.pack(&bytes)` gives a gzip file, and `compress.unpack(&bytes)` a `Result(List(u8), Error)`. The second argument is another `Format`: `Zlib`, `Deflate` for the data alone, as in a zip file, or `Zstd`, Zstandard, which is smaller and unpacks faster.
 
+Many small texts that are like each other get much smaller with a `dictionary`: bytes that both sides have, with the likeliest at the end. It can be any text, as with `zstd -D`. `compress.Packer.new(compress.Zstd, dictionary = &shared)` prepares it once, and `packer.pack(&bytes)` packs each. `compress.unpack(&packed, compress.Zstd, dictionary = &shared)` needs the same one: without it there is `WrongDictionary`, or for Zstandard the wrong checksum. Gzip has none.
+
 - `pack(&bytes, tries = 64)` looks at so many earlier places for each match. More takes longer and gets smaller.
 - `unpack(&bytes, most = 1024 * 1024 * 1024)` refuses what gets larger, since a few bytes can stand for gigabytes.
 - An `Error` is `Truncated`, `Invalid`, `WrongFormat(format)`, `WrongChecksum` or `TooLarge(most)`.

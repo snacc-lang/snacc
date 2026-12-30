@@ -1,0 +1,120 @@
+pub(std)
+
+use std.c
+use std.crypto.x509
+use std.date
+use std.lists
+use std.os.calls
+use std.pointers
+use std.time
+
+// What macOS says about a chain of certificates.
+pub judges := True
+
+security := c.Library("/System/Library/Frameworks/Security.framework/Versions/A/Security")
+foundation := c.Library(
+    "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation"
+)
+@foundation.named("CFDataCreate")
+new_data: (allocator: int, bytes: int, count: int) -> int
+@foundation.named("CFStringCreateWithBytes")
+new_text: (allocator: int, bytes: int, count: int, encoding: u32, marked: u8) -> int
+@foundation.named("CFDateCreate")
+new_date: (allocator: int, seconds: f64) -> int
+@foundation.named("CFArrayCreate")
+new_array: (allocator: int, items: int, count: int, calls: int) -> int
+@foundation.named("CFErrorGetCode")
+code: (error: int) -> int
+@foundation.named("CFRelease")
+release: (object: int) -> ()
+@security.named("SecCertificateCreateWithData")
+new_certificate: (allocator: int, bytes: int) -> int
+@security.named("SecPolicyCreateSSL")
+new_policy: (server: u8, name: int) -> int
+@security.named("SecTrustCreateWithCertificates")
+new_trust: (certificates: int, policies: int, out: int) -> i32
+@security.named("SecTrustSetVerifyDate")
+set_date: (trust: int, at: int) -> i32
+@security.named("SecTrustSetNetworkFetchAllowed")
+set_fetch: (trust: int, yes: u8) -> i32
+@security.named("SecTrustEvaluateWithError")
+evaluate: (trust: int, error: int) -> u8
+
+// The first is the one that is asked about. With a name it is one of a server.
+pub judge := (
+    chain: &List(List(u8))
+    name: &Option(str)
+    at: &date.Date
+) -> Result((), x509.Refusal) {
+    mut kept := Kept([])
+    mut all: List(int) = []
+    for (i, bytes) in chain.enumerate() {
+        content := kept.keep!(new_data(0, pointers.address(bytes), bytes.len()))
+        one := kept.keep!({ content == 0 => 0, new_certificate(0, content) })
+        // One that the system cannot read is one that does not help.
+        if one != 0 { all.push!(one) } else if i == 0 { return Err(x509.Unreadable) }
+    }
+    host := name is {
+        // kCFStringEncodingUTF8.
+        Some(it) => {
+            text := it.bytes()
+            kept.keep!(new_text(0, pointers.address(&text), text.len(), 0x0800_0100, 0))
+        }
+        None => 0
+    }
+    name is Some(_) and host == 0 => Err(x509.WrongName)
+    policy := kept.keep!(new_policy({ name is Some(_) => 1, 0 }, host))
+    policy == 0 => Err(x509.Untrusted)
+    certificates := kept.keep!(array(&all))
+    policies := kept.keep!(array(&[policy]))
+    mut second := at.copy()
+    second.nanosecond = 0
+    Some(now) := second.unix() else => return Err(x509.Untrusted)
+    // Its seconds are counted from 2001.
+    moment := kept.keep!(new_date(0, f64(now / time.second - 978_307_200)))
+    certificates == 0 or policies == 0 or moment == 0 => Err(x509.Untrusted)
+    out: Array(int, 1) = [0]
+    new_trust(certificates, policies, raw.address(&out)) != 0 => Err(x509.Untrusted)
+    trust := kept.keep!(out[0])
+    set_date(trust, moment) != 0 or set_fetch(trust, 0) != 0 => Err(x509.Untrusted)
+    error: Array(int, 1) = [0]
+    evaluate(trust, raw.address(&error)) != 0 => Ok(())
+    kept.keep!(error[0]) == 0 => Err(x509.Untrusted)
+    Err(refusal(code(error[0])))
+}
+// The names are those of `SecBase.h`.
+refusal := (code: int) -> x509.Refusal {
+    code is {
+        // errSecCertificateExpired, errSecCertificateNotValidYet and errSecHostNameMismatch.
+        -67_818 => x509.Expired
+        -67_819 => x509.NotYet
+        -67_602 => x509.WrongName
+        // errSecInvalidSignature.
+        -67_688 => x509.BadSignature
+        // An extension, a purpose, a length, a name or a time that is not allowed.
+        -67_603 | -67_604 | -67_605 | -67_608 | -67_609 | -67_611 | -67_899 | -67_900 | -67_901 =>
+            x509.Unfit
+        _ => x509.Untrusted
+    }
+}
+// An array that keeps what is in it. The functions for that are a value, and not a function that
+// could be called, so they are asked for by name.
+array := (all: &List(int)) -> int {
+    name := pointers.cstr("kCFTypeArrayCallBacks") is { Ok(it) => it, Err(_) => return 0 }
+    // RTLD_DEFAULT.
+    kinds := calls.ask(
+        raw.imported("/usr/lib/libSystem.B.dylib", "dlsym")
+        -2
+        pointers.address(&name)
+    )
+    kinds == 0 => 0
+    new_array(0, pointers.address(all), all.len(), kinds)
+}
+// Objects that are let go of at the end, the last one first.
+Kept := (all: List(int)) {
+    keep! := (&mut self, object: int) -> int {
+        if object != 0 { self.all.push!(object) }
+        object
+    }
+    drop! := (&mut self) { while self.all.pop!() is Some(one) { release(one) } }
+}

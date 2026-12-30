@@ -3,16 +3,21 @@ pub(std)
 use std.lists
 use std.numbers
 
-// A list of plain records in units of 16 bits. Each is how much a word differs from that of the
-// item before, which is little for positions and numbers in order. First comes how many units
-// follow, and after those how many more words do not differ, or `wide` and four units: one that
-// needs more, the lowest first.
-wide := -1
-fewest := 5
-most := 0x7FFF
+// A list of plain records, by how much each word differs from that of the item before, which is
+// little for positions and numbers in order. It is made of runs: how many units follow, the units,
+// and after those how many more words do not differ, or `wide` and the eight bytes of one that
+// needs more, the lowest first. Units come in blocks of up to `lanes`: a mask, a byte of each, and
+// for those in the mask how many times 256 more they are.
+wide := 0xFF
+lanes := 8
+// How many words of a run are the same at least. Fewer cost less as units.
+fewest := 4
+most := 0xFE
+low := -0x7F80
+high := 0x7F7F
 
 // `first` are the words of the first item.
-pub Packed(T) := priv (first: List(int), units: List(i16), count: int) {
+pub Packed(T) := priv (first: List(int), units: List(i8), count: int) {
     pub of := (items: &List(T)) -> Packed(T) {
         size := raw.size_of(items)
         if size % 8 != 0 { panic("{T.name} is packed already") }
@@ -31,7 +36,7 @@ pub Packed(T) := priv (first: List(int), units: List(i16), count: int) {
     pub len := (&self) -> int { self.count }
     pub list := (&self) -> List(T) {
         mut out: List(T) = []
-        out.reserve!(self.count)
+        out.reserve!(self.count + lanes)
         size := raw.size_of(&out)
         to := raw.word(raw.address(&out))
         for i in 0..self.first.len() { raw.put(to + i * 8, self.first[i]) }
@@ -40,48 +45,80 @@ pub Packed(T) := priv (first: List(int), units: List(i16), count: int) {
         out
     }
 }
-widen := (units: &List(i16), start: int, size: int) {
+// Only `units` made these, so they are walked by address. A whole block may be read and written
+// where fewer units are left: `slack` and `units` leave room for that, and what comes next writes
+// there again.
+widen := (units: &List(i8), start: int, size: int) {
     mut to := start
-    mut at := 0
-    while at < units.len() {
-        end := at + 1 + int(units[at])
+    mut at := raw.word(raw.address(units))
+    end := at + units.len() - lanes
+    while at < end {
+        mut left := int(raw.byte(at))
         at += 1
-        // Those of an item have to be there before they are read again.
-        while size >= 64 and at + 8 <= end {
-            some: Simd(i16, 8) = Simd.load(units, at)
-            more: Array(int, 8) = raw.lanes_cast(some.lanes)
-            above: Array(int, 8) = raw.read(raw.point(to - size))
-            raw.back(to, raw.lanes_add(above, more))
-            to += 64
-            at += 8
+        while left > 0 {
+            count := numbers.min(left, lanes)
+            mut mask := int(raw.byte(at))
+            at += 1
+            mut more := at + count
+            // The high bytes, each at the place of its unit.
+            mut above := 0
+            while mask != 0 {
+                above = bits.or(above, bits.shl(int(raw.byte(more)), int(lowest[mask])))
+                more += 1
+                mask = bits.and(mask, mask - 1)
+            }
+            // Those of an item have to be there before they are read again.
+            if size >= lanes * 8 {
+                near: Array(i8, 8) = raw.read(raw.point(at))
+                far: Array(i8, 8) = raw.read(raw.point(raw.address(&above)))
+                by := wider(near) +% wider(far).shl(8)
+                before: Array(int, 8) = raw.read(raw.point(to - size))
+                raw.back(to, raw.lanes_add(before, raw.lanes_cast(by.lanes)))
+            } else {
+                for i in 0..count {
+                    by := int(i8.truncate(int(raw.byte(at + i)))) + int(i8.truncate(above)) * 256
+                    above = bits.shr(above, 8)
+                    raw.put(to + i * 8, raw.word(to + i * 8 - size) +% by)
+                }
+            }
+            at = more
+            to += count * 8
+            left -= count
         }
-        while at < end { raw.put(to, raw.word(to - size) +% int(units[at])), to += 8, at += 1 }
-        count := int(units[end])
+        count := int(raw.byte(at))
         at += 1
         if count == wide {
-            mut by := 0
-            for i in 0..4 {
-                by = bits.or(by, bits.shl(bits.and(int(units[at + i]), 0xFFFF), i * 16))
-            }
-            raw.put(to, raw.word(to - size) +% by)
+            raw.put(to, raw.word(to - size) +% raw.word(at))
             to += 8
-            at += 4
+            at += 8
         } else {
             to = repeat(to, size, count * 8)
         }
     }
 }
+wider := (some: Array(i8, 8)) -> Simd(i16, 8) { Simd(raw.lanes_cast(some)) }
+// How far from the lowest bit the byte stands that belongs to the first bit of a mask.
+lowest := {
+    mut out: List(u8) = [0]
+    for mask in 1..256 {
+        mut at := 0
+        while bits.and(mask, bits.shl(1, at)) == 0 { at += 1 }
+        out.push!(u8(at * 8))
+    }
+    out
+}
 // Goes on with the item before, for so many bytes.
 repeat := (start: int, size: int, count: int) -> int {
+    end := start + count
     mut to := start
-    mut held := size
-    while to < start + count {
-        some := numbers.min(held, start + count - to)
-        raw.copy(start - size, to, some)
-        to += some
-        held += some
+    // Four at once, where those are there already. What is too much is written again.
+    while size >= 32 and to < end {
+        above: Array(int, 4) = raw.read(raw.point(to - size))
+        raw.back(to, above)
+        to += 32
     }
-    to
+    while to < end { raw.put(to, raw.word(to - size)), to += 8 }
+    end
 }
 // Puts each part where it stands in memory. What no part fills stays as it is.
 spread(T) := (value: &T, from: int, words: &mut List(int)) {
@@ -100,34 +137,55 @@ spread(T) := (value: &T, from: int, words: &mut List(int)) {
         number += 1
     }
 }
-units := (words: &List(int), size: int) -> List(i16) {
-    mut out: List(i16) = []
+units := (words: &List(int), size: int) -> List(i8) {
+    mut out: List(i8) = []
     differs := (i: int) -> int { words[i] -% words[i - size] }
+    same := (from: int) -> int {
+        mut i := from
+        while i < words.len() and i - from < most and differs(i) == 0 { i += 1 }
+        i - from
+    }
     mut i := size
     while i < words.len() {
-        head := out.len()
-        out.push!(0)
-        mut same := 0
-        while i < words.len() and out.len() - head <= most {
-            same = 0
-            while i + same < words.len() and same < most and differs(i + same) == 0 { same += 1 }
+        mut run: List(int) = []
+        while i < words.len() and run.len() < wide {
             by := differs(i)
-            if same >= fewest or by < int(i16.min()) or by > int(i16.max()) { break }
-            out.push!(i16(by))
+            if by < low or by > high or (by == 0 and same(i) >= fewest) { break }
+            run.push!(by)
             i += 1
-            same = 0
         }
-        out[head] = i16(out.len() - head - 1)
-        if same > 0 or i == words.len() or out.len() - head > most {
-            out.push!(i16(same))
-            i += same
+        out.push!(i8.truncate(run.len()))
+        blocks(&run, &mut out)
+        count := { i < words.len() => same(i), 0 }
+        if count > 0 or i == words.len() or run.len() == wide {
+            out.push!(i8.truncate(count))
+            i += count
             continue
         }
-        out.push!(i16(wide))
-        for k in 0..4 { out.push!(i16.truncate(bits.shr(differs(i), k * 16))) }
+        out.push!(i8.truncate(wide))
+        for k in 0..8 { out.push!(i8.truncate(bits.shr(differs(i), k * 8))) }
         i += 1
     }
+    // Room behind the last ones.
+    for _ in 0..lanes { out.push!(0) }
     out
+}
+blocks := (run: &List(int), out: &mut List(i8)) {
+    mut from := 0
+    while from < run.len() {
+        to := numbers.min(from + lanes, run.len())
+        mut mask := 0
+        for i in from..to {
+            if int(i8.truncate(run[i])) != run[i] { mask += bits.shl(1, i - from) }
+        }
+        out.push!(i8.truncate(mask))
+        for i in from..to { out.push!(i8.truncate(run[i])) }
+        for i in from..to {
+            left := run[i] - int(i8.truncate(run[i]))
+            if left != 0 { out.push!(i8(left / 256)) }
+        }
+        from = to
+    }
 }
 
 Row := (kind: Kind, a: int, b: int, c: int, d: int, e: u8, f: int, g: int)
@@ -141,6 +199,15 @@ test "what is packed comes back" {
         Left(-32_768)
         Left(-32_767)
         Left(32_767)
+        Left(low)
+        Left(0)
+        Left(high)
+        Left(0)
+        Left(high + 1)
+        Left(0)
+        Left(-128)
+        Left(0)
+        Left(128)
         Right((a = 64, b = True))
         Middle
     ]
@@ -149,7 +216,7 @@ test "what is packed comes back" {
     Packed.of(&none).list() == none
     numbers := List.repeat(-1, 100_000)
     many := Packed.of(&numbers)
-    many.list() == numbers and many.units.len() < 20
+    many.list() == numbers and many.units.len() < 1_000
 }
 Long := Full(a: int, b: int, c: int, d: int, e: int, f: int) | Empty
 test "what a variant does not fill takes no room" {
@@ -158,7 +225,7 @@ test "what a variant does not fill takes no room" {
     packed := Packed.of(&all)
     packed.list() == all
     // Only which variant it is differs.
-    packed.units.len() < 4 * all.len()
+    packed.units.len() < 5 * all.len()
 }
 test "long items are packed too" {
     mut all: List(Row) = []
