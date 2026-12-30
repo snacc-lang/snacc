@@ -1,0 +1,172 @@
+use std._os
+use std._os.calls
+use std._os.confined
+use std._os.files
+use std._os.separators
+use std._os.wide
+use std._pointers
+use std.io
+use std.lists
+use std.strings
+
+// Child processes of Windows.
+
+// Spawn parameters. A program that stands in a file which is `kept` open needs nothing more here.
+Spawn := (args: List(str), around: int, streams: List(int), dir: Option(_os.Handle), memory: Option(int), confined: bool, kept: Option(int), without: List(str), env: List((name: str, value: str)))
+
+// Whether two bytes are the same in the name of a variable.
+same := (a: int, b: int) -> bool { _small(a) == _small(b) }
+_small := (c: int) -> int { c >= 'A' and c <= 'Z' => c + 32, c }
+
+// One string that the program cuts into its arguments again: a quote has a backslash in front, and so has each backslash before a quote.
+quoted := (args: &List(str)) -> Result(str, io.Kind) {
+    // The name ends at the next quote, whatever stands before it.
+    if args[0].has("\"") { return Err(io.BadPath) }
+    var out := "\"{args[0]}\"".bytes()
+    for arg in args.slice(1, args.len()) {
+        out.push!(' ')
+        wants := arg == "" or arg.has(" ") or arg.has("\t")
+        if wants { out.push!('"') }
+        var slashes := 0
+        for c in arg {
+            if c == '"' { for _ in 0..slashes + 1 { out.push!('\\') } }
+            slashes = { c == '\\' => slashes + 1, 0 }
+            out.push!(c)
+        }
+        if wants { for _ in 0..slashes { out.push!('\\') }, out.push!('"') }
+    }
+    Ok(str.from(&out))
+}
+// All variables one after the other, with an empty one at the end.
+_variables := (with: &Spawn) -> Result(List(u8), io.Kind) {
+    var gone := with.without.map((name) { wide.fold(name) })
+    for one in &with.env {
+        if one.name == "" or one.name.has("=") { return Err(io.BadPath) }
+        gone.push!(wide.fold(one.name))
+    }
+    var out: List(u8) = []
+    var at := with.around
+    while raw.word(at) != 0 {
+        one := _pointers.str_at(raw.word(at))
+        if not gone.has(&wide.fold(one.split("=")[0])) { out.extend!(&wide.print(one)?) }
+        at += 8
+    }
+    for one in &with.env { out.extend!(&wide.print("{one.name}={one.value}")?) }
+    // Two, for when there is none at all.
+    out.extend!(&[0, 0, 0, 0])
+    Ok(out)
+}
+// Where a directory is, for whoever takes only a path.
+_place := (dir: &_os.Handle) -> Result(str, io.Kind) {
+    Some(path) := wide.filled((size, at) { calls.half(calls.ask(raw.imported("kernel32.dll", "GetFinalPathNameByHandleW"), dir.number, at, size, 0)) }) else => return Err(calls.last())
+    // A process cannot stand in a path of the other form.
+    path.starts_with("\\\\?\\UNC\\") => Ok("\\\\{path.slice(8, path.len())}")
+    Ok(path.strip_prefix("\\\\?\\").or(path))
+}
+// Another handle of the same, for this process, or for a child too.
+_copied := (handle: int, passes: bool) -> Result(_os.Handle, io.Kind) {
+    room: Array(int, 1) = [0]
+    // DUPLICATE_SAME_ACCESS.
+    calls.check(calls.ask(raw.imported("kernel32.dll", "DuplicateHandle"), -1, handle, -1, raw.address(&room), 0, { passes => 1, 0 }, 2))?
+    Ok(_os.Handle(room[0]))
+}
+// What ends the child when this process does, however that ends, and holds its memory to a limit. What the child starts is not in it.
+_job := (memory: &Option(int), confined: bool) -> Result(_os.Handle, io.Kind) {
+    job := calls.ask(raw.imported("kernel32.dll", "CreateJobObjectW"))
+    if job == 0 { return Err(calls.last()) }
+    held := _os.Handle(job)
+    // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, then either SILENT_BREAKAWAY_OK or ACTIVE_PROCESS, and PROCESS_MEMORY.
+    _limit(job, 0x2000 + { confined => 8, 0x1000 } + { memory is Some(_) => 0x100, 0 }, memory.or(0))?
+    Ok(held)
+}
+// JOBOBJECT_EXTENDED_LIMIT_INFORMATION: the flags in its third word, how many processes in its sixth, and the memory of a process in its 15th.
+_limit := (job: int, flags: int, memory: int) -> Result((), io.Kind) {
+    var room: Array(int, 18) = Array.repeat(0)
+    room[2] = flags
+    room[5] = 1
+    room[14] = memory
+    calls.check(calls.ask(raw.imported("kernel32.dll", "SetInformationJobObject"), job, 9, raw.address(&room), 144))
+}
+
+// The handle of the process, and that of its job in the upper half.
+spawn := (path: &str, with: &Spawn) -> Result(int, io.Kind) {
+    // Windows would look from where this program stands.
+    place := &with.dir is { Some(one) => _place(one)?, None => "" }
+    near := { place != "" and separators.root(path) == 0 => "{place}/{path}", path.copy() }
+    program := { files.is_file("{near}.exe") => "{near}.exe", near }
+    folded := wide.fold(program)
+    // `cmd` would read their arguments in a way of its own.
+    if folded.ends_with(".bat") or folded.ends_with(".cmd") { return Err(io.NotExec) }
+    name := wide.print(program.replace("/", "\\"))?
+    line := wide.print(quoted(&with.args)?)?
+    variables := _variables(with)?
+    dir := { place == "" => [], wide.print(place)? }
+    // Only these go to the child, so that no other thread passes one on by accident.
+    var held: List(_os.Handle) = []
+    var streams: List(int) = []
+    for i in 0..3 {
+        handle := _os.real({ i < with.streams.len() => with.streams[i], i })
+        if _os.is_missing(handle) { streams.push!(0), continue }
+        one := _copied(handle, True)?
+        streams.push!(one.number)
+        held.push!(one)
+    }
+    passed := streams.filter((one) { one != 0 })
+    size: Array(int, 1) = [0]
+    _ = calls.ask(raw.imported("kernel32.dll", "InitializeProcThreadAttributeList"), 0, 1, 0, raw.address(&size))
+    attributes := List.repeat(0, size[0] / 8 + 1)
+    calls.check(calls.ask(raw.imported("kernel32.dll", "InitializeProcThreadAttributeList"), _pointers.address(&attributes), 1, 0, raw.address(&size)))?
+    // PROC_THREAD_ATTRIBUTE_HANDLE_LIST.
+    if passed.len() > 0 { calls.check(calls.ask(raw.imported("kernel32.dll", "UpdateProcThreadAttribute"), _pointers.address(&attributes), 0, 0x20002, _pointers.address(&passed), passed.len() * 8, 0, 0))? }
+    // STARTUPINFOEXW: its size, STARTF_USESTDHANDLES, the streams, and the list.
+    var start: Array(int, 14) = Array.repeat(0)
+    start[0] = 112
+    start[7] = bits.shl(0x100, 32)
+    for i in 0..3 { start[10 + i] = streams[i] }
+    start[13] = _pointers.address(&attributes)
+    made: Array(int, 3) = [0, 0, 0]
+    job := _job(&with.memory, with.confined)?
+    tokens := { with.confined => Some(confined.tokens()?), None }
+    place_at := { dir.len() > 0 => _pointers.address(&dir), 0 }
+    // CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT and EXTENDED_STARTUPINFO_PRESENT. A confined one has DETACHED_PROCESS too, since it may not ask for a console.
+    calls.check(&tokens is {
+        Some(one) => calls.ask(
+            raw.imported("advapi32.dll", "CreateProcessAsUserW"), one.token.number, _pointers.address(&name), _pointers.address(&line), 0, 0, 1, 0x8040C
+            _pointers.address(&variables), place_at, raw.address(&start), raw.address(&made)
+        )
+        None => calls.ask(
+            raw.imported("kernel32.dll", "CreateProcessW"), _pointers.address(&name), _pointers.address(&line), 0, 0, 1, 0x80404
+            _pointers.address(&variables), place_at, raw.address(&start), raw.address(&made)
+        )
+    })?
+    (process, thread) := (_os.Handle(made[0]), _os.Handle(made[1]))
+    // Nothing of it runs before it is in the job, and before its first thread has the token that it begins with.
+    begins := &tokens is { Some(one) => calls.ask(raw.imported("advapi32.dll", "SetThreadToken"), raw.address(&made) + 8, one.first.number), None => 1 }
+    if calls.check({ calls.done(begins) => calls.ask(raw.imported("kernel32.dll", "AssignProcessToJobObject"), job.number, process.number), 0 }) is Err(why) {
+        _end(process.number, 1)
+        return Err(why)
+    }
+    _ = calls.ask(raw.imported("kernel32.dll", "ResumeThread"), thread.number)
+    // These two stay open until somebody waits for the child.
+    (own_process, own_job) := (_copied(process.number, False)?, _copied(job.number, False)?)
+    out := bits.or(own_process.number, bits.shl(own_job.number, 32))
+    raw.put(raw.address(&own_process), 0)
+    raw.put(raw.address(&own_job), 0)
+    Ok(out)
+}
+_end := (process: int, code: int) { _ = calls.ask(raw.imported("kernel32.dll", "TerminateProcess"), process, code) }
+// Kill and reap. The code is that of a program that SIGKILL ended.
+kill := (child: int) -> Result(int, io.Kind) { _end(calls.half(child), 137), _os.wait(child) }
+// Windows can only end a program.
+signal := (child: int, number: int) -> Result((), io.Kind) {
+    number != 9 and number != 15 => Err(io.Unsupported)
+    _end(calls.half(child), 128 + number)
+    Ok(())
+}
+// A file that can be read once the child has ended.
+watch := (child: int) -> Result(_os.Handle, io.Kind) { _copied(calls.half(child), False) }
+
+test "arguments for a program" {
+    quoted(&["a b", "", "c", "d e", "\"", "f\\", "g h\\", "i\\\"j"]) == Ok("\"a b\" \"\" c \"d e\" \\\" f\\ \"g h\\\\\" i\\\\\\\"j")
+    quoted(&["a\"b"]) == Err(io.BadPath)
+}

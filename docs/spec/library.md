@@ -63,7 +63,7 @@ The first place is the operation that panicked, then each call that led there, u
 
 `bits.hash(&x)` gives one number for a value that `==` can compare, and `bits.tag(&x)` says which variant a value is, counted from 0 in the order of its type.
 
-`xs.has(&item)` says whether an item that is equal stands in the list. `xs.reserve!(more)` makes room in a list for so many more items, and `xs.extend!(&other)` adds a copy of every item of another one.
+`xs.has(&item)` says whether an item that is equal stands in the list. `xs.reserve!(more)` makes room in a list for so many more items, and `xs.extend!(&other)` adds a copy of every item of another one. `xs.extend_slice!(&other, from, to)` adds only those from `from` up to `to`, and stops the program when they are not all there.
 
 ## System
 Only `main` gets the one `System`. Nobody can make or copy one. Everything outside of the program is a field of it:
