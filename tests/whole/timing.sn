@@ -1,0 +1,259 @@
+use judge
+use std.hash.xxhash
+use std.lists
+use std.maps
+use std.process
+use std.strings
+use std.time
+use whole.symbols
+
+// What a program does, read from the `lackey` tool of valgrind while it runs. A trace has millions
+// of lines, so what stays of it is a hash for each few thousand.
+
+_lines := 4096
+Trace := (
+    sums: List(u64)
+    // Where the instructions are, each once.
+    places: maps.Set(int)
+    // The lines of the hashes that were asked for.
+    text: str
+)
+// `open` are functions whose inside is left out, with all that they call.
+trace := (
+    by: &judge.Judge
+    valgrind: &process.Program
+    path: &str
+    secret: &List(u8)
+    image: &str
+    open: &List(str)
+    kept: int = -1
+) -> Result(Trace, str) {
+    var reader := _Reader.new(image, open, kept)?
+    var run := valgrind.stream(
+        &["--tool=lackey", "--trace-mem=yes", path]
+        process.Options(stdin = str.from(secret), merged = True, timeout = Some(by.time * 4))
+    ).map_err(
+        (e) { "{e}" }
+    )?
+    while True {
+        piece := run.read(64 * 1024).map_err((e) { "{e}" })?
+        if piece.len() == 0 { break }
+        reader.push!(&piece)
+        // valgrind writes each line on its own. Without a pause it would wake the reader for each.
+        by.sys.clock.sleep(time.millisecond).map_err((e) { "{e}" })?
+    }
+    code := run.wait!().map_err((e) { "{e}" })?
+    if code != 0 { return Err("under valgrind it ends with {code}: {str.from(&reader.said)}") }
+    reader.finish!()
+}
+// Takes lines like `I  00403e0d,3` for an instruction and ` L 1ffe,8` for memory that is read or
+// written, all with the address and the size.
+_Reader := (
+    // The names of the open functions, where they begin, and whether they ran.
+    names: List(str)
+    begins: List(int)
+    ran: List(bool)
+    kept: int
+    // The rest of a line whose end is still to come.
+    held: List(u8) = []
+    // What valgrind says itself.
+    said: List(u8) = []
+    // Where an open function comes back to, -1 outside of them.
+    back: int = -1
+    // Behind the last instruction.
+    next: int = 0
+    count: int = 0
+    sum: xxhash.Hasher = xxhash.Hasher.new()
+    out: Trace = Trace([], maps.Set.new(), "")
+    text: List(u8) = []
+) {
+    new := (image: &str, open: &List(str), kept: int) -> Result(_Reader, str) {
+        all := symbols.functions(image)
+        var begins: List(int) = []
+        for name in open {
+            Some(i) := all.find((one) { one.name == name }) else => {
+                return Err("the program has no function {name}")
+            }
+            begins.push!(all[i].at)
+        }
+        Ok(_Reader(open.copy(), begins, List.repeat(False, open.len()), kept))
+    }
+    push! := (&var self, piece: &List(u8)) {
+        var from := 0
+        for i in 0..piece.len() {
+            if piece[i] != '\n' { continue }
+            if self.held.len() > 0 {
+                self.held.extend_slice!(piece, from, i + 1)
+                line := self.held.copy()
+                self._line!(&line, 0, line.len())
+                self.held.truncate!(0)
+            } else {
+                self._line!(piece, from, i + 1)
+            }
+            from = i + 1
+        }
+        self.held.extend_slice!(piece, from, piece.len())
+    }
+    _line! := (&var self, bytes: &List(u8), from: int, to: int) {
+        kind := bytes[from]
+        if kind != 'I' and kind != ' ' {
+            self.said.extend_slice!(bytes, from, to)
+            return
+        }
+        if kind == 'I' {
+            (at, size) := _numbers(bytes, from + 3, to)
+            if self.back == at { self.back = -1 }
+            if self.back >= 0 { return }
+            if self.begins.find((one) { one == at }) is Some(i) {
+                self.ran[i] = True
+                self.back = self.next
+                return
+            }
+            self.next = at + size
+            self.out.places.push!(at)
+        } else if self.back >= 0 {
+            return
+        }
+        self.sum.push_slice!(bytes, from, to)
+        // The one before as well, for the instruction in front of the first line.
+        if self.kept == self.out.sums.len() or self.kept == self.out.sums.len() + 1 {
+            self.text.extend_slice!(bytes, from, to)
+        }
+        self.count += 1
+        if self.count == _lines { self._cut!() }
+    }
+    _cut! := (&var self) {
+        self.out.sums.push!(self.sum.finish())
+        self.sum = xxhash.Hasher.new()
+        self.count = 0
+    }
+    finish! := (&var self) -> Result(Trace, str) {
+        self._cut!()
+        if self.out.places.len() == 0 { return Err("valgrind shows nothing") }
+        if self.back >= 0 { return Err("an open function never comes back") }
+        for i in 0..self.ran.len() {
+            if not self.ran[i] { return Err("{self.names[i]} never ran") }
+        }
+        Ok(Trace(self.out.sums.copy(), self.out.places.copy(), str.from(&self.text)))
+    }
+}
+// An address in hex and a size in decimal digits, with a comma between them.
+_numbers := (bytes: &List(u8), from: int, to: int) -> (int, int) {
+    var at := from
+    var place := 0
+    while at < to and bytes[at] != ',' {
+        digit := int(bytes[at])
+        place = place * 16 + { digit >= 'a' => digit - 'a' + 10, digit - '0' }
+        at += 1
+    }
+    var size := 0
+    for i in at + 1..to - 1 { size = size * 10 + int(bytes[i]) - '0' }
+    (place, size)
+}
+// Which of the hashes is the first that differs. None when the traces are the same.
+parting := (a: &Trace, b: &Trace) -> Option(int) {
+    for i in 0..a.sums.len() {
+        if i >= b.sums.len() or a.sums[i] != b.sums[i] { return Some(i) }
+    }
+    a.sums.len() < b.sums.len() => Some(a.sums.len())
+    None
+}
+// The function in which two of them part, whose texts have the first line that differs.
+function := (image: &str, a: &Trace, b: &Trace) -> str {
+    (ours, others) := (a.text.lines(), b.text.lines())
+    var last := 0
+    for i in 0..others.len() {
+        if others[i].starts_with("I") {
+            (at, _) := _numbers(&others[i].bytes(), 3, others[i].len() + 1)
+            last = at
+        }
+        if i >= ours.len() or ours[i] != others[i] { break }
+    }
+    _where(image, last)
+}
+_where := (image: &str, at: int) -> str {
+    var out := "the program"
+    var begins := 0
+    for one in symbols.functions(image) {
+        if one.at <= at and one.at > begins { begins = one.at, out = one.name.copy() }
+    }
+    out
+}
+// An instruction whose time depends on its numbers, on one of the CPUs that a program can run on.
+slow := (image: &str, trace: &Trace) -> Option(str) {
+    for at in &trace.places.items() {
+        place := _placed(image, at)
+        slow := { process.arch == "x86_64" => _slow_x86(image, place), _slow_arm(image, place) }
+        if not slow { continue }
+        // It works with sizes. One that is a secret changes what the program does.
+        where := _where(image, at)
+        if not where.starts_with("core/memory.") {
+            return Some("{where} has an instruction whose time depends on its numbers")
+        }
+    }
+    None
+}
+// Where it stands in the file, by the segments that the system loads.
+_placed := (image: &str, address: int) -> int {
+    for i in 0..symbols.number(image, 56, 2) {
+        row := symbols.number(image, 32, 8) + i * 56
+        from := symbols.number(image, row + 16, 8)
+        if symbols.number(image, row, 4) == 1
+                and address >= from
+                and address < from + symbols.number(image, row + 32, 8) {
+            return symbols.number(image, row + 8, 8) + address - from
+        }
+    }
+    panic("no part of the program is at {address}")
+}
+// div, idiv, the same and roots of floats, and pdep and pext, which some CPUs do bit by bit.
+_slow_x86 := (image: &str, place: int) -> bool {
+    var at := place
+    // VEX with three bytes: the map and the prefix.
+    if image[at] == 0xC4 {
+        (map, prefix) := (bits.and(image[at + 1], 31), bits.and(image[at + 2], 3))
+        return {
+            map == 1 => image[at + 3] is 0x51 | 0x5E
+            map == 2 and prefix >= 2 and image[at + 3] == 0xF5
+        }
+    }
+    if image[at] == 0xC5 { return image[at + 2] is 0x51 | 0x5E }
+    while image[at] is 0x66 | 0xF2 | 0xF3 { at += 1 }
+    if image[at] >= 0x40 and image[at] < 0x50 { at += 1 }
+    if image[at] is 0xF6 | 0xF7 { return bits.and(image[at + 1], 0x30) == 0x30 }
+    image[at] == 0x0F and image[at + 1] is 0x51 | 0x5E
+}
+// udiv and sdiv, and the same and roots of floats, one or many.
+_slow_arm := (image: &str, place: int) -> bool {
+    word := symbols.number(image, place, 4)
+    bits.and(word, 0x7FE0F800) == 0x1AC00800
+        or bits.and(word, 0xFF20FC00) == 0x1E201800
+        or bits.and(word, 0xFF3FFC00) == 0x1E21C000
+        or bits.and(word, 0xBFA0FC00) == 0x2E20FC00
+        or bits.and(word, 0xBFBFFC00) == 0x2EA1F800
+}
+
+test "what takes longer for some numbers" {
+    x86: List(List(u8)) = [
+        [0xF7, 0xF9]
+        [0x48, 0xF7, 0xF9]
+        [0x41, 0xF6, 0xF0]
+        [0xF2, 0x0F, 0x5E, 0xC1]
+        [0xC5, 0xFB, 0x5E, 0xC1]
+        [0xC4, 0xE2, 0xFB, 0xF5, 0xC1]
+    ]
+    for one in &x86 { _slow_x86(&str.from(one), 0) }
+    // mul, not, a shift, bzhi
+    fine: List(List(u8)) = [
+        [0x48, 0xF7, 0xE1]
+        [0x48, 0xF7, 0xD0]
+        [0x48, 0xD3, 0xE0, 0]
+        [0xC4, 0xE2, 0xF8, 0xF5, 0xC1]
+    ]
+    for one in &fine { not _slow_x86(&str.from(one), 0) }
+    // udiv x0, x1, x2 and sdiv w0, w1, w2, fdiv d0, d1, d2, and mul x0, x1, x2.
+    _slow_arm(&str.from(&[0x20, 0x08, 0xC2, 0x9A]), 0)
+    _slow_arm(&str.from(&[0x20, 0x0C, 0xC2, 0x1A]), 0)
+    _slow_arm(&str.from(&[0x20, 0x18, 0x62, 0x1E]), 0)
+    not _slow_arm(&str.from(&[0x20, 0x7C, 0x02, 0x9B]), 0)
+}
