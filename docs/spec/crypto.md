@@ -1,6 +1,6 @@
 # Cryptography
 
-Hashes and what is made of them. Everything here is ordinary snacc, held against the vectors of NIST and of Wycheproof.
+Hashes, codes, keys and sealed messages. Everything here is ordinary snacc, held against the vectors of NIST and of Wycheproof.
 
 | Module | Is |
 |---|---|
@@ -8,6 +8,7 @@ Hashes and what is made of them. Everything here is ordinary snacc, held against
 | `std.crypto.sha3` | SHA3-256, SHA3-512, SHAKE128 and SHAKE256, FIPS 202 |
 | `std.crypto.hmac` | HMAC, RFC 2104: whether a message comes from who has the key |
 | `std.crypto.hkdf` | HKDF, RFC 5869: keys out of one secret |
+| `std.crypto.chacha` | ChaCha20-Poly1305, RFC 8439, and XChaCha20-Poly1305: messages that others can neither read nor change |
 | `std.crypto.constant` | comparing, choosing and wiping without a trace of the numbers |
 
 ## Hashes
@@ -32,6 +33,21 @@ Compare two of them as digests, with `==`. Two strings or lists stop at the firs
 
 `extract(hash, &secret, &salt)` and `expand(hash, &key, &context, count)` are its halves, for protocols that keep what is between them.
 
+## Sealed messages
+| | `chacha.Key` with `Nonce` | `chacha.XKey` with `XNonce` |
+|---|---|---|
+| Algorithm | ChaCha20-Poly1305 | XChaCha20-Poly1305 |
+| Nonce | 12 bytes, which have to be counted | 24 bytes, which can be random |
+| For | protocols that ask for it, and connections that count their messages | everything else |
+
+`key.seal(&nonce, &message, associated)` gives the message, encrypted, with 16 bytes behind it. `key.open(&nonce, &sealed, associated)` gives the message again, or `Err(chacha.Unauthentic)` for anything that was changed or made with something else, and then none of its bytes. What is shorter than 16 bytes is `Err(chacha.TooShort)`. `associated` is what both sides know anyway, such as a number or a name. It is not encrypted, but it has to be the same.
+
+- **Two messages with one key and one nonce give away both.** `chacha.Nonce.number(n)` is for whoever counts, and `chacha.XNonce.random(&sys.random)` for whoever does not. `nonce.bytes()` goes along with the message and is no secret.
+- `Key.random(&sys.random)` makes a key, `Key.from(&bytes)` takes one of 32 bytes, or gives `None`. Those come from `hkdf` or from a random source, and never from a password as it is.
+- A key writes zeros over its bytes when it is freed. In `"{key}"` stands `Key`, and `==` takes the same time however much of one is right.
+
+ChaCha20 alone is not offered: without the tag a message can be changed bit by bit, and nobody notices.
+
 ## Constant time
 How long a program takes tells others about its secrets, when a branch or a place in memory depends on one. `std.crypto.constant` has what is needed instead, for those who write such code themselves.
 
@@ -52,7 +68,7 @@ A `Choice` is a yes or no that no `if` takes. It is made by comparing, and only 
 `wipe` reaches the value that it is given, and no copy. Registers, a value that was put together before it got its name, and the old memory of a list that grew keep theirs.
 
 ## Secrets and time
-What runs, and where it reads and writes, does not depend on a key, a secret or the bytes that are hashed. It depends on how many there are. The suite looks at that: it runs each function with several secrets under valgrind, compares every instruction and every address, and refuses a division on the way.
+What runs, and where it reads and writes, does not depend on a key, a secret or the bytes that are hashed. It depends on how many there are, and on whether a message was genuine, which `open` says. The suite looks at that: it runs each function with several secrets under valgrind, compares every instruction and every address, and refuses a division on the way.
 
 That holds for the functions here, on Linux, on x86-64 and ARM, for the secrets that were tried. The programs for macOS and Windows are made by the same compiler and are not looked at. **Nobody looks at your program**: a secret that it compares with `==` as a list, branches on or uses as an index shows in its time.
 

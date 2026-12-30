@@ -9,7 +9,8 @@ The first version.
 - `std.compress` for gzip, zlib, deflate and Zstandard, and `std.hash` with CRC-32, Adler-32, XXH64 and XXH3: [encoding](spec/encoding.md).
 - `use std.(fs, maps.Map)` takes several modules, `old := use other.reader` gives one another name, and a type can be used alone: [modules](spec/modules.md).
 - `sys.signals` waits for signals: [process](spec/process.md).
-- `std.crypto`: SHA-2, SHA-3, SHAKE, HMAC and HKDF: [crypto](spec/crypto.md).
+- `std.crypto`: SHA-2, SHA-3, SHAKE, HMAC, HKDF, ChaCha20-Poly1305 and XChaCha20-Poly1305: [crypto](spec/crypto.md).
+- A shift of lanes by a known number is one instruction.
 - `snacc format` keeps lines at 100 characters, or what `package.sn` says: [format](spec/format.md).
 - Editors get errors, completion, renames and hovers from `snacc lsp`: [editors](editors.md).
 - The license is the Boost Software License 1.0, which asks nothing of compiled programs.

@@ -1,0 +1,216 @@
+use std.crypto._chacha
+use std.crypto._hidden
+use std.crypto._poly1305
+use std.crypto._words
+use std.crypto.constant
+use std.lists
+use std.numbers
+use std.random
+
+// ChaCha20-Poly1305, RFC 8439, and XChaCha20-Poly1305, which has nonces that can be random.
+
+// A key of ChaCha20-Poly1305.
+Key := (_bytes: List(u8)) {
+    drop! := (&var self) { _hidden.wipe_bytes(&var self._bytes) }
+    random := (source: &random.Source) -> Key { Key(source.bytes(_key)) }
+    // From 32 bytes that nobody can guess: no password.
+    from := (bytes: &List(u8)) -> Option(Key) {
+        bytes.len() == _key => Some(Key(bytes.copy()))
+        None
+    }
+    // To keep it somewhere. It is a secret there too.
+    bytes := (&self) -> List(u8) { self._bytes.copy() }
+    str := (&self) -> str { "Key" }
+    // Constant time.
+    == := (&self, other: &Self) -> bool {
+        constant.equal_bytes(&self._bytes, &other._bytes).reveal()
+    }
+    hash := (&self) -> int { bits.hash(&self._bytes) }
+    // The message, which nobody else can read or change. `associated` is not in it, and `open` has
+    // to be given the same.
+    seal := (&self, nonce: &Nonce, message: &List(u8), associated: List(u8) = []) -> List(u8) {
+        _seal(&self._bytes, &nonce._bytes, message, &associated)
+    }
+    open := (
+        &self
+        nonce: &Nonce
+        sealed: &List(u8)
+        associated: List(u8) = []
+    ) -> Result(List(u8), Error) {
+        _open(&self._bytes, &nonce._bytes, sealed, &associated)
+    }
+}
+// Two messages with one key and one nonce give away both. Count them: 12 bytes are too few to be
+// random.
+Nonce := (_bytes: List(u8)) {
+    from := (bytes: &List(u8)) -> Option(Nonce) {
+        bytes.len() == _nonce => Some(Nonce(bytes.copy()))
+        None
+    }
+    // The message with this number.
+    number := (n: u64) -> Nonce {
+        var bytes := List.repeat(u8(0), _nonce)
+        _words.put(&var bytes, 4, n)
+        Nonce(bytes)
+    }
+    bytes := (&self) -> List(u8) { self._bytes.copy() }
+}
+// A key of XChaCha20-Poly1305.
+XKey := (_bytes: List(u8)) {
+    drop! := (&var self) { _hidden.wipe_bytes(&var self._bytes) }
+    random := (source: &random.Source) -> XKey { XKey(source.bytes(_key)) }
+    from := (bytes: &List(u8)) -> Option(XKey) {
+        bytes.len() == _key => Some(XKey(bytes.copy()))
+        None
+    }
+    bytes := (&self) -> List(u8) { self._bytes.copy() }
+    str := (&self) -> str { "XKey" }
+    // Constant time.
+    == := (&self, other: &Self) -> bool {
+        constant.equal_bytes(&self._bytes, &other._bytes).reveal()
+    }
+    hash := (&self) -> int { bits.hash(&self._bytes) }
+    seal := (&self, nonce: &XNonce, message: &List(u8), associated: List(u8) = []) -> List(u8) {
+        var key := self._derived(nonce)
+        out := _seal(&key, &_rest(nonce), message, &associated)
+        _hidden.wipe_bytes(&var key)
+        out
+    }
+    open := (
+        &self
+        nonce: &XNonce
+        sealed: &List(u8)
+        associated: List(u8) = []
+    ) -> Result(List(u8), Error) {
+        var key := self._derived(nonce)
+        out := _open(&key, &_rest(nonce), sealed, &associated)
+        _hidden.wipe_bytes(&var key)
+        out
+    }
+    // The first 16 bytes of the nonce make another key.
+    _derived := (&self, nonce: &XNonce) -> List(u8) {
+        _chacha.derived(&_chacha.state(&self._bytes, _numbers(&nonce._bytes, 0)))
+    }
+}
+// Long enough to be random for every message.
+XNonce := (_bytes: List(u8)) {
+    random := (source: &random.Source) -> XNonce { XNonce(source.bytes(_long)) }
+    from := (bytes: &List(u8)) -> Option(XNonce) {
+        bytes.len() == _long => Some(XNonce(bytes.copy()))
+        None
+    }
+    bytes := (&self) -> List(u8) { self._bytes.copy() }
+}
+// Unauthentic: not made with this key, this nonce and this `associated`, or changed since.
+// TooShort: shorter than what `seal` adds.
+Error := Unauthentic | TooShort {
+    str := (&self) -> str {
+        self is {
+            Unauthentic => "the message is not authentic"
+            TooShort => "the message is too short"
+        }
+    }
+}
+
+_key := 32
+_nonce := 12
+_long := 24
+// How much longer a sealed message is.
+_tag := 16
+// The counter has 32 bits, and the first block is the key of the tag.
+_most := 0xFFFF_FFFF * 64
+// So many bytes of the stream are made at once in a long message, and half of it in a short one.
+_eight := 8 * 64
+
+_rest := (nonce: &XNonce) -> List(u8) { _joined(&[0, 0, 0, 0], &nonce._bytes.slice(16, _long)) }
+_joined := (a: &List(u8), b: &List(u8)) -> List(u8) { var out := a.copy(), out.extend!(b), out }
+// Four numbers of 32 bits, the low byte first.
+_numbers := (bytes: &List(u8), from: int) -> Array(u32, 4) {
+    (one, two) := (_words.little(bytes, from), _words.little(bytes, from + 8))
+    [
+        u32.truncate(one)
+        u32.truncate(bits.shr(one, 32))
+        u32.truncate(two)
+        u32.truncate(bits.shr(two, 32))
+    ]
+}
+_seal := (
+    key: &List(u8)
+    nonce: &List(u8)
+    message: &List(u8)
+    associated: &List(u8)
+) -> List(u8) {
+    if message.len() > _most { panic("a message of {message.len()} bytes is too long to seal") }
+    var stream := _Stream.new(key, nonce)
+    var out := List.repeat(u8(0), message.len())
+    stream.mix!(message, message.len(), &var out)
+    out.extend!(&stream.tag(associated, &out, out.len()))
+    out
+}
+_open := (
+    key: &List(u8)
+    nonce: &List(u8)
+    sealed: &List(u8)
+    associated: &List(u8)
+) -> Result(List(u8), Error) {
+    count := sealed.len() - _tag
+    if count < 0 { return Err(TooShort) }
+    if count > _most { return Err(Unauthentic) }
+    var stream := _Stream.new(key, nonce)
+    tag := stream.tag(associated, sealed, count)
+    if not constant.equal_bytes(&tag, &sealed.slice(count, sealed.len())).reveal() {
+        return Err(Unauthentic)
+    }
+    var out := List.repeat(u8(0), count)
+    stream.mix!(sealed, count, &var out)
+    Ok(out)
+}
+// `held` is a part of the stream, from the byte `used` to `made`, and `mac` the key of the tag.
+_Stream := (_state: Array(u32, 16), _held: List(u32), _used: int, _made: int, _mac: List(u8)) {
+    drop! := (&var self) {
+        for i in 0..16 { _hidden.wipe(&var self._state[i]) }
+        for i in 0..self._held.len() { _hidden.wipe(&var self._held[i]) }
+        _hidden.wipe_bytes(&var self._mac)
+    }
+    new := (key: &List(u8), nonce: &List(u8)) -> _Stream {
+        numbers := _numbers(&_joined(&[0, 0, 0, 0], nonce), 0)
+        var state := _chacha.state(key, numbers)
+        var held := List.repeat(u32(0), _eight / 4)
+        _chacha.blocks(&var state, Simd([0, 1, 2, 3]), &var held)
+        // The first block is the key of the tag, and the message begins with the second.
+        var mac := List.repeat(u8(0), 32)
+        _words.mix(&var mac, 0, &List.repeat(u8(0), 32), &held, 0, 32)
+        _Stream(state, held, 64, _eight / 2, mac)
+    }
+    mix! := (&var self, bytes: &List(u8), count: int, out: &var List(u8)) {
+        var at := 0
+        while at < count {
+            if self._used == self._made { self._fill!(count - at) }
+            size := numbers.min(count - at, self._made - self._used)
+            _words.mix(&var out, at, bytes, &self._held, self._used, size)
+            self._used += size
+            at += size
+        }
+    }
+    _fill! := (&var self, wanted: int) {
+        self._used = 0
+        if wanted > _eight / 2 {
+            _chacha.blocks(&var self._state, Simd([0, 1, 2, 3, 4, 5, 6, 7]), &var self._held)
+            self._made = _eight
+        } else {
+            _chacha.blocks(&var self._state, Simd([0, 1, 2, 3]), &var self._held)
+            self._made = _eight / 2
+        }
+    }
+    // Of the first `count` bytes that are sealed.
+    tag := (&self, associated: &List(u8), sealed: &List(u8), count: int) -> List(u8) {
+        var sum := _poly1305.Sum.new(&self._mac)
+        sum.push!(associated, associated.len())
+        sum.push!(sealed, count)
+        var sizes := List.repeat(u8(0), 16)
+        _words.put(&var sizes, 0, u64(associated.len()))
+        _words.put(&var sizes, 8, u64(count))
+        sum.push!(&sizes, 16)
+        sum.finish()
+    }
+}
