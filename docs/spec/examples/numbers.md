@@ -13,6 +13,13 @@ test "integers" {
     numbers.pow(2, 10) == 1024
     numbers.gcd(12, 18) == 6
 }
+test "bits" {
+    numbers.count_ones(u8(0b1011)) == 3
+    numbers.leading_zeros(u8(1)) == 7
+    numbers.trailing_zeros(8) == 3
+    numbers.rotate_left(u8(0x81), 1) == 3
+    numbers.rotate_right(u8(3), 1) == 0x81
+}
 test "what may not fit" {
     numbers.add(u8(200), u8(50)) == Some(250)
     numbers.add(u8(200), u8(100)) == None

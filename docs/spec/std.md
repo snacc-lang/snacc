@@ -152,6 +152,7 @@ A type with several variants is a choice of commands, `Tool := Run(...) | NewFil
 | `min(a, b)`, `max(a, b)` | one of them, for every kind of number. With a NaN on either side it is a NaN |
 | `clamp(n, low, high)` | `n`, or the end that it is beyond |
 | `abs(n)`, `pow(base, times: int)`, `gcd(a, b)` | an integer. What does not fit panics |
+| `count_ones(n)`, `leading_zeros(n)`, `trailing_zeros(n)`, `rotate_left(n, by: int)`, `rotate_right(n, by: int)` | bits of an integer. Zero has as many zeros as its type has bits |
 | `add(a, b)`, `sub(a, b)`, `mul(a, b)` | `Option(T)`, None when it does not fit, for sizes that somebody else gives |
 | `print(n, base: int)`, `parse(src: &str, base: int)` | `str` and `Option(T)` with the digits of a base from 2 to 36 |
 
