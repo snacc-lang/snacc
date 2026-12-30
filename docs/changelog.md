@@ -58,3 +58,4 @@ The first version.
 
 Known gaps:
 - A `.0` version: programs that work today may need changes for the next one. Pin the version you use.
+- Building and checking for another target takes about as long as for the host where the compiler runs on Linux. A constant that is a NaN has the same bits whoever worked it out.

@@ -6,6 +6,7 @@ use generate.entry
 use generate.features
 use generate.reach
 use generate.sites
+use machine
 use machine.image
 use need
 use run.memory
@@ -50,13 +51,25 @@ substitutes := () -> List((need.Need, need.Need)) {
 
 // The function that such a program starts with, what stands in place of those that read a constant
 // which is worked out right now, and whether it can come to a `raw` of the program.
-pub Program := (label: int, instead: List((int, int)), raw: bool)
+// `needs` has the numbers of the functions that it comes to.
+pub Program := (label: int, instead: List((int, int)), raw: bool, needs: List(int))
 // Makes the machine code, also when nobody can run it here: then every machine makes the same
 // bytes. Gives the function that it starts with. Reading a constant that is not there yet is no
 // answer.
 pub prepare := (g: &mut generate.Generator, one: &early.Constant) -> Program {
     g.open!(0, 0, types.unit_type)
+    // The program of another target than the compiler's runs on its machine, so nothing may come
+    // from the system of the target: the file of such a program says which machine that is, and
+    // has its stack. All machines make both ways, so they make the same bytes.
+    (own, done) := (g.label!(), g.label!())
+    g.emit!(step.Load, machine.runner)
+    g.emit!(step.JumpZero, own)
+    g.number!(memory.stack)
+    g.emit!(step.Onto, 0)
+    g.emit!(step.Jump, done)
+    g.put_label!(own)
     _ = entry.switch(g)
+    g.put_label!(done)
     g.push_number!(g.build.eval.steps * nanoseconds)
     g.send!(g.trap!(need.EarlyLimit), 1, True)
     g.push_number!(memory.heap)
@@ -96,8 +109,9 @@ pub complete := (g: &mut generate.Generator, label: int) -> Program {
             _ = numbers.push!(i)
         }
     }
-    image.prepare(&mut g.code, numbers.items().copy(), g.features.on.has(&features.Threads))
-    Program(label, instead, raw)
+    needs := numbers.items().copy()
+    image.prepare(&mut g.code, needs.copy(), g.features.on.has(&features.Threads))
+    Program(label, instead, raw, needs)
 }
 // The same function, which ends the program where it reads a constant that is not there. Most only
 // do that when something goes wrong.
@@ -149,21 +163,26 @@ pending := (g: &generate.Generator, all: &List(int)) -> maps.Set(int) {
 }
 
 pub start := (g: &mut generate.Generator, of: &Program) -> Running {
+    here := target.is_host(g.code.target)
     // What a `raw` does is for the evaluator, which refuses what is no place of the program and
     // asks the system nothing. A program would just do it.
-    not target.is_host(g.code.target) => nobody(watch.Elsewhere)
     of.raw => nobody(watch.Machine)
+    // Only Linux takes a program with the addresses of any system.
+    not here and target.system(target.host) != target.Linux => nobody(watch.Elsewhere)
     // The words of a thread stand where the loader puts them, and such a program has none.
-    g.features.on.has(&features.Libraries) and g.features.on.has(&features.Threads) =>
+    here and g.features.on.has(&features.Libraries) and g.features.on.has(&features.Threads) =>
         nobody(watch.Threaded)
     Some(host) := g.process else => return nobody(watch.Unmade)
     mut instead := of.instead.copy()
     for (old, new) in substitutes() { instead.push!((g.trap!(old), g.trap!(new))) }
     closed := [g.trap!(need.Trace)]
     stop := g.trap!(need.EarlyTrace)
-    Some((made, marks)) := image.apart(&mut g.code, of.label, &instead, &closed, stop) else =>
-        return nobody(watch.Unmade)
-    Ok(program) := host.from_bytes("compile time", &made) else => return nobody(watch.Unmade)
+    made := {
+        here => image.apart(&mut g.code, of.label, &instead, &closed, stop)
+        moved(g, of, &instead, &closed, stop)
+    }
+    Some((bytes, marks)) := made else => return nobody(watch.Unmade)
+    Ok(program) := host.from_bytes("compile time", &bytes) else => return nobody(watch.Unmade)
     Running(
         Rc({
             program.start(
@@ -181,6 +200,22 @@ pub start := (g: &mut generate.Generator, of: &Program) -> Running {
         g.code.base
         None
     )
+}
+// The program for another target, with machine code of the one that the compiler runs on. That of
+// the functions which were made for an earlier one is kept.
+moved := (
+    g: &mut generate.Generator
+    of: &Program
+    instead: &List((int, int))
+    closed: &List(int)
+    stop: int
+) -> Option((image: List(u8), marks: List(int))) {
+    (made, threaded) := replace(&mut g.early.hosted, (made = [], threaded = False))
+    mut code := g.code.hosted(target.host, made, threaded)
+    image.prepare(&mut code, of.needs.copy(), g.features.on.has(&features.Threads))
+    out := image.apart(&mut code, of.label, instead, closed, stop)
+    g.early.hosted = (made = replace(&mut code.made, []), threaded = code.threaded)
+    out
 }
 // The memory that it left, with so many words of the constant at `at` in front. `Late` is one that
 // did not end.
