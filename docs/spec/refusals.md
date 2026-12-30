@@ -49,6 +49,7 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `use.package` | a path into a package, of which others see only its `package.sn` |
 | `use.both` | a name is a package and a file |
 | `package.plain` | what `package.sn` says of a package is not written out |
+| `package.setting` | `package.Build` has no such setting, or its value is out of range |
 | `package.unknown` | there is no package in that directory |
 | `package.absent` | a package from an address is not on this machine |
 | `package.missing` | a package uses one that the program does not name |
@@ -131,4 +132,4 @@ A running program can panic. It never carries on with a wrong answer.
 | `memory` | there is no memory left |
 | `memory.place` | a place was used where there is no memory, which only a mistake in the compiler or in `core` can do |
 | `machine.level` | the CPU lacks something of the `--level` that the program was built for |
-| `stack` | there are too many calls inside each other: together they took more than 1 GB |
+| `stack` | there are too many calls inside each other: together they took more than the [setting](packages.md#settings) `stack` |

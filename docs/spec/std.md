@@ -156,4 +156,4 @@ A type with several variants is a choice of commands, `Tool := Run(...) | NewFil
 | `print(n, base: int)`, `parse(src: &str, base: int)` | `str` and `Option(T)` with the digits of a base from 2 to 36 |
 
 ## std.package
-What `package.sn` is written with: `package.Dir` and `package.Git`, see [packages](packages.md).
+What `package.sn` is written with: `package.Dir`, `package.Git` and `package.Build`, see [packages](packages.md).

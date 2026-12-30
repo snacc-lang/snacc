@@ -34,10 +34,11 @@ The [editors](editors.md) use these. All take `--json`.
 | `snacc query modules PATH` | list modules, sizes and imports |
 
 ## Debugging
-`--no-inline` disables inlining for all of them.
+`--set inline=0` turns inlining off, for these and for `build`, `run` and `test`.
 
 | Command | |
 |---|---|
+| `snacc debug settings PATH` | [settings](spec/packages.md#settings) of the build, and where each comes from |
 | `snacc debug why PATH` | inlining and register allocation |
 | `snacc debug size PATH` | code size |
 | `snacc debug profile PATH` | profile with `perf` |

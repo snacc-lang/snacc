@@ -47,7 +47,7 @@ They can all be used on the way there.
 ## When it fails
 A panic while compiling refuses the program, and says which calls led there. So a check that costs nothing at run time is a function that panics.
 
-Something that never ends is refused too, and so is what needs 256 MB of memory or 64 MB of calls.
+Something that never ends is refused too, and so is what needs 256 MB of memory or 64 MB of calls. A panic keeps its own code. The first two limits are [settings](packages.md#settings).
 
 A value that takes long is worked out by the machine code of its functions, in a process that Linux lets do nothing but compute. The answer is the same either way.
 

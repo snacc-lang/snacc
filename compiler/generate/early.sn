@@ -14,9 +14,11 @@ use generate.spots
 use generate.values
 use refusal
 use run
+use settings
 use run.code
 use run.memory
 use std.maps
+use std.numbers
 use std.strings
 use step
 use tree
@@ -30,9 +32,9 @@ State := Waits | Begun | Done(int)
 // What writing one job brought along: its functions and its calls, as spans of those of the code.
 Brought := (functions: List(int), calls: List(int))
 // `known` has the constant by the label of its function, `users` which functions read which, and `jobs` the number of each job by its label.
-// `hosts` are the functions that the compiler does itself, by their nodes. `settled` has the functions whose constants are all there, and so on for all that they come to.
-Early := (all: List(Constant), known: maps.Map(int, int), users: maps.Map(int, List(int)), jobs: maps.Map(int, int), brought: maps.Map(int, Brought), forms: List(run.Known), tables: maps.Map(int, List(int)), hosts: maps.Map(int, run.Host), writing: List(int), settled: maps.Set(int)) {
-    new := () -> Early { Early([], maps.Map.new(), maps.Map.new(), maps.Map.new(), maps.Map.new(), [], maps.Map.new(), maps.Map.new(), [], maps.Set.new()) }
+// `begun` are those that are worked out right now. `hosts` are the functions that the compiler does itself, by their nodes. `settled` has the functions whose constants are all there, and so on for all that they come to.
+Early := (all: List(Constant), known: maps.Map(int, int), users: maps.Map(int, List(int)), jobs: maps.Map(int, int), brought: maps.Map(int, Brought), forms: List(run.Known), tables: maps.Map(int, List(int)), hosts: maps.Map(int, run.Host), writing: List(int), settled: maps.Set(int), begun: List(int)) {
+    new := () -> Early { Early([], maps.Map.new(), maps.Map.new(), maps.Map.new(), maps.Map.new(), [], maps.Map.new(), maps.Map.new(), [], maps.Set.new(), []) }
     read_by := (&self, label: int) -> List(int) { self.users.get(label) is { Some(all) => all.copy(), None => [] } }
     read! := (&var self, label: int, constant: int) {
         var all := self.read_by(label)
@@ -82,6 +84,7 @@ work := (g: &var generate.Generator, number: int) {
     // Whether it needs itself shows when it runs.
     if one.state is Begun { return }
     g.early.all[number].state = Begun
+    g.early.begun.push!(number)
     reach.settle(g, one.label)
     tables(g)
     left := _left(g, one)
@@ -90,14 +93,15 @@ work := (g: &var generate.Generator, number: int) {
     g.code.rewrite!(one.at, &data)
     g.early.all[number].functions = tree.Span(first, g.code.pointers.len())
     g.early.all[number].state = Done(data.words.get(0).or(0))
+    _ = g.early.begun.pop!()
 }
 // So many steps are few enough to do them here.
 _few := 20_000
 // The memory that the function of a constant leaves.
 _left := (g: &var generate.Generator, one: Constant) -> memory.Memory {
-    var m := run.begin(one.label)
-    var left := memory.Memory.new()
-    if _goes(g, one, &var m, &var left, run.most_steps - _few) { return left }
+    var m := run.begin(one.label, g.build.eval_steps)
+    var left := memory.Memory.new(g.build.eval_memory)
+    if _goes(g, one, &var m, &var left, numbers.max(g.build.eval_steps - _few, 0)) { return left }
     program := native.prepare(g, &one)
     native.run(g, &one, &program) is {
         native.Gave(all) => return all
@@ -131,9 +135,9 @@ _goes := (g: &var generate.Generator, one: Constant, m: &var run.Evaluator, left
 // Where the constants stand that are worked out right now.
 _unmade := (g: &var generate.Generator) -> List(tree.Span) {
     var out: List(tree.Span) = []
-    for i in 0..g.early.all.len() {
+    for i in g.early.begun.copy() {
         one := g.early.all[i]
-        if one.state is Begun { out.push!(tree.Span(one.at, one.at + g.size!(one.type) * step.word)) }
+        out.push!(tree.Span(one.at, one.at + g.size!(one.type) * step.word))
     }
     out
 }
@@ -194,22 +198,27 @@ hosts := (g: &var generate.Generator) {
     }
 }
 
-_mega := 1024 * 1024
 // Why it did not work, with the calls that led there.
 failed := (g: &var generate.Generator, one: &Constant, failure: &run.Failure) -> Never {
     if failure.end is run.Astray(at) {
         spots := _unmade(g)
         for i in 0..spots.len() { if spots[i].from <= at and at < spots[i].to { sites.refuse(g, g.c.bad(one.node, "compile.circle", "cycle in compile-time evaluation")) } }
     }
+    // A panic brings a code of its own.
+    var code := "compile.failed"
     what := failure.end is {
         run.Wants(_) => panic("a function that nobody wrote is called while compiling")
-        run.Panicked(said) => "compile-time panic: {said.slice({ said.starts_with("panic: ") => 7, 0 }, said.len())}"
-        run.Left(code) => "compile-time exit with code {code}"
-        run.Long => "compile-time evaluation takes too long"
-        run.Deep => "compile-time stack exceeds {run.most_stack / _mega} MB"
+        run.Panicked(said) => {
+            text := said.strip_prefix("panic: ").or(said.copy()).trim()
+            text.ends_with("]") and text.cut_last(" [") is Some((what, own)) => { code = own.slice(0, own.len() - 1), "compile-time panic: {what}" }
+            "compile-time panic: {text}"
+        }
+        run.Left(number) => "compile-time exit with code {number}"
+        run.Long => "compile-time evaluation takes more than {settings.shown(g.build.eval_steps)} steps: raise `eval_steps`"
+        run.Deep => "compile-time stack exceeds {settings.shown(run.most_stack)}"
         run.Astray(at) => "invalid compile-time memory access at {at}"
         run.Machine => "system calls are not available at compile time"
-        run.Large => "compile-time memory exceeds {memory.most / _mega} MB"
+        run.Large => "compile-time memory exceeds {settings.shown(g.build.eval_memory)}: raise `eval_memory`"
     }
     var because: List(refusal.Cause) = []
     for number in &failure.calls {
@@ -220,11 +229,15 @@ failed := (g: &var generate.Generator, one: &Constant, failure: &run.Failure) ->
             span := tree.Span(at.at, at.at + 1)
             // What calls itself says so once.
             again := because.get(because.len() - 1) is Some(before) and before.at == span
-            if not again { because.push!(refusal.Cause(span, { because.len() == 0 => "evaluated here", "called here" }, [])) }
+            // The constant itself is marked anyway.
+            spot := g.c.tree.source.spot(at.at)
+            own := g.c.tree.nodes[one.node].span
+            inside := own.from <= at.at and at.at < own.to and spot.same(&g.c.tree.source.spot(own.from))
+            if not again and not inside { because.push!(refusal.Cause(span, { because.len() == 0 => "evaluated here", "called here" }, [])) }
             site = at.outer
         }
     }
-    r := g.c.bad(one.node, "compile.failed", what)
+    r := g.c.bad(one.node, code, what)
     sites.refuse_in(g, g.early.jobs.get(one.label) is { Some(job) => job, None => g.job }, refusal.Refusal(r.code, refusal.Cause(r.first.at, what, because), []))
 }
 _most := 8
