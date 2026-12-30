@@ -1,0 +1,172 @@
+pub(std.http)
+
+use std.http.headers
+use std.http.one
+use std.lists
+use std.numbers
+use std.strings
+
+// Requests and answers as lists of fields, for HTTP/2 and HTTP/3: RFC 9113, 8.3, and RFC 9114, 4.3.
+// What is None here is malformed, and ends its stream.
+
+// These belong to one connection of HTTP/1.1.
+is_local := (name: &str) -> bool {
+    name is "connection" | "proxy-connection" | "keep-alive" | "transfer-encoding" | "upgrade"
+}
+// Whatever begins with a colon, and the rest.
+split := (all: &List((str, str)), known: &List(str)) -> Option((List(str), headers.Headers)) {
+    mut first := List.repeat("", known.len())
+    mut seen := List.repeat(False, known.len())
+    mut rest := headers.Headers.new()
+    mut cookies: List(str) = []
+    for (name, value) in all {
+        if name.starts_with(":") {
+            at := known.find((one) { one == name })?
+            if seen[at] or rest.len() + cookies.len() > 0 { return None }
+            if not headers.is_value(value) { return None }
+            seen[at] = True
+            first[at] = value.copy()
+            continue
+        }
+        if name.lower() != name or is_local(name) { return None }
+        if name == "te" and value != "trailers" { return None }
+        // They may come one by one, 8.2.3.
+        if name == "cookie" and headers.is_value(value) {
+            cookies.push!(value.copy())
+            continue
+        }
+        if not rest.push!(name, value) { return None }
+    }
+    if cookies.len() > 0 { _ = rest.push!("cookie", &cookies.join("; ")) }
+    Some((first, rest))
+}
+// The request that these fields are, or None when it is malformed, 8.3.1.
+pub request := (all: &List((str, str))) -> Option(one.Request) {
+    (first, rest) := split(all, &[":method", ":scheme", ":path", ":authority"])?
+    mut others := rest
+    not headers.is_token(&first[0]) => None
+    if first[0] == "CONNECT" {
+        // Only the place to connect to, RFC 9113, 8.5.
+        if first[1] != "" or first[2] != "" or first[3] == "" { return None }
+        return Some(one.Request(first[0].copy(), first[3].copy(), True, others))
+    }
+    first[1].len() == 0 => None
+    target := first[2].copy()
+    not (target.starts_with("/") or (target == "*" and first[0] == "OPTIONS")) => None
+    not one.is_target(&target) => None
+    hosts := others.list("host")
+    hosts.len() > 1 => None
+    if first[3].len() > 0 {
+        // Whoever looks at the other one would see another host.
+        if hosts.len() == 1 and hosts[0].lower() != first[3].lower() { return None }
+        if hosts.len() == 0 { _ = others.push!("host", &first[3]) }
+    } else if hosts.len() == 0 {
+        return None
+    }
+    Some(one.Request(first[0].copy(), target, True, others))
+}
+// The answer that these fields are, or None when it is malformed, 8.3.2.
+pub response := (all: &List((str, str))) -> Option(one.Response) {
+    (first, rest) := split(all, &[":status"])?
+    first[0].len() != 3 => None
+    status := one.amount(&first[0])?
+    // Nobody changes the protocol here.
+    status < 100 or status == 101 => None
+    Some(one.Response(status, True, rest))
+}
+// The headers behind a body, which have no names with a colon in front.
+pub trailers := (all: &List((str, str))) -> Option(headers.Headers) {
+    (_, rest) := split(all, &[])?
+    Some(rest)
+}
+// How long the body has to be. The outer None: two sizes, or one that is no number.
+pub extent := (all: &headers.Headers) -> Option(Option(int)) {
+    sizes := all.list("content-length")
+    sizes.len() == 0 => Some(None)
+    sizes.len() > 1 => None
+    Some(Some(one.amount(&sizes[0])?))
+}
+// The fields of a request.
+pub asked := (method: &str, scheme: &str, target: &str, all: &headers.Headers) -> List((str, str)) {
+    mut out := [
+        (":method", method.copy())
+        (":scheme", scheme.copy())
+        (":authority", all.get("host").or(""))
+        (":path", target.copy())
+    ]
+    rest(&mut out, all)
+    out
+}
+// The fields of an answer.
+pub answered := (status: int, all: &headers.Headers) -> List((str, str)) {
+    mut out := [(":status", numbers.print(status, 10))]
+    rest(&mut out, all)
+    out
+}
+rest := (out: &mut List((str, str)), all: &headers.Headers) {
+    for (name, value) in all.pairs() {
+        is_told := is_local(&name) or name == "host" or (name == "te" and value != "trailers")
+        if not is_told { out.push!((name, value)) }
+    }
+}
+
+test "CONNECT has only a place to connect to" {
+    mut all := [(":method", "CONNECT"), (":authority", "a.b:443")]
+    request(&all) is Some(it) and it.target == "a.b:443"
+    all.push!((":scheme", "https"))
+    request(&all) is None
+    all.push!((":path", "/"))
+    request(&all) is None
+}
+test "requests" {
+    whole := [(":method", "GET"), (":scheme", "https"), (":authority", "a.b"), (":path", "/")]
+    refuses := (more: (str, str)) -> bool {
+        mut all := whole.copy()
+        all.push!(more)
+        request(&all) is None
+    }
+    mut all := whole.copy()
+    all.extend!(&[("cookie", "a=b"), ("te", "trailers"), ("cookie", "c=d"), ("host", "A.b")])
+    Some(it) := request(&all) else => panic("a request")
+    it.headers.get("cookie") == Some("a=b; c=d") and it.headers.list("host") == ["A.b"]
+    request(&whole) is Some(plain) and plain.headers.get("host") == Some("a.b")
+    for more in [
+        ("Accept", "x")
+        ("connection", "close")
+        ("transfer-encoding", "chunked")
+        ("te", "gzip")
+        ("host", "c.d")
+        (":path", "/")
+        (":status", "200")
+        (":other", "")
+        ("a", "b\r\nc: d")
+        ("a b", "c")
+        ("a:b", "c")
+        ("", "c")
+        ("cookie", "a\nb")
+    ] {
+        if not refuses(more.copy()) { panic("{more}") }
+    }
+    // Each has to be there, before all others.
+    for i in 0..4 {
+        mut less := whole.copy()
+        _ = less.remove!(i)
+        if request(&less) is Some(_) { panic("without {i}") }
+        less.insert!(0, ("a", "b"))
+        less.push!(whole[i].copy())
+        if request(&less) is Some(_) { panic("{i} is late") }
+    }
+    for target in ["", "a", "*", "/ a", "/\x7F", "http://a.b/"] {
+        mut other := whole.copy()
+        other[3] = (":path", target)
+        if request(&other) is Some(_) { panic(target) }
+    }
+}
+test "answers" {
+    response(&[(":status", "204"), ("a", "b")]) is Some(it) and it.status == 204
+    for status in ["", "20", "2000", "abc", "+20", "101", "099"] {
+        if response(&[(":status", status)]) is Some(_) { panic(status) }
+    }
+    response(&[("a", "b")]) is None
+    trailers(&[("sum", "1")]) is Some(_) and trailers(&[(":status", "200")]) is None
+}

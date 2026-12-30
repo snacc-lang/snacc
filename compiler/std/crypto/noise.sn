@@ -1,0 +1,424 @@
+use std.crypto.aead
+use std.crypto.gcm
+use std.crypto.hkdf
+use std.crypto.keys
+use std.crypto.sealing
+use std.crypto.secrets
+use std.crypto.sha2
+use std.crypto.words
+use std.crypto.x25519
+use std.lists
+use std.random
+
+// Noise, revision 34: a handshake for two programs that know each other's keys.
+
+// Who knows the key of whom. NK: the initiator that of the responder, and the initiator has none.
+// XX: nobody anything before, and both have one. IK: as NK, and the initiator has one too.
+pub Pattern := NK | XX | IK {
+    name := (&self) -> str { self is { NK => "NK", XX => "XX", IK => "IK" } }
+    // What each message does.
+    steps := (&self) -> List(List(Step)) {
+        self is {
+            NK => [[E, ES], [E, EE]]
+            XX => [[E], [E, EE, S, ES], [S, SE]]
+            IK => [[E, ES, S, SS], [E, EE, SE]]
+        }
+    }
+}
+// E and S send a key, and the others agree on a secret. The first letter is the key of the
+// initiator.
+Step := E | S | EE | ES | SE | SS
+// The algorithm that seals.
+pub Cipher := ChaCha20 | Aes256 {
+    name := (&self) -> str { self is { ChaCha20 => "ChaChaPoly", Aes256 => "AESGCM" } }
+}
+// Why a message does not open.
+pub Error := sealing.Error
+
+// One key with the number of its next message.
+Keyed := (cipher: Cipher, with: aead.Cipher, key: keys.Key(32), count: int) {
+    new := (cipher: Cipher, key: keys.Key(32)) -> Keyed {
+        with := cipher is {
+            ChaCha20 => aead.ChaCha(keys.Key.from(key.reveal()).expect("32 bytes"))
+            Aes256 => aead.Aes(gcm.Cipher.new(&key))
+        }
+        Keyed(cipher, with, key, 0)
+    }
+    // 12.3 and 12.4: four zeros, and then the number, in one order or the other.
+    nonce := (&self, number: int) -> List(u8) {
+        mut out: List(u8) = [0, 0, 0, 0]
+        for i in 0..8 {
+            by := { self.cipher == ChaCha20 => i, 7 - i }
+            out.push!(u8.truncate(bits.shr(number, 8 * by)))
+        }
+        out
+    }
+    seal! := (&mut self, message: &List(u8), associated: &List(u8)) -> List(u8) {
+        out := self.with.seal(&self.nonce(self.count), message, associated)
+        self.count += 1
+        out
+    }
+    open! := (&mut self, sealed: &List(u8), associated: &List(u8)) -> Result(List(u8), Error) {
+        out := self.with.open(&self.nonce(self.count), sealed, associated)?
+        self.count += 1
+        Ok(out)
+    }
+    // 11.3: what the largest number makes of 32 zeros.
+    rekey! := (&mut self) {
+        all := secrets.Bytes(self.with.seal(&self.nonce(-1), &List.repeat(0, 32), &[]))
+        next := Keyed.new(self.cipher.copy(), all.slice(0, 32).key())
+        count := self.count
+        self = next
+        self.count = count
+    }
+}
+// What both sides know so far, 5.2.
+State := (cipher: Cipher, chain: keys.Key(32), hash: List(u8), keyed: Option(Keyed)) {
+    mix! := (&mut self, bytes: &List(u8)) {
+        mut sum := sha2.Sha256.new()
+        sum.push!(&self.hash)
+        sum.push!(bytes)
+        self.hash = sum.finish().bytes()
+    }
+    agree! := (&mut self, secret: &keys.Key(32)) {
+        both: keys.Key(64) = hkdf.of(sha2.Sha256.new, secret.reveal(), self.chain.reveal(), &[])
+        (chain, key) := halves(&both)
+        self.chain = chain
+        self.keyed = Some(Keyed.new(self.cipher.copy(), key))
+    }
+    seal! := (&mut self, message: &List(u8)) -> List(u8) {
+        out := &mut self.keyed is {
+            Some(it) => it.seal!(message, &self.hash)
+            None => message.copy()
+        }
+        self.mix!(&out)
+        out
+    }
+    open! := (&mut self, sealed: &List(u8)) -> Result(List(u8), Error) {
+        out := &mut self.keyed is {
+            Some(it) => it.open!(sealed, &self.hash)?
+            None => sealed.copy()
+        }
+        self.mix!(sealed)
+        Ok(out)
+    }
+}
+piece := (bytes: &List(u8), from: int, count: int) -> Result(List(u8), Error) {
+    bytes.len() < from + count => Err(sealing.TooShort)
+    Ok(bytes.slice(from, from + count))
+}
+halves := (both: &keys.Key(64)) -> (keys.Key(32), keys.Key(32)) {
+    (
+        secrets.Bytes(both.reveal().slice(0, 32)).key()
+        secrets.Bytes(both.reveal().slice(32, 64)).key()
+    )
+}
+
+// Ongoing. The two sides take turns with `write!` and `read!`, and the initiator begins.
+pub Handshake := priv (
+    state: State
+    left: List(List(Step))
+    begins: bool
+    is_mine: bool
+    is_broken: bool
+    fresh: x25519.PrivateKey
+    own: Option(x25519.PrivateKey)
+    // The keys of the other side, as they come.
+    heard: Option(x25519.PublicKey)
+    known: Option(x25519.PublicKey)
+) {
+    // An initiator without a key of its own, who knows that of the responder. None for a key of low
+    // order, which no honest side has: everybody can compute the secret.
+    pub nk := (
+        their: x25519.PublicKey
+        source: &random.Source
+        prologue: &List(u8) = &words.none
+        cipher: Cipher = ChaCha20
+    ) -> Option(Handshake) {
+        out := begun(NK, cipher, True, None, Some(their), source, prologue)
+        out.secret(&ES) is None => None
+        Some(out)
+    }
+    // An initiator who learns the key of the responder.
+    pub xx := (
+        own: x25519.PrivateKey
+        source: &random.Source
+        prologue: &List(u8) = &words.none
+        cipher: Cipher = ChaCha20
+    ) -> Handshake { begun(XX, cipher, True, Some(own), None, source, prologue) }
+    // An initiator who knows the key of the responder. None as above.
+    pub ik := (
+        own: x25519.PrivateKey
+        their: x25519.PublicKey
+        source: &random.Source
+        prologue: &List(u8) = &words.none
+        cipher: Cipher = ChaCha20
+    ) -> Option(Handshake) {
+        out := begun(IK, cipher, True, Some(own), Some(their), source, prologue)
+        out.secret(&ES) is None => None
+        Some(out)
+    }
+    // The responder of each pattern.
+    pub answer := (
+        pattern: Pattern
+        own: x25519.PrivateKey
+        source: &random.Source
+        prologue: &List(u8) = &words.none
+        cipher: Cipher = ChaCha20
+    ) -> Handshake { begun(pattern, cipher, False, Some(own), None, source, prologue) }
+
+    // Whether both have the same key for this connection and heard the same. Constant time.
+    pub == := (&self, other: &Self) -> bool {
+        self.fresh == other.fresh and self.state.hash == other.state.hash
+    }
+    // The same for every one, so that it tells nothing.
+    pub hash := (&self) -> int { 0 }
+    // The next message, with a payload in it. Panics out of turn, and after a message that did not
+    // open.
+    pub write! := (&mut self, payload: &List(u8) = &words.none) -> List(u8) {
+        if self.left.len() == 0 { panic("this handshake is over") }
+        if self.is_broken { panic("this handshake failed") }
+        if not self.is_mine { panic("it is the turn of the other side") }
+        steps := self.next!()
+        mut out: List(u8) = []
+        for step in steps {
+            step is {
+                E => {
+                    key := self.fresh.public().bytes()
+                    self.state.mix!(&key)
+                    out.extend!(&key)
+                }
+                S => out.extend!(&self.state.seal!(&self.mine().public().bytes()))
+                _ => {
+                    secret := self.secret(step).expect("no key of low order gets here")
+                    self.state.agree!(&secret)
+                }
+            }
+        }
+        out.extend!(&self.state.seal!(payload))
+        if out.len() > most {
+            panic("a message of Noise has at most {most} bytes, not {out.len()}")
+        }
+        out
+    }
+    // The payload of the message that came. After an error the handshake is over.
+    pub read! := (&mut self, message: &List(u8)) -> Result(List(u8), Error) {
+        // The other side decides what comes when, so none of it is a mistake of this program.
+        self.left.len() == 0 => Err(sealing.Unauthentic)
+        is_due := not self.is_broken and not self.is_mine
+        self.is_broken = True
+        not is_due => Err(sealing.Unauthentic)
+        steps := self.next!()
+        mut at := 0
+        for step in steps {
+            step is {
+                E => {
+                    key := piece(message, at, 32)?
+                    at += 32
+                    self.state.mix!(&key)
+                    self.heard = x25519.PublicKey.from(&key)
+                    // What follows looks at the others. Here this side would only find out while it
+                    // writes, where it can tell nobody.
+                    if steps.len() == 1 and self.secret(&EE) is None {
+                        return Err(sealing.Unauthentic)
+                    }
+                }
+                S => {
+                    count := { self.state.keyed is Some(_) => 48, 32 }
+                    key := self.state.open!(&piece(message, at, count)?)?
+                    at += count
+                    self.known = x25519.PublicKey.from(&key)
+                }
+                _ => {
+                    secret := self.secret(step).ok_or(sealing.Unauthentic)?
+                    self.state.agree!(&secret)
+                }
+            }
+        }
+        out := self.state.open!(&message.slice(at, message.len()))?
+        self.is_broken = False
+        Ok(out)
+    }
+    next! := (&mut self) -> List(Step) {
+        self.is_mine = not self.is_mine
+        self.left.remove!(0)
+    }
+    mine := (&self) -> &x25519.PrivateKey {
+        &self.own is { Some(key) => key, None => panic("no key of its own") }
+    }
+    // None for a key of low order, with which everybody would have the same secret.
+    secret := (&self, step: &Step) -> Option(keys.Key(32)) {
+        // Of the initiator, and of the responder.
+        first := step is EE | ES
+        second := step is EE | SE
+        (is_fresh, is_heard) := { self.begins => (first, second), (second, first) }
+        key := { is_heard => &self.heard, &self.known }
+        key is Some(their) => {
+            is_fresh => self.fresh.shared(their)
+            self.mine().shared(their)
+        }
+        None
+    }
+    // The key of the other side, once it is known. **Look at it**: after XX, and for the responder
+    // of IK, anybody can be there.
+    pub their := (&self) -> Option(x25519.PublicKey) { self.known.copy() }
+    // What follows the handshake, once and only after its last message.
+    pub finish! := (&mut self) -> Option(Session) {
+        self.left.len() > 0 or self.is_broken => None
+        // Two with the same keys would seal two messages with one number.
+        self.is_broken = True
+        both: keys.Key(64) = hkdf.of(sha2.Sha256.new, &[], self.state.chain.reveal(), &[])
+        (first, second) := halves(&both)
+        cipher := self.state.cipher.copy()
+        (sends, hears) := { self.begins => (first, second), (second, first) }
+        Some(Session(
+            Sender(Keyed.new(cipher.copy(), sends))
+            Receiver(Keyed.new(cipher, hears))
+            self.state.hash.copy()
+            self.known.copy()
+        ))
+    }
+}
+begun := (
+    pattern: Pattern
+    cipher: Cipher
+    begins: bool
+    own: Option(x25519.PrivateKey)
+    their: Option(x25519.PublicKey)
+    source: &random.Source
+    prologue: &List(u8)
+) -> Handshake {
+    name := "Noise_{pattern.name()}_25519_{cipher.name()}_SHA256".bytes()
+    // 5.2, and none of these names is longer.
+    mut hash := name
+    while hash.len() < 32 { hash.push!(0) }
+    mut state := State(cipher, keys.Key.from(&hash).expect("32 bytes"), hash, None)
+    state.mix!(prologue)
+    // What was known before.
+    if pattern != XX {
+        known := {
+            begins => their.copy().expect("a key").bytes()
+            &own is { Some(key) => key.public().bytes(), None => [] }
+        }
+        state.mix!(&known)
+    }
+    Handshake(
+        state
+        pattern.steps()
+        begins
+        begins
+        False
+        x25519.PrivateKey.random(source)
+        own
+        None
+        their
+    )
+}
+// How large a message can be.
+most := 65_535
+
+// What both sides have after the handshake.
+pub Session := (
+    sender: Sender
+    receiver: Receiver
+    // The same on both sides, and never the same twice: for a password or a signature over it.
+    hash: List(u8)
+    their: Option(x25519.PublicKey)
+)
+// Seals what goes to the other side, in order.
+pub Sender := priv (keyed: Keyed) {
+    // Whether both have the same key and are at the same message. Constant time.
+    pub == := (&self, other: &Self) -> bool {
+        self.keyed.key == other.keyed.key and self.keyed.count == other.keyed.count
+    }
+    // The same for every one, so that it tells nothing.
+    pub hash := (&self) -> int { 0 }
+    // 16 bytes longer. Panics for more than 65,519 bytes.
+    pub seal! := (&mut self, message: &List(u8), associated: &List(u8) = &words.none) -> List(u8) {
+        if message.len() > most - 16 {
+            panic("a message of Noise has at most {most - 16} bytes, not {message.len()}")
+        }
+        self.keyed.seal!(message, associated)
+    }
+    // Another key, which does not lead back to this one. The receiver has to do it at the same
+    // place.
+    pub rekey! := (&mut self) { self.keyed.rekey!() }
+}
+// Opens what the other side sealed, in the same order.
+pub Receiver := priv (keyed: Keyed) {
+    // Whether both have the same key and are at the same message. Constant time.
+    pub == := (&self, other: &Self) -> bool {
+        self.keyed.key == other.keyed.key and self.keyed.count == other.keyed.count
+    }
+    // The same for every one, so that it tells nothing.
+    pub hash := (&self) -> int { 0 }
+    // After an error it still waits for the same message.
+    pub open! := (
+        &mut self
+        sealed: &List(u8)
+        associated: &List(u8) = &words.none
+    ) -> Result(List(u8), Error) { self.keyed.open!(sealed, associated) }
+    // See `Sender`.
+    pub rekey! := (&mut self) { self.keyed.rekey!() }
+}
+
+Same := (byte: u8) {
+    bytes := (&self, count: int) -> List(u8) { List.repeat(self.byte, count) }
+    seed := (&self) -> u64 { 0 }
+}
+made := (byte: u8) -> x25519.PrivateKey { x25519.PrivateKey.random(&Same(byte)) }
+low := () -> x25519.PublicKey { x25519.PublicKey.from(&List.repeat(0, 32)).expect("32 bytes") }
+
+test "a changed or cut message ends the handshake" {
+    for at in [0, 40, 95] {
+        mut first := Handshake.ik(made(1), made(2).public(), &Same(3))?
+        mut second := Handshake.answer(IK, made(2), &Same(4))
+        mut sent := first.write!()
+        sent.len() == 96
+        sent[at] = bits.xor(sent[at], 1)
+        second.read!(&sent) == Err(sealing.Unauthentic)
+        second.finish!() is None
+    }
+    for count in [3, 32, 79, 95] {
+        mut second := Handshake.answer(IK, made(2), &Same(4))
+        second.read!(&List.repeat(9, count)) is Err(_)
+        second.finish!() is None
+    }
+}
+test "keys of low order" {
+    Handshake.nk(low(), &Same(3)) is None
+    Handshake.ik(made(1), low(), &Same(3)) is None
+    // In the first message of XX nothing else would find it.
+    mut second := Handshake.answer(XX, made(2), &Same(4))
+    second.read!(&List.repeat(0, 32)) == Err(sealing.Unauthentic)
+}
+test "another prologue, another key" {
+    mut first := Handshake.nk(made(2).public(), &Same(3), &[1])?
+    sent := first.write!()
+    mut other := Handshake.answer(NK, made(2), &Same(4), &[2])
+    other.read!(&sent) == Err(sealing.Unauthentic)
+    mut wrong := Handshake.answer(NK, made(5), &Same(4), &[1])
+    wrong.read!(&sent) == Err(sealing.Unauthentic)
+    mut right := Handshake.answer(NK, made(2), &Same(4), &[1])
+    right.read!(&sent) == Ok([])
+    // It is not over yet.
+    right.finish!() is None
+    first.read!(&right.write!()) == Ok([])
+    right.finish!() is Some(_)
+    right.finish!() is None
+}
+test "a message that nobody waits for" {
+    mut first := Handshake.nk(made(2).public(), &Same(3))?
+    mut second := Handshake.answer(NK, made(2), &Same(4))
+    sent := first.write!()
+    second.read!(&sent) == Ok([])
+    first.read!(&second.write!()) == Ok([])
+    // One more after the last changes nothing.
+    second.read!(&sent) == Err(sealing.Unauthentic)
+    second.finish!() is Some(_)
+    // Before its turn, and after an error.
+    mut early := Handshake.nk(made(2).public(), &Same(3))?
+    early.read!(&sent) == Err(sealing.Unauthentic)
+    early.read!(&sent) == Err(sealing.Unauthentic)
+    early.finish!() is None
+}

@@ -2,9 +2,17 @@ pub(std.http)
 
 use std.crypto.tls
 use std.crypto.x509
+use std.encoding.base64
+use std.http.asking
+use std.http.fields
+use std.http.frames
 use std.http.headers
 use std.http.messages
 use std.http.one
+use std.http.session
+use std.http.sockets
+use std.http.two
+use std.http.websocket
 use std.http.wire
 use std.io
 use std.lists
@@ -19,10 +27,28 @@ use std.urls
 
 // The side that asks.
 
-// A connection that waits for the next request to the same origin.
-Kept := (origin: str, conn: wire.Conn)
+// A connection that waits for the next request to the same origin: one that is taken out for it, or
+// one of HTTP/2, that many use at once.
+Way := Alone(wire.Conn) | Among(Rc(session.Session))
+Kept := (number: int, origin: str, way: Way)
+// `opening`: origins that somebody makes the first connection to. `single`: those of which it is
+// known that they have no HTTP/2.
+Waiting := (all: List(Kept), next: int, opening: List(str), single: List(str))
 // Owned by the answers too, so that none is bound to what it was asked with.
-Pool := Rc(tasks.Shared(List(Kept)))
+Pool := Rc(tasks.Shared(Waiting))
+empty := () -> Pool { Rc(monitor.new(Waiting([], 0, [], []))) }
+
+// One stream of HTTP/2. `wait`: for each piece of its body.
+Hold := (link: Rc(session.Session), id: int, wait: int) {
+    drop! := (&mut self) { self.link.value().release(self.id) }
+    read := (&self, most: int) -> Result(List(u8), io.Error) {
+        out := self.link.value().read(self.wait, self.id, most)?
+        // Others can have its place then.
+        if out.len() == 0 and most > 0 { self.link.value().release(self.id) }
+        Ok(out)
+    }
+}
+From := One(tasks.Shared(Option(wire.Conn))) | Two(Hold)
 
 // The answer of a server. Its body comes while it is read, and the connection is used again once
 // all of it was.
@@ -31,13 +57,14 @@ pub ClientResponse := (
     headers: headers.Headers
     // Where it came from, after all redirects.
     url: urls.Url
-    priv conn: tasks.Shared(Option(wire.Conn))
+    priv from: From
     priv origin: str
     priv pool: Option(Pool)
 ) {
     // At most `most` bytes of the body, and none at its end.
     pub read := (&self, most: int) -> Result(List(u8), io.Error) {
-        (done, over) := self.conn.change((held) {
+        own := &self.from is { One(own) => own, Two(hold) => return hold.read(most) }
+        (done, over) := own.change((held) {
             mut is_whole := False
             done := &mut held is {
                 Some(conn) => {
@@ -50,7 +77,7 @@ pub ClientResponse := (
             (done, { is_whole => replace(held, None), None })
         })
         Some(conn) := over else => return done
-        if self.pool is Some(pool) { give(&pool, &self.origin, conn) }
+        if self.pool is Some(pool) { give(&pool, &self.origin, Alone(conn)) }
         done
     }
     // All that is left of the body. The error is `io.TooLong` for one of more than `most` bytes.
@@ -58,12 +85,15 @@ pub ClientResponse := (
         wire.whole((count) { self.read(count) }, most).map_err(messages.Io)
     }
 }
+// How often a request goes out that servers do not look at.
+attempts := 3
 // How many connections wait at most.
 most_kept := 16
-give := (pool: &Pool, origin: &str, conn: wire.Conn) {
-    pool.value().change_with(Kept(origin.copy(), conn), (all, one) {
-        if all.len() == most_kept { _ = all.remove!(0) }
-        all.push!(one)
+give := (pool: &Pool, origin: &str, way: Way) {
+    pool.value().change_with(way, (it, one) {
+        if it.all.len() == most_kept { _ = it.all.remove!(0) }
+        it.all.push!(Kept(it.next, origin.copy(), one))
+        it.next += 1
     })
 }
 
@@ -90,7 +120,7 @@ pub Client(R: random.Source, C: time.Clock) := priv (
         redirects: int = 10
         oldest: tls.Version = tls.V12
     ) -> Client(R, C) {
-        Client(net, roots, source, clock, timeout, redirects, oldest, None, Rc(monitor.new([])))
+        Client(net, roots, source, clock, timeout, redirects, oldest, None, empty())
     }
     // One that can only ask these hosts, also by a redirect, and none that this one cannot.
     pub only := (&self, hosts: &List(str)) -> Client(R, C) {
@@ -105,7 +135,7 @@ pub Client(R: random.Source, C: time.Clock) := priv (
             self.redirects
             self.oldest
             Some(all)
-            Rc(monitor.new([]))
+            empty()
         )
     }
     // `send` with a GET of this URL.
@@ -116,7 +146,7 @@ pub Client(R: random.Source, C: time.Clock) := priv (
     pub send := (&self, request: &messages.Request) -> Result(ClientResponse, messages.Error) {
         nothing := messages.Bytes([])
         mut method := request.method.copy()
-        mut url := parsed(&request.url)?
+        mut url := messages.address(&request.url)?
         mut all := request.headers.copy()
         mut body := &request.body
         mut left := self.redirects
@@ -136,8 +166,8 @@ pub Client(R: random.Source, C: time.Clock) := priv (
             if not is_plain and body is messages.Stream(_, _) { return Ok(answer) }
             // Read, the connection can be used again.
             _ = answer.body(65_536)
-            next := url.join(&parsed_part(&to)?)
-            _ = parsed(&next.str())?
+            next := url.join(&messages.address_part(&to)?)
+            _ = messages.address(&next.str())?
             if url.scheme() == "https" and next.scheme() == "http" {
                 return Err(messages.Downgrade(next.without_user().str()))
             }
@@ -154,6 +184,60 @@ pub Client(R: random.Source, C: time.Clock) := priv (
             url = next
         }
     }
+    // Opens a WebSocket at a URL with `ws` or `wss`. A message has at most `most` bytes. After
+    // `idle` nanoseconds without one the server is asked whether it is there. `protocols` are those
+    // that this side speaks, the best one first.
+    pub socket := (
+        &self
+        url: &str
+        given: headers.Headers = headers.Headers.new()
+        most: int = 1_048_576
+        idle: int = 30 * time.second
+        protocols: List(str) = []
+    ) -> Result(sockets.Socket, messages.Error) {
+        (kind, rest) := url.cut(":").or(("", ""))
+        scheme := { kind.lower() is { "ws" => "http", "wss" => "https", _ => "" } }
+        scheme == "" => Err(messages.BadUrl("neither ws nor wss"))
+        place := messages.address(&"{scheme}:{rest}")?
+        host := place.host().or("")
+        &self.hosts is Some(own) and not own.has(&host) => Err(messages.Outside(host))
+        key := base64.print(&self.source.bytes(16))
+        mut all := asking.heads(&place, &given)
+        for (name, value) in [
+            ("upgrade", "websocket")
+            ("connection", "upgrade")
+            ("sec-websocket-version", "13")
+            ("sec-websocket-key", key.copy())
+        ] { _ = all.set!(name, &value) }
+        protocols.len() > 0 and not all.set!("sec-websocket-protocol", &protocols.join(", ")) =>
+            Err(messages.BadProtocol)
+        mut conn := wire.Conn.of(self.connected(&place, &host, ["http/1.1"])?)
+        waits := wire.Waits(self.timeout, self.timeout)
+        conn.stream.value()
+            .set_timeout(Some(self.timeout), Some(self.timeout))
+            .map_err(messages.Io)?
+        _ = conn.send!(
+            "GET {asking.target(&place)} HTTP/1.1"
+            all
+            &messages.Bytes([])
+            wire.Head
+            True
+        ).map_err(
+            messages.Io
+        )?
+        lines := conn.head!(self.clock, &waits, &wire.Limits())?
+        answer := one.Response.read(&lines).map_err(messages.Malformed)?
+        found := &answer.headers
+        chosen := found.get("sec-websocket-protocol")
+        is_right := answer.status == 101
+            and sockets.has_word(found, "upgrade", "websocket")
+            and sockets.has_word(found, "connection", "upgrade")
+            and found.get("sec-websocket-accept") == Some(websocket.answer(&key))
+            and not found.has("sec-websocket-extensions")
+            and (chosen is None or protocols.has(&chosen.copy().or("")))
+        not is_right => Err(messages.NoSocket(answer.status))
+        sockets.Socket.new(&conn, self.source.bytes(32), most, idle, chosen).map_err(messages.Io)
+    }
     once := (
         &self
         method: &messages.Method
@@ -164,18 +248,10 @@ pub Client(R: random.Source, C: time.Clock) := priv (
         host := url.host().or("")
         &self.hosts is Some(own) and not own.has(&host) => Err(messages.Outside(host))
         from := origin(url)
-        while self.waiting(&from) is Some(conn) {
-            asked(
-                conn
-                self.clock
-                self.timeout
-                method
-                url
-                all
-                body
-                Some(self.pool.copy())
-            ) is {
-                Ok(answer) => return Ok(answer)
+        while self.waiting(&from) is Some(way) {
+            self.over(way, method, url, all, body) is {
+                Ok(Some(answer)) => return Ok(answer)
+                Ok(None) => break
                 Err(why) => {
                     // The server can close it at the same moment, and then never saw the request.
                     is_lost := why is messages.Cut
@@ -185,29 +261,113 @@ pub Client(R: random.Source, C: time.Clock) := priv (
                 }
             }
         }
-        conn := wire.Conn.of(self.connected(url, &host)?)
-        asked(conn, self.clock, self.timeout, method, url, all, body, Some(self.pool.copy()))
+        for _ in 0..attempts {
+            way := self.begun(url, &host, &from)?
+            if self.over(way, method, url, all, body)? is Some(answer) { return Ok(answer) }
+        }
+        Err(messages.Cut)
     }
-    connected := (&self, url: &urls.Url, host: &str) -> Result(wire.Stream, messages.Error) {
-        stream := self.net.host(host.copy(), port(url)).connect(self.timeout).map_err(messages.Io)?
+    // A new connection. Of several tasks that want the first one to an origin, one makes it, and
+    // the others see whether it is enough for all.
+    begun := (&self, url: &urls.Url, host: &str, from: &str) -> Result(Way, messages.Error) {
+        url.scheme() == "http" => Ok(Alone(wire.Conn.of(self.connected(url, host)?)))
+        is_first := self.pool.value().when((it) { not it.opening.has(from) }, (it) {
+            is_first := not it.single.has(from)
+            if is_first { it.opening.push!(from.copy()) }
+            is_first
+        }).map_err(messages.Io)?
+        if self.linked(from) is Some(link) {
+            if is_first { self.opened(from) }
+            return Ok(Among(link))
+        }
+        stream := self.connected(url, host)
+        is_shared := &stream is Ok(wire.Sealed(it)) and it.protocol() == Some("h2")
+        out := stream.map((it) {
+            not is_shared => Alone(wire.Conn.of(it))
+            link := Rc(session.Session.of(it, True, two.Limits(65_536, 0)))
+            give(&self.pool, from, Among(link.copy()))
+            Among(link)
+        })
+        if out is Ok(_) and not is_shared {
+            self.pool.value().change((it) {
+                if not it.single.has(from) { it.single.push!(from.copy()) }
+            })
+        }
+        if is_first { self.opened(from) }
+        out
+    }
+    opened := (&self, from: &str) {
+        self.pool.value().change((it) {
+            it.opening = it.opening.copy().filter((one) { one != from })
+        })
+    }
+    // None: nobody looked at the request, so it can go out again.
+    over := (
+        &self
+        way: Way
+        method: &messages.Method
+        url: &urls.Url
+        all: &headers.Headers
+        body: &messages.Body
+    ) -> Result(Option(ClientResponse), messages.Error) {
+        &way is Among(link) => shared(link.copy(), self.timeout, method, url, all, body)
+        Alone(conn) := way else => return Ok(None)
+        pool := Some(self.pool.copy())
+        asked(conn, self.clock, self.timeout, method, url, all, body, pool).map(Some)
+    }
+    connected := (
+        &self
+        url: &urls.Url
+        host: &str
+        protocols: List(str) = ["h2", "http/1.1"]
+    ) -> Result(wire.Stream, messages.Error) {
+        stream := self.net.host(host.copy(), asking.port(url))
+            .connect(self.timeout)
+            .map_err(messages.Io)?
         url.scheme() == "http" => Ok(wire.Plain(stream))
         secure := tls.Client(
             self.roots
             self.source
             self.clock
-            protocols = ["http/1.1"]
+            protocols = protocols
             timeout = self.timeout
             oldest = self.oldest
         )
         Ok(wire.Sealed(secure.connect(stream, host).map_err(messages.Tls)?))
     }
     // One to this origin that is still open.
-    waiting := (&self, from: &str) -> Option(wire.Conn) {
-        while self.pool.value().change((all) {
-            Some(at) := all.find((one) { one.origin == from }) else => return None
-            Some(all.remove!(at).conn)
-        }) is Some(conn) {
-            if conn.is_quiet() { return Some(conn) }
+    waiting := (&self, from: &str) -> Option(Way) {
+        self.linked(from) is Some(link) => Some(Among(link))
+        while self.pool.value().change((it) {
+            Some(at) := it.all.find((one) { one.origin == from and one.way is Alone(_) }) else =>
+                return None
+            Some(it.all.remove!(at).way)
+        }) is Some(way) {
+            Alone(conn) := way else => continue
+            if conn.is_quiet() { return Some(Alone(conn)) }
+        }
+        None
+    }
+    // One of HTTP/2 that takes another request. Those that ended are thrown away.
+    linked := (&self, from: &str) -> Option(Rc(session.Session)) {
+        all := self.pool.value().change((it) {
+            mut out: List((int, Rc(session.Session))) = []
+            for one in &it.all {
+                if one.origin == from and one.way is Among(link) {
+                    out.push!((one.number, link.copy()))
+                }
+            }
+            out
+        })
+        for (number, link) in &all {
+            if link.value().is_ready() { return Some(link.copy()) }
+            if link.value().is_over() {
+                self.pool.value().change((it) {
+                    if it.all.find((one) { one.number == number }) is Some(at) {
+                        _ = it.all.remove!(at)
+                    }
+                })
+            }
         }
         None
     }
@@ -219,7 +379,7 @@ pub over(S: wire.Transport, C: time.Clock) := (
     request: &messages.Request
     timeout: int = 30 * time.second
 ) -> Result(ClientResponse, messages.Error) {
-    url := parsed(&request.url)?
+    url := messages.address(&request.url)?
     conn := wire.Conn.of(wire.Stream.from(stream))
     asked(conn, clock, timeout, &request.method, &url, &request.headers, &request.body, None)
 }
@@ -234,14 +394,8 @@ asked(C: time.Clock) := (
     pool: Option(Pool)
 ) -> Result(ClientResponse, messages.Error) {
     mut conn := from
-    name := method.str()
-    not headers.is_token(&name) or name == "CONNECT" => Err(messages.BadMethod)
-    mut all := headers.Headers.new()
-    _ = all.push!("host", &authority(url))
-    if not given.has("user-agent") { _ = all.push!("user-agent", "snacc") }
-    for (one, value) in given.pairs() { if one != "host" { _ = all.push!(&one, &value) } }
-    path := { url.path() == "" => "/", url.path() }
-    query := { url.query() is { Some(query) => "?{query}", None => "" } }
+    name := asking.named(method)?
+    all := asking.heads(url, given)
     what := {
         body.len() != Some(0) => wire.All
         // Servers want to know that nothing comes where something could.
@@ -249,8 +403,9 @@ asked(C: time.Clock) := (
         wire.Head
     }
     waits := wire.Waits(timeout, timeout)
-    conn.stream.set_timeout(Some(timeout), Some(timeout)).map_err(messages.Io)?
-    sent := conn.send!("{name} {path}{query} HTTP/1.1", all, body, what, True).map_err(messages.Io)?
+    conn.stream.value().set_timeout(Some(timeout), Some(timeout)).map_err(messages.Io)?
+    sent := conn.send!("{name} {asking.target(url)} HTTP/1.1", all, body, what, True)
+        .map_err(messages.Io)?
     // A server can answer before it has read all, and close.
     answer := heard(&mut conn, clock, &waits)?
     rest := answer.body(&name).map_err(messages.Malformed)?
@@ -260,12 +415,12 @@ asked(C: time.Clock) := (
     keeper := { is_kept => pool, None }
     whose := origin(url)
     if is_over and keeper is Some(kept) {
-        give(&kept, &whose, conn)
+        give(&kept, &whose, Alone(conn))
         return Ok(ClientResponse(
             answer.status
             answer.headers.copy()
             url.copy()
-            monitor.new(None)
+            One(monitor.new(None))
             whose
             None
         ))
@@ -274,10 +429,46 @@ asked(C: time.Clock) := (
         answer.status
         answer.headers.copy()
         url.copy()
-        monitor.new(Some(conn))
+        One(monitor.new(Some(conn)))
         whose
         keeper
     ))
+}
+// Asks over HTTP/2. None: the server did not look at it.
+shared := (
+    link: Rc(session.Session)
+    timeout: int
+    method: &messages.Method
+    url: &urls.Url
+    given: &headers.Headers
+    body: &messages.Body
+) -> Result(Option(ClientResponse), messages.Error) {
+    name := asking.named(method)?
+    mut all := asking.heads(url, given)
+    all.remove!("content-length")
+    is_bare := body.len() == Some(0)
+    is_told := not is_bare or method is messages.Post | messages.Put | messages.Patch
+    if is_told and body.len() is Some(len) { _ = all.push!("content-length", len.str()) }
+    said := fields.asked(&name, url.scheme(), &asking.target(url), &all)
+    has_more := not is_bare and body is messages.Bytes(_)
+    found := link.value().ask(&said, is_bare, name == "HEAD", has_more).map_err(messages.Io)?
+    Some(id) := found else => return Ok(None)
+    hold := Hold(link, id, timeout)
+    if not is_bare { _ = hold.link.value().pour(timeout, id, body).map_err(messages.Io)? }
+    hold.link.value().answer(timeout, id).map_err(messages.Io)? is {
+        Ok(answer) => Ok(Some(ClientResponse(
+            answer.status
+            answer.headers.copy()
+            url.copy()
+            Two(hold)
+            origin(url)
+            None
+        )))
+        Err(code) => {
+            code == frames.refused and body is messages.Bytes(_) => Ok(None)
+            Err(messages.Cut)
+        }
+    }
 }
 // The first answer that is the last word, RFC 9110, 15.2.
 heard(C: time.Clock) := (
@@ -296,23 +487,4 @@ heard(C: time.Clock) := (
     }
     Err(messages.Malformed(one.TooLarge))
 }
-parsed := (text: &str) -> Result(urls.Url, messages.Error) {
-    url := parsed_part(text)?
-    not (url.scheme() is "http" | "https") => Err(messages.BadUrl("neither http nor https"))
-    url.host().or("") == "" => Err(messages.BadUrl("no host"))
-    // Others show it to whoever reads the logs.
-    url.user() is Some(_) => Err(messages.BadUrl("a name or a password in front of the host"))
-    Ok(url)
-}
-parsed_part := (text: &str) -> Result(urls.Url, messages.Error) {
-    urls.parse(&messages.mended(text)).map_err((why) { messages.BadUrl(why.str()) })
-}
-port := (url: &urls.Url) -> int { url.port().or({ url.scheme() == "https" => 443, 80 }) }
-origin := (url: &urls.Url) -> str { "{url.scheme()}://{url.host().or("")}:{port(url)}" }
-// As it stands in the header `host`, without a port that the scheme says already.
-authority := (url: &urls.Url) -> str {
-    host := url.host().or("")
-    name := { host.has(":") => "[{host}]", host }
-    port(url) == { url.scheme() == "https" => 443, 80 } => name
-    "{name}:{port(url)}"
-}
+origin := (url: &urls.Url) -> str { "{url.scheme()}://{url.host().or("")}:{asking.port(url)}" }

@@ -1,0 +1,397 @@
+pub(std.http)
+
+use std.encoding.hex
+use std.http.huffman
+use std.lists
+use std.numbers
+use std.random
+use std.strings
+
+// HPACK, RFC 7541: how HTTP/2 writes headers, with a table of those that came before.
+
+// Appendix A. The first one has number 1.
+fixed: List((str, str)) = [
+    (":authority", "")
+    (":method", "GET")
+    (":method", "POST")
+    (":path", "/")
+    (":path", "/index.html")
+    (":scheme", "http")
+    (":scheme", "https")
+    (":status", "200")
+    (":status", "204")
+    (":status", "206")
+    (":status", "304")
+    (":status", "400")
+    (":status", "404")
+    (":status", "500")
+    ("accept-charset", "")
+    ("accept-encoding", "gzip, deflate")
+    ("accept-language", "")
+    ("accept-ranges", "")
+    ("accept", "")
+    ("access-control-allow-origin", "")
+    ("age", "")
+    ("allow", "")
+    ("authorization", "")
+    ("cache-control", "")
+    ("content-disposition", "")
+    ("content-encoding", "")
+    ("content-language", "")
+    ("content-length", "")
+    ("content-location", "")
+    ("content-range", "")
+    ("content-type", "")
+    ("cookie", "")
+    ("date", "")
+    ("etag", "")
+    ("expect", "")
+    ("expires", "")
+    ("from", "")
+    ("host", "")
+    ("if-match", "")
+    ("if-modified-since", "")
+    ("if-none-match", "")
+    ("if-range", "")
+    ("if-unmodified-since", "")
+    ("last-modified", "")
+    ("link", "")
+    ("location", "")
+    ("max-forwards", "")
+    ("proxy-authenticate", "")
+    ("proxy-authorization", "")
+    ("range", "")
+    ("referer", "")
+    ("refresh", "")
+    ("retry-after", "")
+    ("server", "")
+    ("set-cookie", "")
+    ("strict-transport-security", "")
+    ("transfer-encoding", "")
+    ("user-agent", "")
+    ("vary", "")
+    ("via", "")
+    ("www-authenticate", "")
+]
+// What a table holds at first, and what we ever let one hold.
+pub usual := 4096
+
+// Broken is against the rules, and TooLong is over the limit.
+pub Error := Broken | TooLong
+
+// The table of both sides, the newest entry last. `first` is where those begin that count.
+Table := (all: List((str, str)), first: int, size: int, most: int) {
+    new := () -> Table { Table([], 0, 0, usual) }
+    len := (&self) -> int { self.all.len() - self.first }
+    get := (&self, number: int) -> Option((str, str)) {
+        number < 1 => None
+        number <= fixed.len() => Some(fixed[number - 1].copy())
+        number - fixed.len() > self.len() => None
+        Some(self.all[self.all.len() - (number - fixed.len())].copy())
+    }
+    push! := (&mut self, name: str, value: str) {
+        count := weight(&name, &value)
+        self.shrink!(self.most - count)
+        // One that is too large leaves the table empty, and that is no error.
+        if count <= self.most { self.size += count, self.all.push!((name, value)) }
+    }
+    resize! := (&mut self, most: int) {
+        self.most = most
+        self.shrink!(most)
+    }
+    // Drops the oldest until what is left takes `most`.
+    shrink! := (&mut self, most: int) {
+        while self.size > most and self.len() > 0 {
+            (name, value) := replace(&mut self.all[self.first], ("", ""))
+            self.size -= weight(&name, &value)
+            self.first += 1
+        }
+        if self.first > self.len() {
+            self.all = self.all.slice(self.first, self.all.len())
+            self.first = 0
+        }
+    }
+    // The number of an entry, and whether its value is the same too.
+    find := (&self, name: &str, value: &str) -> Option((int, bool)) {
+        mut near: Option((int, bool)) = None
+        for i in 0..fixed.len() {
+            if fixed[i] is (known, content) and known == name {
+                if content == value { return Some((i + 1, True)) }
+                if near is None { near = Some((i + 1, False)) }
+            }
+        }
+        for i in 0..self.len() {
+            if self.all[self.all.len() - 1 - i] is (known, content) and known == name {
+                if content == value { return Some((fixed.len() + 1 + i, True)) }
+                if near is None { near = Some((fixed.len() + 1 + i, False)) }
+            }
+        }
+        near
+    }
+}
+// What a header counts for, in a table and in the limit of a list.
+pub weight := (name: &str, value: &str) -> int { name.len() + value.len() + 32 }
+
+// Reads the headers of one side, whose table stays from one block to the next.
+pub Unpacker := (table: Table, most: int) {
+    // A list of headers may take `most`.
+    pub new := (most: int) -> Unpacker { Unpacker(Table.new(), most) }
+    // The fields of a whole block. After an error the connection is of no use.
+    pub read! := (&mut self, block: &List(u8)) -> Result(List((str, str)), Error) {
+        mut out: List((str, str)) = []
+        mut size := 0
+        mut from := Reader(block, 0)
+        while from.at < block.len() {
+            kind := int(block[from.at])
+            if bits.and(kind, 0xE0) == 0x20 {
+                most := from.number!(5)?
+                if out.len() > 0 or most > usual { return Err(Broken) }
+                self.table.resize!(most)
+                continue
+            }
+            (name, value) := {
+                kind >= 0x80 => self.table.get(from.number!(7)?).ok_or(Broken)?
+                kind >= 0x40 => {
+                    (name, value) := self.pair(&mut from, 6)?
+                    self.table.push!(name.copy(), value.copy())
+                    (name, value)
+                }
+                self.pair(&mut from, 4)?
+            }
+            size += weight(&name, &value)
+            if size > self.most { return Err(TooLong) }
+            out.push!((name, value))
+        }
+        Ok(out)
+    }
+    pair := (&self, from: &mut Reader, width: int) -> Result((str, str), Error) {
+        number := from.number!(width)?
+        number == 0 => Ok((from.literal!()?, from.literal!()?))
+        (name, _) := self.table.get(number).ok_or(Broken)?
+        Ok((name, from.literal!()?))
+    }
+}
+Reader := (bytes: &List(u8), at: int) {
+    // A number that begins in the low `width` bits of a byte, 5.1.
+    number! := (&mut self, width: int) -> Result(int, Error) {
+        mask := bits.shl(1, width) - 1
+        mut out := bits.and(int(self.bytes.get(self.at).ok_or(Broken)?), mask)
+        self.at += 1
+        out < mask => Ok(out)
+        mut shift := 0
+        while shift <= 21 {
+            next := int(self.bytes.get(self.at).ok_or(Broken)?)
+            self.at += 1
+            out += bits.shl(bits.and(next, 0x7F), shift)
+            if next < 0x80 { return Ok(out) }
+            shift += 7
+        }
+        // Nothing here is that large.
+        Err(Broken)
+    }
+    literal! := (&mut self) -> Result(str, Error) {
+        is_packed := self.bytes.get(self.at).ok_or(Broken)? >= 0x80
+        count := self.number!(7)?
+        count > self.bytes.len() - self.at => Err(Broken)
+        bytes := self.bytes.slice(self.at, self.at + count)
+        self.at += count
+        is_packed => Ok(str.from(&huffman.unpack(&bytes).ok_or(Broken)?))
+        Ok(str.from(&bytes))
+    }
+}
+
+// Writes the headers for the other side, with the table that it holds.
+pub Packer := (table: Table, told: Option(int)) {
+    // With an empty table of the usual size.
+    pub new := () -> Packer { Packer(Table.new(), None) }
+    // The other side holds at most so much from now on.
+    pub resize! := (&mut self, most: int) {
+        next := numbers.min(most, usual)
+        if next == self.table.most { return }
+        // It learns the lowest one in between too, 4.2.
+        self.told = Some(numbers.min(next, self.told.or(next)))
+        self.table.resize!(next)
+    }
+    // The block for these fields.
+    pub write! := (&mut self, fields: &List((str, str))) -> List(u8) {
+        mut out: List(u8) = []
+        if replace(&mut self.told, None) is Some(least) {
+            if least < self.table.most { number(&mut out, 0x20, 5, least) }
+            number(&mut out, 0x20, 5, self.table.most)
+        }
+        for (name, value) in fields {
+            found := self.table.find(name, value)
+            if found is Some((at, True)) {
+                number(&mut out, 0x80, 7, at)
+                continue
+            }
+            at := { found is Some((at, _)) => at, 0 }
+            is_kept := keeps(name)
+            if is_kept {
+                number(&mut out, 0x40, 6, at)
+            } else {
+                // Nobody on the way may put a secret into a table either, 7.1.3.
+                number(&mut out, { is_secret(name) => 0x10, 0 }, 4, at)
+            }
+            if at == 0 { literal(&mut out, name) }
+            literal(&mut out, value)
+            if is_kept { self.table.push!(name.copy(), value.copy()) }
+        }
+        out
+    }
+}
+// Whoever sees the length of what is sent could guess these byte by byte.
+is_secret := (name: &str) -> bool {
+    name is "authorization" | "proxy-authorization" | "cookie" | "set-cookie"
+}
+// The others differ each time, and would only push out what comes again.
+keeps := (name: &str) -> bool {
+    not is_secret(name)
+        and not (name is ":path" | "age" | "content-length" | "date" | "etag" | "last-modified")
+        and not (name is "if-modified-since" | "if-none-match" | "location" | "content-range")
+}
+number := (out: &mut List(u8), kind: int, width: int, n: int) -> () {
+    mask := bits.shl(1, width) - 1
+    n < mask => { out.push!(u8(kind + n)), return }
+    out.push!(u8(kind + mask))
+    mut left := n - mask
+    while left >= 0x80 { out.push!(u8(0x80 + left % 0x80)), left /= 0x80 }
+    out.push!(u8(left))
+}
+literal := (out: &mut List(u8), value: &str) {
+    count := huffman.measure(value)
+    if count < value.len() {
+        number(&mut out, 0x80, 7, count)
+        huffman.pack(&mut out, value)
+    } else {
+        number(&mut out, 0, 7, value.len())
+        out.extend!(&value.bytes())
+    }
+}
+
+bytes := (text: &str) -> List(u8) { hex.parse(text).expect("hexadecimal") }
+asked := (path: &str, scheme: &str, more: &List((str, str))) -> List((str, str)) {
+    mut out := [
+        (":method", "GET")
+        (":scheme", scheme.copy())
+        (":path", path.copy())
+        (":authority", "www.example.com")
+    ]
+    out.extend!(more)
+    out
+}
+test "requests of RFC 7541, C.3 and C.4" {
+    wanted := [
+        asked("/", "http", &[])
+        asked("/", "http", &[("cache-control", "no-cache")])
+        asked("/index.html", "https", &[("custom-key", "custom-value")])
+    ]
+    for blocks in [
+        [
+            "828684410f7777772e6578616d706c652e636f6d"
+            "828684be58086e6f2d6361636865"
+            "828785bf400a637573746f6d2d6b65790c637573746f6d2d76616c7565"
+        ]
+        [
+            "828684418cf1e3c2e5f23a6ba0ab90f4ff"
+            "828684be5886a8eb10649cbf"
+            "828785bf408825a849e95ba97d7f8925a849e95bb8e8b4bf"
+        ]
+    ] {
+        mut from := Unpacker.new(1000)
+        for i in 0..3 { from.read!(&bytes(blocks[i])) == Ok(wanted[i].copy()) }
+        from.table.size == 164 and from.table.len() == 3
+    }
+}
+test "answers of RFC 7541, C.5 and C.6, in a table of 256 bytes" {
+    answer := (status: &str, second: &str) -> List((str, str)) {
+        [
+            (":status", status.copy())
+            ("cache-control", "private")
+            ("date", "Mon, 21 Oct 2013 20:13:{second} GMT")
+            ("location", "https://www.example.com")
+        ]
+    }
+    mut last := answer("200", "22")
+    last.push!(("content-encoding", "gzip"))
+    last.push!(("set-cookie", "foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1"))
+    wanted := [answer("302", "21"), answer("307", "21"), last]
+    for blocks in [
+        [
+            [
+                "4803333032580770726976617465611d4d6f6e2c203231204f637420323031332032303a3133"
+                "3a323120474d546e1768747470733a2f2f7777772e6578616d706c652e636f6d"
+            ].join("")
+            "4803333037c1c0bf"
+            [
+                "88c1611d4d6f6e2c203231204f637420323031332032303a31333a323220474d54c05a04677a"
+                "69707738666f6f3d4153444a4b48514b425a584f5157454f50495541585157454f49553b206d"
+                "61782d6167653d333630303b2076657273696f6e3d31"
+            ].join("")
+        ]
+        [
+            [
+                "488264025885aec3771a4b6196d07abe941054d444a8200595040b8166e082a62d1bff6e919d"
+                "29ad171863c78f0b97c8e9ae82ae43d3"
+            ].join("")
+            "4883640effc1c0bf"
+            [
+                "88c16196d07abe941054d444a8200595040b8166e084a62d1bffc05a839bd9ab77ad94e7821d"
+                "d7f2e6c7b335dfdfcd5b3960d5af27087f3672c1ab270fb5291f9587316065c003ed4ee5b106"
+                "3d5007"
+            ].join("")
+        ]
+    ] {
+        mut from := Unpacker.new(1000)
+        from.table.resize!(256)
+        for i in 0..3 { from.read!(&bytes(blocks[i])) == Ok(wanted[i].copy()) }
+        from.table.size == 215 and from.table.len() == 3
+    }
+}
+test "both ways, with tables that change" {
+    mut dice := random.Rng.new(7)
+    mut to := Packer.new()
+    mut from := Unpacker.new(100_000)
+    for round in 0..500 {
+        if dice.chance!(0.1) { to.resize!(dice.below!(6000)) }
+        mut fields: List((str, str)) = []
+        for _ in 0..dice.below!(12) {
+            name := dice.choose!(&["cookie", ":path", "x-{dice.below!(30)}", "accept", "vary"])
+                .expect("a name")
+            fields.push!((name, str.from(&dice.bytes!(dice.below!(200)))))
+        }
+        if from.read!(&to.write!(&fields)) != Ok(fields.copy()) { panic("round {round}") }
+        same := from.table.size == to.table.size and from.table.len() == to.table.len()
+        if not same { panic("tables in round {round}") }
+    }
+}
+test "a secret is in no table" {
+    mut to := Packer.new()
+    fields := [("authorization", "Basic YTpi"), ("cookie", "a=b")]
+    first := to.write!(&fields)
+    first == to.write!(&fields) and first[0] == 0x1F and to.table.len() == 0
+}
+test "what is no block" {
+    refuses := (text: &str, why: Error) -> bool {
+        mut from := Unpacker.new(100)
+        from.read!(&bytes(text)) is Err(found) and found == why
+    }
+    // Number 0, one that no table has, and one that never ends.
+    refuses("80", Broken) and refuses("be", Broken)
+    refuses("ffffffffffff01", Broken) and refuses("ff", Broken)
+    // A larger table than we allow, and a new size behind a header.
+    refuses("3fe21f", Broken) and refuses("8220", Broken)
+    // Texts that are cut, and one that is none.
+    refuses("4005616263", Broken) and refuses("40", Broken) and refuses("0081ff00", Broken)
+    refuses("82828282", TooLong)
+    // Whatever is changed or cut, it gives an answer.
+    mut dice := random.Rng.new(9)
+    mut to := Packer.new()
+    whole := to.write!(&asked("/index.html", "https", &[("custom-key", "custom-value")]))
+    for _ in 0..5000 {
+        mut changed := whole.slice(0, dice.range!(1, whole.len() + 1))
+        changed[dice.below!(changed.len())] = dice.bytes!(1)[0]
+        mut from := Unpacker.new(1000)
+        _ = from.read!(&changed)
+    }
+}

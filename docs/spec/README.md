@@ -43,12 +43,14 @@ The [tour](../tour.md) is the way in. How it is used from a shell is in [command
 | [system](system.md) | Files, the network and the rest of the world, and who may touch them |
 | [hashes](hashes.md) | SHA-2, SHA-3, BLAKE2b and BLAKE3, codes with a key, keys out of a secret, and passwords |
 | [curves](curves.md) | X448, Ed448, P-256, P-384, P-521 and secp256k1: ECDH, ECDSA and Schnorr signatures |
-| [http](http.md) | HTTP/1.1: a client and a server |
+| [http](http.md) | HTTP/1.1 and HTTP/2: a client and a server |
+| [web](web.md) | Routes, forms with and without files, cookies and WebSocket |
 | [tls](tls.md) | Streams that nobody in between can read or change |
 | [x509](x509.md) | Certificates and PEM |
 | [rsa](rsa.md) | Signatures of RSA |
 | [ristretto255](ristretto255.md) | A group of a prime order, to build protocols on |
 | [hpke](hpke.md) | Messages for the holder of a public key |
+| [noise](noise.md) | Connections between programs that know each other's keys |
 | [secret](secret.md) | `Secret(T)`: what no text shows, no `if` takes and nobody finds in memory later |
 | [crypto](crypto.md) | Sealed messages, AES, key agreement, ML-KEM, X-Wing, ML-DSA, SLH-DSA and signatures |
 | [process](process.md) | Other programs, and the variables around this one |

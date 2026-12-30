@@ -1,0 +1,245 @@
+pub(std.http)
+
+use std.http.fields
+use std.http.frames
+use std.http.headers
+use std.http.hpack
+use std.http.two
+use std.lists
+use std.numbers
+use std.random
+
+// Tests of HTTP/2: two sides that talk, and one side that hears what nobody should say.
+
+limits := two.Limits(2000, 3)
+post := () -> List((str, str)) {
+    mut all := headers.Headers.new()
+    _ = all.push!("host", "a.b")
+    fields.asked("POST", "https", "/", &all)
+}
+ok := () -> List((str, str)) { [(":status", "200")] }
+// Hands over what both want to say until nobody has more, in pieces of `step` bytes.
+turn := (from: &mut two.Link, to: &mut two.Link, step: int) -> Result(List(two.Event), int) {
+    bytes := from.sent!()
+    mut out: List(two.Event) = []
+    mut at := 0
+    while at < bytes.len() {
+        end := numbers.min(at + step, bytes.len())
+        out.extend!(&to.take!(&bytes.slice(at, end))?)
+        at = end
+    }
+    Ok(out)
+}
+is_quiet := (found: Result(List(two.Event), int)) -> bool { found is Ok(all) and all.len() == 0 }
+// A server that heard the greeting and settings of a client.
+server := () -> two.Link {
+    mut out := two.Link.new(False, limits)
+    mut client := two.Link.new(True, limits)
+    _ = out.take!(&client.sent!())
+    _ = out.sent!()
+    out
+}
+frame := (kind: int, flags: int, id: int, body: &List(u8)) -> List(u8) {
+    mut out: List(u8) = []
+    frames.write(&mut out, kind, flags, id, body)
+    out
+}
+packed := (all: &List((str, str))) -> List(u8) {
+    mut packer := hpack.Packer.new()
+    packer.write!(all)
+}
+// The code with which a server ends the connection, or that of the stream that it gives up.
+Judged := Ends(int) | Drops(int) | Fine
+judge := (all: &List(List(u8))) -> Judged {
+    mut it := server()
+    for bytes in all { if it.take!(bytes) is Err(code) { return Ends(code) } }
+    said := it.sent!()
+    mut at := 0
+    while at < said.len() {
+        count := frames.number(&said, at, 3)
+        if int(said[at + 3]) == frames.reset { return Drops(frames.number(&said, at + 9, 4)) }
+        at += 9 + count
+    }
+    Fine
+}
+
+test "a request and its answer, in pieces of any size" {
+    for step in [1, 2, 7, 100, 100_000] {
+        mut client := two.Link.new(True, limits)
+        mut own := two.Link.new(False, limits)
+        id := client.ask!(&post(), False, False)
+        client.send!(id, &"hello".bytes(), 0, True) == Some(5)
+        heard := turn(&mut client, &mut own, step).ok().expect("no error")
+        heard.len() == 3
+        heard[0] is two.Asked(1, asked)
+            and asked.method == "POST"
+            and asked.headers.get("host") == Some("a.b")
+        heard[1] is two.Data(1, bytes) and str.from(&bytes) == "hello"
+        heard[2] is two.Ended(1, _)
+        own.say!(id, &ok(), False) and own.send!(id, &"bye".bytes(), 0, False) == Some(3)
+        own.say!(id, &[("sum", "1")], True) and not own.say!(id, &ok(), True)
+        back := turn(&mut own, &mut client, step).ok().expect("no error")
+        back.len() == 3 and back[0] is two.Answered(1, answer) and answer.status == 200
+        back[2] is two.Ended(1, trailers) and trailers.get("sum") == Some("1")
+        own.done!(id)
+        client.done!(id)
+        own.streams.len() == 0 and client.streams.len() == 0
+        is_quiet(turn(&mut client, &mut own, step)) and is_quiet(turn(&mut own, &mut client, step))
+    }
+}
+test "nobody sends more than there is room for" {
+    mut client := two.Link.new(True, limits)
+    mut own := two.Link.new(False, limits)
+    turn(&mut client, &mut own, 1000) is Ok(_) and turn(&mut own, &mut client, 1000) is Ok(_)
+    id := client.ask!(&post(), False, False)
+    body := List.repeat(u8(7), 3_000_000)
+    mut sent := client.send!(id, &body, 0, True).expect("a stream")
+    sent == 0x10_0000 and client.send!(id, &body, sent, True) == Some(0)
+    mut read := 0
+    mut rounds := 0
+    while read < body.len() {
+        rounds += 1
+        if rounds > 1000 { panic("it stands still") }
+        for event in turn(&mut client, &mut own, 50_000).ok().expect("no error") {
+            if event is two.Data(_, bytes) { read += bytes.len(), own.credit!(id, bytes.len()) }
+        }
+        turn(&mut own, &mut client, 50_000) is Ok(_)
+        if sent < body.len() {
+            sent += client.send!(id, &body, sent, True).expect("a stream")
+        }
+    }
+    sent == body.len() and own.streams[0].has_heard
+}
+test "a stream that was given up" {
+    mut client := two.Link.new(True, limits)
+    mut own := two.Link.new(False, limits)
+    id := client.ask!(&post(), False, False)
+    turn(&mut client, &mut own, 1000) is Ok(_)
+    // The answer is whole before the request is, and what was on its way does no harm.
+    own.say!(id, &ok(), True)
+    own.done!(id)
+    client.send!(id, &"late".bytes(), 0, False) == Some(4) and client.say!(id, &[("a", "b")], True)
+    is_quiet(turn(&mut client, &mut own, 1000))
+    heard := turn(&mut own, &mut client, 1000).ok().expect("no error")
+    heard.len() == 3 and heard[2] is two.Reset(1, 0)
+    // Those of the other side count until they are done here, or many could be begun and given up.
+    for _ in 0..3 { client.done!(client.ask!(&post(), False, False)) }
+    last := client.ask!(&post(), False, False)
+    turn(&mut client, &mut own, 1000) is Ok(_) and own.streams.len() == 3
+    said := turn(&mut own, &mut client, 1000).ok().expect("no error")
+    said.len() == 1 and said[0] is two.Reset(found, 7) and found == last
+}
+test "what a client may not say" {
+    all := packed(&post())
+    whole := frames.is_whole
+    head := (flags: int, id: int) -> List(u8) { frame(frames.heads, flags, id, &packed(&post())) }
+    mut empty: List(u8) = []
+    for _ in 0..300 { empty.extend!(&frame(9, 0, 1, &[])) }
+    rows: List((str, List(List(u8)), Judged)) = [
+        ("an even number", [head(whole, 2)], Ends(1))
+        ("a number that sinks", [head(whole, 3), head(whole, 1)], Ends(5))
+        ("no number", [head(whole, 0)], Ends(1))
+        ("data of nobody", [frame(0, 0, 1, &[1])], Ends(1))
+        ("data behind the end", [head(5, 1), frame(0, 0, 1, &[1])], Drops(5))
+        ("headers behind the end", [head(5, 1), head(5, 1)], Drops(5))
+        ("a second head", [head(4, 1), head(4, 1)], Drops(1))
+        ("too much padding", [head(4, 1), frame(0, 8, 1, &[2, 0])], Ends(1))
+        (
+            "another frame in between"
+            [frame(1, 0, 1, &all), frame(6, 0, 0, &[0, 0, 0, 0, 0, 0, 0, 0])]
+            Ends(1)
+        )
+        ("another stream in between", [frame(1, 0, 1, &all), frame(9, 4, 3, &[])], Ends(1))
+        ("a piece of nothing", [frame(9, 4, 1, &all)], Ends(1))
+        ("empty pieces for ever", [frame(1, 0, 1, &all), empty], Ends(11))
+        ("a broken block", [frame(1, 4, 1, &[0x80])], Ends(9))
+        ("a push", [frame(5, 4, 1, &[0, 0, 0, 2])], Ends(1))
+        ("half a ping", [frame(6, 0, 0, &[1])], Ends(6))
+        ("settings of a stream", [frame(4, 0, 1, &[])], Ends(1))
+        ("half a setting", [frame(4, 0, 0, &[0, 1])], Ends(6))
+        ("an answer to settings with more", [frame(4, 1, 0, &[0, 1, 0, 0, 0, 0])], Ends(6))
+        ("a large window", [frame(4, 0, 0, &[0, 4, 0x80, 0, 0, 0])], Ends(3))
+        ("a small frame", [frame(4, 0, 0, &[0, 5, 0, 0, 0x3F, 0xFF])], Ends(1))
+        ("a push of 2", [frame(4, 0, 0, &[0, 2, 0, 0, 0, 2])], Ends(1))
+        ("no more room", [frame(8, 0, 0, &[0, 0, 0, 0])], Ends(1))
+        ("no more room for one", [head(4, 1), frame(8, 0, 1, &[0, 0, 0, 0])], Drops(1))
+        ("too much room", [frame(8, 0, 0, &[0x7F, 0xFF, 0xFF, 0xFF])], Ends(3))
+        ("too much room for one", [head(4, 1), frame(8, 0, 1, &[0x7F, 0xFF, 0xFF, 0xFF])], Drops(3))
+        ("room for nobody", [frame(8, 0, 1, &[0, 0, 0, 1])], Ends(1))
+        ("the end of nobody", [frame(3, 0, 1, &[0, 0, 0, 1])], Ends(1))
+        (
+            "data behind a reset"
+            [head(4, 1), frame(3, 0, 1, &[0, 0, 0, 8]), frame(0, 0, 1, &[1])]
+            Drops(5)
+        )
+        ("a frame that is too long", [frame(0, 0, 1, &List.repeat(0, 0x4001))], Ends(6))
+        ("a kind that nobody knows", [frame(99, 255, 7, &[1, 2, 3])], Fine)
+        ("a priority", [frame(2, 0, 9, &[0, 0, 0, 0, 1]), head(5, 1)], Fine)
+        ("a fourth stream", [head(4, 1), head(4, 3), head(4, 5), head(4, 7)], Drops(7))
+        (
+            "a new size of the table"
+            [frame(1, 5, 1, &packed(&[(":method", "GET"), ("a", "b")]))]
+            Drops(1)
+        )
+    ]
+    for (name, said, wanted) in rows {
+        found := judge(&said)
+        if found != wanted { panic("{name}: {found}") }
+    }
+    mut fresh := two.Link.new(False, limits)
+    fresh.take!(&List.repeat('x', 24)) == Err(1)
+    mut early := two.Link.new(False, limits)
+    mut hello := frames.greeting.bytes()
+    hello.extend!(&frame(frames.ping, 0, 0, &List.repeat(0, 8)))
+    early.take!(&hello) == Err(1)
+}
+test "a body of another length than it said" {
+    sized := (count: str, body: &str, flags: int) -> Judged {
+        mut all := post()
+        all.push!(("content-length", count))
+        judge(&[frame(1, 4, 1, &packed(&all)), frame(0, flags, 1, &body.bytes())])
+    }
+    sized("3", "abc", 1) == Fine
+        and sized("3", "abcd", 0) == Drops(1)
+        and sized("3", "ab", 1) == Drops(1)
+    sized("x", "abc", 1) == Drops(1) and sized("3, 3", "abc", 1) == Drops(1)
+}
+test "whatever is changed, there is an answer" {
+    mut client := two.Link.new(True, limits)
+    id := client.ask!(&post(), False, False)
+    _ = client.send!(id, &"hello".bytes(), 0, True)
+    client.leave!(0)
+    whole := client.sent!()
+    mut dice := random.Rng.new(3)
+    for i in 0..whole.len() {
+        for _ in 0..20 {
+            mut changed := whole.copy()
+            changed[i] = dice.bytes!(1)[0]
+            mut own := two.Link.new(False, limits)
+            _ = own.take!(&changed)
+            own.sent!().len() > 0
+        }
+    }
+}
+test "streams that are given up at once keep their place until nobody works on them" {
+    mut own := server()
+    mut asked := 0
+    for i in 0..500 {
+        id := 2 * i + 1
+        for said in [frame(1, 5, id, &packed(&post())), frame(3, 0, id, &[0, 0, 0, 8])] {
+            Ok(events) := own.take!(&said) else => panic(i.str())
+            for event in events { if event is two.Asked(_, _) { asked += 1 } }
+        }
+    }
+    asked == limits.streams
+    // Whoever does not read its answers makes them wait, which the server looks at.
+    own.waiting() < 500 * 14
+}
+test "a late word for a stream that was refused long ago does not end the others" {
+    mut own := server()
+    for i in 0..200 { own.take!(&frame(1, 4, 2 * i + 1, &packed(&post()))) is Ok(_) }
+    _ = own.sent!()
+    for _ in 0..3 { own.take!(&frame(0, 0, 2 * limits.streams + 1, &[1])) == Ok([]) }
+    // Said once: a reset with the code for a stream that is closed.
+    own.sent!() == frame(3, 0, 2 * limits.streams + 1, &[0, 0, 0, 5])
+}

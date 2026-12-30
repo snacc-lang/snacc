@@ -224,3 +224,391 @@ main := (sys: System) -> Result(()) {
 }
 prints
 True
+=== HTTP/2: one connection for many requests, in any order
+use std.crypto.tls
+use std.crypto.x509
+use std.http
+use std.io
+use std.net
+use std.strings
+use std.testing
+use std.time
+
+// Made for this test, for 127.0.0.1.
+chain := "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+key := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
+Door := (of: &net.Listener, left: int) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.of.accept())
+    }
+}
+serve := (sys: &System, door: &net.Listener) -> Result(str) {
+    identity := tls.Identity.load(&chain, &key).expect("a certificate and its key")
+    secure := tls.Server(&identity, &sys.random, &sys.clock, protocols = ["h2", "http/1.1"])
+    door.set_timeout(Some(20 * time.second))?
+    met := sys.tasks.shared(0)
+    http.Server(&sys.tasks, &sys.clock).run_tls(Door(door, 1), &secure, (request) {
+        request.url.path() is {
+            // Each waits until both are there, so they are worked on at once. With 1 GB of addresses
+            // there are nine threads.
+            "/all" => {
+                met.change((all) { all += 1 })
+                all := met.when((all) { all == 2 }, (_all) { }, timeout = Some(20 * time.second))
+                http.Response.plain("{all is Ok(_)}")
+            }
+            "/large" => http.Response(200, body = http.Body.from(testing.input("x".repeat(3_000_000))))
+            "/unread" => http.Response.plain("no")
+            "/fails" => http.Response(200, body = http.Body.from(testing.input("ab", error = Some(io.Denied))))
+            _ => request.body(5_000_000) is {
+                Ok(bytes) => http.Response.plain("{request.method} {request.url.host().or("")} {bytes.len()}")
+                Err(why) => http.Response.plain("{why}", status = 413)
+            }
+        }
+    })?
+    Ok("")
+}
+ask := (sys: &System, port: int) -> Result(str) {
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
+    base := "https://127.0.0.1:{port}"
+    mut together := 0
+    for one in sys.tasks.over(&List.repeat(0, 2), 2, (_n) -> Result(str) {
+        Ok(str.from(&client.get("{base}/all")?.body(10)?))
+    }) { if one? == "True" { together += 1 } }
+    mut out := ["{together}"]
+    // Larger than what may be on its way, in both directions.
+    for (path, count) in [("/", 0), ("/", 3_000_000), ("/unread", 3_000_000), ("/large", 0)] {
+        body := http.Bytes("y".repeat(count).bytes())
+        got := client.send(&http.Request(http.Put, "{base}{path}", body = body))?
+        bytes := got.body(4_000_000)?
+        out.push!({ bytes.len() > 99 => "{bytes.len()}", str.from(&bytes) })
+    }
+    // Neither of the two ends the connection.
+    out.push!("{client.get("{base}/fails")?.body(100) is Err(_)}")
+    from := testing.input("ab", error = Some(io.Denied))
+    broken := client.send(&http.Request(http.Put, "{base}/", body = http.Body.from(from)))
+    out.push!("{broken.map((it) { it.status })}")
+    // Nobody reads this one to its end.
+    out.push!("{client.get("{base}/large")?.read(1)?.len()}")
+    head := client.send(&http.Request(http.Head, "{base}/a"))?
+    out.push!("{head.headers.get("content-length")} {head.body(1)?.len()}")
+    Ok(out.join("\n"))
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    port := door.port()?
+    for said in sys.tasks.over(&[True, False], 2, (side) { side => serve(&sys, &door), ask(&sys, port) }) {
+        text := said?
+        if text != "" { sys.stdout.print("{text}") }
+    }
+    Ok(())
+}
+prints
+2
+PUT 127.0.0.1 0
+PUT 127.0.0.1 3000000
+no
+3000000
+True
+Err(input: permission denied)
+1
+Some("16") 0
+=== HTTP/2: a connection that the server ended is not used again, also for what cannot be repeated
+use std.crypto.tls
+use std.crypto.x509
+use std.http
+use std.io
+use std.net
+use std.time
+
+// Made for this test, for 127.0.0.1.
+chain := "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+key := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
+Door := (of: &net.Listener, left: int) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.of.accept())
+    }
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    port := door.port()?
+    door.set_timeout(Some(20 * time.second))?
+    identity := tls.Identity.load(&chain, &key).expect("a certificate and its key")
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    for said in sys.tasks.over(&[True, False], 2, (side) -> Result(str) {
+        if side {
+            secure := tls.Server(&identity, &sys.random, &sys.clock, protocols = ["h2"])
+            http.Server(&sys.tasks, &sys.clock, idle = time.millisecond).run_tls(Door(&door, 2), &secure, (request) {
+                http.Response.plain("{request.method}")
+            })?
+            return Ok("")
+        }
+        client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
+        mut out := ""
+        for method in [http.Get, http.Post] {
+            answer := client.send(&http.Request(method, "https://127.0.0.1:{port}/"))?
+            out = "{out}/{str.from(&answer.body(9)?)}"
+            // Longer than the server waits between two looks.
+            sys.clock.sleep(1500 * time.millisecond)?
+        }
+        Ok(out)
+    }) {
+        text := said?
+        if text != "" { sys.stdout.print("{text}") }
+    }
+    Ok(())
+}
+prints
+/GET/POST
+
+=== HTTP/2: neither a byte nor a ping now and then holds a connection, and what was refused goes out again
+use std.crypto.tls
+use std.crypto.x509
+use std.http
+use std.io
+use std.net
+use std.random
+use std.strings
+use std.time
+
+// Made for this test, for 127.0.0.1.
+chain := "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+key := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
+Door := (of: &net.Listener, left: int) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.of.accept())
+    }
+}
+frame := (kind: int, flags: int, id: int, body: &List(u8)) -> List(u8) {
+    mut out := [0, 0, u8(body.len()), u8(kind), u8(flags), 0, 0, 0, u8(id)]
+    out.extend!(body)
+    out
+}
+// Refuses the first request and answers the second one.
+refuse(R: random.Source, K: time.Clock) := (door: &net.Listener, secure: &tls.Server(R, K)) -> Result(str) {
+    stream := secure.accept(door.accept()?)?
+    stream.write(&frame(4, 0, 0, &[]))?
+    mut held: List(u8) = []
+    // Behind the greeting.
+    mut at := 24
+    mut seen := 0
+    while seen < 2 {
+        held.extend!(&stream.read(9999)?)
+        while held.len() >= at + 9 {
+            if held[at + 3] == 1 {
+                seen += 1
+                stream.write(&{ seen == 1 => frame(3, 0, 1, &[0, 0, 0, 7]), frame(1, 5, 3, &[0x88]) })?
+            }
+            at += 9 + int(held[at + 1]) * 256 + int(held[at + 2])
+        }
+    }
+    _ = stream.read(9)
+    Ok("")
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    port := door.port()?
+    door.set_timeout(Some(20 * time.second))?
+    identity := tls.Identity.load(&chain, &key).expect("a certificate and its key")
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    secure := tls.Server(&identity, &sys.random, &sys.clock, protocols = ["h2"])
+    for said in sys.tasks.over(&[True, False], 2, (side) -> Result(str) {
+        if side {
+            server := http.Server(&sys.tasks, &sys.clock, body = 300 * time.millisecond, idle = 500 * time.millisecond)
+            server.run_tls(Door(&door, 1), &secure, (request) { http.Response.plain("{request.body(9999) is Err(_)}") })?
+            return refuse(&door, &secure)
+        }
+        plain := tls.Client(&roots, &sys.random, &sys.clock, protocols = ["h2"])
+        stream := plain.connect(sys.net.host("127.0.0.1", port).connect()?, "127.0.0.1")?
+        stream.write(&"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".bytes())?
+        stream.write(&frame(4, 0, 0, &[]))?
+        // POST https://a/, with a body that never ends.
+        stream.write(&frame(1, 4, 1, &[0x83, 0x87, 0x84, 0x41, 1, 'a']))?
+        began := sys.clock.steady()
+        for _ in 0..200 {
+            if stream.write(&frame(0, 0, 1, &[1])) is Err(_) { break }
+            if stream.write(&frame(6, 0, 0, &List.repeat(0, 8))) is Err(_) { break }
+            sys.clock.sleep(50 * time.millisecond)?
+        }
+        is_short := sys.clock.steady() - began < 7 * time.second
+        client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
+        body := http.Bytes("x".bytes())
+        answer := client.send(&http.Request(http.Post, "https://127.0.0.1:{port}/", body = body))?
+        Ok("{is_short} {answer.status}")
+    }) {
+        text := said?
+        if text != "" { sys.stdout.print("{text}") }
+    }
+    Ok(())
+}
+prints
+True 200
+
+=== WebSocket: messages both ways, from several tasks, and an end that both agree on
+use std.crypto.x509
+use std.http
+use std.io
+use std.net
+use std.strings
+use std.time
+
+chain := "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+Door := (of: &net.Listener, left: int) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.of.accept())
+    }
+}
+echo := (socket: &http.Socket) {
+    while socket.read() is Ok(Some(message)) {
+        if message == http.Text("end") { socket.close(4000, "as you wish"), return }
+        if socket.send(&message) is Err(_) { return }
+    }
+}
+talk := (sys: &System, port: int) -> Result(str) {
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
+    base := "ws://127.0.0.1:{port}"
+    socket := client.socket("{base}/chat", protocols = ["b", "a"])?
+    mut out := ["{socket.protocol}"]
+    // Three send while one reads.
+    for part in sys.tasks.over(&[0, 1, 2, 3], 4, (id) -> Result(str) {
+        if id < 3 {
+            for i in 0..100 {
+                socket.send(&{ i % 2 == 0 => http.Text("{id}"), http.Binary(List.repeat(1, 1000 * id)) })?
+            }
+            return Ok("")
+        }
+        mut texts := 0
+        mut bytes := 0
+        for _ in 0..300 {
+            socket.read()? is {
+                Some(http.Text(_)) => texts += 1
+                Some(http.Binary(it)) => bytes += it.len()
+                None => { }
+            }
+        }
+        Ok("{texts} {bytes}")
+    }) { if part? is said and said != "" { out.push!(said) } }
+    large := http.Text("é".repeat(200_000))
+    socket.send(&large)?
+    out.push!("{socket.read()? == Some(large)}")
+    // Longer than the server waits. It asks, and whoever reads answers.
+    for part in sys.tasks.over(&[True, False], 2, (reads) -> Result(str) {
+        reads => Ok("{socket.read()?}")
+        sys.clock.sleep(900 * time.millisecond)?
+        socket.send(&http.Text("late"))?
+        Ok("")
+    }) { if part? is said and said != "" { out.push!(said) } }
+    socket.send(&http.Text("end"))?
+    out.push!("{socket.read()?} {socket.closing()} {socket.send(&http.Text("more")) is Err(_)}")
+    // More than one message may have.
+    other := client.socket("{base}/chat")?
+    other.send(&http.Binary(List.repeat(0, 500_001)))?
+    out.push!("{other.read()?} {other.closing()}")
+    for (path, headers) in [("/chat", [("origin", "http://evil")]), ("/none", [])] {
+        given := http.Headers.of(&headers).expect("headers")
+        out.push!("{client.socket("{base}{path}", given) is { Err(why) => why.str(), Ok(_) => "open" }}")
+    }
+    out.push!("{client.get("http://127.0.0.1:{port}/chat")?.status}")
+    Ok(out.join("\n"))
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    port := door.port()?
+    door.set_timeout(Some(20 * time.second))?
+    for said in sys.tasks.over(&[True, False], 2, (side) -> Result(str) {
+        not side => talk(&sys, port)
+        http.Server(&sys.tasks, &sys.clock).run(Door(&door, 5), (request) {
+            request.url.path() is {
+                "/chat" => request.socket(echo, most = 500_000, idle = 300 * time.millisecond, protocols = ["a"])
+                _ => http.Response.plain("no", status = 404)
+            }
+        })?
+        Ok("")
+    }) {
+        text := said?
+        if text != "" { sys.stdout.print("{text}") }
+    }
+    Ok(())
+}
+prints
+Some("a")
+150 150000
+True
+Some(Text("late"))
+None Some(Closing(code = Some(4000), reason = "as you wish")) True
+None Some(Closing(code = Some(1009), reason = ""))
+403 is no WebSocket
+404 is no WebSocket
+426
+
+=== WebSocket: a byte now and then holds no connection, and the pages that a list names are all
+use std.http
+use std.io
+use std.net
+use std.strings
+use std.time
+
+Door := (of: &net.Listener, left: int) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.of.accept())
+    }
+}
+open := (sys: &System, port: int, path: str, origin: str) -> Result((net.Stream, str), io.Error) {
+    stream := sys.net.host("127.0.0.1", port).connect()?
+    stream.set_timeout(Some(10 * time.second), None)?
+    head := ["GET {path} HTTP/1.1", "host: a", "upgrade: websocket", "connection: Upgrade", "origin: {origin}", "sec-websocket-version: 13", "sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ=="]
+    stream.write(&"{head.join("\r\n")}\r\n\r\n".bytes())?
+    mut answer := ""
+    while not answer.has("\r\n\r\n") {
+        bytes := stream.read(1000)?
+        if bytes.len() == 0 { break }
+        answer = "{answer}{str.from(&bytes)}"
+    }
+    Ok((stream, answer.split(" ")[1].copy()))
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    port := door.port()?
+    door.set_timeout(Some(20 * time.second))?
+    for said in sys.tasks.over(&[True, False], 2, (side) -> Result(str) {
+        if side {
+            http.Server(&sys.tasks, &sys.clock).run(Door(&door, 5), (request) {
+                origins := { request.url.path() == "/some" => Some(["http://b"]), None }
+                request.socket((socket) { _ = socket.read() }, idle = 200 * time.millisecond, origins = origins)
+            })?
+            return Ok("")
+        }
+        mut out: List(str) = []
+        for (path, origin) in [("/", "http://a"), ("/", "http://b"), ("/some", "http://a"), ("/some", "http://b")] {
+            (_stream, status) := open(&sys, port, path, origin)?
+            out.push!(status)
+        }
+        (stream, _status) := open(&sys, port, "/", "http://a")?
+        // A frame of 100 bytes, that would take 5 seconds.
+        stream.write(&[0x82, 0xE4, 0, 0, 0, 0])?
+        began := sys.clock.steady()
+        for _ in 0..100 {
+            if stream.write(&[0]) is Err(_) { break }
+            sys.clock.sleep(50 * time.millisecond)?
+        }
+        out.push!("{sys.clock.steady() - began < 2 * time.second}")
+        Ok(out.join(" "))
+    }) {
+        text := said?
+        if text != "" { sys.stdout.print("{text}") }
+    }
+    Ok(())
+}
+prints
+101 403 403 101 True

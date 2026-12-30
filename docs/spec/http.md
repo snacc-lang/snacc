@@ -1,5 +1,5 @@
 # std.http
-HTTP/1.1, RFC 9110 and RFC 9112: a client and a server, with and without TLS.
+HTTP/1.1 and HTTP/2, RFC 9110, 9112 and 9113: a client and a server, with and without TLS. A connection has HTTP/2 when both sides agree on it in the handshake of TLS, and a program sees no difference.
 
 ```
 use std.crypto.x509
@@ -31,7 +31,7 @@ serve := (sys: &System) -> Result(()) {
 | `client.get(url)` | asks with GET |
 | `client.send(&request)` | asks with `http.Request(method, url, headers, body)`, of which the last two can be left out |
 | `client.only(&hosts)` | one that asks nobody but these hosts, also when a redirect leads elsewhere |
-| `http.over(stream, &clock, &request)` | asks once over a stream that is already there |
+| `http.over(stream, &clock, &request)` | asks once over a stream that is already there, with HTTP/1.1 |
 
 | Can be left out | |
 |---|---|
@@ -46,7 +46,7 @@ What comes back is a `ClientResponse` with `status`, `headers` and `url`, the on
 | `body(most)` | all that is left of the body. One of more than `most` bytes is an error |
 | `read(most)` | a piece of it, and none at the end, so all of [`std.io`](system.md#stdio) works with it |
 
-- Once all of a body was read, its connection is used for the next request to the same origin.
+- Once all of a body was read, its connection is used for the next request to the same origin. With HTTP/2 one connection takes many requests at once.
 - A redirect with 303, and one with 301 or 302 after a POST, asks with GET and without the body. Others ask the same again, but a body from a reader can be sent only once, so there the redirect is the answer.
 - A redirect to another origin leaves out `authorization`, `cookie` and `proxy-authorization`. One from `https` to `http` is an error.
 - When a kept connection turns out to be closed, the request is sent again on another one, if its method [can be repeated](#methods-and-bodies) and its body is no reader.
@@ -57,7 +57,7 @@ What comes back is a `ClientResponse` with `status`, `headers` and `url`, the on
 | `http.Server(&tasks, &clock, ..)` | |
 |---|---|
 | `server.run(door, (request) { .. })` | answers who comes through the door, such as a `net.Listener`. It ends with an error when the task is stopped, the door has a timeout that ran out, or for some time nobody could be let in |
-| `server.run_tls(door, &secure, (request) { .. })` | the same with a [`tls.Server`](tls.md) |
+| `server.run_tls(door, &secure, (request) { .. })` | the same with a [`tls.Server`](tls.md). One with `protocols = ["h2", "http/1.1"]` answers HTTP/2 too |
 | `server.answer(stream, (request) { .. })` | answers one connection, over any stream |
 
 The limits are always there:
@@ -66,7 +66,9 @@ The limits are always there:
 |---|---|
 | `count` | how many connections at once, 64. Once all are taken, one that is silent is closed after a second |
 | `size`, `headers` | how large a head can be, 65,536 bytes with 100 headers |
-| `idle` | how long to wait for the next request, 60 seconds |
+| `streams` | how many requests at once on one connection of HTTP/2, 100. The client is told, and more are refused. Each can hold `size` bytes of headers, so all together take `count` x `streams` x `size` at most, 400 MB when nothing is said |
+| `workers` | how many of those are worked on at once, 16. The others wait for their turn |
+| `idle` | how long to wait for the next request, 60 seconds. A ping does not count as one |
 | `head` | how long all of a head can take, 10 seconds |
 | `body` | how long each 16 KB of a body can take, in both directions, 30 seconds |
 
@@ -74,7 +76,7 @@ A handler gets a `&http.ServerRequest` with `method`, `url` and `headers`, and w
 
 - The body is read when the handler reads it, and who waits with `expect: 100-continue` is told then. The connection ends when a handler leaves more than 65,536 bytes unread, or what it left does not come within a second.
 - `date`, `content-length` and `transfer-encoding` are set by the server. The length in the headers of a response is not used.
-- What two programs could read in two ways gets 400 and the connection ends: `content-length` twice or beside `transfer-encoding`, two hosts, a blank in front of a colon, lines that go on in the next one.
+- What two programs could read in two ways gets 400 and the connection ends: `content-length` twice or beside `transfer-encoding`, two hosts, a blank in front of a colon, lines that go on in the next one. In HTTP/2 only that request ends.
 - A panic in a handler ends the program, like any other.
 
 | `http.Response(status, headers, body)` | |
@@ -102,6 +104,6 @@ A body is `http.Bytes(bytes)`, or `http.Body.from(reader, len = ..)`, which is r
 | `str()` | a line for each, **without the values of `authorization`, `cookie`, `proxy-authorization` and `set-cookie`** |
 
 ## Errors
-`http.Error` is one of `BadUrl(why)`, `Outside(host)`, `BadMethod`, `Io(error)`, `Tls(error)`, `Malformed(why)` for what is no HTTP, `Cut` for a connection that ended before an answer, `Redirects` and `Downgrade(url)`. Each says what it is with `str()`, and an `http.Fault` has the `status()` that a server answers with.
+`http.Error` is one of `BadUrl(why)`, `Outside(host)`, `BadMethod`, `Io(error)`, `Tls(error)`, `Malformed(why)` for what is no HTTP, `Cut` for a connection that ended before an answer, `Redirects`, `Downgrade(url)`, `BadProtocol` for a subprotocol nobody asked for, and `NoSocket(status)` when a server wants no WebSocket. Each says what it is with `str()`, and an `http.Fault` has the `status()` that a server answers with.
 
 `http.Transport` is what `over` and `answer` need of a stream.

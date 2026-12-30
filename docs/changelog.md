@@ -38,6 +38,8 @@ The first version.
 - `std.markdown` reads CommonMark 0.31.2 with the tables and strikethrough of GitHub: [markdown](spec/markdown.md).
 - `std.regex` has regular expressions with the syntax of RE2 and of the Rust crate `regex`, in linear time, and works out those of the source while building: [regex](spec/regex.md). `std.unicode` has the categories, scripts and case folding.
 - `std.http` has a client with a pool, redirects and one timeout for a head, and a server with limits for all that a stranger can send: [http](spec/http.md).
+- `std.http` speaks HTTP/2 with whoever agrees on it, and has routes, forms, multipart, cookies and WebSocket: [web](spec/web.md).
+- `std.crypto.noise` has the patterns NK, XX and IK of the Noise protocol: [noise](spec/noise.md).
 - `std.bench` measures functions and compares with an earlier run: [bench](spec/bench.md).
 - `testing.counterexample` tries a function with values by chance and gives the simplest one for which it fails: [tests](spec/testing.md).
 - A package is an acorn: a directory with an `acorn.sn`. `snacc acorn` adds, updates and fetches them into the burrow: [packages](spec/packages.md).

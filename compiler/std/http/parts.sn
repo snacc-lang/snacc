@@ -1,0 +1,319 @@
+pub(std.http)
+
+use std.encoding.hex
+use std.http.forms
+use std.http.headers
+use std.http.messages
+use std.http.one
+use std.http.server
+use std.io
+use std.lists
+use std.numbers
+use std.random
+use std.strings
+use std.tasks
+use std.tasks.monitor
+use std.testing
+
+// Forms with files, `multipart/form-data`, RFC 7578 and RFC 2046.
+
+// `file` is the name that the browser gave a file, without directories, and may be of any bytes.
+pub Part := (name: str, file: Option(str), headers: headers.Headers)
+// Those of a request, one after the other as they come, so a file never has to fit into the memory.
+pub Parts := priv (
+    from: &server.ServerRequest
+    held: one.Held
+    // What stands in front of each part but the first.
+    mark: List(u8)
+    // So many bytes at the front belong to this part.
+    clear: int
+    is_inside: bool
+    is_over: bool
+    left: int
+) {
+    // At most `count` parts.
+    pub of := (request: &server.ServerRequest, count: int = 1000) -> Result(Parts, forms.Error) {
+        (kind, rest) := forms.typed(&request.headers)
+        kind != "multipart/form-data" => Err(forms.WrongType)
+        mark := param(&params(&rest).ok_or(forms.NoForm)?, "boundary").or("")
+        mark.len() == 0 or mark.len() > 70 => Err(forms.NoForm)
+        mut held := one.Held.new()
+        // So that the first mark is like the others.
+        held.push!(&"\r\n".bytes())
+        Ok(Parts(request, held, "\r\n--{mark}".bytes(), 0, True, False, count))
+    }
+    // The next one, after what is left of the one before. None at the end.
+    pub next! := (&mut self) -> Result(Option(Part), forms.Error) {
+        while self.read!(piece)?.len() > 0 { }
+        self.is_over => Ok(None)
+        while self.held.len() < 2 { self.more!()? }
+        if self.held.peek(2) == "--".bytes() {
+            self.is_over = True
+            return Ok(None)
+        }
+        // Blanks may stand behind a mark.
+        while {
+            if self.held.line!(100).map_err((_) { forms.NoForm })? is Some(line) {
+                if headers.trim(&line) != "" { return Err(forms.NoForm) }
+                break
+            }
+            self.more!()?
+        }
+        mut lines := one.Lines.part()
+        while not lines.take!(&mut self.held).map_err((_) { forms.NoForm })? { self.more!()? }
+        self.left == 0 => Err(forms.NoForm)
+        self.left -= 1
+        self.is_inside = True
+        shown := lines.all.get("content-disposition").or("")
+        (kind, rest) := shown.cut(";").or((shown, ""))
+        all := params(&rest).ok_or(forms.NoForm)?
+        name := param(&all, "name")
+        kind.trim().lower() != "form-data" or name is None => Err(forms.NoForm)
+        file := param(&all, "filename").map((it) { bare(&it) })
+        Ok(Some(Part(name.or(""), file, lines.all.copy())))
+    }
+    // At most `most` bytes of this part, and none at its end.
+    pub read! := (&mut self, most: int) -> Result(List(u8), forms.Error) {
+        most <= 0 or not self.is_inside => Ok([])
+        while self.clear == 0 {
+            found := self.held.find(&self.mark)
+            if found == Some(0) {
+                _ = self.held.take!(self.mark.len())
+                self.is_inside = False
+                return Ok([])
+            }
+            // The mark may have begun at the end.
+            self.clear = found.or(numbers.max(self.held.len() - self.mark.len() + 1, 0))
+            if self.clear == 0 { self.more!()? }
+        }
+        count := numbers.min(self.clear, most)
+        self.clear -= count
+        Ok(self.held.take!(count))
+    }
+    // All that is left of this part. The error is one with `io.TooLong` for more than `most` bytes.
+    pub body! := (&mut self, most: int) -> Result(List(u8), forms.Error) {
+        mut out: List(u8) = []
+        while {
+            bytes := self.read!(piece)?
+            if bytes.len() == 0 { return Ok(out) }
+            out.extend!(&bytes)
+            if out.len() > most { return Err(forms.Unread(io.Error("part", io.TooLong))) }
+        }
+    }
+    more! := (&mut self) -> Result((), forms.Error) {
+        bytes := self.from.read(piece).map_err(forms.Unread)?
+        bytes.len() == 0 => Err(forms.NoForm)
+        self.held.push!(&bytes)
+        Ok(())
+    }
+}
+piece := 16_384
+// What a client sends as one part. `file` makes it a file, of the type `kind`.
+pub Section := (
+    name: str
+    body: messages.Body
+    file: Option(str) = None
+    kind: str = "application/octet-stream"
+)
+// None for a name or a type that cannot stand in a line.
+pub sent(R: random.Source) := (
+    url: str
+    sections: List(Section)
+    source: &R
+) -> Option(messages.Request) {
+    // Nobody can guess it, so nobody can put it into a body.
+    mark := "form-{hex.print(&source.bytes(16))}"
+    mut all: List(messages.Reading) = []
+    mut whole := Some(0)
+    add := (body: messages.Body) -> messages.Reading { messages.Reading(body, 0) }
+    mut left := sections
+    left.reverse!()
+    while left.pop!() is Some(section) {
+        Section(name, body, file, kind) := section
+        if not headers.is_value(&kind) { return None }
+        shown := {
+            file is {
+                Some(it) => "; filename=\"{quoted(&it)}\"\r\nContent-Type: {kind}"
+                None => ""
+            }
+        }
+        head :=
+            "{ all.len() == 0 => "", "\r\n" }--{mark}\r\nContent-Disposition: form-data; name=\"{quoted(&name)}\"{shown}\r\n\r\n"
+        whole = sum(whole, sum(Some(head.len()), body.len()))
+        all.push!(add(messages.Bytes(head.bytes())))
+        all.push!(add(body))
+    }
+    last := "{ all.len() == 0 => "", "\r\n" }--{mark}--\r\n"
+    whole = sum(whole, Some(last.len()))
+    all.push!(add(messages.Bytes(last.bytes())))
+    all.reverse!()
+    body := messages.Body.from(Chain(monitor.new(all)), whole)
+    mut out := messages.Request(messages.Post, url, body = body)
+    _ = out.headers.push!("content-type", "multipart/form-data; boundary={mark}")
+    Some(out)
+}
+sum := (a: Option(int), b: Option(int)) -> Option(int) { Some(a? + b?) }
+// One after the other, from the last to the first.
+Chain := (all: tasks.Shared(List(messages.Reading))) {
+    read := (&self, most: int) -> Result(List(u8), io.Error) {
+        self.all.change((all) -> Result(List(u8), io.Error) {
+            while all.len() > 0 {
+                last := all.len() - 1
+                bytes := all[last].read!(most)?
+                if bytes.len() > 0 { return Ok(bytes) }
+                _ = all.pop!()
+            }
+            Ok([])
+        })
+    }
+}
+// As browsers write names, HTML, 4.10.21.8.
+quoted := (name: &str) -> str {
+    name.replace("\"", "%22").replace("\r", "%0D").replace("\n", "%0A")
+}
+// Whatever system it comes from.
+bare := (name: &str) -> str {
+    from := numbers.max(name.find_last("/").or(-1), name.find_last("\\").or(-1)) + 1
+    out := name.slice(from, name.len())
+    { out is "." | ".." => "", out }
+}
+param := (all: &List((str, str)), name: &str) -> Option(str) {
+    for (one, value) in all { if one == name { return Some(value.copy()) } }
+    None
+}
+// What stands behind the first `;` of a value: `a=b; c="d;e"`.
+params := (text: &str) -> Option(List((str, str))) {
+    mut out: List((str, str)) = []
+    mut at := 0
+    while {
+        while at < text.len() and text[at] is ' ' | '\t' | ';' { at += 1 }
+        if at == text.len() { return Some(out) }
+        from := at
+        while at < text.len() and not (text[at] is '=' | ';') { at += 1 }
+        if at == text.len() or text[at] == ';' { return None }
+        name := text.slice(from, at).trim().lower()
+        at += 1
+        mut value: List(u8) = []
+        if at < text.len() and text[at] == '"' {
+            at += 1
+            while {
+                if at >= text.len() { return None }
+                // Some clients write a quote like this, and paths with single ones.
+                if text[at] == '\\' and at + 1 < text.len() and text[at + 1] == '"' {
+                    at += 1
+                } else if text[at] == '"' {
+                    break
+                }
+                value.push!(text[at])
+                at += 1
+            }
+            at += 1
+        } else {
+            while at < text.len() and text[at] != ';' { value.push!(text[at]), at += 1 }
+        }
+        whole := str.from(&value).replace("%22", "\"").replace("%0D", "\r").replace("%0A", "\n")
+        out.push!((name, whole))
+    }
+}
+
+test "parts, cut at every byte" {
+    text :=
+        "before\r\n--x y  \r\nContent-Disposition: form-data; name=\"a\"\r\n\r\none\r\n--x \r\n--x y\r\ncontent-disposition: Form-Data; filename=\"C:\\a\\b%22;.txt\"; name=b\r\nContent-Type: text/plain\r\n\r\n\r\n--x y--after"
+    for step in 1..text.len() + 1 {
+        mut out := ""
+        asked := request("multipart/form-data; boundary=\"x y\"", text, step)
+        mut parts := Parts.of(&asked).ok().expect("parts")
+        while parts.next!().ok().expect("a part") is Some(part) {
+            out =
+                "{out}{part.name} {part.file} {part.headers.get("content-type")} {str.from(&parts.body!(99).ok().expect("a body"))}|"
+        }
+        if out != "a None None one\r\n--x |b Some(\"b\\\";.txt\") Some(\"text/plain\") |" {
+            panic("{step}: {out}")
+        }
+        // It stays at its end.
+        parts.next!() is Ok(None)
+    }
+}
+request := (kind: &str, text: &str, step: int) -> server.ServerRequest {
+    mut out := messages.Request(
+        messages.Post
+        "http://a/"
+        body = messages.Body.from(testing.input(text.copy(), step))
+    )
+    _ = out.headers.push!("content-type", kind)
+    server.ServerRequest.of(out).ok().expect("a request")
+}
+test "what is no form" {
+    // The status that a server answers with.
+    status := (kind: &str, text: &str) -> int {
+        asked := request(kind, text, 7)
+        mut parts := {
+            Parts.of(&asked, count = 2) is { Ok(it) => it, Err(why) => return why.status() }
+        }
+        while {
+            parts.next!() is {
+                Ok(Some(_)) => { }
+                Ok(None) => return 200
+                Err(why) => return why.status()
+            }
+        }
+    }
+    kind := "multipart/form-data; boundary=x"
+    part := "\r\ncontent-disposition: form-data; name=a\r\n\r\n1\r\n--x"
+    status(kind, "--x{part}--") == 200 and status(kind, "--x--") == 200
+    status("text/plain", "--x--") == 415 and status("multipart/form-data", "--x--") == 400
+    for text in [
+        ""
+        "--x"
+        "--x{part}"
+        "--xy{part}--"
+        "--x\r\ncontent-type: a\r\n\r\n1\r\n--x--"
+        "--x\r\ncontent-disposition: form-data; file=a\r\n\r\n1\r\n--x--"
+        "--x\r\ncontent-disposition: form-data; name=\"a\r\n\r\n1\r\n--x--"
+        "--x\r\na: {"b".repeat(20_000)}\r\n\r\n1\r\n--x--"
+        // More than two.
+        "--x{part}{part}{part}--"
+    ] { if status(kind, text) != 400 { panic(text) } }
+}
+test "a form with a file comes back as it was sent" {
+    source := testing.entropy(1)
+    content := "\r\n--form-".repeat(3000)
+    sections := () -> List(Section) {
+        [
+            Section("a\"b", messages.Bytes("1".bytes()))
+            Section(
+                "file"
+                messages.Body.from(testing.input(content), Some(content.len()))
+                Some("x.bin")
+            )
+            Section("last", messages.Body.from(testing.input("z", 1)))
+        ]
+    }
+    sent("http://a/", sections(), &source) is Some(all) and all.body.len() is None
+    asked := server.ServerRequest.of(sent("http://a/", sections(), &source).expect("a request"))
+        .ok()
+        .expect("a request")
+    mut parts := Parts.of(&asked).ok().expect("parts")
+    mut out: List((str, Option(str), int)) = []
+    while parts.next!().ok().expect("a part") is Some(part) {
+        bytes := parts.body!(30_000).ok().expect("a body")
+        if part.name == "file" and str.from(&bytes) != content { panic("another file") }
+        out.push!((part.name, part.file, bytes.len()))
+    }
+    out == [("a\"b", None, 1), ("file", Some("x.bin"), 27_000), ("last", None, 1)]
+    // With all lengths known, the whole one is, and it is right.
+    whole := sent(
+        "http://a/"
+        [Section("a", messages.Bytes("1".bytes()), Some("f"))]
+        &source
+    ).expect(
+        "a request"
+    )
+    count := whole.body.len()
+    server.ServerRequest.of(whole)
+        .ok()
+        .expect("a request")
+        .body(999)
+        .map((it) { it.len() }) == Ok(count.or(0))
+    sent("http://a/", [Section("a", messages.Bytes([]), Some("f"), "a\r\nb: c")], &source) is None
+}

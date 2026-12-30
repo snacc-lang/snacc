@@ -61,7 +61,7 @@ A value that one task at a time can change. Tasks get a `&` of it, like of anyth
 |---|---|
 | `change((held) { .. })` | what the function gives, which gets a `&mut` of the value once nobody else has it |
 | `change_with(item, (held, item) { .. })` | the same, with something that moves in |
-| `when((held) { yes }, (held) { .. }, timeout = None)` | `Result(R, io.Error)`: waits until the first function says yes, then does what `change` does. It looks again after each change. The error is `io.TimedOut` or `io.Stopped` |
+| `when((held) { yes }, (held) { .. }, timeout = None)` | `Result(R, io.Error)`: waits until the first function says yes, then does what `change` does. The task that makes a change asks the first function, and wakes only those that can go on. The error is `io.TimedOut` or `io.Stopped` |
 | `get()` | a copy |
 
 ```parts

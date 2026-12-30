@@ -26,14 +26,16 @@ pub Transport := interface {
 pub Stream := Plain(net.Stream) | Sealed(tls.Stream(net.Stream)) | Own(any Transport) {
     // A transport of one's own.
     pub from(S: Transport) := (stream: S) -> Stream { Own(Boxed(Rc(stream))) }
-    read := (&self, most: int) -> Result(List(u8), io.Error) {
+    // At most `most` bytes, and none at the end.
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) {
         self is {
             Plain(it) => it.read(most)
             Sealed(it) => it.read(most)
             Own(it) => it.read(most)
         }
     }
-    write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+    // Sends all of them.
+    pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
         self is {
             Plain(it) => it.write(bytes)
             Sealed(it) => it.write(bytes)
@@ -41,7 +43,7 @@ pub Stream := Plain(net.Stream) | Sealed(tls.Stream(net.Stream)) | Own(any Trans
         }
     }
     // Whether it is certain that nothing came and that it is open, without a wait.
-    is_silent := (&self) -> bool {
+    pub is_silent := (&self) -> bool {
         self is {
             Plain(it) => it.is_silent()
             Sealed(it) => it.is_silent((below) { below.is_silent() })
@@ -103,25 +105,27 @@ pub Pace := (most: Option(int), spent: int = 0, count: int = 0) {
 // `body` is what is still to be read of the message that came last. `asked`: the other side waits
 // for a word before it sends the body.
 pub Conn := (
-    stream: Stream
+    stream: Rc(Stream)
     held: one.Held
     body: Option(one.Body)
     asked: bool
     reading: Pace
     writing: Pace
+    // Whether somebody else has it now, and no message follows.
+    is_taken: bool
 ) {
     // `pace`: how long each 16 KB of a body can take, in both directions.
     pub of := (stream: Stream, pace: Option(int) = None) -> Conn {
-        Conn(stream, one.Held.new(), None, False, Pace(pace), Pace(pace))
+        Conn(Rc(stream), one.Held.new(), None, False, Pace(pace), Pace(pace), False)
     }
     // Sends all of them, and goes on only while somebody takes them fast enough.
     write! := (&mut self, bytes: &List(u8)) -> bool {
-        self.writing.most is None => self.stream.write(bytes) is Ok(_)
+        self.writing.most is None => self.stream.value().write(bytes) is Ok(_)
         mut from := 0
         while from < bytes.len() {
             to := numbers.min(from + piece, bytes.len())
             began := os.clock(True)
-            if self.stream.write(&bytes.slice(from, to)) is Err(_) { return False }
+            if self.stream.value().write(&bytes.slice(from, to)) is Err(_) { return False }
             if not self.writing.keeps!(began, to - from) { return False }
             from = to
         }
@@ -133,8 +137,8 @@ pub Conn := (
         self.more!(most)
     }
     more! := (&mut self, most: int) -> Result(bool, messages.Error) {
-        self.stream.set_timeout(Some(most), None).map_err(messages.Io)?
-        self.stream.read(piece) is {
+        self.stream.value().set_timeout(Some(most), None).map_err(messages.Io)?
+        self.stream.value().read(piece) is {
             Ok(bytes) => {
                 if bytes.len() == 0 { return Err(messages.Cut) }
                 self.held.push!(&bytes)
@@ -161,7 +165,7 @@ pub Conn := (
                 return Err(messages.Io(io.Error("head", io.TimedOut)))
             }
         }
-        self.stream.set_timeout(Some(waits.body), Some(waits.body)).map_err(messages.Io)?
+        self.stream.value().set_timeout(Some(waits.body), Some(waits.body)).map_err(messages.Io)?
         Ok(lines)
     }
     // At most `most` bytes of the body, and none at its end.
@@ -169,7 +173,7 @@ pub Conn := (
         most <= 0 => Ok([])
         if self.asked {
             self.asked = False
-            self.stream.write(&"HTTP/1.1 100 Continue\r\n\r\n".bytes())?
+            self.stream.value().write(&"HTTP/1.1 100 Continue\r\n\r\n".bytes())?
         }
         while {
             found := &mut self.body is {
@@ -186,7 +190,7 @@ pub Conn := (
                 }
                 one.More => {
                     began := os.clock(True)
-                    bytes := self.stream.read(piece)?
+                    bytes := self.stream.value().read(piece)?
                     if not self.reading.keeps!(began, bytes.len()) {
                         return Err(io.Error("body", io.TimedOut))
                     }
@@ -211,11 +215,12 @@ pub Conn := (
         mut left := most
         while left > 0 and self.body is Some(_) {
             time := until - os.clock(True)
-            if time <= 0 or self.stream.set_timeout(Some(time), None) is Err(_) { break }
+            if time <= 0 or self.stream.value().set_timeout(Some(time), None) is Err(_) { break }
             Ok(bytes) := self.read!(numbers.min(left, piece)) else => break
             left -= bytes.len()
         }
-        self.stream.set_timeout(Some(waits.body), Some(waits.body)) is Ok(_) and self.body is None
+        self.stream.value().set_timeout(Some(waits.body), Some(waits.body)) is Ok(_)
+            and self.body is None
     }
     // Sends a message. Without `chunks` a body of unknown length ends with the connection. False:
     // the other side takes no more. An error is one of the reader of the body.
@@ -270,23 +275,28 @@ pub Conn := (
     }
     // Ends it so that what was sent still arrives: a socket that is closed with something unread in
     // it takes back what is on its way.
-    pub close! := (&mut self) {
-        if self.stream.shutdown() is Err(_) { return }
-        until := os.clock(True) + time.second
-        while {
-            left := until - os.clock(True)
-            if left <= 0 or self.stream.set_timeout(Some(left), None) is Err(_) { return }
-            Ok(bytes) := self.stream.read(piece) else => return
-            if bytes.len() == 0 { return }
-        }
+    pub close := (&self) {
+        closed(self.stream.value())
     }
     // Whether the other side still waits for something new.
     pub is_quiet := (&self) -> bool {
         self.held.len() > 0 or self.body is Some(_) => False
-        self.stream.is_silent() => True
+        self.stream.value().is_silent() => True
         // A ticket of TLS, or the end.
-        self.stream.set_timeout(Some(time.microsecond), None) is Err(_) => False
-        self.stream.read(1) is Err(error) and error.kind == io.TimedOut
+        self.stream.value().set_timeout(Some(time.microsecond), None) is Err(_) => False
+        self.stream.value().read(1) is Err(error) and error.kind == io.TimedOut
+    }
+}
+// Says that nothing more comes, and takes what is still on its way for a second at most, so that
+// the last bytes are not lost.
+pub closed := (stream: &Stream) {
+    if stream.shutdown() is Err(_) { return }
+    until := os.clock(True) + time.second
+    while {
+        left := until - os.clock(True)
+        if left <= 0 or stream.set_timeout(Some(left), None) is Err(_) { return }
+        Ok(bytes) := stream.read(piece) else => return
+        if bytes.len() == 0 { return }
     }
 }
 // Everything that is left of a body, when it is not more than `most` bytes.

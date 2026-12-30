@@ -1,0 +1,493 @@
+pub(std.http)
+
+use std.http.fields
+use std.http.flow
+use std.http.frames
+use std.http.headers
+use std.http.hpack
+use std.http.one
+use std.lists
+use std.numbers
+
+// One connection of HTTP/2, RFC 9113, for both sides. It takes bytes and gives events, and what it
+// wants to send stands in `out`. It knows no sockets and no clock.
+
+// What came from the other side, with the number of the stream.
+pub Event :=
+    Asked(int, one.Request) |
+    Answered(int, one.Response) |
+    Data(int, List(u8)) |
+    Ended(int, headers.Headers) |
+    // One was given up, by either side, with a code.
+    Reset(int, int) |
+    // The other side takes no new ones. Those above the number were never looked at.
+    Away(int, int)
+
+// Headers whose end did not come yet. `began`: how many frames there were before them.
+Pending := (id: int, is_last: bool, bytes: List(u8), cost: int, began: int)
+// How large the headers of one message can be, and how many streams the other side can have.
+pub Limits := (heads: int, streams: int)
+// What the other side allows: the first window of a stream, a frame, and how many streams.
+Bounds := (window: int, frame: int, streams: int)
+
+// One side of a connection: bytes go in, and events and bytes come out. It reads and sends nothing.
+pub Link := (
+    is_client: bool
+    limits: Limits
+    held: one.Held
+    out: List(u8)
+    packer: hpack.Packer
+    unpacker: hpack.Unpacker
+    streams: List(flow.Stream)
+    // The last one that the other side began, and the next of ours.
+    last: int
+    next: int
+    room: int
+    left: int
+    owed: int
+    bounds: Bounds
+    pending: Option(Pending)
+    is_greeted: bool
+    is_settled: bool
+    is_leaving: bool
+    // Those that we reset lately. What still comes for them was on its way.
+    dropped: List(int)
+    count: int
+) {
+    // What has to be sent first is there already.
+    pub new := (is_client: bool, limits: Limits) -> Link {
+        mut out := Link(
+            is_client
+            limits
+            one.Held.new()
+            []
+            hpack.Packer.new()
+            hpack.Unpacker.new(limits.heads)
+            []
+            0
+            { is_client => 1, 2 }
+            0xFFFF
+            flow.ahead
+            0
+            Bounds(0xFFFF, frames.largest, 100)
+            None
+            is_client
+            False
+            False
+            []
+            0
+        )
+        if is_client { out.out.extend!(&frames.greeting.bytes()) }
+        mut said: List(u8) = []
+        if is_client {
+            frames.setting(&mut said, 2, 0)
+        } else {
+            frames.setting(&mut said, 3, limits.streams)
+        }
+        frames.setting(&mut said, 4, flow.ahead)
+        frames.setting(&mut said, 6, limits.heads)
+        frames.write(&mut out.out, frames.settings, 0, 0, &said)
+        out.widen!(0, flow.ahead - 0xFFFF)
+        out
+    }
+    // What has to be sent now.
+    pub sent! := (&mut self) -> List(u8) { replace(&mut self.out, []) }
+    pub waiting := (&self) -> int { self.out.len() }
+    // Stays the same while the other side is in the middle of something: its greeting, one frame,
+    // or the headers of one message. None when it is not.
+    pub middle := (&self) -> Option(int) {
+        self.pending is Some(it) => Some(it.began)
+        not self.is_settled or self.held.len() > 0 => Some(self.count)
+        None
+    }
+    // An error is a code, and the end of the connection. `sent!` then tells the other side.
+    pub take! := (&mut self, bytes: &List(u8)) -> Result(List(Event), int) {
+        self.held.push!(bytes)
+        mut out: List(Event) = []
+        self.read!(&mut out) is {
+            Ok(_) => Ok(out)
+            Err(code) => {
+                self.leave!(code)
+                Err(code)
+            }
+        }
+    }
+    read! := (&mut self, out: &mut List(Event)) -> Result((), int) {
+        if not self.is_greeted {
+            if self.held.len() < frames.greeting.len() { return Ok(()) }
+            if self.held.take!(frames.greeting.len()) != frames.greeting.bytes() {
+                return Err(frames.protocol)
+            }
+            self.is_greeted = True
+        }
+        while self.held.len() >= 9 {
+            top := self.held.peek(9)
+            count := frames.number(&top, 0, 3)
+            if count > frames.largest { return Err(frames.size) }
+            if self.held.len() < 9 + count { return Ok(()) }
+            _ = self.held.take!(9)
+            id := bits.and(frames.number(&top, 5, 4), frames.top)
+            body := self.held.take!(count)
+            self.count += 1
+            self.frame!(&mut out, int(top[3]), int(top[4]), id, &body)?
+        }
+        Ok(())
+    }
+    frame! := (
+        &mut self
+        out: &mut List(Event)
+        kind: int
+        flags: int
+        id: int
+        body: &List(u8)
+    ) -> Result((), int) {
+        is_free := id == 0
+        // Settings come first, and nothing comes between the pieces of headers.
+        not self.is_settled and kind != frames.settings => Err(frames.protocol)
+        self.pending is Some(it) and (kind != frames.continuation or it.id != id) =>
+            Err(frames.protocol)
+        kind == frames.data => self.data!(&mut out, flags, id, body)
+        kind == frames.heads => {
+            is_free => Err(frames.protocol)
+            part := frames.content(flags, body, True).ok_or(frames.protocol)?
+            self.pending = Some(Pending(id, frames.has(flags, frames.ends), [], 0, self.count))
+            self.more!(&mut out, flags, &part)
+        }
+        kind == frames.continuation => {
+            self.pending is None => Err(frames.protocol)
+            self.more!(&mut out, flags, body)
+        }
+        kind == frames.priority => {
+            is_free => Err(frames.protocol)
+            body.len() != 5 => Err(frames.size)
+            Ok(())
+        }
+        kind == frames.reset => {
+            is_free or self.is_idle(id) => Err(frames.protocol)
+            body.len() != 4 => Err(frames.size)
+            if self.find(id) is Some(at) and not self.streams[at].is_reset {
+                self.streams[at].is_reset = True
+                out.push!(Reset(id, frames.number(body, 0, 4)))
+            }
+            Ok(())
+        }
+        kind == frames.settings => {
+            not is_free => Err(frames.protocol)
+            self.settle!(frames.has(flags, frames.ends), body)
+        }
+        kind == frames.push => Err(frames.protocol)
+        kind == frames.ping => {
+            not is_free => Err(frames.protocol)
+            body.len() != 8 => Err(frames.size)
+            if not frames.has(flags, frames.ends) {
+                frames.write(&mut self.out, frames.ping, frames.ends, 0, body)
+            }
+            Ok(())
+        }
+        kind == frames.away => {
+            not is_free => Err(frames.protocol)
+            body.len() < 8 => Err(frames.size)
+            self.is_leaving = True
+            last := bits.and(frames.number(body, 0, 4), frames.top)
+            out.push!(Away(last, frames.number(body, 4, 4)))
+            Ok(())
+        }
+        kind == frames.window => {
+            body.len() != 4 => Err(frames.size)
+            self.wider!(&mut out, id, bits.and(frames.number(body, 0, 4), frames.top))
+        }
+        // Whoever does not know a kind passes over it, 4.1.
+        Ok(())
+    }
+    find := (&self, id: int) -> Option(int) { self.streams.find((it) { it.id == id }) }
+    is_ours := (&self, id: int) -> bool { (id % 2 == 1) == self.is_client }
+    // Whether nobody used this number yet.
+    is_idle := (&self, id: int) -> bool {
+        self.is_ours(id) => id >= self.next
+        id > self.last
+    }
+    wider! := (&mut self, out: &mut List(Event), id: int, count: int) -> Result((), int) {
+        if id == 0 {
+            if count == 0 { return Err(frames.protocol) }
+            self.room += count
+            if self.room > frames.top { return Err(frames.flow) }
+            return Ok(())
+        }
+        self.is_idle(id) => Err(frames.protocol)
+        Some(at) := self.find(id) else => return Ok(())
+        if count == 0 { self.abort!(&mut out, at, frames.protocol), return Ok(()) }
+        self.streams[at].room += count
+        if self.streams[at].room > frames.top { self.abort!(&mut out, at, frames.flow) }
+        Ok(())
+    }
+    settle! := (&mut self, is_answer: bool, body: &List(u8)) -> Result((), int) {
+        if is_answer {
+            if body.len() > 0 { return Err(frames.size) }
+            return { self.is_settled => Ok(()), Err(frames.protocol) }
+        }
+        body.len() % 6 != 0 => Err(frames.size)
+        for i in 0..body.len() / 6 {
+            n := frames.number(body, i * 6 + 2, 4)
+            frames.number(body, i * 6, 2) is {
+                1 => self.packer.resize!(n)
+                2 => if n > 1 or (n == 1 and self.is_client) { return Err(frames.protocol) }
+                3 => self.bounds.streams = n
+                4 => {
+                    if n > frames.top { return Err(frames.flow) }
+                    // Those that are open change with it, also below zero, 6.9.2.
+                    for at in 0..self.streams.len() {
+                        self.streams[at].room += n - self.bounds.window
+                        if self.streams[at].room > frames.top { return Err(frames.flow) }
+                    }
+                    self.bounds.window = n
+                }
+                5 => {
+                    if n < frames.largest or n > 0xFF_FFFF { return Err(frames.protocol) }
+                    self.bounds.frame = n
+                }
+                _ => { }
+            }
+        }
+        self.is_settled = True
+        frames.write(&mut self.out, frames.settings, frames.ends, 0, &[])
+        Ok(())
+    }
+    data! := (
+        &mut self
+        out: &mut List(Event)
+        flags: int
+        id: int
+        body: &List(u8)
+    ) -> Result((), int) {
+        id == 0 or self.is_idle(id) => Err(frames.protocol)
+        bytes := frames.content(flags, body, False).ok_or(frames.protocol)?
+        self.left -= body.len()
+        self.left < 0 => Err(frames.flow)
+        // Only what stands in an event is read by somebody.
+        Some(at) := self.known(id) else => {
+            self.read_of!(None, body.len())
+            // Whoever has much to send may hear late that nobody wants it, so the others go on.
+            if not self.dropped.has(id) { self.refuse!(id, frames.closed) }
+            return Ok(())
+        }
+        self.read_of!(None, body.len() - bytes.len())
+        fault := self.streams[at].heard!(body.len(), bytes.len())
+        if fault != 0 {
+            self.read_of!(None, bytes.len())
+            self.abort!(&mut out, at, fault)
+            return Ok(())
+        }
+        self.read_of!(Some(at), body.len() - bytes.len())
+        if bytes.len() > 0 { out.push!(Data(id, bytes)) }
+        if frames.has(flags, frames.ends) { self.end!(&mut out, at, headers.Headers.new()) }
+        Ok(())
+    }
+    // The place of a stream. None: it is over, and the other side may not know yet.
+    known := (&self, id: int) -> Option(int) {
+        self.dropped.has(id) => None
+        self.find(id) is Some(at) and not self.streams[at].is_reset => Some(at)
+        None
+    }
+    more! := (&mut self, out: &mut List(Event), flags: int, part: &List(u8)) -> Result((), int) {
+        Some(it) := replace(&mut self.pending, None) else => return Err(frames.protocol)
+        mut bytes := it.bytes.copy()
+        bytes.extend!(part)
+        // Empty pieces cost something too, or they could go on for ever.
+        cost := it.cost + part.len() + 9
+        cost > self.limits.heads => Err(frames.calm)
+        if not frames.has(flags, frames.is_whole) {
+            self.pending = Some(Pending(it.id, it.is_last, bytes, cost, it.began))
+            return Ok(())
+        }
+        // Also when nobody wants them: the table is one for all streams.
+        all := self.unpacker.read!(&bytes).map_err((why) {
+            why is { hpack.TooLong => frames.calm, hpack.Broken => frames.compression }
+        })?
+        self.whole!(&mut out, it.id, it.is_last, &all)
+    }
+    whole! := (
+        &mut self
+        out: &mut List(Event)
+        id: int
+        is_last: bool
+        all: &List((str, str))
+    ) -> Result((), int) {
+        if self.is_idle(id) {
+            // Only clients begin streams, since nobody pushes.
+            if self.is_client or self.is_ours(id) { return Err(frames.protocol) }
+            self.last = id
+            self.begin!(&mut out, id, is_last, all)
+            return Ok(())
+        }
+        Some(at) := self.known(id) else => {
+            return { self.dropped.has(id) => Ok(()), Err(frames.closed) }
+        }
+        if self.streams[at].has_heard { self.abort!(&mut out, at, frames.closed), return Ok(()) }
+        if self.streams[at].has_head {
+            fields.trailers(all) is {
+                Some(found) and is_last => self.end!(&mut out, at, found)
+                _ => self.abort!(&mut out, at, frames.protocol)
+            }
+            return Ok(())
+        }
+        found := fields.response(all)
+        size := found is { Some(answer) => fields.extent(&answer.headers), None => None }
+        if found is Some(answer) and size is Some(count) {
+            // Something like 103 comes before the answer.
+            if answer.status < 200 and not is_last { return Ok(()) }
+            if answer.status >= 200 {
+                self.streams[at].has_head = True
+                self.streams[at].size = {
+                    self.streams[at].is_empty or answer.status is 204 | 304 => Some(0)
+                    count
+                }
+                out.push!(Answered(id, answer.copy()))
+                if is_last { self.end!(&mut out, at, headers.Headers.new()) }
+                return Ok(())
+            }
+        }
+        self.abort!(&mut out, at, frames.protocol)
+        Ok(())
+    }
+    begin! := (
+        &mut self
+        out: &mut List(Event)
+        id: int
+        is_last: bool
+        all: &List((str, str))
+    ) -> () {
+        // It learns from `leave!` that nobody looks at these.
+        self.is_leaving => { self.forget!(id), return }
+        self.streams.len() >= self.limits.streams => { self.refuse!(id, frames.refused), return }
+        Some(asked) := fields.request(all) else => return self.refuse!(id, frames.protocol)
+        Some(size) := fields.extent(&asked.headers) else => return self.refuse!(id, frames.protocol)
+        is_last and size.or(0) > 0 => { self.refuse!(id, frames.protocol), return }
+        self.streams.push!(
+            flow.Stream.begun(id, self.bounds.window, size)
+        )
+        out.push!(Asked(id, asked))
+        if is_last { self.end!(&mut out, self.streams.len() - 1, headers.Headers.new()) }
+    }
+    end! := (&mut self, out: &mut List(Event), at: int, trailers: headers.Headers) -> () {
+        self.streams[at].size.or(0) > 0 => { self.abort!(&mut out, at, frames.protocol), return }
+        self.streams[at].has_heard = True
+        out.push!(Ended(self.streams[at].id, trailers))
+    }
+    // Gives up a stream that somebody has.
+    abort! := (&mut self, out: &mut List(Event), at: int, code: int) {
+        id := self.streams[at].id
+        self.streams[at].is_reset = True
+        self.refuse!(id, code)
+        out.push!(Reset(id, code))
+    }
+    refuse! := (&mut self, id: int, code: int) {
+        mut body: List(u8) = []
+        frames.put(&mut body, code, 4)
+        frames.write(&mut self.out, frames.reset, 0, id, &body)
+        self.forget!(id)
+    }
+    forget! := (&mut self, id: int) {
+        if self.dropped.len() == 100 { _ = self.dropped.remove!(0) }
+        self.dropped.push!(id)
+    }
+    widen! := (&mut self, id: int, count: int) {
+        mut body: List(u8) = []
+        frames.put(&mut body, count, 4)
+        frames.write(&mut self.out, frames.window, 0, id, &body)
+    }
+    // So many bytes were read, and may come again. Said only when it is worth a frame.
+    read_of! := (&mut self, stream: Option(int), count: int) {
+        if stream is Some(at) {
+            told := self.streams[at].credit!(count)
+            if told > 0 { self.widen!(self.streams[at].id, told) }
+            return
+        }
+        self.owed += count
+        if self.owed >= flow.ahead / 2 {
+            owed := self.owed
+            self.left += owed
+            self.owed = 0
+            self.widen!(0, owed)
+        }
+    }
+
+    // Somebody read so much of the body of this stream.
+    pub credit! := (&mut self, id: int, count: int) {
+        self.read_of!(None, count)
+        if self.find(id) is Some(at) { self.read_of!(Some(at), count) }
+    }
+    // Whether new requests can begin.
+    pub is_open := (&self) -> bool { not self.is_leaving and self.next < frames.top }
+    // Whether there are as many streams as the other side allows.
+    pub is_full := (&self) -> bool { self.streams.len() >= self.bounds.streams }
+    // The number of a new request. `is_head`: its answer has no body, whatever it says.
+    pub ask! := (&mut self, all: &List((str, str)), is_last: bool, is_head: bool) -> int {
+        id := self.next
+        self.next += 2
+        self.streams.push!(
+            flow.Stream.asked(id, self.bounds.window, is_head, is_last)
+        )
+        self.heads!(id, all, is_last)
+        id
+    }
+    // The head of an answer, or what stands behind a body. False: the stream is gone.
+    pub say! := (&mut self, id: int, all: &List((str, str)), is_last: bool) -> bool {
+        Some(at) := self.find(id) else => return False
+        self.streams[at].is_reset or self.streams[at].has_said => False
+        self.streams[at].has_said = is_last
+        self.heads!(id, all, is_last)
+        True
+    }
+    heads! := (&mut self, id: int, all: &List((str, str)), is_last: bool) {
+        block := self.packer.write!(all)
+        frames.block(&mut self.out, id, &block, is_last, self.bounds.frame)
+    }
+    // Whether `send!` would take something, or the stream is gone.
+    pub has_room := (&self, id: int) -> bool {
+        Some(at) := self.find(id) else => return True
+        it := &self.streams[at]
+        it.is_reset or it.has_said or numbers.min(self.room, it.room) > 0
+    }
+    // How many bytes from `from` on were taken, as many as the other side has room for. The end is
+    // said with the last of them. None: the stream is gone.
+    pub send! := (&mut self, id: int, bytes: &List(u8), from: int, is_last: bool) -> Option(int) {
+        at := self.find(id)?
+        self.streams[at].is_reset or self.streams[at].has_said => None
+        mut done := from
+        while {
+            room := numbers.min(self.room, self.streams[at].room)
+            left := bytes.len() - done
+            count := numbers.min(numbers.min(room, left), self.bounds.frame)
+            is_end := is_last and count == left
+            if count <= 0 and not (is_end and left == 0) { return Some(done - from) }
+            frames.write(
+                &mut self.out
+                frames.data
+                { is_end => frames.ends, 0 }
+                id
+                &bytes.slice(done, done + count)
+            )
+            self.room -= count
+            self.streams[at].room -= count
+            done += count
+            if is_end { self.streams[at].has_said = True }
+            if done == bytes.len() { return Some(done - from) }
+        }
+    }
+    // Nobody has the stream any more, whether it came to its end or not.
+    pub done! := (&mut self, id: int) {
+        Some(at) := self.find(id) else => return
+        it := self.streams.remove!(at)
+        if it.is_reset or (it.has_heard and it.has_said) { return }
+        // An answer can be whole before the request is.
+        self.refuse!(id, { it.has_said and not self.is_client => frames.no_error, frames.cancel })
+    }
+    // Takes no new streams from now on, and says so.
+    pub leave! := (&mut self, code: int) {
+        self.is_leaving = True
+        mut body: List(u8) = []
+        frames.put(&mut body, self.last, 4)
+        frames.put(&mut body, code, 4)
+        frames.write(&mut self.out, frames.away, 0, 0, &body)
+    }
+}

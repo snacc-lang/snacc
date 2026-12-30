@@ -24,7 +24,7 @@ Has to be in it:
 | No known bug that gives wrong results or lets something in | none known |
 | A borrow ends at its last use, and a method borrows only the fields it touches ([borrows](decisions/borrows.md)) | done |
 | C: callbacks, records by value, `--guard` | open |
-| HTTP/1.1 (done) and HTTP/2, client and server, then router, forms, multipart, cookies and WebSocket | begun |
+| HTTP/1.1 and HTTP/2, client and server, with routes, forms, multipart, cookies and WebSocket | done |
 | Regular expressions, with the classes of Unicode | done |
 | `std.encoding` with JSON, hex, Base64, binary, TOML and CSV | done |
 | `Secret(T)` for passwords, tokens and keys | done |
@@ -37,7 +37,7 @@ Has to be in it:
 | Installing on a machine that never saw snacc, on each system | tested in the suite, not yet by hand |
 | Three real programs, the first one `forage`, a `grep` that is measured against `ripgrep` | open |
 
-Comes if it is ready by then, and does not hold it up: queues between tasks, UDP and Unix sockets, QUIC and HTTP/3, Noise.
+Comes if it is ready by then, and does not hold it up: queues between tasks, UDP and Unix sockets, QUIC and HTTP/3.
 
 The repository opens with the first alpha, and bugs are reported there from then on.
 

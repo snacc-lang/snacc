@@ -1,0 +1,205 @@
+pub(std.http)
+
+use std.http.messages
+use std.http.server
+use std.lists
+use std.strings
+
+// Which handler answers which path.
+
+// `path` is one like `/users/:id` or `/files/*path`: `:id` stands for one segment, and `*path` at
+// the end for all that are left, which can be an empty one.
+pub Route := (
+    method: messages.Method
+    path: str
+    by: (&server.ServerRequest, &Params) -> messages.Response
+)
+// What stood in the place of each name, without escapes.
+pub Params := priv (all: List((str, str))) {
+    // Panics when the route does not have this name.
+    pub get := (&self, name: &str) -> str {
+        for (one, value) in &self.all { if one == name { return value.copy() } }
+        panic("the route has no {name}")
+    }
+}
+
+// In the order in which they win.
+Step := Word(str) | One(str) | Rest(str) {
+    rank := (&self) -> int { self is { Word(_) => 0, One(_) => 1, Rest(_) => 2 } }
+    of := (text: &str) -> Step {
+        text.strip_prefix(":") is Some(name) => One(name)
+        text.strip_prefix("*") is Some(name) => Rest(name)
+        Word(text.copy())
+    }
+    name := (&self) -> Option(str) {
+        self is { Word(_) => None, One(name) => Some(name), Rest(name) => Some(name) }
+    }
+}
+// A route by its place among those that were given.
+Row := (at: int, steps: List(Step)) {
+    of := (at: int, path: &str) -> Row {
+        Some(rest) := path.strip_prefix("/") else => panic("{path}: a path begins with /")
+        steps := rest.split("/").map((part) { Step.of(&part) })
+        mut names: List(str) = []
+        for (i, step) in steps.enumerate() {
+            Some(name) := step.name() else => continue
+            if name == "" or names.has(&name) { panic("{path}: each part has a name of its own") }
+            if step is Rest(_) and i + 1 < steps.len() {
+                panic("{path}: *{name} stands at the end")
+            }
+            names.push!(name)
+        }
+        Row(at, steps)
+    }
+    // Whether this one is tried before the other: a word wins over a name, from left to right.
+    is_before := (&self, other: &Row) -> bool {
+        for at in 0..self.steps.len() {
+            Some(theirs) := other.steps.get(at) else => return False
+            mine := &self.steps[at]
+            if mine.rank() != theirs.rank() { return mine.rank() < theirs.rank() }
+            if mine is Word(a) and theirs is Word(b) and a != b { return a < b }
+        }
+        self.steps.len() < other.steps.len()
+    }
+    params := (&self, parts: &List(str)) -> Option(Params) {
+        mut out: List((str, str)) = []
+        for (at, step) in self.steps.enumerate() {
+            part := parts.get(at)?
+            step is {
+                Word(word) => if word != part { return None }
+                One(name) => {
+                    if part == "" { return None }
+                    out.push!((name, part.copy()))
+                }
+                Rest(name) => {
+                    left := parts.slice(at, parts.len())
+                    // Nobody could tell this slash from the others, and one in front would make the
+                    // value a path of its own.
+                    if left.any((one) { one.has("/") }) { return None }
+                    if left.slice(0, left.len() - 1).any((one) { one == "" }) { return None }
+                    out.push!((name, left.join("/")))
+                    return Some(Params(out))
+                }
+            }
+        }
+        { parts.len() == self.steps.len() => Some(Params(out)), None }
+    }
+}
+
+// Finds the handler of a request. A route with GET also answers HEAD.
+pub Router := priv (routes: List(Route), rows: List(Row)) {
+    // Panics when a path cannot be read, or when two routes mean the same.
+    pub new := (routes: List(Route)) -> Router {
+        mut rows: List(Row) = []
+        for (i, route) in routes.enumerate() {
+            row := Row.of(i, &route.path)
+            for one in &rows {
+                is_same := not one.is_before(&row) and not row.is_before(one)
+                if is_same and routes[one.at].method == route.method {
+                    panic("{route.path} means the same as {routes[one.at].path}")
+                }
+            }
+            at := rows.find((one) {
+                // A route for HEAD itself wins over one with GET at the same path.
+                row.is_before(one) or (route.method == messages.Head and not one.is_before(&row))
+            }).or(rows.len())
+            rows.insert!(at, row)
+        }
+        Router(routes, rows)
+    }
+    // None when there is no such path. One that is there, but not with this method, gets 405.
+    pub find := (&self, request: &server.ServerRequest) -> Option(messages.Response) {
+        mut parts := request.url.segments()
+        // `http://a` asks for the same as `http://a/`.
+        if parts.len() == 0 { parts.push!("") }
+        // Steps, and no names.
+        parts.any((one) { one is "." | ".." }) => None
+        mut allowed: List(str) = []
+        for row in &self.rows {
+            Some(params) := row.params(&parts) else => continue
+            route := &self.routes[row.at]
+            method := &route.method
+            if request.method == method
+                    or (request.method == messages.Head and method == messages.Get) {
+                return Some((route.by)(request, &params))
+            }
+            allowed.push!(method.str())
+            if method == messages.Get { allowed.push!("HEAD") }
+        }
+        allowed.len() == 0 => None
+        mut out := messages.Response.plain("method not allowed", status = 405)
+        _ = out.headers.push!("allow", &allowed.join(", "))
+        Some(out)
+    }
+    // The same, with 404 for all others.
+    pub answer := (&self, request: &server.ServerRequest) -> messages.Response {
+        self.find(request) is Some(out) => out
+        messages.Response.plain("not found", status = 404)
+    }
+}
+
+named := (path: str) -> Route {
+    Route(messages.Get, path, (_request, params) { messages.Response.plain("{params.all}") })
+}
+asked := (router: &Router, method: messages.Method, path: &str) -> str {
+    request := server.ServerRequest.of(messages.Request(method, "http://a{path}"))
+        .ok()
+        .expect("a URL")
+    out := router.answer(&request)
+    out.body is messages.Bytes(bytes) and out.status == 200 => str.from(&bytes)
+    "{out.status} {out.headers.get("allow").or("")}".trim()
+}
+test "a word wins over a name, and a name over the rest" {
+    router := Router.new([
+        named("/*all")
+        named("/a/:xc/c")
+        named("/:bd/b/d")
+        named("/a/:x")
+        Route(messages.Get, "/a/b", (_request, _params) { messages.Response.plain("word") })
+        named("/")
+        Route(messages.Get, "/a/", (_request, _params) { messages.Response.plain("slash") })
+    ])
+    for (path, wanted) in [
+        ("", "[]")
+        ("/", "[]")
+        ("/a/b", "word")
+        ("/a/z", "[(\"x\", \"z\")]")
+        ("/a/%2Fz%20", "[(\"x\", \"/z \")]")
+        ("/a/", "slash")
+        ("/a/b/c", "[(\"xc\", \"b\")]")
+        // The first word fits, and what follows does not.
+        ("/a/b/d", "[(\"bd\", \"a\")]")
+        ("/a/b/e", "[(\"all\", \"a/b/e\")]")
+        ("/a/..", "404")
+        ("/%2e%2e/a", "404")
+        ("/x/y%2Fz/k", "404")
+        ("//etc/passwd", "404")
+        ("/x//y/z", "404")
+        ("/x/y/z/", "[(\"all\", \"x/y/z/\")]")
+    ] {
+        got := asked(&router, messages.Get, path)
+        if got != wanted { panic("{path}: {got}") }
+    }
+}
+test "what a path has no answer for" {
+    router := Router.new([
+        named("/a")
+        Route(messages.Put, "/a", (_request, _params) { messages.Response(200) })
+        Route(messages.Post, "/b", (_request, _params) { messages.Response(200) })
+    ])
+    asked(&router, messages.Head, "/a") == "[]"
+    asked(&router, messages.Delete, "/a") == "405 GET, HEAD, PUT"
+    asked(&router, messages.Get, "/b") == "405 POST"
+    asked(&router, messages.Get, "/c") == "404"
+}
+test "a route for HEAD wins in any order" {
+    get := () -> Route { Route(messages.Get, "/a", (_request, _params) { messages.Response(201) }) }
+    head := () -> Route {
+        Route(messages.Head, "/a", (_request, _params) { messages.Response(202) })
+    }
+    for routes in [[get(), head()], [head(), get()]] {
+        router := Router.new(routes.copy())
+        asked(&router, messages.Head, "/a") == "202"
+        asked(&router, messages.Get, "/a") == "201"
+    }
+}

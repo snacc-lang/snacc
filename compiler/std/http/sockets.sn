@@ -1,0 +1,152 @@
+pub(std.http)
+
+use std.crypto.sha2
+use std.http.frames
+use std.http.headers
+use std.http.websocket
+use std.http.wire
+use std.io
+use std.lists
+use std.numbers.integers
+use std.os
+use std.strings
+use std.tasks
+use std.tasks.monitor
+
+// A WebSocket over a stream, for both sides.
+
+// Why a socket ended. `code` is None when the other side gave none.
+pub Closing := (code: Option(int), reason: str)
+// `pace` is that of a message that began.
+Hearing := (reader: websocket.Reader, pace: wire.Pace, has_asked: bool)
+// `seed` and `count` make the masks of a client.
+Saying := (is_over: bool, seed: List(u8), count: int) {
+    key! := (&mut self) -> Option(List(u8)) {
+        self.seed.len() == 0 => None
+        mut one := self.seed.copy()
+        frames.put(&mut one, self.count, 8)
+        self.count += 1
+        Some(sha2.sha256(&one).bytes().slice(0, 4))
+    }
+}
+// One task can read while others send.
+pub Socket := (
+    // The one that both sides chose.
+    protocol: Option(str)
+    priv stream: Rc(wire.Stream)
+    priv hearing: tasks.Shared(Hearing)
+    priv saying: tasks.Shared(Saying)
+    priv over: tasks.Shared(Option(Closing))
+) {
+    // `seed` is that of a client. Each wait has at most `idle` nanoseconds.
+    pub new := (
+        conn: &wire.Conn
+        seed: List(u8)
+        most: int
+        idle: int
+        protocol: Option(str)
+    ) -> Result(Socket, io.Error) {
+        conn.stream.value().set_timeout(Some(idle), Some(idle))?
+        reader := websocket.Reader(conn.held.copy(), seed.len() > 0, most, 0, [])
+        Ok(Socket(
+            protocol
+            conn.stream.copy()
+            monitor.new(
+                Hearing(reader, wire.Pace(Some(integers.saturating_add(idle, idle))), False)
+            )
+            monitor.new(Saying(False, seed, 0))
+            monitor.new(None)
+        ))
+    }
+    // Says goodbye, when nobody did.
+    pub drop! := (&mut self) { self.close() }
+    // The next message, and None once the other side said goodbye. When nothing comes for a while
+    // it asks whether anybody is there, and without an answer the error is `io.TimedOut`.
+    pub read := (&self) -> Result(Option(websocket.Message), io.Error) {
+        self.hearing.change((it) -> Result(Option(websocket.Message), io.Error) {
+            while self.closing() is None {
+                it.reader.next!() is {
+                    Err(code) => {
+                        self.end(Closing(Some(code), ""))
+                        self.close(code)
+                        return Err(
+                            io.Error("websocket", { code == 1009 => io.TooLong, io.Corrupt })
+                        )
+                    }
+                    Ok(Some(websocket.Said(message))) => {
+                        it.pace = wire.Pace(it.pace.most.copy())
+                        return Ok(Some(message))
+                    }
+                    Ok(Some(websocket.Ping(bytes))) => self.put(websocket.pong, &bytes)?
+                    Ok(Some(websocket.Pong)) => { }
+                    Ok(Some(websocket.Closed(code, reason))) => {
+                        self.end(Closing(code, reason))
+                        self.close(code.or(websocket.normal))
+                    }
+                    Ok(None) => self.more(it)?
+                }
+            }
+            Ok(None)
+        })
+    }
+    more := (&self, it: &mut Hearing) -> Result((), io.Error) {
+        is_open := it.reader.is_open()
+        began := os.clock(True)
+        got := self.stream.value().read(16_384)
+        count := { &got is Ok(bytes) => bytes.len(), 0 }
+        // Else a byte now and then would hold the connection for ever.
+        is_open and not it.pace.keeps!(began, count) => Err(io.Error("websocket", io.TimedOut))
+        got is {
+            Ok(bytes) => {
+                if bytes.len() == 0 { return Err(io.Error("websocket", io.Closed)) }
+                it.has_asked = False
+                it.reader.held.push!(&bytes)
+                Ok(())
+            }
+            Err(why) => {
+                if why.kind != io.TimedOut or it.has_asked { return Err(why) }
+                it.has_asked = True
+                self.put(websocket.ping, &[])
+            }
+        }
+    }
+    // An error when it is closed, by either side.
+    pub send := (&self, message: &websocket.Message) -> Result((), io.Error) {
+        self.saying.change((it) { self.write(it, &websocket.said(message, &it.key!())) })
+    }
+    put := (&self, kind: int, body: &List(u8)) -> Result((), io.Error) {
+        self.saying.change((it) { self.write(it, &websocket.frame(kind, body, &it.key!())) })
+    }
+    write := (&self, it: &mut Saying, bytes: &List(u8)) -> Result((), io.Error) {
+        it.is_over => Err(io.Error("websocket", io.Closed))
+        out := self.stream.value().write(bytes)
+        // Half a frame may have gone out, and nothing can follow that.
+        if out is Err(_) { it.is_over = True }
+        out
+    }
+    // Says goodbye. What the other side sent before it heard that can still be read. Panics for a
+    // `code` that cannot be sent, and for a reason of more than 123 bytes.
+    pub close := (&self, code: int = 1000, reason: str = "") {
+        if not websocket.is_code(code) or reason.len() > 123 {
+            panic("closing with {code} {reason}")
+        }
+        mut body: List(u8) = []
+        frames.put(&mut body, code, 2)
+        body.extend!(&reason.bytes())
+        self.saying.change((it) {
+            if it.is_over { return }
+            _ = self.write(it, &websocket.frame(websocket.close, &body, &it.key!()))
+            it.is_over = True
+        })
+    }
+    // Why the other side ended it, once `read` gave None or an error.
+    pub closing := (&self) -> Option(Closing) { self.over.change((it) { it.copy() }) }
+    end := (&self, why: Closing) { self.over.change((it) { it = Some(why.copy()) }) }
+}
+// Whether a list such as `keep-alive, Upgrade` has this word.
+pub has_word := (all: &headers.Headers, name: &str, word: &str) -> bool {
+    for line in all.list(name) {
+        for part in line.split(",") { if headers.trim(&part).lower() == word { return True } }
+    }
+    False
+}

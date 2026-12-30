@@ -1,0 +1,196 @@
+use borrows.tree
+use borrows.world
+use cases
+use judge
+use std.lists
+use std.numbers
+use std.process
+use std.strings
+use std.time
+
+// Writes programs at random, runs those that the checker accepts, and fails when one does not come
+// to its end: it read what was freed, or gave it back twice. `docs/decisions/borrows.md` says more.
+
+// What the suite tries, from the first seed on.
+count := 200
+// The seeds of one part of a round. Its accepted programs are one program together.
+share := 40
+// How many smaller programs are one program while the wrong one shrinks.
+tries := 32
+
+// How long a program may run. One takes milliseconds, unless it loops over what was freed.
+patience := 5 * time.second
+
+// A program that is wrong, and what is said of it. With `refusal` it is the compiler that did not
+// end as it should.
+Wrong := (seed: int, program: List(tree.Node), said: str, refusal: bool)
+// How many programs were accepted, and what is wrong.
+Tally := (accepted: int, found: List(Wrong))
+
+// The same programs in every run of the suite.
+pub right := (by: &judge.Judge) -> Result((), str) {
+    tally := tried(by, 0, count)?
+    first(by, &tally)?
+    // A generator whose programs are all refused finds nothing.
+    tally.accepted * 3 >= count => Ok(())
+    Err("only {tally.accepted} of {count} random programs are accepted")
+}
+// Round after round until one is wrong or the time is up. Says how far it came.
+pub search := (by: &judge.Judge, seed: int, seconds: int) -> Result(str, str) {
+    began := by.sys.clock.steady()
+    mut written := 0
+    mut accepted := 0
+    mut next := seed
+    round := share * by.sys.cores()
+    while {
+        tally := tried(by, next, round)?
+        written += round
+        accepted += tally.accepted
+        next += round
+        passed := (by.sys.clock.steady() - began) / time.second
+        said := "{written} programs from seed {seed}, {accepted} accepted, in {passed} s"
+        first(by, &tally).map_err((what) { "{what}\n{said}" })?
+        if passed >= seconds { return Ok(said) }
+    }
+}
+// Fails with the wrong program of the lowest seed, made as small as it gets.
+first := (by: &judge.Judge, tally: &Tally) -> Result((), str) {
+    tally.found.len() == 0 => Ok(())
+    mut at := 0
+    for i in 1..tally.found.len() { if tally.found[i].seed < tally.found[at].seed { at = i } }
+    wrong := &tally.found[at]
+    small := shrunk(by, &wrong.program, wrong.refusal)?
+    Err("seed {wrong.seed}: {wrong.said}\n{tree.written(&small)}")
+}
+// Whether the checker accepts this program. A compiler that neither makes nor refuses it is wrong.
+accepts := (by: &judge.Judge, program: &List(tree.Node)) -> Result(bool, str) {
+    text := "{tree.written(program)}main := () \{ run() \}\n"
+    got := by.make(&[cases.File("main", text)])?
+    got.code == 0 or got.code == 1 => Ok(got.code == 0)
+    Err("the compiler ends with {got.code}: {got.stderr.trim()}\n{text}")
+}
+// Those of these that are wrong when they run, by their places in the list: the first one, and what
+// it said.
+ran := (
+    by: &judge.Judge
+    programs: &List(List(tree.Node))
+) -> Result(Option((at: int, said: str)), str) {
+    mut files := [cases.File("main", "")]
+    mut top: List(str) = []
+    mut lines: List(str) = []
+    for i in 0..programs.len() {
+        files.push!(cases.File("p{i}", tree.written(&programs[i])))
+        top.push!("use p{i}")
+        lines.push!("    sys.stderr.print(\"#{i}\")\n    p{i}.run()")
+    }
+    files[0] = cases.File(
+        "main"
+        "{top.join("\n")}\nmain := (sys: System) \{\n{lines.join("\n")}\n\}\n"
+    )
+    // The checker accepted each of them, so it has to accept them side by side.
+    program := by.built(&files, judge.guarded) is {
+        Ok(it) => it
+        Err(what) => return silent(by, programs, what)
+    }
+    got := by.run(&program, how = process.Options(timeout = Some(patience))) is {
+        Ok(it) => it
+        Err(what) => return silent(by, programs, what)
+    }
+    got.code == 0 => Ok(None)
+    // The last number that it said is the program that it stopped in.
+    Some((_, behind)) := got.stderr.cut_last("#") else => Err("ends with {got.code}: {got.stderr}")
+    (number, said) := behind.cut("\n").or((behind, ""))
+    Some(at) := int.parse(number) else => Err("ends with {got.code}: {got.stderr}")
+    Ok(Some((at = at, said = "ends with {got.code}: {said.trim()}")))
+}
+// Which of them is wrong, when what came back does not say: each runs by itself.
+silent := (
+    by: &judge.Judge
+    programs: &List(List(tree.Node))
+    what: str
+) -> Result(Option((at: int, said: str)), str) {
+    programs.len() == 1 => Ok(Some((at = 0, said = what)))
+    for i in 0..programs.len() {
+        if ran(by, &[programs[i].copy()])? is Some(one) {
+            return Ok(Some((at = i, said = one.said.copy())))
+        }
+    }
+    Err(what)
+}
+// Writes the programs of these seeds, and runs those that are accepted.
+part := (by: &judge.Judge, from: int, many: int) -> Result(Tally, str) {
+    mut seeds: List(int) = []
+    mut kept: List(List(tree.Node)) = []
+    for seed in from..from + many {
+        program := world.program(seed)
+        accepts(by, &program) is {
+            Ok(True) => { seeds.push!(seed), kept.push!(program) }
+            Ok(False) => ()
+            Err(said) => return Ok(Tally(kept.len(), [Wrong(seed, program, said, True)]))
+        }
+    }
+    kept.len() == 0 => Ok(Tally(0, []))
+    Some(found) := ran(by, &kept)? else => Ok(Tally(kept.len(), []))
+    wrong := Wrong(seeds[found.at], kept[found.at].copy(), found.said.copy(), False)
+    Ok(Tally(kept.len(), [wrong]))
+}
+// The seeds from `from` on, in parts that run beside each other.
+tried := (by: &judge.Judge, from: int, many: int) -> Result(Tally, str) {
+    mut starts: List(int) = []
+    for i in 0..many / share { starts.push!(from + i * share) }
+    mut out := Tally(0, [])
+    for got in by.sys.tasks.over(&starts, by.sys.cores(), (start) { part(by, start, share) }) {
+        one := got?
+        out.accepted += one.accepted
+        for it in &one.found { out.found.push!(it.copy()) }
+    }
+    Ok(out)
+}
+// The smallest program that can be reached from this one and is wrong in the same way.
+shrunk := (
+    by: &judge.Judge
+    start: &List(tree.Node)
+    refusal: bool
+) -> Result(List(tree.Node), str) {
+    mut best := start.copy()
+    while {
+        all := tree.smaller(&best)
+        mut better: Option(int) = None
+        mut from := 0
+        while better is None and from < all.len() {
+            some := all.slice(from, numbers.min(from + tries, all.len()))
+            judged := accepted(by, &some)
+            if refusal {
+                for i in 0..judged.len() {
+                    if judged[i] is Err(_) { better = Some(from + i), break }
+                }
+            } else {
+                mut places: List(int) = []
+                mut kept: List(List(tree.Node)) = []
+                for i in 0..judged.len() {
+                    if judged[i] is Ok(True) { places.push!(from + i), kept.push!(some[i].copy()) }
+                }
+                if kept.len() > 0 and ran(by, &kept)? is Some(found) {
+                    better = Some(places[found.at])
+                }
+            }
+            from += tries
+        }
+        Some(next) := better else => break
+        best = all[next].copy()
+    }
+    Ok(best)
+}
+// What the checker says of each, asked beside each other, in their order.
+accepted := (by: &judge.Judge, all: &List(List(tree.Node))) -> List(Result(bool, str)) {
+    mut places: List(int) = []
+    mut out: List(Result(bool, str)) = []
+    for i in 0..all.len() { places.push!(i), out.push!(Ok(False)) }
+    for got in by.sys.tasks.over(&places, by.sys.cores(), (i) {
+        judged := accepts(by, &all[i])
+        (at = i.copy(), judged = judged)
+    }) {
+        out[got.at] = got.judged.copy()
+    }
+    out
+}
