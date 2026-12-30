@@ -37,4 +37,4 @@ It's young, and the language still changes.
 
 ## License
 
-Apache-2.0 with the LLVM exception, see [LICENSE](LICENSE). The exception is there because `std` ends up inside every program you compile. Your programs are yours, you don't have to mention snacc anywhere.
+Boost Software License 1.0, see [LICENSE](LICENSE). `std` ends up inside every program you compile, and this license asks nothing of compiled programs: they are yours, and you don't have to mention snacc anywhere.

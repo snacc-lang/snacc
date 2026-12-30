@@ -11,7 +11,7 @@ The first version.
 - `sys.signals` waits for signals: [process](spec/process.md).
 - `snacc format` keeps lines at 100 characters, or what `package.sn` says: [format](spec/format.md).
 - Editors get errors, completion, renames and hovers from `snacc lsp`: [editors](editors.md).
-- The license is Apache-2.0 with the LLVM exception.
+- The license is the Boost Software License 1.0, which asks nothing of compiled programs.
 
 Known gaps:
 - There is no way to call C.
