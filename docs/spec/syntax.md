@@ -4,7 +4,7 @@
 - A **capitalized** name is a type, a variant or an interface: `Token`, `TokenList`, `None`.
 - A **lower case** name, with `_` between words, is a value, a variable, a function, a field or a file: `token_count`. Constants are no exception. The scalars and strings are lower case too: `int`, `u8`, `bool`, `str`.
 - A name ending in **`!`** is a method that changes the thing left of its dot. The `!` is part of the name.
-- A leading `_` keeps a definition private to its file. `_` alone means "not needed".
+- `_` means "not needed".
 - Two names in one function cannot be the same, and neither can two of one file. A name in a function can be the same as one outside of all functions, which it then hides.
 
 Casing is checked by the compiler.
@@ -37,9 +37,9 @@ Casing is checked by the compiler.
 | `?` | or leave the function with the failure |
 
 ## Keywords
-`var` `if` `else` `for` `while` `break` `continue` `return` `is` `in` `and` `or` `not` `use` `interface` `any` `test`
+`var` `if` `else` `for` `while` `break` `continue` `return` `is` `in` `and` `or` `not` `use` `interface` `any` `test` `pub` `priv`
 
-There are 17.
+There are 19.
 
 ## Operators
 From tightest to loosest:
@@ -65,18 +65,19 @@ From tightest to loosest:
 A line is read as an expression first. If `:`, `:=`, `=` or `=>` follows, that expression becomes the pattern, the place or the condition. So the reader never has to look ahead for them.
 
 ```grammar
-file        = attribute* (use | test | typedef | adds | named),*
+file        = pub? (attribute* (use | test | adds | pub? (typedef | named))),*
+pub         = "pub" ("(" (name ("." name)*),* ")")?
 attribute   = "@" prefix
 use         = "use" used | name ":=" "use" name ("." name)*
 used        = name ("." name)* ("." Name | "." "(" used,* ")")?
 test        = "test" string block
 init        = ":=" expr | ":" type "=" expr
 adds        = (name ".")* (Name | name) params_of? members
-typedef     = (Name | name) params_of? ":=" (interface | type members?)
+typedef     = (Name | name) params_of? ":=" (interface | "priv"? type members?)
 named       = name params_of? init
 params_of   = "(" (Name (":" bound ("+" bound)*)? ("=" type)?),* ")"
 bound       = (name ".")* Name ("(" type,* ")")?
-members     = "{" (attribute* (name | word | sign) params_of? ":=" function),* "}"
+members     = "{" (attribute* pub? (name | word | sign) params_of? ":=" function),* "}"
 interface   = "interface" "{" ((name | word | sign) ":" type),* "}"
 sign        = "+" | "-" | "*" | "/" | "%" | "+%" | "-%" | "*%" | "<" | "=="
 

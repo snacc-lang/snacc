@@ -2,7 +2,7 @@
 // `snacc run tests` holds both together.
 
 const level = { or: 1, not: 2, compare: 3, range: 4, sum: 5, product: 6, prefix: 7, postfix: 8 }
-const words = ['var', 'if', 'else', 'for', 'while', 'break', 'continue', 'return', 'is', 'in', 'and', 'or', 'not', 'use', 'interface', 'any', 'test']
+const words = ['var', 'if', 'else', 'for', 'while', 'break', 'continue', 'return', 'is', 'in', 'and', 'or', 'not', 'use', 'interface', 'any', 'test', 'pub', 'priv']
 
 // Items between lines or commas.
 const between = $ => choice(',', seq($._line, optional(',')))
@@ -58,9 +58,15 @@ module.exports = grammar({
     _word_name: $ => alias(choice(...words), $.name),
 
     // Files.
-    _item: $ => choice($.attributed, $.use, $.test, $.type_definition, $.addition, $.definition),
+    _item: $ => choice($.attributed, $._shown, $.audience, $.use, $.test, $.type_definition, $.addition, $.definition),
     attribute: $ => seq('@', $._value),
-    attributed: $ => seq(repeat1(seq($.attribute, optional($._line))), choice($.use, $.test, $.type_definition, $.addition, $.definition)),
+    attributed: $ => seq(repeat1(seq($.attribute, optional($._line))), choice($.use, $.test, $.type_definition, $.addition, $.definition, $._shown)),
+    // What other files see.
+    _shown: $ => seq($._pub, choice($.type_definition, $.definition)),
+    // For everyone, or for some modules and what is below them.
+    _pub: $ => choice('pub', $.audience),
+    audience: $ => prec(1, seq('pub', '(', many($, $.viewer), ')')),
+    viewer: $ => seq($.name, repeat(seq('.', $.name))),
     use: $ => prec.left(seq(optional(seq(field('name', $.name), ':=')), 'use', field('path', $.path))),
     path: $ => prec.left(seq($.name, repeat(seq('.', $.name)), optional(seq('.', choice($.capital, $.paths))))),
     paths: $ => seq('(', many($, choice($.path, $.capital)), ')'),
@@ -71,7 +77,7 @@ module.exports = grammar({
     _signed: $ => seq(field('name', $.sign), $._sets),
     _sets: $ => choice(seq(':=', field('value', $._value)), seq(':', field('type', $._type), '=', field('value', $._value))),
     type_definition: $ => prec.right(seq(
-      field('name', choice($.name, $.capital)), optional($.type_parameters), ':=',
+      field('name', choice($.name, $.capital)), optional($.type_parameters), ':=', optional('priv'),
       field('type', choice($.interface, $._type, $.variants)), optional($.members),
     )),
     addition: $ => seq(field('type', $._path), optional($.type_parameters), $.members),
@@ -79,8 +85,9 @@ module.exports = grammar({
     type_parameters: $ => seq('(', many($, choice($.type_parameter, $.value_parameter)), ')'),
     type_parameter: $ => seq(field('name', $.capital), optional(seq(':', $.named_type, repeat(seq('+', $.named_type)))), optional(seq('=', field('default', $._type)))),
     value_parameter: $ => seq(field('name', $.name), ':', field('type', $._type), optional(seq('=', field('default', $._type)))),
-    members: $ => seq('{', many($, choice($.definition, alias($._signed, $.definition), alias($._marked, $.attributed))), '}'),
-    _marked: $ => seq(repeat1(seq($.attribute, optional($._line))), choice($.definition, alias($._signed, $.definition))),
+    _own: $ => seq($._pub, choice($.definition, alias($._signed, $.definition))),
+    members: $ => seq('{', many($, choice($._own, $.definition, alias($._signed, $.definition), alias($._marked, $.attributed))), '}'),
+    _marked: $ => seq(repeat1(seq($.attribute, optional($._line))), choice($._own, $.definition, alias($._signed, $.definition))),
     interface: $ => seq('interface', '{', many($, $.requirement), '}'),
     requirement: $ => seq(field('name', choice($.name, $._word_name, $.sign)), ':', field('type', $._type)),
 
@@ -162,7 +169,7 @@ module.exports = grammar({
     any_type: $ => prec(level.prefix, seq('any', $._type)),
     arrow_type: $ => prec.right(seq(field('parameters', $.tuple_type), '->', field('gives', $._type))),
     tuple_type: $ => seq('(', many($, choice($.part, $.blank)), ')'),
-    part: $ => seq(repeat(seq($.attribute, optional($._line))), choice($._type, seq(field('name', $.name), ':', field('type', $._type), optional(seq('=', field('default', $._value)))))),
+    part: $ => seq(repeat(seq($.attribute, optional($._line))), optional('priv'), choice($._type, seq(field('name', $.name), ':', field('type', $._type), optional(seq('=', field('default', $._value)))))),
     variants: $ => prec.right(seq($.variant, repeat1(seq('|', $.variant)))),
     variant: $ => prec.right(seq(repeat(seq($.attribute, optional($._line))), field('name', $.capital), optional($.tuple_type))),
   },
