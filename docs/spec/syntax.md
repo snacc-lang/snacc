@@ -75,8 +75,9 @@ typedef     = (Name | name) params_of? ":=" (interface | type members?)
 named       = name params_of? init
 params_of   = "(" (Name (":" bound ("+" bound)*)? ("=" type)?),* ")"
 bound       = (name ".")* Name ("(" type,* ")")?
-members     = "{" (attribute* (name | word) params_of? ":=" function),* "}"
-interface   = "interface" "{" ((name | word) ":" type),* "}"
+members     = "{" (attribute* (name | word | sign) params_of? ":=" function),* "}"
+interface   = "interface" "{" ((name | word | sign) ":" type),* "}"
+sign        = "+" | "-" | "*" | "/" | "%" | "+%" | "-%" | "*%" | "<" | "=="
 
 block       = "{" line,* "}"
 line        = "var" name init

@@ -24,8 +24,7 @@
 | `merged = False` | whether what it writes for people goes to `stdout` too, in the order in which it came |
 | `timeout: Option(int)` | how many nanoseconds it may take. After that it is ended, and `wait!` gives `io.TimedOut` |
 | `memory: Option(int)` | how many bytes it may ask for |
-| `env_remove = []` | the names of variables that it does not get, others it does |
-| `env = []` | variables that it gets besides, or with another value: `[("LANG", "C")]` |
+| `env = process.Patch(set = [], remove = [])` | variables that it gets besides or with another value, `[("LANG", "C")]`, and the names of those that it does not get |
 
 A `Program` is the right to start that one. What a program starts never outlives it: a `Child` that nobody has any more is ended, and so is every one when the program itself ends.
 

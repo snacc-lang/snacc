@@ -17,6 +17,7 @@ use run
 use settings
 use run.code
 use run.memory
+use std.lists
 use std.maps
 use std.numbers
 use std.strings
@@ -27,14 +28,14 @@ use types
 // Comptime: run the function, intern its result.
 
 Constant := (node: int, label: int, type: int, left: int, at: int, state: State, functions: tree.Span = tree.Span(0, 0))
-// Done has its first word, which says all of a condition.
-State := Waits | Begun | Done(int)
+// Done has its first word, which says all of a condition. A program of its own works out one that is Started.
+State := Waits | Begun | Started | Done(int)
 // What writing one job brought along: its functions and its calls, as spans of those of the code.
 Brought := (functions: List(int), calls: List(int))
 // `known` has the constant by the label of its function, `users` which functions read which, and `jobs` the number of each job by its label.
-// `begun` are those that are worked out right now. `hosts` are the functions that the compiler does itself, by their nodes. `settled` has the functions whose constants are all there, and so on for all that they come to.
-Early := (all: List(Constant), known: maps.Map(int, int), users: maps.Map(int, List(int)), jobs: maps.Map(int, int), brought: maps.Map(int, Brought), forms: List(run.Known), tables: maps.Map(int, List(int)), hosts: maps.Map(int, run.Host), writing: List(int), settled: maps.Set(int), begun: List(int)) {
-    new := () -> Early { Early([], maps.Map.new(), maps.Map.new(), maps.Map.new(), maps.Map.new(), [], maps.Map.new(), maps.Map.new(), [], maps.Set.new(), []) }
+// `begun` are those that are worked out right now, and `started` those that a program of its own is at, the first one first. `hosts` are the functions that the compiler does itself, by their nodes. `settled` has the functions whose constants are all there, and so on for all that they come to.
+Early := (all: List(Constant), known: maps.Map(int, int), users: maps.Map(int, List(int)), jobs: maps.Map(int, int), brought: maps.Map(int, Brought), forms: List(run.Known), tables: maps.Map(int, List(int)), hosts: maps.Map(int, run.Host), writing: List(int), settled: maps.Set(int), begun: List(int), started: List(_Started)) {
+    new := () -> Early { Early([], maps.Map.new(), maps.Map.new(), maps.Map.new(), maps.Map.new(), [], maps.Map.new(), maps.Map.new(), [], maps.Set.new(), [], []) }
     read_by := (&self, label: int) -> List(int) { self.users.get(label) is { Some(all) => all.copy(), None => [] } }
     read! := (&var self, label: int, constant: int) {
         var all := self.read_by(label)
@@ -77,19 +78,51 @@ write := (g: &var generate.Generator, label: int, of: int) {
     jobs.insides(g)
 }
 
-// Works one out, after everything that its functions read.
+// One that a program works out beside everything else, and how far it came here.
+_Started := (number: int, by: native.Running, m: run.Evaluator, left: memory.Memory)
+// Works one out, after everything that its functions read. Whether it needs itself shows when it runs.
 work := (g: &var generate.Generator, number: int) {
+    start(g, number)
+    if g.early.all[number].state is Started { _collect(g, number) }
+}
+// The same, without waiting for one that takes long.
+start := (g: &var generate.Generator, number: int) {
     one := g.early.all[number]
-    if one.state is Done(_) { return }
-    // Whether it needs itself shows when it runs.
-    if one.state is Begun { return }
-    g.early.all[number].state = Begun
-    g.early.begun.push!(number)
+    if one.state != Waits { return }
+    _begin(g, number)
     reach.settle(g, one.label)
     tables(g)
-    left := _left(g, one)
+    var m := run.begin(one.label, g.build.eval.steps)
+    var left := memory.Memory.new(g.build.eval.memory)
+    if _goes(g, one, &var m, &var left, numbers.max(g.build.eval.steps - _few, 0)) { _done(g, number, &left), return }
+    program := native.prepare(g, &one)
+    _ = g.early.begun.pop!()
+    g.early.all[number].state = Started
+    g.early.started.push!(_Started(number, native.start(g, &program), m, left))
+}
+// Waits for the first one that was started. When it is done depends on the machine, so nobody asks for that: the order of what they leave is always the same.
+collect := (g: &var generate.Generator) { _collect(g, g.early.started[0].number) }
+_collect := (g: &var generate.Generator, number: int) {
+    Some(i) := g.early.started.find((it) { it.number == number }) else => panic("a constant that nobody started")
+    _Started(_, by, evaluator, some) := g.early.started.remove!(i)
+    one := g.early.all[number]
+    _begin(g, number)
+    native.wait(by, g.size!(one.type), one.left) is {
+        native.Gave(all) => { _done(g, number, &all), return }
+        native.Late => failed(g, one, &run.Failure(run.Long, evaluator.trail()))
+        native.Nothing => ()
+    }
+    var m := evaluator
+    var left := some
+    tables(g)
+    _ = _goes(g, one, &var m, &var left, 0)
+    _done(g, number, &left)
+}
+_begin := (g: &var generate.Generator, number: int) { g.early.all[number].state = Begun, g.early.begun.push!(number) }
+_done := (g: &var generate.Generator, number: int, left: &memory.Memory) {
+    one := g.early.all[number]
     first := g.code.pointers.len()
-    data := kept.words(g, &left, one)
+    data := kept.words(g, left, one)
     g.code.rewrite!(one.at, &data)
     g.early.all[number].functions = tree.Span(first, g.code.pointers.len())
     g.early.all[number].state = Done(data.words.get(0).or(0))
@@ -97,20 +130,6 @@ work := (g: &var generate.Generator, number: int) {
 }
 // So many steps are few enough to do them here.
 _few := 20_000
-// The memory that the function of a constant leaves.
-_left := (g: &var generate.Generator, one: Constant) -> memory.Memory {
-    var m := run.begin(one.label, g.build.eval_steps)
-    var left := memory.Memory.new(g.build.eval_memory)
-    if _goes(g, one, &var m, &var left, numbers.max(g.build.eval_steps - _few, 0)) { return left }
-    program := native.prepare(g, &one)
-    native.run(g, &one, &program) is {
-        native.Gave(all) => return all
-        native.Late => failed(g, one, &run.Failure(run.Long, m.trail()))
-        native.Nothing => ()
-    }
-    _ = _goes(g, one, &var m, &var left, 0)
-    left
-}
 // Getting a function ready to run here takes longer than most of them run, so a constant that needs more new ones than this is not worked out here.
 _most_new := 32
 // Whether it comes to its end before only `rest` steps are left. With no steps left it is refused.
@@ -200,6 +219,8 @@ hosts := (g: &var generate.Generator) {
 
 // Why it did not work, with the calls that led there.
 failed := (g: &var generate.Generator, one: &Constant, failure: &run.Failure) -> Never {
+    // What is wrong with those before it is said first.
+    while g.early.started.len() > 0 { collect(g) }
     if failure.end is run.Astray(at) {
         spots := _unmade(g)
         for i in 0..spots.len() { if spots[i].from <= at and at < spots[i].to { sites.refuse(g, g.c.bad(one.node, "compile.circle", "cycle in compile-time evaluation")) } }
@@ -214,11 +235,11 @@ failed := (g: &var generate.Generator, one: &Constant, failure: &run.Failure) ->
             "compile-time panic: {text}"
         }
         run.Left(number) => "compile-time exit with code {number}"
-        run.Long => "compile-time evaluation takes more than {settings.shown(g.build.eval_steps)} steps: raise `eval_steps`"
+        run.Long => "compile-time evaluation takes more than {settings.shown(g.build.eval.steps)} steps: raise `eval.steps`"
         run.Deep => "compile-time stack exceeds {settings.shown(run.most_stack)}"
         run.Astray(at) => "invalid compile-time memory access at {at}"
         run.Machine => "system calls are not available at compile time"
-        run.Large => "compile-time memory exceeds {settings.shown(g.build.eval_memory)}: raise `eval_memory`"
+        run.Large => "compile-time memory exceeds {settings.shown(g.build.eval.memory)}: raise `eval.memory`"
     }
     var because: List(refusal.Cause) = []
     for number in &failure.calls {

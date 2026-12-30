@@ -11,7 +11,7 @@ main := (sys: System) -> Result((), io.Error) {
     sys.stdout.print("{sys.process.current()?.run(&["again"])?}\n")
     sh := sys.process.program("sh")?
     sys.stdout.print("{sh.run(&["-c", "exit 3"])?}\n")
-    got := sh.capture(&["-c", "cat; echo $NAME"], process.Options(stdin = "in ", env = [("NAME", "value")], timeout = Some(10 * time.second)))?
+    got := sh.capture(&["-c", "cat; echo $NAME"], process.Options(stdin = "in ", env = process.Patch([("NAME", "value")]), timeout = Some(10 * time.second)))?
     sys.stdout.print("{got.code}, {got.stdout.trim()}\n")
     // One that goes on beside this program.
     var child := sh.start(&["-c", "sleep 10"])?

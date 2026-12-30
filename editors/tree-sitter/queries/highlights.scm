@@ -31,6 +31,7 @@
 (fits value: (capital) @type pattern: (shape (capital) @type))
 
 (definition name: (name) @function value: (function))
+(sign) @operator
 (let left: (name) @function value: (function))
 (requirement name: (name) @function type: (arrow_type))
 (call function: (name) @function)

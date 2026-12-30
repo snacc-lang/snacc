@@ -47,8 +47,8 @@ build := package.Build(inline = 40, stack = 64 * 1024 * 1024)
 |---|---|---|
 | `inline` | 7 | the largest function that is inlined at every call, in syntax nodes. 0 inlines nothing |
 | `stack` | 1G | bytes of stack for the program and for each thread |
-| `eval_steps` | 300_000_000 | how many steps a value may take at compile time |
-| `eval_memory` | 256M | how many bytes it may take |
+| `eval.steps` | 300_000_000 | how many steps a value may take at compile time |
+| `eval.memory` | 256M | how many bytes it may take |
 
 A value is an integer or a product of integers. For one build, `--set stack=64M` goes before `package.sn`, with K, M and G for 1024 and its powers. `snacc debug settings` lists all of them with where each comes from. What a dependency sets is ignored.
 

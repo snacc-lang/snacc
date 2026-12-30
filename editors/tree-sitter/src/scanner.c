@@ -14,14 +14,29 @@ void tree_sitter_snacc_external_scanner_deserialize(void *payload, const char *b
 static bool is_space(int32_t c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
 static bool in_word(int32_t c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
 
+// Whether a name that was read is defined here: `and := ` and `+: ` are functions of a type.
+static bool defines(TSLexer *lexer) {
+    while (lexer->lookahead == ' ') lexer->advance(lexer, false);
+    return lexer->lookahead == ':';
+}
+
 // Whether no line can begin with what stands here.
 static bool continues(TSLexer *lexer) {
     int32_t c = lexer->lookahead;
     switch (c) {
-        case '|': case '.': case '?': case '=': case ':': case '<': case '>': case '+': case '*': case '%': case '/': return true;
+        case '|': case '.': case '?': case ':': case '>': return true;
+        case '+': case '*': case '%': case '<': case '=':
+            lexer->advance(lexer, false);
+            if (c == '=' ? lexer->lookahead == '=' : (c == '+' || c == '*') && lexer->lookahead == '%') lexer->advance(lexer, false);
+            else if (c == '=') return true;
+            return !defines(lexer);
         case '!': case '-':
             lexer->advance(lexer, false);
-            return c == '!' ? lexer->lookahead == '=' : lexer->lookahead == '>' || lexer->lookahead == '%';
+            if (c == '!') return lexer->lookahead == '=';
+            if (lexer->lookahead == '>') return true;
+            if (lexer->lookahead != '%') return false;
+            lexer->advance(lexer, false);
+            return !defines(lexer);
     }
     if (c < 'a' || c > 'z') return false;
     char word[5];
@@ -34,9 +49,7 @@ static bool continues(TSLexer *lexer) {
     if (lexer->lookahead == '!') return false;
     word[size] = 0;
     if (!strcmp(word, "else")) return true;
-    // `and := ` defines a method of that name.
-    while (lexer->lookahead == ' ') lexer->advance(lexer, false);
-    if (lexer->lookahead == ':') return false;
+    if (defines(lexer)) return false;
     return !strcmp(word, "and") || !strcmp(word, "or") || !strcmp(word, "is") || !strcmp(word, "in");
 }
 
@@ -52,7 +65,7 @@ bool tree_sitter_snacc_external_scanner_scan(void *payload, TSLexer *lexer, cons
         while (is_space(lexer->lookahead)) lexer->advance(lexer, false);
         if (lexer->lookahead != '/') break;
         lexer->advance(lexer, false);
-        if (lexer->lookahead != '/') return false;
+        if (lexer->lookahead != '/') return defines(lexer);
         while (lexer->lookahead != '\n' && !lexer->eof(lexer)) lexer->advance(lexer, false);
     }
     return !continues(lexer);

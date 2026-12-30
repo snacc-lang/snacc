@@ -65,6 +65,9 @@ module.exports = grammar({
     path: $ => prec.left(seq($.name, repeat(seq('.', $.name)))),
     test: $ => seq('test', field('name', $.string), field('body', $.block)),
     definition: $ => seq(field('name', choice($.name, $._word_name)), optional($.type_parameters), $._sets),
+    // An operator of a type is defined by its sign.
+    sign: _ => choice('+', '-', '*', '/', '%', '+%', '-%', '*%', '<', '=='),
+    _signed: $ => seq(field('name', $.sign), $._sets),
     _sets: $ => choice(seq(':=', field('value', $._value)), seq(':', field('type', $._type), '=', field('value', $._value))),
     type_definition: $ => prec.right(seq(
       field('name', choice($.name, $.capital)), optional($.type_parameters), ':=',
@@ -75,10 +78,10 @@ module.exports = grammar({
     type_parameters: $ => seq('(', many($, choice($.type_parameter, $.value_parameter)), ')'),
     type_parameter: $ => seq(field('name', $.capital), optional(seq(':', $.named_type, repeat(seq('+', $.named_type)))), optional(seq('=', field('default', $._type)))),
     value_parameter: $ => seq(field('name', $.name), ':', field('type', $._type), optional(seq('=', field('default', $._type)))),
-    members: $ => seq('{', many($, choice($.definition, alias($._marked, $.attributed))), '}'),
-    _marked: $ => seq(repeat1(seq($.attribute, optional($._line))), $.definition),
+    members: $ => seq('{', many($, choice($.definition, alias($._signed, $.definition), alias($._marked, $.attributed))), '}'),
+    _marked: $ => seq(repeat1(seq($.attribute, optional($._line))), choice($.definition, alias($._signed, $.definition))),
     interface: $ => seq('interface', '{', many($, $.requirement), '}'),
-    requirement: $ => seq(field('name', choice($.name, $._word_name)), ':', field('type', $._type)),
+    requirement: $ => seq(field('name', choice($.name, $._word_name, $.sign)), ':', field('type', $._type)),
 
     // Lines.
     block: $ => seq('{', many($, $._line_of_block), '}'),

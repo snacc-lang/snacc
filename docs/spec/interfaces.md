@@ -65,8 +65,8 @@ total(T: Integer) := (all: &List(T)) -> T {
 A type of yours is no `Number`, which promises literals. For work that numbers and your types share, ask for the [functions of the operators](machine.md#operators-are-functions). Every number has them:
 
 ```
-Add := interface { add: (self, Self) -> Self }
-Vector := (x: int, y: int) { add := (self, other: Vector) -> Vector { Vector(self.x + other.x, self.y + other.y) } }
+Add := interface { +: (self, Self) -> Self }
+Vector := (x: int, y: int) { + := (self, other: Vector) -> Vector { Vector(self.x + other.x, self.y + other.y) } }
 total(T: Add) := (first: T, rest: List(T)) -> T {
     var out := first
     for one in rest { out += one.copy() }

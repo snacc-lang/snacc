@@ -30,6 +30,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[review]** A question reads as one: `is_missing()`, `has(key)`.
 - **[review]** What changes a value is a verb, `xs.sort!()`. What gives a new one is a participle, `xs.sorted()`.
 - **[review]** Types are nouns for one thing, without decoration: `Map`, `Path`, never `MapType` or `PathManager`.
+- **[gate]** A field has one word. Two are a group and what is in it, and the group is a record: `eval.steps` and `env.remove`, not `eval_steps` and `env_remove`. A question keeps its verb, `is_dir`.
 - **[gate]** In `core` and `std` a name has at most two words, and one is better: the module already says the rest, `json.read` and not `json.read_json`.
 - **[gate]** In `core` and `std` the same act has the same name everywhere:
 

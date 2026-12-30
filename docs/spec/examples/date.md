@@ -20,6 +20,6 @@ test "a date as a moment" {
 test "calendar" {
     date.is_leap(2024)
     date.days_in(2023, 2) == 28
-    date.Date(2024, 1, 1).less(&date.Date(2024, 1, 2))
+    date.Date(2024, 1, 1) < date.Date(2024, 1, 2)
 }
 ```

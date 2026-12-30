@@ -1,19 +1,11 @@
 # Down to the machine
 
 ## Operators are functions
-`a + b` calls `add` on `a`. A type of yours gets the operator by having the function. Numbers have these functions too, so an interface can ask for them.
-
-| Operator | Function | Operator | Function |
-|---|---|---|---|
-| `+` | `add` | `%` | `rem` |
-| `-` | `sub` | `-x` | `neg` |
-| `*` | `mul` | `+%` | `wrapping_add` |
-| `/` | `div` | `-%` | `wrapping_sub` |
-| `<` `<=` `>` `>=` | `less` | `*%` | `wrapping_mul` |
+A type of yours defines an operator like any function, with the sign as its name: `+` `-` `*` `/` `%` `+%` `-%` `*%` `<` `==`. So a method called `add` is only that. Numbers have theirs too, except `%` of floats and the wrapping ones, so an interface can ask for them: `Add := interface { +: (self, Self) -> Self }`.
 
 ```
 Vector := (x: int, y: int) {
-    add := (self, other: Vector) -> Vector { Vector(x = self.x + other.x, y = self.y + other.y) }
+    + := (self, other: Vector) -> Vector { Vector(x = self.x + other.x, y = self.y + other.y) }
 }
 ```
 
@@ -21,16 +13,16 @@ A type with all of them:
 
 ```
 Hour := (n: int) {
-    add := (self, other: Hour) -> Hour { Hour((self.n + other.n) % 24) }
-    sub := (self, other: Hour) -> Hour { self + -other }
-    mul := (self, times: int) -> Hour { Hour((self.n * times) % 24) }
-    div := (self, other: Hour) -> int { self.n / other.n }
-    rem := (self, other: Hour) -> Hour { Hour(self.n % other.n) }
-    neg := (self) -> Hour { Hour((24 - self.n) % 24) }
-    less := (&self, other: &Hour) -> bool { self.n < other.n }
-    wrapping_add := (self, other: Hour) -> int { self.n +% other.n }
-    wrapping_sub := (self, other: Hour) -> int { self.n -% other.n }
-    wrapping_mul := (self, other: Hour) -> int { self.n *% other.n }
+    + := (self, other: Hour) -> Hour { Hour((self.n + other.n) % 24) }
+    - := (self, other: Hour) -> Hour { self + -other }
+    * := (self, times: int) -> Hour { Hour((self.n * times) % 24) }
+    / := (self, other: Hour) -> int { self.n / other.n }
+    % := (self, other: Hour) -> Hour { Hour(self.n % other.n) }
+    - := (self) -> Hour { Hour((24 - self.n) % 24) }
+    < := (&self, other: &Hour) -> bool { self.n < other.n }
+    +% := (self, other: Hour) -> int { self.n +% other.n }
+    -% := (self, other: Hour) -> int { self.n -% other.n }
+    *% := (self, other: Hour) -> int { self.n *% other.n }
 }
 test "a clock" {
     (a, b) := (Hour(20), Hour(7))
@@ -48,9 +40,11 @@ main := () { }
 1 passed, 0 failed
 ```
 
-`a > b` is `b.less(&a)`, `a <= b` is `not b.less(&a)`, and `a >= b` is `not a.less(&b)`; both sides are still worked out left to right.
+The other comparisons follow from `<`, so nobody defines them: `a > b` is `b < a`, `a <= b` is `not (b < a)`, and `a >= b` is `not (a < b)`. Both sides are still worked out left to right.
 
-`==` compares the parts of two values, unless their type has [`equal` and `hash`](values.md#equality). `and`, `or`, `not` and `is` are part of the language and not functions.
+With one value in its brackets, `- := (self)` is the minus in `-x`, and with two the one in `a - b`. A type can have both.
+
+`==` compares the parts of two values, unless their type has [`==` and `hash`](values.md#equality). `and`, `or`, `not` and `is` are part of the language and not functions.
 
 ## Instructions are library data
 The compiler writes programs for Linux on two machines, `x86_64-linux` and `aarch64-linux`. Each has a directory of the compiler, `x86/` and `arm/`, that gives its instructions by their bytes. Nothing in the language depends on it: a program means the same on every target.
