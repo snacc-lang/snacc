@@ -133,4 +133,5 @@ What stands in for the world in a test, which has no `System`:
 | `output(capacity = int.max())` with `str()` | `io.Writer`, which is `io.Full` after so many bytes |
 | `clock(now)`, which stands still until somebody sleeps | `time.Clock` |
 | `env([("PORT", "80")])` | `process.Env` |
+| `tasks(seed)`, with `tasks` and `clock` | `tasks.Tasks` and `time.Clock`: a [schedule](concurrency.md#in-a-test) |
 | `entropy(seed)` | `random.Source` |

@@ -1,8 +1,9 @@
 use std._pointers
-use std._groups
-use std._lock
-use std._shared
-use std._waits
+use std._tasks.groups
+use std._tasks.lock
+use std._tasks.order
+use std._tasks.monitor
+use std._tasks.waits
 use std.lists
 use std.time
 
@@ -11,17 +12,20 @@ use std.time
 // What gives items, one after the other. They may not point into it.
 Source(T) := interface { next!: (&var self) -> Option(T) }
 
-Tasks := (_all: ()) {
+// `_schedule` is that of a test, and without one the system decides who goes on.
+Tasks := (_schedule: Option(Rc(order.Schedule))) {
     drop! := (&var self) { }
     // Calls `by` with each item, `count` at once: `for result in sys.tasks.over(&items, 8, (item) { .. })`.
-    over(T, R) := (&self, items: &List(T), count: int, by: (&T) -> R) -> Group(&T, _Items(T), R) { _started(_Items(items, 0), count, by) }
+    over(T, R) := (&self, items: &List(T), count: int, by: (&T) -> R) -> Group(&T, _Items(T), R) { _started(_Items(items, 0), count, by, self._schedule.copy()) }
     // The same with the items of anything that has `next!`.
-    from(T, I: Source(T), R) := (&self, items: I, count: int, by: (T) -> R) -> Group(T, _Rest(T, I), R) { _started(_Rest(items, None), count, by) }
+    from(T, I: Source(T), R) := (&self, items: I, count: int, by: (T) -> R) -> Group(T, _Rest(T, I), R) { _started(_Rest(items, None), count, by, self._schedule.copy()) }
     // Something that several tasks change, one at a time.
-    shared(T) := (&self, value: T) -> _shared.Shared(T) { _shared.new(value) }
+    shared(T) := (&self, value: T) -> monitor.Shared(T) { monitor.new(value) }
     // Whether the loop around this task was left.
-    stopped := (&self) -> bool { _waits.is_stopped() }
+    stopped := (&self) -> bool { waits.is_stopped() }
 }
+// Those of a schedule.
+scheduled := (by: Rc(order.Schedule)) -> Tasks { Tasks(Some(by)) }
 // Puts an `Option` of the next item to an address, so that nobody asks what it points at.
 _Pull := interface { pull!: (&var self, to: int) -> () }
 _Items(T) := (_of: &List(T), _at: int) {
@@ -37,15 +41,15 @@ _Rest(T, I: Source(T)) := (_items: I, _next: Option(T)) {
         raw.back(to, replace(&var self._next, None))
     }
 }
-_State(T, I: _Pull, R) := (items: I, by: (T) -> R, results: List(R), group: List(int))
+_State(T, I: _Pull, R) := (items: I, by: (T) -> R, results: List(R), group: List(int), schedule: Option(Rc(order.Schedule)))
 // The results, each when it is there.
 Group(T, I: _Pull, R) := (_state: List(_State(T, I, R)), _ready: List(R)) {
-    drop! := (&var self) { _groups.close(self._group()) }
+    drop! := (&var self) { groups.close(self._group()) }
     next! := (&var self) -> Option(R) {
         group := self._group()
         if self._ready.len() == 0 {
-            if not _groups.has_news(group) {
-                if _groups.has_ended(group) { return None }
+            if not groups.has_news(group) {
+                if groups.has_ended(group) { return None }
                 // The system gave no thread.
                 return _alone(&self._state[0])
             }
@@ -53,37 +57,37 @@ Group(T, I: _Pull, R) := (_state: List(_State(T, I, R)), _ready: List(R)) {
             var all: List(R) = raw.read(raw.point(at))
             none: List(R) = []
             raw.back(at, none)
-            _groups.shut(group)
+            groups.shut(group)
             all.reverse!()
             self._ready = all
         }
-        _groups.gave(group)
+        groups.gave(group)
         self._ready.pop!()
     }
     _group := (&self) -> int { _pointers.address(&self._state[0].group) }
     _start := (&self) {
         work: (&_State(T, I, R)) -> () = _work
-        _groups.start(self._group(), raw.word(raw.address(&work)), raw.address(&self._state[0]))
+        groups.start(self._group(), raw.word(raw.address(&work)), raw.address(&self._state[0]), { &self._state[0].schedule is Some(it) => raw.address(it.value()), 0 })
     }
 }
-_started(T, I: _Pull, R) := (items: I, count: int, by: (T) -> R) -> Group(T, I, R) {
-    out := Group([_State(items, by, [], _groups.new(count))], [])
+_started(T, I: _Pull, R) := (items: I, count: int, by: (T) -> R, schedule: Option(Rc(order.Schedule))) -> Group(T, I, R) {
+    out := Group([_State(items, by, [], groups.new(count), schedule)], [])
     out._start()
     out
 }
 _work(T, I: _Pull, R) := (state: &_State(T, I, R)) {
     group := _pointers.address(&state.group)
-    while _groups.may_take(group) {
+    while groups.may_take(group) {
         item := _item(state)
-        if not _groups.took(group, item is Some(_)) { return }
+        if not groups.took(group, item is Some(_)) { return }
         Some(one) := item else => return
         out := (state.by)(one)
-        _groups.open(group)
+        groups.open(group)
         at := raw.address(&state.results)
         var all: List(R) = raw.read(raw.point(at))
         all.push!(out)
         raw.back(at, all)
-        _groups.put(group)
+        groups.put(group)
     }
 }
 // Only one at a time gets here.
@@ -96,7 +100,7 @@ _item(T, I: _Pull, R) := (state: &_State(T, I, R)) -> Option(T) {
     out
 }
 _alone(T, I: _Pull, R) := (state: &_State(T, I, R)) -> Option(R) {
-    Some(one) := _item(state) else => { _groups.end(_pointers.address(&state.group)), return None }
+    Some(one) := _item(state) else => { groups.end(_pointers.address(&state.group)), return None }
     Some((state.by)(one))
 }
 
@@ -110,7 +114,7 @@ _Counted := (at: int, left: int) {
 }
 test "each item once, whatever comes first" {
     xs := [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-    all := Tasks(())
+    all := Tasks(None)
     for count in [1, 3, 20] {
         var sum := 0
         for n in all.over(&xs, count, (n) { "{n}" }) { sum += int.parse(n).or(0) }
@@ -119,13 +123,13 @@ test "each item once, whatever comes first" {
 }
 test "nothing more is taken when nobody takes the results" {
     taken := [0]
-    all := Tasks(())
+    all := Tasks(None)
     var group := all.from(_Counted(_pointers.address(&taken), 1000), 3, (n: int) { "{n}" })
     group.next!() is Some(_)
-    _ = _waits.sleep(20 * time.millisecond)
+    _ = waits.sleep(20 * time.millisecond)
     // One that was given, three that wait, and what others were at by then.
-    now := _lock.look(_pointers.address(&taken))
+    now := lock.look(_pointers.address(&taken))
     now <= 7
-    _ = _waits.sleep(20 * time.millisecond)
-    _lock.look(_pointers.address(&taken)) == now
+    _ = waits.sleep(20 * time.millisecond)
+    lock.look(_pointers.address(&taken)) == now
 }

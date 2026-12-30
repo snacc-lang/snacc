@@ -76,3 +76,10 @@ take := (queue: &tasks.Shared(List(str))) -> Result(Option(str), io.Error) { que
 - Tasks that hold a value each and wait for that of the other panic, and the calls of all of them are shown. So does a change of a value inside of its own change.
 - Inside of a change there is no loop over tasks and no `when` of another value: both panic, since others may need what is held.
 - Nobody notices when a `when` waits for something that never happens.
+
+## In a test
+`testing.tasks(seed)` gives a `Schedule`: its `tasks` run one at a time, in an order that the seed picks, and its `clock` only moves when all of them wait. The same seed gives the same order each time, and a loop over seeds tries many.
+
+- Another task can go on where one starts, ends, waits, sleeps by this clock or changes a shared value, and nowhere else.
+- When every task waits and none can end that, it panics and shows the calls of all of them.
+- What waits for the system, like a socket or `sys.clock`, holds up the others.

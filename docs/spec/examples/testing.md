@@ -44,4 +44,13 @@ test "numbers by chance are the same each time" {
     testing.entropy(1).bytes(4) == testing.entropy(1).bytes(4)
     testing.entropy(1).seed() == testing.entropy(1).seed()
 }
+test "tasks in many orders" {
+    for seed in 0..20 {
+        run := testing.tasks(seed)
+        count := run.tasks.shared(0)
+        for _ in run.tasks.over(&[1, 2, 3], 3, (n) { _ = run.clock.sleep(n * time.hour), count.change((all) { all += n }) }) { }
+        count.get() == 6
+        run.clock.now() == 3 * time.hour
+    }
+}
 ```
