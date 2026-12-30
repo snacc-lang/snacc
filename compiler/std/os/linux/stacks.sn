@@ -1,0 +1,92 @@
+pub(std)
+
+use std.numbers
+use std.os
+use std.os.syscalls
+use std.tasks.blocks
+
+// Stacks of Linux. Each is mapped as a stack for signals, a guard, and the stack itself.
+
+// What the program asks for, and what does where memory is short.
+pub most := () -> int { bits.and(raw.stack_size() + 4095, -4096) }
+pub least := () -> int { numbers.min(most(), 32 * 1024 * 1024) }
+signals := 64 * 1024
+guard := 16 * 1024 * 1024
+below := signals + guard
+sigsegv := 11
+
+// MAP_STACK, MAP_NORESERVE, MAP_ANONYMOUS and MAP_PRIVATE.
+map := (size: int) -> int {
+    at := os.ask(syscalls.mmap, 0, below + size, 3, 0x24022, -1)
+    if at > 0 { _ = os.ask(syscalls.mprotect, at + signals, guard) }
+    at
+}
+signal_stack := (at: int) {
+    own: Array(int, 3) = [at, 0, signals]
+    _ = os.ask(syscalls.sigaltstack, raw.address(&own))
+}
+// Nothing has to be there before the words of a thread are.
+pub prepare := () { }
+// The top of a large stack for the program, or `now` when there is no room. `fault` runs at a
+// memory fault.
+pub begin := (now: int, fault: int) -> int {
+    var size := most()
+    while True {
+        at := map(size)
+        if at > 0 {
+            blocks.mine().guard = at + below
+            blocks.program().initial = below + size
+            signal_stack(at)
+            // Never returns, so any restorer.
+            how: Array(int, 4) = [fault, 0x0C000004, fault, 0]
+            _ = os.ask(syscalls.sigaction, sigsegv, raw.address(&how), 0, 8)
+            return at + below + size
+        }
+        size <= least() => return now
+        // Where memory is limited, most of it is for the heap.
+        size = numbers.max(least(), numbers.min(size / 2, os.space() / 4))
+    }
+}
+// The block of a new thread, at the end of its stack, or 0. Where memory is short the stack has
+// only `small`. That is so before all of it is gone: of what a program may have beside the stack of
+// main, all stacks take half, the large ones only a quarter, and the rest is left for its heap. A
+// thread that is `needed` gets a small one beyond that.
+pub new := (small: int, needed: bool) -> int {
+    half := (os.space() - blocks.program().initial) / 2
+    taken := raw.address(&blocks.program().stacks)
+    for size in [most(), small] {
+        takes := below + size
+        before := raw.fetch_add(taken, takes)
+        fits := before + takes <= { size > least() => half / 2, half }
+        if fits or (needed and size == small) {
+            at := map(size)
+            if at > 0 {
+                block := at + takes - blocks.size
+                blocks.of(block).guard = at + below
+                return block
+            }
+        }
+        _ = raw.fetch_add(taken, -takes)
+    }
+    0
+}
+// Whether the thread runs. If not, its stack is gone.
+pub start := (block: int, work: &(() -> ())) -> bool {
+    if raw.start_thread(block, raw.word(raw.address(work)), block) > 0 { return True }
+    one := blocks.of(block)
+    at := one.guard - below
+    _ = raw.fetch_add(raw.address(&blocks.program().stacks), at - block - blocks.size)
+    os.unmap(at, block + blocks.size - at)
+    False
+}
+// What a new thread does first.
+pub settle := () { signal_stack(guard_end() - below) }
+guard_end := () -> int { blocks.mine().guard }
+// Whether the fault that this handler runs for is a full stack.
+pub is_full := (frame: int) -> bool {
+    past := guard_end() - raw.word(frame + syscalls.fault)
+    past > 0 and past <= guard
+}
+// Where argc stands, with the arguments and the variables behind it, when that is not known from
+// the first stack pointer.
+pub started := (now: int) -> int { now }

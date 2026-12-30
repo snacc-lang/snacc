@@ -141,7 +141,7 @@ main := (sys: System) {
 [("to", 2), ("be", 2), ("or", 1), ("not", 1)]
 ```
 
-`use std.maps` imports a module of the library, `use shapes.circle` the file `shapes/circle.sn` next to `main.sn`. A name with a leading `_` is private to its file. `(n) { n + 1 }` is a function without a name.
+`use std.maps` imports a module of the library, `use shapes.circle` the file `shapes/circle.sn` next to `main.sn`. A definition is for its own file until it says `pub`. `(n) { n + 1 }` is a function without a name.
 
 ## Tests
 ```test

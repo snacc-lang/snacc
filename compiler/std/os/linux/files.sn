@@ -1,0 +1,244 @@
+pub(std)
+
+use std.io
+use std.os
+use std.os.syscalls
+use std.paths
+use std.pointers
+use std.strings
+use std.time
+
+// Files of Linux.
+
+// Open flags, all O_CLOEXEC.
+pub reading := 0x80000
+pub writing := 0x80241
+pub appending := 0x80441
+// O_EXCL.
+pub exclusive := 0x800C1
+// O_NONBLOCK.
+nonblock := 2048
+as_dir := reading + syscalls.o_directory
+// O_PATH.
+path_only := 0x280000
+standing_dir := path_only + syscalls.o_directory
+// AT_FDCWD.
+here := -100
+// RESOLVE_BENEATH and no magic links.
+beneath := 10
+
+number := (at: &Option(os.Handle)) -> int {
+    at is { Some(handle) => handle.number, None => here }
+}
+chunk := 64 * 1024
+
+pub open := (
+    at: &Option(os.Handle)
+    path: &str
+    how: int
+    mode: int = 420
+) -> Result(os.Handle, io.Kind) {
+    name := pointers.cstr(path)?
+    // The mode is only valid together with O_CREAT.
+    new_mode := { bits.and(how, 64) != 0 => mode, 0 }
+    at is None => Ok(os.Handle(
+        os.check(os.ask(syscalls.openat, here, pointers.address(&name), how, new_mode, 0, 0))?
+    ))
+    asked := [how, new_mode, beneath]
+    while True {
+        got := os.ask(
+            syscalls.openat2
+            number(at)
+            pointers.address(&name)
+            pointers.address(&asked)
+            24
+            0
+            0
+        )
+        // EAGAIN.
+        got != -11 => return Ok(os.Handle(os.check(got)?))
+    }
+}
+// Without `follows`, a link as the last name is `NotDir`.
+pub open_dir := (
+    at: &Option(os.Handle)
+    path: &str
+    follows: bool = True
+) -> Result(os.Handle, io.Kind) {
+    open(at, path, as_dir + { follows => 0, syscalls.o_nofollow })
+}
+pub set_mode := (file: &os.Handle, mode: int) -> Result((), io.Kind) {
+    os.check_unit(os.ask(syscalls.fchmod, file.number, mode))
+}
+pub seek := (file: &os.Handle, to: int) -> Result((), io.Kind) {
+    os.check_unit(os.ask(syscalls.lseek, file.number, to, 0))
+}
+pub sync := (file: &os.Handle) -> Result((), io.Kind) {
+    os.check_unit(os.ask(syscalls.sync, file.number))
+}
+is_executable := (path: &str) -> bool {
+    Ok(name) := pointers.cstr(path) else => False
+    os.ask(syscalls.faccessat, here, pointers.address(&name), 1) == 0
+        and not open_dir(&None, path) is Ok(_)
+}
+// The path of this program.
+pub itself := () -> Result(str, io.Kind) { Ok("/proc/self/exe") }
+// The path of a program. `dirs` is the variable `PATH`.
+pub program := (name: &str, dirs: &Option(str)) -> Option(str) {
+    name.has("/") => Some(name.copy())
+    for dir in dirs.or("/usr/bin:/bin").split(":") {
+        path := "{ dir == "" => ".", dir }/{name}"
+        if is_executable(path) { return Some(path) }
+    }
+    None
+}
+// The same place, from the root.
+pub absolute := (path: &str) -> Result(str, io.Kind) {
+    paths.is_absolute(path) => Ok(path.copy())
+    Ok(paths.join(os.cwd()?, path))
+}
+// Parent fd and name.
+parent := (
+    at: &Option(os.Handle)
+    path: &str
+) -> Result((Option(os.Handle), List(u8)), io.Kind) {
+    at is None => Ok((None, pointers.cstr(path)?))
+    var end := path.len()
+    while end > 0 and path[end - 1] == '/' { end -= 1 }
+    var from := end
+    while from > 0 and path[from - 1] != '/' { from -= 1 }
+    name := path.slice(from, end)
+    if name == ".." or name == "." or name == "" { return Err(io.BadPath) }
+    dir := { from == 0 => ".", path.slice(0, from) }
+    Ok((Some(open(at, dir, standing_dir)?), pointers.cstr(name)?))
+}
+pub make_dir := (at: &Option(os.Handle), path: &str, mode: int = 493) -> Result((), io.Kind) {
+    (dir, name) := parent(at, path)?
+    os.check_unit(os.ask(syscalls.mkdirat, number(&dir), pointers.address(&name), mode))
+}
+pub remove := (at: &Option(os.Handle), path: &str) -> Result((), io.Kind) {
+    (dir, name) := parent(at, path)?
+    gone := os.check_unit(os.ask(syscalls.unlinkat, number(&dir), pointers.address(&name)))
+    gone == Err(io.IsDir) =>
+        os.check_unit(os.ask(syscalls.unlinkat, number(&dir), pointers.address(&name), 512))
+    gone
+}
+pub rename := (at: &Option(os.Handle), path: &str, to: &str) -> Result((), io.Kind) {
+    (dir, name) := parent(at, path)?
+    (other, new_name) := parent(at, to)?
+    gone := os.check_unit(os.ask(
+        syscalls.renameat
+        number(&dir)
+        pointers.address(&name)
+        number(&other)
+        pointers.address(&new_name)
+    ))
+    gone == Err(io.Outside) => Err(io.CrossDevice)
+    gone
+}
+pub symlink := (at: &Option(os.Handle), path: &str, to: &str) -> Result((), io.Kind) {
+    (dir, name) := parent(at, path)?
+    os.check_unit(os.ask(
+        syscalls.symlink
+        pointers.address(&pointers.cstr(to)?)
+        number(&dir)
+        pointers.address(&name)
+    ))
+}
+pub read_link := (at: &Option(os.Handle), path: &str) -> Result(str, io.Kind) {
+    (dir, name) := parent(at, path)?
+    // PATH_MAX, and `readlink` writes no 0 at the end.
+    room := List.repeat(u8(0), 4097)
+    got := os.ask(
+        syscalls.read_link
+        number(&dir)
+        pointers.address(&name)
+        pointers.address(&room)
+        4096
+    )
+    got == -22 => Err(io.NotLink)
+    _ = os.check(got)?
+    Ok(pointers.str_at(pointers.address(&room)))
+}
+// fstatat.
+fstatat := (at: int, name: &List(u8), how: int) -> Result(List(int), io.Kind) {
+    room := List.repeat(0, 18)
+    os.check_unit(
+        os.ask(syscalls.fstatat, at, pointers.address(name), pointers.address(&room), how)
+    )?
+    Ok(room)
+}
+of_file := (file: &os.Handle) -> Result(List(int), io.Kind) { fstatat(file.number, &[0], 4096) }
+no_follow := 256
+regular := 0x8000
+directory := 0x4000
+link_mode := 0xA000
+file_type := (status: &List(int)) -> int { bits.and(status[syscalls.mode], 0xF000) }
+pub is_link := (dir: &Option(os.Handle), name: &str) -> bool {
+    pointers.cstr(name) is Ok(it)
+        and fstatat(number(dir), &it, no_follow) is Ok(status)
+        and file_type(&status) == link_mode
+}
+pub Stat := (size: int, modified: int, mode: int, is_dir: bool, is_file: bool)
+pub stat := (file: &os.Handle) -> Result(Stat, io.Kind) {
+    all := of_file(file)?
+    form := file_type(&all)
+    Ok(Stat(
+        all[6]
+        all[11] * time.second + all[12]
+        bits.and(all[syscalls.mode], 511)
+        form == directory
+        form == regular
+    ))
+}
+pub look := (at: &Option(os.Handle), path: &str) -> Result(Stat, io.Kind) {
+    stat(&open(at, path, path_only)?)
+}
+// Regular files only.
+pub read_file := (at: &Option(os.Handle), path: &str) -> Result(List(u8), io.Kind) {
+    file := open(at, path, reading + nonblock)?
+    form := file_type(&of_file(&file)?)
+    form == directory => Err(io.IsDir)
+    form != regular => Err(io.NotFile)
+    os.read_all(file.number)
+}
+// Unsorted.
+pub read_dir := (dir: &Option(os.Handle)) -> Result(List(str), io.Kind) {
+    var out: List(str) = []
+    var piece: List(u8) = []
+    piece.reserve!(chunk)
+    from := pointers.address(&piece)
+    while True {
+        got := os.check(os.ask(syscalls.getdents64, number(dir), from, chunk))?
+        got == 0 => break
+        var at := from
+        while at < from + got {
+            name := pointers.str_at(at + 19)
+            if name != "." and name != ".." { out.push!(name) }
+            at = at + raw.byte(at + 16) + int(raw.byte(at + 17)) * 256
+        }
+    }
+    Ok(out)
+}
+// A program that stands in memory only. The path starts it as long as the file is open.
+pub Image := (priv file: os.Handle, path: str) {
+    pub kept := (&self) -> Option(int) { Some(self.file.number) }
+}
+pub image := (bytes: &List(u8)) -> Result(Image, io.Kind) {
+    file := memfd(bytes)?
+    path := "/proc/self/fd/{file.number}"
+    Ok(Image(file, path))
+}
+pub memfd := (bytes: &List(u8)) -> Result(os.Handle, io.Kind) {
+    name := pointers.cstr("held")?
+    file := os.Handle(os.check(os.ask(syscalls.memfd_create, pointers.address(&name), 1, 0))?)
+    os.write_bytes(file.number, bytes)?
+    os.rewind(&file)?
+    Ok(file)
+}
+// An empty one for what others write. Without O_APPEND two threads can write to the same place.
+pub output := () -> Result(os.Handle, io.Kind) {
+    file := memfd(&[])?
+    os.set_flags(&file, os.append)?
+    Ok(file)
+}

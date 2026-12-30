@@ -1,0 +1,206 @@
+pub(std.tasks)
+
+use std.numbers
+use std.os
+use std.os.stacks
+use std.pointers
+use std.tasks.blocks
+use std.tasks.lock
+
+// A pool of threads that grows with the largest job and lives as long as the program.
+
+// So many items of `count`, from `next` on, are given to `by` at once. `inside` threads are at it,
+// and `after` is the job behind it. `frame` belongs to whoever asked, which was at the job `outer`
+// as thread `caller`. `watched` says that somebody waits for one of the slots. Behind these stands
+// a slot for each thread that there can be: the first item that it works on, or a bound below it,
+// since a panic waits for all that are lower.
+Job := (
+    next: int
+    count: int
+    chunk: int
+    by: int
+    inside: int
+    after: int
+    frame: int
+    outer: int
+    caller: int
+    watched: int
+)
+slots := { none: List(Job) = [], raw.size_of(&none) }
+idle := 0x3FFFFFFFFFFFFFFF
+record := (job: int) -> &var Job { raw.point(job) }
+
+// Calls `by` with ranges that cover 0..count, on all cores.
+pub run := (count: int, by: (int, int) -> ()) {
+    if not raw.threaded() or count < 2 { by(0, count), return }
+    many := threads(count)
+    most := blocks.program().most
+    room := List.repeat(0, slots / 8 + most)
+    job := pointers.address(&room)
+    record(job).count = count
+    record(job).chunk = numbers.max(count / (many * 8), 1)
+    record(job).by = raw.address(&by)
+    record(job).frame = raw.frame()
+    record(job).outer = blocks.mine().job
+    record(job).caller = blocks.mine().number
+    for i in 0..most { raw.put(job + slots + i * 8, idle) }
+    if many > 1 { offer(job) }
+    take_part(job)
+    if many > 1 { withdraw(job) }
+}
+offer := (job: int) {
+    lock.take(raw.address(&blocks.program().lock))
+    record(job).after = blocks.program().jobs
+    blocks.program().jobs = job
+    lock.give(raw.address(&blocks.program().lock))
+    _ = raw.fetch_add(raw.address(&blocks.program().bell), 1)
+    lock.wake(raw.address(&blocks.program().bell), 1)
+}
+// Nobody comes to the job from now on, and those that are at it finish.
+withdraw := (job: int) {
+    lock.take(raw.address(&blocks.program().lock))
+    var at := raw.address(&blocks.program().jobs)
+    while raw.word(at) != job { at = raw.address(&record(raw.word(at)).after) }
+    raw.put(at, record(job).after)
+    lock.give(raw.address(&blocks.program().lock))
+    while True {
+        left := lock.look(raw.address(&record(job).inside))
+        left == 0 => return
+        lock.wait(raw.address(&record(job).inside), left)
+    }
+}
+// A job with items left, which stays until this thread leaves it.
+enter := () -> int {
+    lock.take(raw.address(&blocks.program().lock))
+    var job := blocks.program().jobs
+    while job != 0 and record(job).next >= record(job).count { job = record(job).after }
+    if job != 0 { _ = raw.fetch_add(raw.address(&record(job).inside), 1) }
+    lock.give(raw.address(&blocks.program().lock))
+    job
+}
+take_part := (job: int) {
+    before := blocks.mine().job
+    blocks.mine().job = job
+    slot := slot_address(job, blocks.mine().number)
+    // A trace goes on with whoever asked for the job, on every thread.
+    frame := raw.frame()
+    (up, back) := (raw.word(frame), raw.word(frame + 8))
+    asked := record(job).frame
+    raw.put(frame, raw.word(asked))
+    raw.put(frame + 8, raw.word(asked + 8))
+    by: &((int, int) -> ()) = raw.point(record(job).by)
+    (count, chunk) := (record(job).count, record(job).chunk)
+    while True {
+        _ = lock.swap(slot, record(job).next)
+        from := raw.fetch_add(raw.address(&record(job).next), chunk)
+        if from >= count { break }
+        set_slot(job, slot, from)
+        by(from, numbers.min(from + chunk, count))
+    }
+    set_slot(job, slot, idle)
+    raw.put(frame, up)
+    raw.put(frame + 8, back)
+    blocks.mine().job = before
+}
+slot_address := (job: int, number: int) -> int { job + slots + number * 8 }
+set_slot := (job: int, slot: int, from: int) {
+    _ = lock.swap(slot, from)
+    if lock.look(raw.address(&record(job).watched)) != 0 { lock.wake(slot, lock.all) }
+}
+// Waits until nothing runs that comes before this in order. What ends the program does that first.
+pub turn := () {
+    var job := blocks.mine().job
+    var number := blocks.mine().number
+    while job != 0 {
+        from := raw.word(slot_address(job, number))
+        _ = raw.fetch_add(raw.address(&record(job).watched), 1)
+        for i in 0..blocks.program().most {
+            while i != number {
+                other := lock.look(slot_address(job, i))
+                if other >= from { break }
+                lock.wait(slot_address(job, i), other)
+            }
+        }
+        number = record(job).caller
+        job = record(job).outer
+    }
+    // Only one tells why, and the others never go on.
+    ending := raw.address(&blocks.program().ending)
+    first := raw.compare_swap(ending, 0, raw.heap())
+    while first != 0 and first != raw.heap() { lock.wait(ending, first) }
+}
+
+// How many threads work, and the one that asks. No more are started than there are items.
+threads := (count: int) -> int {
+    held := blocks.program()
+    if held.most > 0 and lock.look(raw.address(&held.threads)) >= numbers.min(count, held.most) {
+        return held.threads
+    }
+    lock.take(raw.address(&held.lock))
+    if held.most == 0 {
+        held.threads = 1
+        _ = lock.swap(raw.address(&held.most), numbers.max(os.cpus(), 1))
+    }
+    while held.threads < numbers.min(count, held.most) {
+        if start(held.threads, 0, stacks.most(), False, work) == 0 {
+            held.most = held.threads
+            break
+        }
+        _ = raw.fetch_add(raw.address(&held.threads), 1)
+    }
+    lock.give(raw.address(&held.lock))
+    held.threads
+}
+// The thread that asks does all by itself from now on.
+pub alone := () { blocks.program().threads = 1, blocks.program().most = 1 }
+// Starts a thread with this number, or one that works for a group, and gives its block, or 0. Where
+// memory is short its stack has only `least`, and without being `needed` it then may not be there.
+pub start := (number: int, group: int, least: int, needed: bool, work: () -> ()) -> int {
+    block := stacks.new(least, needed)
+    if block == 0 { return 0 }
+    one := blocks.of(block)
+    blocks.begin(block)
+    one.number = number
+    one.group = group
+    { stacks.start(block, &work) => block, 0 }
+}
+work := () {
+    stacks.settle()
+    bell := raw.address(&blocks.program().bell)
+    while True {
+        rung := lock.look(bell)
+        job := enter()
+        if job == 0 { lock.wait(bell, rung), continue }
+        // One wakes the next, as long as something is left.
+        if record(job).next < record(job).count { lock.wake(bell, 1) }
+        take_part(job)
+        if raw.fetch_add(raw.address(&record(job).inside), -1) == 1 {
+            lock.wake(raw.address(&record(job).inside), 1)
+        }
+    }
+}
+
+test "a job starts the threads" {
+    done := [0, 0, 0]
+    at := pointers.address(&done)
+    run(3, (from, end) { for i in from..end { _ = raw.fetch_add(at + i * 8, i + 1) } })
+    done == [1, 2, 3]
+    raw.threaded()
+    // Fewer when there is no room for the stacks of all.
+    many := blocks.program().threads
+    many >= 1 and many <= numbers.min(3, numbers.max(os.cpus(), 1))
+}
+test "more threads start for a job in a job" {
+    done := List.repeat(0, 200)
+    at := pointers.address(&done)
+    run(2, (from, end) {
+        for i in from..end {
+            run(100, (first, last) {
+                for j in first..last { _ = raw.fetch_add(at + (i * 100 + j) * 8, 1) }
+            })
+        }
+    })
+    done == List.repeat(1, 200)
+    many := blocks.program().threads
+    many <= blocks.program().most and blocks.program().most <= numbers.max(os.cpus(), 1)
+}

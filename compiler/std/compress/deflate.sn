@@ -1,0 +1,217 @@
+pub(std)
+
+use std.compress.chains
+use std.compress.huffman
+use std.compress.spans
+use std.compress.writer
+use std.lists
+use std.numbers
+
+// Deflate, RFC 1951: hash chains, one byte of patience, and the cheapest of the three kinds of
+// block.
+
+window := 32 * 1024
+fewest := 3
+longest := 258
+places := 32 * 1024
+block := 32 * 1024
+
+// `tries`: how many earlier places a match is looked for in.
+pub pack := (out: &var writer.Writer, bytes: &List(u8), tries: int) {
+    var seen := chains.Chains.new(places, window)
+    // A literal, or length * 65_536 + distance.
+    var items: List(int) = []
+    var at := 0
+    var start := 0
+    var held := 0
+    while at < bytes.len() {
+        // `held` is the match at the byte before, which waits for a longer one here.
+        found := match(bytes, at, tries, { held > 0 => held / 0x10000, 0 }, &seen)
+        enter(bytes, at, &var seen)
+        if held > 0 and found / 0x10000 <= held / 0x10000 {
+            items.push!(held)
+            end := at - 1 + held / 0x10000
+            while at + 1 < end { at += 1, enter(bytes, at, &var seen) }
+            at = end
+            held = 0
+        } else {
+            if held > 0 { items.push!(int(bytes[at - 1])) }
+            held = found
+            if found == 0 { items.push!(int(bytes[at])) }
+            at += 1
+        }
+        if held == 0 and items.len() >= block and at < bytes.len() {
+            flush(out, bytes, start, at, &items, False)
+            items = []
+            start = at
+        }
+    }
+    if held > 0 { items.push!(int(bytes[at - 1])) }
+    flush(out, bytes, start, bytes.len(), &items, True)
+    out.align!()
+}
+flush := (
+    out: &var writer.Writer
+    bytes: &List(u8)
+    from: int
+    to: int
+    items: &List(int)
+    last: bool
+) {
+    end := { last => 1, 0 }
+    var symbols := List.repeat(0, 286)
+    var distances := List.repeat(0, 30)
+    symbols[spans.stop] = 1
+    // Bits behind the codes, which every kind of code has.
+    var extra := 0
+    for item in items {
+        if item < spans.stop { symbols[item] += 1, continue }
+        (length, distance) := (lengths[item / 0x10000], distance_code(item % 0x10000))
+        symbols[spans.stop + 1 + length] += 1
+        distances[distance] += 1
+        extra += spans.lengths[length].extra + spans.distances[distance].extra
+    }
+    own := huffman.sizes(&symbols, huffman.longest)
+    far := huffman.sizes(&distances, huffman.longest)
+    head := Head.of(&own, &far)
+    made := head.bits() + cost(&symbols, &own) + cost(&distances, &far)
+    fixed := cost(&symbols, &spans.fixed) + cost(&distances, &spans.five)
+    stored := (to - from) * 8 + ((to - from) / 0xFFFF + 1) * 40
+    if stored <= extra + {
+        made < fixed => made
+        fixed
+    } {
+        var at := from
+        while at < to or at == from {
+            size := { to - at > 0xFFFF => 0xFFFF, to - at }
+            out.write!({ at + size == to => end, 0 }, 3)
+            out.align!()
+            out.write!(size, 16)
+            out.write!(0xFFFF - size, 16)
+            out.out.extend_slice!(bytes, at, at + size)
+            at += size
+            if size == 0 { break }
+        }
+    } else if made < fixed {
+        out.write!(end + 4, 3)
+        head.write(out)
+        write_items(out, items, &own, &far)
+    } else {
+        out.write!(end + 2, 3)
+        write_items(out, items, &spans.fixed, &spans.five)
+    }
+}
+write_items := (out: &var writer.Writer, items: &List(int), own: &List(int), far: &List(int)) {
+    symbols := huffman.codes(own)
+    distances := huffman.codes(far)
+    for item in items {
+        if item < spans.stop { out.write!(symbols[item], own[item]), continue }
+        length := lengths[item / 0x10000]
+        symbol := spans.stop + 1 + length
+        out.write!(symbols[symbol], own[symbol])
+        out.write!(item / 0x10000 - spans.lengths[length].first, spans.lengths[length].extra)
+        distance := distance_code(item % 0x10000)
+        out.write!(distances[distance], far[distance])
+        span := &spans.distances[distance]
+        out.write!(item % 0x10000 - span.first, span.extra)
+    }
+    out.write!(symbols[spans.stop], own[spans.stop])
+}
+cost := (counts: &List(int), sizes: &List(int)) -> int {
+    var out := 0
+    for i in 0..counts.len() { out += counts[i] * sizes[i] }
+    out
+}
+hash := (bytes: &List(u8), at: int) -> int {
+    word := int(bytes[at]) * 0x10000 + int(bytes[at + 1]) * 0x100 + int(bytes[at + 2])
+    bits.shr(word * 0x9E3779B1, 16) % places
+}
+enter := (bytes: &List(u8), at: int, seen: &var chains.Chains) {
+    if at + fewest <= bytes.len() { seen.enter!(hash(bytes, at), at) }
+}
+// The longest one that is longer than `than`, the nearest of those, or 0.
+match := (bytes: &List(u8), at: int, tries: int, than: int, seen: &chains.Chains) -> int {
+    most := { bytes.len() - at < longest => bytes.len() - at, longest }
+    least := { than < fewest => fewest - 1, than }
+    if most <= least { return 0 }
+    (size, distance) := seen.longest(bytes, at, hash(bytes, at), tries, least, most)
+    // Three bytes from far away cost more than they save.
+    distance == 0 or (size == fewest and distance > 4096) => 0
+    size * 0x10000 + distance
+}
+// The symbol of each length.
+lengths := {
+    var out := List.repeat(0, longest + 1)
+    for i in 0..spans.lengths.len() {
+        for length in spans.lengths[i].first..longest + 1 { out[length] = i }
+    }
+    out
+}
+distance_code := (distance: int) -> int {
+    distance <= 4 => distance - 1
+    top := 63 - numbers.leading_zeros(distance - 1)
+    top * 2 + bits.and(bits.shr(distance - 1, top - 1), 1)
+}
+
+// The sizes of both codes, as they are written in front of a block.
+pub Head := (
+    sizes: List(int)
+    items: List((symbol: int, value: int, extra: int))
+    symbols: int
+    distances: int
+    count: int
+) {
+    pub of := (own: &List(int), far: &List(int)) -> Head {
+        symbols := used(own, 257)
+        distances := used(far, 1)
+        var all := own.slice(0, symbols)
+        all.extend!(&far.slice(0, distances))
+        var items: List((symbol: int, value: int, extra: int)) = []
+        var at := 0
+        while at < all.len() {
+            size := all[at]
+            var run := 1
+            while at + run < all.len() and all[at + run] == size { run += 1 }
+            at += run
+            if size > 0 { items.push!((symbol = size, value = 0, extra = 0)), run -= 1 }
+            while run >= 3 {
+                (symbol, first, most, extra) := {
+                    size > 0 => (16, 3, 6, 2)
+                    run < 11 => (17, 3, 10, 3)
+                    (18, 11, 138, 7)
+                }
+                some := { run > most => most, run }
+                items.push!((symbol = symbol, value = some - first, extra = extra))
+                run -= some
+            }
+            for _ in 0..run { items.push!((symbol = size, value = 0, extra = 0)) }
+        }
+        var counts := List.repeat(0, spans.order.len())
+        for item in &items { counts[item.symbol] += 1 }
+        sizes := huffman.sizes(&counts, 7)
+        var count := spans.order.len()
+        while count > 4 and sizes[spans.order[count - 1]] == 0 { count -= 1 }
+        Head(sizes, items, symbols, distances, count)
+    }
+    pub bits := (&self) -> int {
+        var out := 14 + self.count * 3
+        for item in &self.items { out += self.sizes[item.symbol] + item.extra }
+        out
+    }
+    pub write := (&self, out: &var writer.Writer) {
+        out.write!(self.symbols - 257, 5)
+        out.write!(self.distances - 1, 5)
+        out.write!(self.count - 4, 4)
+        for i in 0..self.count { out.write!(self.sizes[spans.order[i]], 3) }
+        all := huffman.codes(&self.sizes)
+        for item in &self.items {
+            out.write!(all[item.symbol], self.sizes[item.symbol])
+            out.write!(item.value, item.extra)
+        }
+    }
+}
+used := (sizes: &List(int), fewest: int) -> int {
+    var out := sizes.len()
+    while out > fewest and sizes[out - 1] == 0 { out -= 1 }
+    out
+}

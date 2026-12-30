@@ -19,7 +19,7 @@ A `Date` has `year`, `month`, `day`, `hour`, `minute`, `second` and `nanosecond`
 | Function | Gives |
 |---|---|
 | `date.from_unix(moment)` | the `Date` of what a clock gives: `date.from_unix(sys.clock.now())` |
-| `day.unix()` | the nanoseconds since the start of 1970. What is out of range goes on in what follows, so `Date(2026, 1, 32)` is the first of February. It panics more than 292 years from there |
+| `day.unix()` | `Option(int)`, the nanoseconds since the start of 1970, `None` more than 292 years from there. What is out of range goes on in what follows, so `Date(2026, 1, 32)` is the first of February |
 | `"{day}"` | as RFC 3339 has it: `2026-12-29T14:06:00Z` |
 | `date.parse(text)` | `Option(Date)`, of that or of a day alone. A distance like `+01:00` is taken off |
 | `day.weekday()` | `date.Monday` to `date.Sunday` |

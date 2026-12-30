@@ -1,0 +1,373 @@
+pub(std)
+
+use std.io
+use std.lists
+use std.net.blocking
+use std.numbers
+use std.os
+use std.os.names
+use std.os.sockets
+use std.strings
+use std.time
+
+// DNS resolver, RFC 1035.
+wait := 2 * time.second
+tries := 2
+port := 53
+a := 1
+aaaa := 28
+cname := 5
+// The most that fits into the 255 bytes of a name on the wire, without the dot of the root.
+longest := 253
+
+// `until`: monotonic deadline.
+pub resolve := (name: &str, until: int) -> Result(List(List(u8)), io.Kind) {
+    if parse_ip(name) is Some(one) { return Ok([one]) }
+    if not is_name(name) { return Err(io.BadPath) }
+    names.resolve(name, until)
+}
+// A dot at the end says that the name is complete.
+is_name := (name: &str) -> bool {
+    all := name.strip_suffix(".").or(name.copy())
+    all.len() <= longest and all.split(".").all((part) { part.len() > 0 and part.len() <= 63 })
+}
+// Asks these servers.
+pub ask := (name: &str, servers: &List(List(u8)), until: int) -> Result(List(List(u8)), io.Kind) {
+    var last := io.TimedOut
+    for _ in 0..tries {
+        for server in servers {
+            both(name, server, until) is {
+                Ok(found) => return { found.len() == 0 => Err(io.UnknownHost), Ok(found) }
+                Err(kind) => last = kind
+            }
+        }
+    }
+    Err(last)
+}
+// One family that does not answer costs no address of the other.
+both := (name: &str, server: &List(u8), until: int) -> Result(List(List(u8)), io.Kind) {
+    either(query(name, server, a, until), query(name, server, aaaa, until))
+}
+// A failure counts only when there is no address, so that the next server is asked.
+either := (
+    a: Result(List(List(u8)), io.Kind)
+    b: Result(List(List(u8)), io.Kind)
+) -> Result(List(List(u8)), io.Kind) {
+    var out: List(List(u8)) = []
+    var failed: Option(io.Kind) = None
+    for one in [a, b] {
+        one is {
+            Ok(found) => out.extend!(&found)
+            Err(kind) => failed = Some(kind)
+        }
+    }
+    if out.len() == 0 and failed is Some(kind) { return Err(kind) }
+    Ok(out)
+}
+query := (
+    name: &str
+    server: &List(u8)
+    kind: int
+    until: int
+) -> Result(List(List(u8)), io.Kind) {
+    question := packet(name, kind, &os.random(2))
+    answer := whole((streams) { exchange(&question, server, streams, until) })?
+    answers(&answer, kind)
+}
+// An answer that does not fit into a datagram is cut, and is asked for again over TCP, RFC 7766.
+whole := (by: (bool) -> Result(List(u8), io.Kind)) -> Result(List(u8), io.Kind) {
+    first := by(False)?
+    bits.and(first[2], 2) == 0 => Ok(first)
+    by(True)
+}
+// Sends the question, and waits for what answers it. In a stream each message has its length in
+// front.
+exchange := (
+    question: &List(u8)
+    server: &List(u8)
+    streams: bool
+    until: int
+) -> Result(List(u8), io.Kind) {
+    ends := numbers.min(os.clock(True) + wait, until)
+    socket := sockets.open_socket(server, streams)?
+    blocking.connect(&socket, &sockets.sockaddr(server, port), ends)?
+    limit(&socket, ends)?
+    var sent: List(u8) = []
+    if streams { sent = [u8.truncate(question.len() / 256), u8.truncate(question.len())] }
+    sent.extend!(question)
+    blocking.send(&socket, &sent)?
+    while True {
+        var answer: List(u8) = []
+        if streams {
+            answer = exactly(&socket, u16(&exactly(&socket, 2, ends)?, 0), ends)?
+        } else {
+            limit(&socket, ends)?
+            blocking.receive(&var answer, &socket, 64 * 1024)?
+        }
+        if is_answer(&answer, question) { return Ok(answer) }
+    }
+}
+limit := (socket: &os.Handle, ends: int) -> Result((), io.Kind) {
+    left := ends - os.clock(True)
+    if left <= 0 { return Err(io.TimedOut) }
+    blocking.set_timeout(socket, &Some(left), &Some(left))
+}
+exactly := (socket: &os.Handle, size: int, ends: int) -> Result(List(u8), io.Kind) {
+    var out: List(u8) = []
+    while out.len() < size {
+        limit(socket, ends)?
+        before := out.len()
+        blocking.receive(&var out, socket, size - before)?
+        if out.len() == before { return Err(io.Closed) }
+    }
+    Ok(out)
+}
+// Check id, QR bit and question.
+is_answer := (answer: &List(u8), question: &List(u8)) -> bool {
+    if answer.len() < question.len()
+            or answer[0] != question[0]
+            or answer[1] != question[1]
+            or answer[2] < 0x80
+            or u16(answer, 4) != 1 {
+        return False
+    }
+    for i in 12..question.len() { if lower(answer[i]) != lower(question[i]) { return False } }
+    True
+}
+packet := (name: &str, kind: int, number: &List(u8)) -> List(u8) {
+    var out := number.copy()
+    out.extend!(&[1, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+    for part in name.split(".") { out.push!(u8.truncate(part.len())), out.extend!(&part.bytes()) }
+    out.extend!(&[0, 0, u8.truncate(kind), 0, 1])
+    out
+}
+// Untrusted input. Only what stands under the name that was asked for counts, or under the one
+// that a chain of CNAMEs leads to from there.
+pub answers := (answer: &List(u8), kind: int) -> Result(List(List(u8)), io.Kind) {
+    bits.and(answer[3], 15) is {
+        0 => ()
+        3 => return Ok([])
+        _ => return Err(io.Other(int(bits.and(answer[3], 15))))
+    }
+    Some((asked, after)) := read_name(answer, 12) else => return Ok([])
+    var records: List(Record) = []
+    var at := after + 4
+    for _ in 0..u16(answer, 6) {
+        Some((owner, fixed)) := read_name(answer, at) else => break
+        size := u16(answer, fixed + 8)
+        at = fixed + 10 + size
+        if at > answer.len() { break }
+        records.push!(Record(owner, u16(answer, fixed), fixed + 10, size))
+    }
+    var name := asked
+    // No chain is longer than all there is, so one that goes in a circle ends too.
+    for _ in 0..records.len() {
+        for one in &records {
+            if one.kind == cname
+                    and one.owner == name
+                    and read_name(answer, one.at) is Some((target, _)) {
+                name = target
+                break
+            }
+        }
+    }
+    var out: List(List(u8)) = []
+    for one in &records {
+        if one.owner == name and one.kind == kind and one.size == { kind == a => 4, 16 } {
+            out.push!(answer.slice(one.at, one.at + one.size))
+        }
+    }
+    Ok(out)
+}
+Record := (owner: List(u8), kind: int, at: int, size: int)
+// The name that begins here, written out and in lower case, and where what follows it begins. A
+// pointer only leads back, so this ends.
+read_name := (answer: &List(u8), from: int) -> Option((List(u8), int)) {
+    var out: List(u8) = []
+    var at := from
+    var floor := from
+    var after := 0
+    while at < answer.len() {
+        size := int(answer[at])
+        if size == 0 { return Some((out, { after == 0 => at + 1, after })) }
+        if size >= 192 {
+            to := (size - 192) * 256 + int(answer.get(at + 1)?)
+            if to >= floor { return None }
+            if after == 0 { after = at + 2 }
+            floor = to
+            at = to
+        } else {
+            next := at + size + 1
+            if size > 63 or next > answer.len() or out.len() + size > longest { return None }
+            for i in at..next { out.push!(lower(answer[i])) }
+            at = next
+        }
+    }
+    None
+}
+u16 := (answer: &List(u8), at: int) -> int {
+    at + 1 < answer.len() => int(answer[at]) * 256 + int(answer[at + 1])
+    0
+}
+
+pub is_same := (a: &str, b: &str) -> bool {
+    if a.len() != b.len() { return False }
+    for i in 0..a.len() { if lower(a[i]) != lower(b[i]) { return False } }
+    True
+}
+lower := (c: u8) -> u8 { c >= 'A' and c <= 'Z' => c + 32, c }
+
+// Parse IPv4 or IPv6.
+pub parse_ip := (text: &str) -> Option(List(u8)) {
+    text.has(":") => ipv6(text)
+    parts := text.split(".")
+    if parts.len() != 4 { return None }
+    var out: List(u8) = []
+    for part in &parts {
+        Some(n) := int.parse(part) else => return None
+        Some(one) := u8.from(n) else => return None
+        // Reject octal-looking parts.
+        if part.len() > 1 and part[0] == '0' { return None }
+        out.push!(one)
+    }
+    Some(out)
+}
+// The text of an address as in RFC 5952. An IPv4-mapped one is written as IPv4.
+pub print := (address: &List(u8)) -> str {
+    address.len() == 4 => "{address[0]}.{address[1]}.{address[2]}.{address[3]}"
+    if address.slice(0, 12) == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255] {
+        return print(&address.slice(12, 16))
+    }
+    var groups: List(int) = []
+    for i in 0..8 { groups.push!(u16(address, i * 2)) }
+    // `::` stands for the first longest run of two or more zeros.
+    var from := 0
+    var most := 1
+    for i in 0..8 {
+        var count := 0
+        while i + count < 8 and groups[i + count] == 0 { count += 1 }
+        if count > most { from = i, most = count }
+    }
+    if most < 2 { return join_groups(&groups) }
+    "{join_groups(&groups.slice(0, from))}::{join_groups(&groups.slice(from + most, 8))}"
+}
+join_groups := (groups: &List(int)) -> str { groups.map((n) { numbers.print(n, 16) }).join(":") }
+ipv6 := (text: &str) -> Option(List(u8)) {
+    text.find("::") is {
+        Some(gap) => {
+            var out := groups(text.slice(0, gap))?
+            last := groups(text.slice(gap + 2, text.len()))?
+            if out.len() + last.len() > 14 { return None }
+            while out.len() + last.len() < 16 { out.push!(0) }
+            out.extend!(&last)
+            Some(out)
+        }
+        None => { out := groups(text)?, { out.len() == 16 => Some(out), None } }
+    }
+}
+groups := (text: &str) -> Option(List(u8)) {
+    var out: List(u8) = []
+    if text.len() == 0 { return Some(out) }
+    for group in text.split(":") {
+        if group.len() == 0 or group.len() > 4 { return None }
+        var n := 0
+        for c in &group { n = n * 16 + hex(c)? }
+        out.push!(u8.truncate(n / 256))
+        out.push!(u8.truncate(n))
+    }
+    Some(out)
+}
+hex := (c: u8) -> Option(int) {
+    if c >= '0' and c <= '9' { return Some(int(c) - int('0')) }
+    low := lower(c)
+    if low >= 'a' and low <= 'f' { return Some(int(low) - int('a') + 10) }
+    None
+}
+
+test "addresses" {
+    parse_ip("127.0.0.1") == Some([127, 0, 0, 1])
+    parse_ip("127.0.0") == None
+    parse_ip("127.0.0.256") == None
+    parse_ip("127.0.0.010") == None
+    parse_ip("::1") == Some([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])
+    parse_ip("2001:DB8::a:1") == Some([32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0, 1])
+    parse_ip("1:2:3:4:5:6:7") == None
+    parse_ip("1::2::3") == None
+    parse_ip("12345::") == None
+}
+test "addresses as text" {
+    for text in [
+        "127.0.0.1", "::", "::1", "1::", "2001:db8::a:1", "1:2:3:4:5:6:7:8", "1:0:2::3", "1:0:0:2::"
+        "a:0:b:0:c:0:d:0"
+    ] {
+        parse_ip(text) is Some(one) and print(&one) == text
+    }
+    parse_ip("::ffff:7f00:1") is Some(old) and print(&old) == "127.0.0.1"
+    // The first of two equal runs.
+    parse_ip("1:0:0:2:0:0:3:4") is Some(two) and print(&two) == "1::2:0:0:3:4"
+}
+test "an answer belongs to its question" {
+    question := packet("a.b", a, &[7, 7])
+    var answer := question.copy()
+    answer[2] = 0x81
+    answer[13] = 'A'
+    is_answer(&answer, &question)
+    not is_answer(&question, &question)
+    not is_answer(&answer, &packet("a.b", a, &[7, 8]))
+    not is_answer(&answer, &packet("a.c", a, &[7, 7]))
+    not is_answer(&answer, &packet("a.b", aaaa, &[7, 7]))
+    not is_answer(&[7, 7, 0x81], &question)
+}
+test "an answer" {
+    head: List(u8) = [7, 7, 129, 128, 0, 1, 0, 2, 0, 0, 0, 0, 1, 'a', 0, 0, 1, 0, 1]
+    var answer := head.copy()
+    // Another name for it, and then where that is.
+    answer.extend!(&[
+        192, 12, 0, 5, 0, 1, 0, 0, 0, 9, 0, 4, 1, 'b', 192, 12, 192, 31, 0, 1, 0, 1, 0, 0, 0, 9, 0
+        4, 10, 0, 0, 7
+    ])
+    answers(&answer, a) == Ok([[10, 0, 0, 7]])
+    answers(&answer, aaaa) == Ok([])
+    // One that ends in the middle.
+    answers(&head, a) == Ok([])
+    var torn := answer.copy()
+    for _ in 0..answer.len() - 12 { _ = torn.pop!(), answers(&torn, a) is Ok(_) }
+}
+test "an address under another name is none" {
+    record := (owner: u8, address: u8) -> List(u8) {
+        [1, owner, 0, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 10, 0, 0, address]
+    }
+    var answer: List(u8) = [7, 7, 129, 128, 0, 1, 0, 2, 0, 0, 0, 0, 1, 'a', 0, 0, 1, 0, 1]
+    answer.extend!(&record('x', 1))
+    answer.extend!(&record('A', 2))
+    answers(&answer, a) == Ok([[10, 0, 0, 2]])
+}
+test "a name that points at itself or ahead ends" {
+    read_name(&[192, 0], 0) == None
+    read_name(&[1, 'a', 192, 0], 0) == None
+    read_name(&[192, 2, 0], 0) == None
+    read_name(&[0, 1, 'B', 192, 0], 1) == Some(([1, 'b'], 5))
+}
+test "one family that fails leaves the other" {
+    found: Result(List(List(u8)), io.Kind) = Ok([[1]])
+    none: Result(List(List(u8)), io.Kind) = Ok([])
+    silent: Result(List(List(u8)), io.Kind) = Err(io.TimedOut)
+    either(found.copy(), silent.copy()) == Ok([[1]])
+    either(silent.copy(), found) == Ok([[1]])
+    either(none.copy(), silent.copy()) == Err(io.TimedOut)
+    either(silent.copy(), silent) == Err(io.TimedOut)
+    either(none.copy(), none) == Ok([])
+}
+test "a cut answer is asked for again" {
+    by := (streams: bool) -> Result(List(u8), io.Kind) {
+        Ok({ streams => [7, 7, 0x81, 0, 1], [7, 7, 0x83, 0] })
+    }
+    whole(by) == Ok([7, 7, 0x81, 0, 1])
+}
+test "a name may end with a dot, and has a length" {
+    label := "a".repeat(63)
+    longest := "{label}.{label}.{label}.{"a".repeat(61)}"
+    is_name("example.test.") and is_name(&longest) and is_name(&"{longest}.")
+    not is_name(&"{longest}a")
+    not is_name("a..b") and not is_name("a..") and not is_name(".") and not is_name("")
+}

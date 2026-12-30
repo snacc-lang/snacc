@@ -1,0 +1,116 @@
+pub(std.compress.zstd)
+
+use std.compress.reader
+use std.numbers
+
+// Finite State Entropy, RFC 8878 4.1: a distribution, how it is written, and the table that a
+// reader and a writer build from it.
+
+pub highest := (value: int) -> int { 63 - numbers.leading_zeros(value) }
+
+// The symbol of each state.
+pub spread := (counts: &List(int), log: int) -> List(int) {
+    size := bits.shl(1, log)
+    var out := List.repeat(0, size)
+    var top := size - 1
+    for symbol in 0..counts.len() {
+        if counts[symbol] == -1 { out[top] = symbol, top -= 1 }
+    }
+    step := size / 2 + size / 8 + 3
+    var at := 0
+    for symbol in 0..counts.len() {
+        for _ in 0..counts[symbol] {
+            out[at] = symbol
+            at = bits.and(at + step, size - 1)
+            while at > top { at = bits.and(at + step, size - 1) }
+        }
+    }
+    out
+}
+
+// Each state of a reader: the state that follows, without the bits that are read for it, in the
+// low 16 bits, then how many those are in 8, then the symbol.
+pub table := (counts: &List(int), log: int) -> List(int) {
+    size := bits.shl(1, log)
+    var next: List(int) = []
+    for count in counts { next.push!({ count < 0 => 1, count }) }
+    var out: List(int) = []
+    out.reserve!(size)
+    for symbol in spread(counts, log) {
+        state := next[symbol]
+        next[symbol] += 1
+        count := log - highest(state)
+        out.push!(bits.shl(state, count) - size + count * 0x10000 + symbol * 0x1000000)
+    }
+    out
+}
+
+// What is described from `from` on, before `to`: the counts, the log and the bytes it took.
+// `symbols` is the last one that there is, `most` the largest log.
+pub read := (
+    bytes: &List(u8)
+    from: int
+    to: int
+    symbols: int
+    most: int
+) -> Option((counts: List(int), log: int, size: int)) {
+    var bits_of := reader.Reader(bytes, from)
+    bits_of.fill!()
+    log := bits_of.take!(4) + 5
+    if log > most { return None }
+    var left := bits.shl(1, log) + 1
+    var limit := bits.shl(1, log)
+    var width := log + 1
+    var counts: List(int) = []
+    var zero := False
+    while left > 1 and counts.len() <= symbols {
+        if zero {
+            var more := 3
+            while more == 3 {
+                bits_of.fill!()
+                more = bits_of.take!(2)
+                for _ in 0..more { counts.push!(0) }
+                if counts.len() > symbols { return None }
+            }
+        }
+        // The small values have one bit less.
+        spare := 2 * limit - 1 - left
+        bits_of.fill!()
+        var value := bits_of.peek(width - 1)
+        if value < spare {
+            _ = bits_of.take!(width - 1)
+        } else {
+            value = bits_of.take!(width)
+            if value >= limit { value -= spare }
+        }
+        count := value - 1
+        left -= { count < 0 => -count, count }
+        counts.push!(count)
+        zero = count == 0
+        while left < limit and limit > 1 { width -= 1, limit /= 2 }
+    }
+    // All that was taken, in whole bytes. What lies behind `to` is not of the description.
+    size := bits_of.at - from - bits_of.count / 8
+    // One symbol with every state is written as such, never as a distribution.
+    if bits_of.wrong is Some(_) or left != 1 or from + size > to or counts.has(&bits.shl(1, log)) {
+        return None
+    }
+    Some((counts = counts, log = log, size = size))
+}
+
+test "the table of RFC 8878, appendix A, for offsets" {
+    counts := [1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+    var all := counts.copy()
+    all.extend!(&[-1, -1, -1, -1, -1])
+    table := table(&all, 5)
+    // The first states: symbol, bits that are read, and what they add to.
+    for (at, symbol, width, start) in [(0, 0, 5, 0), (1, 6, 4, 0), (2, 9, 5, 0), (31, 24, 5, 0)] {
+        table[at] == symbol * 0x1000000 + width * 0x10000 + start
+    }
+}
+test "what is no description" {
+    // An accuracy log above the largest, one symbol with all states, and no end.
+    read(&[0x0F, 0xFF, 0xFF], 0, 3, 35, 9) is None
+    read(&[0xF0, 0x03], 0, 2, 35, 9) is None
+    read(&[], 0, 0, 35, 9) is None
+}

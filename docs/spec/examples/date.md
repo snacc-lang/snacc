@@ -12,10 +12,10 @@ test "a date" {
     date.parse("2023-02-29") == None
 }
 test "a date as a moment" {
-    date.Date(1970, 1, 2).unix() == 24 * time.hour
+    date.Date(1970, 1, 2).unix() == Some(24 * time.hour)
     date.from_unix(24 * time.hour) == date.Date(1970, 1, 2)
     // What is out of range carries over.
-    date.from_unix(date.Date(2023, 12, 32).unix()) == date.Date(2024, 1, 1)
+    date.Date(2023, 12, 32).unix() == date.Date(2024, 1, 1).unix()
 }
 test "calendar" {
     date.is_leap(2024)

@@ -1,0 +1,163 @@
+pub(std.compress.zstd)
+
+use std.compress.writer
+use std.compress.zstd.fse
+
+// The writer's side of FSE: counts that sum up to a table, how they are written down, and the
+// table that encodes with them.
+
+// How often each symbol was seen, scaled so that they sum up to the size of the table, with one
+// state at least for each that was seen. At least two were.
+pub scaled := (seen: &List(int), most: int) -> (counts: List(int), log: int) {
+    var total := 0
+    var used := 0
+    var last := 0
+    for symbol in 0..seen.len() {
+        if seen[symbol] == 0 { continue }
+        total += seen[symbol]
+        used += 1
+        last = symbol
+    }
+    // Room for every symbol, and no more states than there is something to say about.
+    var log := fse.highest(total) - 1
+    if log > most { log = most }
+    if log < fse.highest(used) + 2 { log = fse.highest(used) + 2 }
+    if log < 5 { log = 5 }
+    if log > most { log = most }
+    size := bits.shl(1, log)
+    var counts := List.repeat(0, last + 1)
+    var left := size
+    var top := 0
+    for symbol in 0..last + 1 {
+        if seen[symbol] == 0 { continue }
+        var count := (seen[symbol] * size + total / 2) / total
+        if count == 0 { count = 1 }
+        counts[symbol] = count
+        left -= count
+        if count > counts[top] { top = symbol }
+    }
+    // What rounding left over goes to the largest, and what it took too much comes from those
+    // that lose least.
+    while counts[top] + left < 1 {
+        counts[top] -= 1
+        left += 1
+        for symbol in 0..counts.len() { if counts[symbol] > counts[top] { top = symbol } }
+    }
+    counts[top] += left
+    (counts = counts, log = log)
+}
+
+// Writes what `fse.read` reads.
+pub describe := (counts: &List(int), log: int, to: &var writer.Writer) {
+    to.write!(log - 5, 4)
+    var left := bits.shl(1, log) + 1
+    var limit := bits.shl(1, log)
+    var width := log + 1
+    var symbol := 0
+    var zero := False
+    while symbol < counts.len() and left > 1 {
+        if zero {
+            var start := symbol
+            while counts[symbol] == 0 { symbol += 1 }
+            while symbol >= start + 3 { to.write!(3, 2), start += 3 }
+            to.write!(symbol - start, 2)
+        }
+        count := counts[symbol]
+        symbol += 1
+        spare := 2 * limit - 1 - left
+        left -= { count < 0 => -count, count }
+        var value := count + 1
+        if value >= limit { value += spare }
+        to.write!(value, { value < spare => width - 1, width })
+        zero = count == 0
+        while left < limit { width -= 1, limit /= 2 }
+    }
+    to.align!()
+}
+
+// `states`: for each symbol, from `starts` on, the states that stand for it, in their order.
+pub Encoder := (log: int, counts: List(int), starts: List(int), states: List(int)) {
+    pub of := (counts: List(int), log: int) -> Encoder {
+        size := bits.shl(1, log)
+        var starts: List(int) = []
+        var sum := 0
+        for count in &counts {
+            starts.push!(sum)
+            sum += { count < 0 => 1, count }
+        }
+        var next := starts.copy()
+        var states := List.repeat(0, size)
+        all := fse.spread(&counts, log)
+        for at in 0..size {
+            symbol := all[at]
+            states[next[symbol]] = size + at
+            next[symbol] += 1
+        }
+        var whole := counts
+        for count in &var whole { if count < 0 { count = 1 } }
+        Encoder(log, whole, starts, states)
+    }
+    // The only one there is takes no bits.
+    pub single := (symbol: int) -> Encoder {
+        var counts := List.repeat(0, symbol + 1)
+        counts[symbol] = 1
+        Encoder.of(counts, 0)
+    }
+    pub has := (&self, symbol: int) -> bool {
+        symbol < self.counts.len() and self.counts[symbol] > 0
+    }
+    // The state to begin with, which costs nothing. It is one that reads at least one bit, so
+    // that a reader of weights knows where they end.
+    pub first := (&self, symbol: int) -> int { self.states[self.starts[symbol]] }
+    // Writes what leads from the state for `symbol` to `state`, and gives the former.
+    pub step := (&self, state: int, symbol: int, to: &var writer.Writer) -> int {
+        count := self.counts[symbol]
+        var width := fse.highest(state) - fse.highest(count)
+        if bits.shr(state, width) < count { width -= 1 }
+        to.write!(bits.and(state, bits.shl(1, width) - 1), width)
+        self.states[self.starts[symbol] + bits.shr(state, width) - count]
+    }
+    pub flush := (&self, state: int, to: &var writer.Writer) {
+        to.write!(state - bits.shl(1, self.log), self.log)
+    }
+}
+
+// About how many 256ths of a bit the symbols take with these counts, or None when one of them
+// has none.
+pub cost := (seen: &List(int), counts: &List(int), log: int) -> Option(int) {
+    var out := 0
+    for symbol in 0..seen.len() {
+        if seen[symbol] == 0 { continue }
+        if symbol >= counts.len() or counts[symbol] == 0 { return None }
+        count := { counts[symbol] < 0 => 1, counts[symbol] }
+        // Between two powers of two a logarithm is close to a line.
+        top := fse.highest(count)
+        out += seen[symbol] * ((log - top + 1) * 256 - bits.shr(count * 256, top))
+    }
+    Some(out)
+}
+
+test "what is written is read again" {
+    var seed := 1
+    for round in 0..200 {
+        var seen := List.repeat(0, 2 + round % 52)
+        for _ in 0..2 + round * 7 {
+            seed = (seed * 1_103_515_245 + 12_345) % 0x80000000
+            symbol := (seed / 0x10000) % seen.len()
+            // Some far more often than others.
+            at := { round % 3 == 0 => symbol, symbol / 4 }
+            seen[at] += 1 + seed % 5
+        }
+        seen[0] += 1
+        seen[1] += 1
+        (scaled, log) := scaled(&seen, 9)
+        var sum := 0
+        for count in &scaled { sum += count }
+        sum == bits.shl(1, log)
+        for symbol in 0..scaled.len() { (scaled[symbol] > 0) == (seen[symbol] > 0) }
+        var to := writer.Writer()
+        describe(&scaled, log, &var to)
+        found := fse.read(&to.out, 0, to.out.len(), 52, 9)?
+        found == (counts = scaled.copy(), log = log, size = to.out.len())
+    }
+}

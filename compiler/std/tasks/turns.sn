@@ -1,0 +1,111 @@
+pub(std.tasks)
+
+use std.io
+use std.os
+use std.tasks.blocks
+use std.tasks.chain
+use std.tasks.lock
+use std.tasks.order
+use std.tasks.waits
+
+// Whose turn it is with a shared value. `monitor` has what depends on types.
+
+// `lock` is taken by the thread `owner`, and `asking` are those that wait for a change.
+Turn := (lock: int, owner: int, asking: int)
+record := (turn: int) -> &var Turn { raw.point(turn) }
+words := { none: List(Turn) = [], raw.size_of(&none) / 8 }
+pub new := () -> List(int) { List.repeat(0, words) }
+
+pub take := (turn: int) {
+    if not raw.threaded() {
+        if record(turn).owner != 0 { again() }
+        record(turn).owner = 1
+        return
+    }
+    order.pause()
+    if raw.compare_swap(raw.address(&record(turn).lock), 0, 1) != 0 {
+        look(turn, raw.frame())
+        taken(raw.address(&record(turn).lock))
+        _ = lock.swap(raw.address(&blocks.mine().wanted), 0)
+    }
+    _ = lock.swap(raw.address(&record(turn).owner), raw.heap())
+    blocks.mine().holds += 1
+}
+taken := (at: int) {
+    if not order.is_scheduled() { lock.take(at), return }
+    while raw.compare_swap(at, 0, 1) != 0 { order.wait(at, 1) }
+}
+// Everybody who waits for a change looks again. Each leaves the list here, so that the changes
+// before it has looked do not ring it once more.
+pub give := (turn: int) {
+    for thread in chain.each(raw.address(&record(turn).asking)) {
+        chain.remove(raw.address(&blocks.of(thread).place))
+        waits.ring(thread)
+    }
+    leave(turn)
+}
+leave := (turn: int) {
+    if not raw.threaded() { record(turn).owner = 0, return }
+    blocks.mine().holds -= 1
+    _ = lock.swap(raw.address(&record(turn).owner), 0)
+    lock.give(raw.address(&record(turn).lock))
+    if order.is_scheduled() { order.wake(raw.address(&record(turn).lock), 1), order.pause() }
+}
+again := () -> Never { panic("a shared value is changed inside of its own change") }
+
+// Says what this thread is about to wait for, and stops the program when that ends at itself. Who
+// waits holds what it holds, and says so before, so the last one of a circle sees all of it.
+look := (turn: int, frame: int) {
+    lock.take(raw.address(&blocks.program().turns))
+    mine := raw.heap()
+    blocks.mine().frame = frame
+    _ = lock.swap(raw.address(&blocks.mine().wanted), turn)
+    var next := turn
+    while next != 0 {
+        owner := lock.look(raw.address(&record(next).owner))
+        if owner == mine { closed(turn) }
+        next = { owner == 0 => 0, lock.look(raw.address(&blocks.of(owner).wanted)) }
+    }
+    lock.give(raw.address(&blocks.program().turns))
+}
+// All threads of the circle stand still, so each can go into the list of those that are told.
+closed := (turn: int) {
+    var owner := record(turn).owner
+    if owner == raw.heap() { again() }
+    while owner != raw.heap() {
+        one := blocks.of(owner)
+        chain.push(raw.address(&blocks.program().circle), raw.address(&one.told), owner)
+        owner = record(one.wanted).owner
+    }
+    panic("tasks wait for each other in a circle")
+}
+
+// Gives the turn away until something changes, and takes it back. After an error it is not taken.
+pub rest := (turn: int, until: &Option(int)) -> Result((), io.Kind) {
+    if waits.is_stopped() { leave(turn), return Err(io.Stopped) }
+    if raw.threaded() and blocks.mine().holds > 1 {
+        panic("waiting for a change inside of another one")
+    }
+    left := until is { Some(moment) => moment - order.clock(), None => int.max() }
+    if left <= 0 { leave(turn), return Err(io.TimedOut) }
+    if not raw.threaded() {
+        // Nobody else is there to change it.
+        leave(turn)
+        if until is None { panic("nobody is left to change a shared value") }
+        os.sleep(left)
+        take(turn)
+        return Ok(())
+    }
+    mine := raw.heap()
+    bell := raw.address(&blocks.mine().bell)
+    rung := lock.look(bell)
+    chain.push(raw.address(&record(turn).asking), raw.address(&blocks.mine().place), mine)
+    waits.join(mine)
+    leave(turn)
+    if not waits.is_stopped() { order.wait(bell, rung, left) }
+    waits.part(mine)
+    take(turn)
+    chain.remove(raw.address(&blocks.mine().place))
+    if waits.is_stopped() { leave(turn), return Err(io.Stopped) }
+    Ok(())
+}

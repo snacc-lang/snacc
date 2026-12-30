@@ -55,7 +55,7 @@ A value is an integer or a product of integers. For one build, `--set stack=64M`
 ## Rights
 A package has none of its own. What it can touch is what its functions take, so its signatures say all of it. `use "file"` reaches only what is in its directory.
 
-The exception is `raw`, the way to the machine, which no signature shows. A package has it only when the program says `raw = True` for it, and then only in files that start with `_`. That counts for this package alone: one that it brings along needs a line that says so itself.
+The exception is `raw`, the way to the machine, which no signature shows. A package has it only when the program says `raw = True` for it, and then only in files that begin with `pub(...)`, which [others cannot use](modules.md). That counts for this package alone: one that it brings along needs a line that says so itself.
 
 ## From an address
 ```sh

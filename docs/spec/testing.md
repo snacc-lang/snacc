@@ -3,11 +3,11 @@
 A test stands in the file of what it tests.
 
 ```
-_twice := (n: int) -> int { n * 2 }
+twice := (n: int) -> int { n * 2 }
 
 test "twice doubles" {
     xs := [1, 2]
-    _twice(xs[1]) == 4
+    twice(xs[1]) == 4
     xs.len() == 2
 }
 ```

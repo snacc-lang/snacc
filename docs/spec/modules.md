@@ -27,7 +27,27 @@ old := use archive.reader
 
 What a file uses is not visible through it: whoever wants `Map` too says so. Functions and values keep their module in front, `strings.join`.
 
-Everything in a file is visible to other files of its package, except names starting with `_`. That goes for fields and methods of a type as well: one with a private field is made, and gives that field, only in its own file. A pattern of another file can still pass over it with `_`. Files may use each other in circles.
+Files may use each other in circles.
+
+## Who sees what
+A definition is for its own file. `pub` in front of it shows it to every file of the package, and with names behind it only to these modules and all below them. The same goes for each method of a type.
+
+```parts
+pub parse := (text: &str) -> Shape { build(tokens(text)) }
+pub(parser, check.facts) build := (all: List(Token)) -> Shape { Shape(all.len()) }
+tokens := (text: &str) -> List(Token) { [] }
+```
+
+A field is as visible as its type. `priv` in front of one keeps it for the file, and in front of the brackets all of them. Only that file makes a value of such a type. A pattern of another file can still pass over the field with `_`.
+
+```parts
+pub Reader := (path: str, priv at: int = 0)
+pub File := priv (handle: int, path: str)
+```
+
+`pub(json)` alone on the first line is about the whole file: only `json` and what is below it can use the module. What other packages see is said by `package.sn`: [packages](packages.md).
+
+## Second names
 
 `name := module.name` in a file is a second name for what stands there. It is the same thing: a function keeps its type parameters and its defaults, and a type brings its variants along.
 
@@ -72,4 +92,4 @@ See [packages](packages.md): a directory with a `package.sn`, which says what ot
 
 Both come with the compiler. `use std.strings` brings one file of `std`, and only what is used goes into the program. `std` is always the library: a file of the program at `std/strings.sn` is never looked at, so nothing can take the place of what other files trust. The same goes for `core`: a program has no `core.sn` and no directory `core` that it could use, and no package is called `core` or `std`. Nobody needs `use core` for what it holds, but where a file has a name of its own for something, `core.exit` still is the one of the library. To change the library, write it out and name the copy: `snacc util library DIR`, then `snacc build --library DIR`, with a `core.sn`, a `core` and a `std` in it.
 
-A file or a directory whose name starts with `_` is only for the directory that it stands in and all below: `json/_text.sn` for what is in `json`, and all files of `json/_parts` too. In `std` these are the ones that have `raw`, the way to the machine. Everything else in `std` is ordinary snacc.
+A file of `std` that has `raw`, the way to the machine, begins with a line such as `pub(std)`, so no program can use it. Everything else in `std` is ordinary snacc.

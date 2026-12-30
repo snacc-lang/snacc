@@ -32,6 +32,7 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `grammar.pattern` | this cannot be a pattern |
 | `grammar.file` | only definitions stand in a file, and a test stands nowhere else |
 | `grammar.attribute` | an attribute stands where nothing can read it |
+| `grammar.depth` | more than 256 levels stand [inside each other](syntax.md#depth) |
 | `grammar.place` | this cannot be changed or borrowed, since it is not a place |
 | `operator.and_or` | `and` and `or` are mixed |
 | `operator.chain` | two comparisons follow each other |
@@ -42,7 +43,8 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `name.mark` | a `!` is missing or not deserved |
 | `name.twice` | the name is already visible, or a file has two tests of one name |
 | `name.unknown` | nothing has this name |
-| `name.private` | the name is private to another file, or the file to another directory |
+| `name.private` | the name is not `pub`, or only for other modules |
+| `name.unused` | a definition, a field, a variant or what an interface asks for starts with `_`, which is for local names that nothing reads |
 | `name.shared` | several types have a variant of this name, or a type is called so too: `Shape.Dot` says which |
 | `name.circle` | a value is defined by itself |
 | `use.unknown` | there is no such file |
@@ -113,7 +115,7 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 
 | Code | Said because |
 |---|---|
-| `unused.name` | nothing reads a parameter or a local name, which may still get new values, or nothing uses what only its own directory can see |
+| `unused.name` | nothing reads a parameter or a local name, which may still get new values, or nothing uses what is not `pub` for others |
 | `unused.var` | a `var` never changes |
 | `unused.use` | nothing in the file needs what a `use` brings |
 

@@ -1,0 +1,341 @@
+pub(std)
+
+use std.ansi
+use std.cli.commands
+use std.lists
+use std.numbers
+use std.strings
+use std.strings.utf8
+
+// Argument parser over a table.
+
+// Value and source.
+pub Given := (text: str, at: int, env: str = "", times: int = 1) {
+    pub wrong := (&self, what: str) -> Error {
+        Error(self.at, { self.env == "" => what, "{self.env} in the environment: {what}" })
+    }
+}
+// Parse state of one command.
+pub Level := (table: commands.Command, given: List(List(Given)), command: int, next: int) {
+    pub new := (table: commands.Command) -> Level {
+        given := List.repeat([], table.opts.len())
+        Level(table, given, -1, 0)
+    }
+    // Which takes the next word that is no option.
+    pub positional := (&self) -> Option(int) {
+        for k in 0..self.table.opts.len() {
+            kind := self.table.opts[k].kind
+            if kind == commands.Args
+                    or kind == commands.Rest
+                    or (kind == commands.Arg and self.given[k].len() == 0) {
+                return Some(k)
+            }
+        }
+        None
+    }
+    pub find := (&self, name: &str) -> Option(int) {
+        for k in 0..self.table.opts.len() {
+            if self.table.opts[k].is_called(name) { return Some(k) }
+        }
+        None
+    }
+    pub find_short := (&self, letter: u8) -> Option(int) {
+        for k in 0..self.table.opts.len() {
+            if self.table.opts[k].short == letter { return Some(k) }
+        }
+        None
+    }
+}
+// `at`: word index, -1 for none.
+pub Error := (at: int, what: str)
+pub Stop := Help | Version | NoCommand | Wrong(Error)
+
+pub Parser := (words: List(str), levels: List(Level), depth: int) {
+    pub new := (table: commands.Command, words: List(str)) -> Parser {
+        Parser(words, [Level.new(table)], 0)
+    }
+
+    pub parse! := (&var self) -> Result((), Stop) {
+        var plain := False
+        var i := 0
+        // `tool help build` is `tool build --help`.
+        if self.words.len() > 0
+                and self.words[0] == "help"
+                and self.levels[0].table.commands.len() > 0
+                and self.levels[0].table.find("help") == None {
+            for at in 1..self.words.len() {
+                word := self.words[at].copy()
+                if not is_option(&word) { self.command!(&word, at).map_err(Wrong)? }
+            }
+            return Err(Help)
+        }
+        while i < self.words.len() {
+            word := self.words[i]
+            if not plain and word == "--" and not self.rest_begins() {
+                plain = True
+                i += 1
+                continue
+            }
+            if not plain and is_option(word) and not self.rest_begins() {
+                if word == "--help" or word == "-h" { return Err(Help) }
+                if word == "--version" and self.levels[0].table.version != "" {
+                    return Err(Version)
+                }
+                i = { word[1] == '-' => self.long!(i).map_err(Wrong), self.short!(i) }?
+                continue
+            }
+            if self.takes_rest() {
+                for k in i..self.words.len() {
+                    self.give!(self.levels.len() - 1, self.taker(), Given(self.words[k], k))
+                }
+                break
+            }
+            last := self.levels.len() - 1
+            if self.levels[last].command < 0 and self.levels[last].table.commands.len() > 0 {
+                self.command!(word, i).map_err(Wrong)?
+            } else {
+                if self.levels[last].positional() == None {
+                    return Err(Wrong(Error(i, "unexpected argument {quoted(word)}")))
+                }
+                self.give!(last, self.taker(), Given(word, i))
+            }
+            i += 1
+        }
+        last := &self.levels[self.levels.len() - 1]
+        not last.table.required or last.command >= 0 => Ok(())
+        self.words.len() == 0 => Err(NoCommand)
+        Err(Wrong(Error(self.words.len(), "missing command: {listed(&last.table)}")))
+    }
+    taker := (&self) -> int { self.levels[self.levels.len() - 1].positional().or(-1) }
+    takes_rest := (&self) -> bool {
+        k := self.taker()
+        k >= 0 and self.levels[self.levels.len() - 1].table.opts[k].kind == commands.Rest
+    }
+    // After the last positional, words pass through once `rest` started.
+    rest_begins := (&self) -> bool {
+        not self.takes_rest() => False
+        for opt in &self.levels[self.levels.len() - 1].table.opts {
+            if opt.kind == commands.Arg { return True }
+        }
+        False
+    }
+    give! := (&var self, level: int, k: int, given: Given) {
+        self.levels[level].given[k].push!(given)
+    }
+    command! := (&var self, word: &str, at: int) -> Result((), Error) {
+        last := self.levels.len() - 1
+        if self.levels[last].table.find(word) is Some(k) {
+            self.levels[last].command = k
+            table := self.levels[last].table.commands[k].copy()
+            self.levels.push!(Level.new(table))
+            return Ok(())
+        }
+        table := &self.levels[last].table
+        if table.commands.len() == 0 { return Err(Error(at, "unexpected argument {quoted(word)}")) }
+        if table.nested(word) is Some(way) {
+            return Err(Error(at, "unknown command {quoted(word)}, did you mean {way}?"))
+        }
+        Err(Error(at, unknown("command", word, &command_names(table), "")))
+    }
+    // Exclusive options.
+    conflicts := (&self) -> Result((), Error) {
+        for level in &self.levels {
+            for k in 0..level.table.opts.len() {
+                word := &level.table.opts[k].rivals
+                if word == "" or level.given[k].len() == 0 { continue }
+                for j in 0..k {
+                    if level.table.opts[j].rivals != word or level.given[j].len() == 0 { continue }
+                    (one, other) := (&level.given[j][0], &level.given[k][0])
+                    called := (n: int, it: &Given) -> str {
+                        it.env == "" => "--{level.table.opts[n].name}"
+                        "{it.env} in the environment"
+                    }
+                    return Err(Error(
+                        numbers.max(one.at, other.at)
+                        "{called(j, one)} and {called(k, other)} conflict"
+                    ))
+                }
+            }
+        }
+        Ok(())
+    }
+    // Environment fallback.
+    pub env! := (&var self, env: (&str) -> Option(str)) -> Result((), Error) {
+        for level in &var self.levels {
+            var typed: List(str) = []
+            for k in 0..level.table.opts.len() {
+                if level.given[k].len() > 0 { typed.push!(level.table.opts[k].rivals) }
+            }
+            for k in 0..level.table.opts.len() {
+                opt := &level.table.opts[k]
+                if opt.env == ""
+                        or level.given[k].len() > 0
+                        or (opt.rivals != "" and typed.has(&opt.rivals)) {
+                    continue
+                }
+                Some(text) := env(&opt.env) else => continue
+                given := Given(text, -1, opt.env)
+                times := opt.kind is {
+                    commands.Flag => { switch(&given)? => 1, 0 }
+                    commands.Off => 1 - { switch(&given)? => 1, 0 }
+                    commands.Count => int.parse(&given.text)
+                        .ok_or(given.wrong("{quoted(&given.text)} is not a number"))?
+                    _ => 1
+                }
+                if times > 0 { level.given[k].push!(Given(given.text, -1, opt.env, times)) }
+            }
+        }
+        self.conflicts()
+    }
+    // Innermost first.
+    find := (&self, name: &str, letter: bool) -> Option((int, int)) {
+        for back in 1..self.levels.len() + 1 {
+            level := self.levels.len() - back
+            found := {
+                letter => self.levels[level].find_short(name[0])
+                self.levels[level].find(name)
+            }
+            if found is Some(k) { return Some((level, k)) }
+        }
+        None
+    }
+    // Long option.
+    long! := (&var self, at: int) -> Result(int, Error) {
+        word := self.words[at]
+        name := word.slice(2, word.len()).split("=")[0]
+        Some((level, k)) := self.find(name, False) else => {
+            var names: List(str) = []
+            for one in &self.levels {
+                for opt in &one.table.opts { if opt.kind.is_named() { names.push!(opt.name) } }
+            }
+            Err(Error(at, unknown("option", name, &names, "--")))
+        }
+        kind := self.levels[level].table.opts[k].kind
+        with := word.len() > name.len() + 2
+        if kind.is_flag() {
+            if with { return Err(Error(at, "--{name} takes no value")) }
+            self.give!(level, k, Given("", at))
+            return Ok(at + 1)
+        }
+        self.valued!(level, k, at, { with => Some(word.slice(name.len() + 3, word.len())), None })
+    }
+    // Short options, clustered.
+    short! := (&var self, at: int) -> Result(int, Stop) {
+        word := self.words[at]
+        for i in 1..word.len() {
+            letter := word.slice(i, i + 1)
+            Some((level, k)) := self.find(letter, True) else => {
+                letter == "h" => return Err(Help)
+                return Err(Wrong(Error(at, "unknown option -{letter}")))
+            }
+            if self.levels[level].table.opts[k].kind.is_flag() {
+                self.give!(level, k, Given("", at))
+                continue
+            }
+            // Accept `-n=5`.
+            behind := word.slice(i + 1, word.len())
+            return self.valued!(
+                level
+                k
+                at
+                { behind == "" => None, Some(behind.strip_prefix("=").or(behind)) }
+            ).map_err(
+                Wrong
+            )
+        }
+        Ok(at + 1)
+    }
+    valued! := (&var self, level: int, k: int, at: int, value: Option(str)) -> Result(int, Error) {
+        opt := self.levels[level].table.opts[k].copy()
+        if opt.kind == commands.One and self.levels[level].given[k].len() > 0 {
+            return Err(Error(at, "--{opt.name} given twice"))
+        }
+        if value is Some(text) { self.give!(level, k, Given(text, at)), return Ok(at + 1) }
+        if at + 1 == self.words.len() or is_option(self.words[at + 1]) {
+            return Err(Error(at, "--{opt.name} needs a value: {opt.value}"))
+        }
+        self.give!(level, k, Given(self.words[at + 1], at + 1))
+        Ok(at + 2)
+    }
+
+    // Next option's values.
+    pub next! := (&var self) -> List(Given) {
+        k := self.levels[self.depth].next
+        self.levels[self.depth].next = k + 1
+        self.levels[self.depth].given[k].copy()
+    }
+    pub counts := (&self) -> bool {
+        level := &self.levels[self.depth]
+        level.table.opts[level.next - 1].kind == commands.Count
+    }
+    pub missing := (&self) -> Error {
+        level := &self.levels[self.depth]
+        opt := &level.table.opts[level.next - 1]
+        Error(self.words.len(), "missing {opt}{ opt.about == "" => "", ": {opt.about}" }")
+    }
+    pub has_command := (&self) -> bool { self.levels[self.depth].command >= 0 }
+    pub enter! := (&var self) -> int { self.depth += 1, self.levels[self.depth - 1].command }
+
+    pub path := (&self) -> str {
+        var out: List(str) = []
+        for one in &self.levels { out.push!(one.table.name) }
+        out.join(" ")
+    }
+    // Caret diagnostic.
+    pub render := (&self, mistake: &Error, paint: &ansi.Colors) -> str {
+        see := "{paint.dim("see")} {self.path()} --help\n"
+        // It repeats arguments and values of the environment, which must not steer a terminal.
+        what := ansi.sanitize(mistake.what)
+        if mistake.at < 0 { return "{paint.red("error")}: {what}\n{see}" }
+        var line := self.levels[0].table.name
+        var from := line.len() + 1
+        var size := 1
+        for i in 0..self.words.len() {
+            word := ansi.sanitize(quoted(self.words[i]))
+            if i == mistake.at { from = line.len() + 1, size = word.len() }
+            line = "{line} {word}"
+            if mistake.at > i { from = line.len() + 1 }
+        }
+        "{paint.red("error")}: {what}\n  {line}\n  {" ".repeat(from)}{paint.red("^".repeat(size))}\n{see}"
+    }
+    pub version := (&self) -> str { "{self.levels[0].table.name} {self.levels[0].table.version}\n" }
+}
+// `-` and `-1` are values.
+pub is_option := (word: &str) -> bool {
+    word.len() > 1 and word[0] == '-' and (word[1] < '0' or word[1] > '9')
+}
+unknown := (what: &str, name: &str, names: &List(str), before: str) -> str {
+    "unknown {what} {before}{quoted(name)}{name.nearest(names) is { Some(near) => ", did you mean {before}{near}?", None => "" }}"
+}
+// Needed before parsing, to color errors.
+pub color_when := (table: &commands.Command, words: &List(str)) -> Option(str) {
+    Some(k) := table.opts.find((opt) { opt.color }) else => None
+    name := "--{table.opts[k].name}"
+    for i in 0..words.len() {
+        if words[i] == "--" { return None }
+        if words[i] == name { return Some(words.get(i + 1)?.copy()) }
+        if words[i].strip_prefix("{name}=") is Some(when) { return Some(when) }
+    }
+    None
+}
+switch := (given: &Given) -> Result(bool, Error) {
+    given.text.lower() is {
+        "1" | "true" | "yes" | "on" => Ok(True)
+        "" | "0" | "false" | "no" | "off" => Ok(False)
+        _ => Err(given.wrong("{quoted(&given.text)} is not true or false"))
+    }
+}
+pub quoted := (given: &str) -> str {
+    word := utf8.brief(given)
+    word != "" and not word.bytes().any((c) { special.has(str.from(&[c])) }) => word.copy()
+    "'{word.replace("'", "'\\''")}'"
+}
+special := " \t\n\"'$`\\\\!*?[]\{\}()<>|&;#~"
+listed := (table: &commands.Command) -> str {
+    command_names(table).join(", ")
+}
+command_names := (table: &commands.Command) -> List(str) {
+    var out: List(str) = []
+    for one in &table.commands { if not one.hidden { out.push!(one.name) } }
+    out
+}

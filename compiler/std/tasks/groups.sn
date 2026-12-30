@@ -1,0 +1,213 @@
+pub(std.tasks)
+
+use std.os.stacks
+use std.pointers
+use std.tasks.blocks
+use std.tasks.chain
+use std.tasks.lock
+use std.tasks.order
+use std.tasks.threads
+use std.tasks.waits
+
+// What the threads of a group agree on. `tasks` has what depends on types.
+
+record := waits.at
+words := { none: List(waits.Group) = [], raw.size_of(&none) / 8 }
+
+pub new := (most: int) -> List(int) {
+    if most < 1 { panic("invalid number of tasks {most}") }
+    out := List.repeat(0, words)
+    record(pointers.address(&out)).most = most
+    out
+}
+// Each thread calls `work` with `state`.
+pub start := (group: int, work: int, state: int, schedule: int) {
+    free()
+    // What a task of a schedule starts is in it too.
+    own := { order.is_scheduled() => blocks.mine().schedule, schedule }
+    record(group).schedule = own
+    if own != 0 { order.open(own) }
+    record(group).work = work
+    record(group).state = state
+    follow(group)
+    record(group).inside = 1
+    if not hire(group, True) { panic("the system gives no thread for the tasks of a loop") }
+}
+// A group is under that of the task that takes its results, and before the first one under that of
+// the task that made it. It is stopped with the one that it is under.
+pub follow := (group: int) {
+    outer := blocks.mine().group
+    if lock.look(raw.address(&record(group).outer)) == outer { return }
+    family := raw.address(&blocks.program().family)
+    lock.take(family)
+    // A task can have the loop that it is under itself, which changes nothing.
+    if not holds(group, outer) {
+        chain.remove(raw.address(&record(group).link))
+        record(group).outer = outer
+        if outer != 0 {
+            chain.push(raw.address(&record(outer).under), raw.address(&record(group).link), group)
+            if lock.look(raw.address(&record(outer).stopped)) != 0 { stop(group) }
+        }
+    }
+    lock.give(family)
+}
+// Whether `one` is this group or stands under it.
+holds := (group: int, one: int) -> bool {
+    var at := one
+    while at != 0 and at != group { at = record(at).outer }
+    at == group
+}
+// Whether this thread gets the next item. It waits for the others, and for room for a result.
+pub may_take := (group: int) -> bool {
+    lock.take(raw.address(&record(group).lock))
+    while record(group).ended == 0 and record(group).left == 0 {
+        if record(group).taking == 0 and record(group).results < record(group).most {
+            record(group).taking = 1
+            lock.give(raw.address(&record(group).lock))
+            return True
+        }
+        record(group).idle += 1
+        wait(group, raw.address(&record(group).room))
+        record(group).idle -= 1
+    }
+    lock.give(raw.address(&record(group).lock))
+    False
+}
+// Whether to work on the item, after getting one or none.
+pub took := (group: int, found: bool) -> bool {
+    lock.take(raw.address(&record(group).lock))
+    record(group).taking = 0
+    if not found { record(group).ended = 1 }
+    goes_on := found and record(group).left == 0
+    more := goes_on and record(group).idle == 0 and record(group).inside < record(group).most
+    if more { record(group).inside += 1 }
+    if record(group).idle > 0 { ring(raw.address(&record(group).room), { goes_on => 1, lock.all }) }
+    lock.give(raw.address(&record(group).lock))
+    if more and not hire(group, False) { leave(group) }
+    order.pause()
+    goes_on
+}
+// The results are only touched between `open` and `put`, or `has_news` and `shut`.
+pub open := (group: int) { lock.take(raw.address(&record(group).lock)) }
+pub put := (group: int) {
+    record(group).results += 1
+    ring(raw.address(&record(group).news), 1)
+    lock.give(raw.address(&record(group).lock))
+    order.pause()
+}
+// Whoever holds a shared value would wait here for tasks that may wait for it.
+free := () {
+    if raw.threaded() and blocks.mine().holds > 0 {
+        panic("tasks inside of a change of a shared value")
+    }
+}
+// False when all is done.
+pub has_news := (group: int) -> bool {
+    free()
+    lock.take(raw.address(&record(group).lock))
+    while record(group).results == 0 and record(group).inside > 0 {
+        wait(group, raw.address(&record(group).news))
+    }
+    if record(group).results > 0 { return True }
+    lock.give(raw.address(&record(group).lock))
+    False
+}
+pub shut := (group: int) { lock.give(raw.address(&record(group).lock)) }
+// The loop took one result.
+pub gave := (group: int) {
+    lock.take(raw.address(&record(group).lock))
+    record(group).results -= 1
+    if record(group).results == record(group).most - 1 and record(group).idle > 0 {
+        ring(raw.address(&record(group).room), 1)
+    }
+    lock.give(raw.address(&record(group).lock))
+}
+// Stops what still works, and waits for it.
+pub close := (group: int) {
+    free()
+    family := raw.address(&blocks.program().family)
+    lock.take(raw.address(&record(group).lock))
+    record(group).left = 1
+    is_busy := record(group).inside > 0
+    lock.give(raw.address(&record(group).lock))
+    lock.take(family)
+    if is_busy { stop(group) }
+    lock.give(family)
+    lock.take(raw.address(&record(group).lock))
+    while record(group).inside > 0 { wait(group, raw.address(&record(group).news)) }
+    lock.give(raw.address(&record(group).lock))
+    lock.take(family)
+    // One that a task gave away goes on without it.
+    for one in chain.each(raw.address(&record(group).under)) {
+        chain.remove(raw.address(&record(one).link))
+        record(one).outer = 0
+    }
+    chain.remove(raw.address(&record(group).link))
+    lock.give(family)
+    if record(group).schedule != 0 { order.close(record(group).schedule) }
+    waits.close(group)
+}
+stop := (group: int) {
+    lock.take(raw.address(&record(group).lock))
+    waits.stop(group)
+    ring(raw.address(&record(group).room), lock.all)
+    lock.give(raw.address(&record(group).lock))
+    for one in chain.each(raw.address(&record(group).under)) { stop(one) }
+}
+leave := (group: int) {
+    lock.take(raw.address(&record(group).lock))
+    record(group).inside -= 1
+    ring(raw.address(&record(group).news), 1)
+    // Once the lock is free, the group can be gone.
+    lock.give(raw.address(&record(group).lock))
+}
+// Gives the lock back while it waits.
+wait := (group: int, bell: int) {
+    rung := lock.look(bell)
+    lock.give(raw.address(&record(group).lock))
+    order.wait(bell, rung)
+    lock.take(raw.address(&record(group).lock))
+}
+ring := (bell: int, most: int) { _ = raw.fetch_add(bell, 1), order.wake(bell, most) }
+
+// Finds a thread without a group, or starts one. The one that a group cannot do without is
+// `needed`.
+hire := (group: int, needed: bool) -> bool {
+    lock.take(raw.address(&blocks.program().lock))
+    found := chain.first(raw.address(&blocks.program().spare))
+    one := blocks.of(found)
+    if found != 0 { chain.remove(raw.address(&one.place)) }
+    lock.give(raw.address(&blocks.program().lock))
+    thread := { found == 0 => threads.start(0, group, stacks.least(), needed, serve), found }
+    if thread == 0 { return False }
+    if record(group).schedule != 0 { order.join(record(group).schedule, thread) }
+    if found != 0 {
+        _ = lock.swap(raw.address(&one.group), group)
+        // It waits for the system, whoever wakes it.
+        _ = raw.fetch_add(raw.address(&one.bell), 1)
+        lock.wake(raw.address(&one.bell), 1)
+    }
+    True
+}
+serve := () {
+    stacks.settle()
+    while True {
+        rung := lock.look(raw.address(&blocks.mine().bell))
+        group := lock.look(raw.address(&blocks.mine().group))
+        if group == 0 { lock.wait(raw.address(&blocks.mine().bell), rung), continue }
+        schedule := record(group).schedule
+        if schedule != 0 { order.begin(schedule) }
+        work: &((int) -> ()) = raw.point(raw.address(&record(group).work))
+        work(record(group).state)
+        _ = lock.swap(raw.address(&blocks.mine().group), 0)
+        leave(group)
+        if schedule != 0 { order.leave(schedule) }
+        lock.take(raw.address(&blocks.program().lock))
+        chain.push(
+            raw.address(&blocks.program().spare)
+            raw.address(&blocks.mine().place)
+            raw.heap()
+        )
+        lock.give(raw.address(&blocks.program().lock))
+    }
+}

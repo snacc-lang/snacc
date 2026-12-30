@@ -1,0 +1,183 @@
+pub(std)
+
+use std.lists
+
+// A list of plain records in units of 16 bits. Each is how much a word differs from that of the
+// item before, which is little for positions and numbers in order. First comes how many units
+// follow, and after those how many more words do not differ, or `wide` and four units: one that
+// needs more, the lowest first.
+wide := -1
+fewest := 5
+most := 0x7FFF
+
+// `first` are the words of the first item.
+pub Packed(T) := priv (first: List(int), units: List(i16), count: int) {
+    pub of := (items: &List(T)) -> Packed(T) {
+        size := raw.size_of(items)
+        if size % 8 != 0 { panic("{T.name} is packed already") }
+        var words := List.repeat(0, items.len() * size / 8)
+        from := raw.word(raw.address(items))
+        for i in 0..items.len() {
+            // A variant with fewer parts leaves words that nobody reads: those do not differ.
+            if i > 0 {
+                for at in i * size / 8..(i + 1) * size / 8 { words[at] = words[at - size / 8] }
+            }
+            spread(&items[i], from, &var words)
+        }
+        items.len() == 0 => Packed([], [], 0)
+        Packed(words.slice(0, size / 8), units(&words, size / 8), items.len())
+    }
+    pub len := (&self) -> int { self.count }
+    pub list := (&self) -> List(T) {
+        var out: List(T) = []
+        out.reserve!(self.count)
+        size := raw.size_of(&out)
+        to := raw.word(raw.address(&out))
+        for i in 0..self.first.len() { raw.put(to + i * 8, self.first[i]) }
+        widen(&self.units, to + size, size)
+        raw.put(raw.address(&out) + 8, self.count)
+        out
+    }
+}
+widen := (units: &List(i16), start: int, size: int) {
+    var to := start
+    var at := 0
+    while at < units.len() {
+        end := at + 1 + int(units[at])
+        at += 1
+        // Those of an item have to be there before they are read again.
+        while size >= 64 and at + 8 <= end {
+            some: Simd(i16, 8) = Simd.load(units, at)
+            more: Array(int, 8) = raw.lanes_cast(some.lanes)
+            above: Array(int, 8) = raw.read(raw.point(to - size))
+            raw.back(to, raw.lanes_add(above, more))
+            to += 64
+            at += 8
+        }
+        while at < end { raw.put(to, raw.word(to - size) +% int(units[at])), to += 8, at += 1 }
+        count := int(units[end])
+        at += 1
+        if count == wide {
+            var by := 0
+            for i in 0..4 {
+                by = bits.or(by, bits.shl(bits.and(int(units[at + i]), 0xFFFF), i * 16))
+            }
+            raw.put(to, raw.word(to - size) +% by)
+            to += 8
+            at += 4
+        } else {
+            to = repeat(to, size, count * 8)
+        }
+    }
+}
+// Goes on with the item before, for so many bytes.
+repeat := (start: int, size: int, count: int) -> int {
+    var to := start
+    var held := size
+    while to < start + count {
+        some := { held < start + count - to => held, start + count - to }
+        raw.copy(start - size, to, some)
+        to += some
+        held += some
+    }
+    to
+}
+// Puts each part where it stands in memory. What no part fills stays as it is.
+spread(T) := (value: &T, from: int, words: &var List(int)) {
+    at := (raw.address(value) - from) / 8
+    // What holds itself stands elsewhere.
+    if at < 0 or at > words.len() { panic("{T.name} is no plain record") }
+    T is Integer => { words[at] = int.truncate(value), return }
+    if T.variants.len() == 0 { panic("{T.name} is no plain record") }
+    var number := 0
+    for v in @T.variants {
+        if v.sealed { panic("{T.name} is no plain record") }
+        if v.has(value) {
+            if T.variants.len() > 1 { words[at] = number }
+            for f in @v.fields { spread(&value.@f, from, words) }
+        }
+        number += 1
+    }
+}
+units := (words: &List(int), size: int) -> List(i16) {
+    var out: List(i16) = []
+    differs := (i: int) -> int { words[i] -% words[i - size] }
+    var i := size
+    while i < words.len() {
+        head := out.len()
+        out.push!(0)
+        var same := 0
+        while i < words.len() and out.len() - head <= most {
+            same = 0
+            while i + same < words.len() and same < most and differs(i + same) == 0 { same += 1 }
+            by := differs(i)
+            if same >= fewest or by < int(i16.min()) or by > int(i16.max()) { break }
+            out.push!(i16(by))
+            i += 1
+            same = 0
+        }
+        out[head] = i16(out.len() - head - 1)
+        if same > 0 or i == words.len() or out.len() - head > most {
+            out.push!(i16(same))
+            i += same
+            continue
+        }
+        out.push!(i16(wide))
+        for k in 0..4 { out.push!(i16.truncate(bits.shr(differs(i), k * 16))) }
+        i += 1
+    }
+    out
+}
+
+Row := (kind: Kind, a: int, b: int, c: int, d: int, e: u8, f: int, g: int)
+Kind := Left(int) | Middle | Right((a: int, b: bool))
+test "what is packed comes back" {
+    all := [
+        Middle
+        Left(-1)
+        Left(int.max())
+        Left(int.min())
+        Left(-32_768)
+        Left(-32_767)
+        Left(32_767)
+        Right((a = 64, b = True))
+        Middle
+    ]
+    Packed.of(&all).list() == all
+    none: List(Kind) = []
+    Packed.of(&none).list() == none
+    numbers := List.repeat(-1, 100_000)
+    many := Packed.of(&numbers)
+    many.list() == numbers and many.units.len() < 20
+}
+Long := Full(a: int, b: int, c: int, d: int, e: int, f: int) | Empty
+test "what a variant does not fill takes no room" {
+    var all: List(Long) = []
+    for i in 0..1_000 { all.push!({ i % 2 == 0 => Full(1, 2, 3, 4, 5, 6), Empty }) }
+    packed := Packed.of(&all)
+    packed.list() == all
+    // Only which variant it is differs.
+    packed.units.len() < 4 * all.len()
+}
+test "long items are packed too" {
+    var all: List(Row) = []
+    for i in 0..500 {
+        all.push!(Row(
+            { i % 3 == 0 => Left(i * i), i % 3 == 1 => Middle, Right((a = i, b = i % 2 == 0)) }
+            i
+            -i
+            i * 40_000
+            i / 50
+            u8(i % 256)
+            { i == 77 => int.min(), 5 }
+            i * 3
+        ))
+    }
+    Packed.of(&all).list() == all
+}
+// `spread` keeps each part as a whole word. Parts that came to share one would be lost here.
+Narrow := (a: i32, b: i32, c: u8, d: u8, e: i16)
+test "narrow parts of a record come back" {
+    items := [Narrow(1, -2, 3, 4, -5), Narrow(-6, 7, 255, 0, 9)]
+    Packed.of(&items).list() == items
+}

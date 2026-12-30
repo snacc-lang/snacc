@@ -1,0 +1,334 @@
+pub(std)
+
+use std.io
+use std.numbers
+use std.os.calls
+use std.pointers
+use std.time
+
+// Memory, streams and time of macOS.
+
+pub arch := { calls.is_arm => "aarch64", "x86_64" }
+pub system := "macos"
+chunk := 64 * 1024
+
+// Owned fd.
+pub Handle := (number: int) { pub drop! := (&var self) { close(self.number) } }
+pub close := (file: int) {
+    _ = calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "close"), file)
+}
+
+// Negative on failure. MAP_PRIVATE and MAP_ANON. Core takes a string below `raw.base()` for one of
+// the program itself, and a program that stands low can get memory next to it.
+pub map := (size: int) -> int {
+    at := calls.long(calls.ask(
+        raw.imported("/usr/lib/libSystem.B.dylib", "mmap")
+        lowest()
+        size
+        3
+        0x1002
+        -1
+    ))
+    if at > 0 and at < lowest() { unmap(at, size), return -1 }
+    at
+}
+lowest := () -> int { numbers.max(0x1_0000_0000, raw.base()) }
+// Nothing here grows where it is.
+pub remap := (_: int, _: int, _: int) -> int { -1 }
+pub unmap := (at: int, size: int) {
+    _ = calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "munmap"), at, size)
+}
+pub want_huge := (_: int, _: int) { }
+// SIGPIPE, with SIG_IGN or SIG_DFL.
+pub ignore_sigpipe := (yes: bool) {
+    _ = calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "signal"), 13, { yes => 1, 0 })
+}
+// Opens `/dev/null` for each closed standard stream, so that no other file gets its number.
+pub open_streams := () {
+    nothing: Array(int, 2) = [0x6C75_6E2F_7665_642F, 'l']
+    // F_GETFD, and O_RDWR. The new file gets the lowest free number, which is this one.
+    for file in 0..3 {
+        if control(file, 1, 0) < 0 {
+            _ = calls.ask(
+                raw.imported("/usr/lib/libSystem.B.dylib", "open")
+                raw.address(&nothing)
+                2
+                named = 2
+            )
+        }
+    }
+}
+pub control := (file: int, what: int, to: int) -> int {
+    calls.done(
+        calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "fcntl"), file, what, to, named = 2)
+    )
+}
+// How many bytes of addresses a program may have at most: RLIMIT_AS.
+pub space := () -> int {
+    all: Array(int, 2) = Array.repeat(0)
+    if calls.done(
+        calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "getrlimit"), 5, raw.address(&all))
+    ) < 0 {
+        return int.max()
+    }
+    all[0]
+}
+// _SC_NPROCESSORS_ONLN.
+pub cpus := () -> int {
+    numbers.max(calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "sysconf"), 58), 1)
+}
+pub exit_group := (code: int) {
+    _ = calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "_exit"), code)
+}
+// CLOCK_UPTIME_RAW and CLOCK_REALTIME.
+pub clock := (steady: bool) -> int {
+    calls.ask(
+        raw.imported("/usr/lib/libSystem.B.dylib", "clock_gettime_nsec_np")
+        { steady => 8, 0 }
+    )
+}
+pub sleep := (nanoseconds: int) {
+    // Remaining time is written back.
+    left: Array(int, 2) = [nanoseconds / time.second, nanoseconds % time.second]
+    at := raw.address(&left)
+    while calls.done(calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "nanosleep"), at, at))
+        == calls.interrupted { }
+}
+pub random := (count: int) -> List(u8) {
+    var out: List(u8) = []
+    out.reserve!(count)
+    _ = calls.ask(
+        raw.imported("/usr/lib/libSystem.B.dylib", "arc4random_buf")
+        pointers.address(&out)
+        count
+    )
+    raw.put(raw.address(&out) + 8, count)
+    out
+}
+
+written := (file: int, at: int, size: int) -> int {
+    calls.long(calls.ask(
+        raw.imported("/usr/lib/libSystem.B.dylib", "write")
+        file
+        at
+        numbers.min(size, most)
+    ))
+}
+receive := (file: int, at: int, size: int) -> int {
+    calls.long(calls.ask(
+        raw.imported("/usr/lib/libSystem.B.dylib", "read")
+        file
+        at
+        numbers.min(size, most)
+    ))
+}
+// More than an `int` holds is refused.
+most := 0x4000_0000
+pub write := (file: int, from: int, size: int) -> Result((), io.Kind) {
+    var at := 0
+    while at < size {
+        got := calls.check(written(file, from + at, size - at))?
+        if got == 0 { return Err(io.Full) }
+        at += got
+    }
+    Ok(())
+}
+pub write_bytes := (file: int, bytes: &List(u8)) -> Result((), io.Kind) {
+    write(file, pointers.address(bytes), bytes.len())
+}
+pub write_str := (file: int, text: &str) -> Result((), io.Kind) {
+    write(file, raw.word(raw.address(text)), text.len())
+}
+// Append up to `max`; 0 at EOF.
+pub read := (out: &var List(u8), file: int, most: int) -> Result(int, io.Kind) {
+    out.reserve!(most)
+    size := out.len()
+    got := calls.check(receive(file, pointers.address(out) + size, most))?
+    raw.put(raw.address(out) + 8, size + got)
+    Ok(got)
+}
+pub read_all := (file: int) -> Result(List(u8), io.Kind) {
+    var out: List(u8) = []
+    // Room for the EOF probe.
+    while True {
+        left := raw.word(raw.address(&out) + 16) - out.len()
+        if read(&var out, file, { left > 0 => left, chunk })? == 0 { return Ok(out) }
+    }
+}
+// None when it would have to wait.
+pub read_now := (out: &var List(u8), file: &Handle, most: int) -> Result(Option(int), io.Kind) {
+    out.reserve!(most)
+    size := out.len()
+    got := calls.unless_waits(receive(file.number, pointers.address(out) + size, most))?
+    if got is Some(count) { raw.put(raw.address(out) + 8, size + count) }
+    Ok(got)
+}
+pub write_now := (file: &Handle, at: int, size: int) -> Result(Option(int), io.Kind) {
+    calls.unless_waits(written(file.number, at, size))
+}
+// SEEK_SET and SEEK_END.
+moved := (file: &Handle, to: int, from: int) -> int {
+    calls.long(
+        calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "lseek"), file.number, to, from)
+    )
+}
+pub seek := (file: &Handle, to: int) -> Result((), io.Kind) { calls.check_unit(moved(file, to, 0)) }
+pub len := (file: &Handle) -> Result(int, io.Kind) { calls.check(moved(file, 0, 2)) }
+pub rewind := (file: &Handle) -> Result((), io.Kind) { seek(file, 0) }
+pub is_tty := (file: int) -> bool {
+    calls.short(calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "isatty"), file)) == 1
+}
+// The columns of a terminal, which are 0 when it does not know.
+pub width := (file: int) -> Option(int) {
+    room: Array(int, 1) = [0]
+    // TIOCGWINSZ.
+    if calls.done(calls.ask(
+        raw.imported("/usr/lib/libSystem.B.dylib", "ioctl")
+        file
+        0x4008_7468
+        raw.address(&room)
+        named = 2
+    )) != 0 {
+        return None
+    }
+    count := bits.and(bits.shr(room[0], 16), 0xFFFF)
+    { count > 0 => Some(count), None }
+}
+pub cwd := () -> Result(str, io.Kind) {
+    room := List.repeat(0, 512)
+    at := pointers.address(&room)
+    if calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "getcwd"), at, 4096) == 0 {
+        return Err(calls.kind(calls.errno()))
+    }
+    Ok(pointers.str_at(at))
+}
+pub pipe := () -> Result((Handle, Handle), io.Kind) {
+    ends: Array(int, 1) = [0]
+    calls.check_unit(calls.done(
+        calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "pipe"), raw.address(&ends))
+    ))?
+    (from, to) := (Handle(bits.and(ends[0], 0xFFFF_FFFF)), Handle(bits.shr(ends[0], 32)))
+    keep_here(from.number)?
+    keep_here(to.number)?
+    Ok((from, to))
+}
+// F_SETFD and FD_CLOEXEC.
+pub keep_here := (file: int) -> Result((), io.Kind) { calls.check_unit(control(file, 2, 1)) }
+// F_SETFL and O_NONBLOCK.
+pub set_nonblocking := (file: &Handle, yes: bool) -> Result((), io.Kind) {
+    calls.check_unit(control(file.number, 4, { yes => 4, 0 }))
+}
+// 128 + signal if killed.
+pub wait := (child: int) -> Result(int, io.Kind) { Ok(waited(child, 0)?.or(0)) }
+// None while it runs. WNOHANG.
+pub poll := (child: int) -> Result(Option(int), io.Kind) { waited(child, 1) }
+waited := (child: int, how: int) -> Result(Option(int), io.Kind) {
+    status: Array(int, 1) = [0]
+    while True {
+        got := calls.done(calls.ask(
+            raw.imported("/usr/lib/libSystem.B.dylib", "waitpid")
+            child
+            raw.address(&status)
+            how
+        ))
+        got == calls.interrupted => continue
+        if calls.check(got)? == 0 { return Ok(None) }
+        break
+    }
+    signal := bits.and(status[0], 127)
+    signal != 0 => Ok(Some(128 + signal))
+    Ok(Some(bits.and(bits.shr(status[0], 8), 255)))
+}
+
+// Sleeps while this word is `now`, until somebody wakes it. UL_COMPARE_AND_WAIT looks at the lower
+// half.
+pub park := (at: int, now: int) { park_within(at, now, 0) }
+// The same for so many nanoseconds at most, and no less. It counts microseconds, and 0 is for ever.
+pub park_for := (at: int, now: int, most: int) {
+    park_within(at, now, numbers.max(1, numbers.min(most / 1000, 0xFFFF_FFFE) + 1))
+}
+park_within := (at: int, now: int, most: int) {
+    _ = calls.ask(
+        raw.imported("/usr/lib/libSystem.B.dylib", "__ulock_wait")
+        1
+        at
+        bits.and(now, 0xFFFF_FFFF)
+        most
+    )
+}
+// ULF_WAKE_ALL.
+pub wake := (at: int, most: int) {
+    _ = calls.ask(
+        raw.imported("/usr/lib/libSystem.B.dylib", "__ulock_wake")
+        { most == 1 => 1, 0x101 }
+        at
+    )
+}
+
+pub to_read := 1
+pub to_write := 4
+pub watched := (file: int, what: int) -> int { file + bits.shl(what, 32) }
+// Whether one of these is ready within the time. False as well when a signal came. `poll` knows no
+// terminals here.
+pub await_files := (asked: &List(int), count: int, most: &Option(int)) -> Result(bool, io.Kind) {
+    var last := 0
+    for i in 0..count { last = numbers.max(last, descriptor(asked[i])) }
+    var reads := List.repeat(0, last / 64 + 1)
+    var writes := List.repeat(0, last / 64 + 1)
+    for i in 0..count {
+        file := descriptor(asked[i])
+        bit := bits.shl(1, file % 64)
+        if bits.shr(asked[i], 32) == to_read {
+            reads[file / 64] = bits.or(reads[file / 64], bit)
+        } else {
+            writes[file / 64] = bits.or(writes[file / 64], bit)
+        }
+    }
+    // Up to 100 days, and rounded up to a microsecond.
+    left := numbers.min(most.or(0), 100 * 24 * 3600 * time.second) + 999
+    timeout: Array(int, 2) = [left / time.second, (left % time.second) / 1000]
+    how := { most is Some(_) => raw.address(&timeout), 0 }
+    got := calls.done(calls.ask(
+        raw.imported("/usr/lib/libSystem.B.dylib", "select$DARWIN_EXTSN")
+        last + 1
+        pointers.address(&reads)
+        pointers.address(&writes)
+        0
+        how
+    ))
+    got == calls.interrupted => Ok(False)
+    Ok(calls.check(got)? > 0)
+}
+descriptor := (asked: int) -> int { bits.and(asked, 0xFFFF_FFFF) }
+// A queue of events, which can be read once one of them came.
+pub queue := () -> Result(Handle, io.Kind) {
+    out := Handle(
+        calls.check(calls.done(calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "kqueue"))))?
+    )
+    keep_here(out.number)?
+    Ok(out)
+}
+// Tells a queue about `of`: which kind of event, what to do with it, and what about it.
+pub tell := (queue: int, of: int, kind: int, does: int, about: int) -> Result((), io.Kind) {
+    event: Array(int, 4) = [
+        of
+        bits.or(bits.or(bits.and(kind, 0xFFFF), bits.shl(does, 16)), bits.shl(about, 32))
+        0
+        0
+    ]
+    calls.check_unit(calls.done(calls.ask(
+        raw.imported("/usr/lib/libSystem.B.dylib", "kevent")
+        queue
+        raw.address(&event)
+        1
+    )))
+}
+// A file that can be read once it is rung, or from the start. EVFILT_USER, EV_ADD and NOTE_TRIGGER.
+pub bell := (rung: bool) -> Result(int, io.Kind) {
+    var out := queue()?
+    tell(out.number, 1, -10, 1, 0)?
+    if rung { ring(out.number) }
+    // It is the caller who closes it.
+    Ok(replace(&var out.number, -1))
+}
+pub ring := (file: int) { _ = tell(file, 1, -10, 0, 0x100_0000) }

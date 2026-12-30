@@ -51,7 +51,7 @@ A panic while compiling refuses the program, and says which calls led there. So 
 
 Something that never ends is refused too, and so is what needs 256 MB of memory or 64 MB of calls. A panic keeps its own code. The first two limits are [settings](packages.md#settings).
 
-A value that takes long is worked out by the machine code of its functions, in a process that Linux lets do nothing but compute. The answer is the same either way.
+A value that takes long is worked out by the machine code of its functions, in a process that Linux lets do nothing but compute. It needs no more memory than the compiler allows, or gives no answer, and one that can come to a `raw` of the program is never worked out that way. The answer is the same either way.
 
 Only what the program needs is worked out: an unused value of a file is left out.
 

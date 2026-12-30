@@ -1,0 +1,153 @@
+pub(std)
+
+use std.io
+use std.numbers
+use std.os
+use std.pointers
+use std.tasks.blocks
+use std.tasks.chain
+use std.tasks.lock
+use std.tasks.order
+
+// Waiting for the world. In a task it ends when its group is stopped.
+
+// What the threads of a group agree on, under its `lock`. `file` can be read once it is `stopped`,
+// and is 0 until somebody waits for one. Each thread calls `work` with `state`. It is under
+// `outer`, by its `link`, and `under` are those under it. It has at most `most` threads, of which
+// there are `inside`, and `idle` of them wait. Somebody is `taking` an item, there are no more
+// (`ended`), or the loop was `left`. `asking` are its threads that wait for a shared value to
+// change. `schedule` is the one of a test that says which of its tasks goes on, or 0. `results` are
+// there that the loop did not take yet, and `room` and `news` are the bells for both sides.
+pub Group := (
+    lock: int
+    stopped: int
+    file: int
+    work: int
+    state: int
+    outer: int
+    under: int
+    link: chain.Link
+    most: int
+    inside: int
+    idle: int
+    taking: int
+    ended: int
+    left: int
+    results: int
+    room: int
+    news: int
+    asking: int
+    schedule: int
+)
+pub at := (group: int) -> &var Group { raw.point(group) }
+// The one that this thread works for, or 0.
+current := () -> int { blocks.mine().group }
+
+pub is_task := () -> bool { raw.threaded() and current() != 0 }
+pub is_stopped := () -> bool { is_task() and lock.look(raw.address(&at(current()).stopped)) != 0 }
+// Whether the file is ready before this moment. After it nothing is, unless `late` asks how it is
+// now.
+pub ready := (
+    file: int
+    what: int
+    until: &Option(int)
+    late: bool = False
+) -> Result(bool, io.Kind) {
+    if is_stopped() { return Err(io.Stopped) }
+    asked := [os.watched(file, what), 0]
+    var count := 1
+    if is_task() {
+        raw.put(pointers.address(&asked) + 8, os.watched(stop_file(current())?, os.to_read))
+        count = 2
+    }
+    while True {
+        left := until is {
+            Some(moment) => Some(numbers.max(moment - os.clock(True), 0))
+            None => None
+        }
+        if left == Some(0) and not late { return Ok(False) }
+        is_there := os.await_files(&asked, count, &left)?
+        if is_stopped() { return Err(io.Stopped) }
+        if is_there { return Ok(True) }
+        // Otherwise a signal came, and it waits for what is left.
+        if left == Some(0) { return Ok(False) }
+    }
+}
+// Made by the first who waits for a file, since many groups never do.
+stop_file := (of: int) -> Result(int, io.Kind) {
+    lock.take(raw.address(&at(of).lock))
+    kept := at(of).file
+    made := { kept == 0 => os.bell(at(of).stopped != 0), Ok(kept) }
+    if made is Ok(file) { at(of).file = file }
+    lock.give(raw.address(&at(of).lock))
+    made
+}
+// Ends every wait of a group. Its lock is held.
+pub stop := (of: int) {
+    _ = lock.swap(raw.address(&at(of).stopped), 1)
+    order.wake(raw.address(&at(of).stopped), lock.all)
+    if at(of).file != 0 { os.ring(at(of).file) }
+    for thread in chain.each(raw.address(&at(of).asking)) { ring(thread) }
+}
+// Wakes a thread that waits for its own bell.
+pub ring := (thread: int) {
+    bell := raw.address(&blocks.of(thread).bell)
+    _ = raw.fetch_add(bell, 1)
+    order.wake(bell, 1)
+}
+// A thread that waits for a shared value is woken when its group is stopped.
+pub join := (thread: int) {
+    if not is_task() { return }
+    group := at(current())
+    lock.take(raw.address(&group.lock))
+    chain.push(raw.address(&group.asking), raw.address(&blocks.of(thread).halt), thread)
+    lock.give(raw.address(&group.lock))
+}
+pub part := (thread: int) {
+    if not is_task() { return }
+    group := at(current())
+    lock.take(raw.address(&group.lock))
+    chain.remove(raw.address(&blocks.of(thread).halt))
+    lock.give(raw.address(&group.lock))
+}
+pub close := (of: int) { if at(of).file != 0 { os.close(at(of).file) } }
+pub sleep := (nanoseconds: int) -> Result((), io.Kind) {
+    if is_stopped() { return Err(io.Stopped) }
+    if nanoseconds <= 0 { return Ok(()) }
+    if not is_task() { os.sleep(nanoseconds), return Ok(()) }
+    began := os.clock(True)
+    while True {
+        left := nanoseconds - (os.clock(True) - began)
+        if left <= 0 { return Ok(()) }
+        lock.wait_for(raw.address(&at(current()).stopped), 0, left)
+        if is_stopped() { return Err(io.Stopped) }
+    }
+}
+// The same by the clock of a schedule, which this thread is in.
+pub pass := (nanoseconds: int) -> Result((), io.Kind) {
+    until := order.clock() + nanoseconds
+    word := { is_task() => raw.address(&at(current()).stopped), raw.address(&blocks.mine().bell) }
+    now := { is_task() => 0, lock.look(word) }
+    while True {
+        if is_stopped() { return Err(io.Stopped) }
+        left := until - order.clock()
+        if left <= 0 { return Ok(()) }
+        order.wait(word, now, left)
+    }
+}
+// Several tasks can read here, and only one gets what is there.
+pub read_input := (out: &var List(u8), file: int, most: int) -> Result(int, io.Kind) {
+    if raw.threaded() {
+        while True {
+            _ = ready(file, os.to_read, &None)?
+            input := raw.address(&blocks.program().input)
+            lock.take(input)
+            // Somebody else can have taken it.
+            is_there := os.await_files(&[os.watched(file, os.to_read)], 1, &Some(0)) == Ok(True)
+            got := { is_there => os.read(out, file, most), Ok(0) }
+            lock.give(input)
+            if is_there { return got }
+        }
+    }
+    os.read(out, file, most)
+}

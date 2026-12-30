@@ -1,0 +1,149 @@
+pub(std.crypto)
+
+use std.crypto.curve.field
+use std.crypto.curve.scalar
+use std.crypto.secrets
+
+// Points of edwards25519, RFC 8032: -x^2 + y^2 = 1 + d x^2 y^2. The formulas hold for all of them,
+// so nothing asks which ones it adds.
+
+factor := (-field.Field.of(0x1DB41)) * field.Field.of(0x1DB42).inverse()
+twice := factor + factor
+// A root of -1: 2 to the power of (2^255 - 20) / 4.
+turn := { two := field.Field.of(2), two.root().square() * two }
+none := field.Field.of(0)
+one := field.Field.of(1)
+
+// (x / z, y / z), and t is x y / z.
+pub Point := priv (x: field.Field, y: field.Field, z: field.Field, t: field.Field) {
+    pub neutral := () -> Point { Point(none, one, one, none) }
+    // None for bytes that are no point, or not the only ones for it.
+    pub from := (bytes: &List(u8)) -> Option(Point) {
+        y := field.Field.from(bytes, 0)
+        odd := bytes[31] >= 128
+        var plain := bytes.copy()
+        plain[31] = bits.and(plain[31], 127)
+        if y.bytes() != plain { return None }
+        // x^2 = u / v, and a root of that is u v^3 (u v^7)^((p - 5) / 8), or it times a root of -1.
+        square := y.square()
+        (u, v) := (square - one, square * factor + one)
+        cube := v.square() * v
+        var x := u * cube * (u * cube.square() * v).root()
+        got := v * x.square()
+        if not got.is_same(&u) {
+            if not got.is_same(&-u) { return None }
+            x = x * turn
+        }
+        if x.is_zero() and odd { return None }
+        if (bits.and(x.bytes()[0], 1) == 1) != odd { x = -x }
+        Some(Point(x, y, one, x * y))
+    }
+    pub bytes := (&self) -> List(u8) {
+        below := self.z.inverse()
+        var out := (self.y * below).bytes()
+        x := (self.x * below).bytes()
+        out[31] = bits.or(out[31], bits.shl(bits.and(x[0], 1), 7))
+        out
+    }
+    // The same point as X25519 writes it, on the curve of Montgomery: (1 + y) / (1 - y).
+    pub montgomery := (&self) -> List(u8) {
+        ((self.z + self.y) * (self.z - self.y).inverse()).bytes()
+    }
+    pub + := (&self, other: &Ready) -> Point {
+        a := (self.y - self.x) * other.less
+        b := (self.y + self.x) * other.more
+        c := self.t * other.t
+        d := self.z * other.z
+        (e, f, g, h) := (b - a, d - c, d + c, b + a)
+        Point(e * f, g * h, f * g, e * h)
+    }
+    pub plus := (&self, other: &Point) -> Point { self + other.ready() }
+    pub doubled := (&self, times: int) -> Point {
+        var out := Point(self.x, self.y, self.z, self.t)
+        for _ in 0..times {
+            (a, b, c) := (out.x.square(), out.y.square(), out.z.square())
+            e := (out.x + out.y).square() - a - b
+            g := b - a
+            f := g - c - c
+            h := -a - b
+            out = Point(e * f, g * h, f * g, e * h)
+        }
+        out
+    }
+    pub - := (&self) -> Point { Point(-self.x, self.y, self.z, -self.t) }
+    // Whether eight times it is nothing: such a point is no key.
+    pub is_small := (&self) -> bool { all := self.doubled(3), all.x.is_zero() }
+    ready := (&self) -> Ready {
+        Ready(self.y + self.x, self.y - self.x, self.z + self.z, self.t * twice)
+    }
+    // Itself, twice itself and so on, up to eight times.
+    row := (&self) -> Array(Ready, 8) {
+        one := self.ready()
+        var out: Array(Ready, 8) = Array.repeat(one)
+        var sum := Point(self.x, self.y, self.z, self.t)
+        for i in 1..8 { sum = sum + one, out[i] = sum.ready() }
+        out
+    }
+    // So many times. How long that takes tells the number, so it may be no secret.
+    pub times := (&self, digits: &scalar.Digits) -> Point {
+        row := self.row()
+        var out := Point.neutral()
+        for back in 0..64 {
+            out = out.doubled(4)
+            digit := digits.at[63 - back]
+            if digit > 0 { out = out + row[digit - 1] }
+            if digit < 0 { out = out + row[-digit - 1].turned() }
+        }
+        out
+    }
+    // The point that all keys count from, so many times. The number can be a secret.
+    pub base := (digits: &scalar.Digits) -> Point {
+        var out := Point.neutral()
+        for back in 0..8 {
+            if back > 0 { out = out.doubled(4) }
+            for i in 0..8 { out = out + picked(i * 8, digits.at[i * 8 + 7 - back]) }
+        }
+        out
+    }
+    pub wipe! := (&var self) {
+        self.x.wipe!()
+        self.y.wipe!()
+        self.z.wipe!()
+        self.t.wipe!()
+    }
+}
+// What adding asks of a point: y + x, y - x, 2 z and 2 d t.
+pub Ready := (more: field.Field, less: field.Field, z: field.Field, t: field.Field) {
+    pub turned := (&self) -> Ready { Ready(self.less, self.more, self.z, -self.t) }
+}
+// Eight rows of the table: 16^8 times the row before.
+table := {
+    y := field.Field.of(4) * field.Field.of(5).inverse()
+    var at := Point.from(&y.bytes()) is { Some(it) => it, None => panic("no base point") }
+    var out: List(Ready) = []
+    for i in 0..8 {
+        if i > 0 { at = at.doubled(32) }
+        for one in at.row() { out.push!(one) }
+    }
+    out
+}
+// The point for a digit from -8 to 8, out of eight that begin at `from`. It reads all of them.
+picked := (from: int, digit: int) -> Ready {
+    below := 0 -% secrets.opaque(bits.shr(u64.truncate(digit), 63))
+    size := bits.xor(u64.truncate(digit), below) -% below
+    var out := Ready(one, one, one + one, none)
+    for i in 0..8 {
+        apart := bits.xor(size, u64(i + 1))
+        mask := 0 -% secrets.opaque(bits.shr(apart -% 1, 63))
+        out = chosen(&out, &table[from + i], mask)
+    }
+    chosen(&out, &out.turned(), below)
+}
+chosen := (a: &Ready, b: &Ready, mask: u64) -> Ready {
+    Ready(
+        a.more.or_else(&b.more, mask)
+        a.less.or_else(&b.less, mask)
+        a.z.or_else(&b.z, mask)
+        a.t.or_else(&b.t, mask)
+    )
+}

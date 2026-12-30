@@ -1,0 +1,166 @@
+pub(std.crypto)
+
+use std.crypto.hmac
+use std.crypto.secrets
+use std.crypto.sha2
+use std.crypto.sha3
+
+// The hashes of SLH-DSA, FIPS 205: each is for one place in the trees of one key.
+
+// `n` is the size of a hash. There are `layers` trees of `height` on top of each other, and below
+// them `few` trees of `depth` that sign the message itself.
+pub Set := (shake: bool, n: int, layers: int, height: int, depth: int, few: int) {
+    // The hashes of a signature: one that is random, those of the small trees, and of the others.
+    pub len := (&self) -> int {
+        self.n * (1 + self.few * (1 + self.depth) + self.layers * (self.chains() + self.height))
+    }
+    pub chains := (&self) -> int { 2 * self.n + 3 }
+    // The bits that say which tree, above those that say which leaf of it.
+    pub above := (&self) -> int { (self.layers - 1) * self.height }
+    // Bytes that choose the leaves of the small trees, the tree and the leaf in it.
+    pub parts := (&self) -> (int, int, int) {
+        ((self.few * self.depth + 7) / 8, (self.above() + 7) / 8, (self.height + 7) / 8)
+    }
+}
+pub Role := Chain | Ends | Node | Leaf | Roots | ChainSecret | LeafSecret {
+    pub number := (&self) -> u8 {
+        self is {
+            Chain => 0
+            Ends => 1
+            Node => 2
+            Leaf => 3
+            Roots => 4
+            ChainSecret => 5
+            LeafSecret => 6
+        }
+    }
+}
+// Where in the trees: which leaf, then two numbers that depend on the role.
+pub Place := (layer: int, tree: u64, leaf: int) {
+    pub written := (&self, role: Role, one: int, two: int, short: bool) -> List(u8) {
+        var out: List(u8) = []
+        if short {
+            out.push!(u8(self.layer))
+        } else {
+            big(&var out, u64(self.layer), 4)
+            big(&var out, 0, 4)
+        }
+        big(&var out, self.tree, 8)
+        if short { out.push!(role.number()) } else { big(&var out, u64(role.number()), 4) }
+        big(&var out, u64(self.leaf), 4)
+        big(&var out, u64(one), 4)
+        big(&var out, u64(two), 4)
+        out
+    }
+}
+big := (out: &var List(u8), n: u64, count: int) {
+    for i in 0..count { out.push!(u8.truncate(bits.shr(n, (count - 1 - i) * 8))) }
+}
+// The seed is in all of them already.
+pub Hashes := (
+    set: Set
+    seed: List(u8)
+    priv sponge: sha3.Shake256
+    priv short: sha2.Sha256
+    priv long: sha2.Sha512
+) {
+    pub new := (set: Set, seed: List(u8)) -> Hashes {
+        var sponge := sha3.Shake256.new()
+        sponge.push!(&seed)
+        var short := sha2.Sha256.new()
+        short.push!(&filled(&seed, 64))
+        var long := sha2.Sha512.new()
+        long.push!(&filled(&seed, 128))
+        Hashes(set, seed, sponge, short, long)
+    }
+    pub of := (&self, place: &Place, role: Role, one: int, two: int, bytes: &List(u8)) -> List(u8) {
+        written := place.written(role, one, two, not self.set.shake)
+        if self.set.shake {
+            var sum := self.sponge.copy()
+            sum.push!(&written)
+            sum.push!(bytes)
+            out := sum.finish(self.set.n)
+            sum.wipe!()
+            return out
+        }
+        // More than one hash at once is what the longer sizes take SHA-512 for.
+        if self.set.n == 16 or bytes.len() == self.set.n {
+            var sum := self.short.copy()
+            sum.push!(&written)
+            sum.push!(bytes)
+            out := sum.finish()
+            sum.wipe!()
+            return cut(out.bytes.list(), self.set.n)
+        }
+        var sum := self.long.copy()
+        sum.push!(&written)
+        sum.push!(bytes)
+        out := sum.finish()
+        sum.wipe!()
+        cut(out.bytes.list(), self.set.n)
+    }
+    // The number that makes one signature differ from the next.
+    pub mixed := (&self, key: &List(u8), drawn: &List(u8), message: &List(u8)) -> List(u8) {
+        if self.set.shake {
+            var sum := sha3.Shake256.new()
+            for part in [key, drawn, message] { sum.push!(part) }
+            out := sum.finish(self.set.n)
+            sum.wipe!()
+            return out
+        }
+        if self.set.n == 16 {
+            var sum := hmac.Hasher.new(sha2.Sha256.new, key)
+            sum.push!(drawn)
+            sum.push!(message)
+            return cut(sum.finish().bytes.list(), self.set.n)
+        }
+        var sum := hmac.Hasher.new(sha2.Sha512.new, key)
+        sum.push!(drawn)
+        sum.push!(message)
+        cut(sum.finish().bytes.list(), self.set.n)
+    }
+    // The bytes that choose the leaves.
+    pub chosen := (&self, mixed: &List(u8), root: &List(u8), message: &List(u8)) -> List(u8) {
+        (a, b, c) := self.set.parts()
+        size := a + b + c
+        if self.set.shake {
+            var sum := sha3.Shake256.new()
+            for part in [mixed, &self.seed, root, message] { sum.push!(part) }
+            return sum.finish(size)
+        }
+        var start := mixed.copy()
+        start.extend!(&self.seed)
+        var out: List(u8) = []
+        if self.set.n == 16 {
+            var sum := sha2.Sha256.new()
+            for part in [mixed, &self.seed, root, message] { sum.push!(part) }
+            start.extend!(&sum.finish().bytes.list())
+        } else {
+            var sum := sha2.Sha512.new()
+            for part in [mixed, &self.seed, root, message] { sum.push!(part) }
+            start.extend!(&sum.finish().bytes.list())
+        }
+        // MGF1, RFC 8017.
+        var number := 0
+        while out.len() < size {
+            var one := start.copy()
+            big(&var one, u64(number), 4)
+            out.extend!(&{
+                self.set.n == 16 => sha2.sha256(&one).bytes.list()
+                sha2.sha512(&one).bytes.list()
+            })
+            number += 1
+        }
+        cut(out, size)
+    }
+}
+filled := (seed: &List(u8), size: int) -> List(u8) {
+    var out := seed.copy()
+    while out.len() < size { out.push!(0) }
+    out
+}
+cut := (bytes: List(u8), size: int) -> List(u8) {
+    var out := bytes
+    out.truncate!(size)
+    out
+}

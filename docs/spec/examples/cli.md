@@ -14,13 +14,13 @@ Config := (
     @cli.Env("TIMES")
     times: u8 = 1
 )
-_read := (words: List(str)) -> Result(Config, cli.Stop) { cli.parse(words, name = "greet") }
+read_words := (words: List(str)) -> Result(Config, cli.Stop) { cli.parse(words, name = "greet") }
 
 // In a program: `config: Config = cli.args(&sys)`.
 test "a command line" {
-    _read(["ann", "bob", "-l", "--times", "2"]) == Ok(Config(["ann", "bob"], True, 2))
-    _read(["--help"]) is Err(stop) and stop is cli.Shown(_) and stop.str().has("Greets people.")
-    _read(["--laud"]) is Err(cli.Wrong(text)) and text.has("--loud")
+    read_words(["ann", "bob", "-l", "--times", "2"]) == Ok(Config(["ann", "bob"], True, 2))
+    read_words(["--help"]) is Err(stop) and stop is cli.Shown(_) and stop.str().has("Greets people.")
+    read_words(["--laud"]) is Err(cli.Wrong(text)) and text.has("--loud")
 }
 test "from the environment" {
     config: Result(Config, cli.Stop) = cli.parse(["ann"], env = (name) { { name == "TIMES" => Some("3"), None } })
@@ -38,14 +38,14 @@ test "commands" {
     read(["show", "--all", "--last", "3"]) is Err(cli.Wrong(_))
 }
 test "a type of its own" {
-    read: Result(_Sized, cli.Stop) = cli.parse(["--size", "2x3"])
-    read == Ok(_Sized(_Size(2, 3)))
+    read: Result(Sized, cli.Stop) = cli.parse(["--size", "2x3"])
+    read == Ok(Sized(Size(2, 3)))
 }
-_Sized := (size: _Size)
-_Size := (width: int, height: int) {
-    parse := (text: &str) -> Result(_Size, str) {
+Sized := (size: Size)
+Size := (width: int, height: int) {
+    parse := (text: &str) -> Result(Size, str) {
         Some((width, height)) := text.cut("x") else => Err("expected WIDTHxHEIGHT")
-        Ok(_Size(int.parse(width).ok_or("no width")?, int.parse(height).ok_or("no height")?))
+        Ok(Size(int.parse(width).ok_or("no width")?, int.parse(height).ok_or("no height")?))
     }
 }
 test "completion in a shell" {

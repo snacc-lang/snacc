@@ -1,0 +1,183 @@
+pub(std)
+
+use std.io
+use std.lists
+use std.os
+use std.os.calls
+use std.pointers
+use std.time
+
+// Sockets of macOS.
+
+sol_socket := 0xFFFF
+reuseaddr := 4
+sndtimeo := 0x1005
+rcvtimeo := 0x1006
+so_error := 0x1007
+tcp := 6
+at_once := 1
+// MSG_DONTWAIT.
+
+pub sockaddr := (address: &List(u8), port: int) -> List(u8) {
+    is_short := address.len() == 4
+    var out := [
+        { is_short => u8(16), 28 }
+        { is_short => u8(2), 30 }
+        u8.truncate(port / 256)
+        u8.truncate(port)
+    ]
+    if not is_short { out.extend!(&[0, 0, 0, 0]) }
+    out.extend!(address)
+    // Zero padding.
+    while out.len() < int(out[0]) { out.push!(0) }
+    out
+}
+pub open_socket := (address: &List(u8), streams: bool) -> Result(os.Handle, io.Kind) {
+    family := { address.len() == 4 => 2, 30 }
+    out := os.Handle(
+        calls.check(calls.done(calls.ask(
+            raw.imported("/usr/lib/libSystem.B.dylib", "socket")
+            family
+            { streams => 1, 2 }
+        )))?
+    )
+    os.keep_here(out.number)?
+    Ok(out)
+}
+// Whether it is connected already. Else the socket can be written to once it is known.
+pub start_connect := (socket: &os.Handle, to: &List(u8)) -> Result(bool, io.Kind) {
+    got := calls.done(calls.ask(
+        raw.imported("/usr/lib/libSystem.B.dylib", "connect")
+        socket.number
+        pointers.address(to)
+        to.len()
+    ))
+    // EINPROGRESS.
+    got == -36 => Ok(False)
+    calls.check_unit(got)?
+    Ok(True)
+}
+// Why it is not connected, once that is known.
+pub connected := (socket: &os.Handle) -> Result((), io.Kind) {
+    failed := option(socket, so_error, 1)?[0]
+    failed == 0 => Ok(())
+    Err(calls.kind(failed))
+}
+pub listen := (socket: &os.Handle, to: &List(u8)) -> Result((), io.Kind) {
+    set(socket, sol_socket, reuseaddr, &[1])?
+    calls.check_unit(calls.done(calls.ask(
+        raw.imported("/usr/lib/libSystem.B.dylib", "bind")
+        socket.number
+        pointers.address(to)
+        to.len()
+    )))?
+    calls.check_unit(calls.done(
+        calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "listen"), socket.number, 128)
+    ))
+}
+// None when nobody is there any more.
+pub accept_now := (socket: &os.Handle) -> Result(Option(os.Handle), io.Kind) {
+    got := calls.unless_waits(
+        calls.done(calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "accept"), socket.number))
+    )?
+    got is None => Ok(None)
+    out := os.Handle(got.or(-1))
+    os.keep_here(out.number)?
+    Ok(Some(out))
+}
+pub port_of := (socket: &os.Handle) -> Result(int, io.Kind) {
+    Ok(named(raw.imported("/usr/lib/libSystem.B.dylib", "getsockname"), socket)?.port)
+}
+pub peer_of := (socket: &os.Handle) -> Result((bytes: List(u8), port: int), io.Kind) {
+    named(raw.imported("/usr/lib/libSystem.B.dylib", "getpeername"), socket)
+}
+named := (function: int, socket: &os.Handle) -> Result((bytes: List(u8), port: int), io.Kind) {
+    room := sockaddr(&List.repeat(u8(0), 16), 0)
+    size := [room.len()]
+    calls.check_unit(calls.done(
+        calls.ask(function, socket.number, pointers.address(&room), pointers.address(&size))
+    ))?
+    bytes := { room[1] == 2 => room.slice(4, 8), room.slice(8, 24) }
+    Ok((bytes = bytes, port = int(room[2]) * 256 + int(room[3])))
+}
+// None waits forever.
+pub set_patience := (socket: &os.Handle, writes: bool, most: &Option(int)) -> Result((), io.Kind) {
+    // The system takes 0 as forever, so the minimum is a microsecond.
+    timeout := most is {
+        None => [0, 0]
+        Some(n) and n < 1000 => [0, 1]
+        Some(n) => [n / time.second, (n % time.second) / time.microsecond]
+    }
+    set(socket, sol_socket, { writes => sndtimeo, rcvtimeo }, &timeout)
+}
+pub patience := (socket: &os.Handle, writes: bool) -> Result(Option(int), io.Kind) {
+    found := option(socket, { writes => sndtimeo, rcvtimeo }, 2)?
+    most := found[0] * time.second + bits.and(found[1], 0xFFFF_FFFF) * time.microsecond
+    Ok({ most == 0 => None, Some(most) })
+}
+pub set_nodelay := (socket: &os.Handle) -> Result((), io.Kind) { set(socket, tcp, at_once, &[1]) }
+set := (socket: &os.Handle, of: int, what: int, to: &List(int)) -> Result((), io.Kind) {
+    got := calls.done(calls.ask(
+        raw.imported("/usr/lib/libSystem.B.dylib", "setsockopt")
+        socket.number
+        of
+        what
+        pointers.address(to)
+        to.len() * 8
+    ))
+    // EINVAL: the other side is gone, which the next read or write tells.
+    got == -22 => Ok(())
+    calls.check_unit(got)
+}
+option := (socket: &os.Handle, what: int, words: int) -> Result(List(int), io.Kind) {
+    out := List.repeat(0, words)
+    size := [words * 8]
+    calls.check_unit(calls.done(calls.ask(
+        raw.imported("/usr/lib/libSystem.B.dylib", "getsockopt")
+        socket.number
+        sol_socket
+        what
+        pointers.address(&out)
+        pointers.address(&size)
+    )))?
+    Ok(out)
+}
+took := (socket: &os.Handle, at: int, size: int) -> int {
+    calls.long(calls.ask(
+        raw.imported("/usr/lib/libSystem.B.dylib", "recvfrom")
+        socket.number
+        at
+        size
+        0
+    ))
+}
+gave := (socket: &os.Handle, at: int, size: int) -> int {
+    calls.long(calls.ask(
+        raw.imported("/usr/lib/libSystem.B.dylib", "sendto")
+        socket.number
+        at
+        size
+        0
+    ))
+}
+// `sendto` waits for room whatever its flags say, and nothing could stop a task in there. So no
+// socket ever waits in a call here: all four give None, and the caller waits.
+pub settle := (_socket: &os.Handle) -> Result((), io.Kind) { Ok(()) }
+pub receive := (socket: &os.Handle, at: int, size: int) -> Result(Option(int), io.Kind) {
+    receive_now(socket, at, size)
+}
+pub send := (socket: &os.Handle, at: int, size: int) -> Result(Option(int), io.Kind) {
+    send_now(socket, at, size)
+}
+pub receive_now := (socket: &os.Handle, at: int, size: int) -> Result(Option(int), io.Kind) {
+    calls.unless_waits(took(socket, at, size))
+}
+pub send_now := (socket: &os.Handle, at: int, size: int) -> Result(Option(int), io.Kind) {
+    calls.unless_waits(gave(socket, at, size))
+}
+// Nothing more is sent.
+pub finish := (socket: &os.Handle) -> Result((), io.Kind) {
+    calls.check_unit(calls.done(
+        calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "shutdown"), socket.number, 1)
+    ))
+}

@@ -1,0 +1,260 @@
+pub(std)
+
+use std.io
+use std.os.syscalls
+use std.pointers
+use std.time
+
+// Memory, threads, streams and time of Linux.
+
+pub arch := syscalls.arch
+pub system := "linux"
+
+tcgets := 0x5401
+window := 0x5413
+// O_CLOEXEC.
+pub closed_in_children := 0x80000
+chunk := 64 * 1024
+
+// Owned fd.
+pub Handle := (number: int) { pub drop! := (&var self) { _ = ask(syscalls.close, self.number) } }
+pub ask := (
+    call: int
+    a: int = 0
+    b: int = 0
+    c: int = 0
+    d: int = 0
+    e: int = 0
+    f: int = 0
+) -> int {
+    raw.system(call, a, b, c, d, e, f)
+}
+pub check := (number: int) -> Result(int, io.Kind) { number < 0 => Err(kind(-number)), Ok(number) }
+pub check_unit := (number: int) -> Result((), io.Kind) { number < 0 => Err(kind(-number)), Ok(()) }
+pub kind := (number: int) -> io.Kind {
+    number is {
+        1 | 13 => io.Denied
+        2 => io.NotFound
+        11 | 110 | 115 => io.TimedOut
+        8 => io.NotExec
+        16 | 26 | 98 => io.Busy
+        17 => io.Exists
+        18 => io.Outside
+        20 => io.NotDir
+        21 => io.IsDir
+        22 | 36 => io.BadPath
+        28 | 122 => io.Full
+        32 | 103 | 104 | 107 => io.Closed
+        38 | 95 => io.Unsupported
+        39 => io.NotEmpty
+        99 | 101 | 113 => io.Unreachable
+        111 => io.Refused
+        _ => io.Other(number)
+    }
+}
+pub map := (size: int) -> int { ask(syscalls.mmap, 0, size, 3, 34, -1) }
+// Negative on failure.
+pub remap := (at: int, old: int, size: int) -> int { ask(syscalls.mremap, at, old, size, 1) }
+pub unmap := (at: int, size: int) { _ = ask(syscalls.munmap, at, size) }
+// MADV_HUGEPAGE. Fails harmlessly without them.
+pub want_huge := (at: int, size: int) { _ = ask(syscalls.madvise, at, size, 14) }
+sigpipe := 13
+// SIGPIPE.
+pub ignore_sigpipe := (yes: bool) {
+    how: Array(int, 4) = [{ yes => 1, 0 }, 0, 0, 0]
+    _ = ask(syscalls.sigaction, sigpipe, raw.address(&how), 0, 8)
+}
+// Opens `/dev/null` for each closed standard stream, so that no other file gets its number.
+pub open_streams := () {
+    asked: Array(int, 3) = [0, 1, 2]
+    now: Array(int, 2) = [0, 0]
+    _ = ask(syscalls.ppoll, raw.address(&asked), 3, raw.address(&now))
+    for one in &asked {
+        nothing: Array(int, 2) = [0x6C75_6E2F_7665_642F, 'l']
+        // POLLNVAL. The new file gets the lowest free number, which is this one.
+        if bits.shr(one, 48) == 32 { _ = ask(syscalls.openat, 0, raw.address(&nothing), 2) }
+    }
+}
+// How many bytes of addresses a program may have at most.
+pub space := () -> int {
+    all: Array(int, 2) = Array.repeat(0)
+    if ask(syscalls.prlimit64, 0, 9, 0, raw.address(&all)) < 0 or all[0] < 0 {
+        return 0x7FFFFFFFFFFFFFFF
+    }
+    all[0]
+}
+// How many CPUs this process may use.
+pub cpus := () -> int {
+    set: Array(int, 128) = Array.repeat(0)
+    size := ask(syscalls.getaffinity, 0, 1024, raw.address(&set))
+    var count := 0
+    for i in 0..size / 8 {
+        var left := set[i]
+        while left != 0 { left = bits.and(left, left -% 1), count += 1 }
+    }
+    count
+}
+pub exit_group := (code: int) { _ = ask(syscalls.exit_group, code) }
+pub clock := (steady: bool) -> int {
+    now := [0, 0]
+    _ = ask(syscalls.clock_gettime, { steady => 1, 0 }, pointers.address(&now))
+    now[0] * time.second + now[1]
+}
+pub sleep := (nanoseconds: int) {
+    // Remaining time is written back.
+    left := [nanoseconds / time.second, nanoseconds % time.second]
+    while ask(syscalls.nanosleep, pointers.address(&left), pointers.address(&left)) == -4 { }
+}
+pub random := (count: int) -> List(u8) {
+    var out: List(u8) = []
+    out.reserve!(count)
+    while out.len() < count {
+        got := ask(syscalls.getrandom, pointers.address(&out) + out.len(), count - out.len())
+        if got > 0 {
+            raw.put(raw.address(&out) + 8, out.len() + got)
+        } else if got != -4 {
+            panic("the system gives no random bytes: {-got}")
+        }
+    }
+    out
+}
+
+pub write := (file: int, from: int, size: int) -> Result((), io.Kind) {
+    var done := 0
+    while done < size {
+        got := check(ask(syscalls.write, file, from + done, size - done))?
+        if got == 0 { return Err(io.Full) }
+        done += got
+    }
+    Ok(())
+}
+pub write_bytes := (file: int, bytes: &List(u8)) -> Result((), io.Kind) {
+    write(file, pointers.address(bytes), bytes.len())
+}
+pub write_str := (file: int, text: &str) -> Result((), io.Kind) {
+    write(file, raw.word(raw.address(text)), text.len())
+}
+// Append up to `max`; 0 at EOF.
+pub read := (out: &var List(u8), file: int, most: int) -> Result(int, io.Kind) {
+    out.reserve!(most)
+    size := out.len()
+    got := check(ask(syscalls.read, file, pointers.address(out) + size, most))?
+    raw.put(raw.address(out) + 8, size + got)
+    Ok(got)
+}
+pub read_all := (file: int) -> Result(List(u8), io.Kind) {
+    var out: List(u8) = []
+    // Room for the EOF probe.
+    while True {
+        left := raw.word(raw.address(&out) + 16) - out.len()
+        if read(&var out, file, { left > 0 => left, chunk })? == 0 { return Ok(out) }
+    }
+}
+pub len := (file: &Handle) -> Result(int, io.Kind) { check(ask(syscalls.lseek, file.number, 0, 2)) }
+pub rewind := (file: &Handle) -> Result((), io.Kind) {
+    check_unit(ask(syscalls.lseek, file.number))
+}
+pub is_tty := (file: int) -> bool {
+    room := [0, 0, 0, 0, 0, 0, 0, 0]
+    ask(syscalls.ioctl, file, tcgets, pointers.address(&room)) == 0
+}
+
+// The columns of a terminal, which are 0 when it does not know.
+pub width := (file: int) -> Option(int) {
+    room := [0]
+    if ask(syscalls.ioctl, file, window, pointers.address(&room)) != 0 { return None }
+    count := bits.and(bits.shr(room[0], 16), 0xFFFF)
+    { count > 0 => Some(count), None }
+}
+pub cwd := () -> Result(str, io.Kind) {
+    var room: List(u8) = []
+    room.reserve!(4096)
+    check_unit(ask(syscalls.getcwd, pointers.address(&room), 4096))?
+    Ok(pointers.str_at(pointers.address(&room)))
+}
+pub pipe := () -> Result((Handle, Handle), io.Kind) {
+    ends := [0]
+    check_unit(ask(syscalls.pipe2, pointers.address(&ends), closed_in_children))?
+    Ok((Handle(bits.and(ends[0], 0xFFFF_FFFF)), Handle(bits.shr(ends[0], 32))))
+}
+set_state := 4
+nonblocking := 2048
+pub append := 1024
+pub set_flags := (file: &Handle, flags: int) -> Result((), io.Kind) {
+    check_unit(ask(syscalls.fcntl, file.number, set_state, flags))
+}
+pub set_nonblocking := (file: &Handle, yes: bool) -> Result((), io.Kind) {
+    set_flags(file, { yes => nonblocking, 0 })
+}
+pub dup := (file: int, of: int) -> int { ask(syscalls.dup3, file, of) }
+// 128 + signal if killed.
+pub wait := (child: int) -> Result(int, io.Kind) { Ok(waited(child, 0)?.or(0)) }
+// None while it runs.
+pub poll := (child: int) -> Result(Option(int), io.Kind) { waited(child, 1) }
+waited := (child: int, how: int) -> Result(Option(int), io.Kind) {
+    status := [0]
+    while True {
+        got := ask(syscalls.wait4, child, pointers.address(&status), how)
+        got == -4 => continue
+        if check(got)? == 0 { return Ok(None) }
+        break
+    }
+    signal := bits.and(status[0], 127)
+    signal != 0 => Ok(Some(128 + signal))
+    Ok(Some(bits.and(bits.shr(status[0], 8), 255)))
+}
+
+// Sleeps while this word is `now`, until somebody wakes it.
+pub park := (at: int, now: int) {
+    _ = ask(syscalls.futex, at, futex_wait, bits.and(now, 0xFFFF_FFFF))
+}
+// The same for so many nanoseconds at most.
+pub park_for := (at: int, now: int, most: int) {
+    timeout := [most / time.second, most % time.second]
+    _ = ask(syscalls.futex, at, futex_wait, bits.and(now, 0xFFFF_FFFF), pointers.address(&timeout))
+}
+pub wake := (at: int, most: int) { _ = ask(syscalls.futex, at, futex_wake, most) }
+// FUTEX_PRIVATE_FLAG is in both.
+futex_wait := 128
+futex_wake := 129
+
+// What to wait for at a file: POLLIN and POLLOUT.
+pub to_read := 1
+pub to_write := 4
+pub watched := (file: int, what: int) -> int { file + bits.shl(what, 32) }
+// Whether one of these is ready within the time. False as well when a signal came.
+pub await_files := (asked: &List(int), count: int, most: &Option(int)) -> Result(bool, io.Kind) {
+    left := most.or(0)
+    timeout := [left / time.second, left % time.second]
+    got := ask(
+        syscalls.ppoll
+        pointers.address(asked)
+        count
+        { most is Some(_) => pointers.address(&timeout), 0 }
+        0
+    )
+    got == -4 => Ok(False)
+    Ok(check(got)? > 0)
+}
+// A file that can be read once it is rung, or from the start.
+pub bell := (rung: bool) -> Result(int, io.Kind) {
+    check(ask(syscalls.eventfd, { rung => 1, 0 }, closed_in_children))
+}
+pub ring := (file: int) { one := [1], _ = ask(syscalls.write, file, pointers.address(&one), 8) }
+pub close := (file: int) { _ = ask(syscalls.close, file) }
+// None when it would have to wait.
+pub read_now := (out: &var List(u8), file: &Handle, most: int) -> Result(Option(int), io.Kind) {
+    out.reserve!(most)
+    size := out.len()
+    got := unless_waits(ask(syscalls.read, file.number, pointers.address(out) + size, most))?
+    if got is Some(count) { raw.put(raw.address(out) + 8, size + count) }
+    Ok(got)
+}
+pub write_now := (file: &Handle, at: int, size: int) -> Result(Option(int), io.Kind) {
+    unless_waits(ask(syscalls.write, file.number, at, size))
+}
+// EAGAIN.
+pub unless_waits := (got: int) -> Result(Option(int), io.Kind) {
+    got == -11 => Ok(None)
+    Ok(Some(check(got)?))
+}

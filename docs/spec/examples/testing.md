@@ -9,12 +9,12 @@ use std.process
 use std.testing
 use std.time
 
-_greeting := (dir: &fs.Reader, env: &process.Env) -> Result(str, io.Error) { Ok("{fs.read_str(dir, "greeting.txt")?} {env.get("USER").or("you")}") }
+greeting := (dir: &fs.Reader, env: &process.Env) -> Result(str, io.Error) { Ok("{fs.read_str(dir, "greeting.txt")?} {env.get("USER").or("you")}") }
 
 test "files and variables" {
     dir := testing.dir([("greeting.txt", "hello")])
     env := testing.env([("USER", "ada")])
-    _greeting(&dir, &env)? == "hello ada"
+    greeting(&dir, &env)? == "hello ada"
     env.names() == ["USER"]
     dir.make_dir("a")?
     dir.write("a/b.txt", &"b".bytes())?

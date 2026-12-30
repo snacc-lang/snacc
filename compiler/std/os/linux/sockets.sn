@@ -1,0 +1,137 @@
+pub(std)
+
+use std.io
+use std.lists
+use std.os
+use std.os.syscalls
+use std.pointers
+use std.time
+
+// Sockets of Linux.
+
+cloexec := 0x80000
+nosignal := 0x4000
+sol_socket := 1
+reuseaddr := 2
+rcvtimeo := 20
+sndtimeo := 21
+tcp := 6
+at_once := 1
+so_error := 4
+// MSG_DONTWAIT.
+dontwait := 64
+
+pub sockaddr := (address: &List(u8), port: int) -> List(u8) {
+    var out := [{ address.len() == 4 => u8(2), 10 }, 0, u8.truncate(port / 256), u8.truncate(port)]
+    if address.len() == 16 { out.extend!(&[0, 0, 0, 0]) }
+    out.extend!(address)
+    // Zero padding.
+    while out.len() < 16 or (address.len() == 16 and out.len() < 28) { out.push!(0) }
+    out
+}
+pub open_socket := (address: &List(u8), streams: bool) -> Result(os.Handle, io.Kind) {
+    family := { address.len() == 4 => 2, 10 }
+    Ok(os.Handle(os.check(os.ask(syscalls.socket, family, { streams => 1, 2 } + cloexec, 0))?))
+}
+// Whether it is connected already. Else the socket can be written to once it is known.
+pub start_connect := (socket: &os.Handle, to: &List(u8)) -> Result(bool, io.Kind) {
+    got := os.ask(syscalls.connect, socket.number, pointers.address(to), to.len())
+    // EINPROGRESS.
+    got == -115 => Ok(False)
+    os.check_unit(got)?
+    Ok(True)
+}
+// Why it is not connected, once that is known.
+pub connected := (socket: &os.Handle) -> Result((), io.Kind) {
+    failed := option(socket, so_error, 1)?[0]
+    failed == 0 => Ok(())
+    Err(os.kind(failed))
+}
+pub listen := (socket: &os.Handle, to: &List(u8)) -> Result((), io.Kind) {
+    // SO_REUSEADDR.
+    set(socket, sol_socket, reuseaddr, &[1])?
+    os.check_unit(os.ask(syscalls.bind, socket.number, pointers.address(to), to.len()))?
+    os.check_unit(os.ask(syscalls.listen, socket.number, 128))
+}
+// None when nobody is there any more.
+pub accept_now := (socket: &os.Handle) -> Result(Option(os.Handle), io.Kind) {
+    os.unless_waits(os.ask(syscalls.accept4, socket.number, 0, 0, cloexec))? is Some(number) =>
+        Ok(Some(os.Handle(number)))
+    Ok(None)
+}
+pub port_of := (socket: &os.Handle) -> Result(int, io.Kind) {
+    Ok(named(syscalls.getsockname, socket)?.port)
+}
+pub peer_of := (socket: &os.Handle) -> Result((bytes: List(u8), port: int), io.Kind) {
+    named(syscalls.peer_name, socket)
+}
+named := (call: int, socket: &os.Handle) -> Result((bytes: List(u8), port: int), io.Kind) {
+    room := sockaddr(&List.repeat(u8(0), 16), 0)
+    size := [room.len()]
+    os.check_unit(
+        os.ask(call, socket.number, pointers.address(&room), pointers.address(&size))
+    )?
+    bytes := { room[0] == 2 => room.slice(4, 8), room.slice(8, 24) }
+    Ok((bytes = bytes, port = int(room[2]) * 256 + int(room[3])))
+}
+// None waits forever.
+pub set_patience := (socket: &os.Handle, writes: bool, most: &Option(int)) -> Result((), io.Kind) {
+    // The system takes 0 as forever, so the minimum is a microsecond.
+    timeout := most is {
+        None => [0, 0]
+        Some(n) and n < 1000 => [0, 1]
+        Some(n) => [n / time.second, (n % time.second) / time.microsecond]
+    }
+    set(socket, sol_socket, { writes => sndtimeo, rcvtimeo }, &timeout)
+}
+pub patience := (socket: &os.Handle, writes: bool) -> Result(Option(int), io.Kind) {
+    found := option(socket, { writes => sndtimeo, rcvtimeo }, 2)?
+    most := found[0] * time.second + found[1] * time.microsecond
+    Ok({ most == 0 => None, Some(most) })
+}
+pub set_nodelay := (socket: &os.Handle) -> Result((), io.Kind) { set(socket, tcp, at_once, &[1]) }
+set := (socket: &os.Handle, of: int, what: int, to: &List(int)) -> Result((), io.Kind) {
+    os.check_unit(
+        os.ask(syscalls.setsockopt, socket.number, of, what, pointers.address(to), to.len() * 8)
+    )
+}
+option := (socket: &os.Handle, what: int, words: int) -> Result(List(int), io.Kind) {
+    out := List.repeat(0, words)
+    size := [words * 8]
+    os.check_unit(os.ask(
+        syscalls.getsockopt
+        socket.number
+        sol_socket
+        what
+        pointers.address(&out)
+        pointers.address(&size)
+    ))?
+    Ok(out)
+}
+// EINTR. The kernel does not go on by itself where there is a timeout.
+interrupted := -4
+// How a socket stands once it is connected.
+pub settle := (socket: &os.Handle) -> Result((), io.Kind) { os.set_nonblocking(socket, False) }
+// These wait as long as the patience of the socket. None when a signal ended that: the system would
+// begin it again, so the caller waits for what is left of it.
+pub receive := (socket: &os.Handle, at: int, size: int) -> Result(Option(int), io.Kind) {
+    unless_signal(os.ask(syscalls.recvfrom, socket.number, at, size, 0))
+}
+pub send := (socket: &os.Handle, at: int, size: int) -> Result(Option(int), io.Kind) {
+    unless_signal(os.ask(syscalls.sendto, socket.number, at, size, nosignal))
+}
+unless_signal := (got: int) -> Result(Option(int), io.Kind) {
+    if got == interrupted { return Ok(None) }
+    Ok(Some(os.check(got)?))
+}
+// The others give None where they would wait.
+pub receive_now := (socket: &os.Handle, at: int, size: int) -> Result(Option(int), io.Kind) {
+    os.unless_waits(os.ask(syscalls.recvfrom, socket.number, at, size, dontwait))
+}
+pub send_now := (socket: &os.Handle, at: int, size: int) -> Result(Option(int), io.Kind) {
+    os.unless_waits(os.ask(syscalls.sendto, socket.number, at, size, nosignal + dontwait))
+}
+// Nothing more is sent.
+pub finish := (socket: &os.Handle) -> Result((), io.Kind) {
+    os.check_unit(os.ask(syscalls.shutdown, socket.number, 1))
+}

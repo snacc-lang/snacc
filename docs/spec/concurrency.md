@@ -49,10 +49,10 @@ serve := (all: &tasks.Tasks, door: net.Listener) -> Result((), io.Error) {
 
 - The loop ends when all is done. **Leaving it early stops the rest and waits for it.**
 - In a task that is stopped, every wait gives the error `io.Stopped`, and so does each one after it: for a stream, a listener, a clock, a program, its pipes and stdin. A program that it ran is ended. Files, stdout and stderr are not cut off, since half of what is written would be worse.
-- A group that a task makes is stopped with it.
+- A loop is stopped with the task that takes its results, and before the first one with the task that made it.
 - When as many results wait as there are tasks, no new item is taken until the loop takes one.
 - A panic in a task ends the program. Several tasks that write to one stream mix what they write.
-- When the system gives no more threads, fewer work at once. `count` below 1 panics.
+- When the system gives no more threads, fewer work at once, and a loop that gets none panics. Where memory is limited, the stacks of all threads take half of what that of `main` leaves. `count` below 1 panics.
 
 ## tasks.Shared
 A value that one task at a time can change. Tasks get a `&` of it, like of anything around them.
@@ -74,7 +74,7 @@ take := (queue: &tasks.Shared(List(str))) -> Result(Option(str), io.Error) { que
 - Neither the value nor what a function gives may hold a reference.
 - A task that waits for its turn is not stopped: `change` is meant to be short.
 - Tasks that hold a value each and wait for that of the other panic, and the calls of all of them are shown. So does a change of a value inside of its own change.
-- Inside of a change there is no loop over tasks and no `when` of another value: both panic, since others may need what is held.
+- Inside of a change there is no loop over tasks, no end of one and no `when` of another value: all panic, since others may need what is held.
 - Nobody notices when a `when` waits for something that never happens.
 
 ## In a test

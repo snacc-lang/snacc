@@ -124,9 +124,9 @@ listed := () -> List(str) {
 | `f.value()` | the function, when it is of the type that is expected |
 | `m.functions.len()` | how many there are |
 
-`f.value()` is `None` for a function of another type, and for one with type parameters. A function with a name that starts with `_` is not among them, and neither is one that the module only names again.
+`f.value()` is `None` for a function of another type, and for one with type parameters. A function without `pub` is not among them, and neither is one that the module only names again.
 
 ## What stays closed
-A field that starts with `_` is not in `v.fields` outside of its file, `v.sealed` says that there is one, and `v.new` is refused for a type that has one. So nobody can make a capability this way.
+A field with `priv` is not in `v.fields` outside of its file, `v.sealed` says that there is one, and `v.new` is refused for a type that has one. So nobody can make a capability this way.
 
 Nobody sees through an `any`: which type stands behind it is not known while compiling.
