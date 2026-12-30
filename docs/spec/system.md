@@ -46,7 +46,7 @@ What this does not promise: a program that is started has every right of the use
 | `lines(from: &Reader, max: int = int.max())` | goes through the lines, each a `Result(str, Error)`: `for line in io.lines(&sys.stdin) { sys.stdout.print("{line?}\n") }` in a function that gives a `Result`. It reads ahead, so whoever stops in the middle asks the same one for the rest: `next!()`, `exact!(count)` for so many bytes, `rest!()` for all of them. A line with more than `max` bytes is `TooLong`, for what strangers send |
 | `buffered(to: &Writer)` | a buffered `Writer`. `flush()` writes the rest, and so does dropping it, which panics on an error |
 | `Error` | `what`, the path or name it was about, and `kind`. Written out it says both, so nobody has to add the path |
-| `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotFile`, `NotEmpty`, `NotExec`, `NotLink`, `BadPath`, `Outside`, `CrossDevice`, `Busy`, `Full`, `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `BadAddress`, `TooLong`, `Closed`, `Stopped`, which is what a wait in a [task](concurrency.md) gives once its loop was left, or `Other(number)` |
+| `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotFile`, `NotEmpty`, `NotExec`, `NotLink`, `BadPath`, `Outside`, `CrossDevice`, `Busy`, `Full`, `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `BadAddress`, `TooLong`, `Closed`, `Stopped`, which is what a wait in a [task](concurrency.md) gives once its loop was left, `Unsupported`, for what the system cannot do, or `Other(number)` |
 
 ## std.fs
 | On a `Dir` | Gives |
@@ -70,6 +70,8 @@ What this does not promise: a program that is started has every right of the use
 `Reader` has `read`, `list`, `has` and `dir`. `Writer` has `write`, `make_dir`, `rename` and `remove`. `fs.read_str(&dir, path)` gives a file as a string, and `fs.write_str(&dir, path, text)` makes one of it. `fs.walk(&dir, path)` lists every file below a directory, by its path in it, and goes through no link. `fs.make_dirs(&dir, path)` makes a directory and all above it that are missing, and is fine with one that is there. An absolute path, a `..` that leaves the directory and a link that leads out are `io.Outside`. The system checks that while it walks the path, so nobody can swap a link in between. `sys.fs` alone has no such border.
 
 A `File` has `read(max)`, `write(bytes)`, `seek(to)` from the start, `sync()`, which is `fsync`, `len()`, `stat()`, `path()`, `set_mode(mode)`, and `set_executable()`, after which it can be started. It is closed when nobody has it any more.
+
+Windows has no modes: without 2 for the owner a file is read-only, and nothing else of a mode counts. A link there needs the developer mode or an administrator, or it is `io.Denied`.
 
 ```parts
 use std.fs

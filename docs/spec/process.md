@@ -6,6 +6,7 @@
 | Function | Gives |
 |---|---|
 | `sys.process.program(name)` | `Result(Program, io.Error)`: the one that a shell finds under a name without `/`, or `one` at a path, which is looked up when it starts, from the directory where it starts |
+| `sys.process.current()` | the same, for this program itself |
 | `sys.process.from_bytes(name, image: &List(u8))` | the same, for a program without a file |
 | `one.run(args: &List(str), how = Options())` | `Result(int, io.Error)`, the code it ends with, or 128 and the signal that ended it. It writes where this program does, and reads there too unless `how` has an `stdin`. `merged` changes nothing |
 | `one.capture(args, how = Options())` | `Result(Captured, io.Error)` with `code`, `stdout` and `stderr` |
@@ -33,7 +34,7 @@ A `Program` is the right to start that one. What a program starts never outlives
 |---|---|
 | `wait!()` | `Result(Captured, io.Error)`, when it has ended |
 | `poll!()` | `Result(Option(int), io.Error)`, the exit code, or `None` while it runs |
-| `signal(which)` | `Result((), io.Error)`, with `Terminate`, which asks it to end, `Kill`, which does not ask, `Hangup`, `Interrupt`, `Quit`, `User1` or `User2`. One that has ended hears nothing, and that is no error |
+| `signal(which)` | `Result((), io.Error)`, with `Terminate`, which asks it to end, `Kill`, which does not ask, `Hangup`, `Interrupt`, `Quit`, `User1` or `User2`. One that has ended hears nothing, and that is no error. On Windows `Terminate` and `Kill` both end it at once, and the others are `io.Unsupported` |
 
 A `Stream` is an `io.Reader` and an `io.Writer`, with `signal` as well. `close_stdin!()` closes its stdin. `wait!()` does that too, discards the rest of the output and returns the exit code. A pipe holds 64 KB: writing more than that without reading can deadlock, until `how.timeout` makes it `io.TimedOut`. `capture` cannot, since it uses files in memory.
 
@@ -54,5 +55,7 @@ answers := (one: &process.Program, questions: &List(str)) -> Result(List(str), i
     Ok(out)
 }
 ```
+
+On Windows a `.bat` or `.cmd` file is `io.NotExec`, since nobody can quote arguments for it safely.
 
 `process.arch` is the machine that the program was made for, as `uname -m` says it: `x86_64` or `aarch64`. `process.system` is the system that it was made for: `linux` or `windows`.

@@ -1,0 +1,147 @@
+use std._blocks
+use std._os
+use std._os_calls
+use std._os_wide
+use std._pointers
+
+// Stacks of Windows. The system makes and guards them, and only takes what is used of each.
+
+most := 1024 * 1024 * 1024
+least := 32 * 1024 * 1024
+// How much is left for what runs when a stack is full.
+_rest := 64 * 1024
+// In front of the words of a thread: what it runs.
+_front := 16
+
+// Before anything asks for the words of this thread: a slot for where they are. The first 64 stand in the block of a thread itself, from 0x1480 on, and only those are found without a call.
+prepare := () {
+    index := _os_calls.half(_os_calls.ask(raw.imported("kernel32.dll", "TlsAlloc")))
+    if index > 63 { _ = _os.write_str(2, "panic: no slot for threads [thread]\n"), _os.exit_group(101) }
+    _blocks.keep(0x1480 + index * 8)
+}
+// The stack of the program has its size from the image. `fault` runs at a memory fault.
+begin := (now: int, fault: int) -> int {
+    _blocks.program().fault = fault
+    _ = _os_calls.ask(raw.imported("kernel32.dll", "AddVectoredExceptionHandler"), 1, raw.entered(_faulted))
+    settle()
+    now
+}
+settle := () {
+    size: Array(int, 1) = [_rest]
+    _ = _os_calls.ask(raw.imported("kernel32.dll", "SetThreadStackGuarantee"), raw.address(&size))
+}
+// Runs in the thread that did it, with EXCEPTION_POINTERS: what it was, and the registers.
+_faulted := (at: int, _: int, _: int, _: int) -> int {
+    code := _os_calls.half(raw.word(raw.word(at)))
+    // STATUS_ACCESS_VIOLATION. Everything else is for others.
+    if code != _full and code != 0xC000_0005 { return 0 }
+    // The thread goes on as if it had called `fault` there, with the code behind where that comes back to.
+    context := raw.word(at + 8)
+    top := bits.and(raw.word(context + _rsp), -16) - 24
+    raw.put(top, raw.word(context + _rip))
+    raw.put(top + 8, code)
+    raw.put(context + _rsp, top)
+    raw.put(context + _rip, _blocks.program().fault)
+    // EXCEPTION_CONTINUE_EXECUTION.
+    -1
+}
+_rsp := 0x98
+_rip := 0xF8
+// STATUS_STACK_OVERFLOW.
+_full := 0xC000_00FD
+// Whether the fault that this handler runs for is a full stack.
+is_full := (frame: int) -> bool { raw.word(frame + 16) == _full }
+
+// The words of a new thread, or 0. Its stack comes when it starts.
+new := (_: int) -> int {
+    at := _os.map(_front + _blocks.size)
+    { at > 0 => at + _front, 0 }
+}
+// Whether the thread runs.
+start := (block: int, work: &(() -> ())) -> bool {
+    raw.put(block - _front, raw.word(raw.address(work)))
+    for size in [most, least] {
+        // STACK_SIZE_PARAM_IS_A_RESERVATION.
+        how: Array(int, 12) = [0, size, raw.entered(_first), block, 0x1_0000, 0, 0, 0, 0, 0, 0, 0]
+        thread := raw.start_thread(raw.imported("kernel32.dll", "CreateThread"), raw.address(&how), 0)
+        if thread != 0 { _os.close(thread), return True }
+    }
+    _os.unmap(block - _front, _front + _blocks.size)
+    False
+}
+_first := (block: int, _: int, _: int, _: int) -> int {
+    _ = raw.set_thread(block)
+    work: &(() -> ()) = raw.point(block - _front)
+    work()
+    0
+}
+
+// Puts the arguments and the variables where Linux has them: how many arguments, where each stands, a 0, where each variable stands, and a 0.
+started := (_: int) -> int {
+    line := _os_calls.ask(raw.imported("kernel32.dll", "GetCommandLineW"))
+    args := arguments(_os_wide.parse(line, _os_wide.len(line)))
+    first := _os_calls.ask(raw.imported("kernel32.dll", "GetEnvironmentStringsW"))
+    var all := args.copy()
+    var at := first
+    while _os_wide.unit(at) != 0 {
+        size := _os_wide.len(at)
+        // One that begins with `=` says where a drive stands, and is no variable.
+        if _os_wide.unit(at) != '=' { all.push!(_os_wide.parse(at, size)) }
+        at += size * 2 + 2
+    }
+    _ = _os_calls.ask(raw.imported("kernel32.dll", "FreeEnvironmentStringsW"), first)
+    head := (all.len() + 3) * 8
+    var size := head
+    for one in &all { size += one.len() + 1 }
+    // It stays for as long as the program runs.
+    out := _os.map(size)
+    if out < 0 { panic("out of memory [memory]") }
+    raw.put(out, args.len())
+    var to := out + head
+    for i in 0..all.len() {
+        raw.put(out + 8 + (i + { i >= args.len() => 1, 0 }) * 8, to)
+        bytes := all[i].bytes()
+        raw.copy(_pointers.address(&bytes), to, bytes.len())
+        to += bytes.len() + 1
+    }
+    out
+}
+// Cuts a line into arguments as programs in C do. In the first one nothing but a quote means something.
+arguments := (line: &str) -> List(str) {
+    var out: List(str) = []
+    var at := 0
+    var quoted := False
+    var one: List(u8) = []
+    while at < line.len() and (quoted or not _is_blank(line[at])) {
+        if line[at] == '"' { quoted = not quoted } else { one.push!(line[at]) }
+        at += 1
+    }
+    out.push!(str.from(&one))
+    while True {
+        while at < line.len() and _is_blank(line[at]) { at += 1 }
+        if at >= line.len() { return out }
+        one = []
+        quoted = False
+        while at < line.len() and (quoted or not _is_blank(line[at])) {
+            var slashes := 0
+            while line.get(at) == Some('\\') { slashes += 1, at += 1 }
+            is_quote := line.get(at) == Some('"')
+            for _ in 0..{ is_quote => slashes / 2, slashes } { one.push!('\\') }
+            if not is_quote {
+                if slashes == 0 { one.push!(line[at]), at += 1 }
+                continue
+            }
+            at += 1
+            // Two of them within quotes are one.
+            if slashes % 2 == 1 { one.push!('"') } else if quoted and line.get(at) == Some('"') { one.push!('"'), at += 1 } else { quoted = not quoted }
+        }
+        out.push!(str.from(&one))
+    }
+}
+_is_blank := (c: u8) -> bool { c == ' ' or c == '\t' }
+
+test "a line of arguments" {
+    arguments("\"a b\\\" c  \"d e\"f \"\" \\\\ \\\\\"g h\\\\\" \\\"i j\\") == ["a b\\", "c", "d ef", "", "\\\\", "\\g h\\", "\"i", "j\\"]
+    arguments("a") == ["a"] and arguments("a ") == ["a"] and arguments("") == [""]
+    arguments("a \"b\"\"c\"") == ["a", "b\"c"]
+}
