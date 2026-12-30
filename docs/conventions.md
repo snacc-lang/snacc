@@ -84,6 +84,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 
 ## Tests
 - **[gate]** Every word of another language that `parser/habits.sn` knows has a case in `newcomers.test`.
+- **[gate]** Only `view/screen.sn` prints what a command says: [output](decisions/output.md).
 - **[gate]** Every rule of the gate has a control that breaks it on purpose. They stand together in `tests/rules.sn`.
 - **[gate]** Every check of `spec/checks/all.md` has a case that it finds, and one that looks alike and that it leaves alone. The page has every check that `--list` has, with the same words.
 - **[gate]** Every code of `spec/refusals.md` has a case, and what each refusal says is recorded word for word in `tests/suite/said.txt`. `--accept` takes the new words, and the diff is read.

@@ -1,41 +1,37 @@
 pub(std.crypto)
 
+use std.crypto.modulus
 use std.crypto.secrets
-use std.crypto.wide
 use std.crypto.words
 use std.hex
 
 // Numbers modulo the order of the base point, 2^252 + 27742317777372353535851937790883648493, in
 // four words.
 
-order: Array(u64, 4) = [0x5812_631A_5CF5_D3ED, 0x14DE_F9DE_A2F7_9CD6, 0, 0x1000_0000_0000_0000]
-// What makes the lowest word of a product 0: -1 / order, modulo 2^64.
-undo := {
-    mut out: u64 = 1
-    for _ in 0..6 { out = out *% (2 -% order[0] *% out) }
-    0 -% out
-}
-// 2^256 and 2^512, modulo the order.
-once := doubled(256)
-again := doubled(512)
-doubled := (times: int) -> Array(u64, 4) {
-    mut out: Array(u64, 4) = [1, 0, 0, 0]
-    for _ in 0..times { out = sum(&out, &out) }
+order: modulus.Modulus(5) = modulus.Modulus.of(
+    parts(&[0x5812_631A_5CF5_D3ED, 0x14DE_F9DE_A2F7_9CD6, 0, 0x1000_0000_0000_0000])
+)
+parts := (words: &Array(u64, 4)) -> Array(u64, 5) { modulus.parts(words) }
+scalar := (parts: Array(u64, 5)) -> Scalar { Scalar(modulus.words(&parts)) }
+
+// 2^256 in the form of Montgomery.
+upper := {
+    mut out := order.once
+    for _ in 0..256 { out = order.sum(&out, &out) }
     out
 }
 
 pub Scalar := priv (words: Array(u64, 4)) {
     // 64 bytes, the low one first.
     pub from := (bytes: &List(u8)) -> Scalar {
-        low := shrunk(&once, &four(bytes, 0))
-        high := shrunk(&again, &four(bytes, 32))
-        Scalar(sum(&low, &high))
+        low := order.product(&order.once, &parts(&four(bytes, 0)))
+        high := order.product(&upper, &parts(&four(bytes, 32)))
+        scalar(order.sum(&low, &high))
     }
     // The only 32 bytes for a number below the order.
     pub parse := (bytes: &List(u8), at: int) -> Option(Scalar) {
         words := four(bytes, at)
-        (_, under) := less(&words, &order)
-        under == 1 => Some(Scalar(words))
+        order.holds(&parts(&words)) == 1 => Some(Scalar(words))
         None
     }
     // 32 bytes of a key. The three lowest bits and the highest are 0, the one below that is 1.
@@ -51,10 +47,25 @@ pub Scalar := priv (words: Array(u64, 4)) {
         out
     }
     pub bit := (&self, at: int) -> u64 { bits.and(bits.shr(self.words[at / 64], at % 64), 1) }
-    // self * by + more. `by` can be any number of 256 bits.
+    // self * by + more, below the order. Both others can be any number of 256 bits.
     pub combined := (&self, by: &Scalar, more: &Scalar) -> Scalar {
-        product := shrunk(&shrunk(&self.words, &by.words), &again)
-        Scalar(sum(&product, &more.words))
+        product := order.product(
+            &order.product(&parts(&self.words), &parts(&by.words))
+            &order.again
+        )
+        scalar(order.sum(&product, &order.product(&order.once, &parts(&more.words))))
+    }
+    // These are for numbers below the order.
+    pub + := (&self, other: &Self) -> Scalar {
+        scalar(order.sum(&parts(&self.words), &parts(&other.words)))
+    }
+    pub - := (&self, other: &Self) -> Scalar {
+        scalar(order.difference(&parts(&self.words), &parts(&other.words)))
+    }
+    pub * := (&self, other: &Self) -> Scalar { self.combined(other, &Scalar(Array.repeat(0))) }
+    // 0 for 0.
+    pub inverse := (&self) -> Scalar {
+        scalar(order.left(&order.inverse(&order.entered(&parts(&self.words)))))
     }
     // 64 digits from -8 to 8, each worth 16 times the one before. The number is below 2^255.
     pub digits := (&self) -> Digits {
@@ -81,60 +92,6 @@ four := (bytes: &List(u8), at: int) -> Array(u64, 4) {
         words.little(bytes, at + 24)
     ]
 }
-// Montgomery: a * b / 2^256. `a` is below the order, and so is the result.
-shrunk := (a: &Array(u64, 4), b: &Array(u64, 4)) -> Array(u64, 4) {
-    mut t: Array(u64, 5) = Array.repeat(0)
-    for i in 0..4 {
-        mut up: u64 = 0
-        for j in 0..4 {
-            one := wide.Wide.of(a[j], b[i]).more(t[j]).more(up)
-            t[j] = one.low
-            up = one.high
-        }
-        top := t[4] +% up
-        by := t[0] *% undo
-        up = wide.Wide.of(by, order[0]).more(t[0]).high
-        for j in 1..4 {
-            one := wide.Wide.of(by, order[j]).more(t[j]).more(up)
-            t[j - 1] = one.low
-            up = one.high
-        }
-        t[3] = top +% up
-        t[4] = wide.carry(top, up, t[3])
-    }
-    below(&[t[0], t[1], t[2], t[3]])
-}
-// Of two below the order.
-sum := (a: &Array(u64, 4), b: &Array(u64, 4)) -> Array(u64, 4) {
-    mut out: Array(u64, 4) = Array.repeat(0)
-    mut up: u64 = 0
-    for i in 0..4 {
-        one := wide.Wide(a[i], 0).more(b[i]).more(up)
-        out[i] = one.low
-        up = one.high
-    }
-    below(&out)
-}
-// Without the order, when it goes into it.
-below := (a: &Array(u64, 4)) -> Array(u64, 4) {
-    (less, under) := less(a, &order)
-    keep := 0 -% secrets.opaque(under)
-    mut out: Array(u64, 4) = Array.repeat(0)
-    for i in 0..4 { out[i] = bits.xor(less[i], bits.and(keep, bits.xor(less[i], a[i]))) }
-    out
-}
-// a - b, and 1 when that is below 0.
-less := (a: &Array(u64, 4), b: &Array(u64, 4)) -> (Array(u64, 4), u64) {
-    mut out: Array(u64, 4) = Array.repeat(0)
-    mut under: u64 = 0
-    for i in 0..4 {
-        // a - b is a + not b + 1, whose carry says that nothing was missing.
-        one := wide.Wide(a[i], 0).more(bits.not(b[i])).more(1 -% under)
-        out[i] = one.low
-        under = 1 -% one.high
-    }
-    (out, under)
-}
 
 test "the borders of the order" {
     Scalar.parse(
@@ -153,6 +110,13 @@ test "the borders of the order" {
     one := Scalar([1, 0, 0, 0])
     hex.print(&one.combined(&last, &one).bytes())
         == "0000000000000000000000000000000000000000000000000000000000000000"
+}
+test "a sum with a number above the order" {
+    one := Scalar([1, 0, 0, 0])
+    all := Scalar(Array.repeat(u64.max()))
+    // 2^256 - 1 and 1 more.
+    hex.print(&one.combined(&one, &all).bytes())
+        == "1d95988d7431ecd670cf7d73f45befc6feffffffffffffffffffffffffffff0f"
 }
 test "digits below and above 0" {
     digits := Scalar([0x98, 0, 0, 0x7FFF_FFFF_FFFF_FFFF]).digits()

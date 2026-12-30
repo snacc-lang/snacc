@@ -1,60 +1,136 @@
 use compile
 use gather
+use make
 use std.ansi
 use std.io
+use std.layout
+use std.lists
+use std.numbers
 use std.process
+use std.sort
 use std.strings
 use std.time
+use view.junit
+use view.screen
 
 // Runs the tests of a program, many at once, each in a process of its own.
 
-pub Limits := (only: Option(str), time: int, jobs: Option(int))
+pub Limits := (
+    only: Option(str)
+    time: int
+    jobs: Option(int)
+    repeat: int = 1
+    slowest: int = 0
+    junit: Option(str) = None
+)
 Test := (number: int, file: str, name: str)
-// Why it failed, or None.
-Outcome := (number: int, failure: Option(str))
+// One run of a test, and why it failed.
+Outcome := (number: int, time: int, failure: Option(str))
+// All runs of a test. `time` is that of the longest, and `failure` what the first one that failed
+// said.
+pub Report := (file: str, name: str, runs: int, failed: int, time: int, failure: Option(str)) {
+    pub columns := () -> List(layout.Column) {
+        [layout.Column("time", layout.Right), layout.Column("test", cut = layout.End)]
+    }
+    pub row := (&self) -> layout.Row {
+        layout.Row(
+            [
+                layout.Cell(layout.duration(self.time), ansi.Amount)
+                layout.Cell(self.title(), ansi.Name)
+            ]
+            0
+        )
+    }
+    title := (&self) -> str { "{self.file}: {self.name}" }
+    add! := (&mut self, one: Outcome) {
+        self.runs += 1
+        self.time = numbers.max(self.time, one.time)
+        if one.failure is Some(why) {
+            self.failed += 1
+            if self.failure is None { self.failure = Some(why) }
+        }
+    }
+}
+Listed := (file: str, name: str) {
+    pub columns := () -> List(layout.Column) { [layout.Column("file"), layout.Column("test")] }
+    pub row := (&self) -> layout.Row {
+        layout.Row([layout.Cell(self.file.copy(), ansi.Place), layout.Cell(self.name.copy())], 0)
+    }
+}
 
+pub list := (
+    sys: &System
+    asked: &gather.Asked
+    only: &Option(str)
+    order: compile.Order
+    on: &screen.Screen
+) -> Result(int, str) {
+    all := listed(&built(sys, asked, order)?, only.copy().or(""))?
+    on.table(&all.map((one) { Listed(one.file.copy(), one.name.copy()) }))
+    Ok(0)
+}
+built := (
+    sys: &System
+    asked: &gather.Asked
+    order: compile.Order
+) -> Result(process.Program, str) {
+    made := compile.written(sys, asked, order)?
+    sys.process.from_bytes(asked.path, &made.code.image).map_err(gather.said)
+}
 pub run := (
     sys: &System
     asked: &gather.Asked
     limits: &Limits
     order: compile.Order
-    color: ansi.When
+    on: &screen.Screen
 ) -> Result(int, str) {
-    began := sys.clock.steady()
-    made := compile.written(sys, asked, order)?
-    program := sys.process.from_bytes(asked.path, &made.code.image).map_err(gather.said)?
+    limits.repeat < 1 => Err("--repeat: at least 1")
+    program := built(sys, asked, order)?
     all := listed(&program, limits.only.copy().or(""))?
     limits.only is Some(part) and all.len() == 0 => Err("no test matches \"{part}\"")
-    colors := ansi.detect(&sys.env, sys.stdout.is_tty(), color)
-    mut status := { sys.stderr.is_tty() => Some(ansi.Status.new(&sys.stderr)), None }
-    mut results: List(Option(Outcome)) = List.repeat(None, all.len())
+    mut reports := all.map((one) { Report(one.file.copy(), one.name.copy(), 0, 0, 0, None) })
+    // The runs of a test stand together, so a failure is told as soon as it can be.
+    mut runs: List(Test) = []
+    for one in &all { for _ in 0..limits.repeat { runs.push!(one.copy()) } }
+    mut live := on.live()
     mut done := 0
     mut shown := 0
     mut failed := 0
-    for result in sys.tasks.over(&all, limits.jobs.or(sys.cores()), (one) {
-        Outcome(one.number, failure(&program, one, limits.time))
+    for result in sys.tasks.over(&runs, limits.jobs.or(sys.cores()), (one) {
+        began := sys.clock.steady()
+        why := failure(&program, one, limits.time)
+        Outcome(one.number, sys.clock.steady() - began, why)
     }) {
         done += 1
-        if result.failure is Some(_) { failed += 1 }
-        results[result.number] = Some(result)
+        number := result.number
+        reports[number].add!(result)
         // Failures come in the order of the tests, whichever ends first.
-        while shown < all.len() and &results[shown] is Some(next) {
-            if &next.failure is Some(why) {
-                if &mut status is Some(line) { _ = line.clear!() }
-                sys.stdout.print("{colors.red("✗")} {colors.bold("{all[shown].file}: {all[shown].name}")}\n  {ansi.sanitize(why.trim_end()).replace("\n", "\n  ")}\n")
+        while shown < all.len() and reports[shown].runs == limits.repeat {
+            one := &reports[shown]
+            if one.failed > 0 { failed += 1 }
+            if on.json {
+                on.object(one)
+            } else if &one.failure is Some(why) {
+                live.clear!()
+                often := { one.runs > 1 => "{one.failed} of {one.runs} runs", "" }
+                on.failed(one.title(), why, often)
             }
             shown += 1
         }
-        if &mut status is Some(line) {
-            _ =
-                line.draw!("{colors.bar(done, all.len(), 24)}  {done}/{all.len()}{ failed > 0 => "  {colors.red("{failed} failed")}", "" }")
-        }
+        live.draw!(done, runs.len(), { failed > 0 => on.colors.red("{failed} failed"), "" })
     }
-    if &mut status is Some(line) { _ = line.clear!() }
-    // A file or a pipe gets the same bytes each time.
-    spent := { sys.stdout.is_tty() => "  {colors.dim(time.brief(sys.clock.steady() - began))}", "" }
-    passed := "{done - failed} passed"
-    sys.stdout.print("{ failed == 0 => "{colors.green("✓")} {colors.green(passed)}", "{colors.red("✗")} {colors.red("{failed} failed")}, {passed}" }{spent}")
+    live.clear!()
+    if &limits.junit is Some(path) {
+        make.put_text(sys, path, &junit.print(&asked.path, &reports))?
+    }
+    if not on.json {
+        if limits.slowest > 0 and reports.len() > 0 {
+            slow := reports.sorted_by((a, b) { a.time > b.time })
+            on.table(&slow.slice(0, numbers.min(limits.slowest, slow.len())))
+            on.raw("\n")
+        }
+        on.counted(all.len() - failed, failed)
+    }
     Ok({ failed > 0 => 1, 0 })
 }
 // Those with `part` in their name.

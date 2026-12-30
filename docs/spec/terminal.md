@@ -24,3 +24,17 @@ ask := (sys: &System) -> Result(bool, io.Error) {
 A `Press` has a `key`, and `ctrl`, `alt` and `shift`. The keys are `Char(str)`, `Enter`, `Tab`, `Backspace`, `Escape`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `Delete`, `Function(int)` and `Paste(str)`, all that was pasted at once. `shift` is only said for keys that are no character.
 
 While it is open nothing that is typed is shown, and Ctrl-C is a key like any other. The terminal is as before when nobody has the `Terminal` any more, and also when the program ends by a panic, by `exit`, or by a signal that it does not [catch](process.md). Only `kill -9` leaves it as it is: type `reset` then.
+
+## std.layout
+Tables, sizes and times for people, as wide as there is room.
+
+`Table(columns)` has a `Column` for each heading: `Column("size", layout.Right)`. `push!(cells, depth = 0)` adds a `Row`, and one with a `depth` belongs to the row above it. A `Cell(text, role)` has a `Role` of [std.ansi](std.md#stdansi), which says its color. `print(&colors, width, heading = True)` gives the text. With `sys.stdout.width()` it fits into the terminal: a column without a text is left out, then the column with the highest `rank` goes, and one with 0 never does, and at last the widest text that may be cut is. `cut` is `Whole`, the default, `Middle`, `End`, or `Wrap` for a last column that goes on below itself.
+
+| Function | Gives |
+|---|---|
+| `bytes(count)`, `duration(nanoseconds)`, `count(n)` | three digits and a unit: `4.42 MB`, `84.2 ms`, `184k` |
+| `scaled(count, &units, by)` | the same in other units, each `by` times the one before |
+| `bar(part, whole, room)` | a share as a bar, down to an eighth of a cell |
+| `width(&text)` | how many cells a terminal needs for it: two for `語`, none for a mark on another letter |
+| `shorten(text, room, cut = End)` | the text in so many cells, with `…` for what is missing |
+| `wrap(&text, room)` | its lines, broken between words |

@@ -66,3 +66,29 @@ True
 copy.txt
 ["copy.txt", "link", "log.txt"]
 ```
+
+```
+use std.fs
+use std.io
+use std.time
+
+main := (sys: System) {
+    temp := sys.fs.temp_dir(sys.env.temp()).expect("a directory")
+    dir := temp.dir()
+    fs.write_str(dir, "a", &"one").expect("a file")
+    waits := (all: List(str), does: () -> Result((), io.Error)) -> bool {
+        seen := dir.watch(&all).expect("a watch")
+        // Nothing happened yet.
+        seen.changed(Some(0)) != Ok(False) => False
+        does().expect("a change")
+        seen.changed(Some(10 * time.second)) == Ok(True)
+    }
+    written := waits(["a", "."], () { fs.write_str(dir, "a", &"two") })
+    made := waits(["."], () { fs.write_str(dir, "b", &"new") })
+    renamed := waits(["a", "."], () { dir.rename("b", "a") })
+    sys.stdout.print("{written} {made} {renamed}")
+}
+```
+```output
+True True True
+```

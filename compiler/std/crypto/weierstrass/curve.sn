@@ -1,0 +1,370 @@
+pub(std.crypto)
+
+use std.crypto.modulus
+use std.crypto.secrets
+
+// Curves y^2 = x^3 + a x + b of a prime order, where a is -3 or 0. Coordinates are in the form of
+// Montgomery.
+
+// How many rows the table of the base point has.
+rows := 8
+
+pub Curve(n: int) := (
+    // Bytes of a coordinate.
+    size: int
+    // Whether a is -3.
+    falls: bool
+    field: modulus.Modulus(n)
+    order: modulus.Modulus(n)
+    b: Array(u64, n)
+    // Three times b.
+    thrice: Array(u64, n)
+    base: Point(n)
+) {
+    of(m: int) := (
+        size: int
+        falls: bool
+        prime: Array(u64, m)
+        order: Array(u64, m)
+        b: Array(u64, m)
+        x: Array(u64, m)
+        y: Array(u64, m)
+    ) -> Curve(n) {
+        field := modulus.Modulus.of(modulus.parts(&prime))
+        own := field.product(&modulus.parts(&b), &field.again)
+        base := Point(
+            field.product(&modulus.parts(&x), &field.again)
+            field.product(&modulus.parts(&y), &field.again)
+            field.once
+        )
+        thrice := field.sum(&field.sum(&own, &own), &own)
+        Curve(size, falls, field, modulus.Modulus.of(modulus.parts(&order)), own, thrice, base)
+    }
+    // How many bits the order has: 521 for the largest, whose bytes have room for more.
+    pub bits := (&self) -> int { self.size == 66 => 521, self.size * 8 }
+    pub neutral := (&self) -> Point(n) { Point(Array.repeat(0), self.field.once, Array.repeat(0)) }
+    // a * x
+    scaled := (&self, x: &Array(u64, n)) -> Array(u64, n) {
+        zero: Array(u64, n) = Array.repeat(0)
+        not self.falls => zero
+        self.field.difference(&zero, &self.field.sum(&self.field.sum(x, x), x))
+    }
+    // Renes, Costello and Batina, algorithm 1. It holds for all points, equal ones and the neutral
+    // one too, so nothing asks which ones it adds.
+    pub sum := (&self, p: &Point(n), q: &Point(n)) -> Point(n) {
+        f := &self.field
+        (xx, yy, zz) := (f.product(&p.x, &q.x), f.product(&p.y, &q.y), f.product(&p.z, &q.z))
+        xy := self.crossed(&p.x, &p.y, &q.x, &q.y, &f.sum(&xx, &yy))
+        xz := self.crossed(&p.x, &p.z, &q.x, &q.z, &f.sum(&xx, &zz))
+        yz := self.crossed(&p.y, &p.z, &q.y, &q.z, &f.sum(&yy, &zz))
+        far := f.sum(&self.scaled(&xz), &f.product(&self.thrice, &zz))
+        (less, more) := (f.difference(&yy, &far), f.sum(&yy, &far))
+        part := self.scaled(&zz)
+        slope := f.sum(&f.sum(&f.sum(&xx, &xx), &xx), &part)
+        rest := f.sum(
+            &f.product(&self.thrice, &xz)
+            &self.scaled(&f.difference(&xx, &part))
+        )
+        Point(
+            f.difference(&f.product(&xy, &less), &f.product(&yz, &rest))
+            f.sum(&f.product(&less, &more), &f.product(&slope, &rest))
+            f.sum(&f.product(&yz, &more), &f.product(&xy, &slope))
+        )
+    }
+    // (a + b) (c + d) - both
+    crossed := (
+        &self
+        a: &Array(u64, n)
+        b: &Array(u64, n)
+        c: &Array(u64, n)
+        d: &Array(u64, n)
+        both: &Array(u64, n)
+    ) -> Array(u64, n) {
+        f := &self.field
+        f.difference(&f.product(&f.sum(a, b), &f.sum(c, d)), both)
+    }
+    // The point so many times, four bits at once from the top. All sixteen rows are read.
+    pub times := (&self, point: &Point(n), number: &Array(u64, n)) -> Point(n) {
+        mut table: Array(Point(n), 16) = Array.repeat(self.neutral())
+        for i in 1..16 { table[i] = self.sum(&table[i - 1], point) }
+        mut out := self.neutral()
+        for back in 0..self.size * 2 {
+            if back > 0 { for _ in 0..4 { out = self.sum(&out, &out) } }
+            mut one := self.picked(&table, 0, number, self.size * 2 - 1 - back)
+            out = self.sum(&out, &one)
+            one.wipe!()
+        }
+        for i in 0..16 { table[i].wipe!() }
+        out
+    }
+    // The base point so many times. Each row stands for an eighth of the digits, so a doubling
+    // counts for all rows at once.
+    pub multiple := (&self, table: &Array(Point(n), 128), number: &Array(u64, n)) -> Point(n) {
+        mut out := self.neutral()
+        columns := self.columns()
+        for back in 0..columns {
+            if back > 0 { for _ in 0..4 { out = self.sum(&out, &out) } }
+            for row in 0..rows {
+                at := (row + 1) * columns - 1 - back
+                if at >= self.size * 2 { continue }
+                mut one := self.picked(table, row * 16, number, at)
+                out = self.sum(&out, &one)
+                one.wipe!()
+            }
+        }
+        out
+    }
+    columns := (&self) -> int { (self.size * 2 + rows - 1) / rows }
+    // The multiples of the base point that `multiple` takes: 0 to 15 for each row.
+    pub table := (&self) -> Array(Point(n), 128) {
+        mut out: Array(Point(n), 128) = Array.repeat(self.neutral())
+        mut first := self.base.copy()
+        for row in 0..rows {
+            for i in 1..16 { out[row * 16 + i] = self.sum(&out[row * 16 + i - 1], &first) }
+            for _ in 0..self.columns() * 4 { first = self.sum(&first, &first) }
+        }
+        out
+    }
+    // Of sixteen in a table the one that the digit at this place says.
+    picked(m: int) := (
+        &self
+        table: &Array(Point(n), m)
+        from: int
+        number: &Array(u64, n)
+        at: int
+    ) -> Point(n) {
+        digit := bits.and(bits.shr(number[at / 13], (at % 13) * 4), 15)
+        mut out := self.neutral()
+        for i in 0..16 { out.take!(&table[from + i], digit, u64(i)) }
+        out
+    }
+    // y for an x below the field, both in the form of Montgomery, and whether it is to be odd.
+    // None when the curve has no such point.
+    pub lifted := (&self, x: &Array(u64, n), odd: bool) -> Option(Point(n)) {
+        f := &self.field
+        right := self.right(x)
+        y := f.root(&right)
+        f.product(&y, &y) != right => None
+        other := bits.xor(bits.and(f.left(&y)[0], 1), { odd => 1, 0 })
+        Some(Point(x.copy(), f.turned(&y, other), f.once))
+    }
+    // x^3 + a x + b
+    right := (&self, x: &Array(u64, n)) -> Array(u64, n) {
+        f := &self.field
+        cube := f.product(&f.product(x, x), x)
+        f.sum(&f.sum(&cube, &self.scaled(x)), &self.b)
+    }
+    // x and y, the high byte first. None for the neutral point.
+    pub coordinates := (&self, p: &Point(n)) -> Option((List(u8), List(u8))) {
+        f := &self.field
+        mut below := f.inverse(&p.z)
+        modulus.is_zero(&below) => None
+        (x, y) := (f.left(&f.product(&p.x, &below)), f.left(&f.product(&p.y, &below)))
+        modulus.wipe(&mut below)
+        Some((modulus.falling(&x, self.size), modulus.falling(&y, self.size)))
+    }
+    // None when it is not on the curve or a coordinate is too large.
+    pub point := (&self, x: &List(u8), y: &List(u8)) -> Option(Point(n)) {
+        f := &self.field
+        (own, high) := (self.coordinate(x)?, self.coordinate(y)?)
+        f.product(&high, &high) == self.right(&own) => Some(Point(own, high, f.once))
+        None
+    }
+    // In the form of Montgomery. None for another length and for one that is too large.
+    pub coordinate := (&self, bytes: &List(u8)) -> Option(Array(u64, n)) {
+        bytes.len() != self.size => None
+        number: Array(u64, n) = modulus.rising(bytes)
+        self.field.holds(&number) == 0 => None
+        Some(self.field.entered(&number))
+    }
+}
+// (x / z, y / z)
+pub Point(n: int) := (x: Array(u64, n), y: Array(u64, n), z: Array(u64, n)) {
+    // The other one when both numbers are the same.
+    take! := (&mut self, other: &Point(n), a: u64, b: u64) {
+        // Both are below 16, so the highest bit says that nothing differs.
+        mask := 0 -% secrets.opaque(bits.shr(bits.xor(a, b) -% 1, 63))
+        for i in 0..n {
+            self.x[i] = bits.xor(self.x[i], bits.and(mask, bits.xor(self.x[i], other.x[i])))
+            self.y[i] = bits.xor(self.y[i], bits.and(mask, bits.xor(self.y[i], other.y[i])))
+            self.z[i] = bits.xor(self.z[i], bits.and(mask, bits.xor(self.z[i], other.z[i])))
+        }
+    }
+    pub wipe! := (&mut self) {
+        for i in 0..n {
+            secrets.wipe(&mut self.x[i])
+            secrets.wipe(&mut self.y[i])
+            secrets.wipe(&mut self.z[i])
+        }
+    }
+}
+
+pub p256: Curve(5) = Curve.of(
+    32
+    True
+    [
+        0xFFFF_FFFF_FFFF_FFFF
+        0xFFFF_FFFF
+        0
+        0xFFFF_FFFF_0000_0001
+    ]
+    [
+        0xF3B9_CAC2_FC63_2551
+        0xBCE6_FAAD_A717_9E84
+        0xFFFF_FFFF_FFFF_FFFF
+        0xFFFF_FFFF_0000_0000
+    ]
+    [
+        0x3BCE_3C3E_27D2_604B
+        0x651D_06B0_CC53_B0F6
+        0xB3EB_BD55_7698_86BC
+        0x5AC6_35D8_AA3A_93E7
+    ]
+    [
+        0xF4A1_3945_D898_C296
+        0x7703_7D81_2DEB_33A0
+        0xF8BC_E6E5_63A4_40F2
+        0x6B17_D1F2_E12C_4247
+    ]
+    [
+        0xCBB6_4068_37BF_51F5
+        0x2BCE_3357_6B31_5ECE
+        0x8EE7_EB4A_7C0F_9E16
+        0x4FE3_42E2_FE1A_7F9B
+    ]
+)
+pub p384: Curve(8) = Curve.of(
+    48
+    True
+    [
+        0xFFFF_FFFF
+        0xFFFF_FFFF_0000_0000
+        0xFFFF_FFFF_FFFF_FFFE
+        0xFFFF_FFFF_FFFF_FFFF
+        0xFFFF_FFFF_FFFF_FFFF
+        0xFFFF_FFFF_FFFF_FFFF
+    ]
+    [
+        0xECEC_196A_CCC5_2973
+        0x581A_0DB2_48B0_A77A
+        0xC763_4D81_F437_2DDF
+        0xFFFF_FFFF_FFFF_FFFF
+        0xFFFF_FFFF_FFFF_FFFF
+        0xFFFF_FFFF_FFFF_FFFF
+    ]
+    [
+        0x2A85_C8ED_D3EC_2AEF
+        0xC656_398D_8A2E_D19D
+        0x314_088F_5013_875A
+        0x181D_9C6E_FE81_4112
+        0x988E_056B_E3F8_2D19
+        0xB331_2FA7_E23E_E7E4
+    ]
+    [
+        0x3A54_5E38_7276_0AB7
+        0x5502_F25D_BF55_296C
+        0x59F7_41E0_8254_2A38
+        0x6E1D_3B62_8BA7_9B98
+        0x8EB1_C71E_F320_AD74
+        0xAA87_CA22_BE8B_0537
+    ]
+    [
+        0x7A43_1D7C_90EA_0E5F
+        0xA60_B1CE_1D7E_819D
+        0xE9DA_3113_B5F0_B8C0
+        0xF8F4_1DBD_289A_147C
+        0x5D9E_98BF_9292_DC29
+        0x3617_DE4A_9626_2C6F
+    ]
+)
+pub p521: Curve(11) = Curve.of(
+    66
+    True
+    [
+        0xFFFF_FFFF_FFFF_FFFF
+        0xFFFF_FFFF_FFFF_FFFF
+        0xFFFF_FFFF_FFFF_FFFF
+        0xFFFF_FFFF_FFFF_FFFF
+        0xFFFF_FFFF_FFFF_FFFF
+        0xFFFF_FFFF_FFFF_FFFF
+        0xFFFF_FFFF_FFFF_FFFF
+        0xFFFF_FFFF_FFFF_FFFF
+        0x1FF
+    ]
+    [
+        0xBB6F_B71E_9138_6409
+        0x3BB5_C9B8_899C_47AE
+        0x7FCC_0148_F709_A5D0
+        0x5186_8783_BF2F_966B
+        0xFFFF_FFFF_FFFF_FFFA
+        0xFFFF_FFFF_FFFF_FFFF
+        0xFFFF_FFFF_FFFF_FFFF
+        0xFFFF_FFFF_FFFF_FFFF
+        0x1FF
+    ]
+    [
+        0xEF45_1FD4_6B50_3F00
+        0x3573_DF88_3D2C_34F1
+        0x1652_C0BD_3BB1_BF07
+        0x5619_3951_EC7E_937B
+        0xB8B4_8991_8EF1_09E1
+        0xA2DA_725B_99B3_15F3
+        0x929A_21A0_B685_40EE
+        0x953E_B961_8E1C_9A1F
+        0x51
+    ]
+    [
+        0xF97E_7E31_C2E5_BD66
+        0x3348_B3C1_856A_429B
+        0xFE1D_C127_A2FF_A8DE
+        0xA14B_5E77_EFE7_5928
+        0xF828_AF60_6B4D_3DBA
+        0x9C64_8139_053F_B521
+        0x9E3E_CB66_2395_B442
+        0x858E_06B7_0404_E9CD
+        0xC6
+    ]
+    [
+        0x88BE_9476_9FD1_6650
+        0x353C_7086_A272_C240
+        0xC550_B901_3FAD_0761
+        0x97EE_7299_5EF4_2640
+        0x17AF_BD17_273E_662C
+        0x98F5_4449_579B_4468
+        0x5C8A_5FB4_2C7D_1BD9
+        0x3929_6A78_9A3B_C004
+        0x118
+    ]
+)
+pub secp256k1: Curve(5) = Curve.of(
+    32
+    False
+    [
+        0xFFFF_FFFE_FFFF_FC2F
+        0xFFFF_FFFF_FFFF_FFFF
+        0xFFFF_FFFF_FFFF_FFFF
+        0xFFFF_FFFF_FFFF_FFFF
+    ]
+    [
+        0xBFD2_5E8C_D036_4141
+        0xBAAE_DCE6_AF48_A03B
+        0xFFFF_FFFF_FFFF_FFFE
+        0xFFFF_FFFF_FFFF_FFFF
+    ]
+    [
+        7, 0, 0
+        0
+    ]
+    [
+        0x59F2_815B_16F8_1798
+        0x29B_FCDB_2DCE_28D9
+        0x55A0_6295_CE87_0B07
+        0x79BE_667E_F9DC_BBAC
+    ]
+    [
+        0x9C47_D08F_FB10_D4B8
+        0xFD17_B448_A685_5419
+        0x5DA4_FBFC_0E11_08A8
+        0x483A_DA77_26A3_C465
+    ]
+)

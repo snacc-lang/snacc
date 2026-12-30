@@ -1,0 +1,123 @@
+use gather
+use std.fs
+use std.io
+use std.paths
+use std.process
+use std.strings
+use std.time
+use view.screen
+
+// `--watch`: a command that is run again each time the files of its program change. It is a process
+// of its own each time, since a refusal ends one.
+
+pub run := (sys: &System, asked: &gather.Asked, on: &screen.Screen) -> Result(int, str) {
+    asked.path == "-" => Err("--watch conflicts with -, which can be read once")
+    program := sys.process.current().map_err(gather.said)?
+    mut args := ["--watched"]
+    args.extend!(&sys.args())
+    mut roots := [{
+        gather.is_source(sys, &asked.path) => paths.dir(&asked.path)
+        asked.path.copy()
+    }]
+    if roots[0] == "" { roots[0] = "." }
+    if &asked.library is Some(dir) { roots.push!(dir) }
+    while {
+        before := seen(sys, &roots).map_err(gather.said)?
+        on.clear()
+        began := sys.clock.steady()
+        ended := once(sys, &program, &args, &roots, &before)
+        // The files changed under a program that still ran.
+        Some(result) := ended else => continue
+        on.waits(&asked.path, result?, sys.clock.steady() - began)
+        // What the program wrote itself is no change.
+        after := seen(sys, &roots).map_err(gather.said)?
+        if after.sources != before.sources { continue }
+        changed(sys, &roots, &after, False).map_err(gather.said)?
+    }
+}
+Which := Command | Change
+// How it ended, or None if the files changed under it, which ends it.
+once := (
+    sys: &System
+    program: &process.Program
+    args: &List(str)
+    roots: &List(str)
+    before: &Seen
+) -> Option(Result(int, str)) {
+    all := [Command, Change]
+    mut both := sys.tasks.over(&all, 2, (which) {
+        which is {
+            Command => Some(program.run(args).map_err(gather.said))
+            Change => changed(sys, roots, before, True) is {
+                Ok(_) => None
+                Err(why) => Some(Err(why.str()))
+            }
+        }
+    })
+    // What is not done yet is stopped with the group.
+    both.next!().expect("one of two")
+}
+
+// What a program is made of. A source counts by what is in it, and any other file, which can be
+// one that is embedded, by its size and time.
+Seen := (dirs: List(str), sources: List((str, List(u8))), others: List((str, int, int)))
+
+seen := (sys: &System, roots: &List(str)) -> Result(Seen, io.Error) {
+    mut out := Seen([], [], [])
+    for root in roots { look(&sys.fs.dir(root)?, root, &mut out)? }
+    Ok(out)
+}
+look := (dir: &fs.Dir, path: &str, out: &mut Seen) -> Result((), io.Error) {
+    out.dirs.push!(path.copy())
+    for one in dir.list(".")? {
+        at := paths.join(path, one.name)
+        // What begins with a dot belongs to a tool, like `.git`.
+        if one.name.starts_with(".") { continue }
+        got := {
+            one.is_dir and one.is_link => Ok(())
+            one.is_dir => dir.child(one.name) is {
+                Ok(inner) => look(&inner, &at, out)
+                Err(why) => Err(why)
+            }
+            one.name.ends_with(".sn") => dir.read(one.name) is {
+                Ok(text) => { out.sources.push!((at, text)), Ok(()) }
+                Err(why) => Err(why)
+            }
+            dir.stat(one.name) is {
+                Ok(it) => { out.others.push!((at, it.size, it.modified)), Ok(()) }
+                Err(why) => Err(why)
+            }
+        }
+        // It went away since it was listed, or it is a link to nowhere.
+        if got is Err(why) and why.kind != io.NotFound { return Err(why) }
+    }
+    Ok(())
+}
+// Comes back once they are not as they were `before`.
+changed := (
+    sys: &System
+    roots: &List(str)
+    before: &Seen
+    sources_only: bool
+) -> Result((), io.Error) {
+    while {
+        // Watched first, so nothing gets lost between the two.
+        here := seen(sys, roots)?
+        mut all := here.dirs.copy()
+        for (path, _) in &here.sources { all.push!(path.copy()) }
+        sys.fs.watch(&all) is {
+            Ok(watch) => {
+                now := seen(sys, roots)?
+                is_same := now.sources == before.sources
+                    and (sources_only or now.others == before.others)
+                if not is_same { return Ok(()) }
+                _ = watch.changed()?
+            }
+            Err(why) and why.kind == io.NotFound => ()
+            Err(why) => return Err(why)
+        }
+        // An editor writes a file in several steps.
+        sys.clock.sleep(settles)?
+    }
+}
+settles := 30 * time.millisecond

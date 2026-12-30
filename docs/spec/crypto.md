@@ -145,4 +145,4 @@ What runs, and where it reads and writes, does not depend on a key, a secret or 
 That holds for the functions here, on Linux, on x86-64 and ARM, for the secrets that were tried. The programs for macOS and Windows are made by the same compiler and are not looked at. **Nobody looks at your program**: a secret that it compares with `==` as a list, branches on or uses as an index shows in its time.
 
 ## What is not here
-MD5, SHA-1, RSA and TLS. The first two are broken, and a format that still asks for SHA-1, as websockets do, needs a package.
+MD5, SHA-1, RSA and TLS. The first two are broken, and a format that still asks for SHA-1, as websockets do, needs a package. P-256 and its like are in [curves](curves.md).

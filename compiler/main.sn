@@ -9,10 +9,10 @@ use lsp
 use make
 use packages.change
 use packages.near
+use repeat
 use runner
 use settings
 use source
-use std.ansi
 use std.cli
 use std.lists
 use std.paths
@@ -22,21 +22,20 @@ use target
 use view.docs
 use view.explained
 use view.modules
-use view.object
+use view.screen
 
 main := (sys: System) -> int {
     asked: ask.Ask = cli.args(&sys)
-    answer(&sys, asked.what.copy(), asked.color) is {
+    answer(&sys, &asked) is {
         Ok(code) => code
-        Err(what) => {
-            sys.stderr.print(
-                "{ansi.detect(&sys.env, sys.stderr.is_tty(), asked.color).red("error")}: {ansi.sanitize(what)}"
-            )
-            1
-        }
+        Err(what) => { screen.new(&sys, asked.color).error(what), 1 }
     }
 }
-answer := (sys: &System, asked: ask.Command, color: ansi.When) -> Result(int, str) {
+answer := (sys: &System, whole: &ask.Ask) -> Result(int, str) {
+    (asked, color, began) := (whole.what.copy(), whole.color, sys.clock.steady())
+    screened := (json: bool) -> screen.Screen {
+        screen.new(sys, color, json, whole.quiet, Some(began))
+    }
     said := (told: &ask.Told) -> gather.Way { gather.Way(told.json, told.open, color) }
     asked is {
         ask.Build(made, out, tests, symbols, verify) => {
@@ -53,9 +52,12 @@ answer := (sys: &System, asked: ask.Command, color: ansi.When) -> Result(int, st
                     verify = verify
                     way = gather.Way(color = color)
                 )
+                &screened(False)
             )
         }
-        ask.Run(made, with) => make.run(
+        ask.Run(made, watch, _) and watch and not whole.watched =>
+            repeat.run(sys, made.from, &screened(False))
+        ask.Run(made, _, with) => make.run(
             sys
             made.from
             &with
@@ -67,25 +69,31 @@ answer := (sys: &System, asked: ask.Command, color: ansi.When) -> Result(int, st
                 way = gather.Way(color = color)
             )
         )
-        ask.Test(made, only, timeout, jobs) => runner.run(
-            sys
-            made.from
-            &runner.Limits(only, timeout * time.second, jobs)
-            compile.Order(
+        ask.Test(made, _, _, _, _, _, _, json, _, watch) and watch and not whole.watched =>
+            repeat.run(sys, made.from, &screened(json))
+        ask.Test(made, only, timeout, jobs, repeat, slowest, listing, json, junit, _) => {
+            order := compile.Order(
                 compile.Tests
                 made.on()
                 made.min_level()?
                 set = settings.build.typed(&made.set)?
                 way = gather.Way(color = color)
             )
-            color
-        )
-        ask.Check(from, on, told, fix, only, strict, set, listing) => {
-            object.fits(&from.path, told.json)?
+            on := screened(json)
+            listing => runner.list(sys, made.from, &only, order, &on)
+            limits := runner.Limits(only, timeout * time.second, jobs, repeat, slowest, junit)
+            runner.run(sys, made.from, &limits, order, &on)
+        }
+        ask.Check(from, _, told, _, _, _, _, _, watch) and watch and not whole.watched => {
+            if told.open { return Err("--watch conflicts with --open") }
+            repeat.run(sys, from, &screened(told.json))
+        }
+        ask.Check(from, on, told, fix, only, strict, set, listing, _) => {
+            screen.fits(&from.path, told.json)?
             for one in &only { settings.checks.find(one)? }
             if fix {
                 if told.open { return Err("--fix conflicts with --open") }
-                fixing.all(sys, from, on, &only, &set)?
+                fixing.all(sys, from, on, &only, &set, &screened(False))?
             }
             mut way := said(&told)
             way.target = on.or(target.host)
@@ -93,30 +101,33 @@ answer := (sys: &System, asked: ask.Command, color: ansi.When) -> Result(int, st
             if listing {
                 mut known := near.Near(sys, settings.names.checks, settings.checks.copy(), color)
                 dir := { gather.is_source(sys, &from.path) => paths.dir(&from.path), from.path }
-                object.rows(&sys.stdout, &wants.all(&known.of!(&dir)?), told.json)
+                screened(told.json).table(&wants.all(&known.of!(&dir)?))
                 return Ok(0)
             }
             (notes, warnings) := compile.remarks(sys, from, way, &wants)?
+            out := screened(told.json)
+            out.summed(warnings, notes)
+            if warnings + notes == 0 and not told.json { out.fine("checked", from.path, []) }
             Ok({ warnings > 0 or (strict and notes > 0) => 1, 0 })
         }
         ask.Format(paths, check, diff, set, as) => make.lay_out(
             sys
             &paths
             &make.Laying(check, diff, as)
-            &settings.layout.typed(&set)?
-            color
+            &settings.format.typed(&set)?
+            &screened(False)
         )
-        ask.New(path) => make.new(sys, path)
+        ask.New(path) => make.new(sys, path, &screened(False))
         ask.Doc(name, of, private, library, json) =>
-            docs.show(sys, name, of, private, library, gather.Way(json, color = color))
+            docs.show(sys, name, of, private, library, &screened(json))
         ask.Explain(code, json) => {
-            explained.show(sys, &code, json, color)?
+            explained.show(sys, &code, &screened(json))?
             Ok(0)
         }
-        ask.Package(what) => package(sys, what.copy(), color)
+        ask.Package(what) => package(sys, what.copy(), screened)
         ask.Query(what) => what is {
             ask.Names(from, on, within, at, defined, type, implementations, told) => {
-                object.fits(&from.path, told.json)?
+                screen.fits(&from.path, told.json)?
                 if at == None and (type or implementations) {
                     return Err("{ type => "--type", "--implementations" }: needs --at")
                 }
@@ -141,41 +152,42 @@ answer := (sys: &System, asked: ask.Command, color: ansi.When) -> Result(int, st
                 Ok(0)
             }
             ask.Complete(from, at, told) => {
-                object.fits(&from.path, told.json)?
+                screen.fits(&from.path, told.json)?
                 complete.run(sys, from, at, False, said(&told))
             }
             ask.Call(from, at, told) => {
-                object.fits(&from.path, told.json)?
+                screen.fits(&from.path, told.json)?
                 complete.run(sys, from, at, True, said(&told))
             }
             ask.Modules(from, all, json) => {
-                object.fits(&from.path, json)?
-                modules.show(sys, from, all, gather.Way(json, color = color))
+                screen.fits(&from.path, json)?
+                modules.show(sys, from, all, &screened(json))
             }
         }
-        ask.Debug(json, what) => debug.show(sys, what.copy(), gather.Way(json, color = color))
-        ask.Util(what) => util(sys, what.copy())
+        ask.Debug(json, what) => debug.show(sys, what.copy(), &screened(json))
+        ask.Util(what) => util(sys, what.copy(), &screened(False))
         ask.Lsp => lsp.run(sys)
     }
 }
-package := (sys: &System, asked: ask.Packages, color: ansi.When) -> Result(int, str) {
+package := (sys: &System, asked: ask.Packages, on: (bool) -> screen.Screen) -> Result(int, str) {
     asked is {
-        ask.Add(name, url, at, dir) => change.add(sys, name, url, at, dir, color)
-        ask.Remove(name) => change.remove(sys, name, color)
-        ask.Update(names) => change.update(sys, &names, color)
-        ask.Listing(path, json) => change.list(sys, path, json, color)
-        ask.Fetch(path) => change.fetch(sys, path, color)
+        ask.Add(name, url, at, dir) => change.add(sys, name, url, at, dir, &on(False))
+        ask.Remove(name) => change.remove(sys, name, &on(False))
+        ask.Update(names) => change.update(sys, &names, &on(False))
+        ask.Listing(path, json) => change.list(sys, path, json, &on(json))
+        ask.Fetch(path) => change.fetch(sys, path, &on(False))
     }
 }
-util := (sys: &System, asked: ask.Tools) -> Result(int, str) {
+util := (sys: &System, asked: ask.Tools, on: &screen.Screen) -> Result(int, str) {
     asked is {
         ask.Completion(shell) => {
-            sys.stdout.print(cli.script(shell, "snacc", "snacc util offers"), end = "")
+            on.raw(cli.script(shell, "snacc", "snacc util offers"))
             Ok(0)
         }
         ask.Library(path) => {
             library.write(&sys.fs, path).map_err(gather.said)?
-            sys.stderr.print("{path} has core and std, try: snacc run --library {path}")
+            on.done("wrote", path)
+            on.next(&"snacc run --library {path}")
             Ok(0)
         }
         ask.Offers(words) => {
@@ -189,7 +201,7 @@ util := (sys: &System, asked: ask.Tools) -> Result(int, str) {
                     (name) { cli.Offer(name.copy(), "") }
                 )
             }
-            for one in &all { sys.stdout.print("{one.text}\t{one.about}") }
+            for one in &all { on.raw("{one.text}\t{one.about}\n") }
             Ok(0)
         }
     }

@@ -74,7 +74,9 @@ A key can be of any type that `==` compares, and so can an item of a `Set`. Goin
 All of them only look at the string of a path. `sys.fs` knows what is there.
 
 ## std.ansi
-`Colors(on)` has `bold`, `dim`, `red`, `green`, `yellow`, `blue` and `cyan`, each `(text: str) -> str`. When it is off, the string stays as it is. `detect(&sys.env, sys.stdout.is_tty(), when)` gives one for what somebody asks for with `when: ansi.When`: `Always`, `Never`, or `Auto`, the default, which is on when a person looks or `FORCE_COLOR` is set, and off where `NO_COLOR` is. `bar(done, total, width)` shows how much is done. `Status.new(&sys.stderr)` is a line at the bottom of a terminal: `draw!(text)` draws it again, `clear!()` takes it away before other lines are printed, and so does its end.
+`Colors(on)` has `bold`, `dim`, `underline`, `red`, `green`, `yellow`, `blue`, `magenta` and `cyan`, each `(text: str) -> str`. When it is off, the string stays as it is. `detect(&sys.env, sys.stdout.is_tty(), when)` gives one for what somebody asks for with `when: ansi.When`: `Always`, `Never`, or `Auto`, the default, which is on when a person looks or `FORCE_COLOR` is set, and off where `NO_COLOR` is. `bar(done, total, width)` shows how much is done. `Status.new(&sys.stderr)` is a line at the bottom of a terminal: `draw!(text)` draws it again, `clear!()` takes it away before other lines are printed, and so does its end.
+
+`paint(text, role)` gives what somebody reads the color of its `Role`: `Plain`, `Strong`, `Quiet`, `Name`, `Place`, `Good`, `Warning`, `Wrong`, `Heading`, `Amount`, a number with its unit, or `Prose`, with code in backticks. With `Colors(True, ansi.links(&sys.env, sys.stdout.is_tty(), sys.cwd()?))` a `Place` like `main.sn:3:9` can be clicked, and `ansi.link(text, url)` makes any text a link. `ansi.clear` empties the screen. Tables of these are in [std.layout](terminal.md#stdlayout).
 
 `sanitize(text)` is for text from somewhere else: every control character but the ends of lines and tabs becomes one mark, like `␛`, so a terminal shows it and obeys nothing in it.
 

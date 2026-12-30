@@ -61,6 +61,7 @@ What this does not promise: a program that is started has every right of the use
 | `copy(path, to)` | the same with what another file holds, and who can do what with that |
 | `stat(path)` | `Result(Stat, io.Error)` with `size`, `modified`, in nanoseconds since 1970, `mode`, `is_dir` and `is_file`. Follows symlinks |
 | `symlink(path, to)`, `read_link(path)` | `Result((), io.Error)`, `Result(str, io.Error)`: makes a symlink at `path` with the target `to`, and returns the target of one |
+| `watch(paths)` | `Result(fs.Watch, io.Error)`, whose `changed(within)` waits until one of these files or directories changes and gives `Ok(False)` when that takes longer. It is for one change. The next one needs a new `watch`, since another file can stand at the path by then |
 | `temp_dir(path)` | `Result(Temp, io.Error)`, a new directory below `path` with `dir`, the right to it, and `path`. It goes with all that is in it when nobody has it any more |
 | `make_dir(path)` | the same, in a directory that is there |
 | `rename(path, to)` | the same, in the place of a file that stood there, all at once |

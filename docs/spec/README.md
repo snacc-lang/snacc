@@ -33,6 +33,8 @@ The [tour](../tour.md) is the way in. How it is used from a shell is in [command
 | [floats](floats.md) | `std.floats`: powers, logarithms and angles |
 | [system](system.md) | Files, the network and the rest of the world, and who may touch them |
 | [hashes](hashes.md) | SHA-2, SHA-3, BLAKE2b and BLAKE3, codes with a key, keys out of a secret, and passwords |
+| [curves](curves.md) | P-256, P-384, P-521 and secp256k1: ECDH, ECDSA and Schnorr signatures |
+| [ristretto255](ristretto255.md) | A group of a prime order, to build protocols on |
 | [hpke](hpke.md) | Messages for the holder of a public key |
 | [crypto](crypto.md) | Sealed messages, AES, key agreement, ML-KEM, X-Wing, ML-DSA, SLH-DSA and signatures |
 | [process](process.md) | Other programs, and the variables around this one |

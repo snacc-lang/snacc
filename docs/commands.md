@@ -7,11 +7,13 @@
 | `snacc new NAME` | create a package |
 | `snacc run PATH [ARGUMENT...]` | compile and run |
 | `snacc check PATH` | report errors, and what the [checks](spec/checks.md) find: `--list` has them all, `--only` picks some, `--fix` applies unambiguous suggestions, `--strict` fails on notes too, and `--target` checks for another system |
-| `snacc test PATH` | run tests, `--only NAME` filters, `--timeout SECONDS` limits each |
+| `snacc test PATH` | run tests. `--only NAME` filters, `--list` runs none, `--timeout SECONDS` limits each, `--repeat TIMES` finds those that fail by chance, `--slowest COUNT` shows where the time goes, and `--junit FILE` writes a report for CI |
 | `snacc build PATH` | compile. `--out FILE`, `--target TARGET`, `--level LEVEL`, `--tests` for the test binary, `--symbols` for `perf` and `gdb` |
 | `snacc format PATH` | format source files, `--check` only lists them |
 | `snacc doc NAME` | document a module, type or function. `--of PATH` for a package |
 | `snacc explain CODE` | explain an error, a panic or a check, with an example. The beginning of a code lists all of them |
+
+`-w` or `--watch` on `run`, `check` and `test` runs the command again when a file of the package changes, and ends a program that still runs. For `run` it stands before the path, `snacc run --watch .`, since what follows the path is for the program. A change of a source always counts, and one of any other file once the command is done, since the program can have written it.
 
 ## Packages
 See [packages](spec/packages.md) for `package.sn`.
@@ -47,6 +49,15 @@ The [editors](editors.md) use these. All take `--json`.
 | `snacc debug passes PATH` | size and time of each pass |
 | `snacc debug tokens PATH`, `snacc debug tree PATH` | tokens, syntax tree |
 | `snacc debug steps PATH`, `snacc debug form PATH` | stack code, SSA form |
+
+## For all of them
+
+| Option | |
+|---|---|
+| `--color auto\|always\|never` | colors, `auto` when a terminal reads it |
+| `-q`, `--quiet` | results and problems only, without what was done and how far it is |
+| `SNACC_LINKS` in the environment | where a click on a place leads, as in `zed://file{path}:{line}:{column}`, or `off`. Without it a terminal that knows links opens the file |
+| `--json` | one object a line instead of a table, with bytes and nanoseconds, where there is a result |
 
 ## Setup
 

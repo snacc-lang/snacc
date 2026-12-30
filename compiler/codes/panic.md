@@ -62,7 +62,7 @@ main := () { panic("nothing to do") }
 There is no memory left.
 
 ```
-main := () { _ = List.repeat(0, 1_000_000_000_000).len() }
+main := () { _ = List.repeat(0, 1_000_000_000_000_000).len() }
 ```
 
 ## `memory.place.invalid`

@@ -12,6 +12,20 @@ test "colors" {
     ansi.Colors(False).red("a") == "a"
     ansi.Colors(False).bar(1, 2, 4) == "━━━━"
 }
+test "roles" {
+    on := ansi.Colors(True)
+    on.paint("a", ansi.Wrong) == on.red("a")
+    on.paint("a", ansi.Plain) == "a"
+}
+test "links" {
+    ansi.link("here", "https://a.example") == "\x1B]8;;https://a.example\x1B\\here\x1B]8;;\x1B\\"
+    env := testing.env([("TERM_PROGRAM", "vscode")])
+    ansi.links(&env, True, "/me").map((it) { it.url("a.sn:3:9") })
+        == Some(Some("vscode://file/me/a.sn:3:9"))
+    ansi.links(&env, False, "/me") == None
+    ansi.Colors(True).underline("a") == "\x1B[4ma\x1B[24m"
+    ansi.Colors(True).magenta("a") == "\x1B[35ma\x1B[39m"
+}
 test "when to use them" {
     env := testing.env([])
     ansi.detect(&env, True).on
