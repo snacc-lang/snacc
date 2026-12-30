@@ -14,6 +14,7 @@ Hashes, codes, keys and sealed messages. Everything here is ordinary snacc, held
 | `std.crypto.ed25519` | Ed25519, RFC 8032: signatures |
 | `std.crypto.mlkem` | ML-KEM, FIPS 203: a secret for the holder of a key, safe from quantum computers too |
 | `std.crypto.xwing` | X-Wing, version 11 of the draft: ML-KEM-768 and X25519 in one |
+| `std.crypto.mldsa` | ML-DSA, FIPS 204: signatures, safe from quantum computers too |
 | `std.crypto.constant` | comparing, choosing and wiping without a trace of the numbers |
 
 ## Hashes
@@ -98,6 +99,20 @@ These are the rules of libsodium. Signatures of an honest key hold by those of e
 
 `PrivateKey.from(&bytes)` takes the 32 bytes that RFC 8032 calls the private key. Some programs keep 64: these and the public key behind them.
 
+## Signatures that a quantum computer does not forge
+ML-DSA is used like Ed25519, with larger keys and signatures:
+
+| Types | Public key | Signature |
+|---|---|---|
+| `mldsa.PrivateKey44`, `PublicKey44`, `Signature44` | 1312 bytes | 2420 bytes |
+| `mldsa.PrivateKey65`, `PublicKey65`, `Signature65` | 1952 | 3309 |
+| `mldsa.PrivateKey87`, `PublicKey87`, `Signature87` | 2592 | 4627 |
+
+- `key.sign(&message, &sys.random)` gives another signature each time. `key.sign_deterministic(&message)` asks for nothing random. Prefer the first: a fault in the computer while it signs can give the key away with the second.
+- Both, and `verifies`, take a `context` of at most 255 bytes at the end. A signature for one context is none for another, so one key can serve several uses. A longer one panics when signing, and `verifies` says no.
+- `bytes()` of a private key gives the 32 bytes to keep. `from` also takes the long form that other programs keep, and looks whether it fits itself.
+- How long signing takes differs from message to message, since most attempts are thrown away. The standard has it that way: how many there are is as likely for every key. With `sign_deterministic` the same message takes as long each time.
+
 ## Constant time
 How long a program takes tells others about its secrets, when a branch or a place in memory depends on one. `std.crypto.constant` has what is needed instead, for those who write such code themselves.
 
@@ -119,7 +134,7 @@ A `Choice` is a yes or no that no `if` takes. It is made by comparing, and only 
 `wipe` reaches the value that it is given, and no copy. Registers, the stack, and the old memory of a list that grew keep theirs. What `std.crypto` makes of a secret in memory of its own is wiped before that is free again. The suite looks for it in all that a program has but its stack.
 
 ## Secrets and time
-What runs, and where it reads and writes, does not depend on a key, a secret or the bytes that are hashed. It does depend on how many bytes there are, and on whether a message was genuine, which `open` says. The one exception is the matrix of ML-KEM: its seed comes from the private key and is a part of the public one. `verifies` works with what everybody knows, and is left out. The suite looks at that: it runs each function with several secrets under valgrind, compares every instruction and every address, and refuses a division on the way.
+What runs, and where it reads and writes, does not depend on a key, a secret or the bytes that are hashed. It does depend on how many bytes there are, and on whether a message was genuine, which `open` says. These are the exceptions, and none of them tells of the key: the matrix of ML-KEM and ML-DSA, whose seed is a part of the public key; how many attempts a signature of ML-DSA takes, and the hints and challenge in it; and which random bytes ML-DSA leaves out when it makes a key. `verifies` works with what everybody knows, and is left out. The suite looks at that: it runs each function with several secrets under valgrind, compares every instruction and every address, and refuses a division on the way.
 
 That holds for the functions here, on Linux, on x86-64 and ARM, for the secrets that were tried. The programs for macOS and Windows are made by the same compiler and are not looked at. **Nobody looks at your program**: a secret that it compares with `==` as a list, branches on or uses as an index shows in its time.
 
