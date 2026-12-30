@@ -1,8 +1,10 @@
 use arm
 use arm.filling
 use arm.words
+use machine
 use machine.body
 use machine.calls
+use machine.image
 use machine.seats
 use step
 
@@ -16,6 +18,16 @@ push := (w: &var seats.Work, from: int, count: int) {
 for_system := [5, 4, 3, 2, 1, 0, 8]
 kernel := (w: &var seats.Work, v: int) {
     which := w.f.ops[v].n
+    libraries := w.body.system.has_libraries()
+    if which == step.foreign or (libraries and which == step.start_thread) { _foreign(w, v), return }
+    if libraries and which == step.set_thread {
+        calls.all_to(w, v, &[0])
+        _slot(w, 1, 2)
+        // str x0, [x1, x2]
+        w.body.word!(0xF8226820)
+        w.put!(v, 0)
+        return
+    }
     if which == step.fetch_add { calls.all_to(w, v, &[2, 1]), _repeated(w, [0x8B020003]) }
     // A jump over the store when something else stands there.
     if which == step.compare_swap { calls.all_to(w, v, &[3, 2, 1]), _repeated(w, [0xEB02001F, 0x54000061]) }
@@ -42,9 +54,56 @@ _repeated := (w: &var seats.Work, work: List(int)) {
 }
 _ask_system := (w: &var seats.Work) { w.body.word!(0xD4000001) }
 _exit := 94
-finish := (w: &var seats.Work, code: int) {
+// Where the words of a thread stand that its system keeps for it, and how far behind that the address of its block is. The lowest bits of the first can be the number of a CPU.
+_slot := (w: &var seats.Work, at: int, by: int) {
+    // mrs at, tpidrro_el0; and at, at, -8
+    w.body.word!(0xD53BD060 + at)
+    w.body.word!(0x927DF000 + at * 33)
+    w.body.stand!(machine.slot, by)
+    w.at!(words.load, by, body.Place(by, -1, 1, 0), step.word)
+}
+thread := (w: &var seats.Work, to: int) { _slot(w, to, arm.second), w.body.word!(0xF8606800 + arm.second * 0x10000 + to * 33) }
+
+// A function of the system gets the first words in registers. What a function takes any number of stands on the stack for macOS, so the words from `count` on do too.
+_foreign := (w: &var seats.Work, v: int) {
+    calls.all_to(w, v, &[2, 1, 8])
+    for one in [
+        // sub sp, sp, 48; add x9, x1, x2, lsl 3; ldp q0, q1, [x9]; ldr q2, [x9, 32]; stp q0, q1, [sp]; str q2, [sp, 32]; mov x16, x8
+        0xD100C3FF, 0x8B020C29, 0xAD400520, 0x3DC00922, 0xAD0007E0, 0x3D800BE2, 0xAA0803F0
+        // ldp x2, x3, [x1, 16]; ldp x4, x5, [x1, 32]; ldp x6, x7, [x1, 48]; ldp x0, x1, [x1]; blr x16; add sp, sp, 48
+        0xA9410C22, 0xA9421424, 0xA9431C26, 0xA9400420, 0xD63F0200, 0x9100C3FF
+    ] { w.body.word!(one) }
+    w.put!(v, 0)
+}
+// Keeps what a function of the system has to: x19 to x28, x29, x30, and the lower halves of v8 to v15.
+entered := (code: &var machine.Code, to: int) {
+    // stp x29, x30, [sp, -160]!
+    image.little(&var code.image, 0xA9B67BFD, 4)
+    _pairs(code, 0)
+    // The four words of the system, for a function here that takes the last one first. No frame stands above it.
+    for (into, from) in [(16, 0), (0, 3), (3, 16), (16, 1), (1, 2), (2, 16), (29, 31)] { image.little(&var code.image, 0xAA0003E0 + from * 0x10000 + into, 4) }
+    arm.call(code, to)
+    _pairs(code, 0x400000)
+    // ldp x29, x30, [sp], 160; ret
+    for one in [0xA8CA7BFD, 0xD65F03C0] { image.little(&var code.image, one, 4) }
+}
+// stp or ldp of two each, from 16 bytes above the stack pointer on.
+_pairs := (code: &var machine.Code, loads: int) {
+    for i in 0..9 {
+        (of, first) := { i < 5 => (0xA90003E0, 19 + i * 2), (0x6D0003E0, i * 2 - 2) }
+        image.little(&var code.image, of + loads + (2 + i * 2) * 0x8000 + (first + 1) * 0x400 + first, 4)
+    }
+}
+finish := (w: &var seats.Work, code: int, exit: int) {
     from := w.seat!(code)
     w.fill!(0, from)
+    if w.body.system.has_libraries() {
+        // The address of what ends the program stands at `exit`.
+        w.body.say!(exit, arm.spare)
+        w.at!(words.load, arm.spare, body.Place(arm.spare, -1, 1, 0), step.word)
+        arm.call_register(w, arm.spare)
+        return
+    }
     w.body.number!(8, _exit)
     _ask_system(w)
 }

@@ -4,6 +4,7 @@ use machine.macho
 use machine.pe
 use machine.waves
 use std.lists
+use std.maps
 use step
 use target
 
@@ -12,18 +13,24 @@ use target
 // Pages can be larger. This is the least that every system takes.
 page := 4096
 // The address of the first byte of the file, and the size of its headers.
-layout := (system: target.System) -> (int, int) { system is { target.Linux => (elf.base, elf.head), target.Windows => (pe.base, pe.head), target.Macos => (macho.base, macho.head) } }
+layout := (of: target.Target) -> (int, int) { target.system(of) is { target.Linux => (elf.base, elf.head), target.Windows => (pe.base, pe.head), target.Macos => (macho.base, macho.head(of)) } }
 _header := (code: &var machine.Code) {
     space := code.space - machine.free
-    code.system is { target.Linux => elf.header(&var code.image, code.machine.number, space), target.Windows => pe.header(&var code.image, space, code.stack), target.Macos => macho.header(&var code.image) }
+    code.system is { target.Linux => elf.header(&var code.image, code.machine.number, space), target.Windows => pe.header(&var code.image, space, code.stack), target.Macos => for _ in 0..code.head { code.image.push!(0) } }
 }
 // Nothing comes behind it.
 close := (code: &var machine.Code) { code.system is { target.Linux => (), target.Windows => pe.close(&var code.image), target.Macos => macho.close(code) } }
 _enter := (code: &var machine.Code, label: int) {
     at := code.address(label)
-    code.system is { target.Linux => elf.enter(&var code.image, at), target.Windows => pe.enter(&var code.image, at), target.Macos => macho.enter(&var code.image, at) }
+    code.system is { target.Linux => elf.enter(&var code.image, at), target.Windows => pe.enter(&var code.image, at), target.Macos => code.start = at }
 }
 
+rounded := (size: int, to: int) -> int { (size + to - 1) / to * to }
+read := (from: &List(u8), at: int) -> int {
+    var out := 0
+    for i in 0..step.word { out = bits.or(out, bits.shl(from[at + i], i * 8)) }
+    out
+}
 little := (out: &var List(u8), value: int, count: int) {
     var left := value
     for _ in 0..count {
@@ -79,7 +86,7 @@ apart := (code: &var machine.Code, label: int, instead: &List((int, int)), close
     for i in 0..code.functions.len() { skipped.push!(not is_made(code, i)) }
     for (old, _) in instead { if code.numbers[old] >= 0 { skipped[code.numbers[old]] = True } }
     for old in closed { if code.numbers[old] >= 0 { skipped[code.numbers[old]] = True } }
-    (space, texts) := (code.space, code.texts.len())
+    (space, texts, imports) := (code.space, code.texts.len(), code.imports.copy())
     var labels := [code.numbers[label], code.numbers[stop]]
     for (_, new) in instead { labels.push!(code.numbers[new]) }
     _ = _put(code, &labels, &skipped, True)
@@ -99,6 +106,7 @@ apart := (code: &var machine.Code, label: int, instead: &List((int, int)), close
     code.space = space
     code.texts.truncate!(texts)
     close(code)
+    code.imports = imports
     out := (image = replace(&var code.image, []), marks = replace(&var code.marks, []))
     { fits => Some(out), None }
 }
@@ -110,7 +118,11 @@ _fits := (code: &machine.Code, old: int, new: int) -> bool {
 // Without `keeps` the machine code moves out of `code.made`.
 _put := (code: &var machine.Code, firsts: &List(int), skipped: &List(bool), keeps: bool) -> List(bool) {
     _begin(code)
-    while code.texts.len() % code.machine.aligned != 0 { code.texts.push!(0) }
+    // Tables are words of the program like others, so that its code is nothing but code.
+    while code.texts.len() % step.word != 0 { code.texts.push!(0) }
+    for table in &code.tables { code.marks[table.label] = code.head + code.texts.len(), for _ in 0..table.entries.len() * step.word { code.texts.push!(0) } }
+    aligned := { target.moves(code.target) => macho.page(code.target), code.machine.aligned }
+    while code.texts.len() % aligned != 0 { code.texts.push!(0) }
     _header(code)
     code.image.extend!(&code.texts)
     var begun := skipped.copy()
@@ -118,11 +130,14 @@ _put := (code: &var machine.Code, firsts: &List(int), skipped: &List(bool), keep
     for one in code.pointers.copy() { _label(code, one.label, &var begun, keeps) }
     for one in code.entries.copy() { _label(code, one.to, &var begun, keeps) }
     for one in code.entries.copy() { code.marks[one.label] = code.image.len(), target.entered(code, one.to) }
+    // What only stood in code that nobody comes to is not asked for, and the system may lack it.
+    var asked: maps.Set(int) = maps.Set.new()
+    for fix in &code.fixes { asked.push!(fix.label) }
+    code.imports = code.imports.filter((one) { asked.has(&one.label) })
     code.system is { target.Linux => (), target.Windows => pe.imports(code), target.Macos => macho.imports(code) }
     for one in code.passes { code.marks[one.label] = code.image.len(), target.pass_on(code.cpu, &var code.image, one.offset) }
     for table in code.tables {
-        code.marks[table.label] = code.image.len()
-        for label in table.entries { little(&var code.image, code.address(label), step.word) }
+        for (i, label) in table.entries.enumerate() { patch(&var code.image, code.marks[table.label] + i * step.word, code.address(label), step.word) }
     }
     for one in code.pointers { patch(&var code.image, one.at - code.base, code.address(one.label), step.word) }
     begun
@@ -139,7 +154,7 @@ _starts := (f: &step.Function) -> bool {
 settle := (code: &var machine.Code) {
     for fix in code.fixes { target.mend(code.cpu, &var code.image, code.base, fix, code.marks[fix.label]) }
     code.fixes = []
-    code.system is { target.Linux => elf.settle(&var code.image), target.Windows => pe.settle(&var code.image), target.Macos => macho.settle(&var code.image) }
+    code.system is { target.Linux => elf.settle(&var code.image), target.Windows => pe.settle(&var code.image), target.Macos => () }
 }
 // Writes a function behind all that it calls.
 _function := (code: &var machine.Code, i: int, begun: &var List(bool), keeps: bool) {

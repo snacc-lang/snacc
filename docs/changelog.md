@@ -4,12 +4,11 @@
 The first version.
 
 - One executable of about 4 MB with the compiler, the library, the formatter, the test runner, the package commands and the language server in it. It compiles itself from its own sources.
-- Runs on and writes programs for `x86_64-linux` and `aarch64-linux`. `x86_64-windows` works under wine and `x86_64-macos` under Darling. Neither has been tried on the real system.
+- Runs on and writes programs for `x86_64-linux` and `aarch64-linux`. `x86_64-windows` works under wine, `x86_64-macos` and `aarch64-macos` under Darling. None of them has been tried on the real system.
 - The language is in [spec](spec/README.md), and the [tour](tour.md) is the short way in.
 - Editors get errors, completion, renames and hovers from `snacc lsp`: [editors](editors.md).
 - The license is Apache-2.0 with the LLVM exception.
 
 Known gaps:
 - There is no way to call C.
-- There is no `aarch64-macos`.
 - A `.0` version: programs that work today may need changes for the next one. Pin the version you use.
