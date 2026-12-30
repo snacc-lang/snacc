@@ -10,7 +10,7 @@ test "in order" {
     [1, 2, 2].is_sorted()
 }
 test "in place" {
-    var xs := [3, 1, 2]
+    mut xs := [3, 1, 2]
     xs.sort!()
     xs == [1, 2, 3]
     xs.sort_by!((a, b) { a > b })

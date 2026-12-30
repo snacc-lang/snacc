@@ -9,7 +9,7 @@ use std.time
 
 // Gives numbers without an end, where a list would have one.
 Numbers := (at: int) {
-    next! := (&var self) -> Option(int) { self.at += 1, Some(self.at) }
+    next! := (&mut self) -> Option(int) { self.at += 1, Some(self.at) }
 }
 first := (all: &tasks.Tasks) -> Option(int) {
     // Leaving the loop stops those that still run.
@@ -19,7 +19,7 @@ first := (all: &tasks.Tasks) -> Option(int) {
 
 main := (sys: System) -> Result((), io.Error) {
     began := sys.clock.steady()
-    var sum := 0
+    mut sum := 0
     for n in sys.tasks.over(&[1, 2, 3, 4], 4, (n) { _ = sys.clock.sleep(200 * time.millisecond), n * 10 }) { sum += n }
     sys.stdout.print("{sum}, one after the other: {sys.clock.steady() - began >= 800 * time.millisecond}\n")
     sys.stdout.print("{first(&sys.tasks) is Some(_)}, stopped: {sys.tasks.stopped()}\n")

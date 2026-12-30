@@ -56,11 +56,11 @@ A word of the language can be the name of a method, since it stands behind a dot
 Counter := (count: int) {
     new := () -> Counter { Counter(count = 0) }
     twice := (&self) -> int { self.count * 2 }
-    add! := (&var self, by: int) { self.count = self.count + by }
+    add! := (&mut self, by: int) { self.count = self.count + by }
 }
 
 demo := () -> int {
-    var c := Counter.new()
+    mut c := Counter.new()
     c.add!(4)
     c.twice()
 }
@@ -69,7 +69,7 @@ demo := () -> int {
 | First parameter | The function | Its name |
 |---|---|---|
 | `&self` | reads it | plain |
-| `&var self` | changes it | ends in `!` |
+| `&mut self` | changes it | ends in `!` |
 | `self` | takes it, so the caller no longer has it | plain |
 | none | belongs to the type: `Counter.new()` | plain |
 
@@ -80,7 +80,7 @@ A type can have a function that runs when a value of it goes: at the end of the 
 
 ```
 Lock := (name: str, log: &List(str)) {
-    drop! := (&var self) { self.name = "" }
+    drop! := (&mut self) { self.name = "" }
 }
 ```
 
@@ -95,7 +95,7 @@ The name of a type and a block, without `:=`, gives it more functions. That work
 List(T: Ord) {
     least := (&self) -> Option(T) {
         self.len() == 0 => None
-        var at := 0
+        mut at := 0
         for i in 1..self.len() { if self[i] < self[at] { at = i } }
         Some(self[at].copy())
     }

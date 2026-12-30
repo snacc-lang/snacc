@@ -21,7 +21,7 @@ test "when to use them" {
 }
 test "a line that is drawn over" {
     out := testing.output()
-    var status := ansi.Status.new(&out)
+    mut status := ansi.Status.new(&out)
     status.draw!("1 of 2")?
     status.draw!("2 of 2")?
     status.clear!()?

@@ -29,7 +29,7 @@ A program starts at `main`. `sys` is its access to the outside: output, files, n
 ## Variables and types
 ```
 main := (sys: System) {
-    var count := 1
+    mut count := 1
     count += 1
     ratio: f64 = 0.5
     small := u8(200)
@@ -41,7 +41,7 @@ main := (sys: System) {
 2 0.5 200 [1, 2, 3] 1 3
 ```
 
-Only a `var` can change. Types are inferred inside a function and can be written after `:`. `int` has 64 bits. An overflow or an index out of bounds panics: the program ends and prints where.
+Only a `mut` can change. Types are inferred inside a function and can be written after `:`. `int` has 64 bits. An overflow or an index out of bounds panics: the program ends and prints where.
 
 ## Functions and control flow
 ```
@@ -52,7 +52,7 @@ grade := (points: int, most: int = 100) -> str {
 
 main := (sys: System) {
     for points in [40, 60] { sys.stdout.print("{points}: {grade(points)}\n") }
-    var n := 1
+    mut n := 1
     while n < 100 { n *= 2 }
     if n > 100 { sys.stdout.print("{grade(n, most = 300)}\n") }
 }
@@ -109,11 +109,11 @@ There is no null and there are no exceptions. `Option(T)` is `Some(value)` or `N
 
 ## Ownership
 ```
-total := (xs: &List(int)) -> int { var sum := 0, for x in xs { sum += x }, sum }
-double := (xs: &var List(int)) { for x in &var xs { x = x * 2 } }
+total := (xs: &List(int)) -> int { mut sum := 0, for x in xs { sum += x }, sum }
+double := (xs: &mut List(int)) { for x in &mut xs { x = x * 2 } }
 main := (sys: System) {
-    var xs := [1, 2, 3]
-    double(&var xs)
+    mut xs := [1, 2, 3]
+    double(&mut xs)
     sys.stdout.print("{total(&xs)}\n")
     ys := xs
     sys.stdout.print("{ys}\n")
@@ -124,7 +124,7 @@ main := (sys: System) {
 [2, 4, 6]
 ```
 
-There is no garbage collector: each value has one owner and is freed with it. `ys := xs` moves the list, and `xs` can no longer be used. `xs.copy()` makes a second one. Numbers and strings are copied. `&x` lends for reading, `&var x` for changing, and the compiler checks that no reference outlives its value.
+There is no garbage collector: each value has one owner and is freed with it. `ys := xs` moves the list, and `xs` can no longer be used. `xs.copy()` makes a second one. Numbers and strings are copied. `&x` lends for reading, `&mut x` for changing, and the compiler checks that no reference outlives its value.
 
 ## Modules
 ```
@@ -132,7 +132,7 @@ use std.maps
 use std.strings
 
 main := (sys: System) {
-    var counts: maps.Map(str, int) = maps.Map.new()
+    mut counts: maps.Map(str, int) = maps.Map.new()
     for word in "to be or not to be".words() { counts.update!(word, 0, (n) { n + 1 }) }
     sys.stdout.print("{counts.entries()}\n")
 }

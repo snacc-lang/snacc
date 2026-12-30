@@ -15,7 +15,7 @@ test "all at once" {
 }
 test "line by line" {
     from := testing.input("size 3\nabcrest")
-    var lines := io.lines(&from)
+    mut lines := io.lines(&from)
     lines.next!() == Some(Ok("size 3"))
     lines.exact!(3)? == "abc".bytes()
     lines.rest!()? == "rest".bytes()

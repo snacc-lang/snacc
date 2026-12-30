@@ -12,7 +12,7 @@ larger(T: Area) := (a: T, b: T) -> T { a.area() > b.area() => a, b }
 
 // Different types together, decided when running.
 total := (shapes: &List(any Area)) -> int {
-    var sum := 0
+    mut sum := 0
     for s in shapes { sum = sum + s.area() }
     sum
 }
@@ -23,11 +23,11 @@ total := (shapes: &List(any Area)) -> int {
 A function without `self` is asked of the type, not of a value. So a function can make a `T`, or read what is known of it before there is one:
 
 ```
-Hash := interface { new: () -> Self, push!: (&var self, u8) -> (), done: (&self) -> int, block: () -> int }
+Hash := interface { new: () -> Self, push!: (&mut self, u8) -> (), done: (&self) -> int, block: () -> int }
 
 Mac(H: Hash) := (inner: H) {
     new := (key: str) -> Mac(H) {
-        var inner := H.new()
+        mut inner := H.new()
         for b in key.bytes() { inner.push!(b) }
         Mac(inner)
     }
@@ -54,7 +54,7 @@ What is bound by `Integer` has the operators of integers too, with literals up t
 
 ```
 total(T: Integer) := (all: &List(T)) -> T {
-    var out: T = 0
+    mut out: T = 0
     for one in all { out = out + one }
     out
 }
@@ -68,7 +68,7 @@ A type of yours is no `Number`, which promises literals. For work that numbers a
 Add := interface { +: (self, Self) -> Self }
 Vector := (x: int, y: int) { + := (self, other: Vector) -> Vector { Vector(self.x + other.x, self.y + other.y) } }
 total(T: Add) := (first: T, rest: List(T)) -> T {
-    var out := first
+    mut out := first
     for one in rest { out += one.copy() }
     out
 }
@@ -78,12 +78,12 @@ sums := (total(1, [2, 3]), total(0.5, [1.0]), total(Vector(1, 2), [Vector(3, 4)]
 An interface can have type parameters, and a bound fills them in: `Source(int)` gives numbers. A bound can also speak of the type parameters that stand before it. Then the call finds them out:
 
 ```
-Source(T) := interface { next!: (&var self) -> Option(T) }
+Source(T) := interface { next!: (&mut self) -> Option(T) }
 
 collect(T, I: Source(T)) := (from: I) -> List(T) {
-    var rest := from
-    var out: List(T) = []
-    for x in &var rest { out.push!(x) }
+    mut rest := from
+    mut out: List(T) = []
+    for x in &mut rest { out.push!(x) }
     out
 }
 ```

@@ -24,9 +24,9 @@ test "zstandard" {
     packed := compress.pack(&text, compress.Zstd)
     compress.unpack(&packed, compress.Zstd) == Ok(text.copy())
     // Two frames in a row are one.
-    var both := packed.copy()
+    mut both := packed.copy()
     both.extend!(&packed)
-    var twice := text.copy()
+    mut twice := text.copy()
     twice.extend!(&text)
     compress.unpack(&both, compress.Zstd) == Ok(twice.copy())
 }

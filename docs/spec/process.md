@@ -44,9 +44,9 @@ use std.process
 
 // Asks a program that answers each line with one.
 answers := (one: &process.Program, questions: &List(str)) -> Result(List(str), io.Error) {
-    var out: List(str) = []
+    mut out: List(str) = []
     stream := one.stream(&[])?
-    var lines := io.lines(&stream)
+    mut lines := io.lines(&stream)
     for question in questions {
         io.write_str(&stream, "{question}\n")?
         Some(line) := lines.next!() else => break

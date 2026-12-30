@@ -9,51 +9,51 @@ Definitions, `=`, arguments, fields and results all move. `a.copy()` makes a sec
 A value moves out of a whole name only, never out of a field or an item: use `copy`, or a reference. A name moved inside a loop must get a new value before the round ends.
 
 ## References
-`&x` lets someone read `x` without taking it. `&var x` lets them change it.
+`&x` lets someone read `x` without taking it. `&mut x` lets them change it.
 
 ```
 sum := (xs: &List(int)) -> int {
-    var total := 0
+    mut total := 0
     for x in xs { total = total + x }
     total
 }
 
-clear := (xs: &var List(int)) { xs = [] }
+clear := (xs: &mut List(int)) { xs = [] }
 
 demo := () -> int {
-    var xs := [1, 2, 3]
+    mut xs := [1, 2, 3]
     before := sum(&xs)
-    clear(&var xs)
+    clear(&mut xs)
     before + sum(&xs)
 }
 ```
 
-A function of a type that takes `&var self` ends in `!`.
+A function of a type that takes `&mut self` ends in `!`.
 
 - **Reading a reference reads what it points at.** There is no symbol for following one. `y := x` takes the value when that is copied freely, whatever `x` is, and so do an item, an argument and the end of a block. What moves is not taken: there `y` is a reference too.
-- **What is copied freely is lent without a mark.** Where a `&` is wanted, `x` stands for `&x`: `line.cut(":")`, `ages.get(name)`, `draw({ on => "yes", name })`. A copy and the value itself look the same to someone who only reads. What moves needs its `&`, so that a reader sees whether a list is lent or given away, and a `&var` is always written out.
+- **What is copied freely is lent without a mark.** Where a `&` is wanted, `x` stands for `&x`: `line.cut(":")`, `ages.get(name)`, `draw({ on => "yes", name })`. A copy and the value itself look the same to someone who only reads. What moves needs its `&`, so that a reader sees whether a list is lent or given away, and a `&mut` is always written out.
 - `&x` is always a reference, and so is what a type says: `r: &int = first(&xs)`.
 - An `Option` of a reference that a call gives is read like the reference: `xs.get(i)` and `ages.get(&name)` give an `Option(int)`, and an `Option(&List(int))` for a list of lists.
-- `=` on a name holding a `&var` changes the value it points at. The name points at that value for as long as it lives, so it is no `var`, and `r = &var other` is refused.
-- A call that gives a `&var` can stand on the left of `=`, alone or in front of a field or an item: `grid.at!(x, y) = 3`, `find(&var all, id).count += 1`. It runs once, before the right side. A call that gives anything else is no place.
-- `&var x` needs `x` to be a `var`, or a `&var` itself.
-- A `&var` used again is borrowed on: until the new one is gone, the old one rests.
+- `=` on a name holding a `&mut` changes the value it points at. The name points at that value for as long as it lives, so it is no `mut`, and `r = &mut other` is refused.
+- A call that gives a `&mut` can stand on the left of `=`, alone or in front of a field or an item: `grid.at!(x, y) = 3`, `find(&mut all, id).count += 1`. It runs once, before the right side. A call that gives anything else is no place.
+- `&mut x` needs `x` to be a `mut`, or a `&mut` itself.
+- A `&mut` used again is borrowed on: until the new one is gone, the old one rests.
 - A `&` can be kept in a name, or in the fields and lists that a name holds, and returned.
-- **A `&var` stands alone.** It is a parameter, a name or a result, never a field, an item or a `T`. So no copy is ever a second way to change something.
+- **A `&mut` stands alone.** It is a parameter, a name or a result, never a field, an item or a `T`. So no copy is ever a second way to change something.
 
 ## Looking inside
-`:=` takes a value, also with a pattern on its left: `Pair(a, b) := pair` takes the pair apart. `is` and `for` only look. When they look inside something that stays where it is, a field that would move becomes a reference to that field. Copied parts are copied. A block is a value and not a name, so `{ x } is { Some(it) => it, None => other }` takes `x` apart for good. Looking inside `&var x` gives a `&var` reference to every part, so `for x in &var xs { x = x + 1 }` changes the items.
+`:=` takes a value, also with a pattern on its left: `Pair(a, b) := pair` takes the pair apart. `is` and `for` only look. When they look inside something that stays where it is, a field that would move becomes a reference to that field. Copied parts are copied. A block is a value and not a name, so `{ x } is { Some(it) => it, None => other }` takes `x` apart for good. Looking inside `&mut x` gives a `&mut` reference to every part, so `for x in &mut xs { x = x + 1 }` changes the items.
 
 ## The three rules
-1. **While a `&x` is alive, `x` cannot change or move. While a `&var x` is alive, `x` cannot be used at all.** Different fields, like `s.a` and `s.b`, do not disturb each other.
+1. **While a `&x` is alive, `x` cannot change or move. While a `&mut x` is alive, `x` cannot be used at all.** Different fields, like `s.a` and `s.b`, do not disturb each other.
 2. **A reference cannot outlive what it points at.** A reference returned by a function may point at anything it was given a reference to, so all of that stays borrowed, as far as the types allow: an `&int` cannot point into a list of strings.
-3. **A reference is never put behind a `&var`, and never into an `any`.** Only names, and values while they are made, hold references. So no function can hide one in what it is given to change, and reading a call is enough to know what stays borrowed.
+3. **A reference is never put behind a `&mut`, and never into an `any`.** Only names, and values while they are made, hold references. So no function can hide one in what it is given to change, and reading a call is enough to know what stays borrowed.
 
 | Instead of | write |
 |---|---|
-| `all.push!(&x)`, when `all` is a `&var` | give the list back, `all.pushed(&x)`, and push where the list has its name |
+| `all.push!(&x)`, when `all` is a `&mut` | give the list back, `all.pushed(&x)`, and push where the list has its name |
 | `parser.use!(&text)` that keeps the string | `Parser(&text)`: hand it over when the value is made |
-| `x := self.field`, when `self` is a `&var` and the field moves | `x := replace(&var self.field, [])`: leave another value there |
+| `x := self.field`, when `self` is a `&mut` and the field moves | `x := replace(&mut self.field, [])`: leave another value there |
 | `shapes.push!(View(&x))` with a list of `any` | a type that owns what it holds |
 
 `xs.push!(&x)` is fine when `xs`, or what holds it, is a name of this function. It is `xs = xs.pushed(&x)`.
@@ -73,11 +73,11 @@ Rule 1 holds inside one expression too. Things happen from left to right, and wh
 | a later argument, item or field | what the earlier ones borrow |
 | the test of a match | the value that is looked at, and what the match took from it |
 
-An argument that is only a name, `x`, `&x` or `&var x`, says which place is meant, and that place is looked at when the call starts. So the later arguments can use the name as usual, as long as it does not move: `add(&var x, x.next!())` does the same as `x.add!(x.next!())`. Everything else stays borrowed as the table says, since `&xs[0]` or a reference that a function gave could point at something that goes away.
+An argument that is only a name, `x`, `&x` or `&mut x`, says which place is meant, and that place is looked at when the call starts. So the later arguments can use the name as usual, as long as it does not move: `add(&mut x, x.next!())` does the same as `x.add!(x.next!())`. Everything else stays borrowed as the table says, since `&xs[0]` or a reference that a function gave could point at something that goes away.
 
 **What may not have run is not relied on.** After `a and b`, a name that `b` moves is gone, and one that had moved before stays gone, even when `b` gives it a new value. What the test of a match moves is gone for the matches below it.
 
 **Taking is taking, whoever does it.** `self`, the left side of an operator and `?` follow the same rule as `:=`: what is only borrowed cannot be given away.
 
 ## Several owners
-`Rc(value)` can have many owners: `s.copy()` adds one and costs almost nothing. `s.value()` gives a `&` to what it holds. That can be read, not changed, and is freed with the last owner. `s.swap!(other)` gives the value back in exchange for `other`, or `None` when there is another owner. A name that holds one can still be given another, with `=` or through a `&var` to it.
+`Rc(value)` can have many owners: `s.copy()` adds one and costs almost nothing. `s.value()` gives a `&` to what it holds. That can be read, not changed, and is freed with the last owner. `s.swap!(other)` gives the value back in exchange for `other`, or `None` when there is another owner. A name that holds one can still be given another, with `=` or through a `&mut` to it.

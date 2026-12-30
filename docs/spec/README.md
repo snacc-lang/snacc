@@ -16,7 +16,7 @@ The [tour](../tour.md) is the way in. How it is used from a shell is in [command
 | [functions](functions.md) | Functions, calls, `!`, surrounding names, the outside world |
 | [compile](compile.md) | `@`: what is worked out while compiling |
 | [reflection](reflection.md) | `T is`, `T.variants`: generic code that asks what a type is |
-| [references](references.md) | Moving, copying, `&`, `&var`, `Rc` |
+| [references](references.md) | Moving, copying, `&`, `&mut`, `Rc` |
 | [testing](testing.md) | `test`, asserts, what a failed one says |
 | [modules](modules.md) | Files, conventions, the shape of the standard library |
 | [format](format.md) | The layout, its settings, and what editors get |
@@ -32,6 +32,7 @@ The [tour](../tour.md) is the way in. How it is used from a shell is in [command
 | [crypto](crypto.md) | Hashes, codes with a key, keys out of a secret, sealed messages, key agreement, ML-KEM, X-Wing, ML-DSA, SLH-DSA and signatures |
 | [process](process.md) | Other programs, and the variables around this one |
 | [time](time.md) | Clocks, lengths of time, and dates |
+| [c](c.md) | `std.c`: calling libraries of C |
 | [machine](machine.md) | How `+` is defined |
 | [examples](examples/) | Every function of `std` in use, a page for each module |
 | [refusals](refusals.md) | Every way a program is refused or panics, with its code |
@@ -55,8 +56,8 @@ number := (source: str, from: int) -> Option((value: int, end: int)) {
     Some(first) := source.get(from) else => None
     not digit(first) => None
 
-    var value := 0
-    var at := from
+    mut value := 0
+    mut at := from
     while source.get(at) is Some(c) and digit(c) {
         value = value * 10 + (c - '0')
         at = at + 1

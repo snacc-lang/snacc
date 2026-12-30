@@ -20,7 +20,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `Never` | what a function gives that does not come back |
 | `exit(code: u8) -> Never` | ends the program with this code |
 | `panic(message: str) -> Never` | ends it with 101 and a message, for what should not happen |
-| `replace(place: &var T, new: T) -> T` | puts `new` in the place and gives what was there, so that a field can be taken out of what is only borrowed |
+| `replace(place: &mut T, new: T) -> T` | puts `new` in the place and gives what was there, so that a field can be taken out of what is only borrowed |
 
 | On | Functions |
 |---|---|
@@ -61,7 +61,7 @@ The first place is the operation that panicked, then each call that led there, u
 
 `bits` works on the bits of any integer, and gives the same type: `and`, `or`, `xor`, `not`, `shl` and `shr`, which fills with zeros. A shift below 0, or by as many bits as there are, panics.
 
-`bits.hash(&x)` gives one number for a value that `==` can compare, and `bits.tag(&x)` says which variant a value is, counted from 0 in the order of its type.
+`bits.tag(&x)` says which variant a value is, counted from 0 in the order of its type.
 
 `xs.has(&item)` says whether an item that is equal stands in the list. `xs.reserve!(more)` makes room in a list for so many more items, and `xs.extend!(&other)` adds a copy of every item of another one. `xs.extend_slice!(&other, from, to)` adds only those from `from` up to `to`, and stops the program when they are not all there.
 

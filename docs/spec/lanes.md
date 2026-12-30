@@ -4,10 +4,10 @@
 
 ```
 dot := (a: &List(f32), b: &List(f32)) -> f32 {
-    var sum: Simd(f32, 8) = Simd.splat(0)
-    var i := 0
+    mut sum: Simd(f32, 8) = Simd.splat(0)
+    mut i := 0
     while i + 8 <= a.len() { sum = sum + Simd.load(a, i) * Simd.load(b, i), i = i + 8 }
-    var out := sum.sum()
+    mut out := sum.sum()
     while i < a.len() { out = out + a[i] * b[i], i = i + 1 }
     out
 }
@@ -19,9 +19,9 @@ dot := (a: &List(f32), b: &List(f32)) -> f32 {
 |---|---|
 | `Simd([1, 2, 3, 4])` | from an `Array`, which `a.lanes` gives back |
 | `Simd.splat(x)` | the same number in every lane |
-| `Simd.load(&xs, at)`, `a.store(&var xs, at)` | from the items of a list that begin at `at`, and back into one. Panics when they are not all in it |
-| `Simd.load_or(&xs, at, rest)`, `a.store_masked(&var xs, at, mask)` | the same where a list ends: `rest` stands for what it lacks, and only the lanes of the mask are written |
-| `Simd.gather(&xs, at)`, `a.scatter(&var xs, at)` | from the items with the numbers in `at`, a value with as many lanes, and back to them |
+| `Simd.load(&xs, at)`, `a.store(&mut xs, at)` | from the items of a list that begin at `at`, and back into one. Panics when they are not all in it |
+| `Simd.load_or(&xs, at, rest)`, `a.store_masked(&mut xs, at, mask)` | the same where a list ends: `rest` stands for what it lacks, and only the lanes of the mask are written |
+| `Simd.gather(&xs, at)`, `a.scatter(&mut xs, at)` | from the items with the numbers in `at`, a value with as many lanes, and back to them |
 
 | To work with it | |
 |---|---|

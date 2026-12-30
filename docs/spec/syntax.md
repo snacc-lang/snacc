@@ -37,16 +37,16 @@ Casing is checked by the compiler.
 | `?` | or leave the function with the failure |
 
 ## Keywords
-`var` `if` `else` `for` `while` `break` `continue` `return` `is` `in` `and` `or` `not` `use` `interface` `any` `test` `pub` `priv`
+`mut` `if` `else` `for` `while` `break` `continue` `return` `is` `in` `and` `or` `not` `use` `interface` `any` `test` `pub` `priv` `self`
 
-There are 19.
+`self` is one as well: the first parameter of a function of a type, and nothing else can be called so. That makes 20.
 
 ## Operators
 From tightest to loosest:
 
 | Level | Operators |
 |---|---|
-| 1 | `-x` `&x` `&var x` |
+| 1 | `-x` `&x` `&mut x` |
 | 2 | `*` `/` `%` |
 | 3 | `+` `-` |
 | 4 | `..` |
@@ -74,7 +74,7 @@ test        = "test" string block
 init        = ":=" expr | ":" type "=" expr
 adds        = (name ".")* (Name | name) params_of? members
 typedef     = (Name | name) params_of? ":=" (interface | "priv"? type members?)
-named       = name params_of? init
+named       = name params_of? (init | ":" type)
 params_of   = "(" (Name (":" bound ("+" bound)*)? ("=" type)?),* ")"
 bound       = (name ".")* Name ("(" type,* ")")?
 members     = "{" (attribute* pub? (name | word | sign) params_of? ":=" function),* "}"
@@ -82,14 +82,14 @@ interface   = "interface" "{" ((name | word | sign) ":" type),* "}"
 sign        = "+" | "-" | "*" | "/" | "%" | "+%" | "-%" | "*%" | "<" | "=="
 
 block       = "{" line,* "}"
-line        = "var" name init
+line        = "mut" name init
             | pattern init ("else" "=>" expr)?
             | place becomes expr
             | expr "=>" expr
             | if | for | while | expr
 if          = "if" expr block ("else" (if | block))?
 for         = "for" pattern "in" expr block
-while       = "while" expr block
+while       = "while" expr? block
 place       = (name | postfix tuple) ("." name | ".@" name | "[" expr "]")*
 
 expr        = "return" expr? | "break" | "continue" | either
@@ -103,19 +103,19 @@ becomes     = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "+%=" | "-%=" | "*%="
 range       = sum (".." sum)?
 sum         = product (("+" | "-" | "+%" | "-%") product)*
 product     = prefix (("*" | "*%" | "/") prefix)* | prefix "%" prefix
-prefix      = ("-" | "@" | "&" "var"?) prefix | postfix
+prefix      = ("-" | "@" | "&" "mut"?) prefix | postfix
 postfix     = atom ("." (name | word | Name) | "." "@" name | "[" expr "]" | tuple | "?")*
 atom        = number | character | string | "use" string | name | Name | tuple | block | list | function
 tuple       = "(" ((name "=")? expr | for),* ")"
 list        = "[" expr,* "]"
 function    = params ("->" type)? block
-params      = "(" ("&"? "var"? "self" | name (":" type ("=" expr)?)?),* ")"
+params      = "(" ("&"? "mut"? "self" | name (":" type ("=" expr)?)?),* ")"
 
 pattern     = one ("|" one)*
 one         = name | "_" | "-"? number | character | string | (name ".")* (Name ".")? Name patterns? | patterns
 patterns    = "(" ((name "=")? pattern),* ")"
 type        = attribute* variant ("|" attribute* variant)+ | types "->" type | single
-single      = "&" "var"? single | "any" single | (name ".")* (Name | name) types? | types
+single      = "&" "mut"? single | "any" single | (name ".")* (Name | name) types? | types
 types       = "(" (attribute* (type | name ":" type ("=" expr)?)),* ")"
 variant     = Name types?
 ```

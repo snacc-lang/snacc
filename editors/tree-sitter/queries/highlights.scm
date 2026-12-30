@@ -51,7 +51,7 @@
 "return" @keyword.return
 "use" @keyword.import
 ["and" "or" "not"] @keyword.operator
-["var" "interface" "any" "test" "pub" "priv"] @keyword
+["mut" "interface" "any" "test" "pub" "priv"] @keyword
 (audience (viewer (name) @module))
 
 (negative "-" @operator)

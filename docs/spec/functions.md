@@ -37,18 +37,18 @@ A variant or a record with fields can stand where a function is wanted: `names.m
 ## The dot
 `x.name` looks in one order: a module's definition, then a field of the value, then a method of its type. A method is called on `x`: `c.twice()`. References are followed on the way.
 
-The dot borrows `x` as the function asks: `&self` reads it, `&var self` changes it. **A method that changes what stands left of the dot ends in `!`**, since the dot hides the `&var`. Everywhere else the `&var` is written, and so no other name has a `!`. The arguments are worked out before `x` is borrowed, so `xs.push!(xs.len())` is fine.
+The dot borrows `x` as the function asks: `&self` reads it, `&mut self` changes it. **A method that changes what stands left of the dot ends in `!`**, since the dot hides the `&mut`. Everywhere else the `&mut` is written, and so no other name has a `!`. The arguments are worked out before `x` is borrowed, so `xs.push!(xs.len())` is fine.
 
 ## Surrounding names
 A name in a block can be the same as one outside of all functions, and hides it there. So a new definition never breaks a block that is there already. Two names of one function cannot be the same.
 
-A function written in a block can read the names around it. It holds references to them, so it follows the rules for [references](references.md). To change something, it needs a `&var` parameter.
+A function written in a block can read the names around it. It holds references to them, so it follows the rules for [references](references.md). To change something, it needs a `&mut` parameter.
 
 ```
 above := (xs: &List(int), limit: int) -> int { count_if(xs, (x) { x > limit }) }
 
 count_if := (xs: &List(int), keep: (int) -> bool) -> int {
-    var n := 0
+    mut n := 0
     for x in xs { if keep(x) { n += 1 } }
     n
 }

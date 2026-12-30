@@ -16,18 +16,18 @@ test "choices" {
 test "without a branch" {
     longer := constant.less(3, 7)
     constant.select(&longer, 7, 3) == 7
-    var a := 1
-    var b := 2
-    constant.swap(&longer, &var a, &var b)
+    mut a := 1
+    mut b := 2
+    constant.swap(&longer, &mut a, &mut b)
     a == 2 and b == 1
     constant.select_bytes(&longer, &[1, 2], &[3, 4]) == [1, 2]
     constant.select_item(&[10, 20, 30], 2) == 30
 }
 test "zeros in the end" {
-    var key := "secret".bytes()
-    var number := 7
-    constant.wipe_bytes(&var key)
-    constant.wipe(&var number)
+    mut key := "secret".bytes()
+    mut number := 7
+    constant.wipe_bytes(&mut key)
+    constant.wipe(&mut number)
     key == [0, 0, 0, 0, 0, 0] and number == 0
 }
 ```

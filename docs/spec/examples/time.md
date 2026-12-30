@@ -13,7 +13,7 @@ test "durations" {
 test "clocks" {
     // `&sys.clock` in a program. This one goes on only when it sleeps.
     clock := testing.clock(0)
-    var watch := time.Stopwatch.new(&clock)
+    mut watch := time.Stopwatch.new(&clock)
     limit := time.Deadline.new(&clock, 3 * time.second)
     clock.sleep(2 * time.second)?
     watch.elapsed() == 2 * time.second

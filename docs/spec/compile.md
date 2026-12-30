@@ -4,7 +4,7 @@ Values of a file, and values behind an `@`, are evaluated while compiling. The c
 
 ```
 squares := (n: int) -> List(int) {
-    var out: List(int) = []
+    mut out: List(int) = []
     for i in 0..n { out.push!(i * i) }
     out
 }

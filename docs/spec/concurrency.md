@@ -7,8 +7,8 @@ Work on all cores. The result is that of one core.
 |---|---|
 | `map(&items, (item) { .. })` | `List(R)`, the result of each item, in their order |
 | `map_or(&items, (item, stop) { .. }, () { .. })` | the same. An item can call `stop.now()`: once the items in front of it are done, the last function runs and ends the program |
-| `extend(&var out, &items, (item) { count }, (item, i) { .. })` | nothing. Adds so many results of each item to `out`, in their order |
-| `each(&var items, (item) { .. })` | nothing. The function gets a `&var` of each item |
+| `extend(&mut out, &items, (item) { count }, (item, i) { .. })` | nothing. Adds so many results of each item to `out`, in their order |
+| `each(&mut items, (item) { .. })` | nothing. The function gets a `&mut` of each item |
 | `both(() { .. }, () { .. })` | `(A, B)`, the results of two functions |
 
 - The functions and the items may hold nothing that has a `drop!`, no `any` and no function that is only known when the program runs. So no order of the calls can be seen, and no capability is needed.
@@ -59,7 +59,7 @@ A value that one task at a time can change. Tasks get a `&` of it, like of anyth
 
 | Method | Gives |
 |---|---|
-| `change((held) { .. })` | what the function gives, which gets a `&var` of the value once nobody else has it |
+| `change((held) { .. })` | what the function gives, which gets a `&mut` of the value once nobody else has it |
 | `change_with(item, (held, item) { .. })` | the same, with something that moves in |
 | `when((held) { yes }, (held) { .. }, timeout = None)` | `Result(R, io.Error)`: waits until the first function says yes, then does what `change` does. It looks again after each change. The error is `io.TimedOut` or `io.Stopped` |
 | `get()` | a copy |

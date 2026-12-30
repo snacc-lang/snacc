@@ -9,7 +9,7 @@ use std.time
 
 // Reads files, and cannot write any.
 titles := (dir: &fs.Reader) -> Result(List(str)) {
-    var out: List(str) = []
+    mut out: List(str) = []
     for one in dir.list(".")? {
         file := dir.read(one.name)?
         out.push!(str.from(&file))
@@ -113,7 +113,7 @@ ask := (host: &net.Host, what: str) -> Result(str) {
 ```
 
 ## std.random
-`Source` has `bytes(count) -> List(u8)`, good enough for keys, and `seed() -> u64`. A `Rng` gives the same numbers for the same seed, for games and tests: `var dice := random.Rng.new(sys.random.seed())`, then:
+`Source` has `bytes(count) -> List(u8)`, good enough for keys, and `seed() -> u64`. A `Rng` gives the same numbers for the same seed, for games and tests: `mut dice := random.Rng.new(sys.random.seed())`, then:
 
 | Function | Gives |
 |---|---|
@@ -122,7 +122,7 @@ ask := (host: &net.Host, what: str) -> Result(str) {
 | `float!()`, `chance!(part)` | an `f64` from 0.0 up to 1.0, and `True` in that part of all cases |
 | `choose!(&list)` | `Option(T)`, a copy of one item |
 | `sample!(&list, count)` | `List(T)`, copies of so many different items |
-| `shuffle!(&var list)` | nothing |
+| `shuffle!(&mut list)` | nothing |
 
 ## std.testing
 What stands in for the world in a test, which has no `System`:

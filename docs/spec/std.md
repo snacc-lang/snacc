@@ -33,7 +33,7 @@ and `join(between: &str) -> str` to `List(str)`. A `u8` gets `is_digit()`, `is_l
 use std.maps
 
 ages := () -> maps.Map(str, int) {
-    var out := maps.Map.new()
+    mut out := maps.Map.new()
     out.set!("ann", 31)
     out
 }

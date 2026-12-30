@@ -12,7 +12,7 @@ test "authenticated with a key" {
     code != hmac.of(sha2.Sha256.new, &"other".bytes(), &message)
 }
 test "in pieces" {
-    var hasher := hmac.Hasher.new(sha2.Sha512.new, &"key".bytes())
+    mut hasher := hmac.Hasher.new(sha2.Sha512.new, &"key".bytes())
     hasher.push!(&"pay ".bytes())
     hasher.push!(&"5".bytes())
     other := hasher.again()

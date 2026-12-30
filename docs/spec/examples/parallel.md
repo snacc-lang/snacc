@@ -8,13 +8,13 @@ test "on all cores" {
     parallel.both(() { 1 + 1 }, () { "b" }) == (2, "b")
 }
 test "in place" {
-    var xs := [1, 2, 3]
-    parallel.each(&var xs, (n) { n = n * 10 })
+    mut xs := [1, 2, 3]
+    parallel.each(&mut xs, (n) { n = n * 10 })
     xs == [10, 20, 30]
 }
 test "several results of each" {
-    var out: List(int) = []
-    parallel.extend(&var out, &[2, 0, 1], (n) { n.copy() }, (n, i) { n * 10 + i })
+    mut out: List(int) = []
+    parallel.extend(&mut out, &[2, 0, 1], (n) { n.copy() }, (n, i) { n * 10 + i })
     out == [20, 21, 10]
 }
 test "an early end" {

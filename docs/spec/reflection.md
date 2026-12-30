@@ -10,7 +10,7 @@ size(T) := (value: &T) -> int {
     T is {
         int => 8
         str => value.len()
-        List(I) => { var sum := 0, for item in value { sum = sum + size(item) }, sum }
+        List(I) => { mut sum := 0, for item in value { sum = sum + size(item) }, sum }
         Integer => int(value)
         _ => panic("{T.name} has no size")
     }
@@ -35,7 +35,7 @@ A function is checked once, for any `T`, with every arm. So a mistake in an arm 
 ```
 // The names and values of all fields.
 listed(T) := (value: &T) -> List(str) {
-    var out: List(str) = []
+    mut out: List(str) = []
     for v in @T.variants {
         if not v.has(value) { continue }
         for f in @v.fields { out.push!("{f.name}: {value.@f}") }
@@ -91,7 +91,7 @@ Options := (
 
 // The letter of each field that has one.
 letters(T) := (_: &T) -> List(u8) {
-    var out: List(u8) = []
+    mut out: List(u8) = []
     for v in @T.variants { for f in @v.fields { if f.attr() is Some(Short(letter)) { out.push!(letter) } } }
     out
 }
@@ -111,7 +111,7 @@ use commands
 
 // The commands that say what they do.
 listed := () -> List(str) {
-    var out: List(str) = []
+    mut out: List(str) = []
     for f in @commands.functions { if f.attr() is Some(commands.Help(text)) { out.push!("{f.name}: {text}") } }
     out
 }

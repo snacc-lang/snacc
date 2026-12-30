@@ -8,7 +8,7 @@ use std.json
 Task := (id: int, title: str, tags: List(str) = [], due: Option(int))
 
 done := (src: str) -> Result(str) {
-    var tasks: List(Task) = json.parse(src)?
+    mut tasks: List(Task) = json.parse(src)?
     _ = tasks.pop!()
     Ok(json.print(&tasks, indent = 2)?)
 }

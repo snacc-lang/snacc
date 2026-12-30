@@ -32,7 +32,7 @@ print_small := (sys: System, n: int) {
 ## `if` chooses an action
 ```
 clamp := (n: int) -> int {
-    var out := n
+    mut out := n
     if n < 0 { out = 0 } else if n > 9 { out = 9 }
     out
 }
@@ -72,10 +72,10 @@ first_or_zero := (xs: &List(int)) -> int {
 ## `for` and `while` repeat
 ```
 count := (n: int) -> int {
-    var sum := 0
+    mut sum := 0
     for i in 0..n { sum = sum + i }
     while sum > 100 { sum = sum - 100 }
-    while True {
+    while {
         sum % 7 == 0 => break
         sum = sum + 1
     }
@@ -83,12 +83,12 @@ count := (n: int) -> int {
 }
 ```
 
-**`for` goes through something, `while` goes on as long as its condition holds.**
+**`for` goes through something, `while` goes on as long as its condition holds.** Without a condition it goes on until something leaves it.
 
-`for x in y` goes through a list, a string, a range, or any value with `next: (&var self) -> Option(T)`. Its left side is like that of `:=`, so `for (a, b) in pairs` takes each item apart. The pattern has to fit every item: a loop skips nothing. `break` ends the innermost loop and `continue` starts its next round. A loop has no value.
+`for x in y` goes through a list, a string, a range, or any value with `next: (&mut self) -> Option(T)`. Its left side is like that of `:=`, so `for (a, b) in pairs` takes each item apart. The pattern has to fit every item: a loop skips nothing. `break` ends the innermost loop and `continue` starts its next round. A loop has no value.
 
 ## Leaving
-`return value`, `break` and `continue` can stand wherever a whole value can, because nothing is ever done with it. They are no side of an operator. A line after one of them in the same block is refused. `while True` without a `break` never ends either, so it can close a function that returns from inside it. Only the word `True` itself counts, no other condition that happens to hold.
+`return value`, `break` and `continue` can stand wherever a whole value can, because nothing is ever done with it. They are no side of an operator. A line after one of them in the same block is refused. A `while` without a condition and without a `break` never ends either, so it can close a function that returns from inside it.
 
 A function that never comes back gives `Never`, and a call of it can stand wherever a value can too:
 

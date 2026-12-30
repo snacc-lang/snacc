@@ -31,7 +31,7 @@ Mod(p: int) := (n: int) {
 }
 
 pow(p: int) := (x: Mod(p), n: int) -> Mod(p) {
-    var out: Mod(p) = Mod(1)
+    mut out: Mod(p) = Mod(1)
     for _ in 0..n { out = Mod((out.n * x.n) % p) }
     out
 }

@@ -19,6 +19,8 @@ Checksums, compression, and bytes as text. For JSON see [json](json.md), for has
 - What needs a dictionary is `Invalid`, and so is something else behind a whole file.
 
 ## std.hash
+`hash.of(&x)` gives one `int` for any value that `==` can compare, the same for two that are equal: [equality](values.md#equality). It is for tables in memory, and another release may give another number. What is kept or sent takes one of the sums below.
+
 Sums that find accidents, not forgeries: for those there is [std.crypto](crypto.md). Each is a module of its own, and `of(&bytes)` gives the sum of a `List(u8)`.
 
 | Module | Is | Gives | Also |

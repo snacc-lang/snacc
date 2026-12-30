@@ -14,10 +14,10 @@ In a file, order does not matter. In a block, a name exists from the next line o
 The left side can be a pattern: `(value, panic) := pair`.
 
 ## Variables
-`:` always brings a new name, and `=` alone gives a value to one that is there. `var` makes a name that can change. A file has no variables.
+`:` always brings a new name, and `=` alone gives a value to one that is there. `mut` makes a name that can change. A file has no variables.
 
 ```
-var count := 0
+mut count := 0
 count = count + 1
 ```
 
@@ -104,15 +104,15 @@ Its type looks the same: `(int, int)`, `(x: int, y: int)`. The order is part of 
 When everything in a tuple has an order, the tuple has one: the first part that differs says it, so `(1, "b") < (2, "a")`. That sorts by several things at once: `words.sorted_on((w) { (-w.count, w.text) })`.
 
 ## Equality
-`==` compares contents, also through references. It works for every type that holds no functions and no `any`. A type parameter says so with a bound: `same(T: Eq)`. `bits.hash(&a)` gives one `int` for such a value, the same for two that are equal. It is no secret and may differ from one version to the next. A map whose keys crowd places them by a secret of the system, and inside of a `hash` that it asks then, `bits.hash` gives other numbers. So a `hash` does not compare what it gets from `bits.hash` with a number from before. Nothing else shows: a map gives its keys in the order they came.
+`==` compares contents, also through references. It works for every type that holds no functions and no `any`. A type parameter says so with a bound: `same(T: Eq)`. `hash.of(&a)` from `std.hash` gives one `int` for such a value, the same for two that are equal. It is no secret and may differ from one version to the next. A map whose keys crowd places them by a secret of the system, and inside of a `hash` that it asks then, `hash.of` gives other numbers. So a `hash` does not compare what it gets from `hash.of` with a number from before. Nothing else shows: a map gives its keys in the order they came.
 
-A type whose fields do not say what it is defines `==` and `hash`, and wherever a value of it is compared or hashed, also inside of another one, they are asked:
+A type whose fields do not say what it is defines `==` and `hash`, which gives what the type is hashed by, and wherever a value of it is compared or hashed, also inside of another one, they are asked:
 
 ```
 use std.sort
 Bag := (items: List(int)) {
     == := (&self, other: &Self) -> bool { self.items.sorted() == other.items.sorted() }
-    hash := (&self) -> int { bits.hash(&self.items.sorted()) }
+    hash := (&self) -> List(int) { self.items.sorted() }
 }
 test "the order means nothing" { Some(Bag([1, 2])) == Some(Bag([2, 1])) }
 main := () { }

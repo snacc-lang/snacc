@@ -2,7 +2,7 @@
 // `snacc run tests` holds both together.
 
 const level = { or: 1, not: 2, compare: 3, range: 4, sum: 5, product: 6, prefix: 7, postfix: 8 }
-const words = ['var', 'if', 'else', 'for', 'while', 'break', 'continue', 'return', 'is', 'in', 'and', 'or', 'not', 'use', 'interface', 'any', 'test', 'pub', 'priv']
+const words = ['mut', 'if', 'else', 'for', 'while', 'break', 'continue', 'return', 'is', 'in', 'and', 'or', 'not', 'use', 'interface', 'any', 'test', 'pub', 'priv']
 
 // Items between lines or commas.
 const between = $ => choice(',', seq($._line, optional(',')))
@@ -71,7 +71,7 @@ module.exports = grammar({
     path: $ => prec.left(seq($.name, repeat(seq('.', $.name)), optional(seq('.', choice($.capital, $.paths))))),
     paths: $ => seq('(', many($, choice($.path, $.capital)), ')'),
     test: $ => seq('test', field('name', $.string), field('body', $.block)),
-    definition: $ => seq(field('name', choice($.name, $._word_name)), optional($.type_parameters), $._sets),
+    definition: $ => seq(field('name', choice($.name, $._word_name)), optional($.type_parameters), choice($._sets, seq(':', field('type', $._type)))),
     // An operator of a type is defined by its sign.
     sign: _ => choice('+', '-', '*', '/', '%', '+%', '-%', '*%', '<', '=='),
     _signed: $ => seq(field('name', $.sign), $._sets),
@@ -94,7 +94,7 @@ module.exports = grammar({
     // Lines.
     block: $ => seq('{', many($, $._line_of_block), '}'),
     _line_of_block: $ => choice($.variable, $.let, $.change, $.arm, $.if, $.for, $.while, $._value),
-    variable: $ => seq('var', field('name', $.name), $._sets),
+    variable: $ => seq('mut', field('name', $.name), $._sets),
     // What stands on the left is read as a value, as the compiler does it: what it is shows only behind it.
     let: $ => seq(field('left', $._value), $._sets, optional(seq('else', '=>', field('else', $._value)))),
     change: $ => seq(field('place', $._value), choice('=', '+=', '-=', '*=', '/=', '%=', '+%=', '-%=', '*%='), field('value', $._value)),
@@ -102,7 +102,7 @@ module.exports = grammar({
     _result: $ => choice($._value, $.change, $.if, $.for, $.while),
     if: $ => seq('if', field('test', $._value), field('body', $.block), optional(seq('else', field('else', choice($.if, $.block))))),
     for: $ => seq('for', field('left', $._value), 'in', field('over', $._value), field('body', $.block)),
-    while: $ => seq('while', field('test', $._value), field('body', $.block)),
+    while: $ => seq('while', optional(field('test', $._value)), field('body', $.block)),
 
     // Values, loosest first.
     _value: $ => choice(
@@ -128,7 +128,7 @@ module.exports = grammar({
     _tested: $ => choice($._pattern, $.ways, $.reference_type, $.any_type, $.arrow_type),
     negative: $ => prec(level.prefix, seq('-', $._value)),
     early: $ => prec(level.prefix, seq('@', $._value)),
-    borrow: $ => prec(level.prefix, seq('&', optional('var'), $._value)),
+    borrow: $ => prec(level.prefix, seq('&', optional('mut'), $._value)),
     field: $ => prec(level.postfix, seq(optional(field('of', $._value)), '.', field('name', choice($.name, $.capital, $._word_name)))),
     picked: $ => prec(level.postfix, seq(field('of', $._value), '.', '@', field('by', $.name))),
     index: $ => prec(level.postfix, seq(field('of', $._value), '[', field('at', $._value), optional($._line), ']')),
@@ -140,7 +140,7 @@ module.exports = grammar({
     function: $ => prec.dynamic(1, seq(field('parameters', $.parameters), optional(seq('->', field('gives', $._type))), field('body', $.block))),
     parameters: $ => seq('(', many($, $.parameter), ')'),
     parameter: $ => choice(
-      seq(optional(seq('&', optional('var'))), $.self),
+      seq(optional(seq('&', optional('mut'))), $.self),
       seq(field('name', choice($.name, $.self, $.blank)), optional(seq(':', field('type', $._type), optional(seq('=', field('default', $._value)))))),
     ),
     content: $ => seq('use', $.string),
@@ -165,7 +165,7 @@ module.exports = grammar({
     // Types.
     _type: $ => choice($.named_type, $.reference_type, $.any_type, $.tuple_type, $.arrow_type, $.number, $.negative, $.self),
     named_type: $ => prec.right(seq($._path, optional($.tuple_type))),
-    reference_type: $ => prec(level.prefix, seq('&', optional('var'), $._type)),
+    reference_type: $ => prec(level.prefix, seq('&', optional('mut'), $._type)),
     any_type: $ => prec(level.prefix, seq('any', $._type)),
     arrow_type: $ => prec.right(seq(field('parameters', $.tuple_type), '->', field('gives', $._type))),
     tuple_type: $ => seq('(', many($, choice($.part, $.blank)), ')'),

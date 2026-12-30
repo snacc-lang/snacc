@@ -44,6 +44,7 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `name.twice` | the name is already visible, or a file has two tests of one name |
 | `name.unknown` | nothing has this name |
 | `name.private` | the name is not `pub`, or only for other modules |
+| `name.reserved` | something else than the first parameter of a method is called `self` |
 | `name.unused` | a definition, a field, a variant or what an interface asks for starts with `_`, which is for local names that nothing reads |
 | `name.shared` | several types have a variant of this name, or a type is called so too: `Shape.Dot` says which |
 | `name.circle` | a value is defined by itself |
@@ -97,26 +98,30 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `line.never` | the line can never run |
 | `loop.outside` | `break` or `continue` outside a loop |
 | `try.type` | `?` does not fit the value or the function |
-| `change.fixed` | the name is not a `var` |
-| `change.points` | a name that holds a `&var` was to point somewhere else |
+| `change.fixed` | the name is not a `mut` |
+| `change.points` | a name that holds a `&mut` was to point somewhere else |
 | `move.used` | the value has moved away |
 | `move.borrowed` | a value cannot move out of a part, from behind a reference, or into the test of a match that may still fail |
 | `copy.unique` | a type with `drop!` would be copied, or go into an `any` |
 | `drop.apart` | a value with `drop!` would be taken apart |
 | `drop.call` | `drop!` is called |
-| `equal.shape` | `==` or `hash` stands alone or away from its type, or is no function that `==` or `bits.hash` can call |
+| `foreign.library` | a function without a body does not say which library of C has it |
+| `foreign.system` | a program for Linux calls C, which is not built yet |
+| `foreign.type` | a function of C takes or gives something that C has not |
+| `equal.shape` | `==` or `hash` stands alone or away from its type, or is no function that `==` or `hash.of` can call |
 | `drop.shape` | `drop!` is not a function of the whole type, or takes or gives something |
 | `borrow.busy` | the name is borrowed |
 | `borrow.outlives` | the reference would outlive what it points at, or a `drop!` could still look through it |
-| `borrow.behind` | a reference would go behind a `&var` or into an `any` |
-| `borrow.inside` | a `&var` would be a part, an item or a `T` |
+| `borrow.behind` | a reference would go behind a `&mut` or into an `any` |
+| `borrow.inside` | a `&mut` would be a part, an item or a `T` |
 
 `snacc check` also says what is unused, once nothing is wrong, and then ends with 1 too. `run`, `build` and `test` never speak of it, so a half-written program runs.
 
 | Code | Said because |
 |---|---|
 | `unused.name` | nothing reads a parameter or a local name, which may still get new values, or nothing uses what is not `pub` for others |
-| `unused.var` | a `var` never changes |
+| `unused.mut` | a `mut` never changes |
+| `unused.return` | `if c { return v }` as a line of a function is the arm `c => v` |
 | `unused.use` | nothing in the file needs what a `use` brings |
 
 A local name or a parameter that starts with `_` is left alone. A parameter only counts where nobody else decides on it: not in a function without a name, in one that is handed on as a value, or in a method with the name of one that an interface asks for.

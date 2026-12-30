@@ -40,13 +40,13 @@ test "parts" {
     xs.windows(4) == [[1, 2, 3, 4], [2, 3, 4, 5]]
 }
 test "loops" {
-    var text := ""
+    mut text := ""
     for (i, name) in ["a", "b"].enumerate() { text = "{text}{i}{name} " }
     for (name, n) in ["a", "b"].zip(&[7, 8]) { text = "{text}{name}{n} " }
     text == "0a 1b a7 b8 "
 }
 test "change in place" {
-    var xs := [1, 2, 2, 3]
+    mut xs := [1, 2, 2, 3]
     xs.dedup!()
     xs == [1, 2, 3]
     xs.insert!(0, 9)

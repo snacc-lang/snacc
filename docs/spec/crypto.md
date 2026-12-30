@@ -41,7 +41,7 @@ Compare two of them as digests, with `==`. Two strings or lists stop at the firs
 
 - `Key.random(&sys.random)` makes one. `Key.from(&bytes)` takes bytes that `hkdf` or a random source gave, never a password as it is, and gives `None` for another length.
 - `key.bytes()` lends them, to use them somewhere or to keep them. Whoever copies them has a list as any other, which nobody wipes.
-- It writes zeros over its bytes when it is freed. In `"{key}"` stands `Key`, and `==` takes the same time however much of one is right. `bits.hash` gives the same for all keys.
+- It writes zeros over its bytes when it is freed. In `"{key}"` stands `Key`, and `==` takes the same time however much of one is right. `hash.of` gives the same for all keys.
 
 ## HKDF
 `key: keys.Key(32) = hkdf.of(sha2.Sha512.new, &secret, &salt, &context)` makes a key out of what is secret and no good key, such as what two sides agreed on. The type says how long it is, 255 digests at most. Another `context` gives one that says nothing of the first, so one secret is enough for many keys. `salt` can be known to everybody, and empty.
@@ -142,10 +142,10 @@ A `Choice` is a yes or no that no `if` takes. It is made by comparing, and only 
 | `Choice.of(yes)` | a `Choice` of a `bool` that is public |
 | `one.and(&other)`, `or`, `xor`, `one.not()` | a `Choice` |
 | `select(&choice, a, b)` | `a` when it holds, else `b` |
-| `swap(&choice, &var a, &var b)` | exchanges two integers when it holds |
+| `swap(&choice, &mut a, &mut b)` | exchanges two integers when it holds |
 | `select_bytes(&choice, &a, &b)` | the same for two `List(u8)` of one length. Two lengths panic |
 | `select_item(&table, index)` | the item with a secret number. It reads the whole table, and gives 0 when there is none |
-| `wipe(&var n)`, `wipe_bytes(&var bytes)` | writes zeros that the compiler does not leave out |
+| `wipe(&mut n)`, `wipe_bytes(&mut bytes)` | writes zeros that the compiler does not leave out |
 
 `wipe` reaches the value that it is given, and no copy. Registers, the stack, and the old memory of a list that grew keep theirs. What `std.crypto` makes of a secret in memory of its own is wiped before that is free again. The suite looks for it in all that a program has but its stack.
 

@@ -19,7 +19,7 @@ test "kept, and a ciphertext that is wrong" {
     key.str() == "DecapsulationKey"
     key == mlkem.DecapsulationKey512.from(key.bytes())?
     made := key.public().encapsulate(&testing.entropy(1))
-    var changed := made.ciphertext.copy()
+    mut changed := made.ciphertext.copy()
     changed[0] = bits.xor(changed[0], 1)
     // Other bytes, and always the same ones.
     key.decapsulate(&changed)? != made.secret
