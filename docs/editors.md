@@ -68,6 +68,8 @@ vim.api.nvim_create_autocmd('FileType', { pattern = 'snacc', callback = function
 
 `editors/textmate/snacc.tmLanguage.json` is for what reads TextMate grammars, like VS Code. It knows words, strings, numbers, comments and calls.
 
+`editors/chroma/snacc.xml` knows the same, for what colors with [Chroma](https://github.com/alecthomas/chroma): Forgejo, Gitea and Hugo. Chroma holds its languages in the binary, so those have to be built with it.
+
 ## Others
 Start `snacc lsp` for files that end with `.sn`.
 
