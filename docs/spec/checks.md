@@ -39,7 +39,7 @@ checks := package.Checks(
 | Command | Does |
 |---|---|
 | `snacc check --list` | lists all checks with their levels, as `package.sn` has them |
-| `snacc check --only cost` | says only what this layer finds, or one check: `--only cost.copy` |
+| `snacc check --only cost` | says only what this layer finds, or one check: `--only cost.copy`. One that is off says notes then |
 | `snacc check --set cost.copy=off` | changes one for this time |
 | `snacc check --fix` | writes what the findings suggest, where that is certain. With `--only` just for those |
 | `snacc check --strict` | ends with 1 for a note too, for CI |

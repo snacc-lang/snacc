@@ -69,6 +69,7 @@ A block is an `html.Part`, and so is a list of them. `blocks.html` gives the sam
 | `trust` | whether raw HTML is written as it is. Without it, it shows as text |
 | `code` | what writes a `Code`. `code.element()` is what is done otherwise |
 | `link` | what writes a `Link`, given its `inner` as parts. `link.element(inner)` is what is done otherwise |
+| `word` | what writes the code within a line, but for that in a link |
 
 ```test
 use std.html

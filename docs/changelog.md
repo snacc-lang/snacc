@@ -17,7 +17,7 @@ The first version.
 - A function that a file adds to a type counts for interfaces, and the items of a list can differ where an `any` is wanted: [interfaces](spec/interfaces.md).
 - `snacc build --debug` writes what `gdb`, `lldb` and `perf` need to show lines, names and the way back to `main`, and `snacc debug assembly` shows machine code beside its source: [commands](commands.md).
 - `snacc debug size --why NAME` says who needs a function and what would go with it.
-- `snacc doc --html DIR` writes the documentation of the library or a package as a website.
+- `snacc doc --html DIR` writes the documentation of the library or a package as a website, and `--guide FILE` adds your own pages of Markdown.
 - `std.html` makes pages out of values: [html](spec/html.md).
 - `std.markdown` reads CommonMark 0.31.2 with the tables and strikethrough of GitHub: [markdown](spec/markdown.md).
 - `std.bench` measures functions and compares with an earlier run: [bench](spec/bench.md).

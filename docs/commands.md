@@ -11,7 +11,7 @@
 | `snacc test PATH` | run tests. `--only NAME` filters, `--list` runs none, `--timeout SECONDS` limits each, `--repeat TIMES` finds those that fail by chance, `--slowest COUNT` shows where the time goes, and `--junit FILE` writes a report for CI |
 | `snacc build PATH` | compile. `--out FILE`, `--target TARGET`, `--level LEVEL`, `--tests` for the test binary, `--debug` with the lines, names and frames that `gdb`, `lldb` and `perf` read |
 | `snacc format PATH` | format source files, `--check` only lists them |
-| `snacc doc NAME` | document a module, type or function. `--of PATH` for a package. `--html DIR` writes a website with links and a search, for the library or a package |
+| `snacc doc NAME` | document a module, type or function. `--of PATH` for a package. `--html DIR` writes a website with links and a search, for the library or a package. `--guide FILE` adds that page of Markdown and all that it links to |
 | `snacc explain CODE` | explain an error, a panic or a check, with an example. The beginning of a code lists all of them |
 
 `-w` or `--watch` on `run`, `check` and `test` runs the command again when a file of the package changes, and ends a program that still runs. For `run` it stands before the path, `snacc run --watch .`, since what follows the path is for the program. A change of a source always counts, and one of any other file once the command is done, since the program can have written it.

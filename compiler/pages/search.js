@@ -1,20 +1,20 @@
-// `entries` stands in index.js: a name, its module and what is said of it.
+// `entries` stands in index.js: a name, the module or page it is on, what is said of it, and where that is.
 const field = document.querySelector(".search input"), list = document.querySelector(".found");
 const root = document.documentElement.dataset.root;
 let at = 0;
 // Best first: the whole name, its beginning, its last part, anywhere.
 function rank(entry, words) {
-    const name = entry[0].toLowerCase(), whole = `${entry[1]}.${name}`.toLowerCase(), last = name.split(".").pop();
+    const name = entry.name.toLowerCase(), whole = `${entry.place}.${name}`.toLowerCase(), last = name.split(".").pop();
     if (!words.every(word => whole.includes(word))) return -1;
     const word = words[words.length - 1];
     return (name === word || last === word ? 0 : last.startsWith(word) || name.startsWith(word) ? 1 : name.includes(word) ? 2 : 3) * 100 + name.length;
 }
-function row([name, module, about], i) {
-    const item = document.createElement("li"), link = document.createElement("a"), place = document.createElement("small");
-    link.href = `${root}${module.replaceAll(".", "/")}.html${name ? "#" + encodeURIComponent(name) : ""}`;
-    link.append(name || module);
-    place.append(about ? `${module}  ${about}` : module);
-    link.append(place);
+function row({ name, place, about, page }, i) {
+    const item = document.createElement("li"), link = document.createElement("a"), note = document.createElement("small");
+    link.href = root + page;
+    link.append(name || place);
+    note.append(about ? `${place}  ${about}` : place);
+    link.append(note);
     item.append(link);
     item.role = "option";
     item.ariaSelected = i === at;
