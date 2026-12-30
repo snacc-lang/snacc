@@ -1,0 +1,182 @@
+Signals that a program waits for. Each program starts itself once more and sends them there.
+=== they come in their order, and each goes to one place
+use std.io
+use std.process
+use std.time
+_waits := (sys: &System) -> Result {
+    caught := sys.signals.catch(&[process.Interrupt, process.Terminate, process.User1])?
+    sys.stdout.print("{sys.signals.catch(&[process.User2, process.Interrupt]) is Err(why) => "{why}", "?"}\n")
+    sys.stdout.print("{sys.signals.catch(&[process.Kill]) is Err(why) => "{why}", "?"}\n")
+    // The one that failed gave the others back.
+    { _ = sys.signals.catch(&[process.User2])? }
+    sys.stdout.print("{caught.wait(Some(0)) is Err(why) => "{why}", "?"}\n")
+    while True {
+        got := caught.wait()?
+        sys.stdout.print("{got}\n")
+        if got == process.Terminate { return Ok(()) }
+    }
+}
+main := (sys: System) -> Result {
+    if sys.args().len() > 0 { return _waits(&sys) }
+    other := sys.process.current()?.stream(&["waits"])?
+    var lines := io.lines(&other)
+    for _ in 0..3 { if lines.next!() is Some(line) { sys.stdout.print("{line?}\n") } }
+    for one in [process.Interrupt, process.User1, process.Interrupt, process.Terminate] {
+        other.signal(one)?
+        if lines.next!() is Some(line) { sys.stdout.print("{line?}\n") }
+    }
+    sys.stdout.print("{lines.next!() is None}\n")
+    Ok(())
+}
+on linux macos
+prints
+Interrupt: resource busy
+Kill: not supported by this system
+signals: timed out
+Interrupt
+User1
+Interrupt
+Terminate
+True
+
+=== afterwards they do what they did before, and other programs never notice
+use std.process
+use std.time
+main := (sys: System) -> Result {
+    own := sys.process.current()?
+    if sys.args() == ["sleeps"] { sys.stdout.print("ready"), sys.clock.sleep(time.minute)?, return Ok(()) }
+    if sys.args() == ["dropped"] {
+        { _ = sys.signals.catch(&[process.Terminate])? }
+        sys.stdout.print("ready")
+        sys.clock.sleep(time.minute)?
+        return Ok(())
+    }
+    if sys.args() == ["starts"] {
+        caught := sys.signals.catch(&[process.Terminate])?
+        var inner := own.stream(&["sleeps"])?
+        _ = inner.read(100)?
+        inner.signal(process.Terminate)?
+        sys.stdout.print("{inner.wait!()?} {caught.wait(Some(0)) is Err(_)}\n")
+        return Ok(())
+    }
+    var other := own.stream(&["dropped"])?
+    _ = other.read(100)?
+    other.signal(process.Terminate)?
+    sys.stdout.print("{other.wait!()?}\n")
+    sys.stdout.print("{own.capture(&["starts"])?.stdout}")
+    Ok(())
+}
+on linux macos
+prints
+143
+143 True
+
+=== nothing that runs or waits meanwhile is disturbed
+use std.lists
+use std.net
+use std.parallel
+use std.process
+use std.time
+_sum := (from: int) -> f64 { var out := 0.0, for i in from..from + 100_000 { out = out * 0.999 + f64(i) / 3.0 }, out }
+_works := (sys: &System) -> Result {
+    caught := sys.signals.catch(&[process.User1, process.Terminate])?
+    door := sys.net.listen(0)?
+    stream := sys.net.host("127.0.0.1", door.port()?).connect()?
+    _ = door.accept()?
+    stream.set_timeout(read = Some(time.millisecond))?
+    items := [1, 2, 3, 4, 5, 6, 7, 8]
+    right := items.map((n) { _sum(n) })
+    sys.stdout.print("ready")
+    var wrong := 0
+    var heard := 0
+    var ends := False
+    while not ends {
+        if parallel.map(&items, (n) { _sum(n) }) != right { wrong += 1 }
+        began := sys.clock.steady()
+        sys.clock.sleep(200 * time.microsecond)?
+        if sys.clock.steady() - began < 200 * time.microsecond { wrong += 1 }
+        while caught.wait(Some(0)) is Ok(one) { if one == process.Terminate { ends = True } else { heard += 1 } }
+    }
+    sys.stdout.print("{wrong} {heard > 50}\n")
+    Ok(())
+}
+main := (sys: System) -> Result {
+    if sys.args().len() > 0 { return _works(&sys) }
+    other := sys.process.current()?.stream(&["works"])?
+    _ = other.read(5)?
+    for _ in 0..1000 { other.signal(process.User1)?, sys.clock.sleep(50 * time.microsecond)? }
+    other.signal(process.Terminate)?
+    sys.stdout.print("{str.from(&other.read(100)?)}")
+    Ok(())
+}
+on linux macos
+threads
+prints
+0 True
+
+=== a socket with a timeout goes on waiting
+use std.io
+use std.process
+use std.time
+_waits := (sys: &System) -> Result {
+    _caught := sys.signals.catch(&[process.User1])?
+    door := sys.net.listen(0)?
+    stream := sys.net.host("127.0.0.1", door.port()?).connect()?
+    _other := door.accept()?
+    stream.set_timeout(read = Some(300 * time.millisecond))?
+    sys.stdout.print("ready")
+    sys.stdout.print("{stream.read(1) is Err(why) => why.kind == io.TimedOut, False}\n")
+    Ok(())
+}
+main := (sys: System) -> Result {
+    if sys.args().len() > 0 { return _waits(&sys) }
+    other := sys.process.current()?.stream(&["waits"])?
+    _ = other.read(5)?
+    for _ in 0..5 { sys.clock.sleep(10 * time.millisecond)?, other.signal(process.User1)? }
+    sys.stdout.print("{str.from(&other.read(100)?)}")
+    Ok(())
+}
+on linux macos
+prints
+True
+
+=== a server ends when it is asked to
+use std.io
+use std.net
+use std.process
+use std.time
+Part := Serves | Ends
+_serve := (sys: &System) -> Result {
+    door := sys.net.listen(0)?
+    caught := sys.signals.catch(&[process.Interrupt, process.Terminate])?
+    sys.stdout.print("{door.port()?}\n")
+    for why in sys.tasks.over(&[Serves, Ends], 2, (part) -> str {
+        part is {
+            Ends => "{caught.wait()}"
+            Serves => { while door.accept() is Ok(stream) { _ = io.write_str(&stream, "hello") }, "stopped" }
+        }
+    }) {
+        sys.stdout.print("{why}\n")
+        break
+    }
+    sys.stdout.print("clean\n")
+    Ok(())
+}
+main := (sys: System) -> Result {
+    if sys.args().len() > 0 { return _serve(&sys) }
+    other := sys.process.current()?.stream(&["serve"])?
+    var lines := io.lines(&other)
+    Some(line) := lines.next!() else => return Ok(())
+    Some(port) := int.parse(line?) else => return Ok(())
+    stream := sys.net.host("127.0.0.1", port).connect()?
+    sys.stdout.print("{io.read_str(&stream)?}\n")
+    other.signal(process.Terminate)?
+    for more in lines { sys.stdout.print("{more?}\n") }
+    Ok(())
+}
+on linux macos
+threads
+prints
+hello
+Ok(Terminate)
+clean

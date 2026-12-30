@@ -8,6 +8,12 @@ use std.time
 
 main := (sys: System) -> Result((), io.Error) {
     if sys.args() == ["again"] { exit(4) }
+    if sys.args() == ["waits"] {
+        caught := sys.signals.catch(&[process.Terminate])?
+        sys.stdout.print("ready\n")
+        sys.stdout.print("{caught.wait()?}\n")
+        return Ok(())
+    }
     sys.stdout.print("{sys.process.current()?.run(&["again"])?}\n")
     sh := sys.process.program("sh")?
     sys.stdout.print("{sh.run(&["-c", "exit 3"])?}\n")
@@ -28,6 +34,11 @@ main := (sys: System) -> Result((), io.Error) {
     held := sys.process.from_bytes("held", &"#!/bin/sh\nexit 0\n".bytes())?
     sys.stdout.print("{held.run(&[])?}\n")
     sys.stdout.print("{sys.env.get("PATH") is Some(_)} {sys.env.names().has("PATH")}\n")
+    // One that is asked to end, and does so by itself.
+    var asked := sys.process.current()?.stream(&["waits"])?
+    _ = asked.read(100)?
+    asked.signal(process.Terminate)?
+    sys.stdout.print("{str.from(&asked.read(100)?).trim()} {asked.wait!()?}\n")
     Ok(())
 }
 ```
@@ -41,4 +52,5 @@ line
 0
 0
 True True
+Terminate 0
 ```

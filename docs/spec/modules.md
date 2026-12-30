@@ -9,6 +9,24 @@ use json.reader
 first := (source: str) -> Option(reader.Token) { reader.next_token(source, 0) }
 ```
 
+Brackets hold several that have the beginning of the path in common, separated like any other list, and can stand in each other. A last part with a capital is a type of the module and brings its variants, so it needs nothing in front of it here.
+
+```parts
+use std.(
+    fs
+    maps.(Map, Set)
+    strings
+)
+```
+
+Two modules of one name need another name for one of them, and so does one that would hide something else. It is for this file alone.
+
+```parts
+old := use archive.reader
+```
+
+What a file uses is not visible through it: whoever wants `Map` too says so. Functions and values keep their module in front, `strings.join`.
+
 Everything in a file is visible to other files of its package, except names starting with `_`. That goes for fields and methods of a type as well: one with a private field is made, and gives that field, only in its own file. A pattern of another file can still pass over it with `_`. Files may use each other in circles.
 
 `name := module.name` in a file is a second name for what stands there. It is the same thing: a function keeps its type parameters and its defaults, and a type brings its variants along.

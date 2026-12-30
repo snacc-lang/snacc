@@ -61,8 +61,9 @@ module.exports = grammar({
     _item: $ => choice($.attributed, $.use, $.test, $.type_definition, $.addition, $.definition),
     attribute: $ => seq('@', $._value),
     attributed: $ => seq(repeat1(seq($.attribute, optional($._line))), choice($.use, $.test, $.type_definition, $.addition, $.definition)),
-    use: $ => prec.left(seq('use', field('path', $.path))),
-    path: $ => prec.left(seq($.name, repeat(seq('.', $.name)))),
+    use: $ => prec.left(seq(optional(seq(field('name', $.name), ':=')), 'use', field('path', $.path))),
+    path: $ => prec.left(seq($.name, repeat(seq('.', $.name)), optional(seq('.', choice($.capital, $.paths))))),
+    paths: $ => seq('(', many($, choice($.path, $.capital)), ')'),
     test: $ => seq('test', field('name', $.string), field('body', $.block)),
     definition: $ => seq(field('name', choice($.name, $._word_name)), optional($.type_parameters), $._sets),
     // An operator of a type is defined by its sign.

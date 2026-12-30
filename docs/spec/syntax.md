@@ -11,7 +11,7 @@ Casing is checked by the compiler.
 
 ## Lines
 - **A new line or a comma separates items**, in a file and in `{ }`, `( )` and `[ ]` alike. Empty lines and a separator before a closing bracket mean nothing.
-- **A line goes on when it cannot end there, or when the next one cannot begin so.** It cannot end with one of `:=` `=` `->` `=>` `|` `.` `:` `,` an opening bracket, an operator, or a keyword that needs something after it.
+- **A line goes on when it cannot end there, or when the next one cannot begin so.** It cannot end with one of `:=` `=` `->` `=>` `|` `.` `:` `,` an opening bracket, an operator, or a keyword that needs something after it. The next one cannot begin with one of these either, nor with `else`. `.method` goes on with the line in front of it, while `.Variant` begins an item.
 - Spaces and indentation have no meaning.
 - `//` starts a comment. A comment directly above a definition documents it.
 
@@ -67,7 +67,8 @@ A line is read as an expression first. If `:`, `:=`, `=` or `=>` follows, that e
 ```grammar
 file        = attribute* (use | test | typedef | adds | named),*
 attribute   = "@" prefix
-use         = "use" name ("." name)*
+use         = "use" used | name ":=" "use" name ("." name)*
+used        = name ("." name)* ("." Name | "." "(" used,* ")")?
 test        = "test" string block
 init        = ":=" expr | ":" type "=" expr
 adds        = (name ".")* (Name | name) params_of? members

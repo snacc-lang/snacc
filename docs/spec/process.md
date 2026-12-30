@@ -56,6 +56,36 @@ answers := (one: &process.Program, questions: &List(str)) -> Result(List(str), i
 }
 ```
 
+## Signals to this program
+`sys.signals` is the right to wait for a signal that would end the program otherwise, such as Ctrl-C.
+
+| Function | Gives |
+|---|---|
+| `sys.signals.catch(&[process.Interrupt, process.Terminate])` | `Result(Caught, io.Error)`. From then on these do not end the program |
+| `caught.wait(timeout = None)` | `Result(process.Signal, io.Error)`, the next one in the order in which they came, `io.TimedOut`, or `io.Stopped` in a [task](concurrency.md) that is stopped. `Some(0)` asks whether one is there |
+
+```parts
+use std.net
+use std.process
+use std.tasks
+
+Part := Serves | Ends
+// Answers until it is asked to end, and then finishes what it began.
+serve := (all: &tasks.Tasks, door: &net.Listener, caught: &process.Caught, answer: (net.Stream) -> ()) {
+    for _ in all.over(&[Serves, Ends], 2, (part) {
+        part is {
+            Serves => { while door.accept() is Ok(stream) { answer(stream) } }
+            Ends => { _ = caught.wait() }
+        }
+    }) { break }
+}
+```
+
+- When nobody has the `Caught` any more, its signals do again what they did before. One that came and was not asked for is gone.
+- Each signal goes to one place: a second `catch` of it is `io.Busy`. `Kill` cannot be caught and is `io.Unsupported`.
+- Programs that are started do not inherit it. A terminal sends Ctrl-C to them too.
+- On Windows `Interrupt` is Ctrl-C and Ctrl-Break, and `Terminate` is a window that is closed, a user who logs off, or the machine shutting down. After `Terminate` Windows ends the program itself within some seconds. The others are `io.Unsupported`.
+
 On Windows a `.bat` or `.cmd` file is `io.NotExec`, since nobody can quote arguments for it safely.
 
 macOS has no limit of `memory` for another program, so asking for one is `io.Unsupported` there. A child also goes on there when the program that started it is killed. On the other systems it ends too.

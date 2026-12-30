@@ -24,7 +24,10 @@ static bool defines(TSLexer *lexer) {
 static bool continues(TSLexer *lexer) {
     int32_t c = lexer->lookahead;
     switch (c) {
-        case '|': case '.': case '?': case ':': case '>': return true;
+        case '.':
+            lexer->advance(lexer, false);
+            return !(lexer->lookahead >= 'A' && lexer->lookahead <= 'Z');
+        case '|': case '?': case ':': case '>': return true;
         case '+': case '*': case '%': case '<': case '=':
             lexer->advance(lexer, false);
             if (c == '=' ? lexer->lookahead == '=' : (c == '+' || c == '*') && lexer->lookahead == '%') lexer->advance(lexer, false);

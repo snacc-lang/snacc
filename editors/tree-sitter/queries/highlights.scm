@@ -12,7 +12,10 @@
 (blank) @variable
 (capital) @constructor
 (module) @namespace
-(use (path (name) @namespace))
+(path (name) @namespace)
+(path (capital) @type)
+(paths (capital) @type)
+(use name: (name) @namespace)
 
 (field name: (name) @variable.member)
 (picked by: (name) @variable.member)

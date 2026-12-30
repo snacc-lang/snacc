@@ -7,6 +7,8 @@ The first version.
 - Runs on and writes programs for `x86_64-linux` and `aarch64-linux`. `x86_64-windows` works under wine, `x86_64-macos` and `aarch64-macos` under Darling. None of them has been tried on the real system.
 - The language is in [spec](spec/README.md), and the [tour](tour.md) is the short way in.
 - `std.compress` for gzip, zlib and deflate, and `std.crc32`: [encoding](spec/encoding.md).
+- `use std.(fs, maps.Map)` takes several modules, `old := use other.reader` gives one another name, and a type can be used alone: [modules](spec/modules.md).
+- `sys.signals` waits for signals: [process](spec/process.md).
 - `snacc format` keeps lines at 100 characters, or what `package.sn` says: [format](spec/format.md).
 - Editors get errors, completion, renames and hovers from `snacc lsp`: [editors](editors.md).
 - The license is Apache-2.0 with the LLVM exception.
