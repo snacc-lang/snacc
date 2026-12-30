@@ -6,6 +6,7 @@ What others say a hash, a code or a key has to be. `snacc test tests/vectors` co
 |---|---|---|
 | `nist/` | the Cryptographic Algorithm Validation Program of NIST, [secure hashing](https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/secure-hashing): CAVS 11.1 for SHA-2 and 19.0 for SHA-3 and SHAKE. The `LongMsg` files are left out, as they are 10 MB | public domain |
 | `acvp/` | the sample files of the [ACVP server](https://github.com/usnistgov/ACVP-Server) of NIST, `gen-val/json-files/*/internalProjection.json` | public domain |
+| `xwing.json` | `spec/test-vectors.json` of [draft-connolly-cfrg-xwing-kem](https://github.com/dconnolly/draft-connolly-cfrg-xwing-kem), version 11 | that of the IETF Trust for parts of a document that are code: BSD-3-Clause |
 | `wycheproof/` | [C2SP/wycheproof](https://github.com/C2SP/wycheproof), `testvectors_v1` at `cb2308fa39a7451e03405ef4796d62dc9924d82d` | Apache-2.0, `wycheproof/LICENSE` |
 
-The files are as they came. The large ones are packed by `gzip -9n`. `hashes.sn` has the hashes, `keyed.sn` codes and keys, `sealed.sn` messages, `curves.sn` agreement and signatures, and `mlkem.sn` ML-KEM. Each test counts what it compared, so a file that is cut or no longer understood is noticed.
+The files are as they came. The large ones are packed by `gzip -9n`. `hashes.sn` has the hashes, `keyed.sn` codes and keys, `sealed.sn` messages, `curves.sn` agreement and signatures, `mlkem.sn` ML-KEM, and `xwing.sn` X-Wing. Each test counts what it compared, so a file that is cut or no longer understood is noticed.

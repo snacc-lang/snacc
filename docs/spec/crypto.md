@@ -13,6 +13,7 @@ Hashes, codes, keys and sealed messages. Everything here is ordinary snacc, held
 | `std.crypto.x25519` | X25519, RFC 7748: two sides agree on a secret |
 | `std.crypto.ed25519` | Ed25519, RFC 8032: signatures |
 | `std.crypto.mlkem` | ML-KEM, FIPS 203: a secret for the holder of a key, safe from quantum computers too |
+| `std.crypto.xwing` | X-Wing, version 11 of the draft: ML-KEM-768 and X25519 in one |
 | `std.crypto.constant` | comparing, choosing and wiping without a trace of the numbers |
 
 ## Hashes
@@ -81,6 +82,8 @@ ML-KEM does what X25519 does, in one direction, and no quantum computer is known
 - **A ciphertext that is wrong gives other bytes, and no error.** The standard wants that. The two sides notice when what they encrypt with it does not open.
 - `DecapsulationKey768.from` also takes the long form of 2400 bytes that other programs keep, and looks whether its public half is one and has the hash that stands behind it.
 - The `secret` can be a key as it is. It does not say who the other side is, as with X25519.
+
+ML-KEM is young. `std.crypto.xwing` joins ML-KEM-768 and X25519, and its secret is safe as long as one of the two is: **take it when both sides are yours**. It is used in the same way, with `xwing.DecapsulationKey`, whose `bytes()` are 32, and `xwing.EncapsulationKey`. Its public key has 1216 bytes and its ciphertext 1120. It is a draft, and a later version of it could give other bytes.
 
 ## Signatures
 `key.sign(&message)` with an `ed25519.PrivateKey` gives a `Signature`, and `public.verifies(&message, &signature)` says whether that key signed exactly this message. The same message gives the same signature, and nothing random is asked for.
