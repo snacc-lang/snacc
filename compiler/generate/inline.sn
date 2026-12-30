@@ -1,4 +1,3 @@
-use builtin
 use std.numbers
 use step
 use check
@@ -6,11 +5,14 @@ use check.fits
 use generate
 use generate.calls
 use generate.counts
+use generate.exits
 use generate.frame
 use generate.lines
 use generate.owners
+use generate.patterns
 use generate.sites
 use generate.values
+use generate.weight
 use tree
 use types
 use watch
@@ -22,16 +24,17 @@ _longest := (g: &generate.Generator) -> int { g.build.inline + _moves }
 // One that is only called at a single place costs nothing there but what is written once anyway.
 _alone := 60
 _most := (g: &generate.Generator) -> int { numbers.max(_alone, _longest(g)) }
-// Counting ends here, and this is never written out.
-_enough := 1000
-_never := 1_000_000
+// So many are written out inside each other. When each one calls the next twice, every step down doubles what is written.
+_deepest := 6
+// What a loop does for each item is worth more room, but not what that calls in turn.
+_often := 30
 
 short := (g: &var generate.Generator, e: int) -> bool {
     callee := calls.target(g, e)
     counts.block(g, callee.function)
     // Only a name that is written stands at a place of its own: an operator does not say which function it calls.
     alone := callee.function > 0 and _is_alone(g, callee.function)
-    why := { g.build.inline == 0 => Some(watch.Asked), against(g, callee, { alone => _most(g), _allowed(g, callee) + _written(g, e) }) }
+    why := { g.build.inline == 0 => Some(watch.Asked), against(g, callee, { alone => _most(g), g.way.again => numbers.max(_often, _allowed(g, callee)), _allowed(g, callee) + _written(g, e) }) }
     if g.record.on() and (callee.function > 0 or _open(g, e)) {
         g.record.see!(e, g.writing, why is { None => watch.WrittenOut(callee.function), Some(reason) => watch.Called(callee.function, reason) })
     }
@@ -46,7 +49,7 @@ _written := (g: &generate.Generator, e: int) -> int {
 _saved := 3
 _allowed := (g: &var generate.Generator, callee: generate.Callee) -> int {
     callee.function == 0 => g.build.inline
-    var words := g.size!(g.c.types.replace!(g.gives!(callee.function), callee.names, callee.arguments))
+    var words := g.size!(_gives(g, callee))
     parameters := parameters_of(g, callee.function)
     for i in parameters.from..parameters.to {
         size := g.size!(g.c.types.replace!(g.c.locals[g.c.types.links[i]].type, callee.names, callee.arguments))
@@ -73,9 +76,10 @@ against := (g: &var generate.Generator, callee: generate.Callee, most: int) -> O
     function == 0 => Some(watch.Unknown)
     function == g.writing => Some(watch.Around)
     for f in g.inside { if f == function { return Some(watch.Around) } }
-    heft := weight(g, function)
-    heft >= _never => Some(watch.Branched)
-    heft >= _enough => Some(watch.Longer(_most(g)))
+    g.inside.len() >= _deepest => Some(watch.Deep)
+    heft := weight.of(g, function, _most(g))
+    heft >= weight.never => Some(watch.Branched)
+    heft >= weight.enough => Some(watch.Longer(_most(g)))
     heft > most => Some(watch.Long(heft, most))
     parameters := parameters_of(g, function)
     for i in parameters.from..parameters.to {
@@ -83,8 +87,13 @@ against := (g: &var generate.Generator, callee: generate.Callee, most: int) -> O
     }
     // What the last line gives has to be what the function gives, since nothing stands between them here.
     body := g.kind(function) is { tree.Function(_, _, b) => b, _ => 0 }
-    g.c.types.replace!(g.c.typed[body], words, arguments) == g.c.types.replace!(g.gives!(function), words, arguments) => None
+    g.c.types.replace!(g.c.typed[body], words, arguments) == _gives(g, callee) => None
     Some(watch.Turned)
+}
+// What it gives, by its own type parameters: those of the function around the call can have the same names.
+_gives := (g: &var generate.Generator, callee: generate.Callee) -> int {
+    whole := g.c.types.replace!(g.c.typed[callee.function], callee.names, callee.arguments)
+    g.see(whole) is { types.Arrow(_, gives) => g.c.types.plain(gives), _ => whole }
 }
 parameters_of := (g: &generate.Generator, function: int) -> tree.Span { g.c.facts[function] is { check.IsFunction(all, _) => all, _ => tree.Span(0, 0) } }
 
@@ -128,10 +137,10 @@ receiver := (g: &var generate.Generator, at: generate.At, takes: bool) -> int {
 }
 kept := (g: &var generate.Generator, type: int) -> int { frame.kept(g, type).spot is { generate.Slot(slot) => slot, _ => 0 } }
 
-_Before := (names: tree.Span, arguments: tree.Span, level: int, around: sites.Around)
+_Before := (names: tree.Span, arguments: tree.Span, level: int, around: sites.Around, given: int, way: exits.Way)
 // Inside the function, its own type parameters hold.
 _enter := (g: &var generate.Generator, e: int, callee: generate.Callee) -> _Before {
-    before := _Before(g.names, g.arguments, g.level, sites.within(g, e, callee.function))
+    before := _Before(g.names, g.arguments, g.level, sites.within(g, e, callee.function), g.given, g.way)
     g.names = callee.names
     g.arguments = callee.arguments
     g.level = 0
@@ -144,28 +153,47 @@ _back := (g: &var generate.Generator, before: _Before) {
     g.arguments = before.arguments
     g.level = before.level
     g.trail.around = before.around
+    g.given = before.given
+    g.way = before.way
 }
 _bind := (g: &var generate.Generator, function: int, places: &List(int)) {
     parameters := parameters_of(g, function)
     for i in 0..parameters.len() { g.spots.set!(g.c.types.at(parameters, i), generate.Slot(places[i])) }
 }
 
-// An operator that a type brings, with where its two values stand.
-operator := (g: &var generate.Generator, e: int, callee: generate.Callee, places: &List(int)) {
+// Writes the body out, with where each of its values stands.
+write := (g: &var generate.Generator, e: int, callee: generate.Callee, places: &List(int), again: bool = False) {
     _bind(g, callee.function, places)
     before := _enter(g, e, callee)
+    end := g.label!()
+    start := g.depth
+    g.given = _gives(g, callee)
+    g.way = exits.Way(exits.At(end, start), g.owned.len(), g.pushed.len(), again)
     if g.kind(callee.function) is tree.Function(_, _, body) { lines.block(g, body, g.owned.len()) }
+    if g.way.taken {
+        exits.put(g, end)
+        patterns.settle(g, start, g.given)
+    }
     _back(g, before)
+}
+// A function of a value at `at` that a loop asks again and again, when it is short enough.
+again := (g: &var generate.Generator, at: generate.At, name: int) -> bool {
+    Some(m) := fits.fit_member(&var g.c, at.type, name) else => return False
+    if g.build.inline == 0 or m.node == 0 or m.how == tree.Takes or g.see(at.type) is types.Any(_, _) { return False }
+    callee := calls.find_member(g, at.type, m, tree.Span(0, 0))
+    counts.block(g, callee.function)
+    why := against(g, callee, _alone)
+    if g.record.on() { g.record.see!(g.trail.around.node, g.writing, why is { None => watch.WrittenOut(callee.function), Some(reason) => watch.Called(callee.function, reason) }) }
+    if why != None { return False }
+    write(g, g.trail.around.node, callee, &[receiver(g, at, False)], again = True)
+    True
 }
 fits_here := (g: &var generate.Generator, callee: generate.Callee) -> bool { g.build.inline > 0 and against(g, callee, _allowed(g, callee)) == None }
 // Writes the function out where this call stands.
 emit_body := (g: &var generate.Generator, e: int) {
     callee := calls.target(g, e)
     all := place_arguments(g, e)
-    _bind(g, callee.function, &all)
-    before := _enter(g, e, callee)
-    if g.kind(callee.function) is tree.Function(_, _, body) { lines.block(g, body, g.owned.len()) }
-    _back(g, before)
+    write(g, e, callee, &all)
 }
 
 // Whether a call only says where something stands, like `kind(e)` for `self.nodes[e].kind`. Then it can be looked at there, without a copy.
@@ -237,42 +265,4 @@ is_quiet := (g: &var generate.Generator, e: int) -> bool {
         }
         _ => False
     }
-}
-// How many nodes a function has, or `_never` for one that needs a frame of its own.
-weight := (g: &var generate.Generator, function: int) -> int {
-    if g.weights.get(function) is Some(w) { return w }
-    w := g.kind(function) is { _ and g.early.hosts.has(function) => _never, tree.Function(_, _, body) => heavy(g, body, _most(g) + 1), _ => _never }
-    g.weights.set!(function, w)
-    w
-}
-// Stops counting where it is too much anyway.
-heavy := (g: &generate.Generator, e: int, left: int) -> int {
-    left <= 0 => _enough
-    g.kind(e) is {
-        tree.Number(_) | tree.Huge(_) | tree.Float(_) | tree.Character(_) | tree.Name(_) | tree.Capital(_) | tree.Default(_) | tree.Early(_) => 1
-        tree.Str(parts) and parts.len() == 1 => 1
-        tree.Block(all) | tree.Tuple(all) => several(g, all, left)
-        tree.Item(_, value) => heavy(g, value, left)
-        tree.Field(of, _) | tree.Borrow(_, of) | tree.Neg(of) | tree.Not(of) | tree.Parens(of) => 1 + heavy(g, of, left - 1)
-        tree.Index(a, b) | tree.Operator(_, a, b) | tree.And(a, b) | tree.Or(a, b) | tree.Arm(a, b) | tree.Change(a, b) => both(g, a, b, left - 1)
-        // Only the type of what stands there counts.
-        tree.Call(of, _) and g.c.facts[of] is check.IsNative(builtin.SizeOf | builtin.Owns) => 1
-        // What `raw` and `bits` do is an instruction, or nothing at all.
-        tree.Call(of, items) and (g.c.facts[of] is check.IsNative(_) or g.c.facts[e] is check.Converts) => several(g, items, left)
-        tree.Call(of, items) => 1 + heavy(g, of, left - 1) + several(g, items, left - 1)
-        tree.If(cond, body, 0) => 1 + both(g, cond, body, left - 1)
-        tree.If(cond, body, other) => 1 + both(g, cond, body, left - 1) + heavy(g, other, left - 1)
-        tree.Define(_, _, value, 0) => 1 + heavy(g, value, left - 1)
-        tree.Fits(value, _) => 3 + heavy(g, value, left - 3)
-        _ => _never
-    }
-}
-both := (g: &generate.Generator, a: int, b: int, left: int) -> int {
-    first := heavy(g, a, left)
-    1 + first + heavy(g, b, left - first)
-}
-several := (g: &generate.Generator, all: tree.Span, left: int) -> int {
-    var out := 0
-    for i in all.from..all.to { out += heavy(g, g.link(i), left - out) }
-    out
 }
