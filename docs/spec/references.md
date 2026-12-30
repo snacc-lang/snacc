@@ -35,6 +35,7 @@ A function of a type that takes `&var self` ends in `!`.
 - `&x` is always a reference, and so is what a type says: `r: &int = first(&xs)`.
 - An `Option` of a reference that a call gives is read like the reference: `xs.get(i)` and `ages.get(&name)` give an `Option(int)`, and an `Option(&List(int))` for a list of lists.
 - `=` on a name holding a `&var` changes the value it points at. The name points at that value for as long as it lives, so it is no `var`, and `r = &var other` is refused.
+- A call that gives a `&var` can stand on the left of `=`, alone or in front of a field or an item: `grid.at!(x, y) = 3`, `find(&var all, id).count += 1`. It runs once, before the right side. A call that gives anything else is no place.
 - `&var x` needs `x` to be a `var`, or a `&var` itself.
 - A `&var` used again is borrowed on: until the new one is gone, the old one rests.
 - A `&` can be kept in a name, or in the fields and lists that a name holds, and returned.
