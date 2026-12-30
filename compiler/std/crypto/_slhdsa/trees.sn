@@ -1,0 +1,221 @@
+use std.crypto._hidden
+use std.crypto._slhdsa.hashes
+use std.lists
+
+// Trees of hashes whose leaves sign, FIPS 205.
+
+// A leaf signs once, with one chain for each digit: the hash after `digit` steps shows, and only
+// who knows the start can go fewer. The last three digits are a sum that falls when others rise.
+_digits := (bytes: &List(u8)) -> List(int) {
+    var out: List(int) = []
+    var sum := 0
+    for one in bytes {
+        for half in [int(one) / 16, int(one) % 16] { out.push!(half), sum += 15 - half }
+    }
+    for shift in [8, 4, 0] { out.push!(bits.and(bits.shr(sum, shift), 15)) }
+    out
+}
+_chained := (
+    all: &hashes.Hashes
+    place: &hashes.Place
+    chain: int
+    start: List(u8)
+    from: int
+    to: int
+) -> List(u8) {
+    var out := start
+    // Each one before is a secret still.
+    for i in from..to {
+        next := all.of(place, hashes.Role.Chain, chain, i, &out)
+        _hidden.wipe_bytes(&var out)
+        out = next
+    }
+    out
+}
+_start := (
+    all: &hashes.Hashes
+    secret: &List(u8)
+    place: &hashes.Place
+    chain: int
+) -> List(u8) {
+    all.of(place, hashes.Role.ChainSecret, chain, 0, secret)
+}
+_ended := (all: &hashes.Hashes, place: &hashes.Place, ends: &List(u8)) -> List(u8) {
+    all.of(place, hashes.Role.Ends, 0, 0, ends)
+}
+// The root over these leaves, and the hashes beside the way to one of them. `node` gives the hash
+// of two at this height with this number.
+_joined := (
+    leaves: List(List(u8))
+    chosen: int
+    beside: &var List(u8)
+    node: (&List(u8), int, int) -> List(u8)
+) -> List(u8) {
+    var row := leaves
+    var at := chosen
+    var height := 0
+    while row.len() > 1 {
+        beside.extend!(&row[bits.xor(at, 1)])
+        height += 1
+        var next: List(List(u8)) = []
+        for i in 0..row.len() / 2 {
+            var both := row[2 * i].copy()
+            both.extend!(&row[2 * i + 1])
+            next.push!(node(&both, height, i))
+        }
+        row = next
+        at = at / 2
+    }
+    row[0].copy()
+}
+// The root that a leaf has with the hashes beside its way, which begin at `from`.
+_climbed := (
+    leaf: List(u8)
+    chosen: int
+    beside: &List(u8)
+    from: int
+    height: int
+    node: (&List(u8), int, int) -> List(u8)
+) -> List(u8) {
+    var out := leaf
+    n := out.len()
+    var at := chosen
+    for i in 0..height {
+        other := beside.slice(from + i * n, from + (i + 1) * n)
+        var both := { at % 2 == 0 => out.copy(), other.copy() }
+        both.extend!(&{ at % 2 == 0 => other, out })
+        at = at / 2
+        out = node(&both, i + 1, at)
+    }
+    out
+}
+// The root of one of the large trees. With a message its signature by the leaf `leaf` goes to
+// `out`.
+large := (
+    all: &hashes.Hashes
+    secret: &List(u8)
+    layer: int
+    tree: u64
+    leaf: int
+    message: Option(List(u8))
+    out: &var List(u8)
+) -> List(u8) {
+    set := &all.set
+    if message is Some(bytes) {
+        place := hashes.Place(layer, tree, leaf)
+        digits := _digits(&bytes)
+        for i in 0..digits.len() {
+            out.extend!(&_chained(all, &place, i, _start(all, secret, &place, i), 0, digits[i]))
+        }
+    }
+    var leaves: List(List(u8)) = []
+    for k in 0..bits.shl(1, set.height) {
+        place := hashes.Place(layer, tree, k)
+        var ends: List(u8) = []
+        for i in 0..set.chains() {
+            ends.extend!(&_chained(all, &place, i, _start(all, secret, &place, i), 0, 15))
+        }
+        leaves.push!(_ended(all, &place, &ends))
+    }
+    top := hashes.Place(layer, tree, 0)
+    _joined(leaves, leaf, &var out, (both, height, i) {
+        all.of(&top, hashes.Role.Node, height, i, both)
+    })
+}
+// The root that the signature at `from` leads to.
+large_from := (
+    all: &hashes.Hashes
+    layer: int
+    tree: u64
+    leaf: int
+    message: &List(u8)
+    signature: &List(u8)
+    from: int
+) -> List(u8) {
+    set := &all.set
+    place := hashes.Place(layer, tree, leaf)
+    digits := _digits(message)
+    var ends: List(u8) = []
+    for i in 0..digits.len() {
+        one := signature.slice(from + i * set.n, from + (i + 1) * set.n)
+        ends.extend!(&_chained(all, &place, i, one, digits[i], 15))
+    }
+    top := hashes.Place(layer, tree, 0)
+    beside := from + digits.len() * set.n
+    _climbed(
+        _ended(all, &place, &ends)
+        leaf
+        signature
+        beside
+        set.height
+        (both, height, i) { all.of(&top, hashes.Role.Node, height, i, both) }
+    )
+}
+// `depth` bits for each of the small trees, the highest first.
+_picks := (set: &hashes.Set, bytes: &List(u8)) -> List(int) {
+    var out: List(int) = []
+    for i in 0..set.few {
+        var one := 0
+        for k in i * set.depth..(i + 1) * set.depth {
+            one = one * 2 + int(bits.and(bits.shr(bytes[k / 8], 7 - k % 8), 1))
+        }
+        out.push!(one)
+    }
+    out
+}
+// The small trees sign by showing one leaf of each. Gives the hash of all roots.
+small := (
+    all: &hashes.Hashes
+    secret: &List(u8)
+    place: &hashes.Place
+    bytes: &List(u8)
+    out: &var List(u8)
+) -> List(u8) {
+    set := &all.set
+    picks := _picks(set, bytes)
+    size := bits.shl(1, set.depth)
+    var roots: List(u8) = []
+    for i in 0..set.few {
+        first := i * size
+        out.extend!(&all.of(place, hashes.Role.LeafSecret, 0, first + picks[i], secret))
+        var leaves: List(List(u8)) = []
+        for k in 0..size {
+            one := _hidden.Bytes(all.of(place, hashes.Role.LeafSecret, 0, first + k, secret))
+            leaves.push!(all.of(place, hashes.Role.Leaf, 0, first + k, &one.list))
+        }
+        root := _joined(leaves, picks[i], &var out, (both, height, at) {
+            all.of(place, hashes.Role.Leaf, height, bits.shr(first, height) + at, both)
+        })
+        roots.extend!(&root)
+    }
+    all.of(place, hashes.Role.Roots, 0, 0, &roots)
+}
+small_from := (
+    all: &hashes.Hashes
+    place: &hashes.Place
+    bytes: &List(u8)
+    signature: &List(u8)
+    from: int
+) -> List(u8) {
+    set := &all.set
+    picks := _picks(set, bytes)
+    var roots: List(u8) = []
+    var at := from
+    for i in 0..set.few {
+        first := i * bits.shl(1, set.depth)
+        one := signature.slice(at, at + set.n)
+        leaf := all.of(place, hashes.Role.Leaf, 0, first + picks[i], &one)
+        roots.extend!(&_climbed(
+            leaf
+            picks[i]
+            signature
+            at + set.n
+            set.depth
+            (both, height, k) {
+                all.of(place, hashes.Role.Leaf, height, bits.shr(first, height) + k, both)
+            }
+        ))
+        at += set.n * (1 + set.depth)
+    }
+    all.of(place, hashes.Role.Roots, 0, 0, &roots)
+}

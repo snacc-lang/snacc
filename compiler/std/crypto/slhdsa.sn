@@ -1,0 +1,174 @@
+use std.crypto._hidden
+use std.crypto._slhdsa.hashes
+use std.crypto._slhdsa.trees
+use std.lists
+use std.random
+
+// SLH-DSA, FIPS 205: signatures that need nothing but a hash to be good. They are large and slow.
+
+// The hash, how strong it is, and whether signatures are small or signing is fast.
+Kind :=
+        Sha128s | Sha128f | Sha192s | Sha192f | Sha256s | Sha256f | Shake128s | Shake128f |
+        Shake192s | Shake192f | Shake256s | Shake256f {
+    _set := (&self) -> hashes.Set {
+        self is {
+            Sha128s => hashes.Set(False, 16, 7, 9, 12, 14)
+            Sha128f => hashes.Set(False, 16, 22, 3, 6, 33)
+            Sha192s => hashes.Set(False, 24, 7, 9, 14, 17)
+            Sha192f => hashes.Set(False, 24, 22, 3, 8, 33)
+            Sha256s => hashes.Set(False, 32, 8, 8, 14, 22)
+            Sha256f => hashes.Set(False, 32, 17, 4, 9, 35)
+            Shake128s => hashes.Set(True, 16, 7, 9, 12, 14)
+            Shake128f => hashes.Set(True, 16, 22, 3, 6, 33)
+            Shake192s => hashes.Set(True, 24, 7, 9, 14, 17)
+            Shake192f => hashes.Set(True, 24, 22, 3, 8, 33)
+            Shake256s => hashes.Set(True, 32, 8, 8, 14, 22)
+            Shake256f => hashes.Set(True, 32, 17, 4, 9, 35)
+        }
+    }
+}
+// Its bytes are the secret, what is mixed into the messages, and the public key.
+PrivateKey := (_bytes: _hidden.Bytes, _public: PublicKey) {
+    random := (kind: Kind, source: &random.Source) -> PrivateKey {
+        _made(kind, &_hidden.drawn(source, 3 * kind._set().n).list)
+    }
+    // From what `bytes` gives. None for another length, and when the public half is not that of
+    // the private one.
+    from := (kind: Kind, bytes: &List(u8)) -> Option(PrivateKey) {
+        n := kind._set().n
+        if bytes.len() != 4 * n { return None }
+        out := _made(kind, bytes)
+        out._public._root == bytes.slice(3 * n, 4 * n) => Some(out)
+        None
+    }
+    // To keep it somewhere. It is a secret there too.
+    bytes := (&self) -> &List(u8) { &self._bytes.list }
+    str := (&self) -> str { "PrivateKey" }
+    // Constant time.
+    == := (&self, other: &Self) -> bool {
+        self._bytes == other._bytes and self._public._kind == other._public._kind
+    }
+    hash := (&self) -> int { self._bytes.hash() }
+    public := (&self) -> PublicKey { self._public.copy() }
+    // Another signature each time. Only who has the same context, of at most 255 bytes, takes it.
+    sign := (
+        &self
+        message: &List(u8)
+        source: &random.Source
+        context: List(u8) = []
+    ) -> Signature {
+        self._signed(message, &_hidden.drawn(source, self._public._all.set.n).list, &context)
+    }
+    // The same signature each time, for where nothing random is to be had.
+    sign_deterministic := (&self, message: &List(u8), context: List(u8) = []) -> Signature {
+        self._signed(message, &self._public._all.seed, &context)
+    }
+    _signed := (&self, message: &List(u8), drawn: &List(u8), context: &List(u8)) -> Signature {
+        if context.len() > 255 { panic("a context has at most 255 bytes, not {context.len()}") }
+        all := &self._public._all
+        named := _named(message, context)
+        n := all.set.n
+        secret := self._bytes.slice(0, n)
+        var out := all.mixed(&self._bytes.slice(n, 2 * n).list, drawn, &named)
+        spot := _Spot.of(all, &out, &self._public._root, &named)
+        place := hashes.Place(0, spot.tree, spot.leaf)
+        var root := trees.small(all, &secret.list, &place, &spot.picks, &var out)
+        var tree := spot.tree
+        var leaf := spot.leaf
+        for layer in 0..all.set.layers {
+            root = trees.large(all, &secret.list, layer, tree, leaf, Some(root), &var out)
+            leaf = _lowest(tree, all.set.height)
+            tree = _rest(tree, all.set.height)
+        }
+        Signature(out)
+    }
+}
+PublicKey := (_kind: Kind, _all: hashes.Hashes, _root: List(u8)) {
+    // None for another length. The bytes do not say of which kind they are.
+    from := (kind: Kind, bytes: &List(u8)) -> Option(PublicKey) {
+        set := kind._set()
+        n := set.n
+        if bytes.len() != 2 * n { return None }
+        Some(PublicKey(kind, hashes.Hashes.new(set, bytes.slice(0, n)), bytes.slice(n, 2 * n)))
+    }
+    bytes := (&self) -> List(u8) {
+        var out := self._all.seed.copy()
+        out.extend!(&self._root)
+        out
+    }
+    // Whether the private key for this one signed the message, with the same context.
+    verifies := (
+        &self
+        message: &List(u8)
+        signature: &Signature
+        context: List(u8) = []
+    ) -> bool {
+        all := &self._all
+        set := &all.set
+        bytes := &signature._bytes
+        if context.len() > 255 or bytes.len() != set.len() { return False }
+        named := _named(message, &context)
+        spot := _Spot.of(all, &bytes.slice(0, set.n), &self._root, &named)
+        place := hashes.Place(0, spot.tree, spot.leaf)
+        var root := trees.small_from(all, &place, &spot.picks, bytes, set.n)
+        var tree := spot.tree
+        var leaf := spot.leaf
+        var at := set.n * (1 + set.few * (1 + set.depth))
+        for layer in 0..set.layers {
+            root = trees.large_from(all, layer, tree, leaf, &root, bytes, at)
+            leaf = _lowest(tree, set.height)
+            tree = _rest(tree, set.height)
+            at += set.n * (set.chains() + set.height)
+        }
+        root == self._root
+    }
+}
+Signature := (_bytes: List(u8)) {
+    // None for another length.
+    from := (kind: Kind, bytes: &List(u8)) -> Option(Signature) {
+        bytes.len() == kind._set().len() => Some(Signature(bytes.copy()))
+        None
+    }
+    bytes := (&self) -> List(u8) { self._bytes.copy() }
+}
+
+// The first three parts of `bytes`, and the root that belongs to them.
+_made := (kind: Kind, bytes: &List(u8)) -> PrivateKey {
+    set := kind._set()
+    n := set.n
+    all := hashes.Hashes.new(set, bytes.slice(2 * n, 3 * n))
+    secret := _hidden.Bytes(bytes.slice(0, n))
+    var nothing: List(u8) = []
+    root := trees.large(&all, &secret.list, all.set.layers - 1, 0, 0, None, &var nothing)
+    var whole := _hidden.Bytes(_hidden.room(4 * n))
+    whole.list.extend_slice!(bytes, 0, 3 * n)
+    whole.list.extend!(&root)
+    PrivateKey(whole, PublicKey(kind, all, root))
+}
+_named := (message: &List(u8), context: &List(u8)) -> List(u8) {
+    var out: List(u8) = [0, u8(context.len())]
+    out.extend!(context)
+    out.extend!(message)
+    out
+}
+// What a message falls on: a leaf of each small tree, and the place of all of them.
+_Spot := (picks: List(u8), tree: u64, leaf: int) {
+    of := (
+        all: &hashes.Hashes
+        mixed: &List(u8)
+        root: &List(u8)
+        message: &List(u8)
+    ) -> _Spot {
+        (a, b, _) := all.set.parts()
+        bytes := all.chosen(mixed, root, message)
+        var tree: u64 = 0
+        for i in a..a + b { tree = bits.or(bits.shl(tree, 8), u64(bytes[i])) }
+        var leaf: u64 = 0
+        for i in a + b..bytes.len() { leaf = bits.or(bits.shl(leaf, 8), u64(bytes[i])) }
+        above := all.set.above()
+        if above < 64 { tree = bits.and(tree, bits.shl(u64(1), above) -% 1) }
+        _Spot(bytes.slice(0, a), tree, _lowest(leaf, all.set.height))
+    }
+}
+_lowest := (n: u64, count: int) -> int { int(bits.and(n, bits.shl(u64(1), count) -% 1)) }
+_rest := (n: u64, count: int) -> u64 { bits.shr(n, count) }

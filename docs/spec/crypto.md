@@ -15,6 +15,7 @@ Hashes, codes, keys and sealed messages. Everything here is ordinary snacc, held
 | `std.crypto.mlkem` | ML-KEM, FIPS 203: a secret for the holder of a key, safe from quantum computers too |
 | `std.crypto.xwing` | X-Wing, version 11 of the draft: ML-KEM-768 and X25519 in one |
 | `std.crypto.mldsa` | ML-DSA, FIPS 204: signatures, safe from quantum computers too |
+| `std.crypto.slhdsa` | SLH-DSA, FIPS 205: signatures that need nothing but a good hash |
 | `std.crypto.constant` | comparing, choosing and wiping without a trace of the numbers |
 
 ## Hashes
@@ -113,6 +114,21 @@ ML-DSA is used like Ed25519, with larger keys and signatures:
 - `bytes()` of a private key gives the 32 bytes to keep. `from` also takes the long form that other programs keep, and looks whether it fits itself.
 - How long signing takes differs from message to message, since most attempts are thrown away. The standard has it that way: how many there are is as likely for every key. With `sign_deterministic` the same message takes as long each time.
 
+SLH-DSA rests on its hash alone, so it is the one to take for what has to hold for decades, such as the root of an update. Its keys are small and its signatures large. A `slhdsa.Kind` says which of the twelve it is:
+
+| Kinds | Public key | Signature |
+|---|---|---|
+| `Sha128s`, `Shake128s` | 32 bytes | 7856 bytes |
+| `Sha128f`, `Shake128f` | 32 | 17088 |
+| `Sha192s`, `Shake192s` | 48 | 16224 |
+| `Sha192f`, `Shake192f` | 48 | 35664 |
+| `Sha256s`, `Shake256s` | 64 | 29792 |
+| `Sha256f`, `Shake256f` | 64 | 49856 |
+
+- Those with `f` sign some ten times faster, in about a tenth of a second. Those with `s` take about a second or more, and have the smaller signatures. Verifying is fast with all of them.
+- `slhdsa.PrivateKey.random(kind, &sys.random)`, and `from(kind, &bytes)` for each of the three types. The bytes do not say of which kind they are, so keep it beside them.
+- `sign`, `sign_deterministic` and `verifies` are those of ML-DSA.
+
 ## Constant time
 How long a program takes tells others about its secrets, when a branch or a place in memory depends on one. `std.crypto.constant` has what is needed instead, for those who write such code themselves.
 
@@ -134,7 +150,7 @@ A `Choice` is a yes or no that no `if` takes. It is made by comparing, and only 
 `wipe` reaches the value that it is given, and no copy. Registers, the stack, and the old memory of a list that grew keep theirs. What `std.crypto` makes of a secret in memory of its own is wiped before that is free again. The suite looks for it in all that a program has but its stack.
 
 ## Secrets and time
-What runs, and where it reads and writes, does not depend on a key, a secret or the bytes that are hashed. It does depend on how many bytes there are, and on whether a message was genuine, which `open` says. These are the exceptions, and none of them tells of the key: the matrix of ML-KEM and ML-DSA, whose seed is a part of the public key; how many attempts a signature of ML-DSA takes, and the hints and challenge in it; and which random bytes ML-DSA leaves out when it makes a key. `verifies` works with what everybody knows, and is left out. The suite looks at that: it runs each function with several secrets under valgrind, compares every instruction and every address, and refuses a division on the way.
+What runs, and where it reads and writes, does not depend on a key, a secret or the bytes that are hashed. It does depend on how many bytes there are, and on whether a message was genuine, which `open` says. These are the exceptions, and none of them tells of the key: the matrix of ML-KEM and ML-DSA, whose seed is a part of the public key; how many attempts a signature of ML-DSA takes, and the hints and challenge in it; and which random bytes ML-DSA leaves out when it makes a key. SLH-DSA is not looked at: its secrets go nowhere but into SHA-2 and SHA-3, which are, and what else decides is in the signature. `verifies` works with what everybody knows, and is left out. The suite looks at that: it runs each function with several secrets under valgrind, compares every instruction and every address, and refuses a division on the way.
 
 That holds for the functions here, on Linux, on x86-64 and ARM, for the secrets that were tried. The programs for macOS and Windows are made by the same compiler and are not looked at. **Nobody looks at your program**: a secret that it compares with `==` as a list, branches on or uses as an index shows in its time.
 
