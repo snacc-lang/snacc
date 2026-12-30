@@ -43,8 +43,8 @@ use std.io
 use std.time
 
 main := (sys: System) -> Result((), io.Error) {
-    if sys.stdin.ready(time.second)? { sys.stdout.print("{sys.stdin.read(100)?.len()} bytes\n") }
-    sys.stdout.print("terminal: {sys.stdout.is_tty()}, columns: {sys.stdout.width() is Some(_)}\n")
+    if sys.stdin.ready(time.second)? { sys.stdout.print("{sys.stdin.read(100)?.len()} bytes") }
+    sys.stdout.print("terminal: {sys.stdout.is_tty()}, columns: {sys.stdout.width() is Some(_)}")
     Ok(())
 }
 ```

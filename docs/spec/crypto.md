@@ -49,7 +49,7 @@ Keys, sealed messages, agreement and signatures. Hashes, and what is made of the
 - **`gcm` is for protocols that ask for it.** Its `Nonce.number(n)` has to be counted: with one that comes twice others can make messages of their own, for as long as the key is used.
 - `gcmsiv` has `Nonce.random(&sys.random)`. When one comes twice, it shows whether both messages were the same, and nothing else. It goes over each message twice.
 - A message has at most 2^36 - 32 bytes. A longer one panics, and `open` finds it `Unauthentic`.
-- How long it takes tells nothing of the key, and the instructions of the CPU for AES are not used yet. So it is some six times slower than `chacha`, which is the one to take when nobody asks for AES.
+- How long it takes tells nothing of the key. The program asks the CPU it runs on for its AES instructions, whatever `--level` it was built for, and with them both are about twice as fast as `chacha`. Without them they are some six times slower, and `chacha` is the one to take when nobody asks for AES.
 
 AES alone is not offered, nor keys of 24 bytes, nonces of other lengths and shorter tags. ChaCha20 alone is not offered either: without the tag a message can be changed bit by bit, and nobody notices.
 

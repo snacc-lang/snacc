@@ -4,7 +4,7 @@ A function is a value: parameters, what it gives, and a block.
 
 ```
 add := (a: int, b: int) -> int { a + b }
-greet := (sys: System, name: str) { sys.stdout.print("hello {name}\n") }
+greet := (sys: System, name: str) { sys.stdout.print("hello {name}") }
 ```
 
 Without `->`, it gives `()`. Its type is written `(int, int) -> int`. Functions can call themselves and each other.
@@ -59,7 +59,7 @@ A program starts at `main` and is handed everything it may touch. A function can
 
 ```
 main := (sys: System) -> int {
-    sys.stdout.print("hello\n")
+    sys.stdout.print("hello")
     0
 }
 ```

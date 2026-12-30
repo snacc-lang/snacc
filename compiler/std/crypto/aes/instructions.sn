@@ -1,0 +1,186 @@
+pub(std.crypto)
+
+use std.crypto.words
+use std.pointers
+
+// AES and the sums by the instructions of the CPU, only where `raw.has_aes` says that it has them.
+// The keys are two words for each round, the low byte first.
+
+Block := Simd(u64, 2)
+
+round := (x: Block, key: Block) -> Block { Simd(raw.lanes_aes_round(x.lanes, key.lanes)) }
+last := (x: Block, key: Block) -> Block { Simd(raw.lanes_aes_last(x.lanes, key.lanes)) }
+at := (address: int) -> Block {
+    words: Array(u64, 2) = raw.read(raw.point(address))
+    Simd(words)
+}
+put := (address: int, x: Block) { raw.write(address, x.lanes) }
+
+// The S-box for each byte of a word. Four times the same column, so that no row can shift.
+pub replaced := (word: u32) -> u32 {
+    two := bits.or(u64(word), bits.shl(u64(word), 32))
+    u32.truncate(last(Simd.splat(two), Simd.splat(0)).lanes[0])
+}
+pub block := (keys: &List(u64), words: Array(u32, 4)) -> Array(u32, 4) {
+    mut x := Block([joined(words[0], words[1]), joined(words[2], words[3])]).xor(Simd.load(keys, 0))
+    rounds := keys.len() / 2 - 1
+    for i in 1..rounds { x = round(x, Simd.load(keys, i * 2)) }
+    x = last(x, Simd.load(keys, rounds * 2))
+    (low, high) := (x.lanes[0], x.lanes[1])
+    [
+        u32.truncate(low)
+        u32.truncate(bits.shr(low, 32))
+        u32.truncate(high)
+        u32.truncate(bits.shr(high, 32))
+    ]
+}
+joined := (low: u32, high: u32) -> u64 { bits.or(u64(low), bits.shl(u64(high), 32)) }
+// Eight blocks that count up from this one, as `cipher` has them.
+pub blocks := (keys: &List(u64), from: Array(u32, 4), big: bool, out: &mut List(u32)) {
+    if out.len() != 32 { panic("eight blocks are 32 words, and not {out.len()}") }
+    for i in 0..32 { out[i] = 0 }
+    here := pointers.address(out)
+    mixed(keys, from, big, here, here, 128)
+}
+// The first `count` bytes, a multiple of 128, mixed with the blocks that count up.
+pub mix := (
+    keys: &List(u64)
+    from: Array(u32, 4)
+    big: bool
+    bytes: &List(u8)
+    count: int
+    out: &mut List(u8)
+) {
+    if count > bytes.len() or count > out.len() or count % 128 != 0 {
+        panic("{count} bytes are not there in blocks")
+    }
+    mixed(keys, from, big, pointers.address(bytes), pointers.address(out), count)
+}
+// The block that is so many behind this one. No closures here: they keep what they take in memory.
+counted := (from: Array(u32, 4), big: bool, i: int) -> Block {
+    n := u32.truncate(i)
+    big => Block([
+        joined(from[0], from[1])
+        joined(from[2], words.turned32(words.turned32(from[3]) +% n))
+    ])
+    Block([joined(from[0] +% n, from[1]), joined(from[2], from[3])])
+}
+mixed := (keys: &List(u64), from: Array(u32, 4), big: bool, source: int, to: int, count: int) {
+    rounds := keys.len() / 2 - 1
+    begin: Block = Simd.load(keys, 0)
+    end: Block = Simd.load(keys, rounds * 2)
+    mut done := 0
+    while done < count {
+        i := done / 16
+        mut a := counted(from, big, i).xor(begin)
+        mut b := counted(from, big, i + 1).xor(begin)
+        mut c := counted(from, big, i + 2).xor(begin)
+        mut d := counted(from, big, i + 3).xor(begin)
+        mut e := counted(from, big, i + 4).xor(begin)
+        mut f := counted(from, big, i + 5).xor(begin)
+        mut g := counted(from, big, i + 6).xor(begin)
+        mut h := counted(from, big, i + 7).xor(begin)
+        for r in 1..rounds {
+            key: Block = Simd.load(keys, r * 2)
+            a = round(a, key)
+            b = round(b, key)
+            c = round(c, key)
+            d = round(d, key)
+            e = round(e, key)
+            f = round(f, key)
+            g = round(g, key)
+            h = round(h, key)
+        }
+        (here, there) := (source + done, to + done)
+        put(there, last(a, end).xor(at(here)))
+        put(there + 16, last(b, end).xor(at(here + 16)))
+        put(there + 32, last(c, end).xor(at(here + 32)))
+        put(there + 48, last(d, end).xor(at(here + 48)))
+        put(there + 64, last(e, end).xor(at(here + 64)))
+        put(there + 80, last(f, end).xor(at(here + 80)))
+        put(there + 96, last(g, end).xor(at(here + 96)))
+        put(there + 112, last(h, end).xor(at(here + 112)))
+        done += 128
+    }
+}
+
+// The sums of both are POLYVAL, RFC 8452, whose key for GHASH is x times that of GHASH.
+
+// A product of 256 bits, and the parts of it that Karatsuba adds.
+Product := (low: Block, middle: Block, high: Block) {
+    plus := (self, other: Product) -> Product {
+        Product(
+            self.low.xor(other.low)
+            self.middle.xor(other.middle)
+            self.high.xor(other.high)
+        )
+    }
+    // Modulo x^128 + x^127 + x^126 + x^121 + 1, and divided by x^128.
+    reduced := (self) -> Block {
+        middle := self.middle.xor(self.low).xor(self.high)
+        low := self.low.xor(Block([0, middle.lanes[0]]))
+        high := self.high.xor(Block([middle.lanes[1], 0]))
+        one := folded(low)
+        high.xor(folded(one))
+    }
+}
+folded := (x: Block) -> Block { swapped(x).xor(low_product(x, Simd.splat(0xC200_0000_0000_0000))) }
+swapped := (x: Block) -> Block {
+    low := raw.lanes_zip_low(x.lanes, x.lanes)
+    Simd(raw.lanes_zip_high(x.lanes, low))
+}
+// The sum of both words, in the lower one.
+summed := (x: Block) -> Block { x.xor(Simd(raw.lanes_zip_high(x.lanes, x.lanes))) }
+low_product := (x: Block, y: Block) -> Block { Simd(raw.lanes_product_low(x.lanes, y.lanes)) }
+high_product := (x: Block, y: Block) -> Block { Simd(raw.lanes_product_high(x.lanes, y.lanes)) }
+product := (x: Block, y: Block) -> Product {
+    middle := low_product(summed(x), summed(y))
+    Product(low_product(x, y), middle, high_product(x, y))
+}
+// The first four powers of a key, two words for each.
+pub powers := (low: u64, high: u64) -> List(u64) {
+    mut out := List.repeat(u64(0), 8)
+    key := Block([low, high])
+    mut last := key
+    for i in 0..4 {
+        last.store(&mut out, i * 2)
+        last = product(last, key).reduced()
+    }
+    out
+}
+read := (address: int, big: bool) -> Block {
+    x := at(address)
+    big => Block([words.turned(x.lanes[1]), words.turned(x.lanes[0])])
+    x
+}
+// The sum with `count` bytes more, a multiple of 16. `big`: a block begins with its highest byte.
+pub added := (
+    powers: &List(u64)
+    before: Array(u64, 2)
+    big: bool
+    bytes: &List(u8)
+    count: int
+) -> Array(u64, 2) {
+    if count > bytes.len() or count % 16 != 0 { panic("{count} bytes are not there in blocks") }
+    from := pointers.address(bytes)
+    one: Block = Simd.load(powers, 0)
+    two: Block = Simd.load(powers, 2)
+    three: Block = Simd.load(powers, 4)
+    four: Block = Simd.load(powers, 6)
+    mut sum := Block(before)
+    mut done := 0
+    while done + 64 <= count {
+        sum = product(sum.xor(read(from + done, big)), four).plus(
+            product(read(from + done + 16, big), three)
+        )
+            .plus(product(read(from + done + 32, big), two))
+            .plus(product(read(from + done + 48, big), one))
+            .reduced()
+        done += 64
+    }
+    while done < count {
+        sum = product(sum.xor(read(from + done, big)), one).reduced()
+        done += 16
+    }
+    sum.lanes
+}

@@ -1,21 +1,26 @@
 pub(std.crypto)
 
+use std.crypto.aes.instructions
 use std.crypto.secrets
 use std.crypto.words
 use std.hex
 use std.lists
 
-// AES, FIPS 197, only in the direction that seals. No table is read, since the place in it would
-// show the key: the bits of eight blocks stand in eight values, and the S-box is a circuit of them.
+// AES, FIPS 197, only in the direction that seals. Where the CPU has no instructions for it no
+// table is read, since the place in it would show the key: the bits of eight blocks stand in eight
+// values, and the S-box is a circuit of them.
 
 // Two halves with four blocks each, the bit `i` of all bytes in the value `i`.
 Slices := Array(Simd(u64, 2), 8)
 
-// The keys of all rounds, 8 words each.
-pub Schedule := priv (words: List(u64)) {
+// The keys of all rounds, 8 words each, or 2 when they are `direct`.
+pub Schedule := (priv words: List(u64), direct: bool) {
     pub drop! := (&mut self) { for i in 0..self.words.len() { secrets.wipe(&mut self.words[i]) } }
     // Of 16 or 32 bytes.
-    pub new := (key: &List(u8)) -> Schedule {
+    pub new := (key: &List(u8)) -> Schedule { Schedule.by(key, raw.has_aes()) }
+    // By the instructions of the CPU, or without them.
+    pub by := (key: &List(u8), direct: bool) -> Schedule {
+        sbox := (word: u32) -> u32 { direct => instructions.replaced(word), replaced(word) }
         size := key.len() / 4
         if key.len() != 16 and key.len() != 32 { panic("AES has no keys of {key.len()} bytes") }
         rounds := size + 6
@@ -31,24 +36,32 @@ pub Schedule := priv (words: List(u64)) {
             mut last := plain[i - 1]
             place := bits.and(i, size - 1)
             if place == 0 {
-                last = bits.xor(replaced(bits.or(bits.shr(last, 8), bits.shl(last, 24))), round)
+                last = bits.xor(sbox(bits.or(bits.shr(last, 8), bits.shl(last, 24))), round)
                 round = bits.xor(bits.shl(round, 1), bits.shr(round, 7) *% 0x11B)
             } else if size == 8 and place == 4 {
-                last = replaced(last)
+                last = sbox(last)
             }
             plain[i] = bits.xor(plain[i - size], last)
         }
-        mut out := List.repeat(u64(0), (rounds + 1) * 8)
+        mut out := List.repeat(u64(0), (rounds + 1) * { direct => 2, 8 })
         for i in 0..rounds + 1 {
+            if direct {
+                for j in 0..2 {
+                    (low, high) := (plain[i * 4 + j * 2], plain[i * 4 + j * 2 + 1])
+                    out[i * 2 + j] = bits.or(u64(low), bits.shl(u64(high), 32))
+                }
+                continue
+            }
             mut x := spread([plain[i * 4], plain[i * 4 + 1], plain[i * 4 + 2], plain[i * 4 + 3]])
             turn(&mut x)
             for j in 0..8 { out[i * 8 + j] = x[j].lanes[0] }
         }
         for i in 0..plain.len() { secrets.wipe(&mut plain[i]) }
-        Schedule(out)
+        Schedule(out, direct)
     }
     // One block of four words, the low byte first.
     pub block := (&self, words: Array(u32, 4)) -> Array(u32, 4) {
+        self.direct => instructions.block(&self.words, words)
         mut x := spread(words)
         self.run(&mut x)
         (low, high) := (together(x[0]), together(x[4]))
@@ -57,17 +70,18 @@ pub Schedule := priv (words: List(u64)) {
     // Eight blocks that count up from this one into 32 words. `big`: the last word counts, with its
     // high byte first, and else the first one with its low byte first. Both go around.
     pub blocks := (&self, from: Array(u32, 4), big: bool, out: &mut List(u32)) {
+        if self.direct { instructions.blocks(&self.words, from, big, &mut out), return }
         mut x: Slices = Array.repeat(Simd.splat(0))
         for half in 0..2 {
             for i in 0..4 {
-                mut words := from
+                mut first := from
                 count := u32(half * 4 + i)
                 if big {
-                    words[3] = turned(turned(words[3]) +% count)
+                    first[3] = words.turned32(words.turned32(first[3]) +% count)
                 } else {
-                    words[0] = words[0] +% count
+                    first[0] = first[0] +% count
                 }
-                (low, high) := (apart(words[0], words[2]), apart(words[1], words[3]))
+                (low, high) := (apart(first[0], first[2]), apart(first[1], first[3]))
                 x[i].lanes[half] = low
                 x[i + 4].lanes[half] = high
             }
@@ -86,6 +100,20 @@ pub Schedule := priv (words: List(u64)) {
             }
         }
     }
+    // Mixes as many of the first `count` bytes as this can at once, and says how many.
+    pub mix := (
+        &self
+        from: Array(u32, 4)
+        big: bool
+        bytes: &List(u8)
+        count: int
+        out: &mut List(u8)
+    ) -> int {
+        not self.direct => 0
+        whole := (count / 128) * 128
+        instructions.mix(&self.words, from, big, bytes, whole, &mut out)
+        whole
+    }
     run := (&self, x: &mut Slices) {
         turn(&mut x)
         self.add(&mut x, 0)
@@ -103,11 +131,6 @@ pub Schedule := priv (words: List(u64)) {
     add := (&self, x: &mut Slices, round: int) {
         for i in 0..8 { x[i] = x[i].xor(Simd.splat(self.words[round * 8 + i])) }
     }
-}
-// The bytes in the other order.
-pub turned := (word: u32) -> u32 {
-    a := bits.or(bits.shl(word, 16), bits.shr(word, 16))
-    bits.or(bits.and(bits.shr(a, 8), 0x00FF_00FF), bits.shl(bits.and(a, 0x00FF_00FF), 8))
 }
 // Two words of 32 bits into the bytes of one of 64, with one byte of the other between each two.
 apart := (a: u32, b: u32) -> u64 { bits.or(loose(a), bits.shl(loose(b), 8)) }
@@ -324,7 +347,11 @@ test "eight that count" {
         keys.blocks(from, big, &mut out)
         for i in 0..8 {
             mut one := from
-            if big { one[3] = turned(turned(one[3]) +% u32(i)) } else { one[0] = one[0] +% u32(i) }
+            if big {
+                one[3] = words.turned32(words.turned32(one[3]) +% u32(i))
+            } else {
+                one[0] = one[0] +% u32(i)
+            }
             made := keys.block(one)
             for j in 0..4 { out[i * 4 + j] == made[j] }
         }

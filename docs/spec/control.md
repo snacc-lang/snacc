@@ -25,7 +25,7 @@ In a block that has no value, an arm has nothing to give. It must say where it g
 ```
 print_small := (sys: System, n: int) {
     n > 9 => return
-    sys.stdout.print("{n}\n")
+    sys.stdout.print("{n}")
 }
 ```
 

@@ -4,15 +4,16 @@ use machine
 use machine.image
 
 // The file of a program for Windows, as Microsoft writes it down in "PE Format". Everything that is
-// read or run is one section. The memory of the program is another, far behind it, and a third
-// fills the room between them, since the sections of a file have to touch.
+// read or run is one section. The memory of the program is another one in front of it: they have to
+// touch, and Windows takes memory for whatever would stand between them.
 
-image_base := 0x400000
-section := 0x1000
+// The least that an image can be moved by, so the headers have it for themselves.
+section := 0x1_0000
+first := machine.free + section
 // Where the only section with content stands in the file. So all of it is as far from its place in
 // memory.
 pub head := 0x200
-pub base := image_base + section - head
+pub base := first - head
 // The file is as long as a multiple of this.
 unit := 512
 dos := 64
@@ -22,35 +23,38 @@ sections_at := optional_at + optional
 row := 40
 // Offsets in the optional header.
 code_size := 4
+data_size := 12
 entry := 16
 directories := 112
 import_index := 1
 addresses := 12
+entry_base := 20
+image_base := 24
+image_size := 56
 // As much stack as `core/stack.sn` asks Linux for.
 
-pub header := (out: &mut List(u8), space: int, stack: int) {
+pub header := (out: &mut List(u8), stack: int) {
     words(out, 2, [0x5A4D])
     while out.len() < dos - 4 { out.push!(0) }
     words(out, 4, [dos])
-    // PE, x86-64, three sections. The flags: cannot be moved, can be run, can use all addresses.
+    // PE, x86-64, two sections. The flags: cannot be moved, can be run, can use all addresses.
     words(out, 4, [0x4550])
-    words(out, 2, [0x8664, 3])
+    words(out, 2, [0x8664, 2])
     words(out, 4, [0, 0, 0])
     words(out, 2, [optional, 0x23])
-    // PE32+. The sizes and the entry come later.
-    words(out, 4, [0x20B, 0, 0, space, 0, section])
-    words(out, 8, [image_base])
+    // PE32+. The sizes, the entry and what else is 0 come later.
+    words(out, 4, [0x20B, 0, 0, 0, 0, 0])
+    words(out, 8, [0])
     words(out, 4, [section, unit])
     // Windows 8 and later, on a console, without data that runs.
     words(out, 2, [6, 2, 0, 0, 6, 2])
-    words(out, 4, [0, machine.free - image_base + paged(space), head, 0])
+    words(out, 4, [0, 0, head, 0])
     words(out, 2, [3, 0x8100])
     words(out, 8, [stack, 0x10000, 0x100000, 0x1000])
     words(out, 4, [0, 16])
     while out.len() < sections_at { out.push!(0) }
-    named(out, ".text", 0, section, 0, head, 0x60000020)
-    named(out, ".gap", 0, 0, 0, 0, 0x40000080)
-    named(out, ".bss", space, machine.free - image_base, 0, 0, 0xC0000080)
+    named(out, ".bss", 0, section, 0, 0, 0xC0000080)
+    named(out, ".text", 0, 0, 0, head, 0x60000020)
     while out.len() < head { out.push!(0) }
 }
 words := (out: &mut List(u8), size: int, all: List(int)) {
@@ -62,30 +66,38 @@ named := (out: &mut List(u8), name: str, size: int, at: int, held: int, from: in
     while out.len() < start + 8 { out.push!(0) }
     words(out, 4, [size, at, held, from, 0, 0, 0, flags])
 }
-paged := (size: int) -> int { bits.and(size + image.page - 1, -image.page) }
 // Fills the last unit.
 pub close := (out: &mut List(u8)) { while out.len() % unit != 0 { out.push!(0) } }
-pub enter := (out: &mut List(u8), at: int) {
-    image.patch(out, optional_at + entry, at - image_base, 4)
+pub enter := (code: &mut machine.Code, at: int) {
+    from := at - begins(code)
+    image.patch(&mut code.image, optional_at + entry, from, 4)
 }
-directory := (out: &mut List(u8), which: int, from: int, size: int) {
-    at := optional_at + directories + which * 8
-    image.patch(out, at, from_image(from), 4)
-    image.patch(out, at + 4, size, 4)
+directory := (code: &mut machine.Code, which: int, from: int, size: int) {
+    (at, place) := (optional_at + directories + which * 8, from_image(code, from))
+    image.patch(&mut code.image, at, place, 4)
+    image.patch(&mut code.image, at + 4, size, 4)
 }
-// A place in the file, as it is seen from where the image begins in memory.
-from_image := (at: int) -> int { base + at - image_base }
+// Where the image begins in memory: the headers, and then the globals, which end with the block.
+pub(machine) begins := (code: &machine.Code) -> int {
+    (machine.free + machine.block - code.space) / section * section - section
+}
+// A place in the file, as it is seen from there.
+from_image := (code: &machine.Code, at: int) -> int { base + at - begins(code) }
 // Again after something came behind it.
-pub settle := (out: &mut List(u8)) {
+pub settle := (code: &mut machine.Code) {
+    from := begins(code)
+    out := &mut code.image
     size := out.len() - head
     held := (size + unit - 1) / unit * unit
     image.patch(out, optional_at + code_size, held, 4)
-    image.patch(out, sections_at + 8, size, 4)
-    image.patch(out, sections_at + 16, held, 4)
-    // The room begins at the page behind the content.
-    gap := section + paged(size)
-    image.patch(out, sections_at + row + 8, machine.free - image_base - gap, 4)
-    image.patch(out, sections_at + row + 12, gap, 4)
+    image.patch(out, optional_at + image_size, first - from + image.rounded(size, section), 4)
+    image.patch(out, optional_at + image_base, from, 8)
+    image.patch(out, optional_at + data_size, first - section - from, 4)
+    image.patch(out, optional_at + entry_base, first - from, 4)
+    image.patch(out, sections_at + 8, machine.free + machine.block - section - from, 4)
+    image.patch(out, sections_at + row + 12, first - from, 4)
+    image.patch(out, sections_at + row + 8, size, 4)
+    image.patch(out, sections_at + row + 16, held, 4)
 }
 
 // The table of what is asked of the system. Windows puts the address of each function where first
@@ -108,17 +120,17 @@ pub imports := (code: &mut machine.Code) {
         image.little(&mut code.image, 0, 8)
     }
     table := code.image.len()
-    directory(&mut code.image, addresses, from, table - from)
+    directory(code, addresses, from, table - from)
     for _ in 0..(libraries.len() + 1) * 5 { image.little(&mut code.image, 0, 4) }
-    directory(&mut code.image, import_index, table, code.image.len() - table)
+    directory(code, import_index, table, code.image.len() - table)
     for i in 0..libraries.len() {
-        image.patch(&mut code.image, table + i * 20 + 12, from_image(code.image.len()), 4)
-        image.patch(&mut code.image, table + i * 20 + 16, from_image(starts[i]), 4)
+        image.patch(&mut code.image, table + i * 20 + 12, from_image(code, code.image.len()), 4)
+        image.patch(&mut code.image, table + i * 20 + 16, from_image(code, starts[i]), 4)
         padded(&mut code.image, &libraries[i])
     }
     for one in &code.imports {
         if code.image.len() % 2 != 0 { code.image.push!(0) }
-        image.patch(&mut code.image, code.marks[one.label], from_image(code.image.len()), 8)
+        image.patch(&mut code.image, code.marks[one.label], from_image(code, code.image.len()), 8)
         // No guess at where the name stands in the library.
         image.little(&mut code.image, 0, 2)
         padded(&mut code.image, &one.name)
@@ -130,6 +142,6 @@ padded := (out: &mut List(u8), name: &str) {
 }
 test "the headers fit in front of the strings" {
     mut out: List(u8) = []
-    header(&mut out, 0, 0)
-    out.len() == head and sections_at + 3 * row <= head
+    header(&mut out, 0)
+    out.len() == head and sections_at + 2 * row <= head
 }

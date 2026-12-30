@@ -46,3 +46,13 @@ hour: Mod(24) = Mod.new(30)
 
 ## Defaults
 In a type the last parameters can have one: `Result(T = (), E = any Error)`, `Buffer(size: int = 4096)`. A function has none, since a call finds all of them out.
+
+A parameter that a call leaves out counts as if its [default](functions.md#calls) were given, so a type parameter follows from it too:
+
+```
+Log := (lines: List(str)) {
+    write!(F) := (&mut self, line: str, fields: F = "") { self.lines.push!("{line}{fields}") }
+}
+```
+
+`log.write!("up")` makes `F` a `str`. The type of the default is the one it has on its own, so `[]` and `None` say too little for an `F`, and `b: T = 3` next to `a: T` is refused for a call with another `T`. A default that fits every `T`, like `[]` for a `List(T)`, leaves `T` to the other arguments. The fields of a type work the same way.

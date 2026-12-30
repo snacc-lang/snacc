@@ -13,6 +13,7 @@
 | `one.start(args, how = Options())` | `Result(Child, io.Error)`, while it goes on; `wait!()` on that gives what `capture` does |
 | `one.stream(args, how = Options())` | `Result(Stream, io.Error)`, with pipes for its input and output. Its stderr is inherited, unless `how` has `merged` |
 | `sys.env.get(name)` | `Option(str)`. A function that only needs this takes a `&process.Env` |
+| `sys.env.temp()` | `str`, the directory for files that nobody keeps, for [`fs.temp_dir`](system.md) |
 | `sys.env.names()` | `List(str)`, of all that are set |
 
 `Options` says what a program is started with, and every part can be left out:

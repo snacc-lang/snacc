@@ -9,7 +9,7 @@ A small language and its compiler, for Linux on x86-64 and 64-bit ARM. The compi
 main := (sys: System) {
     mut total := 0
     for n in 1..11 { total += n * n }
-    sys.stdout.print("the squares add up to {total}\n")
+    sys.stdout.print("the squares add up to {total}")
 }
 ```
 

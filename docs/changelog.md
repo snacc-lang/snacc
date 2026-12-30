@@ -11,6 +11,7 @@ The first version.
 - `use std.(fs, maps.Map)` takes several modules, `old := use other.reader` gives one another name, and a type can be used alone: [modules](spec/modules.md).
 - `sys.signals` waits for signals: [process](spec/process.md).
 - `std.crypto`: SHA-2, SHA-3, SHAKE, BLAKE2b, BLAKE3, HMAC, HKDF, Argon2id, ChaCha20-Poly1305, XChaCha20-Poly1305, AES-GCM, AES-GCM-SIV, X25519, Ed25519, ML-KEM, X-Wing, ML-DSA and SLH-DSA: [hashes](spec/hashes.md) and [crypto](spec/crypto.md).
+- `print` ends the line itself. `print(text, end = "")` does not.
 - `std.c` calls functions of C libraries: [C](spec/c.md).
 - A shift of lanes by a known number is one instruction.
 - `snacc format` keeps lines at 100 characters, or what `package.sn` says: [format](spec/format.md).

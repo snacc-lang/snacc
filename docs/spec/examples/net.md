@@ -15,10 +15,10 @@ main := (sys: System) -> Result((), io.Error) {
     client.write(&"hello".bytes())?
     // Nothing more comes, so the other end reads until here.
     client.shutdown()?
-    sys.stdout.print("{io.read_str(&server)?} from {server.peer_addr()?.host}\n")
+    sys.stdout.print("{io.read_str(&server)?} from {server.peer_addr()?.host}")
     server.write(&"bye".bytes())?
-    sys.stdout.print("{str.from(&client.read(100)?)}\n")
-    sys.stdout.print("{sys.net.resolve("127.0.0.1")?}\n")
+    sys.stdout.print("{str.from(&client.read(100)?)}")
+    sys.stdout.print("{sys.net.resolve("127.0.0.1")?}")
     Ok(())
 }
 ```

@@ -98,7 +98,7 @@ Config := (
 
 main := (sys: System) {
     config: Config = cli.args(&sys)
-    for name in &config.names { for _ in 0..config.times { sys.stdout.print("hello {name}{ config.loud => "!", "" }\n") } }
+    for name in &config.names { for _ in 0..config.times { sys.stdout.print("hello {name}{ config.loud => "!", "" }") } }
 }
 ```
 

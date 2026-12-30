@@ -13,9 +13,11 @@ command -v curl > /dev/null || fail "needs curl"
 # macOS has only the second one.
 if command -v sha256sum > /dev/null; then sum=sha256sum; elif command -v shasum > /dev/null; then sum="shasum -a 256"; else fail "needs sha256sum or shasum"; fi
 
-case $(uname -s) in Linux) system=linux ;; Darwin) system=macos ;; *) fail "there is no snacc for $(uname -s) yet" ;; esac
+case $(uname -s) in Linux) system=linux ;; Darwin) system=macos ;; MINGW* | MSYS* | CYGWIN*) system=windows ;; *) fail "there is no snacc for $(uname -s) yet" ;; esac
 case $(uname -m) in x86_64 | amd64) cpu=x86_64 ;; aarch64 | arm64) cpu=aarch64 ;; *) fail "there is no snacc for $(uname -m) yet" ;; esac
-name=snacc-$version-$cpu-$system
+end=
+if [ $system = windows ]; then end=.exe; fi
+name=snacc-$version-$cpu-$system$end
 
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
@@ -28,6 +30,6 @@ mkdir -p "$dir"
 chmod 755 "$work/$name"
 # In place of a snacc that runs right now, which cannot be written over.
 mv "$work/$name" "$dir/snacc.new"
-mv "$dir/snacc.new" "$dir/snacc"
-echo "installed $dir/snacc"
+mv "$dir/snacc.new" "$dir/snacc$end"
+echo "installed $dir/snacc$end"
 case :$PATH: in *":$dir:"*) ;; *) echo "$dir is not in PATH" ;; esac

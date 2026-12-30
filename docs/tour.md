@@ -15,7 +15,7 @@ snacc run hello
 ```
 main := (sys: System) {
     name := "world"
-    sys.stdout.print("hello {name}, {1 + 2}\n")
+    sys.stdout.print("hello {name}, {1 + 2}")
 }
 ```
 ```output
@@ -34,7 +34,7 @@ main := (sys: System) {
     ratio: f64 = 0.5
     small := u8(200)
     xs := [1, 2, 3]
-    sys.stdout.print("{count} {ratio} {small} {xs} {xs[0]} {xs.len()}\n")
+    sys.stdout.print("{count} {ratio} {small} {xs} {xs[0]} {xs.len()}")
 }
 ```
 ```output
@@ -51,10 +51,10 @@ grade := (points: int, most: int = 100) -> str {
 }
 
 main := (sys: System) {
-    for points in [40, 60] { sys.stdout.print("{points}: {grade(points)}\n") }
+    for points in [40, 60] { sys.stdout.print("{points}: {grade(points)}") }
     mut n := 1
     while n < 100 { n *= 2 }
-    if n > 100 { sys.stdout.print("{grade(n, most = 300)}\n") }
+    if n > 100 { sys.stdout.print("{grade(n, most = 300)}") }
 }
 ```
 ```output
@@ -77,7 +77,7 @@ Shape := Circle(radius: f64) | Rectangle(width: f64, height: f64) {
 }
 Item := (name: str, shape: Shape)
 main := (sys: System) {
-    for item in &[Item("disc", Circle(1.0)), Item("card", Rectangle(2.0, 3.0))] { sys.stdout.print("{item.name}: {item.shape.area()}\n") }
+    for item in &[Item("disc", Circle(1.0)), Item("card", Rectangle(2.0, 3.0))] { sys.stdout.print("{item.name}: {item.shape.area()}") }
 }
 ```
 ```output
@@ -96,7 +96,7 @@ port := (text: str) -> Result(int, str) {
 }
 
 main := (sys: System) {
-    for text in ["80", "x", "70000"] { sys.stdout.print("{port(text)}\n") }
+    for text in ["80", "x", "70000"] { sys.stdout.print("{port(text)}") }
 }
 ```
 ```output
@@ -114,9 +114,9 @@ double := (xs: &mut List(int)) { for x in &mut xs { x = x * 2 } }
 main := (sys: System) {
     mut xs := [1, 2, 3]
     double(&mut xs)
-    sys.stdout.print("{total(&xs)}\n")
+    sys.stdout.print("{total(&xs)}")
     ys := xs
-    sys.stdout.print("{ys}\n")
+    sys.stdout.print("{ys}")
 }
 ```
 ```output
@@ -134,7 +134,7 @@ use std.strings
 main := (sys: System) {
     mut counts: maps.Map(str, int) = maps.Map.new()
     for word in "to be or not to be".words() { counts.update!(word, 0, (n) { n + 1 }) }
-    sys.stdout.print("{counts.entries()}\n")
+    sys.stdout.print("{counts.entries()}")
 }
 ```
 ```output

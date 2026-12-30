@@ -21,14 +21,14 @@ main := (sys: System) -> Result((), io.Error) {
     began := sys.clock.steady()
     mut sum := 0
     for n in sys.tasks.over(&[1, 2, 3, 4], 4, (n) { _ = sys.clock.sleep(200 * time.millisecond), n * 10 }) { sum += n }
-    sys.stdout.print("{sum}, one after the other: {sys.clock.steady() - began >= 800 * time.millisecond}\n")
-    sys.stdout.print("{first(&sys.tasks) is Some(_)}, stopped: {sys.tasks.stopped()}\n")
+    sys.stdout.print("{sum}, one after the other: {sys.clock.steady() - began >= 800 * time.millisecond}")
+    sys.stdout.print("{first(&sys.tasks) is Some(_)}, stopped: {sys.tasks.stopped()}")
     // What several tasks change.
     count := sys.tasks.shared(0)
     for _ in sys.tasks.over(&[1, 2, 3], 3, (n) { count.change((all) { all += n }) }) { }
     waiting := sys.tasks.shared(["a"])
     waiting.change_with("b", (all, word) { all.push!(word) })
-    sys.stdout.print("{count.get()} {waiting.when((all) { all.len() == 2 }, (all) { all.pop!() })?}\n")
+    sys.stdout.print("{count.get()} {waiting.when((all) { all.len() == 2 }, (all) { all.pop!() })?}")
     Ok(())
 }
 ```

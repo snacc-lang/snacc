@@ -39,7 +39,7 @@ use std.lists
 use std.strings
 
 main := (sys: System) -> Result((), io.Error) {
-    temp := sys.fs.temp_dir("/tmp")?
+    temp := sys.fs.temp_dir(sys.env.temp())?
     dir := temp.dir()
     file := dir.open("log.txt", fs.New)?
     file.write(&"one\ntwo\n".bytes())?
@@ -47,16 +47,16 @@ main := (sys: System) -> Result((), io.Error) {
     file.set_mode(fs.mode(6, 0, 0))?
     back := dir.open("log.txt")?
     back.seek(4)?
-    sys.stdout.print("{file.path()}: {back.len()?} bytes, then {str.from(&back.read(100)?).trim()}\n")
+    sys.stdout.print("{file.path()}: {back.len()?} bytes, then {str.from(&back.read(100)?).trim()}")
     file.set_executable()?
     dir.copy("log.txt", "copy.txt")?
-    sys.stdout.print("{dir.stat("copy.txt")?.mode == dir.stat("log.txt")?.mode}\n")
+    sys.stdout.print("{dir.stat("copy.txt")?.mode == dir.stat("log.txt")?.mode}")
     dir.symlink("link", "copy.txt")?
-    sys.stdout.print("{dir.read_link("link")?}\n")
+    sys.stdout.print("{dir.read_link("link")?}")
     dir.make_dir("old")?
     fs.write_str(dir, "old/a.txt", "")?
     dir.remove_all("old")?
-    sys.stdout.print("{dir.list(".")?.map((one) { one.name.copy() })}\n")
+    sys.stdout.print("{dir.list(".")?.map((one) { one.name.copy() })}")
     Ok(())
 }
 ```

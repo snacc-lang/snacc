@@ -21,7 +21,7 @@ stamp := (clock: &time.Clock) -> int { clock.now() / time.second }
 
 main := (sys: System) -> Result {
     notes := sys.fs.dir("notes")?
-    sys.stdout.print("{titles(&notes)?.len()} notes at {stamp(&sys.clock)}\n")
+    sys.stdout.print("{titles(&notes)?.len()} notes at {stamp(&sys.clock)}")
     Ok(())
 }
 ```
@@ -39,11 +39,11 @@ What this does not promise: a program that is started has every right of the use
 | `Reader` | interface: `read(max: int) -> Result(List(u8), Error)`, nothing at the end |
 | `Writer` | interface: `write(bytes: &List(u8)) -> Result((), Error)` |
 | `Input` | `sys.stdin`, a `Reader` with `ready(within: int) -> Result(bool, Error)`: whether `read` would not wait, now or within so many nanoseconds. The end counts too |
-| `Output` | `sys.stdout` and `sys.stderr`, a `Writer` with `print(text: str)` for people, which panics when it cannot write and ends the program with 141, without a word, when the reader is gone, `is_tty()`, whether a person is likely to, and `width()`, an `Option(int)` with how many characters fit in a line of the terminal |
+| `Output` | `sys.stdout` and `sys.stderr`, a `Writer` with `print(text: str, end: str = "\n")` for people, which writes a line and panics when it cannot write and ends the program with 141, without a word, when the reader is gone, `is_tty()`, whether a person is likely to, and `width()`, an `Option(int)` with how many characters fit in a line of the terminal |
 | `read_all(from: &Reader)`, `read_str(from)` | everything that comes, as `Result(List(u8), Error)`, or as a `str` |
 | `write_str(to: &Writer, text: &str)` | `Result((), Error)` |
 | `copy(from: &Reader, to: &Writer)` | `Result(int, Error)`: everything goes from one to the other, piece by piece |
-| `lines(from: &Reader, max: int = int.max())` | goes through the lines, each a `Result(str, Error)`: `for line in io.lines(&sys.stdin) { sys.stdout.print("{line?}\n") }` in a function that gives a `Result`. It reads ahead, so whoever stops in the middle asks the same one for the rest: `next!()`, `exact!(count)` for so many bytes, `rest!()` for all of them. A line with more than `max` bytes is `TooLong`, for what strangers send |
+| `lines(from: &Reader, max: int = int.max())` | goes through the lines, each a `Result(str, Error)`: `for line in io.lines(&sys.stdin) { sys.stdout.print("{line?}") }` in a function that gives a `Result`. It reads ahead, so whoever stops in the middle asks the same one for the rest: `next!()`, `exact!(count)` for so many bytes, `rest!()` for all of them. A line with more than `max` bytes is `TooLong`, for what strangers send |
 | `buffered(to: &Writer)` | a buffered `Writer`. `flush()` writes the rest, and so does dropping it, which panics on an error |
 | `Error` | `what`, the path or name it was about, and `kind`. Written out it says both, so nobody has to add the path |
 | `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotFile`, `NotEmpty`, `NotExec`, `NotLink`, `BadPath`, `Outside`, `CrossDevice`, `Busy`, `Full`, `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `BadAddress`, `TooLong`, `Closed`, `Stopped`, which is what a wait in a [task](concurrency.md) gives once its loop was left, `Unsupported`, for what the system cannot do, or `Other(number)` |
