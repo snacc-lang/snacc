@@ -1,7 +1,7 @@
 # Down to the machine
 
 ## Operators are functions
-`a + b` calls `add` on `a`. A type of yours gets the operator by having the function.
+`a + b` calls `add` on `a`. A type of yours gets the operator by having the function. Numbers have these functions too, so an interface can ask for them.
 
 | Operator | Function | Operator | Function |
 |---|---|---|---|

@@ -62,6 +62,19 @@ total(T: Integer) := (all: &List(T)) -> T {
 
 `Float` does the same for `f32` and `f64`, so also with their operators and literals only, and `Number` takes both, with what both have: `+ - * /`, comparing and literals.
 
+A type of yours is no `Number`, which promises literals. For work that numbers and your types share, ask for the [functions of the operators](machine.md#operators-are-functions). Every number has them:
+
+```
+Add := interface { add: (self, Self) -> Self }
+Vector := (x: int, y: int) { add := (self, other: Vector) -> Vector { Vector(self.x + other.x, self.y + other.y) } }
+total(T: Add) := (first: T, rest: List(T)) -> T {
+    var out := first
+    for one in rest { out += one.copy() }
+    out
+}
+sums := (total(1, [2, 3]), total(0.5, [1.0]), total(Vector(1, 2), [Vector(3, 4)]))
+```
+
 An interface can have type parameters, and a bound fills them in: `Source(int)` gives numbers. A bound can also speak of the type parameters that stand before it. Then the call finds them out:
 
 ```
