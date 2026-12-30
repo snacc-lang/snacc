@@ -1,7 +1,10 @@
+use machine
 use machine.body
 use machine.calls
 use machine.seats
+use std.lists
 use step
+use target
 use x86
 use x86.bytes
 use x86.filling
@@ -45,6 +48,14 @@ _copy := [1, 7, 6]
 _set_fs := 0x1002
 kernel := (w: &var seats.Work, v: int) {
     which := w.f.ops[v].n
+    if w.body.system == target.Windows and which == step.set_thread {
+        calls.all_to(w, v, &[6])
+        slot(w, x86.result)
+        at_slot(w, 0x89, 6, x86.result)
+        w.put!(v, x86.result)
+        return
+    }
+    if which == step.foreign or (w.body.system == target.Windows and which == step.start_thread) { _foreign(w, v), return }
     if which == step.fetch_add { calls.all_to(w, v, &[x86.result, x86.count]), w.body.all!([0xF0, 0x48, 0x0F, 0xC1, 0x01]) }
     if which == step.compare_swap { calls.all_to(w, v, &[x86.rest, x86.result, x86.count]), w.body.all!([0xF0, 0x48, 0x0F, 0xB1, 0x11]) }
     if which == step.start_thread {
@@ -64,7 +75,65 @@ kernel := (w: &var seats.Work, v: int) {
     w.put!(v, x86.result)
 }
 copy_bytes := (w: &var seats.Work, v: int) { calls.all_to(w, v, &_copy), w.body.all!([0xF3, 0xA4]) }
-finish := (w: &var seats.Work, code: int) {
+// How far behind `gs` the address of the block of this thread stands, and an instruction on what stands there.
+slot := (w: &var seats.Work, to: int) { w.body.all!([{ to < 8 => 0x48, 0x4C }, 0x8B, 0x04 + (to % 8) * 8, 0x25]), w.body.half!(machine.slot) }
+at_slot := (w: &var seats.Work, code: int, register: int, by: int) { w.body.byte!(0x65), w.body.at!(code, register, body.Place(by, -1, 1, 0)) }
+
+// The convention of Windows: four words in rcx, rdx, r8 and r9, the rest on the stack behind room for those four, and the stack at a multiple of 16.
+_foreign_words := 12
+_in_registers := 4
+_room := 32
+_foreign := (w: &var seats.Work, v: int) {
+    // What was pushed last comes first.
+    calls.all_to(w, v, &[x86.rest, 6, x86.result])
+    // mov r11, rsp; and rsp, -16; push r11; push r11
+    w.body.all!([0x49, 0x89, 0xE3, 0x48, 0x83, 0xE4, 0xF0, 0x41, 0x53, 0x41, 0x53])
+    word := (i: int) -> body.Place { body.Place(6, -1, 1, i * step.word) }
+    for i in 1.._foreign_words - _in_registers + 1 { w.body.at_plain!(0xFF, 6, word(_foreign_words - i)) }
+    for (i, to) in [1, 2, 8, 9].enumerate() { w.body.at!(0x8B, to, word(i)) }
+    w.body.with_number!(5, bytes.stack, _room)
+    // call rax
+    w.body.all!([0xFF, 0xD0])
+    w.body.with_number!(0, bytes.stack, _room + (_foreign_words - _in_registers) * step.word)
+    // pop rsp
+    w.body.byte!(0x5C)
+    w.put!(v, x86.result)
+}
+// What Windows wants kept beside rbp, and floats from the sixth register on.
+_kept := [3, 6, 7, 12, 13, 14, 15]
+_kept_reals := 10
+entered := (code: &var machine.Code, to: int) {
+    var out := body.Body.new(code)
+    out.push!(bytes.frame)
+    for r in _kept { out.push!(r) }
+    // The stack stood 8 past a multiple of 16 before those eight.
+    size := _kept_reals * 16 + step.word
+    out.with_number!(5, bytes.stack, size)
+    place := (i: int) -> body.Place { body.Place(bytes.stack, -1, 1, i * 16) }
+    for i in 0.._kept_reals { out.store_wide!(place(i), 6 + i, 16) }
+    // mov rax, rcx; mov rsi, r8; mov rdi, r9; xor ebp, ebp
+    out.all!([0x48, 0x89, 0xC8, 0x4C, 0x89, 0xC6, 0x4C, 0x89, 0xCF, 0x31, 0xED])
+    out.write!(code)
+    x86.call(code, to)
+    var after := body.Body.new(code)
+    for i in 0.._kept_reals { after.load_wide!(6 + i, place(i), 16) }
+    after.with_number!(0, bytes.stack, size)
+    for i in 1.._kept.len() + 1 { after.pop!(_kept[_kept.len() - i]) }
+    after.pop!(bytes.frame)
+    after.byte!(0xC3)
+    after.write!(code)
+}
+finish := (w: &var seats.Work, code: int, exit: int) {
+    if w.body.system == target.Windows {
+        // The address of ExitProcess stands at `exit`: mov ecx, ..; and rsp, -16; sub rsp, 32; mov eax, ..; call [rax]
+        seat := w.seat!(code)
+        w.fill!(x86.count, seat)
+        w.body.all!([0x48, 0x83, 0xE4, 0xF0])
+        w.body.with_number!(5, bytes.stack, _room)
+        w.body.say!(exit, x86.result)
+        w.body.all!([0xFF, 0x10])
+        return
+    }
     from := w.seat!(code)
     w.fill!(7, from)
     w.body.number!(x86.result, 231)

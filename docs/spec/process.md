@@ -55,4 +55,4 @@ answers := (one: &process.Program, questions: &List(str)) -> Result(List(str), i
 }
 ```
 
-`process.arch` is the machine that the program was made for, as `uname -m` says it: `x86_64` or `aarch64`.
+`process.arch` is the machine that the program was made for, as `uname -m` says it: `x86_64` or `aarch64`. `process.system` is the system that it was made for: `linux` or `windows`.

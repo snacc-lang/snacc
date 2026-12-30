@@ -1,21 +1,28 @@
 use machine
+use machine.elf
+use machine.pe
 use machine.waves
 use machine.write
 use std.lists
 use step
 use target
 
-// The finished program: a header, the strings, the code.
+// The finished program: a header, the strings, the code. How the file of a system looks is in `elf` and `pe`.
 
-// The size of the headers, and where in them the size of what is loaded stands.
-head := 64 + _parts * 56
-// How many entries the table of what is loaded has.
-_parts := 3
-_sizes := [96, 104]
-// Where the address stands that it starts at.
-_entry := 24
 // Pages can be larger. This is the least that every system takes.
 page := 4096
+// The address of the first byte of the file, and the size of its headers.
+layout := (system: target.System) -> (int, int) { system is { target.Linux => (elf.base, elf.head), target.Windows => (pe.base, pe.head) } }
+_header := (code: &var machine.Code) {
+    space := code.space - machine.free
+    code.system is { target.Linux => elf.header(&var code.image, code.machine.number, space), target.Windows => pe.header(&var code.image, space) }
+}
+// Nothing comes behind it.
+close := (code: &var machine.Code) { if code.system == target.Windows { pe.close(&var code.image) } }
+_enter := (code: &var machine.Code, label: int) {
+    at := code.address(label)
+    code.system is { target.Linux => elf.enter(&var code.image, at), target.Windows => pe.enter(&var code.image, at) }
+}
 
 little := (out: &var List(u8), value: int, count: int) {
     var left := value
@@ -57,6 +64,7 @@ finish := (code: &var machine.Code) {
     var numbers: List(int) = []
     for i in 0..code.functions.len() { if code.functions[i].live { numbers.push!(i) } }
     for one in &code.pointers { if code.numbers.get(one.label) is Some(i) and i >= 0 { numbers.push!(i) } }
+    for one in &code.entries { numbers.push!(code.numbers[one.to]) }
     _begin(code)
     waves.make_all(code, numbers)
     begun := _put(code, &firsts, &List.repeat(False, code.functions.len()), False)
@@ -75,7 +83,7 @@ apart := (code: &var machine.Code, label: int, instead: &List((int, int)), close
     var labels := [code.numbers[label], code.numbers[stop]]
     for (_, new) in instead { labels.push!(code.numbers[new]) }
     _ = _put(code, &labels, &skipped, True)
-    patch(&var code.image, _entry, code.address(label), 8)
+    _enter(code, label)
     var fits := True
     for (old, new) in instead {
         code.marks[old] = code.marks[new]
@@ -102,17 +110,20 @@ _fits := (code: &machine.Code, old: int, new: int) -> bool {
 _put := (code: &var machine.Code, firsts: &List(int), skipped: &List(bool), keeps: bool) -> List(bool) {
     _begin(code)
     while code.texts.len() % code.machine.aligned != 0 { code.texts.push!(0) }
-    _header(&var code.image, code.machine.number, code.address(0) + code.entry(), code.space - machine.free)
+    _header(code)
     code.image.extend!(&code.texts)
     var begun := skipped.copy()
     for i in firsts { _function(code, i, &var begun, keeps) }
     for one in code.pointers.copy() { _label(code, one.label, &var begun, keeps) }
-    for one in code.passes { code.marks[one.label] = code.image.len(), target.pass_on(code.target, &var code.image, one.offset) }
+    for one in code.entries.copy() { _label(code, one.to, &var begun, keeps) }
+    for one in code.entries.copy() { code.marks[one.label] = code.image.len(), target.entered(code, one.to) }
+    if code.system == target.Windows { pe.imports(code) }
+    for one in code.passes { code.marks[one.label] = code.image.len(), target.pass_on(code.cpu, &var code.image, one.offset) }
     for table in code.tables {
         code.marks[table.label] = code.image.len()
         for label in table.entries { little(&var code.image, code.address(label), step.word) }
     }
-    for one in code.pointers { patch(&var code.image, head + one.at - machine.texts, code.address(one.label), step.word) }
+    for one in code.pointers { patch(&var code.image, one.at - code.base, code.address(one.label), step.word) }
     begun
 }
 _threaded := (all: &List(step.Function)) -> bool {
@@ -125,10 +136,9 @@ _starts := (f: &step.Function) -> bool {
 }
 // The last address of what is loaded is known when nothing more comes.
 settle := (code: &var machine.Code) {
-    for fix in code.fixes { target.mend(code.target, &var code.image, fix, code.marks[fix.label]) }
+    for fix in code.fixes { target.mend(code.cpu, &var code.image, code.base, fix, code.marks[fix.label]) }
     code.fixes = []
-    size := code.image.len()
-    for at in _sizes { patch(&var code.image, at, size, 8) }
+    code.system is { target.Linux => elf.settle(&var code.image), target.Windows => pe.settle(&var code.image) }
 }
 // Writes a function behind all that it calls.
 _function := (code: &var machine.Code, i: int, begun: &var List(bool), keeps: bool) {
@@ -142,7 +152,7 @@ _function := (code: &var machine.Code, i: int, begun: &var List(bool), keeps: bo
     code.ruined[label] = ruined
     if node > 0 { code.placed.push!(machine.Placed(node, held, all)) }
     code.marks[label] = code.image.len()
-    if code.functions[i].first { patch(&var code.image, _entry, code.address(label), 8) }
+    if code.functions[i].first { _enter(code, label) }
     var one := body
     one.write!(code)
 }
@@ -150,42 +160,4 @@ _label := (code: &var machine.Code, label: int, begun: &var List(bool), keeps: b
     number := code.numbers.get(label).or(-1)
     if number >= 0 { _function(code, number, begun, keeps), return }
     for table in code.tables.copy() { if table.label == label { for one in table.entries { _label(code, one, begun, keeps) } } }
-}
-
-_header := (out: &var List(u8), number: int, entry: int, space: int) {
-    little(out, 0x00010102464C457F, 8)
-    little(out, 0, 8)
-    // A program that is not moved, and the machine that it is for.
-    little(out, 2, 2)
-    little(out, number, 2)
-    little(out, 1, 4)
-    little(out, entry, 8)
-    little(out, 64, 8)
-    little(out, 0, 12)
-    little(out, 0x00380040, 4)
-    little(out, _parts, 4)
-    little(out, 0, 4)
-    // What is loaded: all of the file, and room without content.
-    little(out, 0x500000001, 8)
-    little(out, 0, 8)
-    little(out, machine.base, 8)
-    little(out, machine.base, 8)
-    little(out, 0, 16)
-    little(out, page, 8)
-    little(out, 0x600000001, 8)
-    little(out, 0, 8)
-    little(out, machine.free, 8)
-    little(out, machine.free, 8)
-    little(out, 0, 8)
-    little(out, space, 8)
-    little(out, page, 8)
-    // The stack is read and written and never run, which old systems do not take for granted.
-    little(out, 0x66474E551, 8)
-    for _ in 0..5 { little(out, 0, 8) }
-    little(out, 16, 8)
-}
-test "the headers end where the strings begin" {
-    var out: List(u8) = []
-    _header(&var out, 62, 0, 0)
-    out.len() == head
 }
