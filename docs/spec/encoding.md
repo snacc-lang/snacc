@@ -1,9 +1,6 @@
 # Bytes in other forms
 
-Checksums, digests, compression, and bytes as text. For JSON see [json](json.md).
-
-## std.sha256
-`sha256.of(&bytes)` gives the `Digest` of a `List(u8)`: `"{digest}"` is its 64 hex digits, and `digest.bytes` an `Array(u8, 32)`. For what comes in pieces there is `Hasher`, with `new()`, `push!(&bytes)` and `finish()`, which gives the digest of all that came so far. `Digest.parse(&text)` reads the 64 digits again. `sha256.hmac(&key, &bytes)` is a digest that only who has the key can make. `==` takes the same time however much of one is right.
+Checksums, compression, and bytes as text. For JSON see [json](json.md), for hashes [crypto](crypto.md).
 
 ## std.hex
 `hex.print(&bytes)` gives two hex digits for each byte, and `hex.parse(&text)` an `Option(List(u8))`.
@@ -21,7 +18,7 @@ Checksums, digests, compression, and bytes as text. For JSON see [json](json.md)
 - A packed Zstandard frame says its size and has a checksum. One that asks for a dictionary is `Invalid`.
 
 ## std.hash
-Sums that find accidents, not forgeries: for those there is [sha256](#stdsha256). Each is a module of its own, and `of(&bytes)` gives the sum of a `List(u8)`.
+Sums that find accidents, not forgeries: for those there is [std.crypto](crypto.md). Each is a module of its own, and `of(&bytes)` gives the sum of a `List(u8)`.
 
 | Module | Is | Gives | Also |
 |---|---|---|---|

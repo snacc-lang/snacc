@@ -16,6 +16,7 @@ Programs run with a runtime that checks sizes, spoils memory that was given back
 - `suite/*.test` are written by hand, one file per part of the spec. `misses.test` holds what broken compilers showed that nobody was watching.
 - `families/` makes the cases that are too many to write. A family works out every answer itself and never asks the compiler that is judged.
 - `whole/` and `whole.sn` are checks that no single case shows, like the compiler compiling itself.
+- `vectors/` compares `std.crypto` with what NIST and Wycheproof say: [vectors](vectors/README.md).
 - `whole/grammar.sn` needs `tree-sitter` (`cargo binstall tree-sitter-cli`).
 - `levels.sn` builds the cases of `lanes.test` for every level that this CPU has, and runs programs on emulated CPUs that lack their level. It needs `qemu-x86_64`.
 - `spec.sn` tries every example of the spec and the tour, runs those marked `test`, and compares what a program prints with the `output` below it.
