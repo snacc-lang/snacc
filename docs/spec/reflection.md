@@ -23,7 +23,7 @@ size(T) := (value: &T) -> int {
 - A number of a type is found too: in the arm of `Array(I, n)`, `n` is the length.
 - What has `drop!` is never recognized. A file or a directory is a right, and a function can do with it what its parameters say and no more: `T is fs.Dir` is refused, and `T is fs.Writer` does not hold for one.
 - `T is int` is a `bool`, for `if`, `and`, `or`, `not` and arms of a block.
-- The first arm that holds is taken, and the last one has to be `_`.
+- The first arm that holds is taken, and the last one has to be `_`. An arm that never is, since one above holds for all of its types, is refused.
 - What only an arm knows stays in it. A list outside of it cannot get items of type `I`.
 
 A function is checked once, for any `T`, with every arm. So a mistake in an arm is found although nothing uses it.

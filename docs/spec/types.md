@@ -26,7 +26,7 @@ none := Blank
 
 A field can have a default, like a [parameter](functions.md#calls): with `Config := (port: int = 8080, host: str = "localhost")`, `Config(port = 80)` is enough, and so is `Config()`.
 
-A type can contain itself: `Tree := Leaf | Node(Tree, int, Tree)`.
+A type can contain itself: `Tree := Leaf | Node(Tree, int, Tree)`. It has to have a value that can be made without one of its own first, so `Chain := (next: Chain)` is refused.
 
 How a value stands in memory is up to the compiler, which puts small parts together: `(a: u8, n: int, b: bool)` takes 16 bytes and a list of variants without parts one byte for each. The order of the fields changes nothing.
 

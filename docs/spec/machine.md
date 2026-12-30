@@ -1,7 +1,7 @@
 # Down to the machine
 
 ## Operators are functions
-A type of yours defines an operator like any function, with the sign as its name: `+` `-` `*` `/` `%` `+%` `-%` `*%` `<` `==`. So a method called `add` is only that. Without `pub` an operator is for its own file, like any method. Numbers have theirs too, except `%` of floats and the wrapping ones, so an interface can ask for them: `Add := interface { +: (self, Self) -> Self }`.
+A type of yours defines an operator like any function, with the sign as its name: `+` `-` `*` `/` `%` `+%` `-%` `*%` `<` `==`. So a method called `add` is only that. Without `pub` an operator is for its own file, like any method, except `==` and `<` of a type that others see: [modules](modules.md). Numbers have theirs too, except `%` of floats and the wrapping ones, so an interface can ask for them: `Add := interface { +: (self, Self) -> Self }`.
 
 ```
 Vector := (x: int, y: int) {

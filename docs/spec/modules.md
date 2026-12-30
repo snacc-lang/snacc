@@ -47,6 +47,14 @@ pub File := priv (handle: int, path: str)
 
 `pub(json)` alone on the first line is about the whole file: only `json` and what is below it can use the module. What other packages see is said by `acorn.sn`: [packages](packages.md).
 
+Those names are modules of the same package, directories of them or ones that the file stands in, and `raw`.
+
+`==`, `hash`, `<` and `str` of a type are asked wherever a value of it goes, also inside of another one. So they are seen wherever the type is, and one with less is refused:
+
+```parts
+pub Point := (x: int) { pub str := (&self) -> str { "{self.x}" } }
+```
+
 ## Second names
 
 `name := module.name` in a file is a second name for what stands there. It is the same thing: a function keeps its type parameters and its defaults, and a type brings its variants along.

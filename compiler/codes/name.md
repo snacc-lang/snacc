@@ -127,6 +127,9 @@ grow! := (n: &mut int) { n += 1 }
 ## `name.method.private`
 A method is not `pub`, or only for other modules.
 
+## `name.method.hidden`
+`==`, `hash`, `<` and `str` are asked of every value, so they are seen wherever the type is.
+
 ## `name.field.private`
 A field is private, so only its module can make or read it.
 

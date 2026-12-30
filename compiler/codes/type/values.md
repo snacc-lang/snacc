@@ -109,6 +109,13 @@ A tuple is taken apart that is none.
 f := (n: int) -> int { (a, b) := n, a + b }
 ```
 
+## `type.value.none`
+Every value of this type would need another one first, so there is none.
+
+```
+Chain := (next: Chain)
+```
+
 ## `type.string.shape`
 A value has a `str` that a string cannot use.
 
