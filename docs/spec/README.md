@@ -25,6 +25,7 @@ The [tour](../tour.md) is the way in. How it is used from a shell is in [command
 | [lists](lists.md) | What `std.lists` and `std.sort` add to a list |
 | [json](json.md) | How values are read from JSON and written as it |
 | [std](std.md) | What comes with the compiler and is asked for |
+| [encoding](encoding.md) | Checksums, digests, compression, and bytes as text |
 | [concurrency](concurrency.md) | `std.parallel`: work on all cores, `sys.tasks`: work that waits |
 | [floats](floats.md) | `std.floats`: powers, logarithms and angles |
 | [system](system.md) | Files, the network and the rest of the world, and who may touch them |

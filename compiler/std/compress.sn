@@ -1,0 +1,196 @@
+use std._compress.adler32
+use std._compress.reader
+use std._compress.writer
+use std.crc32
+use std.hex
+use std.lists
+
+// DEFLATE, RFC 1951, alone or in zlib, RFC 1950, or gzip, RFC 1952.
+
+Format := Deflate | Zlib | Gzip
+Error := Truncated | Invalid | WrongFormat(Format) | WrongChecksum | TooLarge(int) {
+    str := (&self) -> str {
+        self is {
+            Truncated => "compressed data ends too early"
+            Invalid => "invalid compressed data"
+            WrongFormat(format) => "not {format.str()} data"
+            WrongChecksum => "checksum does not match"
+            TooLarge(most) => "more than {most} bytes when unpacked"
+        }
+    }
+}
+// `tries`: how many earlier places are searched for each match. More is smaller and slower.
+pack := (bytes: &List(u8), format: Format = Gzip, tries: int = 64) -> List(u8) {
+    var to := writer.Writer()
+    format is {
+        Deflate => ()
+        // A window of 32 KB and the usual effort.
+        Zlib => { to.write!(0x9C78, 16) }
+        // No name, no time, no system.
+        Gzip => { to.write!(0x88B1F, 32), to.write!(0, 32), to.write!(0xFF00, 16) }
+    }
+    to.all!(bytes, tries)
+    format is {
+        Deflate => ()
+        Zlib => {
+            sum := int(adler32.of(bytes))
+            for i in 0..4 { to.write!(bits.shr(sum, 24 - i * 8) % 256, 8) }
+        }
+        Gzip => {
+            to.write!(int(crc32.of(bytes)), 32)
+            to.write!(bytes.len() % 0x100000000, 32)
+        }
+    }
+    replace(&var to.out, [])
+}
+// `most`: refuses larger results, since a few bytes can stand for gigabytes.
+unpack := (
+    bytes: &List(u8)
+    format: Format = Gzip
+    most: int = 1024 * 1024 * 1024
+) -> Result(List(u8), Error) {
+    var from := reader.Reader(bytes, 0, most)
+    format is {
+        Deflate => { _inflate(&var from)? }
+        Zlib => {
+            head := _number(&var from, 2)?
+            method := head % 256
+            // A preset dictionary is agreed on elsewhere, so nobody can read that here.
+            if method % 16 != 8
+                    or method / 16 > 7
+                    or (method * 256 + head / 256) % 31 != 0
+                    or bits.and(head, 0x2000) != 0 {
+                return Err(WrongFormat(format))
+            }
+            _inflate(&var from)?
+            var sum := 0
+            for _ in 0..4 { sum = sum * 256 + _number(&var from, 1)? }
+            if sum != int(adler32.of(&from.out)) { return Err(WrongChecksum) }
+        }
+        Gzip => {
+            // Several one after the other are one, as `cat a.gz b.gz` makes them.
+            while from.out.len() == 0 or from.at < bytes.len() {
+                _header(&var from)?
+                before := from.out.len()
+                _inflate(&var from)?
+                own := {
+                    before == 0 => crc32.of(&from.out, 0)
+                    crc32.of(&from.out.slice(before, from.out.len()), 0)
+                }
+                if _number(&var from, 4)? != int(own)
+                        or _number(&var from, 4)? != (from.out.len() - before) % 0x100000000 {
+                    return Err(WrongChecksum)
+                }
+                if from.at == bytes.len() { break }
+            }
+        }
+    }
+    from.at < bytes.len() => Err(Invalid)
+    Ok(replace(&var from.out, []))
+}
+_inflate := (from: &var reader.Reader) -> Result((), Error) {
+    from.all!()
+    from.wrong is {
+        None => Ok(())
+        Some(reader.Ends) => Err(Truncated)
+        Some(reader.Broken) => Err(Invalid)
+        Some(reader.Large) => Err(TooLarge(from.most))
+    }
+}
+// So many bytes, the lowest first.
+_number := (from: &var reader.Reader, size: int) -> Result(int, Error) {
+    if from.at + size > from.bytes.len() { return Err(Truncated) }
+    var out := 0
+    for i in 0..size { out += bits.shl(int(from.bytes[from.at + i]), i * 8) }
+    from.at += size
+    Ok(out)
+}
+_header := (from: &var reader.Reader) -> Result((), Error) {
+    start := from.at
+    if _number(from, 2)? != 0x8B1F or _number(from, 1)? != 8 { return Err(WrongFormat(Gzip)) }
+    flags := _number(from, 1)?
+    if flags >= 32 { return Err(Invalid) }
+    // The time, the effort and the system.
+    _ = _number(from, 6)?
+    if bits.and(flags, 4) != 0 {
+        size := _number(from, 2)?
+        if from.at + size > from.bytes.len() { return Err(Truncated) }
+        from.at += size
+    }
+    // A name and a comment, each up to a 0.
+    for flag in [8, 16] {
+        if bits.and(flags, flag) == 0 { continue }
+        while _number(from, 1)? != 0 { }
+    }
+    if bits.and(flags, 2) != 0 {
+        sum := int(crc32.of(&from.bytes.slice(start, from.at))) % 0x10000
+        if _number(from, 2)? != sum { return Err(WrongChecksum) }
+    }
+    Ok(())
+}
+
+_hex := (text: &str) -> List(u8) { hex.parse(text).or([]) }
+_gives := (text: &str, format: Format, want: &str) -> bool {
+    unpack(&_hex(text), format) == Ok(want.bytes())
+}
+test "what zlib and gzip wrote" {
+    // Stored, fixed and dynamic codes.
+    _gives("010500faff68656c6c6f", Deflate, "hello")
+    _gives("cb48cdc9c957c8402701", Deflate, "hello hello hello hello")
+    _gives("789c4bcb2f020002850148", Zlib, "for")
+    _gives("1f8b08000000000002ff4bcb070017a273af02000000", Gzip, "fo")
+    _gives(
+        "9d8cc90d803010035b71013465084760b31b12c2553d114f9e7c6c8f463211a820a2bcd551298835032bfe73dbd4632dbe5bd0263b14839d984b8819b6f7e9d5c2fb82b3b10147fafaa0eebb1a14ddbc40ad357741cc96fc00"
+        Deflate
+        "a man a plan a canal panama a man a plan a canal panama a man a plan a canal panama the quick brown fox jumps over the lazy dog, again and again and again, until nobody looks"
+    )
+}
+test "there and back" {
+    var some: List(u8) = []
+    var seed := 1
+    for i in 0..3000 {
+        seed = (seed * 1_103_515_245 + 12_345) % 0x80000000
+        some.push!({
+            i % 900 < 500 => u8('a') + u8((seed / 0x10000) % 4)
+            u8((seed / 0x10000) % 256)
+        })
+        if i % 700 != 0 { continue }
+        for format in [Deflate, Zlib, Gzip] {
+            packed := pack(&some, format)
+            unpack(&packed, format) == Ok(some.copy())
+        }
+    }
+    pack(&List.repeat(7, 100_000)).len() < 200
+    unpack(&pack(&List.repeat(7, 100_000))) == Ok(List.repeat(7, 100_000))
+}
+test "several one after the other" {
+    var both := pack(&"one ".bytes())
+    both.extend!(&pack(&[]))
+    both.extend!(&pack(&"two".bytes()))
+    unpack(&both) == Ok("one two".bytes())
+}
+test "what is refused" {
+    good := pack(&"what is refused, what is not".bytes())
+    unpack(&good, Zlib) == Err(WrongFormat(Zlib)) and unpack(&good, most = 5) == Err(TooLarge(5))
+    for len in 0..good.len() { unpack(&good.slice(0, len)) == Err(Truncated) }
+    var more := good.copy()
+    more.push!(0)
+    unpack(&more) is Err(_)
+    // A distance in front of the start, a code that is none, and a third kind of block.
+    unpack(&_hex("4b04050000"), Deflate) is Err(_)
+    unpack(&_hex("07"), Deflate) == Err(Invalid)
+}
+test "nothing that is broken stops the program" {
+    plain := "nothing that is broken, nothing that is broken stops the program".bytes()
+    good := pack(&plain)
+    var wrong := 0
+    for at in 0..good.len() {
+        for bit in 0..8 {
+            var one := good.copy()
+            one[at] = bits.xor(one[at], u8(bits.shl(1, bit)))
+            // The bits behind the last code mean nothing.
+            if at > 9 and unpack(&one) is Ok(all) and all != plain { wrong += 1 }
+        }
+    }
+    wrong == 0
+}

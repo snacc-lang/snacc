@@ -1,0 +1,164 @@
+use std._compress.codes
+use std.lists
+
+// Inflate, RFC 1951.
+
+Wrong := Ends | Broken | Large
+Reader := (
+    bytes: &List(u8)
+    at: int
+    most: int
+    out: List(u8) = []
+    held: int = 0
+    count: int = 0
+    wrong: Option(Wrong) = None
+) {
+    // At least 56 bits, unless the input ends.
+    fill! := (&var self) {
+        if self.at + 8 <= self.bytes.len() {
+            word := raw.word(raw.word(raw.address(self.bytes)) + self.at)
+            self.held = bits.or(self.held, bits.shl(word, self.count))
+            self.at += (63 - self.count) / 8
+            self.count = bits.or(self.count, 56)
+            return
+        }
+        while self.count < 56 and self.at < self.bytes.len() {
+            self.held = bits.or(self.held, bits.shl(int(self.bytes[self.at]), self.count))
+            self.at += 1
+            self.count += 8
+        }
+    }
+    take! := (&var self, count: int) -> int {
+        if count > self.count { self.wrong = Some(Ends), return 0 }
+        out := bits.and(self.held, bits.shl(1, count) - 1)
+        self.held = bits.shr(self.held, count)
+        self.count -= count
+        out
+    }
+    symbol! := (&var self, table: &codes.Table) -> int {
+        found := table.find(self.held)
+        if found < 0 {
+            self.wrong = Some({ self.count < codes.longest => Ends, Broken })
+            return codes.stop
+        }
+        _ = self.take!(found % 16)
+        // Zeros behind the end would be symbols without an end.
+        self.wrong is Some(_) => codes.stop
+        found / 16
+    }
+    // Back to whole bytes.
+    align! := (&var self) {
+        self.at -= self.count / 8
+        self.held = 0
+        self.count = 0
+    }
+    all! := (&var self) {
+        var last := False
+        while not last and self.wrong is None {
+            self.fill!()
+            last = self.take!(1) == 1
+            kind := self.take!(2)
+            if self.wrong is Some(_) { return }
+            kind is {
+                0 => self._stored!()
+                1 => self._items!(&_fixed.symbols, &_fixed.distances)
+                2 => if self._tables!() is Some((symbols, distances)) {
+                    self._items!(&symbols, &distances)
+                }
+                _ => { self.wrong = Some(Broken) }
+            }
+        }
+        self.align!()
+    }
+    _stored! := (&var self) {
+        self.align!()
+        self.fill!()
+        size := self.take!(16)
+        other := self.take!(16)
+        self.align!()
+        if self.wrong is Some(_) { return }
+        if size + other != 0xFFFF { self.wrong = Some(Broken), return }
+        if self.at + size > self.bytes.len() { self.wrong = Some(Ends), return }
+        if self.out.len() + size > self.most { self.wrong = Some(Large), return }
+        self.out.extend_slice!(self.bytes, self.at, self.at + size)
+        self.at += size
+    }
+    _tables! := (&var self) -> Option((codes.Table, codes.Table)) {
+        symbols := self.take!(5) + 257
+        distances := self.take!(5) + 1
+        count := self.take!(4) + 4
+        var sizes := List.repeat(0, codes.order.len())
+        for i in 0..count { self.fill!(), sizes[codes.order[i]] = self.take!(3) }
+        Some(table) := codes.Table.of(&sizes) else => return self._broken!()
+        var all: List(int) = []
+        while all.len() < symbols + distances and self.wrong is None {
+            self.fill!()
+            symbol := self.symbol!(&table)
+            if symbol < 16 { all.push!(symbol), continue }
+            (item, times) := {
+                symbol == 16 => {
+                    if all.len() == 0 { return self._broken!() }
+                    (all[all.len() - 1], 3 + self.take!(2))
+                }
+                symbol == 17 => (0, 3 + self.take!(3))
+                (0, 11 + self.take!(7))
+            }
+            for _ in 0..times { all.push!(item) }
+        }
+        if self.wrong is Some(_) { return None }
+        if all.len() != symbols + distances or all[codes.stop] == 0 { return self._broken!() }
+        Some(first) := codes.Table.of(&all.slice(0, symbols)) else => return self._broken!()
+        Some(second) := codes.Table.of(&all.slice(symbols, all.len())) else => {
+            return self._broken!()
+        }
+        Some((first, second))
+    }
+    _broken!(T) := (&var self) -> Option(T) { self.wrong = Some(Broken), None }
+    _items! := (&var self, symbols: &codes.Table, distances: &codes.Table) {
+        while True {
+            self.fill!()
+            symbol := self.symbol!(symbols)
+            if symbol < codes.stop {
+                if self.out.len() == self.most { self.wrong = Some(Large), return }
+                self.out.push!(u8(symbol))
+                continue
+            }
+            if symbol == codes.stop { return }
+            Some(length) := codes.lengths.get(symbol - codes.stop - 1) else => {
+                self.wrong = Some(Broken)
+                return
+            }
+            count := length.first + self.take!(length.extra)
+            code := self.symbol!(distances)
+            if self.wrong is Some(_) { return }
+            Some(distance) := codes.distances.get(code) else => {
+                self.wrong = Some(Broken)
+                return
+            }
+            back := distance.first + self.take!(distance.extra)
+            if self.wrong is Some(_) { return }
+            if back > self.out.len() { self.wrong = Some(Broken), return }
+            if self.out.len() + count > self.most { self.wrong = Some(Large), return }
+            self._repeat!(back, count)
+        }
+    }
+    // Goes on with what stands `back` bytes before the end.
+    _repeat! := (&var self, back: int, count: int) {
+        len := self.out.len()
+        if back < 8 {
+            for i in len - back..len - back + count { self.out.push!(self.out[i]) }
+            return
+        }
+        // Whole words, the last of which can lead behind the end.
+        self.out.reserve!(count + 7)
+        to := raw.word(raw.address(&self.out)) + len
+        for i in 0..(count + 7) / 8 { raw.put(to + i * 8, raw.word(to - back + i * 8)) }
+        raw.put(raw.address(&self.out) + 8, len + count)
+    }
+}
+_fixed := {
+    (codes.Table.of(&codes.fixed), codes.Table.of(&codes.five)) is {
+        (Some(symbols), Some(distances)) => (symbols = symbols, distances = distances)
+        _ => panic("the fixed codes are codes")
+    }
+}
