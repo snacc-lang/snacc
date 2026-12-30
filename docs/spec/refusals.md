@@ -52,6 +52,7 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `package.setting` | `package.Build` or `package.Format` has no such setting, or its value is out of range |
 | `package.unknown` | there is no package in that directory |
 | `package.absent` | a package from an address is not on this machine |
+| `package.changed` | the files of a package in the store are not those of its hash |
 | `package.missing` | a package uses one that the program does not name |
 | `package.twice` | two lines name one package, or one directory |
 | `package.circle` | packages use each other in circles |

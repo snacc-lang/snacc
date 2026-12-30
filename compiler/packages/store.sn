@@ -1,25 +1,35 @@
 use std.crypto.sha2
 use std.fs
+use std.io
 use std.paths
 use std.process
 use std.strings
 
 // Content-addressed: one directory per hash, shared by all programs.
 
-// Where they are kept, or "" when the system does not say where a user keeps such things.
-place := (env: &process.Env) -> str {
-    found := _found(env)
-    { found == "" => "", paths.normalize(found) }
-}
-_found := (env: &process.Env) -> str {
+// Where they are kept, or None when the system does not say where a user keeps such things.
+place := (env: &process.Env) -> Option(str) {
     if env.get("XDG_CACHE_HOME") is Some(dir) and paths.is_absolute(&dir) {
-        return paths.join(dir, "snacc/packages")
+        return Some(paths.normalize(paths.join(dir, "snacc/packages")))
     }
-    (home, below) := {
-        process.system == "windows" => ("LOCALAPPDATA", "snacc/packages")
-        ("HOME", ".cache/snacc/packages")
+    below := { process.system == "windows" => "snacc/packages", ".cache/snacc/packages" }
+    env.get(variable()) is {
+        Some(dir) and paths.is_absolute(&dir) => Some(paths.normalize(paths.join(dir, below)))
+        _ => None
     }
-    env.get(home) is { Some(dir) and paths.is_absolute(&dir) => paths.join(dir, below), _ => "" }
+}
+// What says where that is.
+variable := () -> str { { process.system == "windows" => "LOCALAPPDATA", "HOME" } }
+// What stands in the store under a hash. `Changed`: other files than those with this hash, since
+// something broke off or somebody wrote there.
+State := Whole | Absent | Changed
+look := (files: &fs.Reader, kept: &Option(str), wanted: &str) -> State {
+    Some(top) := kept else => return Absent
+    files.dir(paths.join(top, wanted)) is {
+        Err(why) and why.kind == io.NotFound => Absent
+        Err(_) => Changed
+        Ok(dir) => { hash(&dir) is Ok(there) and there == wanted => Whole, Changed }
+    }
 }
 
 // One number for all files below a directory: of each its path, its size and its content, in the
@@ -47,10 +57,7 @@ _add := (sum: &var sha2.Sha256, dir: &fs.Reader, below: str) -> Result {
 Fetched := (at: str, hash: str)
 // Stores the commit, since branches and tags move.
 fetch := (sys: &System, url: &str, at: Option(str)) -> Result(Fetched) {
-    store := place(&sys.env)
-    if store == "" {
-        return Err("no package cache: `{ process.system == "windows" => "LOCALAPPDATA", "HOME" }` is not set")
-    }
+    store := place(&sys.env).ok_or("no package cache: `{variable()}` is not set")?
     fs.make_dirs(&sys.fs, &store)?
     // Nobody else uses this one, and it gets its name when it is whole.
     half := paths.join(store, "new-{sys.random.seed()}")
@@ -58,9 +65,11 @@ fetch := (sys: &System, url: &str, at: Option(str)) -> Result(Fetched) {
     got := _into(sys, half, url, at)
     if got is Ok(one) {
         whole := paths.join(store, one.hash)
-        moved := { sys.fs.has(whole) => Ok(()), sys.fs.rename(half, whole) }
-        // Somebody else can have been faster, and then it is the same.
-        if moved is Err(why) and not sys.fs.has(whole) { return Err(why) }
+        if look(&sys.fs, &Some(store.copy()), &one.hash) != Whole {
+            sys.fs.remove_all(whole)?
+            // Somebody else can have been faster, and then it is the same.
+            if sys.fs.rename(half, whole) is Err(why) and not sys.fs.has(whole) { return Err(why) }
+        }
     }
     sys.fs.remove_all(half)?
     got
@@ -109,26 +118,27 @@ _into := (sys: &System, dir: &str, url: &str, at: Option(str)) -> Result(Fetched
     Ok(Fetched(commit, hash(&sys.fs.dir(dir)?)?))
 }
 // The address of a package that comes along was written by somebody else, so git only goes the
-// usual ways, and starts no program that an address names. A link becomes a file that says where it
+// usual ways, and starts no program that an address names. The variable goes before all that the
+// settings of the user allow. A link becomes a file that says where it
 // leads, so nothing leads out of the package.
 _always := [
     "-c"
     "core.symlinks=false"
     "-c"
     "core.hooksPath=/dev/null"
-    "-c"
-    "protocol.allow=never"
-    "-c"
-    "protocol.https.allow=always"
-    "-c"
-    "protocol.ssh.allow=always"
-    "-c"
-    "protocol.git.allow=always"
-    "-c"
-    "protocol.http.allow=always"
-    "-c"
-    "protocol.file.allow=always"
 ]
+_ways := [("GIT_ALLOW_PROTOCOL", "https:ssh:git:http:file")]
+// Whether this names something on another machine: `https://host/x` or `host:x`. A path never does,
+// whatever is called like it in the directory of the program.
+is_address := (url: &str) -> bool {
+    before := url.slice(0, url.find(":").or(0))
+    // One letter is a drive of Windows.
+    url.has("://") or (before.len() > 1 and not before.has("/"))
+}
+test "what is an address" {
+    for one in ["https://a/b", "file:///b", "git@a:b/c", "host:b"] { is_address(one) }
+    for one in ["b", "../b", "./a:b", "C:\\b", "/a:b"] { not is_address(one) }
+}
 _Git := (program: process.Program, dir: str, without: List(str)) {
     // What git says to this, in the directory of the package.
     asks := (&self, args: &List(str)) -> Result(str) {
@@ -136,7 +146,7 @@ _Git := (program: process.Program, dir: str, without: List(str)) {
         all.extend!(args)
         done := self.program.capture(
             &all
-            process.Options(dir = self.dir, env = process.Patch(remove = self.without.copy()))
+            process.Options(dir = self.dir, env = process.Patch(_ways.copy(), self.without.copy()))
         )?
         if done.code != 0 {
             return Err({

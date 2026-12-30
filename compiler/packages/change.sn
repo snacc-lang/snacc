@@ -1,6 +1,7 @@
 use gather
 use packages
 use packages.store
+use saving
 use source
 use std.ansi
 use std.fs
@@ -25,16 +26,20 @@ _fetched := (sys: &System, dir: &str, color: ansi.When) -> Result(int) {
     var missing := 0
     for one in &listed.uses {
         packages.There(url, at, hash, _) := one.from.copy() else => continue
-        if sys.fs.has(paths.join(kept, hash)) { continue }
+        if store.look(&sys.fs, &kept, &hash) == store.Whole { continue }
         missing += 1
-        got := store.fetch(sys, &url, Some(at)).context(one.name)?
-        if got.hash != hash {
-            return Err("{one.name}: hash mismatch for {url}: expected {hash}, got {got.hash}")
-        }
+        _bring(sys, one.name, &url, &at, &hash)?
         sys.stderr.print("fetched {one.name}\n")
     }
     if missing == 0 { sys.stderr.print("nothing to fetch\n") }
     Ok(0)
+}
+
+// Fetches the files that a line names, and no others.
+_bring := (sys: &System, name: &str, url: &str, at: &str, hash: &str) -> Result {
+    got := store.fetch(sys, url, Some(at.copy())).context(name)?
+    got.hash == hash => Ok(())
+    Err("{name}: hash mismatch for {url}: expected {hash}, got {got.hash}")
 }
 
 // Writes the line of a package, with those that it brings along, or gives one that is there another
@@ -62,15 +67,13 @@ _added := (
     kept := store.place(&sys.env)
     path := "{packages.file}.sn"
     // A path is seen from here, and git runs elsewhere.
-    whole := { sys.fs.has(url) => paths.normalize(paths.join(sys.cwd()?, url)), url.copy() }
-    got := store.fetch(sys, &whole, at)?
-    var text := {
-        fs.read_str(&sys.fs, path) is {
-            Ok(it) => it
-            Err(why) and why.kind == io.NotFound => _empty
-            Err(why) => return Err(why)
-        }
+    whole := {
+        store.is_address(url) => url.copy()
+        paths.normalize(paths.join(sys.cwd()?, url))
     }
+    got := store.fetch(sys, &whole, at)?
+    had := _current(sys, path)?
+    var text := had.copy()
     // A line the program already has wins.
     var wanted := [packages.Line(
         name.copy()
@@ -100,13 +103,10 @@ _added := (
         // Where it is, after it was fetched.
         packages.There(from, commit, hash, dir) := one.from.copy() else =>
             return Err("{one.name} is a local package of {name}")
-        if not sys.fs.has(paths.join(kept, hash)) {
-            came := store.fetch(sys, &from, Some(commit)).context(one.name)?
-            if came.hash != hash {
-                return Err("{one.name}: hash mismatch for {from}: expected {hash}, got {came.hash}")
-            }
+        if store.look(&sys.fs, &kept, &hash) != store.Whole {
+            _bring(sys, one.name, &from, &commit, &hash)?
         }
-        stands := paths.normalize(paths.join(paths.join(kept, hash), dir))
+        stands := paths.normalize(paths.join(paths.join(kept.copy().or(""), hash), dir))
         their_file := paths.join(stands, path)
         if not sys.fs.has(their_file) {
             return Err("{one.name}: no {paths.normalize(paths.join(dir, path))} at {from}")
@@ -118,8 +118,8 @@ _added := (
             fs.read_str(&sys.fs, their_file)?
         )
         // `raw` is kept only for the same hash and directory.
-        had := { before is Some(i) => listed.uses[i].raw, False }
-        raw := had
+        allowed := { before is Some(i) => listed.uses[i].raw, False }
+        raw := allowed
             and before is Some(i)
             and listed.uses[i].from is packages.There(_, _, old, was_in)
             and old == hash
@@ -128,7 +128,7 @@ _added := (
         text = _with(&listed.tree, &text, &listed.uses, before, &packages.written(&line))
         sys.stderr.print("{ before == None => "added", "updated" } {one.name}\n")
         paint := ansi.detect(&sys.env, sys.stderr.is_tty(), color)
-        if had and not raw {
+        if allowed and not raw {
             sys.stderr.print(
                 "{paint.yellow("{one.name} changed")}: review it, then set `raw = True` again\n"
             )
@@ -145,8 +145,18 @@ _added := (
         }
         is_first = False
     }
-    fs.write_str(&sys.fs, path, text)?
+    // Fetching takes its time, and somebody else can have written meanwhile. All is here now, so
+    // another round is short.
+    if _current(sys, path)? != had { return _added(sys, name, url, at, inside, color) }
+    saving.replace(&sys.fs, path, &text)?
     Ok(0)
+}
+_current := (sys: &System, path: &str) -> Result(str) {
+    fs.read_str(&sys.fs, path) is {
+        Ok(it) => Ok(it)
+        Err(why) and why.kind == io.NotFound => Ok(_empty)
+        Err(why) => Err(why)
+    }
 }
 // What the packages of this directory are called, for a shell.
 names := (sys: &System) -> List(str) {
@@ -168,7 +178,7 @@ remove := (sys: &System, name: &str, color: ansi.When) -> Result(int, str) {
     }
     var text_left := _put(text, from - base, to - base, "")
     if uses.len() == 1 { text_left = _none_left(&text_left) }
-    fs.write_str(&sys.fs, "{packages.file}.sn", text_left).map_err(gather.said)?
+    saving.replace(&sys.fs, &"{packages.file}.sn", &text_left).map_err(gather.said)?
     sys.stderr.print("removed {name}\n")
     Ok(0)
 }
@@ -235,7 +245,7 @@ list := (sys: &System, dir: &str, json: bool, color: ansi.When) -> Result(int, s
                 { inside == "" => url, "{url} in {inside}" }
                 at
                 hash
-                sys.fs.has(paths.join(kept, hash))
+                store.look(&sys.fs, &kept, &hash) == store.Whole
                 one.raw
             )
             packages.Here =>

@@ -1,6 +1,7 @@
 use compile
 use gather
 use lexer
+use packages.store
 use settings
 use sign
 use source
@@ -30,11 +31,12 @@ Listed := (tree: tree.Tree, uses: List(Line))
 all := (
     files: &source.Source
     dir: &str
-    store: &str
+    kept: &Option(str)
     read: (&str) -> Result(Option(str), io.Error)
+    look: (&str) -> store.State
 ) -> Result(List(Package), io.Error) {
     Some(text) := read("")? else => return Ok([Package("", "", False, [])])
-    Listed(top, mine) := listed(files, dir, store, text)
+    Listed(top, mine) := listed(files, dir, kept, text)
     known := _names(&mine)
     var found := [Package("", "", False, known.copy(), _given(&top, "build", &settings.build))]
     for i in 0..mine.len() {
@@ -53,8 +55,9 @@ all := (
                 )
             }
         }
+        if one.from is There(_, _, hash, _) { _whole(&top, one, &hash, look(&hash)) }
         Some(own) := read(&one.dir)? else => _nowhere(&top, one)
-        Listed(_, theirs) := listed(files, gather.below(dir, &one.dir), store, own)
+        Listed(_, theirs) := listed(files, gather.below(dir, &one.dir), kept, own)
         for need in &theirs { if not known.has(&need.name) { _missing(&top, &mine, one, need) } }
         found.push!(Package(one.name.copy(), one.dir.copy(), one.raw, _names(&theirs)))
     }
@@ -65,12 +68,23 @@ all := (
     }
     Ok(found)
 }
+// Whoever can write to the store could change what was looked at and written down.
+_whole := (top: &tree.Tree, one: &Line, hash: &str, state: store.State) {
+    state is {
+        store.Whole => return
+        store.Absent => top.refuse(top.bad(
+            one.at
+            "package.absent"
+            "package `{one.name}` ({hash.slice(0, 12)}) is not fetched: run `snacc package fetch`"
+        ))
+        store.Changed => top.refuse(top.bad(
+            one.at
+            "package.changed"
+            "the files of `{one.name}` are not those of its hash: run `snacc package fetch`"
+        ))
+    }
+}
 _nowhere := (top: &tree.Tree, one: &Line) -> Never {
-    one.from is There(_, _, hash, _) => top.refuse(top.bad(
-        one.at
-        "package.absent"
-        "package `{one.name}` ({hash.slice(0, 12)}) is not fetched: run `snacc package fetch`"
-    ))
     top.refuse(top.bad(
         one.at
         "package.unknown"
@@ -144,9 +158,9 @@ _circle := (all: &List(Package), start: &str) -> Option(List(str)) {
 
 // The file alone. What is wrong with its grammar ends everything, since nothing is known without
 // it.
-listed := (files: &source.Source, dir: &str, store: &str, text: str) -> Listed {
+listed := (files: &source.Source, dir: &str, kept: &Option(str), text: str) -> Listed {
     program := _read(files, dir, text)
-    lines := _lines(&program, store)
+    lines := _lines(&program, kept)
     Listed(program, lines)
 }
 _read := (files: &source.Source, dir: &str, text: str) -> tree.Tree {
@@ -166,13 +180,13 @@ _read := (files: &source.Source, dir: &str, text: str) -> tree.Tree {
     (program, _) := compile.parsed(lexed, [first])
     program
 }
-_lines := (t: &tree.Tree, store: &str) -> List(Line) {
+_lines := (t: &tree.Tree, kept: &Option(str)) -> List(Line) {
     var out: List(Line) = []
     for node in &t.nodes {
         tree.Named(name, _, _, value) := node.kind else => continue
         if t.name(name) != "uses" { continue }
         tree.Items(all) := t.nodes[value].kind else => _plain(t, value, "`uses` must be a list")
-        for i in all.from..all.to { out.push!(_line(t, store, t.links[i])) }
+        for i in all.from..all.to { out.push!(_line(t, kept, t.links[i])) }
     }
     out
 }
@@ -231,7 +245,7 @@ _number := (t: &tree.Tree, e: int) -> int {
         _ => _plain(t, e, "expected an integer, or a product of integers")
     }
 }
-_line := (t: &tree.Tree, store: &str, e: int) -> Line {
+_line := (t: &tree.Tree, kept: &Option(str), e: int) -> Line {
     so := "expected `package.Dir(\"name\", \"path\")` or `package.Git(..)`"
     tree.Call(of, items) := t.nodes[e].kind else => _plain(t, e, so)
     tree.Field(_, kind) := t.nodes[of].kind else => _plain(t, of, so)
@@ -261,12 +275,18 @@ _line := (t: &tree.Tree, store: &str, e: int) -> Line {
     }
     (hash, inside) := (said.get("hash").or(""), paths.normalize(said.get("dir").or("")))
     // It becomes the name of a directory.
-    if not _is_hash(&hash) { _plain(t, e, "invalid hash: expected 64 hex digits") }
+    if not _is_hex(&hash, 64) { _plain(t, e, "invalid hash: expected 64 hex digits") }
+    // A branch or a tag can mean something else tomorrow.
+    commit := said.get("rev").or("")
+    if not _is_hex(&commit, 40) and not _is_hex(&commit, 64) {
+        _plain(t, e, "invalid revision: expected the 40 or 64 hex digits of a commit")
+    }
+    Some(top) := kept else => _plain(t, e, "no package cache: `{store.variable()}` is not set")
     if paths.escapes(&inside) { _plain(t, e, "`dir` leaves the package") }
     Line(
         name
-        paths.normalize(paths.join(paths.join(store, hash), inside))
-        There(said.get("url").or(""), said.get("rev").or(""), hash, inside)
+        paths.normalize(paths.join(paths.join(top, hash), inside))
+        There(said.get("url").or(""), commit, hash, inside)
         raw
         at
     )
@@ -280,8 +300,8 @@ unfit := (name: &str) -> Option(str) {
     if is_plain and name != "" and name[0] >= 'a' and name[0] <= 'z' { return None }
     Some("package name must be `snake_case`")
 }
-_is_hash := (text: &str) -> bool {
-    text.len() == 64 and text.bytes().all((c) {
+_is_hex := (text: &str, len: int) -> bool {
+    text.len() == len and text.bytes().all((c) {
         (c >= '0' and c <= '9') or (c >= 'a' and c <= 'f')
     })
 }

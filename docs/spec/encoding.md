@@ -15,14 +15,15 @@ Checksums, compression, and bytes as text. For JSON see [json](json.md), for has
 - `unpack(&bytes, most = 1024 * 1024 * 1024)` refuses what gets larger, since a few bytes can stand for gigabytes.
 - An `Error` is `Truncated`, `Invalid`, `WrongFormat(format)`, `WrongChecksum` or `TooLarge(most)`.
 - Gzip members and Zstandard frames that follow one another are unpacked into one, and skippable frames of Zstandard give nothing.
-- A packed Zstandard frame says its size and has a checksum. One that asks for a dictionary is `Invalid`.
+- A packed Zstandard frame says its size and has a checksum.
+- What needs a dictionary is `Invalid`, and so is something else behind a whole file.
 
 ## std.hash
 Sums that find accidents, not forgeries: for those there is [std.crypto](crypto.md). Each is a module of its own, and `of(&bytes)` gives the sum of a `List(u8)`.
 
 | Module | Is | Gives | Also |
 |---|---|---|---|
-| `std.hash.crc32` | CRC-32 of gzip, zip and png | `u32` | `before`: that of the bytes in front |
+| `std.hash.crc32` | CRC-32 of gzip, zip and png | `u32` | `before`: that of the bytes in front. `of_slice(&bytes, from, to)` is that of a part |
 | `std.hash.adler32` | Adler-32 of zlib | `u32` | `before`, 1 at the start |
 | `std.hash.xxhash` | XXH64, the checksum of Zstandard | `u64` | `seed`, and a `Hasher` |
 | `std.hash.xxh3` | XXH3, the fastest and best mixed of them | `u64` from `of`, and `Wide(high, low)` from `of128` | `seed` |

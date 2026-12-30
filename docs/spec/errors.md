@@ -50,6 +50,7 @@ greet someone far away
 | `r.context(what)` | | the error with what was being done |
 | `r.ok()` | | an `Option`, without the error |
 | | `o.ok_or(error)` | a `Result` |
+| `r.expect(why)` | `o.expect(why)` | the value, or a panic with `why`, and the error behind it |
 
 A `Result` that nobody looks at is refused. `_ = f()` drops it on purpose.
 
