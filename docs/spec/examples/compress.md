@@ -2,6 +2,7 @@
 
 ```test
 use std.compress
+use std.lists
 
 test "smaller, and back" {
     text := "again and again and again and again"
@@ -17,5 +18,16 @@ test "what is no gzip" {
 test "the format of png" {
     packed := compress.pack(&"plain".bytes(), compress.Zlib)
     compress.unpack(&packed, compress.Zlib) == Ok("plain".bytes())
+}
+test "zstandard" {
+    text := "again and again and again and again".bytes()
+    packed := compress.pack(&text, compress.Zstd)
+    compress.unpack(&packed, compress.Zstd) == Ok(text.copy())
+    // Two frames in a row are one.
+    var both := packed.copy()
+    both.extend!(&packed)
+    var twice := text.copy()
+    twice.extend!(&text)
+    compress.unpack(&both, compress.Zstd) == Ok(twice.copy())
 }
 ```

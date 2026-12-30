@@ -1,7 +1,7 @@
-# std.crc32
+# std.hash.crc32
 
 ```test
-use std.crc32
+use std.hash.crc32
 
 test "in one piece and in two" {
     crc32.of(&"123456789".bytes()) == 0xCBF43926

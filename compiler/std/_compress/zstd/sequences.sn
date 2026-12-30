@@ -1,0 +1,268 @@
+use std._compress.copies
+use std._compress.reader
+use std._compress.zstd.backward
+use std._compress.zstd.fse
+use std._compress.zstd.literals
+use std._compress.zstd.symbols
+
+// The sequences of a compressed block, RFC 8878 3.1.1.3.2, read and carried out at once.
+
+// A table of one of the three alphabets. Each state: the state that follows without its bits in
+// the low 16, how many bits that reads in 8, how many the value reads in 8, and the value.
+Table := (states: List(int), log: int) {
+    of := (counts: &List(int), log: int, spans: &List(symbols.Span)) -> Table {
+        var states := fse.table(counts, log)
+        for state in &var states {
+            span := &spans[state / 0x1000000]
+            state = bits.and(state, 0xFFFFFF) + span.extra * 0x1000000 + bits.shl(span.first, 32)
+        }
+        Table(states, log)
+    }
+    preset := (from: &symbols.Preset, spans: &List(symbols.Span)) -> Table {
+        Table.of(&from.counts, from.log, spans)
+    }
+}
+// What one frame hands from block to block: the last tables and the last three offsets.
+Past := (
+    literals: Option(Table) = None
+    offsets: Option(Table) = None
+    lengths: Option(Table) = None
+    first: int = 1
+    second: int = 4
+    third: int = 8
+)
+
+// What a block can do with the output: `floor` is where its frame starts, `end` how far it can
+// get, `most` how far the caller lets it, and `window` how far back a match can reach.
+Bounds := (floor: int, end: int, most: int, window: int)
+
+// Reads the table of one alphabet as `mode` says, and says where it stopped.
+_table := (
+    bytes: &List(u8)
+    at: int
+    to: int
+    mode: int
+    usual: &symbols.Preset
+    spans: &List(symbols.Span)
+    most: int
+    past: &var Option(Table)
+) -> Option(int) {
+    mode is {
+        0 => {
+            past = Some(Table.preset(usual, spans))
+            Some(at)
+        }
+        1 => {
+            if at >= to or int(bytes[at]) >= spans.len() { return None }
+            var counts := List.repeat(0, spans.len())
+            counts[int(bytes[at])] = 1
+            past = Some(Table.of(&counts, 0, spans))
+            Some(at + 1)
+        }
+        2 => {
+            Some(found) := fse.read(bytes, at, to, spans.len() - 1, most) else => return None
+            past = Some(Table.of(&found.counts, found.log, spans))
+            Some(at + found.size)
+        }
+        _ => { past is Some(_) => Some(at), None }
+    }
+}
+
+// Carries out the section from `from` up to `to` and adds what it gives to `out`, which has to
+// have room for 8 bytes behind the lower of the two ends. The literals that no sequence takes
+// are added too.
+run := (
+    bytes: &List(u8)
+    from: int
+    to: int
+    lits: &literals.Literals
+    past: &var Past
+    bounds: Bounds
+    out: &var List(u8)
+) -> Option(reader.Wrong) {
+    broken := Some(reader.Broken)
+    limit := { bounds.most < bounds.end => bounds.most, bounds.end }
+    if from >= to { return broken }
+    var at := from + 1
+    var count := int(bytes[from])
+    if count == 255 {
+        if from + 3 > to { return broken }
+        count = int(bytes[from + 1]) + int(bytes[from + 2]) * 256 + 0x7F00
+        at = from + 3
+    } else if count >= 128 {
+        if from + 2 > to { return broken }
+        count = (count - 128) * 256 + int(bytes[from + 1])
+        at = from + 2
+    }
+    source := { lits.here => bytes, &lits.made }
+    var literal := raw.word(raw.address(source)) + lits.from
+    var left := lits.to - lits.from
+    base := raw.word(raw.address(out))
+    var len := out.len()
+    if count == 0 {
+        if at != to { return broken }
+    } else {
+        if at >= to { return broken }
+        modes := int(bytes[at])
+        if modes % 4 != 0 { return broken }
+        at += 1
+        Some(one) := _table(
+            bytes
+            at
+            to
+            modes / 64
+            &symbols.usual_literals
+            &symbols.literal
+            9
+            &var past.literals
+        ) else => return broken
+        Some(two) := _table(
+            bytes
+            one
+            to
+            (modes / 16) % 4
+            &symbols.usual_offsets
+            &symbols.offset
+            8
+            &var past.offsets
+        ) else => return broken
+        Some(three) := _table(
+            bytes
+            two
+            to
+            (modes / 4) % 4
+            &symbols.usual_lengths
+            &symbols.length
+            9
+            &var past.lengths
+        ) else => return broken
+        Some(opened) := backward.Stream.of(bytes, three, to) else => return broken
+        var stream := opened
+        Some(literals) := &past.literals else => return broken
+        Some(offsets) := &past.offsets else => return broken
+        Some(lengths) := &past.lengths else => return broken
+        var literal_state := stream.take!(literals.log)
+        var offset_state := stream.take!(offsets.log)
+        var length_state := stream.take!(lengths.log)
+        var first := past.first
+        var second := past.second
+        var third := past.third
+        for i in 0..count {
+            taken := literals.states[literal_state]
+            far := offsets.states[offset_state]
+            long := lengths.states[length_state]
+            // All bits of a sequence are read at once where they fit, since a call for each
+            // field costs more than the field: offset, size, literals, then the three states.
+            far_extra := bits.and(bits.shr(far, 24), 255)
+            long_extra := bits.and(bits.shr(long, 24), 255)
+            taken_extra := bits.and(bits.shr(taken, 24), 255)
+            behind := long_extra + taken_extra
+            more := i + 1 < count
+            var taken_width := 0
+            var long_width := 0
+            var far_width := 0
+            if more {
+                taken_width = bits.and(bits.shr(taken, 16), 255)
+                long_width = bits.and(bits.shr(long, 16), 255)
+                far_width = bits.and(bits.shr(far, 16), 255)
+            }
+            states := taken_width + long_width + far_width
+            stream.fill!()
+            var extras := 0
+            var follow := 0
+            if far_extra + behind + states <= 56 {
+                both := stream.take!(far_extra + behind + states)
+                extras = bits.shr(both, states)
+                follow = bits.and(both, bits.shl(1, states) - 1)
+            } else {
+                extras = bits.shl(stream.take!(far_extra), behind)
+                stream.fill!()
+                extras = bits.or(extras, stream.take!(behind))
+                stream.fill!()
+                follow = stream.take!(states)
+            }
+            value := bits.shr(far, 32) + bits.shr(extras, behind)
+            size := bits.shr(long, 32) + bits
+                .and(bits.shr(extras, taken_extra), bits.shl(1, long_extra) - 1)
+            some := bits.shr(taken, 32) + bits.and(extras, bits.shl(1, taken_extra) - 1)
+            if more {
+                literal_state = bits.and(taken, 0xFFFF) + bits.shr(follow, long_width + far_width)
+                length_state = bits.and(long, 0xFFFF) + bits
+                    .and(bits.shr(follow, far_width), bits.shl(1, long_width) - 1)
+                offset_state = bits.and(far, 0xFFFF) + bits.and(follow, bits.shl(1, far_width) - 1)
+            }
+            var back := value - 3
+            if value > 3 {
+                third = second
+                second = first
+                first = back
+            } else {
+                // Without literals the last offset is not worth a symbol, so all move up by one.
+                which := { some == 0 => value + 1, value }
+                which is {
+                    1 => { back = first }
+                    2 => { back = second, second = first, first = back }
+                    3 => { back = third, third = second, second = first, first = back }
+                    _ => { back = first - 1, third = second, second = first, first = back }
+                }
+            }
+            if some > left { return broken }
+            if len + some + size > limit { return _over(len + some + size, &bounds) }
+            copies.words(base + len, literal, some)
+            literal += some
+            left -= some
+            len += some
+            if back <= 0 or back > len - bounds.floor or back > bounds.window { return broken }
+            copies.repeat(base + len, back, size)
+            len += size
+        }
+        // A stream that is too short gives nonsense within the bounds, and is found here.
+        if stream.remaining() != 0 { return broken }
+        past.first = first
+        past.second = second
+        past.third = third
+    }
+    if len + left > limit { return _over(len + left, &bounds) }
+    copies.words(base + len, literal, left)
+    raw.put(raw.address(out) + 8, len + left)
+    None
+}
+_over := (len: int, bounds: &Bounds) -> Option(reader.Wrong) {
+    len > bounds.end => Some(reader.Broken)
+    Some(reader.Large)
+}
+
+// Runs a section over `lits` literals "abc..", with the output empty.
+_ran := (section: &List(u8), lits: int, most: int = 100) -> Result(List(u8), reader.Wrong) {
+    var bytes: List(u8) = List.repeat(0, 8)
+    bytes.extend!(section)
+    var from := literals.Literals([], False, 0, lits)
+    for i in 0..lits + 8 { from.made.push!(u8('a') + u8(i % 26)) }
+    var past := Past()
+    var out: List(u8) = []
+    out.reserve!(108)
+    bounds := Bounds(0, 100, most, 100)
+    run(&bytes, 8, bytes.len(), &from, &var past, bounds, &var out) is {
+        None => Ok(out.copy())
+        Some(wrong) => Err(wrong)
+    }
+}
+test "no sequences leave the literals" {
+    _ran(&[0], 3) == Ok("abc".bytes())
+    _ran(&[0x80, 0], 3) == Ok("abc".bytes())
+    _ran(&[0, 0], 3) == Err(reader.Broken)
+    _ran(&[0], 3, most = 2) == Err(reader.Large)
+}
+test "one sequence with a table of one symbol each" {
+    // Two literals, the distance 1 and a match of 4: no states, and 2 bits for the distance.
+    _ran(&[1, 0x54, 2, 2, 1, 0b100], 3) == Ok("abbbbbc".bytes())
+    // The same without the bits it needs, with one too many, and with more literals than
+    // there are.
+    _ran(&[1, 0x54, 2, 2, 1, 1], 3) == Err(reader.Broken)
+    _ran(&[1, 0x54, 2, 2, 1, 0b1000], 3) == Err(reader.Broken)
+    _ran(&[1, 0x54, 2, 2, 1, 0b100], 1) == Err(reader.Broken)
+    // A distance from before the start, a reserved bit, and a table to repeat without one.
+    _ran(&[1, 0x54, 2, 3, 1, 0b1100], 3) == Err(reader.Broken)
+    _ran(&[1, 0x55, 2, 2, 1, 0b100], 3) == Err(reader.Broken)
+    _ran(&[1, 0xFC, 0b100], 3) == Err(reader.Broken)
+}

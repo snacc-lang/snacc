@@ -6,7 +6,7 @@ The first version.
 - One executable of about 4 MB with the compiler, the library, the formatter, the test runner, the package commands and the language server in it. It compiles itself from its own sources.
 - Runs on and writes programs for `x86_64-linux` and `aarch64-linux`. `x86_64-windows` works under wine, `x86_64-macos` and `aarch64-macos` under Darling. None of them has been tried on the real system.
 - The language is in [spec](spec/README.md), and the [tour](tour.md) is the short way in.
-- `std.compress` for gzip, zlib and deflate, and `std.crc32`: [encoding](spec/encoding.md).
+- `std.compress` for gzip, zlib, deflate and Zstandard, and `std.hash` with CRC-32, Adler-32, XXH64 and XXH3: [encoding](spec/encoding.md).
 - `use std.(fs, maps.Map)` takes several modules, `old := use other.reader` gives one another name, and a type can be used alone: [modules](spec/modules.md).
 - `sys.signals` waits for signals: [process](spec/process.md).
 - `snacc format` keeps lines at 100 characters, or what `package.sn` says: [format](spec/format.md).
