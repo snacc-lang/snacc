@@ -8,6 +8,7 @@ Hashes and what is made of them. Everything here is ordinary snacc, held against
 | `std.crypto.sha3` | SHA3-256, SHA3-512, SHAKE128 and SHAKE256, FIPS 202 |
 | `std.crypto.hmac` | HMAC, RFC 2104: whether a message comes from who has the key |
 | `std.crypto.hkdf` | HKDF, RFC 5869: keys out of one secret |
+| `std.crypto.constant` | comparing, choosing and wiping without a trace of the numbers |
 
 ## Hashes
 | Function | Type for what comes in pieces | Gives |
@@ -30,6 +31,25 @@ Compare two of them as digests, with `==`. Two strings or lists stop at the firs
 `hkdf.of(sha2.Sha512.new, &secret, &salt, &context, count)` gives `count` bytes. Another `context` gives bytes that say nothing of the first ones, so one secret is enough for many keys. `salt` can be known to everybody, and empty. More than 255 digests panic.
 
 `extract(hash, &secret, &salt)` and `expand(hash, &key, &context, count)` are its halves, for protocols that keep what is between them.
+
+## Constant time
+How long a program takes tells others about its secrets, when a branch or a place in memory depends on one. `std.crypto.constant` has what is needed instead, for those who write such code themselves.
+
+A `Choice` is a yes or no that no `if` takes. It is made by comparing, and only `reveal()` turns it into a `bool`. Whoever branches on that shows it, so it is for what is public anyway, such as whether a message was genuine.
+
+| Function | Gives |
+|---|---|
+| `equal(a, b)`, `less(a, b)`, `zero(n)` | a `Choice`, for integers of one type |
+| `equal_bytes(&a, &b)`, `zero_bytes(&a)` | the same for a `List(u8)`. Two of different lengths are not equal, and that shows |
+| `less_bytes(&a, &b)` | the same, as numbers whose first byte is the highest. Different lengths panic |
+| `Choice.of(yes)` | a `Choice` of a `bool` that is public |
+| `one.and(&other)`, `or`, `xor`, `one.not()` | a `Choice` |
+| `select(&choice, a, b)` | `a` when it holds, else `b` |
+| `swap(&choice, &var a, &var b)` | exchanges two integers when it holds |
+| `select_item(&table, index)` | the item with a secret number. It reads the whole table, and gives 0 when there is none |
+| `wipe(&var n)`, `wipe_bytes(&var bytes)` | writes zeros that the compiler does not leave out |
+
+`wipe` reaches the value that it is given, and no copy. Registers, a value that was put together before it got its name, and the old memory of a list that grew keep theirs.
 
 ## Secrets and time
 What runs, and where it reads and writes, does not depend on a key, a secret or the bytes that are hashed. It depends on how many there are. The suite looks at that: it runs each function with several secrets under valgrind, compares every instruction and every address, and refuses a division on the way.
