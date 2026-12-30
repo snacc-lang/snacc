@@ -1,0 +1,14 @@
+# Changelog
+
+## 0.1.0, not released yet
+The first version.
+
+- One executable of about 4 MB with the compiler, the library, the formatter, the test runner, the package commands and the language server in it. It compiles itself from its own sources.
+- Runs on and writes programs for `x86_64-linux` and `aarch64-linux`. `x86_64-windows` works under wine and has never been tried on Windows.
+- The language is in [spec](spec/README.md), and the [tour](tour.md) is the short way in.
+- Editors get errors, completion, renames and hovers from `snacc lsp`: [editors](editors.md).
+
+Known gaps:
+- There is no way to call C.
+- There is no macOS.
+- A `.0` version: programs that work today may need changes for the next one. Pin the version you use.
