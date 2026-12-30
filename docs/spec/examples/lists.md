@@ -60,4 +60,10 @@ test "change in place" {
     xs.clear!()
     xs == []
 }
+test "packed" {
+    points := [(x = 1, y = 2), (x = 3, y = 4)]
+    p := lists.Packed.of(&points)
+    p.len() == 2
+    p.list() == points
+}
 ```

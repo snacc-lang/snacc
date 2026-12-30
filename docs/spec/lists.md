@@ -31,6 +31,14 @@ What it has no function for is a `for`.
 | `retain!(fits)` | nothing | nothing. Drops what does not fit |
 | `dedup!()` | `T: Eq` | nothing. Drops every item that is equal to the one before it |
 
+`Packed(T)` is a list that is kept or stored in a fraction of its memory, for plain records: integers, variants, and tuples and records of them. Anything else panics, and so does a list of a smaller integer than `int`, which is small already. It is read as a whole.
+
+| | |
+|---|---|
+| `Packed.of(items: &List(T))` | packs it |
+| `p.list()` | the `List(T)` again |
+| `p.len()` | how many items it has |
+
 ## std.sort
 Items that are equal keep their order.
 
