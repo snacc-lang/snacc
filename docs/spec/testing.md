@@ -64,6 +64,21 @@ A `?` that has no value to go on with says that, and what stood there: `half(3) 
 
 A side is left out when its source already says it, as `3` or `[1, 2]`.
 
+## Values by chance
+`testing.counterexample` tries a function that should hold for every value, and gives the simplest value for which it does not, or `None`:
+
+```
+use std.testing
+use std.strings
+
+test "joined and split again" {
+    testing.counterexample((words: &List(str)) { words.join(",").split(",") == words }) == None
+}
+```
+says that `testing.counterexample(...) is Some([])`, since an empty list comes back as `[""]`.
+
+The values are of the type that the function takes: numbers, with the first and the last of their type among them, `f64` with infinity and NaN, `bool`, `str`, lists, `Rc`, tuples, records and variants of these. Several come as a tuple, `(it: &(int, str))`. A type with private fields is made in the function, from its parts. `tries = 200` says how many values, and `seed = 0` which ones: the same seed gives the same, so a test does not fail on some days only. A panic ends the test as always, and does not say for which value.
+
 ## How values are shown
 A value is written the way a program writes it. A type with a `str` function of its own says what that gives.
 

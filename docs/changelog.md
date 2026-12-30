@@ -14,6 +14,9 @@ The first version.
 - `print` ends the line itself. `print(text, end = "")` does not.
 - Every error, panic and check has a code that goes from the subject to the problem, as in `call.argument.missing`, and `snacc explain CODE` shows a program that gives it: [refusals](spec/refusals.md).
 - What the commands print is one design: errors as a frame with the source in color and places that can be clicked, tables as wide as the terminal, sizes and times with three digits, one line for what was done, and `-q` for results and problems only. `std.layout` has the tables for every program: [terminal](spec/terminal.md).
+- `testing.counterexample` tries a function with values by chance and gives the simplest one for which it fails: [tests](spec/testing.md).
+- `snacc util info` and `snacc package update --check`.
+- `snacc eval '6 * 7'` prints the value of an expression.
 - `snacc test` repeats tests, lists them, shows the slowest and writes JSON or a JUnit report.
 - `--watch` runs `run`, `check` or `test` again when a file changes, and `fs.Dir.watch` waits for one in a program: [commands](commands.md).
 - `snacc check` finds much more than errors: 75 checks in seven layers, each with a level that `package.sn` chooses, and most with a fix: [checks](spec/checks.md).

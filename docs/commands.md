@@ -6,6 +6,7 @@
 |---|---|
 | `snacc new NAME` | create a package |
 | `snacc run PATH [ARGUMENT...]` | compile and run |
+| `snacc eval EXPRESSION` | run an expression and print its value. The usual modules of `std` are there, and `--use MODULE` adds one. `sys` is the system |
 | `snacc check PATH` | report errors, and what the [checks](spec/checks.md) find: `--list` has them all, `--only` picks some, `--fix` applies unambiguous suggestions, `--strict` fails on notes too, and `--target` checks for another system |
 | `snacc test PATH` | run tests. `--only NAME` filters, `--list` runs none, `--timeout SECONDS` limits each, `--repeat TIMES` finds those that fail by chance, `--slowest COUNT` shows where the time goes, and `--junit FILE` writes a report for CI |
 | `snacc build PATH` | compile. `--out FILE`, `--target TARGET`, `--level LEVEL`, `--tests` for the test binary, `--symbols` for `perf` and `gdb` |
@@ -22,8 +23,8 @@ See [packages](spec/packages.md) for `package.sn`.
 |---|---|
 | `snacc package add NAME URL` | add a dependency or change its version |
 | `snacc package remove NAME` | remove a dependency |
-| `snacc package update` | update dependencies |
-| `snacc package list` | list dependencies |
+| `snacc package update` | update dependencies. `--check` lists those with something newer and writes nothing |
+| `snacc package list` | list dependencies, where they are from and what they use |
 | `snacc package fetch` | download dependencies |
 
 ## Queries
@@ -64,5 +65,6 @@ The [editors](editors.md) use these. All take `--json`.
 | Command | |
 |---|---|
 | `snacc util completion SHELL` | generate shell completions |
+| `snacc util info` | version, system, CPU and paths, for a bug report |
 | `snacc util library DIR` | write `core` and `std` to a directory, for `--library DIR` |
 | `snacc lsp` | start the language server for an [editor](editors.md) |

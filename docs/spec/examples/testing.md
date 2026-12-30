@@ -44,6 +44,10 @@ test "numbers by chance are the same each time" {
     testing.entropy(1).bytes(4) == testing.entropy(1).bytes(4)
     testing.entropy(1).seed() == testing.entropy(1).seed()
 }
+test "values by chance" {
+    testing.counterexample((n: &int) { n < 1000 }) == Some(1000)
+    testing.counterexample((n: &u8) { n >= 0 }) == None
+}
 test "tasks in many orders" {
     for seed in 0..20 {
         run := testing.tasks(seed)

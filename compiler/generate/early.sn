@@ -2,7 +2,7 @@ pub(generate)
 
 use form.read
 use generate
-use generate.exits
+use generate.aside
 use generate.failing
 use generate.frame
 use generate.jobs
@@ -12,7 +12,6 @@ use generate.needs
 use generate.owners
 use generate.reach
 use generate.sites
-use generate.spots
 use generate.values
 use lanes
 use machine
@@ -133,42 +132,73 @@ pub write := (g: &mut generate.Generator, label: int, of: int) {
     jobs.insides(g)
 }
 
-// One that a program works out beside everything else, and how far it came here.
-pub Attempt := (number: int, by: native.Running, m: run.Evaluator)
+// One that a program works out beside everything else, and how far it came here. With `behind` it
+// was started before all was there that its functions read, and `label` is where it begins.
+pub Attempt := (number: int, by: native.Running, m: run.Evaluator, label: int, behind: bool)
+// How far the evaluator came: to the end, to a constant that a program still works out, or no
+// further with the steps that it got.
+End := Whole | Behind | Short
 // Works one out, after everything that its functions read. Whether it needs itself shows when it
 // runs.
 pub work := (g: &mut generate.Generator, number: int) {
-    start(g, number)
+    begun(g, number, True)
     if g.early.all[number].state is Started { harvest(g, number) }
 }
-// The same, without waiting for one that takes long.
-pub start := (g: &mut generate.Generator, number: int) {
+// The same, without waiting for one that takes long. Most only come to another one that is not
+// there when something goes wrong, so it does not wait for those either.
+pub start := (g: &mut generate.Generator, number: int) { begun(g, number, False) }
+begun := (g: &mut generate.Generator, number: int, waits: bool) {
     one := g.early.all[number]
     if one.state != Waits { return }
     begin(g, number)
-    reach.settle(g, one.label)
+    rest := numbers.max(g.build.eval.steps - few, 0)
+    mut behind := reach.settle(g, one.label, waits)
     tables(g)
     mut m := run.begin(one.label, g.build.eval.steps)
     mut left := memory.Memory.new(g.build.eval.memory)
-    if goes(g, one, &mut m, &mut left, numbers.max(g.build.eval.steps - few, 0)) {
+    mut end := goes(g, one, &mut m, &mut left, rest)
+    if end is Behind {
+        behind = reach.settle(g, one.label, True)
+        tables(g)
+        m = run.begin(one.label, g.build.eval.steps)
+        left = memory.Memory.new(g.build.eval.memory)
+        end = goes(g, one, &mut m, &mut left, rest)
+    }
+    if end is Whole {
         done(g, number, &left)
         return
     }
     program := native.prepare(g, &one)
     _ = g.early.begun.pop!()
     g.early.all[number].state = Started
-    g.early.started.push!(Attempt(number, native.start(g, &program), m))
+    g.early.started.push!(Attempt(number, native.start(g, &program), m, program.label, behind))
 }
 // Waits for the first one that was started. When it is done depends on the machine, so nobody asks
 // for that: the order of what they leave is always the same.
 pub collect := (g: &mut generate.Generator) { harvest(g, g.early.started[0].number) }
 harvest := (g: &mut generate.Generator, number: int) {
+    // All that it can wait for was started before it.
+    if g.early.started.any((it) { it.number == number and it.behind }) {
+        while g.early.started[0].number != number { collect(g) }
+    }
     Some(i) := g.early.started.find((it) { it.number == number }) else =>
         panic("a constant that nobody started")
-    Attempt(_, by, evaluator) := g.early.started.remove!(i)
+    Attempt(_, first, evaluator, label, behind) := g.early.started.remove!(i)
     one := g.early.all[number]
     begin(g, number)
-    native.wait(by, g.size!(one.type), one.left) is {
+    // Whether it is needed depends on the machine, and what is made must not.
+    again := {
+        behind => {
+            _ = reach.settle(g, one.label, True)
+            Some(native.complete(g, label))
+        }
+        None
+    }
+    mut answer := native.wait(first, g.size!(one.type), one.left)
+    if answer is native.Nothing and again is Some(program) {
+        answer = native.wait(native.start(g, &program), g.size!(one.type), one.left)
+    }
+    answer is {
         native.Gave(all) => { done(g, number, &all), return }
         native.Late => failing.refuse(g, one, &run.Failure(run.Long, evaluator.trail()))
         native.Nothing => ()
@@ -212,14 +242,14 @@ few := 20_000
 // Getting a function ready to run here takes longer than most of them run, so a constant that needs
 // more new ones than this is not worked out here.
 most_new := 32
-// Whether it comes to its end before only `rest` steps are left. With no steps left it is refused.
+// Runs until only `rest` steps are left. With no steps left it is refused.
 goes := (
     g: &mut generate.Generator
     one: Constant
     m: &mut run.Evaluator
     left: &mut memory.Memory
     rest: int
-) -> bool {
+) -> End {
     room(g)
     mut new := 0
     while {
@@ -231,26 +261,38 @@ goes := (
             left
             rest
         )
-        Err(failure) := done else => return True
+        Err(failure) := done else => return Whole
         failure.end is {
             run.Wants(label) => {
                 new += 1
-                if rest > 0 and new > most_new { return False }
+                if rest > 0 and new > most_new { return Short }
                 form(g, label, rest == 0)
             }
-            run.Long and rest > 0 => return False
+            run.Long and rest > 0 => return Short
+            run.Astray(at) and rest > 0 and awaited(g, at) => return Behind
             _ => failing.refuse(g, one, &failure)
         }
     }
 }
-// Where the constants stand that are worked out right now.
+// Where the constants stand that are not there yet.
 pub unmade := (g: &mut generate.Generator) -> List(tree.Span) {
+    mut open := g.early.begun.copy()
+    for one in &g.early.started { open.push!(one.number) }
     mut out: List(tree.Span) = []
-    for i in g.early.begun.copy() {
-        one := g.early.all[i]
-        out.push!(tree.Span(one.at, one.at + g.size!(one.type) * step.word))
-    }
+    for i in open { out.push!(place_of(g, i)) }
     out
+}
+place_of := (g: &mut generate.Generator, number: int) -> tree.Span {
+    one := g.early.all[number]
+    tree.Span(one.at, one.at + g.size!(one.type) * step.word)
+}
+// Whether a program works out what stands there.
+awaited := (g: &mut generate.Generator, at: int) -> bool {
+    for i in 0..g.early.started.len() {
+        spot := place_of(g, g.early.started[i].number)
+        if spot.from <= at and at < spot.to { return True }
+    }
+    False
 }
 // A condition decides what a function is, and is worked out by that function.
 pub circle := (g: &generate.Generator) -> Never {
@@ -261,148 +303,14 @@ pub circle := (g: &generate.Generator) -> Never {
         g.c.bad(node, "compile.value.circle", "compile-time value depends on its own function")
     )
 }
-pub Aside := (
-    names: tree.Span
-    arguments: tree.Span
-    level: int
-    slots: int
-    most: int
-    singles: int
-    depth: int
-    given: int
-    result: int
-    way: exits.Way
-    known: List(spots.Said)
-    shared: int
-    sources: List(int)
-    owned: List(generate.Owned)
-    pushed: List(generate.Pushed)
-    nest: int
-    rooms: List(step.Room)
-    parameters: int
-    label: int
-    quick: bool
-    inner: List(generate.Inner)
-    loops: List(generate.Loop)
-    exits: List(exits.Chain)
-    writing: int
-    inside: List(int)
-    grown: int
-    job: int
-    began: int
-    around: sites.Around
-    kinds: List(step.Step)
-    values: List(int)
-)
-pub put := (g: &mut generate.Generator) -> Aside {
-    Aside(
-        g.names
-        g.arguments
-        g.level
-        g.slots
-        g.most
-        g.singles
-        g.depth
-        g.given
-        g.result
-        g.way
-        g.spots.said()
-        g.shared
-        replace(&mut g.sources, [])
-        replace(&mut g.owned, [])
-        replace(&mut g.pushed, [])
-        g.nest
-        replace(&mut g.rooms, [])
-        g.parameters
-        g.label
-        g.quick
-        replace(&mut g.inner, [])
-        replace(&mut g.loops, [])
-        replace(&mut g.exits, [])
-        g.writing
-        replace(&mut g.inside, [])
-        g.grown
-        g.job
-        g.began
-        g.trail.around
-        replace(&mut g.code.kinds, [])
-        replace(&mut g.code.values, [])
-    )
-}
-pub back := (g: &mut generate.Generator, aside: Aside) {
-    Aside(
-        names
-        arguments
-        level
-        slots
-        most
-        singles
-        depth
-        given
-        result
-        way
-        known
-        shared
-        sources
-        owned
-        pushed
-        nest
-        rooms
-        parameters
-        label
-        quick
-        inner
-        loops
-        left
-        writing
-        inside
-        grown
-        job
-        began
-        around
-        kinds
-        values
-    ) := aside
-    g.names = names
-    g.arguments = arguments
-    g.level = level
-    g.slots = slots
-    g.most = most
-    g.singles = singles
-    g.depth = depth
-    g.given = given
-    g.result = result
-    g.way = way
-    g.spots.begin!(&known)
-    g.shared = shared
-    g.sources = sources
-    g.owned = owned
-    g.pushed = pushed
-    g.nest = nest
-    g.rooms = rooms
-    g.parameters = parameters
-    g.label = label
-    g.quick = quick
-    g.inner = inner
-    g.loops = loops
-    g.exits = left
-    g.writing = writing
-    g.inside = inside
-    g.grown = grown
-    g.job = job
-    g.began = began
-    g.trail.around = around
-    g.code.kinds = kinds
-    g.code.values = values
-}
 pub decided := (g: &mut generate.Generator, e: int, of: int) -> bool {
     number := asked(g, e, of)
     // Then the function that it stands in was written out where the condition needs it.
     if g.early.all[number].state is Begun { circle(g) }
     if not g.early.all[number].state is Done(_) {
-        aside := put(g)
+        before := aside.put(g)
         work(g, number)
-        back(g, aside)
+        aside.back(g, before)
     }
     g.early.all[number].state is { Done(word) => word != 0, _ => False }
 }
