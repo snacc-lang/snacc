@@ -73,6 +73,8 @@ An `f32` goes into an `f64` by itself. An integer that is no literal does not, s
 
 `x.str()` has the fewest digits that lead back to the same float: `0.1`, `3.0`, `1e23`. There is no `%`.
 
+`a.total_cmp(&b)` is -1, 0 or 1 in a total order, in which every float has one place: `-inf`, the numbers with `-0.0` before `0.0`, `inf`, and the NaN last. That is what sorting floats needs: `xs.sorted_by((a, b) { a.total_cmp(b) < 0 })`.
+
 ## str
 `str` is a read-only run of bytes, normally UTF-8. It never changes, so copying one copies no bytes; `t.slice(from, to)` copies what it gives, so a small piece never keeps a large string.
 

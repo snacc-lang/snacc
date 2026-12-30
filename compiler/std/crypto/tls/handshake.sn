@@ -1,0 +1,283 @@
+pub(std.crypto)
+
+use std.crypto.secrets
+use std.crypto.tls.alert
+use std.crypto.tls.client
+use std.crypto.tls.exchange
+use std.crypto.tls.records
+use std.crypto.tls.server
+use std.crypto.tls.signing
+use std.crypto.tls.steps
+use std.crypto.tls.streams
+use std.crypto.tls.suites
+use std.crypto.tls.talks
+use std.crypto.x509
+use std.io
+use std.numbers
+use std.random
+use std.tasks.monitor
+use std.time
+
+// A handshake over a stream, within its time.
+
+// One side of a handshake.
+pub Side := Ours(client.Client) | Theirs(server.Server) {
+    is_client := (&self) -> bool { self is Ours(_) }
+    is_older := (&self) -> bool { self is Ours(it) and it.older is Some(_) }
+    // After a hello: whether the client sent data with it, which we never take.
+    early! := (&mut self) -> Option(bool) {
+        &mut self is { Theirs(it) => replace(&mut it.early, None), Ours(_) => None }
+    }
+    // Whether that can still come.
+    may_be_older := (&self) -> bool { self is Ours(it) and it.options.oldest is suites.V12 }
+    pub known := (&self, at: int) -> streams.Known {
+        self is {
+            Ours(it) and it.older is Some(old) => {
+                name := it.options.name.copy()
+                chain := old.chain.copy()
+                streams.Known(name, chain, old.protocol.copy(), at, suites.V12, False, False, None)
+            }
+            Ours(it) => {
+                streams.Known(
+                    it.options.name.copy()
+                    it.chain.copy()
+                    it.protocol.copy()
+                    at
+                    suites.V13
+                    it.is_resumed
+                    it.is_hidden
+                    it.suite.map((suite) {
+                        (suite, secrets.Bytes(it.resuming.list.copy()), it.options.whose())
+                    })
+                )
+            }
+            Theirs(it) => {
+                name := it.name.copy().or("a client")
+                streams.Known(
+                    name
+                    it.chain.copy()
+                    it.protocol.copy()
+                    at
+                    suites.V13
+                    it.is_resumed
+                    it.opener is Some(_)
+                    None
+                )
+            }
+        }
+    }
+    is_hidden := (&self) -> bool {
+        self is { Ours(it) => it.is_hidden, Theirs(it) => it.opener is Some(_) }
+    }
+    is_due := (&self) -> bool {
+        self is {
+            Ours(it) and it.older is Some(old) => old.steps.len() > 0
+            Ours(it) => it.steps.len() > 0
+            Theirs(it) => it.steps.len() > 0
+        }
+    }
+    next! := (&mut self) -> Option(steps.Step) {
+        &mut self is { Ours(it) => it.next!(), Theirs(it) => it.next!() }
+    }
+    take! := (&mut self, message: &List(u8), source: &random.Source) -> Result((), steps.Fault) {
+        &mut self is {
+            Ours(it) => it.take!(message, source)
+            Theirs(it) => it.take!(message, source)
+        }
+    }
+}
+// How long the whole may take, and what the caller had set for each wait.
+Limit(C: time.Clock) := (whole: time.Deadline(C), reads: Option(int), writes: Option(int)) {
+    // For the next wait, whichever ends first.
+    hold(S: streams.Transport) := (&self, below: &S) -> Result((), streams.Error) {
+        left := self.whole.left()
+        left == 0 => Err(streams.Io(io.Error("handshake", io.TimedOut)))
+        sooner := (own: &Option(int)) -> Option(int) {
+            own is { Some(most) => Some(numbers.min(most, left)), None => Some(left) }
+        }
+        below.set_timeout(sooner(&self.reads), sooner(&self.writes)).map_err(streams.Io)
+    }
+}
+// The whole handshake. `most` is the time that it may take, in nanoseconds. The stream below has
+// the timeouts that it had before, whatever comes of it.
+pub meet(S: streams.Transport, C: time.Clock) := (
+    below: &S
+    side: &mut Side
+    source: &random.Source
+    clock: &C
+    most: int
+) -> Result((records.Incoming, records.Outgoing), streams.Error) {
+    is_client := side.is_client()
+    mut into := records.Incoming.new()
+    mut from := records.Outgoing.new({ is_client => 0x301, 0x303 })
+    // Whoever has said nothing yet may not pretend.
+    into.young = is_client
+    into.older = side.may_be_older()
+    into.is_open = False
+    (reads, writes) := below.timeouts().map_err(streams.Io)?
+    limit := Limit(time.Deadline.new(clock, most), reads.copy(), writes.copy())
+    out := talked(below, side, &mut into, &mut from, source, &limit)
+    if out is Err(error) {
+        told := error is {
+            streams.Certificate(why) => Some(steps.Certificate(why).alert())
+            streams.Protocol(why) => Some(why)
+            streams.EchRefused(_) => Some(alert.EchRequired)
+            _ => None
+        }
+        // The first error is the one that counts.
+        if told is Some(why) and limit.hold(below) is Ok(_) {
+            mut last: List(u8) = []
+            from.write!(&mut last, records.alerts, &streams.said(&why))
+            _ = below.write(&last)
+        }
+        _ = below.set_timeout(reads, writes)
+        return Err(error.copy())
+    }
+    below.set_timeout(reads, writes).map_err(streams.Io)?
+    into.young = False
+    into.is_open = True
+    Ok((into, from))
+}
+talked(S: streams.Transport, C: time.Clock) := (
+    below: &S
+    side: &mut Side
+    into: &mut records.Incoming
+    from: &mut records.Outgoing
+    source: &random.Source
+    limit: &Limit(C)
+) -> Result((), streams.Error) {
+    is_client := side.is_client()
+    mut out: List(u8) = []
+    mut hellos := 0
+    mut has_changed := False
+    while {
+        // Whatever is to be done now, nothing may follow yet: it waits for an answer or for a key.
+        if side.is_due() and into.parts.len() > 0 {
+            return Err(streams.Protocol(alert.UnexpectedMessage))
+        }
+        from.is_padded = side.is_hidden()
+        while side.next!() is Some(step) {
+            { step } is {
+                steps.Send(level, message) => {
+                    if level is steps.Plain {
+                        if is_client and hellos == 1 { change(&mut out, &mut has_changed) }
+                        hellos += 1
+                    }
+                    from.write!(&mut out, records.handshake, &message)
+                    if not is_client { change(&mut out, &mut has_changed) }
+                }
+                steps.Reads(_, suite, secret) => {
+                    into.turn!(suites.Traffic.of(suite, secret)).map_err(streams.Protocol)?
+                }
+                steps.Writes(_, suite, secret) => {
+                    if is_client { change(&mut out, &mut has_changed) }
+                    from.traffic = Some(suites.Traffic.of(suite, secret))
+                }
+                steps.Refused(keys) => {
+                    limit.hold(below)?
+                    below.write(&out).map_err(streams.Io)?
+                    return Err(streams.EchRefused(keys))
+                }
+                steps.Seals(traffic) => {
+                    change(&mut out, &mut has_changed)
+                    from.traffic = Some(traffic)
+                }
+                steps.Opens(traffic) => into.wait!(traffic).map_err(streams.Protocol)?
+                steps.Done => {
+                    if out.len() == 0 { return Ok(()) }
+                    limit.hold(below)?
+                    return below.write(&out).map_err(streams.Io)
+                }
+            }
+        }
+        if out.len() > 0 { limit.hold(below)?, below.write(&out).map_err(streams.Io)?, out = [] }
+        message := heard(below, into, limit)?
+        into.young = True
+        side.take!(&message, source) is {
+            Ok(_) => {
+                into.older = side.is_older()
+                into.young = not into.older
+                if side.early!() is Some(comes) { into.early = { comes => records.skipped, 0 } }
+            }
+            Err(steps.Certificate(why)) => return Err(streams.Certificate(why))
+            Err(steps.Protocol(why)) => {
+                // What was agreed on before holds for the alert too.
+                return Err(streams.Protocol(why))
+            }
+        }
+    }
+}
+// Some boxes in between only let through what looks like TLS 1.2, RFC 9846, E.4.
+change := (out: &mut List(u8), has_changed: &mut bool) {
+    if not has_changed { out.extend!(&[20, 3, 3, 0, 1, 1]) }
+    has_changed = True
+}
+heard(S: streams.Transport, C: time.Clock) := (
+    below: &S
+    into: &mut records.Incoming
+    limit: &Limit(C)
+) -> Result(List(u8), streams.Error) {
+    while {
+        if into.message!().map_err(streams.Protocol)? is Some(message) { return Ok(message) }
+        (kind, text) := streams.pull(below, into, () { limit.hold(below) })?
+        if kind == records.alerts { return Err(streams.Alert(alert.CloseNotify)) }
+        if kind != records.handshake { return Err(streams.Protocol(alert.UnexpectedMessage)) }
+        into.parts.extend!(&text)
+    }
+}
+// One byte for each read, a second later each time, and keeps what is written.
+Drip := (says: List(u8), at: monitor.Shared(int), wrote: monitor.Shared(List(u8))) {
+    new := (says: List(u8)) -> Drip { Drip(says, monitor.new(0), monitor.new([])) }
+    read := (&self, _most: int) -> Result(List(u8), io.Error) {
+        at := self.at.change((it) { it += 1, it - 1 })
+        Ok([self.says[at % self.says.len()]])
+    }
+    write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        self.wrote.change((it) { it.extend!(bytes) })
+        Ok(())
+    }
+    set_timeout := (&self, _read: Option(int), _write: Option(int)) -> Result((), io.Error) {
+        Ok(())
+    }
+    timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { Ok((None, None)) }
+}
+Ticks := (at: monitor.Shared(int)) {
+    now := (&self) -> int { self.steady() }
+    steady := (&self) -> int { self.at.change((it) { it += time.second, it.copy() }) }
+    sleep := (&self, _time: int) -> Result((), io.Error) { Ok(()) }
+}
+test "a record that never ends" {
+    below := Drip.new([22, 3, 1, 0x40, 0])
+    mut into := records.Incoming.new()
+    clock := Ticks(monitor.new(0))
+    limit := Limit(time.Deadline.new(&clock, 10 * time.second), None, None)
+    heard(&below, &mut into, &limit) is Err(streams.Io(error)) and error.kind == io.TimedOut
+    below.at.get() < 12
+}
+test "something behind a hello" {
+    roots := x509.Roots.from(&talks.root())?
+    own := signing.Identity.load(&talks.server_chain(), &talks.server_key())?
+    hello := (more: List(u8)) -> List(u8) {
+        dice := talks.Dice(1)
+        mut options := talks.wants(&roots, None)
+        options.groups = [exchange.X25519, exchange.P256, exchange.P384]
+        mut one := client.Client.new(&options, &dice)
+        steps.Send(_, sent) := one.next!().expect("a hello") else => panic("no hello")
+        mut whole := sent
+        whole.extend!(&more)
+        mut out: List(u8) = []
+        mut plain := records.Outgoing.new()
+        plain.write!(&mut out, records.handshake, &whole)
+        out
+    }
+    // The server asks for another group, or answers at once: either way nothing may follow yet.
+    for group in [exchange.P256, exchange.P384] {
+        mut at := talks.gives(&own, None)
+        at.groups = [group]
+        mut side := Theirs(server.Server.new(&at))
+        clock := Ticks(monitor.new(0))
+        below := Drip.new(hello([1]))
+        met := meet(&below, &mut side, &talks.Dice(2), &clock, 10_000 * time.second)
+        met is Err(streams.Protocol(alert.UnexpectedMessage))
+    }
+}

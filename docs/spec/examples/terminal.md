@@ -11,7 +11,7 @@ play := (sys: &System) -> Result((), io.Error) {
     mut keys := terminal.open(&sys.stdin, &sys.stdout, screen = True)?
     mut at := 0
     while {
-        (width, _) := keys.dimensions().or((80, 24))
+        width := sys.stdout.dimensions().map((it) { it.width }).or(80)
         sys.stdout.print("{terminal.clear}{terminal.hidden}{terminal.place(at, 0)}@", end = "")
         Some(press) := keys.key!(within = Some(time.second))? else => continue
         press.key is {

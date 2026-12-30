@@ -4,10 +4,12 @@ use std.crypto.(
     blake2
     blake3
     ecdh
+    ed25519
     hkdf
     keys
     mldsa
     mlkem
+    pem
     ristretto255
     sha2
     sha3
@@ -15,6 +17,7 @@ use std.crypto.(
     x448
     xwing
 )
+use std.hex
 use std.lists
 use std.process
 use std.strings
@@ -60,7 +63,7 @@ watched := [
     Case(
         "argon2"
         ["crypto.argon2", "crypto.keys"]
-        "key: keys.Key(32) = argon2.of(&given, &given, argon2.Cost(memory = 40, passes = 2, lanes = 1), secret = secret.copy())\n    _ = argon2.stored(&secret, &Same(given.slice(0, 16)), argon2.Cost(memory = 40, passes = 2, lanes = 1))"
+        "key: keys.Key(32) = argon2.of(&given, &given, argon2.Cost(memory = 40, passes = 2, lanes = 1), secret = &secret)\n    _ = argon2.stored(&secret, &Same(given.slice(0, 16)), argon2.Cost(memory = 40, passes = 2, lanes = 1))"
         (secret) {
             // Lanes, size, memory, passes, version and kind, and then each part behind its length.
             mut all: List(u8) = []
@@ -290,6 +293,41 @@ watched := [
         // What its chains go through has other hashes over it long before the end.
         (secret) { [secret.slice(0, 16), secret.slice(16, 32)] }
     )
+    Case(
+        "tls"
+        ["crypto.tls"]
+        "hello: List(u8) = {hex.parse("16030100c4{hello}").expect("hex")}\n    own := tls.Identity.load({identity()}).expect(\"no identity\")\n    source := Same(secret.copy())\n    clock := Still(0)\n    server := tls.Server(&own, &source, &clock)\n    out := server.accept(Script(hello))\n    if not (out is Err(tls.Protocol(_))) \{ panic(\"a hello is no Finished\") \}"
+        (secret) {
+            mine := x25519.PrivateKey.from(secret).expect("no key")
+            other := x25519.PrivateKey.from(&hex.parse(&asker).expect("hex")).expect("no key")
+            shared := other.shared(&mine.public()).expect("no secret").bytes().copy()
+            none := List.repeat(u8(0), 32)
+            empty := sha2.sha256(&[]).bytes.list()
+            early := hkdf.extract(sha2.Sha256.new, &none, &none).bytes().copy()
+            middle := hkdf.extract(sha2.Sha256.new, &shared, &labelled(&early, "derived", &empty))
+            last := hkdf.extract(
+                sha2.Sha256.new
+                &none
+                &labelled(middle.bytes(), "derived", &empty)
+            )
+            mut out := [shared.copy(), middle.bytes().copy(), last.bytes().copy()]
+            // With AES, and with ChaCha20 where the CPU has no instructions for it.
+            for suite in [u8(1), 3] {
+                mut said := hex.parse(&hello).expect("hex")
+                said.extend!(&[2, 0, 0, 86, 3, 3])
+                said.extend!(secret)
+                said.extend!(&[
+                    0, 0x13, suite, 0, 0, 46, 0, 43, 0, 2, 3, 4, 0, 51, 0, 36, 0, 29, 0, 32
+                ])
+                said.extend!(&mine.public().bytes())
+                sum := sha2.sha256(&said).bytes.list()
+                for side in ["c hs traffic", "s hs traffic"] {
+                    out.push!(labelled(middle.bytes(), side, &sum))
+                }
+            }
+            out
+        }
+    )
 ]
 // These leave something, and it has to be found.
 wrong := [
@@ -308,6 +346,53 @@ wrong := [
     )
 ]
 given := List.repeat(u8(3), 50)
+// The hello of RFC 8448, 3, with Ed25519 in place of ECDSA with SHA-1, and the key behind it.
+hello := [
+    "010000c00303cb34ecb1e78163ba1c38c6dacb196a6dffa21a8d9912ec18a2ef6283024dece70000"
+    "06130113031302010000910000000b0009000006736572766572ff01000100000a00140012001d00"
+    "17001800190100010101020103010400230000003300260024001d002099381de560e4bd43d23d8e"
+    "435a7dbafeb3c06e51c13cae4d5413691e529aaf2c002b0003020304000d0020001e040305030603"
+    "080708040805080604010501060102010402050206020202002d00020101001c00024001"
+].join("")
+asker := "49af42ba7f7994852d713ef2784bcbcaa7911de26adc5642cb634540e7ea5005"
+// A certificate of Ed25519, but for the public key and the signature.
+head := [
+    "3082011f3081d2a00302010202140f94103cd426c60b2a08fd0da4d9e42ec405c52c300506032b65"
+    "7030123110300e06035504030c076578616d706c653020170d3236313233303137343131355a180f"
+    "32313236313230363137343131355a30123110300e06035504030c076578616d706c65302a300506"
+    "032b6570032100"
+].join("")
+tail := [
+    "a338303630160603551d11040f300d820b6578616d706c652e6f7267300e0603551d0f0101ff0404"
+    "03020780300c0603551d130101ff04023000300506032b6570034100"
+].join("")
+// As two texts in the program.
+identity := () -> str {
+    (chain, key) := made(&ed25519.PrivateKey.from(&List.repeat(u8(9), 32)).expect("32 bytes"))
+    "{shown(&chain)}, {shown(&key)}"
+}
+made := (key: &ed25519.PrivateKey) -> (str, str) {
+    mut out := hex.parse(&head).expect("hex")
+    out.extend!(&key.public().bytes())
+    out.extend!(&hex.parse(&tail).expect("hex"))
+    // Neither its head of 4 bytes nor what says how it is signed.
+    out.extend!(&key.sign(&out.slice(4, out.len() - 10)).bytes())
+    mut file := hex.parse("302e020100300506032b657004220420").expect("hex")
+    file.extend!(key.bytes())
+    (pem.Block("CERTIFICATE", out).str(), pem.Block("PRIVATE KEY", file).str())
+}
+// HKDF-Expand-Label.
+labelled := (secret: &List(u8), name: &str, context: &List(u8)) -> List(u8) {
+    whole := "tls13 {name}"
+    mut info: List(u8) = [0, 32, u8(whole.len())]
+    info.extend!(&whole.bytes())
+    info.push!(u8(context.len()))
+    info.extend!(context)
+    out: keys.Key(32) = hkdf.expand(sha2.Sha256.new, secret, &info)
+    out.bytes().copy()
+}
+// As a text in the program.
+shown := (text: &str) -> str { "\"{text.replace("\n", "\\n")}\"" }
 padded := (key: &List(u8), size: int, with: u8) -> List(u8) {
     mut out := List.repeat(with, size)
     for i in 0..key.len() { out[i] = bits.xor(key[i], with) }
@@ -370,4 +455,4 @@ source := (case: &Case) -> str {
     "{uses}{program}work := (secret: &List(u8), given: &List(u8)) \{\n    {case.does}\n\}\n"
 }
 program :=
-    "use std.crypto.constant\nuse std.fs\nuse std.lists\nuse std.strings\nmain := (sys: System) -> Result \{\n    given := List.repeat(u8(3), 50)\n    kept := [\"this\", \"can\", \"be\", \"found\"].join(\" \")\n    mut first := sys.stdin.read(32)?\n    mut secret := sys.stdin.read(32)?\n    work(&first, &given)\n    spots := spots(&str.from(&sys.fs.read(\"/proc/self/maps\")?))\n    memory := sys.fs.open(\"/proc/self/mem\")?\n    // Nothing takes memory from here on but what reads it, or it would lie over what is left.\n    work(&secret, &given)\n    constant.wipe_bytes(&mut secret)\n    for (from, to) in &spots \{\n        memory.seek(from)?\n        mut at := from\n        while at < to \{\n            piece := memory.read(\{ to - at < 0x10_0000 => to - at, 0x10_0000 \})?\n            sys.stdout.write(&piece)?\n            at += piece.len()\n        \}\n    \}\n    if kept.len() == 0 \{ panic(\"\") \}\n    Ok(())\n\}\n// Where it may write, but for the stacks, which have a page in front that nobody may touch.\nspots := (maps: &str) -> List((int, int)) \{\n    mut out: List((int, int)) = []\n    mut guarded := False\n    for line in maps.lines() \{\n        parts := line.split(\" \")\n        ends := parts[0].split(\"-\")\n        if parts[1].starts_with(\"rw\") and not guarded and not line.has(\"[stack]\") \{\n            out.push!((hex(&ends[0]), hex(&ends[1])))\n        \}\n        guarded = parts[1].starts_with(\"---\")\n    \}\n    out\n\}\nhex := (digits: &str) -> int \{\n    mut out := 0\n    for one in digits.bytes() \{\n        out = out * 16 + int(one) - \{ one >= 'a' => 87, 48 \}\n    \}\n    out\n\}\nSame := (all: List(u8)) \{\n    bytes := (&self, count: int) -> List(u8) \{ self.all.slice(0, count) \}\n    seed := (&self) -> u64 \{ 0 \}\n\}\n"
+    "use std.crypto.constant\nuse std.fs\nuse std.io\nuse std.lists\nuse std.strings\nmain := (sys: System) -> Result \{\n    given := List.repeat(u8(3), 50)\n    kept := [\"this\", \"can\", \"be\", \"found\"].join(\" \")\n    mut first := sys.stdin.read(32)?\n    mut secret := sys.stdin.read(32)?\n    work(&first, &given)\n    spots := spots(&str.from(&sys.fs.read(\"/proc/self/maps\")?))\n    memory := sys.fs.open(\"/proc/self/mem\")?\n    // Nothing takes memory from here on but what reads it, or it would lie over what is left.\n    work(&secret, &given)\n    constant.wipe_bytes(&mut secret)\n    for (from, to) in &spots \{\n        memory.seek(from)?\n        mut at := from\n        while at < to \{\n            piece := memory.read(\{ to - at < 0x10_0000 => to - at, 0x10_0000 \})?\n            sys.stdout.write(&piece)?\n            at += piece.len()\n        \}\n    \}\n    if kept.len() == 0 \{ panic(\"\") \}\n    Ok(())\n\}\n// Where it may write, but for the stacks, which have a page in front that nobody may touch.\nspots := (maps: &str) -> List((int, int)) \{\n    mut out: List((int, int)) = []\n    mut guarded := False\n    for line in maps.lines() \{\n        parts := line.split(\" \")\n        ends := parts[0].split(\"-\")\n        if parts[1].starts_with(\"rw\") and not guarded and not line.has(\"[stack]\") \{\n            out.push!((hex(&ends[0]), hex(&ends[1])))\n        \}\n        guarded = parts[1].starts_with(\"---\")\n    \}\n    out\n\}\nhex := (digits: &str) -> int \{\n    mut out := 0\n    for one in digits.bytes() \{\n        out = out * 16 + int(one) - \{ one >= 'a' => 87, 48 \}\n    \}\n    out\n\}\nSame := (all: List(u8)) \{\n    bytes := (&self, count: int) -> List(u8) \{ self.all.slice(0, count) \}\n    seed := (&self) -> u64 \{ 0 \}\n\}\nStill := (at: int) \{\n    now := (&self) -> int \{ self.at \}\n    steady := (&self) -> int \{ self.at \}\n    sleep := (&self, _time: int) -> Result((), io.Error) \{ Ok(()) \}\n\}\n// Says the same whenever it is asked.\nScript := (says: List(u8)) \{\n    read := (&self, _most: int) -> Result(List(u8), io.Error) \{ Ok(self.says.copy()) \}\n    write := (&self, _bytes: &List(u8)) -> Result((), io.Error) \{ Ok(()) \}\n    set_timeout := (&self, _read: Option(int), _write: Option(int)) -> Result((), io.Error) \{ Ok(()) \}\n    timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) \{ Ok((None, None)) \}\n\}\n"

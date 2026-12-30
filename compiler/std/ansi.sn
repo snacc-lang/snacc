@@ -1,7 +1,9 @@
 use std.io
 use std.lists
 use std.paths
+use std.pointers
 use std.process
+use std.random
 use std.strings
 use std.urls.escapes
 
@@ -53,11 +55,6 @@ pub Colors := (on: bool, links: Option(Links) = None) {
             Heading => self.dim(self.underline(text))
         }
     }
-    // How much of something is done.
-    pub bar := (&self, done: int, total: int, width: int) -> str {
-        full := { total == 0 => width, done * width / total }
-        "{self.green("━".repeat(full))}{self.dim("━".repeat(width - full))}"
-    }
     // Reopen after a nested style ends.
     drawn := (&self, text: str, code: str) -> str {
         not self.on or text == "" => text
@@ -66,8 +63,6 @@ pub Colors := (on: bool, links: Option(Links) = None) {
         "{begin}{text.replace(end, "{end}{begin}")}{end}"
     }
 }
-// Empties a terminal and begins at the top. What scrolled away stays.
-pub clear := "\x1B[H\x1B[2J"
 // Text that opens a URL. A terminal that knows no links shows the text alone.
 pub link := (text: &str, url: &str) -> str { "\x1B]8;;{url}\x1B\\{text}\x1B]8;;\x1B\\" }
 // How places become links. `base` is where relative paths start, and `form` has `\{path\}`,
@@ -132,29 +127,89 @@ pub Status(W: io.Writer) := priv (to: &W, shown: bool) {
     }
 }
 // Replaces control characters; keeps newlines and tabs.
-pub sanitize := (text: str) -> str {
-    mut at := 0
-    while at < text.len() and (text.control_len(at) == 0 or text[at] is '\n' | '\t') { at += 1 }
-    at == text.len() => text
+pub sanitize := (text: &str) -> str { pointers.lend(text, (bytes) { marked(text, bytes) }) }
+marked := (text: &str, bytes: &List(u8)) -> str {
     mut out: List(u8) = []
-    at = 0
+    // How far the text is in `out`.
+    mut done := 0
+    mut at := printable(bytes, 0)
     while at < text.len() {
         size := text.control_len(at)
         if size == 0 or text[at] is '\n' | '\t' {
+            at = printable(bytes, at + 1)
+            continue
+        }
+        out.extend_slice!(bytes, done, at)
+        out.push_str!({
+            text[at] < ' ' => str.from(&[0xE2, 0x90, 0x80 + text[at]])
+            size == 1 => "␡"
+            "\xEF\xBF\xBD"
+        })
+        done = at + size
+        at = printable(bytes, done)
+    }
+    done == 0 and out.len() == 0 => text.copy()
+    out.extend_slice!(bytes, done, bytes.len())
+    str.from(&out)
+}
+// The first byte from `from` on that is no printable ASCII, newline or tab, or the end.
+printable := (bytes: &List(u8), from: int) -> int {
+    mut at := from
+    // Not in lanes where the next one is something else already.
+    at >= bytes.len() or not is_printable(bytes[at]) => at
+    while at + 32 <= bytes.len() {
+        block: Simd(u8, 32) = Simd.load(bytes, at)
+        fine := (block -% Simd.splat(' ')).lt(Simd.splat(95))
+            .or(block.eq(Simd.splat('\n')))
+            .or(block.eq(Simd.splat('\t')))
+        if fine.not().first() is Some(i) { return at + i }
+        at += 32
+    }
+    while at < bytes.len() and is_printable(bytes[at]) { at += 1 }
+    at
+}
+is_printable := (c: u8) -> bool { (c >= ' ' and c < 0x7F) or c == '\n' or c == '\t' }
+// The text without its escape sequences, which say colors, links and where to go on. What else
+// commands a terminal stays: that is for `sanitize`.
+pub strip := (text: &str) -> str {
+    mut out: List(u8) = []
+    mut at := 0
+    while at < text.len() {
+        if text[at] != 0x1B {
             out.push!(text[at])
             at += 1
-        } else {
-            out.extend!(
-                &{
-                    text[at] < ' ' => str.from(&[0xE2, 0x90, 0x80 + text[at]])
-                    size == 1 => "␡"
-                    "\xEF\xBF\xBD"
-                }.bytes()
-            )
-            at += size
+            continue
         }
+        at = escape_end(text, at + 1)
     }
     str.from(&out)
+}
+// Behind the sequence that goes on at `at`, after its escape. ECMA-48.
+escape_end := (text: &str, at: int) -> int {
+    Some(kind) := text.get(at) else => at
+    kind is {
+        // CSI: parameters and intermediates, then the last byte.
+        '[' => {
+            mut end := at + 1
+            while text.get(end) is Some(c) and c >= 0x20 and c < 0x40 { end += 1 }
+            text.get(end) is Some(c) and c >= 0x40 and c < 0x7F => end + 1
+            end
+        }
+        // OSC, DCS, SOS, PM and APC go up to BEL or ESC and a backslash.
+        ']' | 'P' | 'X' | '^' | '_' => {
+            mut end := at + 1
+            while text.get(end) is Some(c) and c != 0x07 and c != 0x1B { end += 1 }
+            text.get(end) == Some(0x07) => end + 1
+            text.get(end) == Some(0x1B) and text.get(end + 1) == Some('\\') => end + 2
+            end
+        }
+        _ => {
+            mut end := at
+            while text.get(end) is Some(c) and c >= 0x20 and c < 0x30 { end += 1 }
+            text.get(end) is Some(c) and c >= 0x30 and c < 0x7F => end + 1
+            end
+        }
+    }
 }
 pub When := Auto | Always | Never
 // Honors NO_COLOR and FORCE_COLOR.
@@ -174,6 +229,46 @@ test "what a terminal would obey is a mark" {
     // C1 as UTF-8, and what turns the direction of the text.
     sanitize("\xC2\x9B1m \xE2\x80\xAEx") == "\xEF\xBF\xBD1m \xEF\xBF\xBDx"
 }
+test "escape sequences are taken out" {
+    on := Colors(True)
+    strip(on.bold(on.red("a"))) == "a"
+    strip(link("here", "https://a.example")) == "here"
+    strip("a\x1B]0;title\x07b\x1B(Bc\x1B7d\x1B[2;5H\x1B[?25le") == "abcde"
+    // Cut off, broken or alone.
+    strip("a\x1B") == "a" and strip("a\x1B[31") == "a" and strip("a\x1B]8;;x") == "a"
+    strip("a\x1B[1\nb") == "a\nb" and strip("\x1B\x1B[mx") == "x" and strip("é\x07") == "é\x07"
+}
+test "what is skipped in lanes is what a look at each byte skips" {
+    some := ['a', ' ', '~', '\n', '\t', '\r', 0x1B, 0x7F, 0xC2, 0x9B, 0xE2, 0x80, 0xAE, 0]
+    mut dice := random.Rng.new(7)
+    for _ in 0..2000 {
+        mut bytes: List(u8) = []
+        for _ in 0..dice.below!(100) {
+            bytes.push!({ dice.below!(10) == 0 => some[dice.below!(some.len())], 'x' })
+        }
+        text := str.from(&bytes)
+        sanitize(text) == slow(text)
+    }
+}
+slow := (text: &str) -> str {
+    mut out: List(u8) = []
+    mut at := 0
+    while at < text.len() {
+        size := text.control_len(at)
+        if size == 0 or text[at] is '\n' | '\t' {
+            out.push!(text[at])
+            at += 1
+            continue
+        }
+        out.push_str!({
+            text[at] < ' ' => str.from(&[0xE2, 0x90, 0x80 + text[at]])
+            size == 1 => "␡"
+            "\xEF\xBF\xBD"
+        })
+        at += size
+    }
+    str.from(&out)
+}
 test "colors" {
     off := Colors(False)
     on := Colors(True)
@@ -183,7 +278,6 @@ test "colors" {
     [on.green("a"), on.yellow("a"), on.blue("a"), on.cyan("a")]
         == ["\x1B[32ma\x1B[39m", "\x1B[33ma\x1B[39m", "\x1B[34ma\x1B[39m", "\x1B[36ma\x1B[39m"]
     on.bold("") == ""
-    on.bar(1, 2, 4) == "{on.green("━━")}{on.dim("━━")}" and off.bar(0, 0, 2) == "━━"
     on.bold("{on.dim("a")}b") == "\x1B[1m\x1B[2ma\x1B[22m\x1B[1mb\x1B[22m"
 }
 test "places are links" {

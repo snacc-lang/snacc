@@ -1,0 +1,261 @@
+pub(std.crypto)
+
+use std.crypto.secrets
+use std.crypto.sha.hash
+use std.crypto.tls.alert
+use std.crypto.tls.client
+use std.crypto.tls.exchange
+use std.crypto.tls.extensions
+use std.crypto.tls.handshake
+use std.crypto.tls.messages
+use std.crypto.tls.older
+use std.crypto.tls.records
+use std.crypto.tls.signing
+use std.crypto.tls.steps
+use std.crypto.tls.streams
+use std.crypto.tls.suites
+use std.crypto.tls.talks
+use std.crypto.tls.wire
+use std.crypto.x509
+use std.io
+use std.lists
+use std.tasks.monitor
+
+// The other side of a handshake of TLS 1.2, for tests only: `Server` never takes less than 1.3.
+
+// How it says what it says. `extra` stands in its hello, and `flips` is the byte that somebody in
+// between changes.
+Manner := (
+    extra: List(extensions.Extension)
+    random: List(u8)
+    session: bool
+    // The types of keys that it asks for a certificate of, or none.
+    asks: List(u8)
+    flips: int
+) {
+    usual := () -> Manner {
+        extra := [
+            extensions.Extension(extensions.master_secret, [])
+            extensions.Extension(extensions.renegotiation, [0])
+        ]
+        Manner(extra, List.repeat(9, 32), False, [], -1)
+    }
+}
+// What the server said, and what it seals with from then on.
+// `shown` says whether the client sent a certificate.
+Said := (messages: List(List(u8)), traffic: suites.Traffic, shown: bool) {
+    // For another stream, from the first record on.
+    again := (&self) -> suites.Traffic {
+        it := &self.traffic
+        key := secrets.Bytes(it.key.list.copy())
+        suites.Traffic.older(it.suite, key, &it.mask.slice(0, suites.salt(&it.suite)))
+    }
+    len := (&self) -> int { self.messages.map((one) { one.len() }).sum() }
+}
+talk := (
+    options: &client.Options
+    own: &signing.Identity
+    manner: &Manner
+) -> Result(Said, steps.Fault) {
+    mut one := client.Client.new(options, &talks.Dice(1))
+    steps.Send(_, sent) := one.next!().expect("a hello") else => panic("no hello")
+    hello := messages.ClientHello.read(&sent).map_err(steps.Protocol)?
+    mut said := sent.copy()
+    mut passed := 0
+    mut out: List(List(u8)) = []
+    // Says one message, and gives what the client then does.
+    session := { manner.session => hello.session.copy(), [] }
+    answer := messages.ServerHello(manner.random.copy(), session, 0xC02B, manner.extra.copy())
+    mut key: List(u8) = [3, 0, 0x1D]
+    half := exchange.Private.random(&exchange.X25519, &talks.Dice(7))
+    wire.block(&mut key, &half.share(), 1)
+    mut proof := hello.random.copy()
+    proof.extend!(&manner.random)
+    proof.extend!(&key)
+    scheme := own.key()
+        .choose(&extensions.numbers(&hello.find(extensions.schemes).expect("schemes"), 2).expect(
+            "schemes"
+        ))
+        .expect("a way to sign")
+    wire.put(&mut key, scheme, 2)
+    wire.block(&mut key, &own.key().sign(scheme, &proof, &talks.Dice(8)), 2)
+    mut all := [
+        answer.write()
+        older.listed(&own.sent())
+        messages.framed(12, &key)
+    ]
+    if manner.asks.len() > 0 {
+        mut content: List(u8) = []
+        wire.block(&mut content, &manner.asks, 1)
+        content.extend!(&[0, 2, 8, 7, 0, 0])
+        all.push!(messages.framed(messages.request, &content))
+    }
+    all.push!(messages.framed(14, &[]))
+    for message in &all {
+        mut changed := message.copy()
+        here := manner.flips - passed
+        if here >= 0 and here < changed.len() { changed[here] = bits.xor(changed[here], 1) }
+        passed += changed.len()
+        said.extend!(&changed)
+        out.push!(changed.copy())
+        one.take!(&changed, &talks.Dice(1))?
+    }
+    kind := hash.Sha256
+    mut main := secrets.Bytes([])
+    mut traffic: Option(suites.Traffic) = None
+    mut shown := False
+    while one.next!() is Some(step) {
+        {
+            step
+        } is {
+            steps.Send(_, message) => {
+                if message[0] == 16 {
+                    said.extend!(&message)
+                    agreed := half.agree(&message.slice(5, message.len())).expect("a key")
+                    sum := kind.of(&said)
+                    main = older.stretched(kind, &agreed, "extended master secret", &sum, 48)
+                } else if message[0] == 20 {
+                    wanted := older.stretched(kind, &main, "client finished", &kind.of(&said), 12)
+                    if message.slice(4, 16) != wanted.list {
+                        return steps.broken(alert.DecryptError)
+                    }
+                    said.extend!(&message)
+                } else {
+                    // An empty list of certificates is 7 bytes.
+                    if message[0] == 11 { shown = message.len() > 7 }
+                    said.extend!(&message)
+                }
+            }
+            steps.Opens(it) => traffic = Some(it)
+            _ => { }
+        }
+    }
+    last := older.stretched(kind, &main, "server finished", &kind.of(&said), 12)
+    mut end := messages.framed(messages.finished, &last.list)
+    here := manner.flips - passed
+    if here >= 0 and here < end.len() { end[here] = bits.xor(end[here], 1) }
+    one.take!(&end, &talks.Dice(1))?
+    if not (one.next!() is Some(steps.Done)) { panic("not done") }
+    out.push!(end)
+    Ok(Said(out, traffic.expect("a key"), shown))
+}
+wants := (roots: &x509.Roots, user: Option(&signing.Identity)) -> client.Options {
+    mut out := talks.wants(roots, user)
+    out.oldest = suites.V12
+    out
+}
+refuses := (manner: &Manner, why: alert.Alert) -> bool {
+    roots := x509.Roots.from(&talks.root()).expect("roots")
+    own := signing.Identity.load(&talks.server_chain(), &talks.server_key()).expect("identity")
+    talk(&wants(&roots, None), &own, manner) is Err(steps.Protocol(found))
+        and found.code() == why.code()
+}
+test "a server of TLS 1.2" {
+    roots := x509.Roots.from(&talks.root())?
+    own := signing.Identity.load(&talks.server_chain(), &talks.server_key())?
+    user := signing.Identity.load(&talks.client_chain(), &talks.client_key())?
+    mut manner := Manner.usual()
+    all := talk(&wants(&roots, None), &own, &manner)?.len()
+    manner.asks = [64]
+    not talk(&wants(&roots, None), &own, &manner)?.shown
+    talk(&wants(&roots, Some(&user)), &own, &manner)?.shown
+    // Only keys of RSA, which this one is not.
+    manner.asks = [1]
+    not talk(&wants(&roots, Some(&user)), &own, &manner)?.shown
+    // Only for those who ask for it.
+    talk(&talks.wants(&roots, None), &own, &manner) is Err(steps.Protocol(alert.ProtocolVersion))
+    mut other := wants(&roots, None)
+    other.name = "other.example"
+    talk(&other, &own, &manner) is Err(steps.Certificate(x509.WrongName))
+    // Whatever is changed on the way, it comes to nothing.
+    manner = Manner.usual()
+    for i in 0..all {
+        manner.flips = i
+        if talk(&wants(&roots, None), &own, &manner) is Ok(_) { panic("byte {i}") }
+    }
+}
+test "what a server of TLS 1.2 may not say" {
+    mut manner := Manner.usual()
+    // It knows TLS 1.3, and somebody took that away.
+    for i in 0..2 {
+        manner.random = List.repeat(9, 24)
+        manner.random.extend!(&"DOWNGRD".bytes())
+        manner.random.push!(u8(i))
+        refuses(&manner, alert.IllegalParameter)
+    }
+    manner = Manner.usual()
+    manner.session = True
+    refuses(&manner, alert.IllegalParameter)
+    manner = Manner.usual()
+    _ = manner.extra.remove!(0)
+    refuses(&manner, alert.HandshakeFailure)
+    manner = Manner.usual()
+    manner.extra[1].content = [1, 7]
+    refuses(&manner, alert.HandshakeFailure)
+    manner = Manner.usual()
+    _ = manner.extra.remove!(1)
+    refuses(&manner, alert.HandshakeFailure)
+    // Tickets were not asked for.
+    manner = Manner.usual()
+    manner.extra.push!(extensions.Extension(35, []))
+    refuses(&manner, alert.UnsupportedExtension)
+}
+// Says what it was given, and hears nothing.
+Tape := (says: monitor.Shared(List(u8)), wrote: monitor.Shared(List(u8))) {
+    read := (&self, _most: int) -> Result(List(u8), io.Error) {
+        Ok(self.says.change((it) { replace(it, []) }))
+    }
+    write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        self.wrote.change((it) { it.extend!(bytes) })
+        Ok(())
+    }
+    set_timeout := (&self, _read: Option(int), _write: Option(int)) -> Result((), io.Error) {
+        Ok(())
+    }
+    timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { Ok((None, None)) }
+}
+Still := (at: int) {
+    now := (&self) -> int { self.at }
+    steady := (&self) -> int { self.at }
+    sleep := (&self, _time: int) -> Result((), io.Error) { Ok(()) }
+}
+// The dice fall the same way each time, so what was said once fits a second time.
+play := (
+    options: &client.Options
+    said: &Said
+    changes: bool
+    after: &List((int, List(u8)))
+) -> Result(streams.Stream(Tape), streams.Error) {
+    mut out: List(u8) = []
+    mut plain := records.Outgoing.new()
+    last := said.messages.len() - 1
+    // Some send a warning about the name first.
+    plain.write!(&mut out, records.alerts, &[1, 112])
+    for i in 0..last { plain.write!(&mut out, records.handshake, &said.messages[i]) }
+    if changes { out.extend!(&[20, 3, 3, 0, 1, 1]), plain.traffic = Some(said.again()) }
+    plain.write!(&mut out, records.handshake, &said.messages[last])
+    for (kind, bytes) in after { plain.write!(&mut out, kind, bytes) }
+    below := Tape(monitor.new(out), monitor.new([]))
+    dice := talks.Dice(1)
+    mut side := handshake.Ours(client.Client.new(options, &dice))
+    both := handshake.meet(&below, &mut side, &dice, &Still(0), 1)?
+    Ok(streams.over(below, both, side.known(0)))
+}
+test "a stream of TLS 1.2" {
+    roots := x509.Roots.from(&talks.root())?
+    own := signing.Identity.load(&talks.server_chain(), &talks.server_key())?
+    options := wants(&roots, None)
+    said := talk(&options, &own, &Manner.usual())?
+    warning := (records.alerts, [u8(1), 90])
+    end := (records.alerts, [u8(1), 0])
+    stream := play(&options, &said, True, &[(records.data, [1, 2]), warning, end])?
+    stream.version() is suites.V12
+    stream.read(9)? == [1, 2]
+    stream.read(9)? == []
+    stream.protocol() is None and stream.peer().len() > 0
+    // One that asks for a second handshake gets none.
+    again := play(&options, &said, True, &[(records.handshake, [0, 0, 0, 0])])?
+    again.read(9) is Err(error) and error.kind == io.Corrupt
+    // The last message without a key.
+    play(&options, &said, False, &[]) is Err(streams.Protocol(alert.UnexpectedMessage))
+}

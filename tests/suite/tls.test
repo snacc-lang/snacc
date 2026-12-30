@@ -1,0 +1,183 @@
+TLS over sockets, with a certificate that signed itself and is trusted.
+
+=== both sides talk, and an end is an end
+use std.crypto.ed25519
+use std.crypto.pem
+use std.crypto.tls
+use std.crypto.x25519
+use std.crypto.x509
+use std.hex
+use std.io
+use std.lists
+use std.net
+use std.strings
+use std.tasks
+use std.time
+// A certificate of Ed25519, but for the public key and the signature.
+head := [
+    "3082011f3081d2a00302010202140f94103cd426c60b2a08fd0da4d9e42ec405c52c300506032b65"
+    "7030123110300e06035504030c076578616d706c653020170d3236313233303137343131355a180f"
+    "32313236313230363137343131355a30123110300e06035504030c076578616d706c65302a300506"
+    "032b6570032100"
+].join("")
+tail := [
+    "a338303630160603551d11040f300d820b6578616d706c652e6f7267300e0603551d0f0101ff0404"
+    "03020780300c0603551d130101ff04023000300506032b6570034100"
+].join("")
+made := (key: &ed25519.PrivateKey) -> (str, str) {
+    mut out := hex.parse(&head).expect("hex")
+    out.extend!(&key.public().bytes())
+    out.extend!(&hex.parse(&tail).expect("hex"))
+    // Neither its head of 4 bytes nor what says how it is signed.
+    out.extend!(&key.sign(&out.slice(4, out.len() - 10)).bytes())
+    mut file := hex.parse("302e020100300506032b657004220420").expect("hex")
+    file.extend!(key.bytes())
+    (pem.Block("CERTIFICATE", out).str(), pem.Block("PRIVATE KEY", file).str())
+}
+main := (sys: System) -> Result(()) {
+    (chain, secret) := made(&ed25519.PrivateKey.random(&sys.random))
+    own := tls.Identity.load(&chain, &secret).expect("identity")
+    roots := x509.Roots.from(&chain).expect("roots")
+    listener := sys.net.listen(0)?
+    port := listener.port()?
+    ways := ["whole", "cut", "a wrong name", "silent", "garbage", "again", "hidden"]
+    key := tls.EchKey.new(x25519.PrivateKey.random(&sys.random), "public.example")
+    config := key.config()
+    hidden := [key]
+    heard := sys.tasks.shared("")
+    sides := [0, 1]
+    for lines in sys.tasks.over(&sides, 2, (side) {
+        mut out: List(str) = []
+        for way in &ways {
+            text := {
+                side == 0 => answer(&sys, &listener, &own, &roots, way, &heard, &hidden)
+                ask(&sys, port, &own, &roots, way, &heard, &config)
+            }
+            out.push!({ text is { Ok(it) => it, Err(why) => "{why}" } })
+        }
+        // What the client has heard is what counts.
+        { side == 1 => out, [] }
+    }) {
+        for one in lines { sys.stdout.print("{one}") }
+    }
+    Ok(())
+}
+// Lends a stream, which can still be used below what goes over it.
+Lent := (to: &net.Stream) {
+    read := (&self, most: int) -> Result(List(u8), io.Error) { self.to.read(most) }
+    write := (&self, bytes: &List(u8)) -> Result((), io.Error) { self.to.write(bytes) }
+    set_timeout := (&self, read: Option(int), write: Option(int)) -> Result((), io.Error) {
+        self.to.set_timeout(read, write)
+    }
+    timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { self.to.timeouts() }
+}
+answer := (
+    sys: &System
+    listener: &net.Listener
+    own: &tls.Identity
+    roots: &x509.Roots
+    way: &str
+    heard: &tasks.Shared(str)
+    hidden: &List(tls.EchKey)
+) -> Result(str) {
+    server := tls.Server(own, &sys.random, &sys.clock, protocols = ["b"], clients = Some(roots), ech = Some(hidden))
+    stream := server.accept(listener.accept()?)?
+    stream.set_timeout(read = Some(10 * time.second))?
+    if way == "garbage" {
+        // The other side reads nothing of this, so the write waits until it goes away.
+        much := List.repeat(u8(7), 0x400_0000)
+        both := [0, 1]
+        for _ in sys.tasks.over(&both, 2, (one) {
+            if one == 0 {
+                _ = stream.write(&much)
+            } else {
+                why := stream.read(1) is { Ok(it) => "{it}", Err(why) => "{why.kind}" }
+                heard.change_with(why, (it, text) { it = text })
+            }
+        }) { }
+        return Ok("")
+    }
+    if way == "again" {
+        // The same server takes both connections, since only it can read its tickets.
+        stream.write(&"{stream.is_resumed()}".bytes())?
+        stream.shutdown()?
+        second := server.accept(listener.accept()?)?
+        second.write(&"{second.is_resumed()} {second.peer()[0].names()}".bytes())?
+        second.shutdown()?
+        _ = second.read(1)
+        return Ok("")
+    }
+    text := io.read_str(&stream)?
+    stream.write(&"{text} {stream.peer()[0].names()}".bytes())?
+    if way == "silent" {
+        // The client has a timeout of its own from before the handshake, and must not wait longer.
+        _ = stream.read(1)
+        return Ok("")
+    }
+    // Whoever goes without a word may have been cut off.
+    if way != "cut" { stream.shutdown()? }
+    Ok("")
+}
+ask := (
+    sys: &System
+    port: int
+    own: &tls.Identity
+    roots: &x509.Roots
+    way: &str
+    heard: &tasks.Shared(str)
+    config: &List(u8)
+) -> Result(str) {
+    client := tls.Client(
+        roots
+        &sys.random
+        &sys.clock
+        protocols = ["a", "b"]
+        identity = Some(own)
+    )
+    name := { way == "a wrong name" => "example.com", "example.org" }
+    below := sys.net.host("127.0.0.1", port).connect()?
+    if way == "silent" { below.set_timeout(read = Some(100 * time.millisecond))? }
+    if way == "garbage" {
+        _ = client.connect(Lent(&below), name)?
+        sys.clock.sleep(100 * time.millisecond)?
+        // A record that nobody sealed.
+        mut wrong: List(u8) = [23, 3, 3, 0, 17]
+        wrong.extend!(&List.repeat(1, 17))
+        below.write(&wrong)?
+        why := heard.when((it) { it != "" }, (it) { it.copy() }, timeout = Some(5 * time.second))
+        return Ok("a reader beside a writer that waits: {why}")
+    }
+    if way == "again" {
+        first := client.connect(below, name)?
+        one := io.read_str(&first)?
+        ticket := first.ticket()
+        first.shutdown()?
+        next := sys.net.host("127.0.0.1", port).connect()?
+        second := client.connect(next, name, ticket = ticket)?
+        two := io.read_str(&second)?
+        return Ok("{one}, then {two}, {second.is_resumed()}, and once: {first.ticket() is None}")
+    }
+    if way == "hidden" {
+        stream := client.connect(below, name, ech = &config)?
+        stream.shutdown()?
+        return Ok("{io.read_str(&stream)?}, hidden: {stream.is_hidden()}")
+    }
+    before := below.timeouts()?
+    stream := client.connect(below, name)?
+    kept := stream.timeouts()? == before
+    if way == "silent" { return Ok("{stream.read(1)}, kept: {kept}") }
+    stream.set_timeout(read = Some(10 * time.second))?
+    stream.write(&"hello".bytes())?
+    stream.shutdown()?
+    text := str.from(&stream.read(100)?)
+    rest := stream.read(100) is { Ok(it) => "{it}", Err(why) => "{why}" }
+    Ok("{stream.protocol()} {text}, {rest}")
+}
+prints
+Some("b") hello ["example.org"], []
+Some("b") hello ["example.org"], example.org: changed or cut on the way
+the certificate of the other side: the certificate is for another name
+Err(example.org: timed out), kept: True
+a reader beside a writer that waits: Ok("changed or cut on the way")
+False, then True ["example.org"], True, and once: True
+ ["example.org"], hidden: True

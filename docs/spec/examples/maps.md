@@ -20,7 +20,7 @@ test "keys and values" {
 }
 test "count words" {
     mut counts: maps.Map(str, int) = maps.Map.new()
-    for word in "a b a".words() { counts.update!(word, 0, (n) { n + 1 }) }
+    for word in "a b a".words() { counts.entry!(word, 0) += 1 }
     counts.keys() == ["a", "b"]
     counts.values() == [2, 1]
     counts.entries() == [("a", 2), ("b", 1)]
@@ -39,7 +39,7 @@ test "whole maps" {
 test "sets" {
     mut seen: maps.Set(str) = maps.Set.new()
     seen.push!("a")
-    seen.push!("a")
+    not seen.push!("a")
     seen.len() == 1
     seen.intern!("b") == 1
     seen.intern!("a") == 0

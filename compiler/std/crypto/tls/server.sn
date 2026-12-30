@@ -1,0 +1,452 @@
+pub(std.crypto)
+
+use std.crypto.constant
+use std.crypto.secrets
+use std.crypto.sha.hash
+use std.crypto.tls.alert
+use std.crypto.tls.cover
+use std.crypto.tls.ech
+use std.crypto.tls.exchange
+use std.crypto.tls.extensions
+use std.crypto.tls.messages
+use std.crypto.tls.proofs
+use std.crypto.tls.schedule
+use std.crypto.tls.signing
+use std.crypto.tls.steps
+use std.crypto.tls.suites
+use std.crypto.tls.tickets
+use std.crypto.tls.transcript
+use std.crypto.x509
+use std.date
+use std.lists
+use std.numbers
+use std.random
+
+// The side of the server in a handshake of TLS 1.3, RFC 9846, 4.
+
+pub Options := (
+    identity: &signing.Identity
+    at: date.Date
+    // The first one that the client has as well is taken.
+    protocols: List(List(u8))
+    // Whom clients have to be signed by. Nobody is asked when it is None.
+    clients: Option(&x509.Roots)
+    groups: List(exchange.Group)
+    suites: List(suites.Suite)
+    transport: Option(List(u8))
+    // For tickets. There are none without.
+    keys: Option(&tickets.Keys)
+    // To read hellos that hide their name.
+    ech: Option(&List(ech.Key))
+) {
+    now := (&self) -> int { self.at.unix().expect("a date of a clock") }
+}
+Stage := Hello | Certificate | Verify | Finished | Done
+
+pub Server := (
+    options: &Options
+    stage: Stage
+    // The hello that was answered with a retry, and the group that it asked for.
+    first: Option((messages.ClientHello, int))
+    opener: Option(ech.Opener)
+    // Whether the client has to hear of our keys, since it used none of them.
+    tells: bool
+    // Whether the last hello said that data comes with it, until somebody asked.
+    early: Option(bool)
+    transcript: transcript.Transcript
+    suite: Option(suites.Suite)
+    // Of the client, for its Finished and for its data.
+    other: secrets.Bytes
+    data: secrets.Bytes
+    // For the ticket at the end. `began` is when certificates were shown.
+    schedule: Option(schedule.Schedule)
+    began: int
+    takes: bool
+    is_resumed: bool
+    chain: List(x509.Certificate)
+    // The name that the client asked for.
+    name: Option(str)
+    protocol: Option(List(u8))
+    transport: Option(List(u8))
+    steps: List(steps.Step)
+) {
+    pub new := (options: &Options) -> Server {
+        none := secrets.Bytes([])
+        sum := transcript.Transcript.new()
+        Server(
+            options
+            Hello
+            None
+            None
+            False
+            None
+            sum
+            None
+            none
+            secrets.Bytes([])
+            None
+            options.now()
+            False
+            False
+            []
+            None
+            None
+            None
+            []
+        )
+    }
+    pub next! := (&mut self) -> Option(steps.Step) {
+        self.steps.len() == 0 => None
+        Some(self.steps.remove!(0))
+    }
+    // The next whole message of the client. What is to be done then is in `steps`.
+    pub take! := (
+        &mut self
+        message: &List(u8)
+        source: &random.Source
+    ) -> Result((), steps.Fault) {
+        kind := messages.kind(message).map_err(steps.Protocol)?
+        self.stage is {
+            Hello and kind == messages.client_hello => {
+                self.greeted!(message, source).map_err(steps.Protocol)
+            }
+            Certificate and kind == messages.certificate => {
+                self.shown!(message)?
+                self.stage = Verify
+                Ok(())
+            }
+            Verify and kind == messages.verify => {
+                self.verified!(message).map_err(steps.Protocol)?
+                self.stage = Finished
+                Ok(())
+            }
+            Finished and kind == messages.finished => {
+                self.finished!(message, source).map_err(steps.Protocol)?
+                self.stage = Done
+                Ok(())
+            }
+            _ => steps.broken(alert.UnexpectedMessage)
+        }
+    }
+    greeted! := (
+        &mut self
+        sent: &List(u8)
+        source: &random.Source
+    ) -> Result((), alert.Alert) {
+        hello := self.opened!(messages.ClientHello.read(sent)?)?
+        message := { self.opener is Some(_) => hello.write(), sent.copy() }
+        self.early = Some(hello.find(extensions.early) is Some(_))
+        // One without this extension is of TLS 1.2 or older.
+        content := hello.find(extensions.versions).ok_or(alert.ProtocolVersion)?
+        not extensions.numbers(&content, 1)?.has(0x304) => Err(alert.ProtocolVersion)
+        hello.compression != [0] => Err(alert.IllegalParameter)
+        suite := self.options.suites.filter((one) { hello.suites.has(one.code()) })
+        chosen: suites.Suite = suite.first().ok_or(alert.HandshakeFailure)?
+        kind := chosen.digest()
+        offered := extensions.numbers(&needed(&hello, extensions.groups)?, 2)?
+        shares := extensions.shares(&needed(&hello, extensions.key_share)?)?
+        for one in &shares {
+            if not offered.has(one.group) { return Err(alert.IllegalParameter) }
+        }
+        group := choose(&self.options.groups, &offered, &shares).ok_or(alert.HandshakeFailure)?
+        if self.first is Some((before, asked)) {
+            // By now it knows that nobody can read it.
+            if hello.find(extensions.early) is Some(_) { return Err(alert.IllegalParameter) }
+            same := same(before, &hello) and shares.len() == 1 and shares[0].group == asked
+            if not same { return Err(alert.IllegalParameter) }
+        } else {
+            self.transcript.begin!(&kind)
+        }
+        self.suite = Some(chosen)
+        before := self.transcript.copy()
+        self.transcript.push!(&message)
+        fitting := shares.filter((one) { one.group == group.code() })
+        Some(share) := fitting.first() else => {
+            self.retry!(hello, &group, chosen)
+            return Ok(())
+        }
+        (half, secret) := exchange.answer(&group, &share.key, source)?
+        mut rest := self.agree!(&hello)?
+        session := self.resume!(&hello, &message, &before, kind)?
+        mut told := [
+            extensions.of_number(extensions.versions, 0x304)
+            extensions.of_share(&extensions.Share(group.code(), half))
+        ]
+        if session is Some(Found(_, place)) {
+            // It was named the first time, RFC 6066, 3.
+            rest = rest.filter((one) { one.kind != extensions.server_name })
+            told.push!(extensions.of_number(extensions.shared_key, place))
+        }
+        mut answer := messages.ServerHello(
+            source.bytes(32)
+            hello.session.copy()
+            chosen.code()
+            told
+        )
+        if self.opener is Some(_) {
+            answer.random = cover.blank(&answer.random)
+            mut sum := self.transcript.copy()
+            sum.push!(&answer.write())
+            shown := ech.confirmed(kind, &hello.random, &sum.finish(), False)
+            answer.random = answer.random.slice(0, 24)
+            answer.random.extend!(&shown)
+        }
+        self.send!(steps.Plain, answer.write())
+        mut all := schedule.Schedule.new(
+            kind
+            {
+                session is Some(Found(it, _)) => Some(&it.secret)
+                None
+            }
+        )
+        all.next!(&Some(secret))
+        sum := self.transcript.finish()
+        self.other = all.derive("c hs traffic", &sum)
+        own := all.derive("s hs traffic", &sum)
+        self.steps.push!(steps.Writes(steps.Handshake, chosen, secrets.Bytes(own.list.copy())))
+        self.steps.push!(
+            steps.Reads(steps.Handshake, chosen, secrets.Bytes(self.other.list.copy()))
+        )
+        self.send!(steps.Handshake, messages.write_encrypted(&rest))
+        if session is None { self.identify!(&hello, source)? }
+        last := schedule.finished(kind, &own, &self.transcript.finish())
+        self.send!(steps.Handshake, messages.framed(messages.finished, &last))
+        all.next!(&None)
+        after := self.transcript.finish()
+        self.data = all.derive("c ap traffic", &after)
+        self.steps.push!(
+            steps.Writes(steps.Data, chosen, all.derive("s ap traffic", &after))
+        )
+        self.schedule = Some(all)
+        self.stage = { self.is_resumed or self.options.clients is None => Finished, Certificate }
+        Ok(())
+    }
+    // The first ticket that we made and that still holds, with its place. Whoever shows it has to
+    // know its secret. One that does not fit is no reason to refuse.
+    resume! := (
+        &mut self
+        hello: &messages.ClientHello
+        message: &List(u8)
+        before: &transcript.Transcript
+        kind: hash.Hash
+    ) -> Result(Option(Found), alert.Alert) {
+        modes := hello.find(extensions.key_modes) is {
+            Some(content) => extensions.numbers(&content, 1, 1)?
+            None => []
+        }
+        self.takes = modes.has(1)
+        Some(content) := hello.find(extensions.shared_key) else => return Ok(None)
+        modes.len() == 0 => Err(alert.MissingExtension)
+        offer := extensions.Offer.read(&content)?
+        Some(keys) := self.options.keys else => return Ok(None)
+        not self.takes => Ok(None)
+        for i in 0..numbers.min(offer.tickets.len(), tries) {
+            Some(session) := keys.open(&offer.tickets[i].ticket, self.options.now()) else =>
+                continue
+            if session.kind != kind or session.name != self.name { continue }
+            // Before all that takes longer.
+            mut sum := before.copy()
+            sum.push!(&message.slice(0, message.len() - offer.tail()))
+            own := tickets.checksum(kind, &session.secret, &sum.finish())
+            if not constant.equal_bytes(&own, &offer.binders[i]).reveal() {
+                return Err(alert.DecryptError)
+            }
+            Ok(chain) := proofs.chain(&session.chain) else => continue
+            fits := self.options.clients is {
+                Some(roots) => roots.verify_client(&chain, &self.options.at) is Ok(_)
+                None => chain.len() == 0
+            }
+            if not fits { continue }
+            self.began = session.began
+            self.is_resumed = True
+            self.chain = chain
+            return Ok(Some(Found(session, i)))
+        }
+        Ok(None)
+    }
+    // The hello that counts: the one inside, when it was sealed with one of our keys.
+    opened! := (
+        &mut self
+        hello: messages.ClientHello
+    ) -> Result(messages.ClientHello, alert.Alert) {
+        &mut self.opener is Some(it) => it.again!(&hello)
+        Some(content) := hello.find(extensions.hello) else => return Ok(hello)
+        // Nobody sends the mark of an inner one in the open.
+        one := ech.Sealed.read(&content)?.ok_or(alert.IllegalParameter)?
+        self.first is Some(_) => Ok(hello)
+        Some(keys) := self.options.ech else => return Ok(hello)
+        ech.Opener.new(keys, &hello, &one)? is {
+            Some((opener, inner)) => {
+                self.opener = Some(opener)
+                Ok(inner)
+            }
+            None => {
+                self.tells = keys.len() > 0
+                Ok(hello)
+            }
+        }
+    }
+    // Asks for a hello with a key of this group. It has to be the same otherwise.
+    retry! := (
+        &mut self
+        hello: messages.ClientHello
+        group: &exchange.Group
+        suite: suites.Suite
+    ) {
+        mut answer := messages.ServerHello(
+            messages.retrying()
+            hello.session.copy()
+            suite.code()
+            [
+                extensions.of_number(extensions.versions, 0x304)
+                extensions.of_number(extensions.key_share, group.code())
+            ]
+        )
+        kind := suite.digest()
+        self.transcript.fold!(&kind)
+        if self.opener is Some(_) {
+            place := answer.extensions.len()
+            answer.extensions.push!(extensions.Extension(extensions.hello, List.repeat(0, 8)))
+            mut sum := self.transcript.copy()
+            sum.push!(&answer.write())
+            shown := ech.confirmed(kind, &hello.random, &sum.finish(), True)
+            answer.extensions[place].content = shown
+        }
+        self.send!(steps.Plain, answer.write())
+        self.first = Some((hello, group.code()))
+    }
+    // What both sides want beside keys, and what the client gets to hear of it.
+    agree! := (
+        &mut self
+        hello: &messages.ClientHello
+    ) -> Result(List(extensions.Extension), alert.Alert) {
+        mut out: List(extensions.Extension) = []
+        if hello.find(extensions.server_name) is Some(content) {
+            self.name = Some(extensions.name(&content)?)
+            out.push!(extensions.Extension(extensions.server_name, []))
+        }
+        if hello.find(extensions.protocols) is Some(content) {
+            names := extensions.names(&content)?
+            if self.options.protocols.len() > 0 {
+                own := self.options.protocols.filter((one) { names.has(one) })
+                name := own.first().ok_or(alert.NoApplicationProtocol)?
+                out.push!(extensions.of_names(&[name.copy()]))
+                self.protocol = Some(name.copy())
+            }
+        }
+        if self.options.transport is Some(own) {
+            // RFC 9001, 8.1 and 8.2.
+            if self.protocol is None { return Err(alert.NoApplicationProtocol) }
+            self.transport = Some(needed(hello, extensions.transport)?)
+            out.push!(extensions.Extension(extensions.transport, own.copy()))
+        }
+        if self.options.ech is Some(keys) and self.tells {
+            configs := keys.map((one) { one.known().copy() })
+            out.push!(extensions.Extension(extensions.hello, ech.write(&configs)))
+        }
+        Ok(out)
+    }
+    // Who we are, and the question who the client is.
+    identify! := (
+        &mut self
+        hello: &messages.ClientHello
+        source: &random.Source
+    ) -> Result((), alert.Alert) {
+        wanted := extensions.numbers(&needed(hello, extensions.schemes)?, 2)?
+        own := self.options.identity
+        scheme := own.key().choose(&wanted).ok_or(alert.HandshakeFailure)?
+        if self.options.clients is Some(_) {
+            ask := extensions.of_numbers(extensions.schemes, &signing.offered(), 2)
+            self.send!(steps.Handshake, messages.Request([], [ask]).write())
+        }
+        self.send!(steps.Handshake, messages.Certificate([], own.sent()).write())
+        proof := transcript.proof("server", &self.transcript.finish())
+        signature := own.key().sign(scheme, &proof, source)
+        self.send!(steps.Handshake, messages.Verify(scheme, signature).write())
+        Ok(())
+    }
+    shown! := (&mut self, message: &List(u8)) -> Result((), steps.Fault) {
+        sent := messages.Certificate.read(message).map_err(steps.Protocol)?
+        sent.context.len() != 0 => steps.broken(alert.IllegalParameter)
+        sent.chain.len() == 0 => steps.broken(alert.CertificateRequired)
+        self.chain = proofs.chain(&sent.chain)?
+        if self.options.clients is Some(roots) {
+            roots.verify_client(&self.chain, &self.options.at).map_err(steps.Certificate)?
+        }
+        self.transcript.push!(message)
+        Ok(())
+    }
+    verified! := (&mut self, message: &List(u8)) -> Result((), alert.Alert) {
+        proof := transcript.proof("client", &self.transcript.finish())
+        proofs.verified(&self.chain, &proof, message)?
+        self.transcript.push!(message)
+        Ok(())
+    }
+    // A ticket, for a client that can use one.
+    give! := (&mut self, kind: hash.Hash, source: &random.Source) {
+        all := replace(&mut self.schedule, None).expect("a secret was agreed on")
+        Some(keys) := self.options.keys else => return
+        if not self.takes { return }
+        chain := self.chain.map((one) { one.der() })
+        session := tickets.Session(kind, secrets.Bytes([]), self.began, self.name.copy(), chain)
+        resuming := all.derive("res master", &self.transcript.finish())
+        if keys.seal(&session, &resuming, self.options.now(), source) is Some(message) {
+            self.steps.push!(steps.Send(steps.Data, message))
+        }
+    }
+    finished! := (
+        &mut self
+        message: &List(u8)
+        source: &random.Source
+    ) -> Result((), alert.Alert) {
+        suite := self.suite.expect("agreed on")
+        kind := suite.digest()
+        proofs.closes(
+            &schedule.finished(kind, &self.other, &self.transcript.finish())
+            message
+        )?
+        self.transcript.push!(message)
+        self.steps.push!(
+            steps.Reads(steps.Data, suite, secrets.Bytes(self.data.list.copy()))
+        )
+        self.give!(kind, source)
+        self.steps.push!(steps.Done)
+        Ok(())
+    }
+    send! := (&mut self, level: steps.Level, message: List(u8)) {
+        self.transcript.push!(&message)
+        self.steps.push!(steps.Send(level, message))
+    }
+}
+// `place`: which of those that the client showed.
+Found := (session: tickets.Session, place: int)
+// Of so many tickets, since each has to be opened to know it.
+tries := 4
+
+// An extension without which nothing can be agreed on, RFC 9846, 9.2.
+needed := (hello: &messages.ClientHello, kind: int) -> Result(List(u8), alert.Alert) {
+    hello.find(kind).ok_or(alert.MissingExtension)
+}
+// The one with ML-KEM when both have it, else one that needs no second hello, else any.
+choose := (
+    own: &List(exchange.Group)
+    offered: &List(int)
+    shares: &List(extensions.Share)
+) -> Option(exchange.Group) {
+    both := own.filter((one) { offered.has(one.code()) })
+    both.has(exchange.Hybrid) => Some(exchange.Hybrid)
+    sent := both.filter((one) { shares.any((share) { share.group == one.code() }) })
+    sent.first() is Some(one) => Some(one)
+    both.first()
+}
+// Whether the second hello only has other keys, a cookie, and what tickets need, RFC 9846, 4.2.2.
+same := (first: &messages.ClientHello, second: &messages.ClientHello) -> bool {
+    first.random == second.random
+        and first.session == second.session
+        and first.suites == second.suites
+        and first.compression == second.compression
+        and stays(&first.extensions) == stays(&second.extensions)
+}
+stays := (all: &List(extensions.Extension)) -> List(extensions.Extension) {
+    all.filter((one) { not extensions.changing.has(one.kind) })
+}

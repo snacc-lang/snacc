@@ -1,0 +1,384 @@
+pub(std.crypto)
+
+use std.crypto.hpke
+use std.crypto.sha.hash
+use std.crypto.tls.alert
+use std.crypto.tls.extensions
+use std.crypto.tls.messages
+use std.crypto.tls.schedule
+use std.crypto.tls.wire
+use std.crypto.x25519
+use std.lists
+use std.numbers
+use std.random
+use std.strings
+
+// Encrypted Client Hello, RFC 9849: the hello that counts is sealed in one that everybody can read.
+
+// What a server tells of its key, which clients find in DNS. `longest` is that of its names, and
+// `name` is the one that everybody can see.
+pub Config := (
+    id: int
+    key: x25519.PublicKey
+    cipher: hpke.Cipher
+    longest: int
+    name: str
+    whole: List(u8)
+) {
+    pub new := (id: int, key: x25519.PublicKey, name: &str, longest: int) -> Config {
+        mut inner: List(u8) = [u8(id)]
+        wire.put(&mut inner, x25519_kem, 2)
+        wire.block(&mut inner, &key.bytes(), 2)
+        mut ciphers: List(u8) = []
+        for code in [1, 2, 3] { wire.put(&mut ciphers, sha256, 2), wire.put(&mut ciphers, code, 2) }
+        wire.block(&mut inner, &ciphers, 2)
+        wire.put(&mut inner, longest, 1)
+        wire.block(&mut inner, &name.bytes(), 1)
+        wire.put(&mut inner, 0, 2)
+        mut whole: List(u8) = []
+        wire.put(&mut whole, extensions.hello, 2)
+        wire.block(&mut whole, &inner, 2)
+        Config(id, key, hpke.Aes128, longest, name.copy(), whole)
+    }
+    // None for one that we cannot use, which is no error.
+    read := (inner: wire.Reader, whole: List(u8)) -> Result(Option(Config), alert.Alert) {
+        mut from := inner
+        id := from.number!(1)?
+        kem := from.number!(2)?
+        bytes := from.full!(2)?.rest()
+        mut ciphers := from.full!(2)?
+        mut cipher: Option(hpke.Cipher) = None
+        while not ciphers.is_done() {
+            kdf := ciphers.number!(2)?
+            found := aead(ciphers.number!(2)?)
+            if cipher is None and kdf == sha256 { cipher = found }
+        }
+        longest := from.number!(1)?
+        name := str.from(&from.full!(1)?.rest())
+        extra := extensions.read(&mut from)?
+        from.finish()?
+        // Those with the high bit have to be understood, and we know none.
+        kem != x25519_kem or extra.any((one) { one.kind >= 0x8000 }) => Ok(None)
+        not is_host(&name) => Ok(None)
+        key := x25519.PublicKey.from(&bytes) is { Some(it) => it, None => return Ok(None) }
+        cipher is Some(it) => Ok(Some(Config(id, key, it, longest, name, whole)))
+        Ok(None)
+    }
+    pub context := (&self) -> List(u8) {
+        mut out := "tls ech\x00".bytes()
+        out.extend!(&self.whole)
+        out
+    }
+}
+x25519_kem := 0x20
+sha256 := 1
+aead := (code: int) -> Option(hpke.Cipher) {
+    code is { 1 => Some(hpke.Aes128), 2 => Some(hpke.Aes256), 3 => Some(hpke.ChaCha20), _ => None }
+}
+code := (cipher: hpke.Cipher) -> int {
+    cipher is { Aes128 => 1, Aes256 => 2, ChaCha20 => 3 }
+}
+// Those of a list that we can use, the best first.
+pub read := (bytes: &List(u8)) -> Result(List(Config), alert.Alert) {
+    mut from := wire.Reader.of(bytes)
+    mut all := from.full!(2)?
+    from.finish()?
+    mut out: List(Config) = []
+    while not all.is_done() {
+        start := all.at
+        version := all.number!(2)?
+        inner := all.block!(2)?
+        if version == extensions.hello
+                and Config.read(inner, bytes.slice(start, all.at))? is Some(one) {
+            out.push!(one)
+        }
+    }
+    Ok(out)
+}
+pub write := (all: &List(Config)) -> List(u8) {
+    mut inner: List(u8) = []
+    for one in all { inner.extend!(&one.whole) }
+    mut out: List(u8) = []
+    wire.block(&mut out, &inner, 2)
+    out
+}
+// A name of letters, digits and hyphens that nobody can take for an address, RFC 9849, 6.1.7.
+is_host := (name: &str) -> bool {
+    labels := name.split(".")
+    name.len() > 253 => False
+    for label in &labels {
+        bytes := label.bytes()
+        if bytes.len() == 0 or bytes.len() > 63 { return False }
+        if bytes[0] == '-' or bytes[bytes.len() - 1] == '-' { return False }
+        if not bytes.all((one) { is_digit(one) or is_letter(one) or one == '-' }) { return False }
+    }
+    last := labels[labels.len() - 1].lower()
+    digits := last.bytes().all(is_digit)
+    hex := last.starts_with("0x") and last.bytes().slice(2, last.len()).all((one) {
+        is_digit(one) or (one >= 'a' and one <= 'f')
+    })
+    not digits and not hex
+}
+is_digit := (one: &u8) -> bool { one >= '0' and one <= '9' }
+is_letter := (one: &u8) -> bool {
+    (one >= 'a' and one <= 'z') or (one >= 'A' and one <= 'Z')
+}
+
+// What the outer hello carries. `sent` is for HPKE, and empty in a second hello.
+pub Sealed := (cipher: int, id: int, sent: List(u8), payload: List(u8)) {
+    // None for the mark in an inner hello.
+    pub read := (content: &List(u8)) -> Result(Option(Sealed), alert.Alert) {
+        mut from := wire.Reader.of(content)
+        kind := from.number!(1)?
+        if kind == 1 {
+            from.finish()?
+            return Ok(None)
+        }
+        kind != 0 => Err(alert.IllegalParameter)
+        kdf := from.number!(2)?
+        cipher := from.number!(2)?
+        id := from.number!(1)?
+        sent := from.block!(2)?.rest()
+        payload := from.full!(2)?.rest()
+        from.finish()?
+        // Another function is another cipher, which we do not have.
+        Ok(Some(Sealed({ kdf == sha256 => cipher, 0 }, id, sent, payload)))
+    }
+    pub write := (&self) -> extensions.Extension {
+        mut out: List(u8) = [0]
+        wire.put(&mut out, sha256, 2)
+        wire.put(&mut out, self.cipher, 2)
+        wire.put(&mut out, self.id, 1)
+        wire.block(&mut out, &self.sent, 2)
+        wire.block(&mut out, &self.payload, 2)
+        extensions.Extension(extensions.hello, out)
+    }
+}
+// Says in the inner hello that it is one.
+pub mark := () -> extensions.Extension { extensions.Extension(extensions.hello, [1]) }
+
+// The outer hello as both sides seal it with: without its head, and zeros for the payload.
+covered := (outer: &messages.ClientHello) -> Result(List(u8), alert.Alert) {
+    mut all := outer.copy()
+    for one in &mut all.extensions {
+        if one.kind == extensions.hello and Sealed.read(&one.content)? is Some(it) {
+            mut empty := it
+            empty.payload = List.repeat(0, empty.payload.len())
+            one.content = empty.write().content
+        }
+    }
+    message := all.write()
+    Ok(message.slice(4, message.len()))
+}
+// What is sealed of the inner hello: no session, the keys only named, as they are in the outer one
+// as well, and so long that its name does not show.
+pub packed := (inner: &messages.ClientHello, longest: int) -> List(u8) {
+    mut all := inner.copy()
+    all.session = []
+    mut room := longest + 9
+    for one in &mut all.extensions {
+        if one.kind == extensions.server_name {
+            room = numbers.max(longest + 5 - one.content.len(), 0)
+        }
+        if one.kind == extensions.key_share {
+            one = extensions.of_numbers(extensions.outer, &[extensions.key_share], 1)
+        }
+    }
+    message := all.write()
+    mut out := message.slice(4, message.len())
+    out.extend!(&List.repeat(u8(0), room))
+    while out.len() % 32 != 0 { out.push!(0) }
+    out
+}
+unpacked := (
+    bytes: &List(u8)
+    outer: &messages.ClientHello
+) -> Result(messages.ClientHello, alert.Alert) {
+    mut from := wire.Reader.of(bytes)
+    mut out := messages.ClientHello.begin(&mut from)?
+    out.session.len() != 0 or from.rest().any((one) { one != 0 }) => Err(alert.IllegalParameter)
+    out.session = outer.session.copy()
+    mut all: List(extensions.Extension) = []
+    for one in &out.extensions {
+        if one.kind != extensions.outer {
+            all.push!(one.copy())
+            continue
+        }
+        // In the order in which they are outside, so one look at each is enough.
+        mut at := 0
+        for kind in extensions.numbers(&one.content, 1)? {
+            while at < outer.extensions.len() and outer.extensions[at].kind != kind { at += 1 }
+            if at == outer.extensions.len() or kind == extensions.hello {
+                return Err(alert.IllegalParameter)
+            }
+            all.push!(outer.extensions[at].copy())
+            at += 1
+        }
+    }
+    extensions.has_twin(all.map((one) { one.kind })) => Err(alert.IllegalParameter)
+    out.extensions = all
+    marked := out.find(extensions.hello) == Some([1])
+    not marked => Err(alert.IllegalParameter)
+    // One of an older version could be lowered to it by whoever answers.
+    versions := out.find(extensions.versions).ok_or(alert.IllegalParameter)?
+    for one in extensions.numbers(&versions, 1)? {
+        if one < 0x304 { return Err(alert.IllegalParameter) }
+    }
+    Ok(out)
+}
+
+// The client of one server, for its first hello and for a second one.
+pub Sealer := (config: Config, sender: hpke.Sender, is_first: bool) {
+    pub new := (config: Config, source: &random.Source) -> Option(Sealer) {
+        sender := hpke.Sender.new(&config.key, &config.context(), source, cipher = config.cipher)?
+        Some(Sealer(config, sender, True))
+    }
+    // `outer` with `inner` sealed in it, before anything that has to be last.
+    pub seal! := (
+        &mut self
+        inner: &messages.ClientHello
+        outer: messages.ClientHello
+    ) -> Result(messages.ClientHello, alert.Alert) {
+        text := packed(inner, self.config.longest)
+        sent := { self.is_first => self.sender.sent(), [] }
+        self.is_first = False
+        empty := List.repeat(u8(0), text.len() + 16)
+        mut one := Sealed(code(self.config.cipher), self.config.id, sent, empty)
+        mut out := outer
+        place := {
+            out.find(extensions.shared_key) is Some(_) => out.extensions.len() - 1
+            out.extensions.len()
+        }
+        out.extensions.insert!(place, one.write())
+        one.payload = self.sender.seal!(&text, &covered(&out)?)
+        out.extensions[place] = one.write()
+        Ok(out)
+    }
+}
+// The longest name that is hidden, where nobody says another.
+pub usual := 64
+// Reads the hellos that hide the name they are for. `name` is the one that everybody can see, and
+// the server has to have a certificate for it. `longest` is the longest name that it hides.
+pub Key := priv (secret: x25519.PrivateKey, told: Config) {
+    pub new := (secret: x25519.PrivateKey, name: str, id: int = 0, longest: int = usual) -> Key {
+        if not is_host(&name) { panic("{name} is no name of a host") }
+        told := Config.new(id, secret.public(), &name, longest)
+        Key(secret, told)
+    }
+    // For clients: what DNS has as `ech` in the record HTTPS of a name.
+    pub config := (&self) -> List(u8) { write(&[self.told.copy()]) }
+    pub(std.crypto) known := (&self) -> &Config { &self.told }
+    pub str := (&self) -> str { "EchKey" }
+}
+// The server of one connection, after it could read the first hello.
+pub Opener := (receiver: hpke.Receiver, cipher: int, id: int) {
+    // None when no key fits, which is no error: a client without a config sends something as well.
+    pub new := (
+        keys: &List(Key)
+        outer: &messages.ClientHello
+        one: &Sealed
+    ) -> Result(Option((Opener, messages.ClientHello)), alert.Alert) {
+        Some(cipher) := aead(one.cipher) else => return Ok(None)
+        for key in keys {
+            if key.told.id != one.id { continue }
+            context := key.told.context()
+            made := hpke.Receiver.new(&key.secret, &one.sent, &context, cipher = cipher)
+            Some(it) := made else => continue
+            mut receiver := it
+            if receiver.open!(&one.payload, &covered(outer)?) is Ok(text) {
+                inner := unpacked(&text, outer)?
+                return Ok(Some((Opener(receiver, one.cipher, one.id), inner)))
+            }
+        }
+        Ok(None)
+    }
+    // The second hello has to be sealed in the same way.
+    pub again! := (
+        &mut self
+        outer: &messages.ClientHello
+    ) -> Result(messages.ClientHello, alert.Alert) {
+        content := outer.find(extensions.hello).ok_or(alert.MissingExtension)?
+        one := Sealed.read(&content)?.ok_or(alert.IllegalParameter)?
+        fits := one.cipher == self.cipher and one.id == self.id and one.sent.len() == 0
+        not fits => Err(alert.IllegalParameter)
+        self.receiver.open!(&one.payload, &covered(outer)?) is {
+            Ok(text) => unpacked(&text, outer)
+            Err(_) => Err(alert.DecryptError)
+        }
+    }
+}
+// Shows that the server could read the inner hello, for the hash of all up to its answer.
+pub confirmed := (kind: hash.Hash, random: &List(u8), sum: &List(u8), retry: bool) -> List(u8) {
+    secret := schedule.extract(kind, &List.repeat(0, kind.len()), random)
+    name := { retry => "hrr ech accept confirmation", "ech accept confirmation" }
+    schedule.expand(kind, &secret, name, sum, 8).list.copy()
+}
+
+Same := (byte: u8) {
+    bytes := (&self, count: int) -> List(u8) { List.repeat(self.byte, count) }
+    seed := (&self) -> u64 { u64(self.byte) }
+}
+made := (name: &str, random: u8) -> messages.ClientHello {
+    messages.ClientHello(List.repeat(random, 32), List.repeat(9, 32), [0x1301], [0], [
+        extensions.of_name(name)
+        extensions.of_numbers(extensions.versions, &[0x304], 1)
+        extensions.Extension(extensions.key_share, List.repeat(3, 1200))
+    ])
+}
+test "sealed and opened" {
+    keys := [Key.new(x25519.PrivateKey.random(&Same(5)), "public.example", id = 7, longest = 40)]
+    list := keys[0].config()
+    configs := read(&list)?
+    configs.len() == 1 and configs[0].name == "public.example" and configs[0].id == 7
+    mut lengths: List(int) = []
+    for name in ["a.example", "a-much-longer-name.example"] {
+        mut inner := made(name, 1)
+        inner.extensions.push!(mark())
+        mut sealer := Sealer.new(read(&list)?[0].copy(), &Same(6))?
+        outer := sealer.seal!(&inner, made("public.example", 2))?
+        lengths.push!(outer.write().len())
+        one := Sealed.read(&outer.find(extensions.hello)?)??
+        // The keys are not in there twice.
+        one.payload.len() < 300
+        (found, first) := Opener.new(&keys, &outer, &one)??
+        mut opener := found
+        first == inner
+        second := sealer.seal!(&inner, made("public.example", 2))?
+        opener.again!(&second)? == inner
+        // Whoever changes the outer one is seen, and so is one with another key.
+        mut other := outer.copy()
+        other.random[0] = 0
+        Opener.new(&keys, &other, &one)? is None
+        others := [Key.new(x25519.PrivateKey.random(&Same(8)), "public.example", id = 7)]
+        Opener.new(&others, &outer, &one)? is None
+    }
+    // The length does not say which name it is.
+    lengths[0] == lengths[1]
+}
+test "what is refused" {
+    outer := made("public.example", 2)
+    mut inner := made("a.example", 1)
+    unpacked(&packed(&inner, 0), &outer) is Err(alert.IllegalParameter)
+    inner.extensions.push!(mark())
+    unpacked(&packed(&inner, 0), &outer) is Ok(_)
+    mut padded := packed(&inner, 100)
+    padded[padded.len() - 1] = 1
+    unpacked(&padded, &outer) is Err(alert.IllegalParameter)
+    // What it names has to be outside, once, and in this order.
+    for kinds in [[99], [51, 51], [51, 43], [extensions.hello]] {
+        mut other := inner.copy()
+        other.extensions = [extensions.of_numbers(extensions.outer, &kinds, 1), mark()]
+        other.session = []
+        message := other.write()
+        unpacked(&message.slice(4, message.len()), &outer) is Err(alert.IllegalParameter)
+    }
+    inner.extensions[1] = extensions.of_numbers(extensions.versions, &[0x304, 0x303], 1)
+    unpacked(&packed(&inner, 0), &outer) is Err(alert.IllegalParameter)
+    for name in ["example.org", "a-b.example", "x"] { is_host(name) }
+    for name in ["", "a..b", ".a", "a.", "-a.b", "1.2.3.4", "a.0x1f", "a.0x", "a_b.c", "a b"] {
+        not is_host(name)
+    }
+    read(&[0, 0]) is Err(_)
+    // Another version is left out.
+    read(&[0, 5, 0xFE, 0x0C, 0, 1, 7])? == []
+}

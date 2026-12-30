@@ -1,0 +1,124 @@
+pub(std.crypto)
+
+use std.crypto.constant
+use std.crypto.sha.hash
+use std.crypto.tls.alert
+use std.crypto.tls.ech
+use std.crypto.tls.extensions
+use std.crypto.tls.messages
+use std.crypto.tls.transcript
+use std.crypto.tls.wire
+use std.crypto.x25519
+use std.lists
+use std.random
+
+pub Key := ech.Key
+// The first key of a server that we can use, of those that DNS or the server itself gave.
+pub config := (bytes: &List(u8)) -> Result(Option(ech.Config), alert.Alert) {
+    bytes.len() == 0 => Ok(None)
+    all := ech.read(bytes)?
+    Ok(all.first().map((one) { one.copy() }))
+}
+
+// The outer hello of a client that has a key of the server, RFC 9849, 6.1. Until the server has
+// answered nobody knows which of the two counts.
+pub Cover := (
+    sealer: ech.Sealer
+    base: messages.ClientHello
+    // As it was sent last, and the hash if it is the one that counts.
+    hello: messages.ClientHello
+    transcript: transcript.Transcript
+) {
+    // None for a key that no honest server has.
+    pub new := (
+        config: &ech.Config
+        inner: &messages.ClientHello
+        source: &random.Source
+    ) -> Option(Cover) {
+        sealer := ech.Sealer.new(config.copy(), source)?
+        mut base := inner.copy()
+        base.random = source.bytes(32)
+        base.extensions = [extensions.of_name(&config.name)]
+        // Nothing that says more than which program this may be.
+        for one in &inner.extensions {
+            if open.has(&one.kind) { base.extensions.push!(one.copy()) }
+        }
+        Some(Cover(sealer, base.copy(), base, transcript.Transcript.new()))
+    }
+    pub name := (&self) -> &str { &self.sealer.config.name }
+    // What goes out for this inner hello.
+    pub send! := (
+        &mut self
+        inner: &messages.ClientHello
+        source: &random.Source
+    ) -> Result(List(u8), alert.Alert) {
+        mut outer := self.base.copy()
+        for one in &mut outer.extensions {
+            if one.kind == extensions.key_share {
+                one.content = inner.find(extensions.key_share).ok_or(alert.InternalError)?
+            }
+        }
+        if inner.find(extensions.cookie) is Some(it) {
+            outer.extensions.push!(extensions.Extension(extensions.cookie, it))
+        }
+        if inner.find(extensions.shared_key) is Some(it) {
+            // An answer to a ticket would look odd to whoever saw none.
+            mut offer := extensions.Offer.read(&it)?
+            for one in &mut offer.tickets {
+                one.ticket = source.bytes(one.ticket.len())
+                four := source.bytes(4)
+                mut from := wire.Reader.of(&four)
+                one.age = from.number!(4)?
+            }
+            for one in &mut offer.binders { one = source.bytes(one.len()) }
+            outer.extensions.push!(offer.write())
+        }
+        self.hello = self.sealer.seal!(inner, outer)?
+        message := self.hello.write()
+        self.transcript.push!(&message)
+        Ok(message)
+    }
+    // Whether the server could read the inner hello, for the hash of all before its answer.
+    pub finds := (
+        &self
+        answer: &messages.ServerHello
+        random: &List(u8)
+        before: transcript.Transcript
+        kind: hash.Hash
+    ) -> Result(bool, alert.Alert) {
+        mut empty := answer.copy()
+        mut said := answer.random.slice(24, 32)
+        if answer.is_retry() {
+            Some(content) := answer.find(extensions.hello) else => return Ok(False)
+            for one in &mut empty.extensions {
+                if one.kind == extensions.hello { one.content = List.repeat(0, 8) }
+            }
+            said = content
+        } else {
+            empty.random = blank(&answer.random)
+        }
+        mut sum := before
+        sum.push!(&empty.write())
+        own := ech.confirmed(kind, random, &sum.finish(), answer.is_retry())
+        Ok(constant.equal_bytes(&own, &said).reveal())
+    }
+}
+// The random bytes of a server without the last eight, which say that it read the inner hello.
+pub blank := (random: &List(u8)) -> List(u8) {
+    mut out := random.slice(0, 24)
+    out.extend!(&List.repeat(u8(0), 8))
+    out
+}
+open := [
+    extensions.versions
+    extensions.groups
+    extensions.schemes
+    extensions.key_modes
+    extensions.key_share
+]
+// What a client sends that has no key, so that those with one do not stand out, RFC 9849, 6.2.
+pub grease := (inner: &messages.ClientHello, source: &random.Source) -> extensions.Extension {
+    sent := x25519.PrivateKey.random(source).public().bytes()
+    count := ech.packed(inner, ech.usual).len() + 16
+    ech.Sealed(1, int(source.bytes(1)[0]), sent, source.bytes(count)).write()
+}

@@ -19,6 +19,7 @@ What it has no function for is a `for`.
 | `first()`, `last()` | nothing | `Option(&T)` |
 | `min()`, `max()` | `T: Ord` | `Option(&T)`, the first of them when there are several |
 | `sum()` | `T: Number` | `T` |
+| `sum_on(key: (&T) -> N)` | `N: Number` | `N`, the sum of the keys |
 | `slice(from: int, to: int)` | nothing | `List(T)`, copies up to, not including, `to`. Both have to be in the list, in this order |
 | `take(count: int)`, `skip(count: int)` | nothing | `List(T)`, copies of the first so many, or of all but those |
 | `take_while(fits)`, `skip_while(fits)` | nothing | `List(T)`, up to the first that does not fit, or from there on |
@@ -46,6 +47,7 @@ Items that are equal keep their order.
 |---|---|---|
 | `sort!()`, `sorted()` | `T: Ord` | nothing; a sorted copy |
 | `search(item: &T)` | `T: Ord`, a sorted list | `Ok(place)`, or `Err(place)` where it would go |
+| `partition_point(fits: (&T) -> bool)` | those that fit stand in front | `int`, the first place whose item does not |
 | `sort_by!(before: (&T, &T) -> bool)`, `sorted_by(before)` | nothing | nothing; a sorted copy |
 | `sort_on!(key: (&T) -> K)`, `sorted_on(key)` | `K: Ord` | the same by a key, which is asked for once for each item |
 | `min_on(key)`, `max_on(key)` | `K: Ord` | `Option(&T)`, the first of them when there are several |

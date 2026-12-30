@@ -1,0 +1,246 @@
+pub(std.crypto)
+
+use std.crypto.tls.alert
+use std.crypto.tls.wire
+use std.lists
+use std.sort
+
+// What the messages of a handshake carry beside their fixed parts, RFC 9846, 4.3.
+
+pub server_name := 0
+pub groups := 10
+pub schemes := 13
+pub protocols := 16
+pub points := 11
+pub master_secret := 23
+pub shared_key := 41
+pub versions := 43
+pub cookie := 44
+pub key_modes := 45
+pub key_share := 51
+pub transport := 57
+pub early := 42
+pub padding := 21
+pub renegotiation := 0xFF01
+pub hello := 0xFE0D
+pub outer := 0xFD00
+
+// Those that may differ in a second hello.
+pub changing: List(int) = [key_share, cookie, early, shared_key, padding, hello]
+
+pub Extension := (kind: int, content: List(u8))
+
+// All that are in a message. None may come twice.
+pub read := (from: &mut wire.Reader) -> Result(List(Extension), alert.Alert) {
+    mut all := from.block!(2)?
+    mut out: List(Extension) = []
+    while not all.is_done() {
+        kind := all.number!(2)?
+        out.push!(Extension(kind, all.block!(2)?.rest()))
+    }
+    has_twin(out.map((one) { one.kind })) => Err(alert.IllegalParameter)
+    Ok(out)
+}
+// Sorted first, since the other side can send thousands.
+pub has_twin := (kinds: List(int)) -> bool {
+    all := kinds.sorted()
+    for i in 1..all.len() { if all[i] == all[i - 1] { return True } }
+    False
+}
+pub write := (out: &mut List(u8), all: &List(Extension)) {
+    mut content: List(u8) = []
+    for one in all {
+        wire.put(&mut content, one.kind, 2)
+        wire.block(&mut content, &one.content, 2)
+    }
+    wire.block(out, &content, 2)
+}
+pub find := (all: &List(Extension), kind: int) -> Option(List(u8)) {
+    for one in all { if one.kind == kind { return Some(one.content.copy()) } }
+    None
+}
+// Whether each is one of `kinds`. Those of a message that answers must have been asked for.
+pub only := (all: &List(Extension), kinds: &List(int)) -> Result((), alert.Alert) {
+    for one in all {
+        if not kinds.has(one.kind) { return Err(alert.UnsupportedExtension) }
+    }
+    Ok(())
+}
+
+// One number of two bytes, and nothing else.
+pub number := (content: &List(u8)) -> Result(int, alert.Alert) {
+    mut from := wire.Reader.of(content)
+    out := from.number!(2)?
+    from.finish()?
+    Ok(out)
+}
+pub of_number := (kind: int, one: int) -> Extension {
+    mut content: List(u8) = []
+    wire.put(&mut content, one, 2)
+    Extension(kind, content)
+}
+// Numbers of `size` bytes in a block with a length of `head` bytes, at least one.
+pub numbers := (content: &List(u8), head: int, size: int = 2) -> Result(List(int), alert.Alert) {
+    mut from := wire.Reader.of(content)
+    mut all := from.full!(head)?
+    from.finish()?
+    mut out: List(int) = []
+    while not all.is_done() { out.push!(all.number!(size)?) }
+    Ok(out)
+}
+pub of_numbers := (kind: int, all: &List(int), head: int, size: int = 2) -> Extension {
+    mut content: List(u8) = []
+    for one in all { wire.put(&mut content, one, size) }
+    blocked(kind, &content, head)
+}
+// What is in a block that is all there is, and not empty.
+pub inner := (content: &List(u8), head: int) -> Result(List(u8), alert.Alert) {
+    mut from := wire.Reader.of(content)
+    out := from.full!(head)?.rest()
+    from.finish()?
+    Ok(out)
+}
+pub blocked := (kind: int, content: &List(u8), head: int) -> Extension {
+    mut out: List(u8) = []
+    wire.block(&mut out, content, head)
+    Extension(kind, out)
+}
+
+// The name that a client asks for, RFC 6066, 3.
+pub name := (content: &List(u8)) -> Result(str, alert.Alert) {
+    all := inner(content, 2)?
+    mut from := wire.Reader.of(&all)
+    // Nobody ever defined another kind of name than a host.
+    from.number!(1)? != 0 => Err(alert.DecodeError)
+    bytes := from.full!(2)?.rest()
+    from.finish()?
+    for byte in &bytes { if byte <= 32 or byte >= 127 { return Err(alert.IllegalParameter) } }
+    bytes[bytes.len() - 1] == '.' => Err(alert.IllegalParameter)
+    Ok(str.from(&bytes))
+}
+pub of_name := (name: &str) -> Extension {
+    mut out: List(u8) = [0]
+    wire.block(&mut out, &name.bytes(), 2)
+    blocked(server_name, &out, 2)
+}
+// The names of protocols, RFC 7301.
+pub names := (content: &List(u8)) -> Result(List(List(u8)), alert.Alert) {
+    all := inner(content, 2)?
+    mut from := wire.Reader.of(&all)
+    mut out: List(List(u8)) = []
+    while not from.is_done() { out.push!(from.full!(1)?.rest()) }
+    Ok(out)
+}
+// The one that a server took of those that were offered.
+pub chosen := (content: &List(u8), offered: &List(List(u8))) -> Result(List(u8), alert.Alert) {
+    all := names(content)?
+    all.len() != 1 => Err(alert.DecodeError)
+    not offered.has(&all[0]) => Err(alert.IllegalParameter)
+    Ok(all[0].copy())
+}
+pub of_names := (all: &List(List(u8))) -> Extension {
+    mut out: List(u8) = []
+    for one in all { wire.block(&mut out, one, 1) }
+    blocked(protocols, &out, 2)
+}
+
+pub Share := (group: int, key: List(u8)) {
+    read := (from: &mut wire.Reader) -> Result(Share, alert.Alert) {
+        Ok(Share(from.number!(2)?, from.full!(2)?.rest()))
+    }
+    write := (&self, out: &mut List(u8)) {
+        wire.put(out, self.group, 2)
+        wire.block(out, &self.key, 2)
+    }
+}
+// Those of a client. It may send none, and asks for a group that way.
+pub shares := (content: &List(u8)) -> Result(List(Share), alert.Alert) {
+    mut from := wire.Reader.of(content)
+    mut all := from.block!(2)?
+    from.finish()?
+    mut out: List(Share) = []
+    while not all.is_done() {
+        one := Share.read(&mut all)?
+        out.push!(one)
+    }
+    has_twin(out.map((one) { one.group })) => Err(alert.IllegalParameter)
+    Ok(out)
+}
+pub of_shares := (all: &List(Share)) -> Extension {
+    mut out: List(u8) = []
+    for one in all { one.write(&mut out) }
+    blocked(key_share, &out, 2)
+}
+// The one of a server.
+pub share := (content: &List(u8)) -> Result(Share, alert.Alert) {
+    mut from := wire.Reader.of(content)
+    out := Share.read(&mut from)?
+    from.finish()?
+    Ok(out)
+}
+pub of_share := (one: &Share) -> Extension {
+    mut out: List(u8) = []
+    one.write(&mut out)
+    Extension(key_share, out)
+}
+
+// A ticket that a client shows, with its age as nobody else can read it.
+pub Shown := (ticket: List(u8), age: int)
+// The tickets, and for each a checksum that shows that the client knows its key.
+pub Offer := (tickets: List(Shown), binders: List(List(u8))) {
+    pub read := (content: &List(u8)) -> Result(Offer, alert.Alert) {
+        mut from := wire.Reader.of(content)
+        mut all := from.full!(2)?
+        mut tickets: List(Shown) = []
+        while not all.is_done() {
+            tickets.push!(Shown(all.full!(2)?.rest(), all.number!(4)?))
+        }
+        mut sums := from.full!(2)?
+        from.finish()?
+        mut binders: List(List(u8)) = []
+        while not sums.is_done() {
+            one := sums.block!(1)?.rest()
+            if one.len() < 32 { return Err(alert.DecodeError) }
+            binders.push!(one)
+        }
+        binders.len() != tickets.len() => Err(alert.IllegalParameter)
+        Ok(Offer(tickets, binders))
+    }
+    pub write := (&self) -> Extension {
+        mut all: List(u8) = []
+        for one in &self.tickets {
+            wire.block(&mut all, &one.ticket, 2)
+            wire.put(&mut all, one.age, 4)
+        }
+        mut sums: List(u8) = []
+        for one in &self.binders { wire.block(&mut sums, one, 1) }
+        mut out: List(u8) = []
+        wire.block(&mut out, &all, 2)
+        wire.block(&mut out, &sums, 2)
+        Extension(shared_key, out)
+    }
+    // How many bytes of the message the checksums are, which they do not cover.
+    pub tail := (&self) -> int {
+        mut out := 2
+        for one in &self.binders { out += 1 + one.len() }
+        out
+    }
+}
+test "refused" {
+    numbers(&[0, 3, 1, 2, 3], 2) is Err(alert.DecodeError)
+    numbers(&[0, 0], 2) is Err(alert.DecodeError)
+    numbers(&[2, 3, 4, 0], 1) is Err(alert.DecodeError)
+    numbers(&[2, 3, 4], 1)? == [0x304]
+    twice: List(u8) = [0, 10, 0, 1, 0, 1, 5, 0, 1, 0, 1, 5]
+    shares(&twice) is Err(alert.IllegalParameter)
+    shares(&[0, 0])? == []
+    name(&of_name("example.org").content)? == "example.org"
+    name(&of_name("example.org.").content) is Err(alert.IllegalParameter)
+    names(&[0, 1, 0]) is Err(alert.DecodeError)
+    offer := Offer([Shown([1, 2], 3)], [List.repeat(9, 32)])
+    Offer.read(&offer.write().content)? == offer
+    Offer.read(&Offer([Shown([1, 2], 3)], [[9]]).write().content) is Err(alert.DecodeError)
+    two: List(u8) = [0, 8, 0, 1, 0, 0, 0, 1, 0, 0]
+    mut all := wire.Reader.of(&two)
+    read(&mut all) is Err(alert.IllegalParameter)
+}

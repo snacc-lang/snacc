@@ -12,6 +12,7 @@ main := (sys: System) -> Result((), io.Error) {
     client := sys.net.host("127.0.0.1", listener.port()?).connect(timeout = 5 * time.second)?
     server := listener.accept()?
     server.set_timeout(read = Some(5 * time.second))?
+    sys.stdout.print("{server.timeouts()? == (Some(5 * time.second), None)}")
     client.write(&"hello".bytes())?
     // Nothing more comes, so the other end reads until here.
     client.shutdown()?
@@ -23,6 +24,7 @@ main := (sys: System) -> Result((), io.Error) {
 }
 ```
 ```output
+True
 hello from 127.0.0.1
 bye
 ["127.0.0.1"]

@@ -1,0 +1,328 @@
+pub(std.crypto)
+
+use std.crypto.tls.alert
+use std.crypto.tls.extensions
+use std.crypto.tls.wire
+use std.hex
+use std.lists
+
+// The messages of a handshake, RFC 9846, 4, each whole: its kind, its length and what is in it.
+
+pub client_hello := 1
+pub server_hello := 2
+pub ticket := 4
+pub encrypted := 8
+pub certificate := 11
+pub request := 13
+pub verify := 15
+pub finished := 20
+pub key_update := 24
+pub sum := 254
+
+pub framed := (kind: int, content: &List(u8)) -> List(u8) {
+    mut out: List(u8) = []
+    wire.put(&mut out, kind, 1)
+    wire.block(&mut out, content, 3)
+    out
+}
+// The kind of a message, which has to be as long as it says.
+pub kind := (message: &List(u8)) -> Result(int, alert.Alert) {
+    mut from := wire.Reader.of(message)
+    out := from.number!(1)?
+    _ = from.block!(3)?
+    from.finish()?
+    Ok(out)
+}
+// What is in a whole message.
+pub inside := (message: &List(u8)) -> wire.Reader { wire.Reader.of(message, 4) }
+
+pub ClientHello := (
+    random: List(u8)
+    session: List(u8)
+    suites: List(int)
+    compression: List(u8)
+    extensions: List(extensions.Extension)
+) {
+    pub read := (message: &List(u8)) -> Result(ClientHello, alert.Alert) {
+        mut from := inside(message)
+        out := ClientHello.begin(&mut from)?
+        from.finish()?
+        Ok(out)
+    }
+    // Something may follow.
+    pub begin := (from: &mut wire.Reader) -> Result(ClientHello, alert.Alert) {
+        from.number!(2)? != 0x303 => Err(alert.ProtocolVersion)
+        random := from.take!(32)?
+        session := from.block!(1)?.rest()
+        session.len() > 32 => Err(alert.DecodeError)
+        mut all := from.full!(2)?
+        mut suites: List(int) = []
+        while not all.is_done() { suites.push!(all.number!(2)?) }
+        compression := from.full!(1)?.rest()
+        // One of an old client may end here.
+        found: List(extensions.Extension) = { from.is_done() => [], extensions.read(from)? }
+        for i in 0..found.len() {
+            // Its checksums cover all that is in front of them.
+            if found[i].kind == extensions.shared_key and i != found.len() - 1 {
+                return Err(alert.IllegalParameter)
+            }
+        }
+        Ok(ClientHello(random, session, suites, compression, found))
+    }
+    pub write := (&self) -> List(u8) {
+        mut out: List(u8) = [3, 3]
+        out.extend!(&self.random)
+        wire.block(&mut out, &self.session, 1)
+        wire.put(&mut out, self.suites.len() * 2, 2)
+        for one in &self.suites { wire.put(&mut out, one, 2) }
+        wire.block(&mut out, &self.compression, 1)
+        extensions.write(&mut out, &self.extensions)
+        framed(client_hello, &out)
+    }
+    pub find := (&self, kind: int) -> Option(List(u8)) { extensions.find(&self.extensions, kind) }
+}
+// What stands for the random bytes of a server that asks for another hello.
+retry := "cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c"
+pub retrying := () -> List(u8) { hex.parse(&retry).expect("hex") }
+pub ServerHello := (
+    random: List(u8)
+    session: List(u8)
+    suite: int
+    extensions: List(extensions.Extension)
+) {
+    pub read := (message: &List(u8)) -> Result(ServerHello, alert.Alert) {
+        mut from := inside(message)
+        from.number!(2)? != 0x303 => Err(alert.ProtocolVersion)
+        random := from.take!(32)?
+        session := from.block!(1)?.rest()
+        session.len() > 32 => Err(alert.DecodeError)
+        suite := from.number!(2)?
+        from.number!(1)? != 0 => Err(alert.IllegalParameter)
+        // One of TLS 1.2 may end here.
+        found: List(extensions.Extension) = { from.is_done() => [], extensions.read(&mut from)? }
+        from.finish()?
+        Ok(ServerHello(random, session, suite, found))
+    }
+    pub write := (&self) -> List(u8) {
+        mut out: List(u8) = [3, 3]
+        out.extend!(&self.random)
+        wire.block(&mut out, &self.session, 1)
+        wire.put(&mut out, self.suite, 2)
+        out.push!(0)
+        extensions.write(&mut out, &self.extensions)
+        framed(server_hello, &out)
+    }
+    pub is_retry := (&self) -> bool { self.random == retrying() }
+    pub find := (&self, kind: int) -> Option(List(u8)) { extensions.find(&self.extensions, kind) }
+}
+// EncryptedExtensions.
+pub read_encrypted := (message: &List(u8)) -> Result(List(extensions.Extension), alert.Alert) {
+    mut from := inside(message)
+    out := extensions.read(&mut from)?
+    from.finish()?
+    Ok(out)
+}
+pub write_encrypted := (all: &List(extensions.Extension)) -> List(u8) {
+    mut out: List(u8) = []
+    extensions.write(&mut out, all)
+    framed(encrypted, &out)
+}
+// CertificateRequest. `context` comes back in the answer.
+pub Request := (context: List(u8), extensions: List(extensions.Extension)) {
+    pub read := (message: &List(u8)) -> Result(Request, alert.Alert) {
+        mut from := inside(message)
+        context := from.block!(1)?.rest()
+        found := extensions.read(&mut from)?
+        from.finish()?
+        Ok(Request(context, found))
+    }
+    pub write := (&self) -> List(u8) {
+        mut out: List(u8) = []
+        wire.block(&mut out, &self.context, 1)
+        extensions.write(&mut out, &self.extensions)
+        framed(request, &out)
+    }
+}
+// The first is the one of the side itself, and the others lead to an authority.
+pub Certificate := (context: List(u8), chain: List(List(u8))) {
+    pub read := (message: &List(u8)) -> Result(Certificate, alert.Alert) {
+        mut from := inside(message)
+        context := from.block!(1)?.rest()
+        mut all := from.block!(3)?
+        from.finish()?
+        mut chain: List(List(u8)) = []
+        while not all.is_done() {
+            chain.push!(all.full!(3)?.rest())
+            // Nothing that belongs here is ever asked for.
+            if extensions.read(&mut all)?.len() != 0 { return Err(alert.UnsupportedExtension) }
+        }
+        Ok(Certificate(context, chain))
+    }
+    pub write := (&self) -> List(u8) {
+        mut all: List(u8) = []
+        for one in &self.chain {
+            wire.block(&mut all, one, 3)
+            wire.put(&mut all, 0, 2)
+        }
+        mut out: List(u8) = []
+        wire.block(&mut out, &self.context, 1)
+        wire.block(&mut out, &all, 3)
+        framed(certificate, &out)
+    }
+}
+// CertificateVerify: a signature over all messages so far.
+pub Verify := (scheme: int, signature: List(u8)) {
+    pub read := (message: &List(u8)) -> Result(Verify, alert.Alert) {
+        mut from := inside(message)
+        scheme := from.number!(2)?
+        signature := from.block!(2)?.rest()
+        from.finish()?
+        Ok(Verify(scheme, signature))
+    }
+    pub write := (&self) -> List(u8) {
+        mut out: List(u8) = []
+        wire.put(&mut out, self.scheme, 2)
+        wire.block(&mut out, &self.signature, 2)
+        framed(verify, &out)
+    }
+}
+// NewSessionTicket. `life` is in seconds, and `mask` hides the age.
+pub Ticket := (
+    life: int
+    mask: int
+    nonce: List(u8)
+    content: List(u8)
+    extensions: List(extensions.Extension)
+) {
+    pub read := (message: &List(u8)) -> Result(Ticket, alert.Alert) {
+        mut from := inside(message)
+        life := from.number!(4)?
+        mask := from.number!(4)?
+        nonce := from.block!(1)?.rest()
+        content := from.full!(2)?.rest()
+        found := extensions.read(&mut from)?
+        from.finish()?
+        Ok(Ticket(life, mask, nonce, content, found))
+    }
+    pub write := (&self) -> List(u8) {
+        mut out: List(u8) = []
+        wire.put(&mut out, self.life, 4)
+        wire.put(&mut out, self.mask, 4)
+        wire.block(&mut out, &self.nonce, 1)
+        wire.block(&mut out, &self.content, 2)
+        extensions.write(&mut out, &self.extensions)
+        framed(ticket, &out)
+    }
+}
+// KeyUpdate, and whether the other side has to send one as well.
+pub read_update := (message: &List(u8)) -> Result(bool, alert.Alert) {
+    mut from := inside(message)
+    asked := from.number!(1)?
+    from.finish()?
+    asked is { 0 => Ok(False), 1 => Ok(True), _ => Err(alert.IllegalParameter) }
+}
+pub write_update := (asks: bool) -> List(u8) {
+    framed(key_update, &[{ asks => u8(1), 0 }])
+}
+// What stands for the first hello in the hash of all messages when a second one was asked for.
+pub hashed := (digest: &List(u8)) -> List(u8) { framed(sum, digest) }
+
+// Reads a message and writes it again.
+again := (message: &List(u8)) -> Result(List(u8), alert.Alert) {
+    kind := int(message[0])
+    kind == client_hello => Ok(ClientHello.read(message)?.write())
+    kind == server_hello => Ok(ServerHello.read(message)?.write())
+    kind == encrypted => Ok(write_encrypted(&read_encrypted(message)?))
+    kind == request => Ok(Request.read(message)?.write())
+    kind == certificate => Ok(Certificate.read(message)?.write())
+    kind == verify => Ok(Verify.read(message)?.write())
+    kind == ticket => Ok(Ticket.read(message)?.write())
+    kind == key_update => Ok(write_update(read_update(message)?))
+    Err(alert.UnexpectedMessage)
+}
+// Whole it comes back the same, cut it is refused, and changed it is one of the two.
+holds := (message: &List(u8)) {
+    if again(message) != Ok(message.copy()) { panic("whole") }
+    for count in 4..message.len() {
+        short := message.slice(0, count)
+        if again(&short) is Ok(_) and not ends(message, count) { panic("cut at {count}") }
+    }
+    for i in 4..message.len() {
+        for bit in 0..8 {
+            mut other := message.copy()
+            other[i] = bits.xor(other[i], bits.shl(u8(1), bit))
+            if again(&other) is Ok(out) and out != other { panic("bit {bit} of {i}") }
+        }
+    }
+}
+// Where a hello of an old version could end as well.
+ends := (message: &List(u8), count: int) -> bool {
+    kind := int(message[0])
+    kind != client_hello and kind != server_hello => False
+    mut from := inside(message)
+    _ = from.take!(34)
+    _ = from.block!(1)
+    if kind == server_hello { _ = from.take!(3) } else { _ = from.block!(2), _ = from.block!(1) }
+    from.at == count
+}
+// Those of RFC 8448, 3.
+test "tickets come last" {
+    mut hello := ClientHello(List.repeat(1, 32), [], [0x1301], [0], [])
+    offer := extensions.Extension(extensions.shared_key, [1])
+    hello.extensions = [extensions.of_name("a.example"), offer.copy()]
+    ClientHello.read(&hello.write()) is Ok(_)
+    hello.extensions = [offer, extensions.of_name("a.example")]
+    ClientHello.read(&hello.write()) is Err(alert.IllegalParameter)
+}
+test "messages" {
+    mut hello := hex.parse(
+        "010000c00303cb34ecb1e78163ba1c38c6dacb196a6dffa21a8d9912ec18a2ef6283024dece70000"
+    )?
+    hello.extend!(
+        &hex.parse(
+            "06130113031302010000910000000b0009000006736572766572ff01000100000a00140012001d00"
+        )?
+    )
+    hello.extend!(
+        &hex.parse(
+            "17001800190100010101020103010400230000003300260024001d002099381de560e4bd43d23d8e"
+        )?
+    )
+    hello.extend!(
+        &hex.parse(
+            "435a7dbafeb3c06e51c13cae4d5413691e529aaf2c002b0003020304000d0020001e040305030603"
+        )?
+    )
+    hello.extend!(
+        &hex.parse("020308040805080604010501060102010402050206020202002d00020101001c00024001")?
+    )
+    holds(&hello)
+    one := ClientHello.read(&hello)?
+    one.suites == [0x1301, 0x1303, 0x1302]
+    extensions.name(&one.find(extensions.server_name)?)? == "server"
+    extensions.numbers(&one.find(extensions.versions)?, 1)? == [0x304]
+    extensions.shares(&one.find(extensions.key_share)?)?[0].group == 0x1D
+    mut answer := hex.parse(
+        "020000560303a6af06a4121860dc5e6e60249cd34c95930c8ac5cb1434dac155772ed3e269280013"
+    )?
+    answer.extend!(
+        &hex.parse(
+            "0100002e00330024001d0020c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b0"
+        )?
+    )
+    answer.extend!(&hex.parse("4e751f0f002b00020304")?)
+    holds(&answer)
+    two := ServerHello.read(&answer)?
+    two.suite == 0x1301 and not two.is_retry()
+    extensions.number(&two.find(extensions.versions)?)? == 0x304
+    extensions.share(&two.find(extensions.key_share)?)?.key.len() == 32
+    rest := hex.parse(
+        "080000240022000a00140012001d00170018001901000101010201030104001c0002400100000000"
+    )?
+    holds(&rest)
+    holds(&Certificate([1], [[1, 2, 3], [4]]).write())
+    holds(&Verify(0x804, [1, 2, 3]).write())
+    holds(&Request([], [extensions.of_numbers(extensions.schemes, &[0x804], 2)]).write())
+    holds(&Ticket(7, 0xFFFF_FFFF, [0], [1, 2], []).write())
+    holds(&write_update(True))
+}

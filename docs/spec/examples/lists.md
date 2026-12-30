@@ -22,6 +22,7 @@ test "ask" {
 test "one value" {
     [1, 2, 3].fold(10, (sum, n) { sum + n }) == 16
     [1, 2, 3].sum() == 6
+    ["aa", "b"].sum_on((text) { text.len() }) == 3
     [2, 1, 3].min() == Some(1)
     [2, 1, 3].max() == Some(3)
     ["aa", "b"].min_on((text) { text.len() }) == Some("b")

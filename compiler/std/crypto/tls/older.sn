@@ -1,0 +1,344 @@
+pub(std.crypto)
+
+use std.crypto.secrets
+use std.crypto.sha.hash
+use std.crypto.tls.alert
+use std.crypto.tls.client
+use std.crypto.tls.exchange
+use std.crypto.tls.extensions
+use std.crypto.tls.messages
+use std.crypto.tls.proofs
+use std.crypto.tls.schedule
+use std.crypto.tls.signing
+use std.crypto.tls.steps
+use std.crypto.tls.suites
+use std.crypto.tls.wire
+use std.crypto.x509
+use std.crypto.x509.keys
+use std.hex
+use std.lists
+use std.random
+
+// The client of TLS 1.2, RFC 5246, from the answer of the server on. It has only what RFC 9325
+// still recommends: a new key each time, AEAD, and the main secret of RFC 7627.
+
+// ServerKeyExchange, ServerHelloDone and ClientKeyExchange.
+exchanged := 12
+ready := 14
+answered := 16
+
+// Each cipher has two numbers here: for keys of RSA, and for all others.
+code := (suite: &suites.Suite, is_rsa: bool) -> int {
+    suite is {
+        Aes128 => { is_rsa => 0xC02F, 0xC02B }
+        Aes256 => { is_rsa => 0xC030, 0xC02C }
+        ChaCha20 => { is_rsa => 0xCCA8, 0xCCA9 }
+    }
+}
+pub codes := (all: &List(suites.Suite)) -> List(int) {
+    mut out: List(int) = []
+    for one in all { out.push!(code(one, False)), out.push!(code(one, True)) }
+    out
+}
+// What a hello says for a server of this version only.
+pub asks := () -> List(extensions.Extension) {
+    [
+        extensions.Extension(extensions.master_secret, [])
+        // That this is a first handshake, RFC 5746. There is never a second one.
+        extensions.Extension(extensions.renegotiation, [0])
+        // Points as they are.
+        extensions.Extension(extensions.points, [1, 0])
+    ]
+}
+// The function that all secrets come from, RFC 5246, 5.
+pub stretched := (
+    kind: hash.Hash
+    secret: &secrets.Bytes
+    name: &str
+    seed: &List(u8)
+    count: int
+) -> secrets.Bytes {
+    mut first := name.bytes()
+    first.extend!(seed)
+    mut out := secrets.Bytes(secrets.room(count + kind.len()))
+    mut link := secrets.Bytes(first.copy())
+    while out.list.len() < count {
+        link = secrets.Bytes(schedule.code(kind, &secret.list, &link.list))
+        mut whole := secrets.Bytes(secrets.room(link.list.len() + first.len()))
+        whole.list.extend!(&link.list)
+        whole.list.extend!(&first)
+        piece := secrets.Bytes(schedule.code(kind, &secret.list, &whole.list))
+        out.list.extend!(&piece.list)
+    }
+    out.slice(0, count)
+}
+// Which message comes next.
+Stage := Certificate | Exchange | Asked | Ready | Finished | Done
+
+pub Older := (
+    stage: Stage
+    suite: suites.Suite
+    is_rsa: bool
+    // The random bytes of both.
+    own: List(u8)
+    other: List(u8)
+    // All messages so far. A client signs them as they are.
+    said: List(u8)
+    chain: List(x509.Certificate)
+    protocol: Option(List(u8))
+    // Our half of the key, and what comes of both.
+    half: List(u8)
+    secret: secrets.Bytes
+    asked: Option(List(int))
+    steps: List(steps.Step)
+) {
+    // `first` is our hello as it was sent, and `message` the answer.
+    pub new := (
+        options: &client.Options
+        hello: &messages.ClientHello
+        first: &List(u8)
+        answer: &messages.ServerHello
+        message: &List(u8)
+    ) -> Result(Older, alert.Alert) {
+        options.oldest is suites.V13 => Err(alert.ProtocolVersion)
+        // A server that knows TLS 1.3 says so here, and somebody in between made it take this.
+        end := answer.random.slice(24, 32)
+        end == lowered(1) or end == lowered(0) => Err(alert.IllegalParameter)
+        // Ours is random, and so no session of old.
+        answer.session.len() > 0 and answer.session == hello.session => Err(alert.IllegalParameter)
+        not hello.suites.has(answer.suite) => Err(alert.IllegalParameter)
+        mut found: Option((suites.Suite, bool)) = None
+        for one in &options.suites {
+            for is_rsa in [False, True] {
+                if code(one, is_rsa) == answer.suite { found = Some((one.copy(), is_rsa)) }
+            }
+        }
+        (suite, is_rsa) := found.ok_or(alert.IllegalParameter)?
+        mut said := first.copy()
+        said.extend!(message)
+        Ok(Older(
+            Certificate
+            suite
+            is_rsa
+            hello.random.copy()
+            answer.random.copy()
+            said
+            []
+            agreed(options, hello, answer)?
+            []
+            secrets.Bytes([])
+            None
+            []
+        ))
+    }
+    pub take! := (
+        &mut self
+        message: &List(u8)
+        options: &client.Options
+        source: &random.Source
+    ) -> Result((), steps.Fault) {
+        kind := messages.kind(message).map_err(steps.Protocol)?
+        self.stage is {
+            Certificate and kind == messages.certificate => {
+                self.shown!(message, options)?
+                self.stage = Exchange
+            }
+            Exchange and kind == exchanged => {
+                self.met!(message, options, source).map_err(steps.Protocol)?
+                self.stage = Asked
+            }
+            Asked and kind == messages.request => {
+                self.asked = Some(wanted(message).map_err(steps.Protocol)?)
+                self.stage = Ready
+            }
+            Asked | Ready and kind == ready => {
+                if message.len() != 4 { return steps.broken(alert.DecodeError) }
+                self.said.extend!(message)
+                self.answer!(options, source)
+                self.stage = Finished
+                return Ok(())
+            }
+            Finished and kind == messages.finished => {
+                proofs.closes(&self.finished("server finished"), message).map_err(steps.Protocol)?
+                self.steps.push!(steps.Done)
+                self.stage = Done
+            }
+            _ => return steps.broken(alert.UnexpectedMessage)
+        }
+        self.said.extend!(message)
+        Ok(())
+    }
+    shown! := (
+        &mut self
+        message: &List(u8)
+        options: &client.Options
+    ) -> Result((), steps.Fault) {
+        sent := certificates(message).map_err(steps.Protocol)?
+        self.chain = proofs.chain(&sent)?
+        options.roots.verify(&self.chain, &options.name, &options.at).map_err(steps.Certificate)
+    }
+    // Takes the half of the server, which its certificate has to stand behind, and makes ours.
+    met! := (
+        &mut self
+        message: &List(u8)
+        options: &client.Options
+        source: &random.Source
+    ) -> Result((), alert.Alert) {
+        mut from := messages.inside(message)
+        // No server may draw a curve of its own any more.
+        from.number!(1)? != 3 => Err(alert.IllegalParameter)
+        group := from.number!(2)?
+        half := from.full!(1)?.rest()
+        end := from.at
+        scheme := from.number!(2)?
+        signature := from.block!(2)?.rest()
+        from.finish()?
+        not signing.offered().has(scheme) => Err(alert.IllegalParameter)
+        mut proof := self.own.copy()
+        proof.extend!(&self.other)
+        proof.extend!(&message.slice(4, end))
+        key: keys.Key = self.chain[0].inner().key().ok_or(alert.UnsupportedCertificate)?
+        (key is keys.Rsa(_)) != self.is_rsa => Err(alert.IllegalParameter)
+        not signing.verifies_older(&key, scheme, &proof, &signature) => Err(alert.DecryptError)
+        kind := exchange.Group.from(group).ok_or(alert.IllegalParameter)?
+        // The one with ML-KEM is of TLS 1.3 alone.
+        kind is exchange.Hybrid or not options.groups.any((one) { one.code() == group }) =>
+            Err(alert.IllegalParameter)
+        own := exchange.Private.random(&kind, source)
+        self.secret = own.agree(&half)?
+        self.half = own.share()
+        Ok(())
+    }
+    // All that we have to say, once the server has said its part.
+    answer! := (&mut self, options: &client.Options, source: &random.Source) {
+        identity := { self.asked is None => None, options.identity }
+        schemes := self.asked.copy().or([])
+        found := identity is {
+            Some(it) => it.key().choose(&schemes).map((scheme) { (it, scheme) })
+            None => None
+        }
+        if self.asked is Some(_) {
+            self.send!(listed(&{ found is Some((it, _)) => it.sent(), [] }))
+        }
+        mut content: List(u8) = []
+        wire.block(&mut content, &self.half, 1)
+        self.send!(messages.framed(answered, &content))
+        kind := self.suite.digest()
+        sum := kind.of(&self.said)
+        self.secret = stretched(kind, &self.secret, "extended master secret", &sum, 48)
+        if found is Some((it, scheme)) {
+            signature := it.key().sign(scheme, &self.said, source)
+            self.send!(messages.Verify(scheme, signature).write())
+        }
+        mut seed := self.other.copy()
+        seed.extend!(&self.own)
+        size := self.suite.len()
+        mask := suites.salt(&self.suite)
+        all := stretched(kind, &self.secret, "key expansion", &seed, 2 * (size + mask))
+        last := 2 * size
+        ours := suites.Traffic.older(
+            self.suite
+            all.slice(0, size)
+            &all.slice(last, last + mask)
+        )
+        theirs := suites.Traffic.older(
+            self.suite
+            all.slice(size, last)
+            &all.slice(last + mask, last + 2 * mask)
+        )
+        self.steps.push!(steps.Seals(ours))
+        self.send!(messages.framed(messages.finished, &self.finished("client finished")))
+        self.steps.push!(steps.Opens(theirs))
+    }
+    finished := (&self, name: &str) -> List(u8) {
+        kind := self.suite.digest()
+        stretched(kind, &self.secret, name, &kind.of(&self.said), 12).list.copy()
+    }
+    send! := (&mut self, message: List(u8)) {
+        self.said.extend!(&message)
+        self.steps.push!(steps.Send(steps.Handshake, message))
+    }
+}
+// The last random bytes of a server that takes less than it can, RFC 9846, 4.2.3.
+lowered := (kind: u8) -> List(u8) {
+    mut out := "DOWNGRD".bytes()
+    out.push!(kind)
+    out
+}
+// Looks at what the server says beside its choice, and gives the protocol that it took.
+agreed := (
+    options: &client.Options
+    hello: &messages.ClientHello
+    answer: &messages.ServerHello
+) -> Result(Option(List(u8)), alert.Alert) {
+    extensions.only(&answer.extensions, &hello.extensions.map((one) { one.kind }))?
+    extensions.only(
+        &answer.extensions
+        &[
+            extensions.server_name
+            extensions.master_secret
+            extensions.renegotiation
+            extensions.points
+            extensions.protocols
+            // It has no place here, but some send it all the same.
+            extensions.groups
+        ]
+    )?
+    answer.find(extensions.server_name) is Some(content) and content.len() != 0 =>
+        Err(alert.DecodeError)
+    // Without it somebody can make two connections look like one.
+    content := answer.find(extensions.master_secret).ok_or(alert.HandshakeFailure)?
+    content.len() != 0 => Err(alert.DecodeError)
+    // Nor may it leave this out, RFC 9325, 3.5.
+    answer.find(extensions.renegotiation) != Some([0]) => Err(alert.HandshakeFailure)
+    answer.find(extensions.points) is Some(forms) and not extensions.inner(&forms, 1)?.has(0) =>
+        Err(alert.IllegalParameter)
+    answer.find(extensions.protocols) is {
+        Some(names) => Ok(Some(extensions.chosen(&names, &options.protocols)?))
+        None => Ok(None)
+    }
+}
+// Certificate, which has nothing beside the certificates here.
+certificates := (message: &List(u8)) -> Result(List(List(u8)), alert.Alert) {
+    mut from := messages.inside(message)
+    mut all := from.full!(3)?
+    from.finish()?
+    mut out: List(List(u8)) = []
+    while not all.is_done() { out.push!(all.full!(3)?.rest()) }
+    Ok(out)
+}
+pub listed := (chain: &List(List(u8))) -> List(u8) {
+    mut all: List(u8) = []
+    for one in chain { wire.block(&mut all, one, 3) }
+    mut out: List(u8) = []
+    wire.block(&mut out, &all, 3)
+    messages.framed(messages.certificate, &out)
+}
+// CertificateRequest: the ways to sign that the server takes, with the types of keys that it takes.
+wanted := (message: &List(u8)) -> Result(List(int), alert.Alert) {
+    mut from := messages.inside(message)
+    types := from.full!(1)?.rest()
+    mut all := from.full!(2)?
+    _ = from.block!(2)?
+    from.finish()?
+    mut out: List(int) = []
+    while not all.is_done() {
+        scheme := all.number!(2)?
+        // rsa_sign, and ecdsa_sign for all curves, RFC 8422, 5.5.
+        if types.has({ signing.is_rsa(scheme) => 1, 64 }) { out.push!(scheme) }
+    }
+    Ok(out)
+}
+
+// As OpenSSL has them.
+test "stretched" {
+    secret := secrets.Bytes(hex.parse("9bbe436ba940f017b17652849a71db35")?)
+    seed := hex.parse("a0ba9f936cda311827a6f796ffd5198c")?
+    out := stretched(hash.Sha256, &secret, "test label", &seed, 100).list.copy()
+    out.slice(0, 32) == hex
+        .parse("e3f229ba727be17b8d122620557cd453c2aab21d07c3d495329b52d4e61edb5a")?
+    out.slice(68, 100) == hex
+        .parse("6e9def9b97fce34f796789baa48082d122ee42c5a72e5a5110fff70187347b66")?
+    stretched(hash.Sha384, &secret, "test label", &seed, 48).list.slice(0, 32) == hex
+        .parse("dd88775cd827187b67a3f7652b5c13f715791cc46e0274a6d3fb16651103defc")?
+}

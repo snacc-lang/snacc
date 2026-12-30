@@ -30,6 +30,7 @@ test "numbers for people" {
     layout.count(184_300) == "184k"
     layout.scaled(2_048, &["B", "KiB"], 1024) == "2.00 KiB"
     layout.bar(1, 2, 4) == "██"
+    layout.bar(1, 2, 4, Some(&plain)) == "━━━━"
 }
 test "as wide as there is room" {
     layout.width("語a") == 3

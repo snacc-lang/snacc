@@ -1,0 +1,269 @@
+pub(std.crypto)
+
+use std.crypto.chacha
+
+use std.crypto.keys
+use std.crypto.secrets
+use std.crypto.sha.hash
+use std.crypto.tls.extensions
+use std.crypto.tls.messages
+use std.crypto.tls.schedule
+use std.crypto.tls.suites
+use std.crypto.tls.wire
+use std.crypto.x509
+use std.hex
+use std.lists
+use std.numbers
+use std.random
+use std.strings
+use std.tasks.monitor
+use std.time
+
+// Going on from an earlier connection without certificates, RFC 9846, 4.3.11 and 4.7.1. Both sides
+// still agree on a new key.
+
+// How long after the certificates were shown, however often it went on since.
+pub life := time.day
+
+// Whom a client spoke to, and the certificates that it had for itself. A server still takes it for
+// their owner when it goes on, so another one must not.
+pub Whose := (name: str, own: List(List(u8)))
+
+// What a client keeps of a connection to go on from it, once.
+pub Ticket := priv (
+    whose: Whose
+    kind: hash.Hash
+    secret: secrets.Bytes
+    content: List(u8)
+    mask: int
+    from: int
+    until: int
+    chain: List(x509.Certificate)
+) {
+    pub str := (&self) -> str { "Ticket" }
+    // `resuming` is the secret of the connection that it came with.
+    pub(std.crypto) of := (
+        sent: &messages.Ticket
+        suite: suites.Suite
+        resuming: &secrets.Bytes
+        whose: &Whose
+        chain: &List(x509.Certificate)
+        now: int
+    ) -> Ticket {
+        Ticket(
+            whose.copy()
+            suite.digest()
+            secret(suite.digest(), resuming, &sent.nonce)
+            sent.content.copy()
+            sent.mask
+            now
+            now + numbers.min(sent.life, week) * time.second
+            chain.copy()
+        )
+    }
+    pub(std.crypto) digest := (&self) -> hash.Hash { self.kind }
+    pub(std.crypto) known := (&self) -> &secrets.Bytes { &self.secret }
+    pub(std.crypto) shown := (&self) -> &List(x509.Certificate) { &self.chain }
+    pub(std.crypto) is_of := (&self, whose: &Whose) -> bool { &self.whose == whose }
+    // A clock that went back says nothing about its age.
+    pub(std.crypto) is_fresh := (&self, now: int) -> bool { self.from <= now and now < self.until }
+    // For the end of a hello. Its checksum is still to come.
+    pub(std.crypto) offer := (&self, now: int) -> extensions.Offer {
+        age := (now - self.from) / time.millisecond
+        shown := extensions.Shown(self.content.copy(), bits.and(age + self.mask, 0xFFFF_FFFF))
+        extensions.Offer([shown], [List.repeat(0, self.kind.len())])
+    }
+}
+// No ticket holds longer, whatever a server says.
+week := 7 * 24 * 60 * 60
+
+// So long is one at most, as a client has to send it in a single hello.
+most := 0x4000
+
+secret := (kind: hash.Hash, resuming: &secrets.Bytes, nonce: &List(u8)) -> secrets.Bytes {
+    schedule.expand(kind, resuming, "resumption", nonce, kind.len())
+}
+// Shows that somebody knows the secret of a ticket, for the hash of all up to here.
+pub checksum := (kind: hash.Hash, secret: &secrets.Bytes, sum: &List(u8)) -> List(u8) {
+    all := schedule.Schedule.new(kind, Some(secret))
+    schedule.finished(kind, &all.derive("res binder", &kind.of(&[])), sum)
+}
+
+// What a server finds in its own ticket. `began` is when the certificates were shown.
+pub Session := (
+    kind: hash.Hash
+    secret: secrets.Bytes
+    began: int
+    name: Option(str)
+    chain: List(List(u8))
+) {
+    write := (&self) -> secrets.Bytes {
+        mut out: List(u8) = [{ self.kind is hash.Sha384 => u8(2), 1 }]
+        wire.put(&mut out, self.began, 8)
+        wire.block(&mut out, &self.name.copy().or("").bytes(), 2)
+        mut chain: List(u8) = []
+        for one in &self.chain { wire.block(&mut chain, one, 3) }
+        wire.block(&mut out, &chain, 3)
+        // Last, so that nothing is left behind by a list that grows.
+        mut whole := secrets.room(out.len() + self.secret.list.len())
+        whole.extend!(&out)
+        whole.extend!(&self.secret.list)
+        secrets.Bytes(whole)
+    }
+    read := (bytes: &secrets.Bytes) -> Option(Session) {
+        mut from := wire.Reader.of(&bytes.list)
+        kind := from.number!(1).ok()? is { 1 => hash.Sha256, 2 => hash.Sha384, _ => return None }
+        began := from.number!(8).ok()?
+        name := str.from(&from.block!(2).ok()?.rest())
+        mut all := from.block!(3).ok()?
+        mut chain: List(List(u8)) = []
+        while not all.is_done() { chain.push!(all.block!(3).ok()?.rest()) }
+        secret := secrets.Bytes(from.rest())
+        secret.list.len() != kind.len() => None
+        Some(Session(kind, secret, began, { name == "" => None, Some(name) }, chain))
+    }
+}
+// What a server seals its tickets with, and nobody else can open. A new key comes each day, and the
+// one before the last is gone then.
+Key := (key: keys.Key(32), from: int)
+pub Keys := priv (all: monitor.Shared(List(Key))) {
+    pub new := () -> Keys { Keys(monitor.new([])) }
+    pub str := (&self) -> str { "Keys" }
+    // A NewSessionTicket. None when the certificates were shown too long ago, or are too many.
+    pub(std.crypto) seal := (
+        &self
+        session: &Session
+        resuming: &secrets.Bytes
+        now: int
+        source: &random.Source
+    ) -> Option(List(u8)) {
+        left := (session.began + life - now) / time.second
+        left <= 0 or session.began > now => None
+        // One ticket for a connection, so its number is always the same.
+        own := Session(
+            session.kind
+            secret(session.kind, resuming, &[0])
+            session.began
+            session.name.copy()
+            session.chain.copy()
+        )
+        nonce := chacha.XNonce.random(source)
+        sealed := self.all.change((all) {
+            // A clock that goes back a little must not push out a key that tickets still need.
+            if all.len() == 0 or numbers.abs(now - all[0].from) >= life {
+                all.insert!(0, Key(keys.Key.random(source), now))
+                all.truncate!(2)
+            }
+            chacha.seal(&all[0].key, &nonce, &own.write().list, &[])
+        })
+        mut content := nonce.bytes()
+        content.extend!(&sealed)
+        content.len() > most => None
+        four := source.bytes(4)
+        mut from := wire.Reader.of(&four)
+        mask := from.number!(4).ok()?
+        Some(messages.Ticket(left, mask, [0], content, []).write())
+    }
+    // None for one that is of somebody else, changed, or too old.
+    pub(std.crypto) open := (&self, content: &List(u8), now: int) -> Option(Session) {
+        content.len() < 24 => None
+        nonce := chacha.XNonce.from(&content.slice(0, 24))?
+        sealed := content.slice(24, content.len())
+        text := self.all.change((all) {
+            mut out: Option(secrets.Bytes) = None
+            for one in &all {
+                if chacha.open(&one.key, &nonce, &sealed, &[]) is Ok(text) {
+                    out = Some(secrets.Bytes(text))
+                }
+            }
+            out
+        })
+        found := Session.read(&text?)?
+        found.began <= now and now < found.began + life => Some(found)
+        None
+    }
+}
+
+// The ticket of RFC 8448, 3, and the hello of 4 that goes on from it, up to its checksum.
+sent := [
+    "040000c90000001efad6aac502000000b22c035d829359ee5ff7af4ec900000000262a6494dc486d2c8a34cb"
+    "33fa90bf1b0070ad3c498883c9367c09a2be785abc55cd226097a3a982117283f82a03a143efd3ff5dd36d64"
+    "e861be7fd61d2827db279cce145077d454a3664d4e6da4d29ee03725a6a4dafcd0fc67d2aea70529513e3da2"
+    "677fa5906c5b3f7d8f92f228bda40dda721470f9fbf297b5aea617646fac5c03272e970727c621a79141ef5f"
+    "7de6505e5bfbc388e93343694093934ae4d3570008002a000400000400"
+].join("")
+goes_on := [
+    "010001fc03031bc3ceb6bbe39cff938355b5a50adb6db21b7a6af649d7b4bc419d7876487d95000006130113"
+    "031302010001cd0000000b0009000006736572766572ff01000100000a00140012001d001700180019010001"
+    "01010201030104003300260024001d0020e4ffb68ac05f8d96c99da26698346c6be16482badddafe051a66b4"
+    "f18d668f0b002a0000002b0003020304000d0020001e04030503060302030804080508060401050106010201"
+    "0402050206020202002d00020101001c00024001001500570000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000002900dd00b800b22c035d829359ee5ff7af4ec900"
+    "000000262a6494dc486d2c8a34cb33fa90bf1b0070ad3c498883c9367c09a2be785abc55cd226097a3a98211"
+    "7283f82a03a143efd3ff5dd36d64e861be7fd61d2827db279cce145077d454a3664d4e6da4d29ee03725a6a4"
+    "dafcd0fc67d2aea70529513e3da2677fa5906c5b3f7d8f92f228bda40dda721470f9fbf297b5aea617646fac"
+    "5c03272e970727c621a79141ef5f7de6505e5bfbc388e93343694093934ae4d357fad6aacb"
+].join("")
+of := (text: &str) -> List(u8) { hex.parse(text).expect("hex") }
+test "a ticket and its checksum" {
+    resuming := secrets.Bytes(
+        of("7df235f2031d2a051287d02b0241b0bfdaf86cc856231f2d5aba46c434ec196c")
+    )
+    ticket := Ticket.of(
+        &messages.Ticket.read(&of(&sent))?
+        suites.Aes128
+        &resuming
+        &Whose("server", [])
+        &[]
+        time.second
+    )
+    ticket.secret.list == of("4ecd0eb6ec3b4d87f5d6028f922ca4c5851a277fd41311c9e62d2c9492e1c4f3")
+    ticket.is_fresh(30 * time.second) and not ticket.is_fresh(31 * time.second)
+    not ticket.is_fresh(0)
+    hello := of(&goes_on)
+    // As the hello shows it, 6 milliseconds later.
+    offer := ticket.offer(time.second + 6 * time.millisecond)
+    offer.tickets[0].age == 0xFAD6_AACB
+    hello.slice(hello.len() - 4, hello.len()) == [0xFA, 0xD6, 0xAA, 0xCB]
+    offer.tail() == 2 + 1 + 32
+    checksum(hash.Sha256, &ticket.secret, &hash.Sha256.of(&hello))
+        == of("3add4fb2d8fdf822a0ca3cf7678ef5e88dae990141c5924d57bb6fa31b9e5f9d")
+}
+Same := (byte: u8) {
+    bytes := (&self, count: int) -> List(u8) { List.repeat(self.byte, count) }
+    seed := (&self) -> u64 { u64(self.byte) }
+}
+test "only its server reads a ticket, and not for ever" {
+    began := 5 * life
+    session := Session(hash.Sha384, secrets.Bytes([]), began, Some("example.org"), [[1, 2], [3]])
+    resuming := secrets.Bytes(List.repeat(7, 48))
+    keys := Keys.new()
+    message := keys.seal(&session, &resuming, began + time.second, &Same(1))?
+    ticket := messages.Ticket.read(&message)?
+    ticket.life == life / time.second - 1
+    found := keys.open(&ticket.content, began + 2 * time.second)?
+    found.secret == secret(hash.Sha384, &resuming, &[0])
+    found.name == Some("example.org") and found.chain == [[1, 2], [3]] and found.began == began
+    keys.open(&ticket.content, began + life) is None
+    keys.open(&ticket.content, began - 1) is None
+    keys.seal(&session, &resuming, began + life, &Same(1)) is None
+    Keys.new().open(&ticket.content, began) is None
+    keys.open(&[1, 2], began) is None
+    for i in 0..ticket.content.len() {
+        mut other := ticket.content.copy()
+        other[i] = bits.xor(other[i], 1)
+        keys.open(&other, began + time.second) is None
+    }
+    // A clock that goes back an hour changes nothing.
+    first := messages.Ticket.read(&keys.seal(&session, &resuming, began, &Same(9))?)?
+    keys.all.change((all) { all.len() }) == 1
+    keys.open(&first.content, began) is Some(_)
+    // One key for a day of new tickets, and the one before for those that still hold.
+    for day in 1..3 {
+        now := began + time.second + day * life
+        later := Session(hash.Sha256, secrets.Bytes([]), now, None, [])
+        keys.seal(&later, &resuming, now, &Same(u8(day + 1))) is Some(_)
+        keys.all.change((all) { all.len() }) == 2
+    }
+}

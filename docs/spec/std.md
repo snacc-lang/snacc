@@ -19,7 +19,8 @@ Adds functions to `str`. A place and a length are counted in bytes, except where
 | `rune(at: int)`, `str.from_rune(code: int)` | `Option(int)`, the number of the character that starts there; `Option(str)`, the character with that number |
 | `chars()`, `count_chars()` | `List(str)`, its characters, and how many; a byte that is not UTF-8 is one of its own |
 | `lower()`, `upper()` | `str` with the letters from A to Z as small ones, or large ones |
-| `trim()`, `trim_start()`, `trim_end()` | `str` without spaces, tabs and line ends around it, or on one side |
+| `trim()`, `trim_start()`, `trim_end()` | `str` without spaces, tabs and line ends around it, or on one side. `trim("-")` takes these bytes instead |
+| `find_by(fits: (u8) -> bool, from: int = 0)` | `Option(int)`, where the first byte that fits stands |
 | `pad_start(width: int, with: str = " ")`, `pad_end(width, with)` | `str` that is at least so many characters wide. A longer `with` is cut where it is wide enough, and an empty one panics when there is something to fill |
 | `repeat(times: int)` | `str`, an empty one for 0 or less |
 | `is_utf8()` | `bool`: a string can hold any bytes |
@@ -46,7 +47,7 @@ A key can be of any type that `==` compares, and so can an item of a `Set`. Goin
 | `new()`, `from(pairs: &List((K, V)))`, `len()` | an empty map; one with these; `int` |
 | `has(key: &K)`, `get(key: &K)` | `bool`; `Option(&V)` |
 | `set!(key: K, value: V)`, `extend!(other: &Map(K, V))` | nothing. The later value counts |
-| `update!(key: K, start: V, change: (V) -> V)` | nothing. Puts there what `change` makes of the value, or of `start` when there is none |
+| `entry!(key: K, start: V)` | `&mut V`, the value where it stands. A key that is not there gets `start` first: `counts.entry!(word, 0) += 1` |
 | `remove!(key: &K)` | `Option(V)`, what stood there |
 | `retain!(fits: (&K, &V) -> bool)`, `clear!()` | nothing. Drops what does not fit, or everything |
 | `map(to: (&K, &V) -> W)` | `Map(K, W)` with the same keys |
@@ -54,7 +55,7 @@ A key can be of any type that `==` compares, and so can an item of a `Set`. Goin
 | `pairs()` | both together, in that order: `for (key, value) in ages.pairs()` |
 | `entries()` | `List((K, V))`, copies of both, for a list that is sorted: `counts.entries().sorted_on((one) { (word, n) := one, (-n, word.copy()) })` |
 
-`Set(T)` has `new()`, `from(&items)`, `len()`, `has(item)`, `items()`, `push!(item)`, `intern!(item)`, which puts it there if it is new and says where it stands in `items()`, and `remove!(item)`, which says whether it was there. `union(&other)`, `intersection(&other)` and `difference(&other)` give a new one, and `is_subset(&other)` compares. Two maps, or two sets, are equal when they have the same in them, in whatever order it came. `extend!`, `retain!` and `clear!` are those of a map.
+`Set(T)` has `new()`, `from(&items)`, `len()`, `has(item)`, `items()`, `push!(item)`, which says whether it was new, `intern!(item)`, which puts it there if it is new and says where it stands in `items()`, and `remove!(item)`, which says whether it was there. `union(&other)`, `intersection(&other)` and `difference(&other)` give a new one, and `is_subset(&other)` compares. Two maps, or two sets, are equal when they have the same in them, in whatever order it came. `extend!`, `retain!` and `clear!` are those of a map.
 
 `maps.group(&items, key)` gives a `Map(K, List(T))`: the items under what `key` gives for each.
 
@@ -74,11 +75,11 @@ A key can be of any type that `==` compares, and so can an item of a `Set`. Goin
 All of them only look at the string of a path. `sys.fs` knows what is there.
 
 ## std.ansi
-`Colors(on)` has `bold`, `dim`, `underline`, `red`, `green`, `yellow`, `blue`, `magenta` and `cyan`, each `(text: str) -> str`. When it is off, the string stays as it is. `detect(&sys.env, sys.stdout.is_tty(), when)` gives one for what somebody asks for with `when: ansi.When`: `Always`, `Never`, or `Auto`, the default, which is on when a person looks or `FORCE_COLOR` is set, and off where `NO_COLOR` is. `bar(done, total, width)` shows how much is done. `Status.new(&sys.stderr)` is a line at the bottom of a terminal: `draw!(text)` draws it again, `clear!()` takes it away before other lines are printed, and so does its end.
+`Colors(on)` has `bold`, `dim`, `underline`, `red`, `green`, `yellow`, `blue`, `magenta` and `cyan`, each `(text: str) -> str`. When it is off, the string stays as it is. `detect(&sys.env, sys.stdout.is_tty(), when)` gives one for what somebody asks for with `when: ansi.When`: `Always`, `Never`, or `Auto`, the default, which is on when a person looks or `FORCE_COLOR` is set, and off where `NO_COLOR` is. `Status.new(&sys.stderr)` is a line at the bottom of a terminal: `draw!(text)` draws it again, `clear!()` takes it away before other lines are printed, and so does its end.
 
-`paint(text, role)` gives what somebody reads the color of its `Role`: `Plain`, `Strong`, `Quiet`, `Name`, `Place`, `Good`, `Warning`, `Wrong`, `Heading`, `Amount`, a number with its unit, or `Prose`, with code in backticks. With `Colors(True, ansi.links(&sys.env, sys.stdout.is_tty(), sys.cwd()?))` a `Place` like `main.sn:3:9` can be clicked, and `ansi.link(text, url)` makes any text a link. `ansi.clear` empties the screen. Tables of these are in [std.layout](terminal.md#stdlayout).
+`paint(text, role)` gives what somebody reads the color of its `Role`: `Plain`, `Strong`, `Quiet`, `Name`, `Place`, `Good`, `Warning`, `Wrong`, `Heading`, `Amount`, a number with its unit, or `Prose`, with code in backticks. With `Colors(True, ansi.links(&sys.env, sys.stdout.is_tty(), sys.cwd()?))` a `Place` like `main.sn:3:9` can be clicked, and `ansi.link(text, url)` makes any text a link. Tables of these are in [std.layout](terminal.md#stdlayout).
 
-`sanitize(text)` is for text from somewhere else: every control character but the ends of lines and tabs becomes one mark, like `␛`, so a terminal shows it and obeys nothing in it.
+`sanitize(&text)` is for text from somewhere else: every control character but the ends of lines and tabs becomes one mark, like `␛`, so a terminal shows it and obeys nothing in it. `strip(&text)` takes the escape sequences out, such as colors and links, and leaves the words.
 
 ## std.diff
 `lines(&old, &new)` is a `List(Edit)` with the fewest lines to remove and add: `Same(line)`, `Removed(line)` and `Added(line)`. `print(&old, &new, colors, around = 3)` shows them behind `-` and `+`, with that many lines around each change and `...` for the rest.
@@ -142,12 +143,14 @@ A type with several variants is a choice of commands, `Tool := Run(...) | NewFil
 ## std.numbers
 | Function | Gives |
 |---|---|
-| `min(a, b)`, `max(a, b)` | one of them, for every kind of number. With a NaN on either side it is a NaN |
-| `clamp(n, low, high)` | `n`, or the end that it is beyond |
+| `min(a, b)`, `max(a, b)` | one of them, for every kind of number. As for [lanes](lanes.md): of floats, `b` where one is a NaN or both are a zero, so `max(x, 0.0)` drops a NaN in `x` and `max(0.0, x)` keeps it |
+| `clamp(n, low, high)` | `n`, or the end that it is beyond. A NaN stays one, and a range with a NaN as an end panics |
 | `abs(n)`, `pow(base, times: int)`, `gcd(a, b)` | an integer. What does not fit panics |
+| `mul_wide(a: u64, b: u64)`, `swap_bytes(n)` | both words of a product, `(high, low)`, and the bytes of an integer the other way round |
 | `count_ones(n)`, `leading_zeros(n)`, `trailing_zeros(n)`, `rotate_left(n, by: int)`, `rotate_right(n, by: int)` | bits of an integer. Zero has as many zeros as its type has bits |
 | `add(a, b)`, `sub(a, b)`, `mul(a, b)` | `Option(T)`, None when it does not fit, for sizes that somebody else gives |
-| `print(n, base: int)`, `parse(src: &str, base: int)` | `str` and `Option(T)` with the digits of a base from 2 to 36 |
+| `print(n, base: int)`, `parse(src: &str, base: int)` | `str` and `Option(T)` with the digits of a base from 2 to 36. In base 10 they are `n.str()` and `int.parse` |
+| `mul_wide(a: u64, b: u64)`, `swap_bytes(n)` | `(high, low)`, the whole product; the bytes the other way round |
 
 ## std.package
 What `package.sn` is written with: `package.Dir`, `package.Git`, `package.Build` and `package.Format`, see [packages](packages.md) and [format](format.md).

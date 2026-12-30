@@ -36,17 +36,17 @@ What this does not promise: a program that is started has every right of the use
 ## std.io
 | Name | Is |
 |---|---|
-| `Reader` | interface: `read(max: int) -> Result(List(u8), Error)`, nothing at the end |
+| `Reader` | interface: `read(most: int) -> Result(List(u8), Error)`, at most so many bytes and nothing at the end |
 | `Writer` | interface: `write(bytes: &List(u8)) -> Result((), Error)` |
 | `Input` | `sys.stdin`, a `Reader` with `ready(within: int) -> Result(bool, Error)`: whether `read` would not wait, now or within so many nanoseconds. The end counts too |
-| `Output` | `sys.stdout` and `sys.stderr`, a `Writer` with `print(text: str, end: str = "\n")` for people, which writes a line and panics when it cannot write and ends the program with 141, without a word, when the reader is gone, `is_tty()`, whether a person is likely to, and `width()`, an `Option(int)` with how many characters fit in a line of the terminal |
+| `Output` | `sys.stdout` and `sys.stderr`, a `Writer` with `print(text: str, end: str = "\n")` for people, which writes a line and panics when it cannot write and ends the program with 141, without a word, when the reader is gone, `is_tty()`, whether a person is likely to, and `dimensions()`, an `Option` of the `width` and `height` of the terminal in cells |
 | `read_all(from: &Reader)`, `read_str(from)` | everything that comes, as `Result(List(u8), Error)`, or as a `str` |
 | `write_str(to: &Writer, text: &str)` | `Result((), Error)` |
 | `copy(from: &Reader, to: &Writer)` | `Result(int, Error)`: everything goes from one to the other, piece by piece |
-| `lines(from: &Reader, max: int = int.max())` | goes through the lines, each a `Result(str, Error)`: `for line in io.lines(&sys.stdin) { sys.stdout.print("{line?}") }` in a function that gives a `Result`. It reads ahead, so whoever stops in the middle asks the same one for the rest: `next!()`, `exact!(count)` for so many bytes, `rest!()` for all of them. A line with more than `max` bytes is `TooLong`, for what strangers send |
-| `buffered(to: &Writer)` | a buffered `Writer`. `flush()` writes the rest, and so does dropping it, which panics on an error |
+| `lines(from: &Reader, max: int = int.max())` | goes through the lines, each a `Result(str, Error)`: `for line in io.lines(&sys.stdin) { sys.stdout.print("{line?}") }` in a function that gives a `Result`. It reads ahead, so whoever stops in the middle asks the same one for the rest: `next!()`, `exact!(count)` for so many bytes, `rest!()` for all of them. A line with more than `max` bytes, not counting its end, is `TooLong`, for what strangers send, and the next one is the line behind it |
+| `buffered(to: &Writer)` | a buffered `Writer`, which tasks can share: what is written first leaves first. `flush()` writes the rest, and so does dropping it, which panics on an error |
 | `Error` | `what`, the path or name it was about, and `kind`. Written out it says both, so nobody has to add the path |
-| `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotFile`, `NotEmpty`, `NotExec`, `NotLink`, `BadPath`, `Outside`, `CrossDevice`, `Busy`, `Full`, `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `BadAddress`, `TooLong`, `Closed`, `Stopped`, which is what a wait in a [task](concurrency.md) gives once its loop was left, `Unsupported`, for what the system cannot do, or `Other(number)` |
+| `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotFile`, `NotEmpty`, `NotExec`, `NotLink`, `BadPath`, `Outside`, `CrossDevice`, `Busy`, `Full`, `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `BadAddress`, `TooLong`, `Closed`, `Stopped`, which is what a wait in a [task](concurrency.md) gives once its loop was left, `Corrupt`, for bytes that were changed or cut on the way, as only an encrypted stream can tell, `Unsupported`, for what the system cannot do, or `Other(number)` |
 
 ## std.fs
 | On a `Dir` | Gives |
@@ -56,8 +56,10 @@ What this does not promise: a program that is started has every right of the use
 | `read(path)` | `Result(List(u8), io.Error)`, all of an ordinary file. A pipe or a device may never end, so that is `io.NotFile`, and `open` reads it piece by piece |
 | `list(path)` | `Result(List(Entry), io.Error)` by name; an `Entry` has `name`, `is_dir` and `is_link`. A link to a directory is both |
 | `has(path)` | `bool` |
+| `reader(path)` | `Result(any io.Reader, io.Error)`, the file as something that reads, for code that takes a `&fs.Reader` |
+| `canonicalize(path)` | `Result(str, io.Error)`, the path without links, `.` and `..`. All of it has to be there. A link that leads out is `io.Outside` |
 | `write(path, bytes)` | `Result((), io.Error)`; makes the file or replaces what it held |
-| `write_atomic(path, bytes)` | the same, atomically, also across a crash. Keeps the mode. A symlink is replaced itself |
+| `write_atomic(path, bytes)` | the same, atomically, also across a crash. Keeps the mode of a file that is there, and a new one has what `write` would give it. A symlink is replaced itself |
 | `copy(path, to)` | the same with what another file holds, and who can do what with that |
 | `stat(path)` | `Result(Stat, io.Error)` with `size`, `modified`, in nanoseconds since 1970, `mode`, `is_dir` and `is_file`. Follows symlinks |
 | `symlink(path, to)`, `read_link(path)` | `Result((), io.Error)`, `Result(str, io.Error)`: makes a symlink at `path` with the target `to`, and returns the target of one |
@@ -69,9 +71,9 @@ What this does not promise: a program that is started has every right of the use
 | `remove_all(path)` | the same, with everything below. A link goes, and what it leads to stays |
 | `open(path, how = Read, mode = fs.mode(6, 4, 4))` | `Result(File, io.Error)`, with `Read`, `Write`, `Append`, or `New`, which is `io.Exists` when anything stands there, a link too. `mode` is for a file that is made: what the owner, the group and all others can do, 4 to read, 2 to write and 1 to run |
 
-`Reader` has `read`, `list`, `has`, `dir` and `child`. `Writer` has `write`, `make_dir`, `rename` and `remove`. `fs.read_str(&dir, path)` gives a file as a string, and `fs.write_str(&dir, path, text)` makes one of it. `fs.walk(&dir, path)` lists every file below a directory, by its path in it, and goes through no link, also not one that takes the place of a directory while it walks. `fs.make_dirs(&dir, path)` makes a directory and all above it that are missing, and is fine with one that is there. An absolute path, a `..` that leaves the directory and a link that leads out are `io.Outside`. The system checks that while it walks the path, so nobody can swap a link in between. `sys.fs` alone has no such border.
+`Reader` has `read`, `reader`, `stat`, `list`, `has`, `dir` and `child`. `Writer` has `write`, `write_atomic`, `copy`, `make_dir`, `rename`, `remove` and `remove_all`. `fs.read_str(&dir, path)` gives a file as a string, and `fs.write_str(&dir, path, text)` makes one of it. `fs.walk(&dir, path, skip = ...)` gives an `fs.Walk` of what is below a directory: `entries`, each an `Entry` whose `name` is its path in there, a directory before what is in it, and `unread`, the errors of the directories that could not be read. What `skip(&entry)` says yes to is left out with all below it. `files()` of a `Walk` gives the paths of all but the directories, or the first of those errors. It goes through no link, also not one that takes the place of a directory while it walks. `fs.make_dirs(&dir, path)` makes a directory and all above it that are missing, and is fine with one that is there. An absolute path, a `..` that leaves the directory and a link that leads out are `io.Outside`. The system checks that while it walks the path, so nobody can swap a link in between. `sys.fs` alone has no such border.
 
-A `File` has `read(max)`, `write(bytes)`, `seek(to)` from the start, `sync()`, which is `fsync`, `len()`, `stat()`, `path()`, `set_mode(mode)`, and `set_executable()`, after which it can be started. It is closed when nobody has it any more.
+A `File` has `read(max)`, `write(bytes)`, `seek(to)` from the start, `truncate(len)`, which cuts it or adds zeros, `sync()`, which is `fsync`, `len()`, `stat()`, `path()`, `set_mode(mode)`, and `set_executable()`, after which those who can read it can start it. It is closed when nobody has it any more.
 
 Windows has no modes: without 2 for the owner a file is read-only, and nothing else of a mode counts. A link there needs the developer mode or an administrator, or it is `io.Denied`.
 
@@ -99,7 +101,7 @@ settings := (dir: &fs.Reader) -> Result(str, io.Error) {
 | `for stream in door` | everyone who connects, for ever or until the [task](concurrency.md) is stopped, each a `Result(Stream, io.Error)`, since one that goes wrong is no reason to stop |
 | `door.set_timeout(Some(nanoseconds))` | `Result((), io.Error)`; nobody who comes in time is `io.TimedOut`. `None` waits for ever |
 
-A `Stream` is a `io.Reader` and a `io.Writer`. `finish()` says that nothing more will come from here, and `peer_addr()` gives a `Result(Addr, io.Error)` with `host` and `port`. `set_timeout(read = Some(nanoseconds), write = Some(nanoseconds))` sets the timeouts, after which reading and writing are `io.TimedOut`. One that is left out is removed. An accepted stream has none. It is closed when nobody has it any more. What goes through it is not encrypted.
+A `Stream` is a `io.Reader` and a `io.Writer`. `shutdown()` says that nothing more will come from here, and `peer_addr()` gives a `Result(Addr, io.Error)` with `host` and `port`. `set_timeout(read = Some(nanoseconds), write = Some(nanoseconds))` sets the timeouts, after which reading and writing are `io.TimedOut`. One that is left out is removed, and `timeouts()` gives both as they are. An accepted stream has none. It is closed when nobody has it any more. What goes through it is not encrypted, which [`std.crypto.tls`](tls.md) does.
 
 ```parts
 use std.io

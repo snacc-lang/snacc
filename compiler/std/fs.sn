@@ -1,12 +1,14 @@
+use std.fs.canonical
 use std.hex
 use std.io
 use std.lists
-use std.numbers.integers
+use std.numbers
 use std.os
 use std.os.files
 use std.os.separators
 use std.os.watches
 use std.paths
+use std.pointers
 use std.sort
 use std.strings
 use std.tasks.waits
@@ -16,6 +18,8 @@ use std.tasks.waits
 // Read access.
 pub Reader := interface {
     read: (&self, path: str) -> Result(List(u8), io.Error)
+    reader: (&self, path: str) -> Result(any io.Reader, io.Error)
+    stat: (&self, path: str) -> Result(Stat, io.Error)
     list: (&self, path: str) -> Result(List(Entry), io.Error)
     has: (&self, path: str) -> bool
     dir: (&self, path: str) -> Result(Self, io.Error)
@@ -25,38 +29,74 @@ pub Reader := interface {
 // Write access.
 pub Writer := interface {
     write: (&self, path: str, bytes: &List(u8)) -> Result((), io.Error)
+    write_atomic: (&self, path: str, bytes: &List(u8)) -> Result((), io.Error)
+    copy: (&self, path: str, to: str) -> Result((), io.Error)
     make_dir: (&self, path: str) -> Result((), io.Error)
     rename: (&self, path: str, to: str) -> Result((), io.Error)
     remove: (&self, path: str) -> Result((), io.Error)
+    remove_all: (&self, path: str) -> Result((), io.Error)
 }
 pub read_str := (dir: &Reader, path: str) -> Result(str, io.Error) {
     Ok(str.from(&dir.read(path)?))
 }
 pub write_str := (dir: &Writer, path: str, text: &str) -> Result((), io.Error) {
-    dir.write(path, &text.bytes())
+    pointers.lend(text, (bytes) { dir.write(path, bytes) })
 }
-// Recursive list; does not follow directory links.
-pub walk := (dir: &Reader, path: str) -> Result(List(str), io.Error) {
-    below(&dir.dir(path)?, path)
+// What is below a directory, each with its path in it, a directory before what is in it.
+pub Walk := (entries: List(Entry), unread: List(io.Error)) {
+    // All but the directories, if each of those could be read.
+    pub files := (&self) -> Result(List(str), io.Error) {
+        self.unread.get(0) is Some(why) => Err(io.Error(why.what.copy(), why.kind.copy()))
+        Ok(self.entries.filter_map((one) { { one.is_dir => None, Some(one.name.copy()) } }))
+    }
+}
+// Recursive list; does not follow directory links. What `skip` says yes to is left out, with all
+// that is below it.
+pub walk := (
+    dir: &Reader
+    path: str
+    skip: (&Entry) -> bool = (_) { False }
+) -> Result(Walk, io.Error) {
+    top := dir.dir(path)?
+    all := top.list(".").map_err((why) { io.Error(path.copy(), why.kind) })?
+    mut out := Walk([], [])
+    below(&top, &path, "", &all, &skip, &mut out)
+    Ok(out)
 }
 // Goes down from one handle to the next by single names, so a link that takes the place of a
 // directory meanwhile leads nowhere.
-below := (dir: &Reader, path: str) -> Result(List(str), io.Error) {
-    mut out: List(str) = []
-    for one in dir.list(".").map_err((why) { io.Error(path.copy(), why.kind) })? {
-        if not one.is_dir { out.push!(one.name), continue }
-        if one.is_link { continue }
-        at := paths.join(path, one.name)
-        dir.child(one.name) is {
+below := (
+    dir: &Reader
+    path: &str
+    prefix: &str
+    all: &List(Entry)
+    skip: &((&Entry) -> bool)
+    out: &mut Walk
+) {
+    for one in all {
+        here := Entry("{prefix}{one.name}", one.is_dir, one.is_link)
+        if skip(&here) { continue }
+        if not one.is_dir or one.is_link { out.entries.push!(here), continue }
+        opened(dir, &one.name) is {
             Ok(inner) => {
-                for name in below(&inner, at)? { out.push!("{one.name}/{name}") }
+                (it, names) := &inner
+                deeper := "{here.name}/"
+                out.entries.push!(here)
+                below(it, path, &deeper, names, skip, out)
             }
             // No longer a directory since it was listed.
             Err(why) and why.kind == io.NotDir => ()
-            Err(why) => return Err(io.Error(at, why.kind))
+            Err(why) => {
+                out.unread.push!(io.Error(paths.join(path, here.name), why.kind.copy()))
+                out.entries.push!(here)
+            }
         }
     }
-    Ok(out)
+}
+opened(D: Reader) := (dir: &D, name: str) -> Result((D, List(Entry)), io.Error) {
+    inner := dir.child(name)?
+    all := inner.list(".")?
+    Ok((inner, all))
 }
 // mkdir -p.
 pub make_dirs(D: Reader + Writer) := (dir: &D, path: str) -> Result((), io.Error) {
@@ -78,17 +118,26 @@ pub mode := (owner: int, group: int, others: int) -> int { owner * 64 + group * 
 pub Dir := priv (at: Option(os.Handle)) {
     // Subdirectory capability.
     pub dir := (&self, path: str) -> Result(Dir, io.Error) {
-        Ok(Dir(Some(told(files.open_dir(&self.at, path), path)?)))
+        Ok(Dir(Some(io.about(&path, files.open_dir(&self.at, path))?)))
     }
     // A subdirectory that is no link.
     pub child := (&self, path: str) -> Result(Dir, io.Error) {
         // A slash at the end would ask for what a link leads to.
-        Ok(Dir(Some(told(files.open_dir(&self.at, bare(&path), False), path)?)))
+        Ok(Dir(Some(io.about(&path, files.open_dir(&self.at, bare(&path), False))?)))
     }
 
     // Regular files only.
     pub read := (&self, path: str) -> Result(List(u8), io.Error) {
-        told(files.read_file(&self.at, path), path)
+        io.about(&path, files.read_file(&self.at, path))
+    }
+    // The same as something that reads, for whoever only asks for that.
+    pub reader := (&self, path: str) -> Result(any io.Reader, io.Error) {
+        Ok(Opened(Rc(self.open(path)?)))
+    }
+    // The path without links, `.` and `..`, from this directory on, or from the root of `sys.fs`.
+    // All of it has to be there.
+    pub canonicalize := (&self, path: str) -> Result(str, io.Error) {
+        io.about(&path, canonical.canonical(&self.at, &path))
     }
     // Create or truncate.
     pub write := (&self, path: str, bytes: &List(u8)) -> Result((), io.Error) {
@@ -96,7 +145,7 @@ pub Dir := priv (at: Option(os.Handle)) {
     }
     // Replaces a file atomically and keeps its mode. A symlink is replaced itself.
     pub write_atomic := (&self, path: str, bytes: &List(u8)) -> Result((), io.Error) {
-        before := { self.stat(path) is Ok(it) => it.mode, mode(6, 4, 4) }
+        before := { self.stat(path) is Ok(it) => Some(it.mode), None }
         self.atomic(path, before, (file) { file.write(bytes)?, file.sync() })
     }
     // Copies a file and its mode, atomically.
@@ -104,7 +153,7 @@ pub Dir := priv (at: Option(os.Handle)) {
         before := self.stat(path)?
         not before.is_file => Err(io.Error(path, { before.is_dir => io.IsDir, io.NotFile }))
         // Closed before its place is taken, which can be its own.
-        self.atomic(to, before.mode, (file) {
+        self.atomic(to, Some(before.mode), (file) {
             from := self.open(path)?
             // Of what is read, since another file can stand there by now.
             file.set_mode(from.stat()?.mode)?
@@ -114,44 +163,44 @@ pub Dir := priv (at: Option(os.Handle)) {
     }
     // Follows symlinks.
     pub stat := (&self, path: str) -> Result(Stat, io.Error) {
-        told(files.look(&self.at, path), path)
+        io.about(&path, files.look(&self.at, path))
     }
     // Sorted.
     pub list := (&self, path: str) -> Result(List(Entry), io.Error) {
-        told(entries(&self.at, path), path)
+        io.about(&path, entries(&self.at, path))
     }
     pub has := (&self, path: str) -> bool { files.look(&self.at, path) is Ok(_) }
     pub make_dir := (&self, path: str) -> Result((), io.Error) {
-        told(files.make_dir(&self.at, path), path)
+        io.about(&path, files.make_dir(&self.at, path))
     }
     // Makes a symlink at `path` with the target `to`.
     pub symlink := (&self, path: str, to: str) -> Result((), io.Error) {
-        told(files.symlink(&self.at, path, to), path)
+        io.about(&path, files.symlink(&self.at, path, to))
     }
     // The target of a symlink.
     pub read_link := (&self, path: str) -> Result(str, io.Error) {
-        told(files.read_link(&self.at, path), path)
+        io.about(&path, files.read_link(&self.at, path))
     }
     // Makes a unique directory below `path`, which is removed with its contents when dropped.
     pub temp_dir := (&self, path: str) -> Result(Temp, io.Error) {
         above := self.dir(path)?
         name := random_name()
-        told(files.make_dir(&above.at, name, mode(7, 0, 0)), path)?
+        io.about(&path, files.make_dir(&above.at, name, mode(7, 0, 0)))?
         Ok(Temp(above.child(name)?, paths.join(path, name), above, name))
     }
     // Waits for a change of these files and directories, from now on. A directory changes when a
     // name in it does, and on some systems with all that is below it.
     pub watch := (&self, all: &List(str)) -> Result(Watch, io.Error) {
-        (files, kept) := told(watches.start(&self.at, all), all.join(", "))?
+        (files, kept) := io.about(&all.join(", "), watches.start(&self.at, all))?
         Ok(Watch(files, kept))
     }
     // Atomic rename.
     pub rename := (&self, path: str, to: str) -> Result((), io.Error) {
-        told(files.rename(&self.at, path, to), path)
+        io.about(&path, files.rename(&self.at, path, to))
     }
     // File or empty directory.
     pub remove := (&self, path: str) -> Result((), io.Error) {
-        told(files.remove(&self.at, path), path)
+        io.about(&path, files.remove(&self.at, path))
     }
     // Recursive; does not follow links.
     pub remove_all := (&self, path: str) -> Result((), io.Error) {
@@ -172,8 +221,8 @@ pub Dir := priv (at: Option(os.Handle)) {
             Err(why) and (why.kind == io.NotDir or why.kind == io.NotFound) => return Ok(())
             Err(why) => return Err(why)
         }
-        for name in told(files.read_dir(&inner.at), path)? {
-            inner.remove_all(name).map_err((why) { io.Error("{path}/{why.what}", why.kind) })?
+        for one in io.about(&path, files.read_dir(&inner.at))? {
+            inner.remove_all(one.name).map_err((why) { io.Error("{path}/{why.what}", why.kind) })?
         }
         Ok(())
     }
@@ -185,22 +234,25 @@ pub Dir := priv (at: Option(os.Handle)) {
             Append => files.appending
             New => files.exclusive
         }
-        Ok(File(told(files.open(&self.at, path, flags, mode), path)?, path))
+        Ok(File(io.about(&path, files.open(&self.at, path, flags, mode))?, path))
     }
-    // Writes a temporary file in the same directory and renames it.
+    // Writes a temporary file in the same directory and renames it. Without `keeps` it is a new
+    // file, with what the umask leaves.
     atomic := (
         &self
         path: str
-        mode: int
+        keeps: Option(int)
         fill: (&File) -> Result((), io.Error)
     ) -> Result((), io.Error) {
         near := paths.join(paths.dir(path), random_name())
-        file := self.open(near, New, mode).map_err((error) { io.Error(path, error.kind) })?
-        // Undoes the umask.
+        file := self.open(near, New, keeps.or(mode(6, 4, 4))).map_err((error) {
+            io.Error(path, error.kind)
+        })?
         done := {
-            file.set_mode(mode) is Err(error) => Err(error)
+            // Undoes the umask.
+            keeps is Some(exact) and file.set_mode(exact) is Err(error) => Err(error)
             fill(&file) is Err(error) => Err(error)
-            told(files.rename(&self.at, near, path), path)
+            io.about(&path, files.rename(&self.at, near, path))
         }
         if done is Err(_) { _ = self.remove(near) }
         done
@@ -216,40 +268,55 @@ pub Temp := priv (own: Dir, location: str, above: Dir, name: str) {
 pub Watch := priv (files: List(os.Handle), kept: List(os.Handle)) {
     // Whether something changed, or False after so many nanoseconds.
     pub changed := (&self, within: Option(int) = None) -> Result(bool, io.Error) {
-        until := within.map((n) { integers.saturating_add(os.clock(True), n) })
+        until := within.map(waits.after)
         numbers := self.files.map((one) { one.number })
-        told(waits.any_ready(&numbers, watches.change, &until, late = True), "watch")
+        io.about(&"watch", waits.any_ready(&numbers, watches.change, &until, late = True))
     }
+}
+// What `Dir.reader` gives: a file behind a count, which can be copied.
+Opened := priv (file: Rc(File)) {
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) { self.file.value().read(most) }
 }
 // Open file.
 pub File := priv (handle: os.Handle, location: str) {
     pub path := (&self) -> str { self.location }
     pub len := (&self) -> Result(int, io.Error) { Ok(self.stat()?.size) }
-    pub stat := (&self) -> Result(Stat, io.Error) { told(files.stat(&self.handle), self.location) }
+    pub stat := (&self) -> Result(Stat, io.Error) {
+        io.about(&self.location, files.stat(&self.handle))
+    }
     pub read := (&self, most: int) -> Result(List(u8), io.Error) {
+        // A huge `most` makes no room that the file cannot fill.
+        room := { most <= io.piece => most, numbers.min(most, numbers.max(io.piece, self.len()?)) }
         mut out: List(u8) = []
-        _ = told(os.read(&mut out, self.handle.number, most), self.location)?
+        _ = io.about(&self.location, os.read(&mut out, self.handle.number, room))?
         Ok(out)
     }
     pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
-        told(os.write_bytes(self.handle.number, bytes), self.location)
+        io.about(&self.location, os.write_bytes(self.handle.number, bytes))
     }
     // Sets the offset from the start of the file.
     pub seek := (&self, to: int) -> Result((), io.Error) {
-        told(files.seek(&self.handle, to), self.location)
+        io.about(&self.location, files.seek(&self.handle, to))
+    }
+    // Cuts the file to so many bytes, or adds zeros up to there. The offset stays.
+    pub truncate := (&self, to: int) -> Result((), io.Error) {
+        io.about(&self.location, files.truncate(&self.handle, to))
     }
     // Flushes to the disk, as `fsync`.
-    pub sync := (&self) -> Result((), io.Error) { told(files.sync(&self.handle), self.location) }
-    pub set_mode := (&self, mode: int) -> Result((), io.Error) {
-        told(files.set_mode(&self.handle, mode), self.location)
+    pub sync := (&self) -> Result((), io.Error) {
+        io.about(&self.location, files.sync(&self.handle))
     }
-    // chmod +x.
-    pub set_executable := (&self) -> Result((), io.Error) { self.set_mode(mode(7, 5, 5)) }
+    pub set_mode := (&self, mode: int) -> Result((), io.Error) {
+        io.about(&self.location, files.set_mode(&self.handle, mode))
+    }
+    // `chmod +x` for those who may read it.
+    pub set_executable := (&self) -> Result((), io.Error) {
+        before := self.stat()?.mode
+        // The bit to run stands two below the one to read.
+        self.set_mode(bits.or(before, bits.shr(bits.and(before, mode(4, 4, 4)), 2)))
+    }
 }
 
-told(T) := (done: Result(T, io.Kind), path: str) -> Result(T, io.Error) {
-    done.map_err((kind) { io.Error(path, kind) })
-}
 bare := (path: &str) -> str {
     mut end := path.len()
     while end > separators.root(path) and separators.separates(path[end - 1]) { end -= 1 }
@@ -258,9 +325,154 @@ bare := (path: &str) -> str {
 random_name := () -> str { ".{hex.print(&os.random(8))}" }
 entries := (at: &Option(os.Handle), path: &str) -> Result(List(Entry), io.Kind) {
     dir := Some(files.open_dir(at, path)?)
+    inside := { path == "." => "", path.copy() }
+    mut left := files.read_dir(&dir)?
     mut out: List(Entry) = []
-    for name in files.read_dir(&dir)?.sorted() {
-        out.push!(Entry(name, files.open_dir(&dir, name) is Ok(_), files.is_link(&dir, name)))
+    while left.pop!() is Some(one) {
+        is_link := one.form is {
+            Link => True
+            Unknown => files.is_link(&dir, one.name)
+            _ => False
+        }
+        is_dir := one.form is {
+            Dir => True
+            File => False
+            // What it leads to, or what it is.
+            _ => files.look(at, paths.join(inside, one.name)) is Ok(it) and it.is_dir
+        }
+        out.push!(Entry(one.name, is_dir, is_link))
     }
+    out.sort_by!((a, b) { a.name < b.name })
     Ok(out)
+}
+// An empty directory of its own for a test.
+scratch := () -> Result(Temp, io.Error) {
+    (_, place) := os.temp
+    Dir(None).temp_dir(place)
+}
+test "what a directory lists is what a look at each name says" {
+    temp := scratch()?
+    dir := temp.dir()
+    dir.make_dir("d")?
+    write_str(dir, "d/f", "x")?
+    write_str(dir, "f", "xy")?
+    if os.system != "windows" {
+        for (name, to) in [
+            ("to_dir", "d")
+            ("to_file", "f")
+            ("broken", "none")
+            ("out", "..")
+            ("in", "to_file")
+        ] {
+            dir.symlink(name, to)?
+        }
+    }
+    for one in dir.list(".")? {
+        one.is_dir == (dir.stat(one.name) is Ok(it) and it.is_dir)
+        one.is_link == (dir.read_link(one.name) is Ok(_))
+    }
+    // A look at a single name takes a shorter way, which has to say what the long one does.
+    for name in [
+        "f", "d", "d/f", "to_file", "broken", "out", "in", ".", "..", "none", "f/", "to_dir/f"
+    ] {
+        long := files.open(&dir.at, name, files.reading) is {
+            Ok(one) => files.stat(&one)
+            Err(why) => Err(why)
+        }
+        files.look(&dir.at, name) == long
+        dir.has(name) == (long is Ok(_))
+    }
+}
+test "a directory that cannot be read is a directory, and the rest is walked" {
+    temp := scratch()?
+    dir := temp.dir()
+    dir.make_dir("locked")?
+    dir.make_dir("open")?
+    write_str(dir, "open/a", "")?
+    if os.system != "windows" {
+        shut := dir.open("locked")?
+        shut.set_mode(mode(1, 1, 1))?
+        // Root reads it all the same.
+        if dir.list("locked") is Err(_) {
+            dir.list(".")?.map((one) { one.is_dir }) == [True, True]
+            all := walk(dir, ".")?
+            all.entries.map((one) { one.name.copy() }) == ["locked", "open", "open/a"]
+            all.unread.len() == 1 and all.unread[0].kind == io.Denied
+            all.files() is Err(why) and why.kind == io.Denied
+        }
+        shut.set_mode(mode(7, 0, 0))?
+    }
+    walk(dir, ".", skip = (one) { one.name == "locked" })?.files()? == ["open/a"]
+}
+test "who may read a file may run it then, and nobody else" {
+    temp := scratch()?
+    dir := temp.dir()
+    write_str(dir, "secret", "key")?
+    file := dir.open("secret")?
+    if os.system != "windows" {
+        for (before, after) in [
+            (mode(6, 0, 0), mode(7, 0, 0))
+            (mode(6, 4, 4), mode(7, 5, 5))
+            (mode(6, 4, 0), mode(7, 5, 0))
+            (mode(2, 0, 4), mode(2, 0, 5))
+        ] {
+            file.set_mode(before)?
+            file.set_executable()?
+            dir.stat("secret")?.mode == after
+        }
+    }
+}
+test "a read asks for no more room than the file fills" {
+    temp := scratch()?
+    dir := temp.dir()
+    write_str(dir, "a", "xy")?
+    dir.open("a")?.read(bits.shl(1, 40))? == "xy".bytes()
+    dir.reader("a")?.read(bits.shl(1, 40))? == "xy".bytes()
+    // One of every size around what a read is made of.
+    for size in [0, 1, io.piece - 1, io.piece, io.piece + 1, 3 * io.piece] {
+        all := List.repeat(u8(7), size)
+        dir.write("b", &all)?
+        dir.read("b")? == all
+        dir.open("b")?.read(bits.shl(1, 40))? == all
+    }
+}
+test "a file is cut, and grows again" {
+    temp := scratch()?
+    dir := temp.dir()
+    write_str(dir, "a", "long")?
+    file := dir.open("a", Write)?
+    file.write(&"long".bytes())?
+    file.truncate(2)?
+    read_str(dir, "a")? == "lo"
+    file.truncate(3)?
+    dir.read("a")? == ['l', 'o', 0]
+}
+test "a path without links and dots" {
+    temp := scratch()?
+    dir := temp.dir()
+    make_dirs(dir, "d/e")?
+    write_str(dir, "d/f", "")?
+    dir.canonicalize("d/e/../f")? == "d/f" and dir.canonicalize("./d//e/")? == "d/e"
+    dir.canonicalize(".")? == "." and dir.canonicalize("d/..")? == "."
+    for (path, kind) in [
+        ("", io.NotFound)
+        ("none", io.NotFound)
+        ("..", io.Outside)
+        ("d/../..", io.Outside)
+        ("d/f/..", io.NotDir)
+        ("d/f/", io.NotDir)
+    ] {
+        dir.canonicalize(path) is Err(why) and why.kind == kind
+    }
+    if os.system != "windows" {
+        dir.symlink("to", "d/e")?
+        dir.symlink("out", "/")?
+        dir.symlink("round", "round")?
+        dir.canonicalize("to")? == "d/e" and dir.canonicalize("to/../f")? == "d/f"
+        dir.canonicalize("out") is Err(why) and why.kind == io.Outside
+        dir.canonicalize("round") is Err(why) and why.kind == io.BadPath
+        dir.canonicalize("/") is Err(why) and why.kind == io.Outside
+        whole := Dir(None).canonicalize("{temp.path()}/to")?
+        paths.is_absolute(whole) and whole.ends_with("/d/e")
+    }
 }

@@ -10,7 +10,6 @@ test "colors" {
     on.bold(on.green("a")) == "\x1B[1m\x1B[32ma\x1B[39m\x1B[22m"
     [on.dim(""), on.yellow(""), on.blue(""), on.cyan("")] == ["", "", "", ""]
     ansi.Colors(False).red("a") == "a"
-    ansi.Colors(False).bar(1, 2, 4) == "━━━━"
 }
 test "roles" {
     on := ansi.Colors(True)
@@ -41,5 +40,8 @@ test "a line that is drawn over" {
     status.clear!()?
     out.str().len() > 0
 }
-test "text from somewhere else" { ansi.sanitize("a\x1B[31mb") == "a\xE2\x90\x9B[31mb" }
+test "text from somewhere else" {
+    ansi.sanitize("a\x1B[31mb") == "a\xE2\x90\x9B[31mb"
+    ansi.strip("a\x1B[31mb") == "ab"
+}
 ```

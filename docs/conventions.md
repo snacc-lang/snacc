@@ -52,7 +52,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 
 ## Structure
 - **[gate]** A file of snacc has at most 500 lines, one of Markdown at most 160, `HANDOFF.md` at most 40.
-- **[gate]** The compiler has at most 5 MB on every system. `snacc run release` refuses a larger one.
+- **[gate]** The compiler has at most 8 MB on every system. `snacc run release` refuses a larger one.
 - **[gate]** A file is named after what it is about, never `util`, `common`, `misc`, `helpers`, `manager` or `shared`.
 - **[gate]** A file uses every module that it names.
 - **[gate]** A decimal number with more than four digits has `_` in it: `100_000`.

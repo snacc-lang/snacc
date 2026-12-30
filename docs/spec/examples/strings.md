@@ -12,6 +12,7 @@ test "search" {
     "banana".find("an", from = 2) == Some(3)
     "banana".find_last("an") == Some(3)
     "banana".count("an") == 2
+    "key=1".find_by((c) { c.is_digit() }) == Some(4)
 }
 test "take apart" {
     "v1.2".strip_prefix("v") == Some("1.2")
@@ -31,6 +32,8 @@ test "layout" {
     "  a ".trim() == "a"
     "  a ".trim_start() == "a "
     "  a ".trim_end() == "  a"
+    "--a-".trim("-") == "a"
+    "1.500".trim_end("0") == "1.5"
     "7".pad_start(3, "0") == "007"
     "ab".pad_end(4) == "ab  "
     "Ab".lower() == "ab"

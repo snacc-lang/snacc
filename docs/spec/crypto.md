@@ -37,7 +37,7 @@ Keys, sealed messages, agreement and signatures. Hashes, and what is made of the
 | Nonce | 12 bytes, which have to be counted | 24 bytes, which can be random |
 | For | protocols that ask for it, and connections that count their messages | everything else |
 
-`chacha.seal(&key, &nonce, &message, associated)` gives the message, encrypted with a `Key(32)`, and 16 bytes behind it. `chacha.open(&key, &nonce, &sealed, associated)` gives the message again, or `Err(chacha.Unauthentic)` for anything that was changed or made with something else, and then none of its bytes. What is shorter than 16 bytes is `Err(chacha.TooShort)`. `associated` is what both sides know anyway, such as a number or a name. It is not encrypted, but it has to be the same.
+`chacha.seal(&key, &nonce, &message, &associated)` gives the message, encrypted with a `Key(32)`, and 16 bytes behind it. `chacha.open(&key, &nonce, &sealed, &associated)` gives the message again, or `Err(chacha.Unauthentic)` for anything that was changed or made with something else, and then none of its bytes. What is shorter than 16 bytes is `Err(chacha.TooShort)`. `associated` is what both sides know anyway, such as a number or a name. It is not encrypted, but it has to be the same.
 
 - **Two messages with one key and one nonce give away both.** `chacha.Nonce.number(n)` is for whoever counts, and `chacha.XNonce.random(&sys.random)` for whoever does not. `nonce.bytes()` goes along with the message and is no secret.
 - **Whoever counts needs a key for each direction, and a new one after each start**, or the same number comes twice. `hkdf` makes them, with the direction in its context.
@@ -148,4 +148,4 @@ What runs, and where it reads and writes, does not depend on a key, a secret or 
 That holds for the functions here, on Linux, on x86-64 and ARM, for the secrets that were tried. The programs for macOS and Windows are made by the same compiler and are not looked at. **Nobody looks at your program**: a secret that it compares with `==` as a list, branches on or uses as an index shows in its time.
 
 ## What is not here
-MD5, SHA-1 and TLS. The first two are broken, and a format that still asks for SHA-1, as websockets do, needs a package. P-256 and its like are in [curves](curves.md), and RSA is in [rsa](rsa.md).
+MD5 and SHA-1, which are broken. A format that still asks for SHA-1, as websockets do, needs a package. P-256 and its like are in [curves](curves.md), RSA is in [rsa](rsa.md), and TLS is in [tls](tls.md).

@@ -1,0 +1,179 @@
+pub(std.crypto)
+
+use std.crypto.chacha
+use std.crypto.gcm
+use std.crypto.keys
+use std.crypto.secrets
+use std.crypto.sha.hash
+use std.crypto.tls.schedule
+use std.crypto.tls.wire
+use std.hex
+use std.lists
+
+// The ways to seal records: RFC 9846, 5.2 and 5.3, and for TLS 1.2 RFC 5288 and RFC 7905.
+
+// What sealing adds.
+pub tag := 16
+
+pub Version := V12 | V13 {
+    pub str := (&self) -> str { self is { V12 => "TLS 1.2", V13 => "TLS 1.3" } }
+}
+
+pub Suite := Aes128 | Aes256 | ChaCha20 {
+    pub from := (code: int) -> Option(Suite) {
+        code is {
+            0x1301 => Some(Aes128)
+            0x1302 => Some(Aes256)
+            0x1303 => Some(ChaCha20)
+            _ => None
+        }
+    }
+    pub code := (&self) -> int {
+        self is { Aes128 => 0x1301, Aes256 => 0x1302, ChaCha20 => 0x1303 }
+    }
+    pub digest := (&self) -> hash.Hash { self is { Aes256 => hash.Sha384, _ => hash.Sha256 } }
+    // Of its key.
+    pub len := (&self) -> int { self is { Aes128 => 16, _ => 32 } }
+}
+// AES first only where the CPU has instructions for it.
+pub usual := () -> List(Suite) {
+    raw.has_aes() => [Aes128, Aes256, ChaCha20]
+    [ChaCha20, Aes128, Aes256]
+}
+// How many bytes of a nonce are secret in TLS 1.2. AES has the others in each record.
+pub salt := (suite: &Suite) -> int { suite is { ChaCha20 => 12, _ => 4 } }
+// What one side seals with, and the other opens with.
+pub Traffic := (
+    suite: Suite
+    secret: secrets.Bytes
+    key: secrets.Bytes
+    mask: secrets.Bytes
+    count: int
+    version: Version
+) {
+    pub of := (suite: Suite, secret: secrets.Bytes) -> Traffic {
+        kind := suite.digest()
+        key := schedule.expand(kind, &secret, "key", &[], suite.len())
+        mask := schedule.expand(kind, &secret, "iv", &[], 12)
+        Traffic(suite, secret, key, mask, 0, V13)
+    }
+    // Of TLS 1.2, where there is no next key.
+    pub older := (suite: Suite, key: secrets.Bytes, salt: &secrets.Bytes) -> Traffic {
+        mut mask := secrets.Bytes(secrets.room(12))
+        mask.list.extend!(&salt.list)
+        while mask.list.len() < 12 { mask.list.push!(0) }
+        Traffic(suite, secrets.Bytes([]), key, mask, 0, V12)
+    }
+    // With the next key, after a KeyUpdate.
+    pub renewed := (&self) -> Traffic {
+        kind := self.suite.digest()
+        next := schedule.expand(kind, &self.secret, "traffic upd", &[], kind.len())
+        Traffic.of(self.suite, next)
+    }
+    // The next record, with `head` as what everybody can read of it.
+    pub seal! := (&mut self, text: &List(u8), head: &List(u8)) -> List(u8) {
+        nonce := self.nonce!()
+        self.sealed(&nonce, text, head)
+    }
+    sealed := (&self, nonce: &List(u8), text: &List(u8), head: &List(u8)) -> List(u8) {
+        self.suite is {
+            Aes128 => gcm.seal(&short(&self.key), &once(nonce), text, &head.copy())
+            Aes256 => gcm.seal(&long(&self.key), &once(nonce), text, &head.copy())
+            ChaCha20 => {
+                own := chacha.Nonce.from(nonce).expect("a nonce has 12 bytes")
+                chacha.seal(&long(&self.key), &own, text, &head.copy())
+            }
+        }
+    }
+    // None for one that the other side did not make, or not as the next.
+    pub open! := (&mut self, sealed: &List(u8), head: &List(u8)) -> Option(List(u8)) {
+        nonce := self.nonce!()
+        self.opened(&nonce, sealed, head)
+    }
+    // The body of a record of TLS 1.2, RFC 5246, 6.2.3.3.
+    pub seal_older! := (&mut self, kind: int, text: &List(u8)) -> List(u8) {
+        head := self.head(kind, text.len())
+        nonce := self.nonce!()
+        mut out := nonce.slice(salt(&self.suite), 12)
+        out.extend!(&self.sealed(&nonce, text, &head))
+        out
+    }
+    pub open_older! := (&mut self, kind: int, body: &List(u8)) -> Option(List(u8)) {
+        begin := 12 - salt(&self.suite)
+        body.len() < begin + tag => None
+        head := self.head(kind, body.len() - begin - tag)
+        mut nonce := self.nonce!()
+        // The other side may count in its own way.
+        for i in 0..begin { nonce[12 - begin + i] = body[i] }
+        self.opened(&nonce, &body.slice(begin, body.len()), &head)
+    }
+    // What stands for a record: its number, its kind and its length.
+    head := (&self, kind: int, size: int) -> List(u8) {
+        mut out: List(u8) = []
+        wire.put(&mut out, self.count, 8)
+        wire.put(&mut out, kind, 1)
+        wire.put(&mut out, 0x303, 2)
+        wire.put(&mut out, size, 2)
+        out
+    }
+    opened := (&self, nonce: &List(u8), sealed: &List(u8), head: &List(u8)) -> Option(List(u8)) {
+        self.suite is {
+            Aes128 => gcm.open(&short(&self.key), &once(nonce), sealed, &head.copy()).ok()
+            Aes256 => gcm.open(&long(&self.key), &once(nonce), sealed, &head.copy()).ok()
+            ChaCha20 => {
+                own := chacha.Nonce.from(nonce).expect("a nonce has 12 bytes")
+                chacha.open(&long(&self.key), &own, sealed, &head.copy()).ok()
+            }
+        }
+    }
+    // The number of the record, over the mask. None comes twice for a key.
+    nonce! := (&mut self) -> List(u8) {
+        mut out := self.mask.list.copy()
+        for i in 0..8 {
+            out[11 - i] = bits.xor(out[11 - i], u8.truncate(bits.shr(self.count, i * 8)))
+        }
+        self.count += 1
+        out
+    }
+}
+short := (key: &secrets.Bytes) -> keys.Key(16) { key.key() }
+long := (key: &secrets.Bytes) -> keys.Key(32) { key.key() }
+once := (nonce: &List(u8)) -> gcm.Nonce { gcm.Nonce.from(nonce).expect("a nonce has 12 bytes") }
+
+// The first record with data of the server in RFC 8448, 3, which comes behind a ticket.
+test "one record" {
+    secret := of("a11af9f05531f856ad47116b45a950328204b4f44bfb6b3a4b4f1f3fcb631643")
+    mut server := Traffic.of(Aes128, secrets.Bytes(secret.copy()))
+    server.key.list == of("9f02283b6c9c07efc26bb9f2ac92e356")
+    server.mask.list == of("cf782b88dd83549aadf1e984")
+    server.count = 1
+    mut other := Traffic.of(Aes128, secrets.Bytes(secret))
+    other.count = 1
+    mut text: List(u8) = []
+    for i in 0..50 { text.push!(u8(i)) }
+    // It is data, as the last byte says.
+    text.push!(23)
+    head := of("1703030043")
+    sealed := server.seal!(&text, &head)
+    first := of("2e937e11ef4ac740e538ad36005fc4a46932fc3225d05f82aa1b36e30efaf97d90")
+    last := of("e6dffc602dcb501a59a8fcc49c4bf2e5f0a21c0047c2abf332540dd032e167c2955d")
+    sealed.slice(0, 33) == first and sealed.slice(33, sealed.len()) == last
+    other.open!(&sealed, &head)? == text
+    // The same one again is not the next one.
+    other.open!(&sealed, &head) is None
+}
+test "every way to seal" {
+    for code in [0x1301, 0x1302, 0x1303] {
+        suite := Suite.from(code)?
+        suite.code() == code
+        secret := List.repeat(u8(7), suite.digest().len())
+        mut one := Traffic.of(suite, secrets.Bytes(secret.copy()))
+        mut other := Traffic.of(suite, secrets.Bytes(secret))
+        sealed := one.seal!(&[1, 2, 3], &[4])
+        other.open!(&sealed, &[4])? == [1, 2, 3]
+        mut next := one.renewed()
+        next.open!(&sealed, &[4]) is None
+    }
+    Suite.from(0x1304) is None
+}
+of := (text: str) -> List(u8) { hex.parse(&text).expect("hex") }

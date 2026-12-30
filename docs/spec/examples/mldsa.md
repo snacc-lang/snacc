@@ -13,8 +13,9 @@ test "signed and checked" {
     key.public().verifies(&message, &signature)
     not key.public().verifies(&"pay 6".bytes(), &signature)
     // Only for this use of the key.
-    other := key.sign_deterministic(&message, context = "invoices".bytes())
-    key.public().verifies(&message, &other, context = "invoices".bytes())
+    purpose := "invoices".bytes()
+    other := key.sign_deterministic(&message, context = &purpose)
+    key.public().verifies(&message, &other, context = &purpose)
     not key.public().verifies(&message, &other)
 }
 test "kept and sent" {

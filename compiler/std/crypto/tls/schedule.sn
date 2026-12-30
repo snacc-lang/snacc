@@ -1,0 +1,103 @@
+pub(std.crypto)
+
+use std.crypto.hkdf
+use std.crypto.hmac
+use std.crypto.secrets
+use std.crypto.sha.hash
+use std.crypto.sha2
+use std.hex
+
+// How keys come out of the secret of a handshake, RFC 9846, 7.1. QUIC has the same with names of
+// its own.
+
+pub extract := (kind: hash.Hash, salt: &List(u8), secret: &List(u8)) -> secrets.Bytes {
+    secrets.Bytes(code(kind, salt, secret))
+}
+// HMAC.
+pub code := (kind: hash.Hash, key: &List(u8), bytes: &List(u8)) -> List(u8) {
+    kind is {
+        Sha256 => hmac.of(sha2.Sha256.new, key, bytes).bytes.list()
+        Sha384 => hmac.of(sha2.Sha384.new, key, bytes).bytes.list()
+        Sha512 => hmac.of(sha2.Sha512.new, key, bytes).bytes.list()
+    }
+}
+// HKDF-Expand-Label.
+pub expand := (
+    kind: hash.Hash
+    secret: &secrets.Bytes
+    name: &str
+    context: &List(u8)
+    count: int
+) -> secrets.Bytes {
+    whole := "tls13 {name}"
+    mut info: List(u8) = [u8(count / 256), u8(count % 256), u8(whole.len())]
+    info.extend!(&whole.bytes())
+    info.push!(u8(context.len()))
+    info.extend!(context)
+    kind is {
+        Sha256 => hkdf.stretched(sha2.Sha256.new, &secret.list, &info, count)
+        Sha384 => hkdf.stretched(sha2.Sha384.new, &secret.list, &info, count)
+        Sha512 => hkdf.stretched(sha2.Sha512.new, &secret.list, &info, count)
+    }
+}
+// What Finished says, for the hash of all messages before it.
+pub finished := (kind: hash.Hash, secret: &secrets.Bytes, sum: &List(u8)) -> List(u8) {
+    code(kind, &expand(kind, secret, "finished", &[], kind.len()).list, sum)
+}
+
+// The secrets, one after the other: early, of the handshake, and main.
+pub Schedule := (kind: hash.Hash, secret: secrets.Bytes) {
+    // `shared` is what both know from an earlier connection.
+    pub new := (kind: hash.Hash, shared: Option(&secrets.Bytes)) -> Schedule {
+        zeros := List.repeat(u8(0), kind.len())
+        secret := shared is {
+            Some(it) => extract(kind, &zeros, &it.list)
+            None => extract(kind, &zeros, &zeros)
+        }
+        Schedule(kind, secret)
+    }
+    // To the next one, with the secret that was agreed on, or with nothing for the main one.
+    pub next! := (&mut self, agreed: &Option(secrets.Bytes)) {
+        salt := self.derive("derived", &self.kind.of(&[]))
+        self.secret = agreed is {
+            Some(it) => extract(self.kind, &salt.list, &it.list)
+            None => extract(self.kind, &salt.list, &List.repeat(u8(0), self.kind.len()))
+        }
+    }
+    // Derive-Secret, with the hash of the messages so far.
+    pub derive := (&self, name: &str, sum: &List(u8)) -> secrets.Bytes {
+        expand(self.kind, &self.secret, name, sum, self.kind.len())
+    }
+}
+
+// The secrets of RFC 8448, 3, with the hashes of its messages.
+test "one handshake" {
+    mut all := Schedule.new(hash.Sha256, None)
+    all.next!(&Some(secrets.Bytes(
+        of("8bd4054fb55b9d63fdfbacf9f04b9f0d35e6d63f537563efd46272900f89492d")
+    )))
+    hello := of("860c06edc07858ee8e78f0e7428c58edd6b43f2ca3e6e95f02ed063cf0e1cad8")
+    client := all.derive("c hs traffic", &hello)
+    client.list == of("b3eddb126e067f35a780b3abf45e2d8f3b1a950738f52e9600746a0e27a55a21")
+    server := all.derive("s hs traffic", &hello)
+    server.list == of("b67b7d690cc16c4e75e54213cb2d37b4e9c912bcded9105d42befd59d391ad38")
+    before := of("edb7725fa7a3473b031ec8ef65a2485493900138a2b91291407d7951a06110ed")
+    finished(hash.Sha256, &server, &before)
+
+        == of("9b9b141d906337fbd2cbdce71df4deda4ab42c309572cb7fffee5454b78f0718")
+    after := of("9608102a0f1ccc6db6250b7b7e417b1a000eaada3daae4777a7686c9ff83df13")
+    finished(hash.Sha256, &client, &after)
+
+        == of("a8ec436d677634ae525ac1fcebe11a039ec17694fac6e98527b642f2edd5ce61")
+    all.next!(&None)
+    all.derive("c ap traffic", &after).list == hex
+        .parse("9e40646ce79a7f9dc05af8889bce6552875afa0b06df0087f792ebb7c17504a5")?
+    all.derive("s ap traffic", &after).list == hex
+        .parse("a11af9f05531f856ad47116b45a950328204b4f44bfb6b3a4b4f1f3fcb631643")?
+    all.derive("exp master", &after).list == hex
+        .parse("fe22f881176eda18eb8f44529e6792c50c9a3f89452f68d8ae311b4309d3cf50")?
+    end := of("209145a96ee8e2a122ff810047cc952684658d6049e86429426db87c54ad143d")
+    all.derive("res master", &end).list == hex
+        .parse("7df235f2031d2a051287d02b0241b0bfdaf86cc856231f2d5aba46c434ec196c")?
+}
+of := (text: str) -> List(u8) { hex.parse(&text).expect("hex") }

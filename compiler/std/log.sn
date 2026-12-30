@@ -2,7 +2,9 @@ use std.date
 use std.hex
 use std.io
 use std.json
+use std.json.writer
 use std.lists
+use std.random
 use std.strings
 use std.tasks.monitor
 use std.testing
@@ -33,7 +35,8 @@ pub new(W: io.Writer, C: time.Clock) := (
 ) -> Logger(W, C) {
     Logger(to, clock, level, format, [], Rc(monitor.new(0)))
 }
-Field := (name: str, value: json.Value)
+// A field of every line, as it is written.
+Field := (name: str, shown: str)
 pub Logger(W: io.Writer, C: time.Clock) := priv (
     to: &W
     clock: &C
@@ -51,50 +54,111 @@ pub Logger(W: io.Writer, C: time.Clock) := priv (
     // For a level that is only known when running.
     pub write(F) := (&self, level: Level, message: &str, fields: F = ()) {
         if not self.has(level) { return }
-        mut all := [
-            Field("time", json.String(date.from_unix(self.clock.now()).str()))
-            Field("level", json.String(level.str()))
-            Field("message", json.String(read(message)))
-        ]
-        own := described(&fields)
-        for one in &self.held { if not named(&own, &one.name) { all.push!(one.copy()) } }
-        all.extend!(&own)
-        self.lost.value().change((lost) {
-            mut whole := all.copy()
-            if lost > 0 { whole.push!(Field("lost", json.Number(lost.str()))) }
-            line := self.format is { Text => logfmt(&whole), Json => object(&whole) }
-            lost = { self.to.write(&line.bytes()) is { Ok(_) => 0, Err(_) => lost + 1 } }
+        check(&fields)
+        object := self.format is Json
+        mut out := writer.Writer(0)
+        out.bytes.reserve!(192)
+        if object { out.write!("\{\"time\": \"") }
+        date.from_unix(self.clock.now()).stamp(&mut out.bytes)
+        out.write!({ object => "\", \"level\": \"", " " })
+        out.write!(level.str())
+        out.write!({ object => "\", \"message\": ", " " })
+        whole := read(message)
+        if not object and is_line(whole) { out.write!(whole) } else { out.string!(whole) }
+        for one in &self.held {
+            if not given(&fields, one.name) {
+                out.write!({ object => ", ", " " })
+                out.write!(one.shown)
+            }
+        }
+        if F is () {
+        } else {
+            for v in @F.variants {
+                for f in @v.fields {
+                    out.write!({ object => ", ", " " })
+                    pair(@f.name, &fields.@f, object, &mut out)
+                }
+            }
+        }
+        self.lost.value().change_with(out, (lost, built) {
+            mut line := built
+            if lost > 0 {
+                line.write!({ object => ", \"lost\": ", " lost=" })
+                line.write!(lost.str())
+            }
+            line.write!({ object => "\}\n", "\n" })
+            sent := self.to.write(&shown(line.bytes.copy()))
+            lost = { sent is Ok(_) => 0, lost + 1 }
         })
     }
     // Whether lines of this level are written, for when their fields are costly.
     pub has := (&self, level: Level) -> bool { not (level < self.level) }
     // One that adds these fields to each line. A line that has one of them itself goes before.
     pub with(F) := (&self, fields: F) -> Logger(W, C) {
-        own := described(&fields)
-        mut held := self.held.filter((one) { not named(&own, &one.name) })
-        held.extend!(&own)
+        check(&fields)
+        mut held: List(Field) = []
+        for one in &self.held {
+            if not given(&fields, one.name) { held.push!(Field(one.name.copy(), one.shown.copy())) }
+        }
+        object := self.format is Json
+        if F is () {
+        } else {
+            for v in @F.variants {
+                for f in @v.fields {
+                    mut out := writer.Writer(0)
+                    pair(@f.name, &fields.@f, object, &mut out)
+                    held.push!(Field(@f.name, str.from(&out.bytes)))
+                }
+            }
+        }
         Logger(self.to, self.clock, self.level, self.format, held, self.lost.copy())
     }
 }
-named := (all: &List(Field), name: &str) -> bool { all.find((one) { one.name == name }) is Some(_) }
 taken := ["time", "level", "message", "lost"]
-described(F) := (fields: &F) -> List(Field) {
-    mut out: List(Field) = []
-    F is () => out
-    if @(F.variants.len() != 1) { @panic("the fields of a log line are a record") }
-    for v in @F.variants {
-        for f in @v.fields {
-            if @(f.name == "") { @panic("the fields of a log line have names") }
-            if @(taken.has(f.name)) { @panic("a log line has its own `{f.name}`") }
-            out.push!(Field(@f.name, value(&fields.@f)))
+// Refuses what is no record of fields, while compiling.
+check(F) := (_fields: &F) {
+    if F is () {
+    } else {
+        if @(F.variants.len() != 1) { @panic("the fields of a log line are a record") }
+        for v in @F.variants {
+            for f in @v.fields {
+                if @(f.name == "") { @panic("the fields of a log line have names") }
+                if @(taken.has(f.name)) { @panic("a log line has its own `{f.name}`") }
+            }
         }
     }
-    out
 }
-// What has no JSON form is said, since a line about it is better than none.
-value(T) := (of: &T) -> json.Value {
-    T is str => json.String(read(of))
-    json.value(of) is { Ok(value) => value, Err(error) => json.String("unprintable: {error}") }
+// Whether the record has a field of this name.
+given(F) := (_fields: &F, name: &str) -> bool {
+    if F is () {
+    } else {
+        for v in @F.variants { for f in @v.fields { if name == @f.name { return True } } }
+    }
+    False
+}
+// `name=value`, or the same as a member of an object.
+pair(T) := (name: str, of: &T, object: bool, out: &mut writer.Writer) {
+    if object { out.string!(name), out.write!(": ") } else { out.write!(name), out.write!("=") }
+    if T is bool { out.write!({ of => "true", "false" }), return }
+    if T is Integer { out.write!(of.str()), return }
+    if T is str { said(read(of), object, out), return }
+    // What has no JSON form is said, since a line about it is better than none.
+    json.print(of) is {
+        Ok(text) => {
+            if text[0] == '"' {
+                inner: Result(str, json.Error) = json.parse(text)
+                if inner is Ok(it) { said(it, object, out) }
+            } else if object or is_word(text) {
+                out.write!(text)
+            } else {
+                out.string!(text)
+            }
+        }
+        Err(error) => said("unprintable: {error}", object, out)
+    }
+}
+said := (text: str, object: bool, out: &mut writer.Writer) {
+    if not object and is_word(text) { out.write!(text) } else { out.string!(text) }
 }
 // Bytes that are no UTF-8 become the sign for that.
 read := (text: &str) -> str {
@@ -103,40 +167,23 @@ read := (text: &str) -> str {
     for c in text.chars() { out = "{out}{ c.is_utf8() => c, "\xEF\xBF\xBD" }" }
     out
 }
-print := (value: &json.Value) -> str {
-    json.print(value) is {
-        Ok(text) => text
-        Err(error) => print(&json.String("unprintable: {error}"))
-    }
-}
-object := (all: &List(Field)) -> str {
-    members := all.map((one) { "{print(&json.String(one.name.copy()))}: {print(&one.value)}" })
-    shown("\{{members.join(", ")}\}\n")
-}
-logfmt := (all: &List(Field)) -> str {
-    mut words: List(str) = []
-    for i in 0..all.len() {
-        text := { all[i].value is { String(text) => text.copy(), _ => print(&all[i].value) } }
-        is_plain := { i < 3 => is_line(&text), is_word(&text) }
-        value := { is_plain => text, print(&json.String(text)) }
-        words.push!({ i < 3 => value, "{all[i].name}={value}" })
-    }
-    shown("{words.join(" ")}\n")
-}
 // Nothing in it can be taken for the end of the line or for another field.
 is_line := (text: &str) -> bool {
-    for c in text.bytes() { if c < ' ' or c is '"' | '=' | 0x7F { return False } }
+    for i in 0..text.len() { if text[i] < ' ' or text[i] is '"' | '=' | 0x7F { return False } }
     text != ""
 }
 is_word := (text: &str) -> bool { is_line(text) and not text.has(" ") }
 // Some terminals take U+0080 to U+009F for commands, and JSON lets them and U+007F be.
-shown := (line: str) -> str {
-    not line.has("\xC2") and not line.has("\x7F") => line
-    mut out := ""
-    for c in line.chars() {
+shown := (line: List(u8)) -> List(u8) {
+    if not line.any((c) { c == 0xC2 or c == 0x7F }) { return line }
+    mut out: List(u8) = []
+    for c in str.from(&line).chars() {
         is_command := c == "\x7F" or (c[0] == 0xC2 and c.len() == 2 and c[1] < 0xA0)
-        last := hex.print(&[c[c.len() - 1]])
-        out = "{out}{ is_command => "\\u00{last}", c }"
+        if is_command {
+            out.push_str!("\\u00{hex.print(&[c[c.len() - 1]])}")
+        } else {
+            out.push_str!(c)
+        }
     }
     out
 }
@@ -201,4 +248,67 @@ test "lost lines are counted" {
     all.info("c")
     one.info("d")
     out.str() == "1970-01-01T00:00:00Z info c lost=2\n1970-01-01T00:00:00Z info d id=1\n"
+}
+test "a line is what joining the printed values gives" {
+    some := ["a", "b", " ", "=", "\"", "\\", "\n", "\x1B", "\x7F", "\xC2\x9B", "é", "\xFF", ""]
+    mut dice := random.Rng.new(3)
+    made := (from: &mut random.Rng) -> str {
+        mut out := ""
+        for _ in 0..from.below!(4) { out = "{out}{some[from.below!(some.len())]}" }
+        out
+    }
+    for _ in 0..500 {
+        message := made(&mut dice)
+        value := made(&mut dice)
+        all := [value.copy(), "x"]
+        for format in [Text, Json] {
+            out := testing.output()
+            clock := testing.clock(0)
+            all_fields := new(&out, &clock, format = format)
+            line := all_fields.with((held = value.copy()))
+            line.info(
+                message
+                (one = value.copy(), two = -12, three = all.copy(), four = 1.5, five = Debug)
+            )
+            values := [
+                Field("time", "1970-01-01T00:00:00Z")
+                Field("level", "info")
+                Field("message", read(message))
+                Field("held", read(value))
+                Field("one", read(value))
+                Field("two", "-12")
+                Field("three", printed(&all))
+                Field("four", "1.5")
+                Field("five", "Debug")
+            ]
+            out.str() == str.from(&shown(joined(&values, format is Json).bytes()))
+        }
+    }
+}
+// The line by way of strings, from the text of each value.
+joined := (all: &List(Field), object: bool) -> str {
+    mut words: List(str) = []
+    for (i, one) in all.enumerate() {
+        // The number is one, and a list that cannot be printed is said to be so.
+        is_json := one.name == "two"
+            or one.name == "four"
+            or (one.name == "three" and one.shown.starts_with("["))
+        quoted := printed(&one.shown)
+        text := {
+            object => { is_json => one.shown.copy(), quoted }
+            i < 3 => { is_line(one.shown) => one.shown.copy(), quoted }
+            is_word(one.shown) => one.shown.copy()
+            quoted
+        }
+        words.push!({
+            object => "{printed(&one.name)}: {text}"
+            i < 3 => text
+            "{one.name}={text}"
+        })
+    }
+    object => "\{{words.join(", ")}\}\n"
+    "{words.join(" ")}\n"
+}
+printed(T) := (value: &T) -> str {
+    json.print(value) is { Ok(text) => text, Err(error) => "unprintable: {error}" }
 }

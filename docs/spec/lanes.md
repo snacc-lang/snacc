@@ -28,6 +28,7 @@ dot := (a: &List(f32), b: &List(f32)) -> f32 {
 | `a + b`, `a - b`, `a * b`, `a / b`, `-a`, `a.sqrt()`, `a.abs()` | floats |
 | `a.trunc()`, `a.floor()`, `a.ceil()`, `a.round()` | to whole numbers, as for one float |
 | `a +% b`, `a -% b`, `a *% b` | integers, which wrap around. No lane panics, so there is no plain `+` |
+| `a.mul_halves(b)` | 64-bit integers. The lower halves of both, multiplied in full |
 | `a.saturating_add(b)`, `a.saturating_sub(b)` | integers, which stop at the ends of the type |
 | `a.and(b)`, `a.or(b)`, `a.xor(b)`, `a.not()`, `a.shl(n)`, `a.shr(n)` | the bits of integers. Zeros come in |
 | `a.min(b)`, `a.max(b)` | of each two lanes. Where one is a NaN, or both are a zero, it is what `b` has |

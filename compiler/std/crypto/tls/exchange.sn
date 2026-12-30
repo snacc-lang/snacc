@@ -1,0 +1,129 @@
+pub(std.crypto)
+
+use std.crypto.ecdh
+use std.crypto.keys
+use std.crypto.mlkem
+use std.crypto.secrets
+use std.crypto.tls.alert
+use std.crypto.x25519
+use std.lists
+use std.random
+
+// How both sides come to one secret: RFC 9846, 7.4, and RFC 10024 for the one with ML-KEM.
+
+pub Group := Hybrid | X25519 | P256 | P384 {
+    pub from := (code: int) -> Option(Group) {
+        code is {
+            0x11EC => Some(Hybrid)
+            0x1D => Some(X25519)
+            0x17 => Some(P256)
+            0x18 => Some(P384)
+            _ => None
+        }
+    }
+    pub code := (&self) -> int {
+        self is { Hybrid => 0x11EC, X25519 => 0x1D, P256 => 0x17, P384 => 0x18 }
+    }
+}
+// The first two are what most servers take.
+pub usual := () -> List(Group) { [Hybrid, X25519, P256, P384] }
+// What a client keeps until the server has answered.
+pub Private :=
+        Lattice(mlkem.DecapsulationKey768, x25519.PrivateKey) |
+        Curve(x25519.PrivateKey) |
+        Short(ecdh.PrivateKey256) |
+        Long(ecdh.PrivateKey384) {
+    pub random := (group: &Group, source: &random.Source) -> Private {
+        group is {
+            Hybrid => {
+                Lattice(mlkem.DecapsulationKey768.random(source), x25519.PrivateKey.random(source))
+            }
+            X25519 => Curve(x25519.PrivateKey.random(source))
+            P256 => Short(ecdh.PrivateKey256.random(source))
+            P384 => Long(ecdh.PrivateKey384.random(source))
+        }
+    }
+    pub group := (&self) -> Group {
+        self is { Lattice(_, _) => Hybrid, Curve(_) => X25519, Short(_) => P256, Long(_) => P384 }
+    }
+    // What the server gets.
+    pub share := (&self) -> List(u8) {
+        self is {
+            Lattice(first, second) => joined(&first.public().bytes(), &second.public().bytes())
+            Curve(key) => key.public().bytes()
+            Short(key) => key.public().bytes()
+            Long(key) => key.public().bytes()
+        }
+    }
+    // The secret, out of what the server sent.
+    pub agree := (&self, sent: &List(u8)) -> Result(secrets.Bytes, alert.Alert) {
+        self.met(sent).ok_or(alert.IllegalParameter)
+    }
+    met := (&self, sent: &List(u8)) -> Option(secrets.Bytes) {
+        self is {
+            Lattice(first, second) => {
+                sent.len() != wrapped + 32 => None
+                inner := first.decapsulate(&sent.slice(0, wrapped))?
+                other := x25519.PublicKey.from(&sent.slice(wrapped, sent.len()))?
+                Some(both(&inner, &second.shared(&other)?))
+            }
+            Curve(key) => Some(plain(&key.shared(&x25519.PublicKey.from(sent)?)?))
+            Short(key) => Some(plain(&key.shared(&ecdh.PublicKey256.from(sent)?)))
+            Long(key) => Some(plain(&key.shared(&ecdh.PublicKey384.from(sent)?)))
+        }
+    }
+}
+// The side of the server at once: what goes to the client, and the secret.
+pub answer := (
+    group: &Group
+    sent: &List(u8)
+    source: &random.Source
+) -> Result((List(u8), secrets.Bytes), alert.Alert) {
+    group is Hybrid => wrap(sent, source).ok_or(alert.IllegalParameter)
+    own := Private.random(group, source)
+    secret := own.agree(sent)?
+    Ok((own.share(), secret))
+}
+wrap := (sent: &List(u8), source: &random.Source) -> Option((List(u8), secrets.Bytes)) {
+    sent.len() != wide + 32 => None
+    key := mlkem.EncapsulationKey768.from(&sent.slice(0, wide))?
+    other := x25519.PublicKey.from(&sent.slice(wide, sent.len()))?
+    made := key.encapsulate(source)
+    own := x25519.PrivateKey.random(source)
+    secret := both(&made.secret, &own.shared(&other)?)
+    Some((joined(&made.ciphertext, &own.public().bytes()), secret))
+}
+// The public key and the ciphertext of ML-KEM-768.
+wide := 1184
+wrapped := 1088
+joined := (first: &List(u8), second: &List(u8)) -> List(u8) {
+    mut out := first.copy()
+    out.extend!(second)
+    out
+}
+plain(n: int) := (key: &keys.Key(n)) -> secrets.Bytes { secrets.Bytes(key.bytes().copy()) }
+both := (first: &keys.Key(32), second: &keys.Key(32)) -> secrets.Bytes {
+    mut out := secrets.Bytes(secrets.room(64))
+    out.list.extend!(first.bytes())
+    out.list.extend!(second.bytes())
+    out
+}
+// The same bytes each time.
+Fixed := (byte: u8) {
+    pub bytes := (&self, count: int) -> List(u8) { List.repeat(self.byte, count) }
+    pub seed := (&self) -> u64 { u64(self.byte) }
+}
+test "both sides" {
+    source := Fixed(7)
+    for code in [0x11EC, 0x1D, 0x17, 0x18] {
+        group := Group.from(code)?
+        group.code() == code
+        own := Private.random(&group, &source)
+        own.group().code() == code
+        (sent, secret) := answer(&group, &own.share(), &source)?
+        own.agree(&sent)? == secret
+        // Another length, and what is no key.
+        own.agree(&sent.slice(1, sent.len())) is Err(alert.IllegalParameter)
+        answer(&group, &List.repeat(0, own.share().len()), &source) is Err(alert.IllegalParameter)
+    }
+}

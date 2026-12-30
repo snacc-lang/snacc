@@ -27,11 +27,11 @@ These names come from `core`, which every file can see. Nothing else is there be
 | every type | `x.str()`, see [below](#every-value-as-a-string), and `x.copy()`, unless it has a [`drop!`](types.md#owning-something) |
 | `Rc(T)` | `s.value()`, a `&T`, and `s.swap!(other) -> Option(T)` |
 | every integer | `n.str()`, and on the type `u16.parse(&t) -> Option(u16)`, `u16.from(n)`, `u16.truncate(n)`, `u16.min()`, `u16.max()` |
-| `f32`, `f64` | `x.str()`, `x.fixed(2)` with so many digits behind the point, `x.abs()`, `x.sqrt()`, `x.floor()`, `x.ceil()`, `x.trunc()`, `x.round()`, `x.is_nan()`, `x.is_finite()`, `x.bits()`, and on the type `f64.parse(&t) -> Option(f64)`, which reads all that `str` gives, `inf` and `nan` too, `f64.from_bits(n)`, `f64.max()`, `f64.inf()`, `f64.nan()` |
+| `f32`, `f64` | `x.str()`, `x.fixed(2)` with so many digits behind the point, `x.abs()`, `x.sqrt()`, `x.floor()`, `x.ceil()`, `x.trunc()`, `x.round()`, `x.is_nan()`, `x.is_finite()`, `x.total_cmp(&y)` for a [total order](values.md#floats), `x.bits()`, and on the type `f64.parse(&t) -> Option(f64)`, which reads all that `str` gives, `inf` and `nan` too, `f64.from_bits(n)`, `f64.max()`, `f64.inf()`, `f64.nan()` |
 | `bool` | `b.str()` |
 | `Option(T)`, `Result(T, E)` | [`or`, `map`, `map_err`, `context`, `ok`, `ok_or`, `expect`](errors.md#handling-one) |
 | `str` | `t.str()`, `t.len()` in bytes, `t.get(i) -> Option(u8)`, `t[i]`, `t.slice(from, to)`, `t.bytes() -> List(u8)`, `t < u` byte by byte, `t.control_len(i)`, how many bytes the character has that starts there if a terminal obeys it or text around it changes its direction, else 0, and on the type `str.from(&bytes)` |
-| `List(u8)` | `xs.push_str!(&t)` adds the bytes of a string |
+| `List(u8)` | `xs.push_str!(&t)` adds the bytes of a string, and `xs.push_int!(n)` the digits of an integer, without making one |
 | `Array(T, n)` | `n` items side by side, where the value itself stands: `key: Array(u8, 32) = Array.repeat(0)`, `Array.from(&list, at)`, and a literal `[1, 2, 3]` where one is wanted. `a.len()`, `a.get(i)`, `a[i]`, `a.swap!(one, other)`, `a.list()`. All of it takes a megabyte at most |
 | `Simd(T, n)` | `n` numbers that are worked on at once, a power of two: see [lanes](lanes.md) |
 | `List(T)` | `List.repeat(0, 9)`, each item a copy of the first, `xs.len()`, `xs.get(i)`, `xs[i]`, `xs.push!(item)`, `xs.pop!() -> Option(T)`, `xs.truncate!(len)`, `xs.swap!(one, other)`, `xs.pushed(item) -> List(T)`, which takes the list and gives it back one longer |

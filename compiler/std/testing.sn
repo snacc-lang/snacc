@@ -11,6 +11,7 @@ use std.tasks.monitor
 use std.tasks.running
 use std.tasks.schedule
 use std.testing.chance
+use std.time
 
 // In-memory fakes, and values by chance.
 
@@ -23,7 +24,7 @@ pub dir := (files: List((path: str, text: str))) -> Dir {
     for one in &files {
         if paths.is_absolute(&one.path) { panic("{one.path} is outside of a directory for tests") }
         mut above := paths.dir(&one.path)
-        while above != "" { tree.dirs.push!(above.copy()), above = paths.dir(&above) }
+        while above != "" { _ = tree.dirs.push!(above.copy()), above = paths.dir(&above) }
         tree.files.set!(one.path, one.text.bytes())
     }
     Dir(Rc(monitor.new(tree)), "")
@@ -34,6 +35,25 @@ pub Dir := priv (tree: Rc(monitor.Shared(Tree)), at: str) {
         tree := self.tree.value().get()
         tree.files.get(&at) is Some(bytes) => Ok(bytes.copy())
         Err(io.Error(path, { self.is_dir(&at) => io.IsDir, io.NotFound }))
+    }
+    pub reader := (&self, path: str) -> Result(any io.Reader, io.Error) {
+        bytes := self.read(path)?
+        Ok(Held(Rc(input(str.from(&bytes)))))
+    }
+    pub copy := (&self, path: str, to: str) -> Result((), io.Error) {
+        self.write(to, &self.read(path)?)
+    }
+    // There are no links, so all below goes.
+    pub remove_all := (&self, path: str) -> Result((), io.Error) {
+        at := self.resolve(&path) is {
+            Ok(at) => at
+            Err(why) and why.kind == io.NotFound => return Ok(())
+            Err(why) => return Err(why)
+        }
+        if self.is_dir(&at) {
+            for one in self.list(path)? { self.remove_all(paths.join(path, one.name))? }
+        }
+        self.remove(path)
     }
     pub write := (&self, path: str, bytes: &List(u8)) -> Result((), io.Error) {
         at := self.new(&path, trimmed(&path))?
@@ -79,7 +99,7 @@ pub Dir := priv (tree: Rc(monitor.Shared(Tree)), at: str) {
     pub make_dir := (&self, path: str) -> Result((), io.Error) {
         at := self.entry(&path, &path)?
         self.is_dir(&at) or self.tree.value().get().files.has(&at) => Err(io.Error(path, io.Exists))
-        self.tree.value().change((tree) { tree.dirs.push!(at) })
+        _ = self.tree.value().change((tree) { tree.dirs.push!(at) })
         Ok(())
     }
     // POSIX rename.
@@ -172,7 +192,7 @@ renamed := (tree: &Tree, from: &str, to: &str) -> Tree {
     }
     mut out := Tree(maps.Map.new(), maps.Set.new())
     for (path, bytes) in tree.files.pairs() { out.files.set!(place(path), bytes.copy()) }
-    for one in tree.dirs.items() { out.dirs.push!(place(one)) }
+    for one in tree.dirs.items() { _ = out.dirs.push!(place(one)) }
     out
 }
 trimmed := (path: &str) -> str {
@@ -181,6 +201,10 @@ trimmed := (path: &str) -> str {
     path.slice(0, end)
 }
 
+// An `Input` behind a count, which can be copied.
+Held := priv (input: Rc(Input)) {
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) { self.input.value().read(most) }
+}
 // Fake clock.
 pub clock := (now: int) -> Clock { Clock(monitor.new(now)) }
 pub Clock := priv (ticks: monitor.Shared(int)) {
@@ -285,7 +309,7 @@ test "a directory moves with all that is in it" {
     all.rename("a", "file") is Err(file) and file.kind == io.NotDir
     all.rename("file", "a") is Err(taken) and taken.kind == io.IsDir
     all.rename("a", "empty") == Ok(())
-    fs.walk(&all, ".") == Ok(["empty/b/c", "empty/d", "file", "full/x"])
+    fs.walk(&all, ".")?.files() == Ok(["empty/b/c", "empty/d", "file", "full/x"])
     not all.has("a")
 }
 test "the others" {
@@ -335,4 +359,120 @@ test "output that is full, and one that is written in large pieces" {
     out.str() == ""
     held.flush() == Ok(())
     out.str() == "one"
+}
+test "what stands behind a line that is too long is no line of its own" {
+    from := input("abcdefg\nxy\n", chunk = 2)
+    mut all := io.lines(&from, max = 3)
+    all.next!() is Some(Err(why)) and why.kind == io.TooLong
+    all.next!() == Some(Ok("xy")) and all.next!() == None
+    // And not for who asks for bytes, or for the rest.
+    again := input("abcdefg\nxy\n")
+    mut one := io.lines(&again, max = 3)
+    _ = one.next!()
+    one.exact!(1)? == "x".bytes() and one.rest!()? == "y\n".bytes()
+}
+test "the end of a line does not count, whichever it is" {
+    from := input("abc\r\nabc\nabcd\r\nab\r")
+    mut all := io.lines(&from, max = 3)
+    all.next!() == Some(Ok("abc")) and all.next!() == Some(Ok("abc"))
+    all.next!() is Some(Err(_))
+    all.next!() == Some(Ok("ab\r")) and all.next!() == None
+}
+test "lines are what cutting the whole text at each end gives" {
+    mut dice := random.Rng.new(5)
+    for _ in 0..2000 {
+        mut text := ""
+        for _ in 0..dice.below!(8) {
+            text = "{text}{["a", "\r", "\n", "x".repeat(dice.below!(70))][dice.below!(4)]}"
+        }
+        most := dice.below!(80)
+        from := input(text, chunk = 1 + dice.below!(90))
+        mut got: List(str) = []
+        mut all := io.lines(&from, max = most)
+        while all.next!() is Some(line) { got.push!({ line is Ok(it) => it.copy(), "too long" }) }
+        got == cut(&text, most)
+    }
+}
+cut := (text: &str, most: int) -> List(str) {
+    mut parts := text.split("\n")
+    Some(last) := parts.pop!() else => return []
+    ended := parts.map((one) { { one.ends_with("\r") => one.slice(0, one.len() - 1), one.copy() } })
+    mut out := ended
+    if last != "" { out.push!(last) }
+    out.map((one) { { one.len() > most => "too long", one.copy() } })
+}
+// Takes long for its first write, as a socket or a disk can.
+Slow(C: time.Clock) := (all: monitor.Shared(List(u8)), writes: monitor.Shared(int), clock: &C) {
+    pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        if self.writes.change((count) { count += 1, count == 1 }) {
+            _ = self.clock.sleep(200 * time.millisecond)
+        }
+        self.all.change((all) { all.extend!(bytes) })
+        Ok(())
+    }
+}
+test "what tasks write through one buffer leaves in the order in which it came" {
+    for seed in 0..20 {
+        run := tasks(seed)
+        slow := Slow(monitor.new([]), monitor.new(0), &run.clock)
+        out := io.buffered(&slow)
+        big := "b\n".repeat(40_000)
+        for _ in run.tasks.over(&[1, 2], 2, (who) {
+            who is {
+                1 => {
+                    _ = io.write_str(&out, "first\n")
+                    _ = run.clock.sleep(100 * time.millisecond)
+                    _ = io.write_str(&out, "second\n")
+                    _ = out.flush()
+                }
+                _ => {
+                    _ = run.clock.sleep(50 * time.millisecond)
+                    _ = io.write_str(&out, &big)
+                }
+            }
+        }) { }
+        text := str.from(&slow.all.get())
+        text.len() == 80_013 and text.find("first").or(-1) < text.find("second").or(-1)
+    }
+}
+test "matching a path by place finds what matching lists of names and characters finds" {
+    some := ["a", "b", "/", "*", "?", "**", "é", "\xC3", "\xA9", "."]
+    mut dice := random.Rng.new(11)
+    made := (from: &mut random.Rng, most: int) -> str {
+        mut out := ""
+        for _ in 0..from.below!(most) { out = "{out}{some[from.below!(some.len())]}" }
+        out
+    }
+    for _ in 0..30_000 {
+        path := made(&mut dice, 8)
+        pattern := made(&mut dice, 7)
+        paths.matches(path, pattern) == slow_match(path, pattern)
+    }
+}
+slow_match := (path: &str, pattern: &str) -> bool {
+    listed(&path.split("/"), &pattern.split("/"), "**", (part, wanted) {
+        listed(&part.chars(), &wanted.chars(), "*", (c, one) { one == "?" or c == one })
+    })
+}
+listed := (all: &List(str), wanted: &List(str), many: &str, fits: (&str, &str) -> bool) -> bool {
+    mut at := 0
+    mut to := 0
+    mut again := (-1, 0)
+    while at < all.len() {
+        (star, taken) := again
+        if wanted.get(to) is Some(one) and one == many {
+            again = (to, at)
+            to += 1
+        } else if wanted.get(to) is Some(one) and fits(&all[at], one) {
+            at += 1
+            to += 1
+        } else {
+            if star < 0 { return False }
+            again = (star, taken + 1)
+            at = taken + 1
+            to = star + 1
+        }
+    }
+    while wanted.get(to) is Some(one) and one == many { to += 1 }
+    to == wanted.len()
 }

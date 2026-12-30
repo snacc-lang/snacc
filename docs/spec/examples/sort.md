@@ -22,5 +22,7 @@ test "binary search" {
     [1, 3, 5].search(&3) == Ok(1)
     // Where it would go.
     [1, 3, 5].search(&4) == Err(2)
+    // By a key: the first that is not below 3.
+    [(1, "a"), (3, "b")].partition_point((one) { (n, _) := one, n < 3 }) == 1
 }
 ```

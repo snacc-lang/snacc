@@ -2,6 +2,7 @@
 
 ```test
 use std.floats
+use std.sort
 
 test "powers and logarithms" {
     floats.e.ln() == 1.0
@@ -27,6 +28,11 @@ test "hyperbolic" {
     1.0.tanh().fixed(6) == "0.761594"
 }
 test "remainder" { 7.5.rem(2.0) == 1.5 }
+test "total order" {
+    all := [2.0, f64.nan(), -1.0]
+    all.sorted_by((a, b) { a.total_cmp(b) < 0 }).str() == "[-1.0, 2.0, nan]"
+    (-0.0).total_cmp(&0.0) == -1
+}
 test "f32" {
     half: f32 = 0.5
     half.asin().fixed(4) == "0.5236"

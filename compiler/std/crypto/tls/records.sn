@@ -1,0 +1,403 @@
+pub(std.crypto)
+
+use std.crypto.secrets
+use std.crypto.tls.alert
+use std.crypto.tls.messages
+use std.crypto.tls.suites
+use std.crypto.tls.wire
+use std.lists
+
+// Records, RFC 9846, 5: what goes over the stream.
+
+pub changes := 20
+pub alerts := 21
+pub handshake := 22
+pub data := 23
+
+// The most bytes in a record, and what may be around them.
+pub most := 0x4000
+extra := 256
+head := 5
+// No message of a handshake is longer, a long chain of certificates included.
+long := 0x4_0000
+// How much data of a client that did not wait is passed over.
+pub skipped := most
+// So many records in a row may bring nothing.
+patience := 32
+// AES-GCM may seal 2^24.5 records with a key.
+worn := bits.shl(1, 24)
+
+pub Incoming := (
+    held: List(u8)
+    at: int
+    traffic: Option(suites.Traffic)
+    // The beginning of a message that goes on in the next record.
+    parts: List(u8)
+    empty: int
+    // Whether the other side may still pretend that this is TLS 1.2.
+    young: bool
+    // Whether it can be TLS 1.2, and the key that it says itself when to take.
+    older: bool
+    waiting: Option(suites.Traffic)
+    // Whether data may come yet.
+    is_open: bool
+    // So many bytes that nobody can read may come first, from a client that sent data at once.
+    early: int
+) {
+    pub new := () -> Incoming { Incoming([], 0, None, [], 0, True, False, None, True, 0) }
+    // How many bytes are missing for the next record.
+    pub wants := (&self) -> Result(int, alert.Alert) {
+        there := self.held.len() - self.at
+        there < head => Ok(head - there)
+        size := int(self.held[self.at + 3]) * 256 + int(self.held[self.at + 4])
+        // A head that is none is refused before anybody waits for what it promises.
+        kind := int(self.held[self.at])
+        kind < changes or kind > data or self.held[self.at + 1] != 3 => Err(alert.UnexpectedMessage)
+        size > most + { self.traffic is None => 0, extra } => Err(alert.RecordOverflow)
+        there < head + size => Ok(head + size - there)
+        Ok(0)
+    }
+    pub fill! := (&mut self, bytes: &List(u8)) {
+        self.held = self.held.slice(self.at, self.held.len())
+        self.at = 0
+        self.held.extend!(bytes)
+    }
+    // The next record that is there as a whole, and None for one that says nothing.
+    pub record! := (&mut self) -> Result(Option((int, List(u8))), alert.Alert) {
+        size := int(self.held[self.at + 3]) * 256 + int(self.held[self.at + 4])
+        kind := int(self.held[self.at])
+        head := self.held.slice(self.at, self.at + head)
+        body := self.held.slice(self.at + head.len(), self.at + head.len() + size)
+        self.at += head.len() + size
+        if kind == changes and self.waiting is Some(_) {
+            if body != [1] or self.parts.len() > 0 { return Err(alert.UnexpectedMessage) }
+            self.traffic = replace(&mut self.waiting, None)
+            return Ok(None)
+        }
+        // The last message comes sealed.
+        self.waiting is Some(_) and kind == handshake => Err(alert.UnexpectedMessage)
+        if kind == changes {
+            if not self.young or body != [1] { return Err(alert.UnexpectedMessage) }
+            self.bored!()?
+            return Ok(None)
+        }
+        self.is_early!(kind, body.len()) => Ok(None)
+        Some((inside, text)) := self.open!(kind, body, &head)? else => return Ok(None)
+        inside == data and not self.is_open => Err(alert.UnexpectedMessage)
+        // A message is not interrupted.
+        self.parts.len() > 0 and inside != handshake => Err(alert.UnexpectedMessage)
+        if text.len() == 0 {
+            if inside != data { return Err(alert.UnexpectedMessage) }
+            self.bored!()?
+            return Ok(None)
+        }
+        if inside == data { self.empty = 0 }
+        Ok(Some((inside, text)))
+    }
+    open! := (
+        &mut self
+        kind: int
+        body: List(u8)
+        head: &List(u8)
+    ) -> Result(Option((int, List(u8))), alert.Alert) {
+        &mut self.traffic is {
+            Some(traffic) and traffic.version is suites.V12 => {
+                text := traffic.open_older!(kind, &body).ok_or(alert.BadRecordMac)?
+                text.len() > most => Err(alert.RecordOverflow)
+                Ok(Some((kind, text)))
+            }
+            Some(traffic) => {
+                kind != data => Err(alert.UnexpectedMessage)
+                traffic.open!(&body, head) is {
+                    Some(text) => {
+                        self.early = 0
+                        Ok(Some(opened(text)?))
+                    }
+                    None => {
+                        body.len() > self.early => Err(alert.BadRecordMac)
+                        self.early -= body.len()
+                        // It was none of those that count.
+                        traffic.count -= 1
+                        Ok(None)
+                    }
+                }
+            }
+            None => {
+                kind == data => Err(alert.UnexpectedMessage)
+                Ok(Some((kind, body)))
+            }
+        }
+    }
+    // Data that came before the second hello, for which there never was a key.
+    is_early! := (&mut self, kind: int, size: int) -> bool {
+        not (self.traffic is None) or kind != data or self.early == 0 or size > self.early => False
+        self.early -= size
+        True
+    }
+    // Whoever sends much of this has something in mind.
+    pub bored! := (&mut self) -> Result((), alert.Alert) {
+        self.empty += 1
+        self.empty > patience => Err(alert.UnexpectedMessage)
+        Ok(())
+    }
+    // The next whole message of what `parts` holds.
+    pub message! := (&mut self) -> Result(Option(List(u8)), alert.Alert) {
+        self.parts.len() < 4 => Ok(None)
+        size := whole(&self.parts)?
+        size > long => Err(alert.IllegalParameter)
+        self.parts.len() < size => Ok(None)
+        out := self.parts.slice(0, size)
+        self.parts = self.parts.slice(size, self.parts.len())
+        Ok(Some(out))
+    }
+    // With the next key. No message goes over from one to the other.
+    pub turn! := (&mut self, traffic: suites.Traffic) -> Result((), alert.Alert) {
+        self.parts.len() > 0 => Err(alert.UnexpectedMessage)
+        self.traffic = Some(traffic)
+        Ok(())
+    }
+    // The same, from where the other side says.
+    pub wait! := (&mut self, traffic: suites.Traffic) -> Result((), alert.Alert) {
+        self.parts.len() > 0 => Err(alert.UnexpectedMessage)
+        self.waiting = Some(traffic)
+        Ok(())
+    }
+    pub renew! := (&mut self) -> Result((), alert.Alert) {
+        next := self.traffic is { Some(it) => it.renewed(), None => panic("no key to renew") }
+        self.turn!(next)
+    }
+}
+// How long a message is, its head included.
+whole := (parts: &List(u8)) -> Result(int, alert.Alert) {
+    mut from := wire.Reader.of(parts, 1)
+    Ok(4 + from.number!(3)?)
+}
+// What was inside: the kind is behind the text, and zeros behind that.
+opened := (text: List(u8)) -> Result((int, List(u8)), alert.Alert) {
+    // With its kind, and with the zeros behind it.
+    text.len() > most + 1 => Err(alert.RecordOverflow)
+    mut end := text.len()
+    while end > 0 and text[end - 1] == 0 { end -= 1 }
+    end == 0 => Err(alert.UnexpectedMessage)
+    kind := int(text[end - 1])
+    kind != alerts and kind != handshake and kind != data => Err(alert.UnexpectedMessage)
+    Ok((kind, text.slice(0, end - 1)))
+}
+
+// What the length of a message says is hidden with this.
+block := 32
+
+// `is_padded` is for a handshake that hides a name, RFC 9849, 6.1.3.
+pub Outgoing := (traffic: Option(suites.Traffic), version: int, is_padded: bool) {
+    // Some old servers want the first hello to be of TLS 1.0.
+    pub new := (version: int = 0x303) -> Outgoing { Outgoing(None, version, False) }
+    // Puts bytes into as many records as they need.
+    pub write! := (&mut self, out: &mut List(u8), kind: int, bytes: &List(u8)) {
+        if bytes.len() == 0 { self.one!(out, kind, []) }
+        mut at := 0
+        while at < bytes.len() {
+            end := { bytes.len() - at > most => at + most, bytes.len() }
+            self.one!(out, kind, bytes.slice(at, end))
+            at = end
+        }
+    }
+    one! := (&mut self, out: &mut List(u8), kind: int, piece: List(u8)) {
+        if kind == data and self.is_worn() { self.renew!(out, False) }
+        &mut self.traffic is {
+            Some(traffic) and traffic.version is suites.V12 => {
+                out.extend!(&[u8(kind), 3, 3])
+                wire.block(out, &traffic.seal_older!(kind, &piece), 2)
+            }
+            Some(traffic) => {
+                mut text := piece
+                text.push!(u8(kind))
+                if self.is_padded and kind == handshake {
+                    while text.len() % block != 0 and text.len() <= most { text.push!(0) }
+                }
+                mut head: List(u8) = [u8(data), 3, 3]
+                wire.put(&mut head, text.len() + suites.tag, 2)
+                out.extend!(&head)
+                out.extend!(&traffic.seal!(&text, &head))
+            }
+            None => {
+                out.push!(u8(kind))
+                wire.put(out, self.version, 2)
+                wire.block(out, &piece, 2)
+            }
+        }
+        self.version = 0x303
+    }
+    is_worn := (&self) -> bool {
+        self.traffic is Some(it) and it.version is suites.V13 and it.count >= worn
+    }
+    // Says that the next key holds from here on.
+    pub renew! := (&mut self, out: &mut List(u8), asks: bool) {
+        next := self.traffic is { Some(it) => it.renewed(), None => panic("no key to renew") }
+        self.one!(out, handshake, messages.write_update(asks))
+        self.traffic = Some(next)
+    }
+}
+Pair := (from: Outgoing, to: Incoming) {
+    new := () -> Pair {
+        key := () -> suites.Traffic {
+            suites.Traffic.of(suites.ChaCha20, secrets.Bytes(List.repeat(5, 32)))
+        }
+        mut out := Pair(Outgoing.new(), Incoming.new())
+        out.from.traffic = Some(key())
+        out.to.traffic = Some(key())
+        out
+    }
+}
+test "there and back" {
+    mut both := Pair.new()
+    mut sent: List(u8) = []
+    both.from.write!(&mut sent, data, &List.repeat(7, most + 1))
+    // Over 2 records, each with its head, its kind and its tag.
+    sent.len() == most + 1 + 2 * (5 + 1 + 16)
+    both.to.wants()? == 5
+    both.to.fill!(&sent)
+    both.to.wants()? == 0
+    both.to.record!()? is Some((kind, text)) and kind == data and text.len() == most
+    both.to.record!()? is Some((_, text)) and text == [7]
+    both.to.wants()? == 5
+}
+test "a new key" {
+    mut both := Pair.new()
+    mut sent: List(u8) = []
+    both.from.renew!(&mut sent, True)
+    both.from.write!(&mut sent, data, &[1])
+    both.to.fill!(&sent)
+    both.to.record!()? is Some((kind, text)) and kind == handshake and text == [24, 0, 0, 1, 1]
+    both.to.renew!()?
+    both.to.record!()? is Some((_, text)) and text == [1]
+    // One after so many records comes without being asked for.
+    if &mut both.from.traffic is Some(it) { it.count = worn }
+    sent = []
+    both.from.write!(&mut sent, data, &[1])
+    if both.from.traffic is Some(it) { it.count == 1 }
+}
+test "refused" {
+    mut both := Pair.new()
+    both.to.fill!(&[23, 3, 3, 0x41, 1])
+    both.to.wants() is Err(alert.RecordOverflow)
+    both = Pair.new()
+    both.to.fill!(&"GET / HTTP/1.1".bytes())
+    both.to.wants() is Err(alert.UnexpectedMessage)
+    both = Pair.new()
+    mut sent: List(u8) = []
+    both.from.write!(&mut sent, data, &[1])
+    sent[5] = bits.xor(sent[5], 1)
+    both.to.fill!(&sent)
+    both.to.record!() is Err(alert.BadRecordMac)
+    // A record that says nothing, again and again.
+    both = Pair.new()
+    sent = []
+    for _ in 0..patience + 1 { both.from.write!(&mut sent, data, &[]) }
+    both.to.fill!(&sent)
+    for _ in 0..patience { both.to.record!()? is None }
+    both.to.record!() is Err(alert.UnexpectedMessage)
+    opened([0, 0]) is Err(alert.UnexpectedMessage)
+    opened([5, 22, 0, 0])? == (22, [5])
+}
+test "a hidden name is not told by a length" {
+    mut sizes: List(int) = []
+    for count in [6, 14, 30] {
+        mut both := Pair.new()
+        both.from.is_padded = True
+        mut sent: List(u8) = []
+        both.from.write!(&mut sent, handshake, &List.repeat(1, count))
+        sizes.push!(sent.len())
+        both.to.fill!(&sent)
+        both.to.record!()? is Some((_, text)) and text.len() == count
+    }
+    sizes == [head + block + 16, head + block + 16, head + block + 16]
+    mut both := Pair.new()
+    both.from.is_padded = True
+    mut sent: List(u8) = []
+    both.from.write!(&mut sent, handshake, &List.repeat(1, most))
+    both.to.fill!(&sent)
+    both.to.record!()? is Some((_, text)) and text.len() == most
+}
+test "records of TLS 1.2" {
+    for suite in [suites.Aes128, suites.Aes256, suites.ChaCha20] {
+        traffic := () -> suites.Traffic {
+            salt := secrets.Bytes(List.repeat(3, suites.salt(&suite)))
+            suites.Traffic.older(suite, secrets.Bytes(List.repeat(5, suite.len())), &salt)
+        }
+        mut from := Outgoing.new()
+        from.traffic = Some(traffic())
+        mut to := Incoming.new()
+        to.wait!(traffic())?
+        mut sent: List(u8) = []
+        from.write!(&mut sent, handshake, &[20, 0, 0, 0])
+        // Its kind can be read by all.
+        sent[0] == 22
+        // The key holds only once the other side has said so, and nothing goes before that.
+        to.fill!(&[22, 3, 3, 0, 1, 0])
+        to.record!() is Err(alert.UnexpectedMessage)
+        to.fill!(&[20, 3, 3, 0, 1, 1])
+        to.record!()? is None and to.waiting is None
+        to.fill!(&sent)
+        to.record!()? is Some((kind, text)) and kind == handshake and text == [20, 0, 0, 0]
+        sent = []
+        from.write!(&mut sent, data, &[1, 2])
+        to.fill!(&sent)
+        to.record!()? is Some((kind, text)) and kind == data and text == [1, 2]
+        // A second time, as another kind, and too short for a tag.
+        to.fill!(&sent)
+        to.record!() is Err(alert.BadRecordMac)
+        sent = []
+        from.write!(&mut sent, data, &[1])
+        sent[0] = 21
+        to.fill!(&sent)
+        to.record!() is Err(alert.BadRecordMac)
+        to.fill!(&[23, 3, 3, 0, 9, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+        to.record!() is Err(alert.BadRecordMac)
+    }
+    // In the middle of a message there is no new key.
+    mut to := Incoming.new()
+    to.wait!(suites.Traffic.older(suites.ChaCha20, secrets.Bytes([]), &secrets.Bytes([])))?
+    to.parts = [1]
+    to.fill!(&[20, 3, 3, 0, 1, 1])
+    to.record!() is Err(alert.UnexpectedMessage)
+}
+test "data that nobody waited for" {
+    mut both := Pair.new()
+    both.to.early = 40
+    mut other := Pair.new()
+    if &mut other.from.traffic is Some(it) { it.key.list[0] = 9 }
+    mut sent: List(u8) = []
+    // Of a key that we never had, then the first that counts.
+    other.from.write!(&mut sent, data, &[1, 2, 3])
+    both.from.write!(&mut sent, data, &[4])
+    both.to.fill!(&sent)
+    both.to.record!()? is None
+    both.to.record!()? is Some((_, text)) and text == [4]
+    // From then on none is passed over.
+    sent = []
+    other.from.write!(&mut sent, data, &[1])
+    both.to.fill!(&sent)
+    both.to.record!() is Err(alert.BadRecordMac)
+    // Before a second hello there is no key, and only so much of it.
+    mut to := Incoming.new()
+    to.fill!(&[23, 3, 3, 0, 0])
+    to.record!() is Err(alert.UnexpectedMessage)
+    to.early = 5
+    to.fill!(&[23, 3, 3, 0, 3, 1, 2, 3])
+    to.record!()? is None
+    to.fill!(&[23, 3, 3, 0, 3, 1, 2, 3])
+    to.record!() is Err(alert.UnexpectedMessage)
+}
+test "data in a handshake, and too many zeros" {
+    mut both := Pair.new()
+    both.to.is_open = False
+    mut sent: List(u8) = []
+    both.from.write!(&mut sent, data, &[])
+    both.to.fill!(&sent)
+    both.to.record!() is Err(alert.UnexpectedMessage)
+    mut text := List.repeat(u8(1), most)
+    text.push!(u8(data))
+    opened(text.copy())? is (_, found) and found.len() == most
+    text.push!(0)
+    opened(text) is Err(alert.RecordOverflow)
+}

@@ -17,6 +17,7 @@ Programs run with a runtime that checks sizes, spoils memory that was given back
 - `families/` makes the cases that are too many to write. A family works out every answer itself and never asks the compiler that is judged.
 - `whole/` and `whole.sn` are checks that no single case shows, like the compiler compiling itself.
 - `vectors/` compares `std.crypto` with what NIST and Wycheproof say: [vectors](vectors/README.md).
+- `bogo/` drives `std.crypto.tls` with the tests of BoringSSL, by hand: [bogo](bogo/README.md).
 - `whole/secrets.sn` shows that no secret changes what a program runs or where it reads. It needs `valgrind`, on Linux.
 - `whole/grammar.sn` needs `tree-sitter` (`cargo binstall tree-sitter-cli`).
 - `levels.sn` builds the cases of `lanes.test` for every level that this CPU has, and runs programs on emulated CPUs that lack their level. It needs `qemu-x86_64`.

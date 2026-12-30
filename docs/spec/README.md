@@ -37,6 +37,7 @@ The [tour](../tour.md) is the way in. How it is used from a shell is in [command
 | [system](system.md) | Files, the network and the rest of the world, and who may touch them |
 | [hashes](hashes.md) | SHA-2, SHA-3, BLAKE2b and BLAKE3, codes with a key, keys out of a secret, and passwords |
 | [curves](curves.md) | X448, Ed448, P-256, P-384, P-521 and secp256k1: ECDH, ECDSA and Schnorr signatures |
+| [tls](tls.md) | Streams that nobody in between can read or change |
 | [x509](x509.md) | Certificates and PEM |
 | [rsa](rsa.md) | Signatures of RSA |
 | [ristretto255](ristretto255.md) | A group of a prime order, to build protocols on |

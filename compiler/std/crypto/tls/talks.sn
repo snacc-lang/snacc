@@ -1,0 +1,407 @@
+pub(std.crypto)
+
+use std.crypto.ed25519
+use std.crypto.pem
+use std.crypto.secrets
+use std.crypto.tls.alert
+use std.crypto.tls.client
+use std.crypto.tls.exchange
+use std.crypto.tls.extensions
+use std.crypto.tls.messages
+use std.crypto.tls.server
+use std.crypto.tls.signing
+use std.crypto.tls.steps
+use std.crypto.tls.suites
+use std.crypto.tls.tickets
+use std.crypto.x509
+use std.date
+use std.hex
+use std.lists
+use std.strings
+
+// Both sides of a handshake with each other.
+
+// Certificates of Ed25519, but for the public key and the signature. Both have one length, so a key
+// that is made while the test runs fits in.
+root_head := [
+    "308201043081b7a003020102021415fba9c54dbdaefc67491f1b717d3f13b58da7de300506032b65"
+    "70300f310d300b06035504030c04526f6f743020170d3236313233303137343131355a180f323132"
+    "36313230363137343131355a300f310d300b06035504030c04526f6f74302a300506032b65700321"
+    "00"
+].join("")
+root_tail := [
+    "a3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020204300506"
+    "032b6570034100"
+].join("")
+server_head := [
+    "308201303081e3a0030201020214016261e101f78219c5bc1b9f9c6cf1c6788f8fc0300506032b65"
+    "70300f310d300b06035504030c04526f6f743020170d3236313233303137343131355a180f323132"
+    "36313230363137343131355a3011310f300d06035504030c06736572766572302a300506032b6570"
+    "032100"
+].join("")
+client_head := [
+    "308201303081e3a0030201020214704fd1ce5abc986a229198c58cacc99eaf2f2e19300506032b65"
+    "70300f310d300b06035504030c04526f6f743020170d3236313233303137343131355a180f323132"
+    "36313230363137343131355a3011310f300d06035504030c06636c69656e74302a300506032b6570"
+    "032100"
+].join("")
+// The last number says whether it is for a server or for a client.
+leaf_tail := [
+    "a34d304b30160603551d11040f300d820b6578616d706c652e6f7267300e0603551d0f0101ff0404"
+    "03020780300c0603551d130101ff0402300030130603551d25040c300a06082b0601050507030130"
+    "0506032b6570034100"
+].join("")
+signed := (head: &str, tail: &str, own: &ed25519.PrivateKey, by: &ed25519.PrivateKey) -> str {
+    mut out := hex.parse(head).expect("hex")
+    out.extend!(&own.public().bytes())
+    out.extend!(&hex.parse(tail).expect("hex"))
+    // Neither its head of 4 bytes nor what says how it is signed.
+    out.extend!(&by.sign(&out.slice(4, out.len() - 10)).bytes())
+    pem.Block("CERTIFICATE", out).str()
+}
+key := (byte: u8) -> ed25519.PrivateKey {
+    ed25519.PrivateKey.from(&List.repeat(byte, 32)).expect("32 bytes")
+}
+file := (key: &ed25519.PrivateKey) -> str {
+    mut out := hex.parse("302e020100300506032b657004220420").expect("hex")
+    out.extend!(key.bytes())
+    pem.Block("PRIVATE KEY", out).str()
+}
+pub root := () -> str { signed(&root_head, &root_tail, &key(11), &key(11)) }
+pub server_chain := () -> str { signed(&server_head, &leaf_tail, &key(12), &key(11)) }
+pub server_key := () -> str { file(&key(12)) }
+pub client_chain := () -> str {
+    signed(&client_head, &leaf_tail.replace("0703013005", "0703023005"), &key(13), &key(11))
+}
+pub client_key := () -> str { file(&key(13)) }
+
+// Repeats itself, which only a test may.
+pub Dice := (byte: u8) {
+    pub bytes := (&self, count: int) -> List(u8) { List.repeat(self.byte, count) }
+    pub seed := (&self) -> u64 { u64(self.byte) }
+}
+// What one side has done so far, as a record layer would see it.
+Side := (
+    reads: List(secrets.Bytes)
+    writes: List(secrets.Bytes)
+    sent: List(List(u8))
+    done: bool
+    refused: Option(List(u8))
+    // What a server says beside its keys.
+    beside: List(extensions.Extension)
+    // What comes once both have finished.
+    after: List(List(u8))
+) {
+    new := () -> Side { Side([], [], [], False, None, [], []) }
+    take! := (&mut self, all: &mut List(steps.Step)) {
+        all.reverse!()
+        while all.pop!() is Some(step) {
+            { step } is {
+                steps.Send(steps.Data, message) => self.after.push!(message)
+                steps.Send(_, message) => {
+                    if messages.read_encrypted(&message) is Ok(found)
+                            and message[0] == messages.encrypted {
+                        self.beside = found
+                    }
+                    self.sent.push!(message)
+                }
+                steps.Reads(_, _, secret) => self.reads.push!(secret)
+                steps.Writes(_, _, secret) => self.writes.push!(secret)
+                steps.Done => self.done = True
+                steps.Refused(keys) => self.refused = Some(keys)
+                // Of TLS 1.2, which `peer` has.
+                steps.Opens(_) | steps.Seals(_) => { }
+            }
+        }
+    }
+}
+// Somebody in between, who flips a bit in the byte `at` of all that is said.
+Wire := (at: int, passed: int) {
+    pass! := (&mut self, message: List(u8)) -> List(u8) {
+        mut out := message
+        here := self.at - self.passed
+        if here >= 0 and here < out.len() { out[here] = bits.xor(out[here], 1) }
+        self.passed += out.len()
+        out
+    }
+}
+// Until nobody has anything to say.
+pub talk := (
+    one: &mut client.Client
+    two: &mut server.Server
+    flips: int = -1
+) -> Result((Side, Side, int), steps.Fault) {
+    mut wire := Wire(flips, 0)
+    mut left := Side.new()
+    mut right := Side.new()
+    left.take!(&mut one.steps)
+    while left.sent.len() + right.sent.len() > 0 {
+        for message in replace(&mut left.sent, []) {
+            two.take!(&wire.pass!(message.copy()), &Dice(2))?
+            right.take!(&mut two.steps)
+        }
+        for message in replace(&mut right.sent, []) {
+            one.take!(&wire.pass!(message.copy()), &Dice(3))?
+            left.take!(&mut one.steps)
+        }
+    }
+    Ok((left, right, wire.passed))
+}
+pub when := () -> date.Date { date.parse("2027-01-01T00:00:00Z").expect("a date") }
+test "both sides" {
+    roots := x509.Roots.from(&root())?
+    own := signing.Identity.load(&server_chain(), &server_key())?
+    user := signing.Identity.load(&client_chain(), &client_key())?
+    signing.Identity.load(&server_chain(), &client_key()) is None
+    ways := [suites.Aes128, suites.Aes256, suites.ChaCha20]
+    all := [exchange.Hybrid, exchange.X25519, exchange.P256, exchange.P384]
+    for i in 0..12 {
+        // The groups from the i-th on, so that the last ones need a second hello.
+        groups := [all[i % 4]]
+        suite := [ways[i % 3].copy()]
+        asks := i % 2 == 0
+        to := client.Options(
+            "example.org"
+            &roots
+            when()
+            ["h2".bytes(), "http/1.1".bytes()]
+            { asks => Some(&user), None }
+            all.copy()
+            ways.copy()
+            None
+            None
+            None
+            suites.V13
+        )
+        at := server.Options(
+            &own
+            when()
+            ["http/1.1".bytes()]
+            { asks => Some(&roots), None }
+            groups
+            suite
+            None
+            None
+            None
+        )
+        mut one := client.Client.new(&to, &Dice(1))
+        mut two := server.Server.new(&at)
+        (left, right, _) := talk(&mut one, &mut two)?
+        left.done and right.done
+        left.reads == right.writes and left.writes == right.reads
+        left.reads.len() == 2 and left.reads[0] != left.reads[1]
+        one.protocol == Some("http/1.1".bytes())
+        two.protocol == one.protocol
+        two.name == Some("example.org")
+        two.chain.len() == { asks => 1, 0 }
+        // P-256 and P-384 had no key in the first hello.
+        (two.first is Some(_)) == (i % 4 >= 2)
+    }
+}
+
+// What the client asks for by default here, with one thing changed by the caller.
+pub wants := (roots: &x509.Roots, user: Option(&signing.Identity)) -> client.Options {
+    client.Options(
+        "example.org"
+        roots
+        when()
+        []
+        user
+        [exchange.X25519, exchange.P256]
+        [suites.Aes128]
+        None
+        None
+        None
+        suites.V13
+    )
+}
+pub gives := (own: &signing.Identity, roots: Option(&x509.Roots)) -> server.Options {
+    server.Options(own, when(), [], roots, [exchange.X25519], [suites.Aes128], None, None, None)
+}
+pub meet := (
+    to: &client.Options
+    at: &server.Options
+    flips: int = -1
+) -> Result((Side, Side, int), steps.Fault) {
+    mut one := client.Client.new(to, &Dice(1))
+    mut two := server.Server.new(at)
+    talk(&mut one, &mut two, flips)
+}
+// The ticket that came with a handshake, if one did.
+pub given := (one: &client.Client, heard: &Side, now: int) -> Option(tickets.Ticket) {
+    message := heard.after.first()?
+    sent := messages.Ticket.read(message).ok()?
+    Some(tickets.Ticket.of(&sent, one.suite?, &one.resuming, &one.options.whose(), &one.chain, now))
+}
+// Whether the client offered its ticket, and whether the server took it.
+goes := (to: &client.Options, at: &server.Options) -> Result((bool, bool), steps.Fault) {
+    mut one := client.Client.new(to, &Dice(1))
+    mut two := server.Server.new(at)
+    _ = talk(&mut one, &mut two)?
+    Ok((one.has_ticket, one.is_resumed))
+}
+test "going on from an earlier one" {
+    roots := x509.Roots.from(&root())?
+    others := x509.Roots.from(&server_chain())?
+    own := signing.Identity.load(&server_chain(), &server_key())?
+    user := signing.Identity.load(&client_chain(), &client_key())?
+    keys := tickets.Keys.new()
+    now := when().unix()?
+    // Without and with a certificate of the client, and with a second hello.
+    for i in 0..4 {
+        mut to := wants(&roots, { i == 1 => Some(&user), None })
+        mut at := gives(&own, { i == 1 => Some(&roots), None })
+        at.keys = Some(&keys)
+        if i == 2 {
+            at.groups = [exchange.P384]
+            to.groups = [exchange.X25519, exchange.P256, exchange.P384]
+        }
+        if i == 3 { at.suites = [suites.Aes256], to.suites = [suites.Aes128, suites.Aes256] }
+        mut one := client.Client.new(&to, &Dice(1))
+        mut two := server.Server.new(&at)
+        (_, first, whole) := talk(&mut one, &mut two)?
+        not one.is_resumed and not two.is_resumed
+        ticket := given(&one, &first, now)?
+        mut again := to.copy()
+        again.ticket = Some(&ticket)
+        mut three := client.Client.new(&again, &Dice(4))
+        mut four := server.Server.new(&at)
+        (left, right, less) := talk(&mut three, &mut four)?
+        three.is_resumed and four.is_resumed
+        left.done and right.done
+        left.writes == right.reads and left.reads == right.writes
+        less < whole
+        // The name was confirmed the first time.
+        extensions.find(&first.beside, extensions.server_name) is Some(_)
+        extensions.find(&right.beside, extensions.server_name) is None
+        three.chain == one.chain and four.chain == two.chain
+        four.chain.len() == { i == 1 => 1, 0 }
+        // The next one still counts from when certificates were shown.
+        given(&three, &right, now) is Some(_)
+        // Keys are new although the ticket is the same.
+        three.resuming != one.resuming
+        // Whoever changes something is seen.
+        mut place := 0
+        while place < less {
+            mut five := client.Client.new(&again, &Dice(4))
+            mut six := server.Server.new(&at)
+            if talk(&mut five, &mut six, place) is Ok((ours, theirs, _))
+                    and ours.done
+                    and theirs.done {
+                panic("byte {place} of {i}")
+            }
+            place += 5
+        }
+    }
+    // What does not fit leads to a whole handshake.
+    plain := wants(&roots, None)
+    mut at := gives(&own, None)
+    at.keys = Some(&keys)
+    first := at.copy()
+    mut one := client.Client.new(&plain, &Dice(1))
+    mut two := server.Server.new(&first)
+    (_, right, _) := talk(&mut one, &mut two)?
+    ticket := given(&one, &right, now)?
+    mut to := plain.copy()
+    to.ticket = Some(&ticket)
+    goes(&to, &at)? == (True, True)
+    // Another server, or one that keeps no keys.
+    none := tickets.Keys.new()
+    at.keys = Some(&none)
+    goes(&to, &at)? == (True, False)
+    at.keys = None
+    goes(&to, &at)? == (True, False)
+    at.keys = Some(&keys)
+    // One that has got too old, for both sides or for the server alone.
+    to.at = date.from_unix(now + tickets.life)
+    goes(&to, &at)? == (False, False)
+    to.at = when()
+    at.at = date.from_unix(now + tickets.life)
+    goes(&to, &at)? == (True, False)
+    at.at = when()
+    // The certificate was for another name.
+    to.name = "example.com"
+    goes(&to, &at) is Err(steps.Certificate(x509.WrongName))
+    to.name = "example.org"
+    // Another client than the one who was asked back then does not go on as that one.
+    to.identity = Some(&user)
+    goes(&to, &at)? == (False, False)
+    to.identity = None
+    // A server that wants to know who the client is does not take one without.
+    at.clients = Some(&roots)
+    goes(&to, &at) is Err(steps.Protocol(alert.CertificateRequired))
+    at.clients = None
+    // Whoever trusts others now does not take what was trusted then.
+    to.roots = &others
+    goes(&to, &at) is Err(steps.Certificate(_))
+}
+test "data sent at once" {
+    roots := x509.Roots.from(&root())?
+    own := signing.Identity.load(&server_chain(), &server_key())?
+    mut to := wants(&roots, None)
+    to.groups = [exchange.X25519, exchange.P256, exchange.P384]
+    mut at := gives(&own, None)
+    at.groups = [exchange.P384]
+    mut one := client.Client.new(&to, &Dice(1))
+    mut two := server.Server.new(&at)
+    one.hello.extensions.push!(extensions.Extension(extensions.early, []))
+    two.take!(&one.hello.write(), &Dice(2))?
+    two.early == Some(True)
+    // After the question for another key it has to be over.
+    steps.Send(_, question) := two.steps.remove!(0) else => panic("no question")
+    one.take!(&question, &Dice(3))?
+    two.take!(&one.hello.write(), &Dice(2)) is Err(steps.Protocol(alert.IllegalParameter))
+}
+test "changed on the way" {
+    roots := x509.Roots.from(&root())?
+    own := signing.Identity.load(&server_chain(), &server_key())?
+    user := signing.Identity.load(&client_chain(), &client_key())?
+    to := wants(&roots, Some(&user))
+    at := gives(&own, Some(&roots))
+    (_, _, whole) := meet(&to, &at)?
+    whole > 1200
+    mut place := 0
+    while place < whole {
+        if meet(&to, &at, place) is Ok((left, right, _)) and left.done and right.done {
+            panic("byte {place} was changed and nobody saw it")
+        }
+        place += 7
+    }
+}
+test "refused" {
+    roots := x509.Roots.from(&root())?
+    others := x509.Roots.from(&server_chain())?
+    own := signing.Identity.load(&server_chain(), &server_key())?
+    at := gives(&own, None)
+    mut to := wants(&roots, None)
+    meet(&to, &at) is Ok(_)
+    mut early := server.Server.new(&at)
+    early.take!(&[1, 0, 0], &Dice(2)) is Err(steps.Protocol(alert.DecodeError))
+    early.take!(&[20, 0, 0, 0], &Dice(2)) is Err(steps.Protocol(alert.UnexpectedMessage))
+    to.name = "example.com"
+    meet(&to, &at) is Err(steps.Certificate(x509.WrongName))
+    to = wants(&others, None)
+    meet(&to, &at) is Err(steps.Certificate(_))
+    to = wants(&roots, None)
+    to.at = date.parse("2020-01-01T00:00:00Z")?
+    meet(&to, &at) is Err(steps.Certificate(x509.NotYet))
+    to = wants(&roots, None)
+    to.groups = [exchange.P384]
+    meet(&to, &at) is Err(steps.Protocol(alert.HandshakeFailure))
+    to = wants(&roots, None)
+    to.suites = [suites.ChaCha20]
+    meet(&to, &at) is Err(steps.Protocol(alert.HandshakeFailure))
+    // The server wants to know who the client is, and it says nobody.
+    to = wants(&roots, None)
+    strict := gives(&own, Some(&roots))
+    meet(&to, &strict) is Err(steps.Protocol(alert.CertificateRequired))
+    to.protocols = ["h2".bytes()]
+    mut speaks := gives(&own, None)
+    speaks.protocols = ["http/1.1".bytes()]
+    meet(&to, &speaks) is Err(steps.Protocol(alert.NoApplicationProtocol))
+    // A server shows no certificate that is for clients.
+    client_only := signing.Identity.load(&client_chain(), &client_key())?
+    meet(&wants(&roots, None), &gives(&client_only, None)) is Err(
+        steps.Certificate(x509.Unfit)
+    )
+}

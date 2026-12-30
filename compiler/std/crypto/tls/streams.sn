@@ -1,0 +1,372 @@
+pub(std.crypto)
+
+use std.crypto.secrets
+use std.crypto.tls.alert
+use std.crypto.tls.messages
+use std.crypto.tls.records
+use std.crypto.tls.suites
+use std.crypto.tls.tickets
+use std.crypto.x509
+use std.io
+use std.lists
+use std.numbers
+use std.tasks.monitor
+use std.time
+
+// A stream that nobody else can read or change, over one that everybody can.
+
+// What it can go over, as `net.Stream` is.
+pub Transport := interface {
+    read: (&self, most: int) -> Result(List(u8), io.Error)
+    write: (&self, bytes: &List(u8)) -> Result((), io.Error)
+    set_timeout: (&self, read: Option(int), write: Option(int)) -> Result((), io.Error)
+    timeouts: (&self) -> Result((Option(int), Option(int)), io.Error)
+}
+// Io: the stream below failed. Certificate: why the other side is not who it has to be. Alert: what
+// the other side did not like. Protocol: what we did not like of it, as it was told. EchRefused:
+// the server could not read the hello that hides the name. Those are its keys now, for a new
+// connection, or none when it has none.
+pub Error :=
+        Io(io.Error) |
+        Certificate(x509.Refusal) |
+        Alert(alert.Alert) |
+        Protocol(alert.Alert) |
+        EchRefused(List(u8)) {
+    pub str := (&self) -> str {
+        self is {
+            Io(error) => "{error}"
+            Certificate(why) => "the certificate of the other side: {why}"
+            Alert(why) => "the other side refused: {why}"
+            Protocol(why) => "the other side broke the protocol: {why}"
+            EchRefused(_) => "the server has other keys for the encrypted hello"
+        }
+    }
+}
+Reading := (
+    records: records.Incoming
+    held: List(u8)
+    at: int
+    ended: bool
+    failed: Option(io.Kind)
+)
+Writing := (records: records.Outgoing, closed: bool)
+// What the reader leaves to be said. asked: the other side wants us to take a new key. refused: why
+// it ends. writers: how many write or wait for it, and will see both.
+Owed := (asked: bool, refused: Option(alert.Alert), writers: int)
+
+pub Stream(S: Transport) := priv (
+    below: S
+    reading: monitor.Shared(Reading)
+    writing: monitor.Shared(Writing)
+    // `read` must not wait for a `write`, which may wait for the other side.
+    owed: monitor.Shared(Owed)
+    known: Known
+    given: monitor.Shared(Option(tickets.Ticket))
+) {
+    // Up to `most` bytes, and none at the end. One that was cut is `io.Corrupt`, not an end.
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) {
+        self.reading.change((all) { self.next(all, most) }).map_err(
+            (kind) { io.Error(self.known.name.copy(), kind) }
+        )
+    }
+    pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        self.speak((all) { self.send(all, bytes) }).map_err(
+            (kind) { io.Error(self.known.name.copy(), kind) }
+        )
+    }
+    // Says that nothing more comes. The other side needs it to know that nothing was cut.
+    pub shutdown := (&self) -> Result((), io.Error) {
+        self.speak((all) { self.finish(all, alert.CloseNotify) }).map_err(
+            (kind) { io.Error(self.known.name.copy(), kind) }
+        )
+    }
+    // The timeouts of the stream below in nanoseconds, or None for none.
+    pub set_timeout := (
+        &self
+        read: Option(int) = None
+        write: Option(int) = None
+    ) -> Result((), io.Error) {
+        self.below.set_timeout(read, write)
+    }
+    pub timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) {
+        self.below.timeouts()
+    }
+    // What both sides agreed on, of those that they offered.
+    pub protocol := (&self) -> Option(str) {
+        self.known.chosen.copy().map((name) { str.from(&name) })
+    }
+    // The certificates of the other side, its own first. A client has none unless it was asked.
+    pub peer := (&self) -> List(x509.Certificate) { self.known.chain.copy() }
+    // For the next connection to this server, which then takes less. Each is given once, and comes
+    // from the server with what is read.
+    pub ticket := (&self) -> Option(tickets.Ticket) {
+        self.given.change((it) { replace(it, None) })
+    }
+    pub version := (&self) -> suites.Version { self.known.version }
+    // Whether it went on from a ticket.
+    pub is_resumed := (&self) -> bool { self.known.is_resumed }
+    // Whether the name of the server was hidden.
+    pub is_hidden := (&self) -> bool { self.known.is_hidden }
+
+    next := (&self, all: &mut Reading, most: int) -> Result(List(u8), io.Kind) {
+        all.failed is Some(kind) => Err(kind)
+        while all.at == all.held.len() and not all.ended {
+            if self.advance(all) is Err(kind) {
+                // Whoever waited too long may try again.
+                if kind != io.TimedOut and kind != io.Stopped { all.failed = Some(kind.copy()) }
+                return Err(kind)
+            }
+        }
+        end := numbers.min(all.at + numbers.max(most, 0), all.held.len())
+        out := all.held.slice(all.at, end)
+        all.at = end
+        Ok(out)
+    }
+    // One record further.
+    advance := (&self, all: &mut Reading) -> Result((), io.Kind) {
+        found := pull(&self.below, &mut all.records, () { Ok(()) }) is {
+            Ok(it) => it
+            Err(Io(error)) => return Err(error.kind.copy())
+            Err(error) => return Err(self.refuse(&error))
+        }
+        self.understand(all, found) is {
+            Ok(_) => Ok(())
+            Err(why) => Err(self.refuse(&Protocol(why)))
+        }
+    }
+    understand := (
+        &self
+        all: &mut Reading
+        found: (int, List(u8))
+    ) -> Result((), alert.Alert) {
+        (kind, text) := found
+        if kind == records.data {
+            all.held = text
+            all.at = 0
+            return Ok(())
+        }
+        if kind == records.alerts {
+            // `pull` gives only the one that ends it.
+            all.ended = True
+            return Ok(())
+        }
+        // There all comes before the data, and a second handshake is refused.
+        self.known.version is suites.V12 => Err(alert.UnexpectedMessage)
+        all.records.parts.extend!(&text)
+        while all.records.message!()? is Some(message) {
+            all.records.bored!()?
+            what := messages.kind(&message)?
+            if what == messages.key_update {
+                if messages.read_update(&message)? { self.owed.change((it) { it.asked = True }) }
+                all.records.renew!()?
+            } else if what == messages.ticket
+                    and self.known.resuming is Some((suite, secret, whose)) {
+                sent := messages.Ticket.read(&message)?
+                known := &self.known
+                one := tickets.Ticket.of(&sent, suite, secret, whose, &known.chain, known.at)
+                self.given.change_with(one, (it, new) { it = Some(new) })
+            } else {
+                return Err(alert.UnexpectedMessage)
+            }
+        }
+        Ok(())
+    }
+    // Tells the other side why, and gives what the reader gets to hear.
+    refuse := (&self, why: &Error) -> io.Kind {
+        why is {
+            Protocol(one) => {
+                // Whoever writes now says it afterwards, and whoever comes later before anything
+                // else.
+                writers := self.owed.change((it) {
+                    it.refused = Some(one.copy())
+                    it.writers.copy()
+                })
+                if writers == 0 { self.writing.change((all) { self.part(all, one) }) }
+                io.Corrupt
+            }
+            _ => io.Closed
+        }
+    }
+    speak := (&self, by: (&mut Writing) -> Result((), io.Kind)) -> Result((), io.Kind) {
+        self.owed.change((it) { it.writers += 1 })
+        out := self.writing.change((all) { self.is_refused(all) => Err(io.Closed), by(all) })
+        // Refused while `by` was at it.
+        why := self.owed.change((it) { it.writers -= 1, it.refused.copy() })
+        if why is Some(_) { self.writing.change((all) { _ = self.is_refused(all) }) }
+        out
+    }
+    // Then nothing more goes out but why.
+    is_refused := (&self, all: &mut Writing) -> bool {
+        self.owed.change((it) { it.refused.copy() }) is Some(why) => { self.part(all, &why), True }
+        False
+    }
+    // Says why it ends to somebody who may not listen, so not for long. The reader hears of the
+    // first error and not of one in here.
+    part := (&self, all: &mut Writing, why: &alert.Alert) {
+        if not all.closed and self.below.timeouts() is Ok((reads, writes)) {
+            short := { writes is { Some(most) => numbers.min(most, patience), None => patience } }
+            if self.below.set_timeout(reads.copy(), Some(short)) is Ok(_) {
+                _ = self.finish(all, why.copy())
+            }
+            _ = self.below.set_timeout(reads, writes)
+        }
+        all.closed = True
+    }
+    send := (&self, all: &mut Writing, bytes: &List(u8)) -> Result((), io.Kind) {
+        all.closed => Err(io.Closed)
+        mut out: List(u8) = []
+        if self.owed.change((it) { replace(&mut it.asked, False) }) {
+            all.records.renew!(&mut out, False)
+        }
+        mut at := 0
+        while at < bytes.len() {
+            if self.is_refused(all) { return Err(io.Closed) }
+            end := numbers.min(at + batch, bytes.len())
+            all.records.write!(&mut out, records.data, &bytes.slice(at, end))
+            self.pass(all, &out)?
+            out = []
+            at = end
+        }
+        // The new key was announced, though there was nothing to say with it.
+        out.len() > 0 => self.pass(all, &out)
+        Ok(())
+    }
+    finish := (&self, all: &mut Writing, why: alert.Alert) -> Result((), io.Kind) {
+        all.closed => Ok(())
+        mut out: List(u8) = []
+        all.records.write!(&mut out, records.alerts, &said(&why))
+        done := self.pass(all, &out)
+        all.closed = True
+        done
+    }
+    // Half a record is worse than none: nothing can follow it.
+    pass := (&self, all: &mut Writing, bytes: &List(u8)) -> Result((), io.Kind) {
+        self.below.write(bytes) is Err(error) => {
+            all.closed = True
+            Err(error.kind.copy())
+        }
+        Ok(())
+    }
+}
+// So many bytes go to the stream below at once.
+batch := 4 * records.most
+// For the last word to the other side.
+patience := time.second
+
+pub said := (why: &alert.Alert) -> List(u8) {
+    [{ why is alert.CloseNotify => u8(1), 2 }, u8(why.code())]
+}
+
+// The next record that says something. An alert is an error, but for the one that ends it all.
+// `before` comes before each wait, since a record can come in as many pieces as it has bytes.
+pub pull(S: Transport) := (
+    below: &S
+    all: &mut records.Incoming
+    before: () -> Result((), Error)
+) -> Result((int, List(u8)), Error) {
+    while {
+        missing := all.wants().map_err(Protocol)?
+        if missing > 0 {
+            before()?
+            piece := below.read(numbers.max(missing, records.most)).map_err(Io)?
+            // Whoever is in between can end a stream, and only the other side can say that it ends.
+            if piece.len() == 0 { return Err(Io(io.Error("tls", io.Corrupt))) }
+            all.fill!(&piece)
+        } else if all.record!().map_err(Protocol)? is Some((kind, text)) {
+            if kind != records.alerts { return Ok((kind, text.copy())) }
+            if text.len() != 2 { return Err(Protocol(alert.DecodeError)) }
+            why := alert.Alert.from(int(text[1]))
+            if why is alert.CloseNotify { return Ok((kind, text.copy())) }
+            // TLS 1.2 also has some that are no more than a warning.
+            warns := why is alert.UserCanceled or (all.older and text[0] == 1)
+            if not warns { return Err(Alert(why)) }
+            all.bored!().map_err(Protocol)?
+        }
+    }
+}
+
+// What stays of a handshake.
+pub Known := (
+    name: str
+    chain: List(x509.Certificate)
+    chosen: Option(List(u8))
+    // When it began.
+    at: int
+    version: suites.Version
+    is_resumed: bool
+    is_hidden: bool
+    // Of a client, for the tickets that come.
+    resuming: Option((suites.Suite, secrets.Bytes, tickets.Whose))
+)
+pub over(S: Transport) := (
+    below: S
+    both: (records.Incoming, records.Outgoing)
+    known: Known
+) -> Stream(S) {
+    (into, from) := both
+    Stream(
+        below
+        monitor.new(Reading(into, [], 0, False, None))
+        monitor.new(Writing(from, False))
+        monitor.new(Owed(False, None, 0))
+        known
+        monitor.new(None)
+    )
+}
+
+// One byte for each read, a second later each time, and keeps what is written.
+Drip := (says: List(u8), at: monitor.Shared(int), wrote: monitor.Shared(List(u8))) {
+    new := (says: List(u8)) -> Drip { Drip(says, monitor.new(0), monitor.new([])) }
+    read := (&self, _most: int) -> Result(List(u8), io.Error) {
+        at := self.at.change((it) { it += 1, it - 1 })
+        Ok([self.says[at % self.says.len()]])
+    }
+    write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        self.wrote.change((it) { it.extend!(bytes) })
+        Ok(())
+    }
+    set_timeout := (&self, _read: Option(int), _write: Option(int)) -> Result((), io.Error) {
+        Ok(())
+    }
+    timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { Ok((None, None)) }
+}
+keyed := () -> (records.Incoming, records.Outgoing) {
+    traffic := () -> suites.Traffic {
+        suites.Traffic.of(suites.ChaCha20, secrets.Bytes(List.repeat(5, 32)))
+    }
+    mut into := records.Incoming.new()
+    mut from := records.Outgoing.new(0x303)
+    _ = into.turn!(traffic())
+    from.traffic = Some(traffic())
+    (into, from)
+}
+test "a new key is announced by a write of nothing" {
+    stream := over(
+        Drip.new([0])
+        keyed()
+        Known("example.org", [], None, 0, suites.V13, False, False, None)
+    )
+    stream.write(&[]) is Ok(_)
+    stream.below.wrote.get() == []
+    stream.owed.change((it) { it.asked = True })
+    stream.write(&[]) is Ok(_)
+    stream.write(&[7]) is Ok(_)
+    (kept, _) := keyed()
+    mut into := kept
+    into.fill!(&stream.below.wrote.get())
+    into.record!()? is Some((kind, text)) and kind == records.handshake and text == [24, 0, 0, 1, 0]
+    into.renew!()?
+    into.record!()? is Some((_, data)) and data == [7]
+}
+test "nothing goes out after a refusal" {
+    stream := over(
+        Drip.new([9])
+        keyed()
+        Known("example.org", [], None, 0, suites.V13, False, False, None)
+    )
+    stream.read(1) is Err(error) and error.kind == io.Corrupt
+    said := stream.below.wrote.get()
+    said.len() > 0
+    stream.write(&[7]) is Err(late) and late.kind == io.Closed
+    stream.below.wrote.get() == said
+}

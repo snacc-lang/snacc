@@ -26,7 +26,7 @@
 | `timeout: Option(int)` | how many nanoseconds it may take. After that it is ended, and `wait!` gives `io.TimedOut` |
 | `memory: Option(int)` | how many bytes it may ask for |
 | `confined = False` | whether it can open nothing by itself: no file, no other program, only what it was given. Windows can do this to programs of snacc, others keep the rights that they are loaded with. Elsewhere it is `io.Unsupported` |
-| `env = process.Patch(set = [], remove = [])` | variables that it gets besides or with another value, `[("LANG", "C")]`, and the names of those that it does not get |
+| `env = process.Patch(set = [], remove = [], clear = False)` | variables that it gets besides or with another value, `[("LANG", "C")]`, the names of those that it does not get, and with `clear` none but those of `set` |
 
 A `Program` is the right to start that one. What a program starts never outlives it: a `Child` that nobody has any more is ended, and so is every one when the program itself ends.
 

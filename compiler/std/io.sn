@@ -1,5 +1,7 @@
-use std.numbers.integers
+use std.numbers
 use std.os
+use std.os.terminals
+use std.pointers
 use std.tasks.monitor
 use std.tasks.waits
 
@@ -32,6 +34,8 @@ pub Kind :=
         BadAddress |
         TooLong |
         Stopped |
+        // Changed on the way, or cut.
+        Corrupt |
         Unsupported |
         Other(int) {
     pub str := (&self) -> str {
@@ -57,6 +61,7 @@ pub Kind :=
             BadAddress => "invalid address"
             TooLong => "too long"
             Stopped => "stopped"
+            Corrupt => "changed or cut on the way"
             Unsupported => "not supported by this system"
             Closed => "connection closed"
             Other(number) => "os error {number}"
@@ -78,7 +83,15 @@ pub read_all := (from: &Reader) -> Result(List(u8), Error) {
     }
 }
 pub read_str := (from: &Reader) -> Result(str, Error) { Ok(str.from(&read_all(from)?)) }
-pub write_str := (to: &Writer, text: &str) -> Result((), Error) { to.write(&text.bytes()) }
+pub write_str := (to: &Writer, text: &str) -> Result((), Error) {
+    pointers.lend(text, (bytes) { to.write(bytes) })
+}
+// Names what an error of the system was about.
+pub(std) about(T) := (what: &str, done: Result(T, Kind)) -> Result(T, Error) {
+    done.map_err((kind) { Error(what.copy(), kind) })
+}
+// The most that one read of a stream makes room for, whatever is asked for.
+pub(std) piece := 1024 * 1024
 // Returns the byte count.
 pub copy := (from: &Reader, to: &Writer) -> Result(int, Error) {
     mut count := 0
@@ -94,45 +107,107 @@ pub buffered(W: Writer) := (to: &W) -> BufWriter(W) { BufWriter(to, monitor.new(
 pub BufWriter(W: Writer) := priv (to: &W, held: monitor.Shared(List(u8))) {
     // Panics when that fails, since a drop returns no error.
     pub drop! := (&mut self) { if self.flush() is Err(error) { panic(error.str()) } }
+    // Under the lock, so that what was written first also leaves first.
     pub write := (&self, bytes: &List(u8)) -> Result((), Error) {
-        size := self.held.change((held) { held.extend!(bytes), held.len() })
-        size < chunk => Ok(())
-        self.flush()
+        // Nearly always there is room, and saying so is far cheaper than passing a `Result` out.
+        fits := self.held.change((held) {
+            room := held.len() + bytes.len() < chunk
+            if room { held.extend!(bytes) }
+            room
+        })
+        fits => Ok(())
+        self.held.change((held) -> Result((), Error) {
+            drain(self.to, held)?
+            bytes.len() >= chunk => self.to.write(bytes)
+            held.extend!(bytes)
+            Ok(())
+        })
     }
     // On an error the buffer is discarded.
     pub flush := (&self) -> Result((), Error) {
-        all := self.held.change((held) { replace(held, []) })
-        all.len() == 0 => Ok(())
-        self.to.write(&all)
+        self.held.change((held) { drain(self.to, held) })
     }
 }
-// Buffered lines; a line over `max` is an error.
-pub lines(R: Reader) := (from: &R, max: int = int.max()) -> Lines(R) {
-    Lines(from, max, [], 0, False)
+// Writes what is held and keeps the room for it.
+drain(W: Writer) := (to: &W, held: &mut List(u8)) -> Result((), Error) {
+    held.len() == 0 => Ok(())
+    done := to.write(held)
+    held.truncate!(0)
+    done
 }
-pub Lines(R: Reader) := priv (from: &R, most: int, held: List(u8), at: int, ended: bool) {
+// Buffered lines; a line over `max` bytes is an error, and the rest of it is skipped.
+pub lines(R: Reader) := (from: &R, max: int = int.max()) -> Lines(R) {
+    Lines(from, max, [], [], 0, False, False)
+}
+pub Lines(R: Reader) := priv (
+    from: &R
+    most: int
+    held: List(u8)
+    line: List(u8)
+    at: int
+    ended: bool
+    // In a line that was too long, whose end has not come yet.
+    over: bool
+) {
     pub next! := (&mut self) -> Option(Result(str, Error)) {
-        mut out: List(u8) = []
+        self.skip!() is Err(error) => Some(Err(error))
+        self.line.truncate!(0)
         while {
-            while self.at < self.held.len() {
-                c := self.held[self.at]
-                self.at += 1
-                if c == '\n' {
-                    if out.len() > 0 and out[out.len() - 1] == '\r' { _ = out.pop!() }
-                    return Some(Ok(str.from(&out)))
+            if self.at < self.held.len() {
+                end := newline(&self.held, self.at)
+                found := end < self.held.len()
+                // One byte more than allowed can be the `\r` in front of the end.
+                if self.line.len() + (end - self.at) - 1 > self.most {
+                    self.over = True
+                    return self.long()
                 }
-                if out.len() == self.most {
-                    self.ended = True
-                    return Some(Err(Error("line over {self.most} bytes", TooLong)))
+                self.line.extend_slice!(&self.held, self.at, end)
+                self.at = end
+                if found {
+                    self.at += 1
+                    size := self.line.len()
+                    if size > 0 and self.line[size - 1] == '\r' { self.line.truncate!(size - 1) }
+                    break
                 }
-                out.push!(c)
+                // Too long already, so nothing more is waited for.
+                size := self.line.len()
+                if size > self.most and self.line[size - 1] != '\r' {
+                    self.over = True
+                    return self.long()
+                }
             }
-            self.ended => return { out.len() > 0 => Some(Ok(str.from(&out))), None }
+            if self.ended {
+                if self.line.len() == 0 { return None }
+                break
+            }
             if self.more!() is Err(error) { return Some(Err(error)) }
         }
+        self.line.len() > self.most => self.long()
+        Some(Ok(str.from(&self.line)))
+    }
+    long := (&self) -> Option(Result(str, Error)) {
+        Some(Err(Error("line over {self.most} bytes", TooLong)))
+    }
+    // Goes behind the end of a line that was too long.
+    skip! := (&mut self) -> Result((), Error) {
+        while self.over {
+            end := newline(&self.held, self.at)
+            if end < self.held.len() {
+                self.at = end + 1
+                self.over = False
+            } else if self.ended {
+                self.at = end
+                self.over = False
+            } else {
+                self.at = end
+                self.more!()?
+            }
+        }
+        Ok(())
     }
     // read_exact.
     pub exact! := (&mut self, count: int) -> Result(List(u8), Error) {
+        self.skip!()?
         mut out: List(u8) = []
         while out.len() < count {
             if self.at == self.held.len() {
@@ -140,12 +215,14 @@ pub Lines(R: Reader) := priv (from: &R, most: int, held: List(u8), at: int, ende
                 self.more!()?
                 continue
             }
-            out.push!(self.held[self.at])
-            self.at += 1
+            end := self.at + numbers.min(count - out.len(), self.held.len() - self.at)
+            out.extend_slice!(&self.held, self.at, end)
+            self.at = end
         }
         Ok(out)
     }
     pub rest! := (&mut self) -> Result(List(u8), Error) {
+        self.skip!()?
         mut out: List(u8) = []
         out.extend_slice!(&self.held, self.at, self.held.len())
         self.at = self.held.len()
@@ -165,26 +242,32 @@ pub Lines(R: Reader) := priv (from: &R, most: int, held: List(u8), at: int, ende
         }
     }
 }
+// Where the next newline stands from `from` on, or the end.
+newline := (bytes: &List(u8), from: int) -> int {
+    mut at := from
+    while at + 32 <= bytes.len() {
+        block: Simd(u8, 32) = Simd.load(bytes, at)
+        // `Mask.first` looks at one lane after the other.
+        found := block.eq(Simd.splat('\n')).bits()
+        if found != 0 { return at + numbers.trailing_zeros(found) }
+        at += 32
+    }
+    while at < bytes.len() and bytes[at] != '\n' { at += 1 }
+    at
+}
 
 // Standard streams.
 pub Input := priv (file: int) {
     pub drop! := (&mut self) { }
-    pub read := (&self, max: int) -> Result(List(u8), Error) {
+    pub read := (&self, most: int) -> Result(List(u8), Error) {
         mut out: List(u8) = []
-        _ = waits.read_input(&mut out, self.file, max).map_err((kind) { Error("stdin", kind) })?
+        _ = about("stdin", waits.read_input(&mut out, self.file, numbers.min(most, piece)))?
         Ok(out)
     }
     pub(std) number := (&self) -> int { self.file }
     // Whether `read` would not wait, now or within so many nanoseconds.
     pub ready := (&self, within: int) -> Result(bool, Error) {
-        waits.ready(
-            self.file
-            os.to_read
-            Some(integers.saturating_add(os.clock(True), within))
-            late = True
-        ).map_err(
-            (kind) { Error("stdin", kind) }
-        )
+        about("stdin", waits.ready(self.file, os.to_read, Some(waits.after(within)), late = True))
     }
 }
 pub Output := priv (file: int) {
@@ -204,7 +287,9 @@ pub Output := priv (file: int) {
     }
     pub(std) number := (&self) -> int { self.file }
     pub is_tty := (&self) -> bool { os.is_tty(self.file) }
-    // The columns of the terminal, or None when this is not one.
-    pub width := (&self) -> Option(int) { os.width(self.file) }
+    // The columns and rows of the terminal now, or None when this is not one.
+    pub dimensions := (&self) -> Option((width: int, height: int)) {
+        terminals.dimensions(self.file)
+    }
     name := (&self) -> str { self.file == 1 => "stdout", "stderr" }
 }

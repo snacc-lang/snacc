@@ -25,8 +25,14 @@ test "directories" {
     fs.make_dirs(&dir, "docs/spec")?
     dir.make_dir("tests")?
     dir.list(".")?.map((one) { one.name.copy() }) == ["docs", "src", "tests"]
-    fs.walk(&dir, "src")? == ["main.sn"]
+    fs.walk(&dir, "src")?.files()? == ["main.sn"]
     dir.dir("src")?.has("main.sn") and dir.child("src")?.has("main.sn")
+    without := fs.walk(&dir, ".", skip = (one) { one.name == "src" })?
+    without.entries.map((one) { one.name.copy() }) == ["docs", "docs/spec", "tests"]
+    dir.reader("src/main.sn")?.read(10)? == []
+    dir.copy("src/main.sn", "tests/main.sn")?
+    dir.remove_all("src")?
+    not dir.has("src")
 }
 ```
 
@@ -49,6 +55,11 @@ main := (sys: System) -> Result((), io.Error) {
     back.seek(4)?
     sys.stdout.print("{file.path()}: {back.len()?} bytes, then {str.from(&back.read(100)?).trim()}")
     file.set_executable()?
+    cut := dir.open("cut.txt", fs.New)?
+    cut.write(&"long".bytes())?
+    cut.truncate(2)?
+    sys.stdout.print("{fs.read_str(dir, "cut.txt")?} {dir.canonicalize("./cut.txt")?}")
+    dir.remove("cut.txt")?
     dir.copy("log.txt", "copy.txt")?
     sys.stdout.print("{dir.stat("copy.txt")?.mode == dir.stat("log.txt")?.mode}")
     dir.symlink("link", "copy.txt")?
@@ -62,6 +73,7 @@ main := (sys: System) -> Result((), io.Error) {
 ```
 ```output
 log.txt: 8 bytes, then two
+lo cut.txt
 True
 copy.txt
 ["copy.txt", "link", "log.txt"]

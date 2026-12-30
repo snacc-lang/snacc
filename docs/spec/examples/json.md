@@ -29,4 +29,9 @@ test "any JSON" {
     json.from(found) == Ok(4)
     json.value(&[4])? == json.Array([found.copy()])
 }
+test "an inside that is read later, by its type" {
+    sent: (kind: str, inside: json.Raw) = json.parse("\{\"kind\": \"server\", \"inside\": \{\"host\": \"a.org\"\}\}")?
+    sent.kind == "server"
+    sent.inside.read() == Ok(Server("a.org", 80, None))
+}
 ```

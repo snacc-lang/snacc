@@ -2,12 +2,12 @@ use compile
 use complete
 use complete.reads
 use library
+use library.prelude
 use packages
 use privacy
 use refusal
 use sign
 use source.drawing
-use source.framed
 use std.ansi
 use std.fs
 use std.io
@@ -33,6 +33,7 @@ pub File := (
     name: str
     text: str
     from: int
+    size: int
     home: int
     origin: Origin
     dir: str
@@ -59,7 +60,9 @@ pub File := (
         self.package != "" and self.name == packages.file => self.package.copy()
         self.name.copy()
     }
-    pub to := (&self) -> int { self.from + self.text.len() }
+    pub to := (&self) -> int { self.from + self.size }
+    // Whether its text is not here, see `source.texts`.
+    pub(source) is_packed := (&self) -> bool { self.text.len() < self.size }
     pub see := (&self, at: int) -> u8 { self.text[at - self.from] }
     // Where each line starts, seen from the start of the file.
     pub starts := (&self) -> List(int) {
@@ -91,19 +94,33 @@ pub File := (
     pub slice := (&self, from: int, to: int) -> str {
         self.text.slice(from - self.from, to - self.from)
     }
+    // Whether a comment begins here.
+    pub remarks := (&self, at: int) -> bool {
+        at + 2 <= self.to() and self.slice(at, at + 2) == "//"
+    }
+    pub(source) position := (&self, line: int, column: int) -> Option(int) {
+        mut at := self.from + self.starts().get(line - 1)?
+        end := self.line(at).to
+        for _ in 1..column {
+            if at >= end { return None }
+            at += 1
+            while at < end and goes_on(self.see(at)) { at += 1 }
+        }
+        Some(at)
+    }
+    // A character of several bytes is one column.
+    pub(source) width := (&self, from: int, to: int) -> int {
+        mut out := 0
+        for i in from..to { if not goes_on(self.see(i)) { out += 1 } }
+        out
+    }
 }
 pub Origin := Program | Library
 // One without files that nobody hears of, where only files of the library come in.
 pub empty := () -> Source { Source(None, [], [], plain, lazy = True) }
 // The number of the file that a position is in.
 pub file_at := (files: &List(File), at: int) -> int {
-    mut low := 0
-    mut high := files.len()
-    while high - low > 1 {
-        middle := (low + high) / 2
-        if files[middle].from <= at { low = middle } else { high = middle }
-    }
-    low
+    numbers.max(files.partition_point((one) { one.from <= at }) - 1, 0)
 }
 // Whether a byte belongs to the character that began before it.
 pub(source) goes_on := (c: u8) -> bool { c >= 128 and c < 192 }
@@ -193,12 +210,16 @@ pub Source := (
     speculation: Speculation = Possible
     disk: Option(&fs.Dir) = None
     system: str = target.system_name(target.host)
+    // The same files with their texts, where `files` are without.
+    texts: Option(Rc(List(File))) = None
 ) {
     pub print := (&self, text: str) {
         self.out is { Some(out) => out.print(text, end = ""), None => panic(text) }
     }
     // How wide the terminal is that reads this, if one does.
-    pub room := (&self) -> Option(int) { self.out is { Some(out) => out.width(), None => None } }
+    pub room := (&self) -> Option(int) {
+        self.out is { Some(out) => out.dimensions().map((it) { it.width }), None => None }
+    }
     // Whether the next turn has to be taken. It stands at these positions.
     pub turn! := (&mut self, at: tree.Span) -> bool {
         self.asks is Some(asks) => at.from <= asks.at and asks.at <= at.to
@@ -235,7 +256,7 @@ pub Source := (
         )
     }
     pub put! := (&mut self, whole: Source) {
-        Source(_, files, held, _, _, _, all_packages, numbers, _, _, _, _, _, _, _) := whole
+        Source(_, files, held, _, _, _, all_packages, numbers, _, _, _, _, _, _, _, _) := whole
         self.files = files
         self.held = held
         self.packages = all_packages
@@ -252,12 +273,13 @@ pub Source := (
     }
     // The word around a position, or that position alone.
     pub word := (&self, at: int) -> tree.Span {
-        file := &self.files[self.file_at(at)]
-        mut from := at
-        while from > file.from and tree.joins(file.see(from - 1)) { from -= 1 }
-        mut to := at
-        while to < file.to() and tree.joins(file.see(to)) { to += 1 }
-        tree.Span(from, to)
+        self.reads(self.file_at(at), (file) {
+            mut from := at
+            while from > file.from and tree.joins(file.see(from - 1)) { from -= 1 }
+            mut to := at
+            while to < file.to() and tree.joins(file.see(to)) { to += 1 }
+            tree.Span(from, to)
+        })
     }
     // The word that somebody types.
     pub touched := (&self) -> tree.Span {
@@ -280,10 +302,12 @@ pub Source := (
         }
         audience := privacy.of_file(&text)
         self.numbers.set!((package, name), self.files.len())
+        size := text.len()
         self.files.push!(File(
             name
             text
             from
+            size
             home
             origin
             dir
@@ -331,8 +355,6 @@ pub Source := (
         }
         Ok((own.copy(), path.copy()))
     }
-    // Whether a comment begins here.
-    pub remarks := (&self, at: int) -> bool { self.slice(at, at + 2) == "//" }
     // Whether nothing but blanks stands in front of this on its line.
     pub is_first := (&self, at: int) -> bool { self.slice(self.spot(at).start, at).trim() == "" }
     pub str := (&self, path: &str) -> Option(str) {
@@ -350,20 +372,46 @@ pub Source := (
     }
     pub file_at := (&self, at: int) -> int { file_at(&self.files, at) }
     pub slice := (&self, from: int, to: int) -> str {
-        self.files[self.file_at(from)].slice(from, to)
+        self.reads(self.file_at(from), (file) { file.slice(from, to) })
     }
-    // A frame for people, and lines for what reads them.
-    told := (&self, r: &refusal.Refusal, level: refused.Level) -> str {
-        { self.look.paint.on => self.framed(r, level), self.shown(r, level) }
+    // What `by` makes of a file with its text, which is unpacked for that and not kept.
+    pub reads(T) := (&self, number: int, by: (&File) -> T) -> T {
+        file := { &self.texts is Some(all) => &all.value()[number], &self.files[number] }
+        not file.is_packed() => by(file)
+        mut whole := file.copy()
+        whole.text = unpacked(file)
+        by(&whole)
     }
+    // Where the lines of a file start, and how many characters stand between two positions of it.
+    pub starts := (&self, number: int) -> List(int) {
+        self.files[number].is_packed() and number < self.known => prelude.starts(number)
+        self.reads(number, (file) { file.starts() })
+    }
+    pub width := (&self, number: int, from: int, to: int) -> int {
+        self.files[number].is_packed() and number < self.known and prelude.is_ascii(number) =>
+            to - from
+        self.reads(number, (file) { file.width(from, to) })
+    }
+    // Keeps the text of a file, for who reads much of it.
+    pub fill! := (&mut self, number: int) {
+        if self.files[number].is_packed() {
+            text := self.reads(number, (file) { file.text.copy() })
+            self.files[number].text = text
+        }
+    }
+    pub fill_all! := (&mut self) { for i in 0..self.files.len() { self.fill!(i) } }
     // What is no mistake is said, and nothing ends.
     pub remark := (&self, r: &refusal.Refusal, level: refused.Level, is_first: bool) {
         if not is_first and not self.look.json { self.print("\n") }
-        self.print({ self.look.json => refused.print(self, r, level), self.told(r, level) })
+        self.print(self.told(r, level))
     }
     // Checks one body after the other.
-    pub restart := (&self) -> Never {
-        compile.in_order(self.again(Rest(self.rest.more, tells = self.rest.tells.copy()), None))
+    pub restart := (&self) -> Never { compile.in_order(self.ordered()) }
+    // The same files from the start, for one core.
+    pub ordered := (&self) -> Source {
+        mut out := self.again(Rest(self.rest.more, tells = self.rest.tells.copy()), None)
+        out.speculation = Failed
+        out
     }
     pub refuse := (&self, r: refusal.Refusal) -> Never {
         if self.stop is Some(stop) { stop.now() }
@@ -392,10 +440,7 @@ pub Source := (
         at := r.first.at.from
         if not self.rest.said.has(at) {
             if self.rest.said.len() > 0 and not self.look.json { self.print("\n") }
-            self.print({
-                self.look.json => refused.print(self, r, refused.Wrong)
-                self.told(r, refused.Wrong)
-            })
+            self.print(self.told(r, refused.Wrong))
         }
         if self.rest.more and self.rest.open {
             if self.rest.said.len() + 1 < most { return }
@@ -404,68 +449,28 @@ pub Source := (
         exit(1)
     }
 
-    // The position that FILE:LINE:COLUMN means.
-    pub find := (&self, at: &str) -> Result(int, str) {
-        bad := "{at}: expected FILE:LINE:COLUMN, counted from 1"
-        // The path can have a `:` too.
-        (front, last) := at.cut_last(":").ok_or(bad)?
-        (path, middle) := front.cut_last(":").ok_or(bad)?
-        file := self.numbered(path)?
-        line := int.parse(middle).ok_or(bad)?
-        column := int.parse(last).ok_or(bad)?
-        line < 1 or column < 1 => Err(bad)
-        self.position(file, line, column).ok_or("{at}: past the end of { line > self.files[file].starts().len() => "the file", "the line" }")
-    }
-    pub numbered := (&self, path: &str) -> Result(int, str) {
-        plain := paths.normalize(path)
-        for i in 0..self.files.len() { if "{self.files[i].called()}.sn" == plain { return Ok(i) } }
-        // Or as every place is written, from where the compiler runs.
-        for i in 0..self.files.len() {
-            if paths.normalize(self.whole_path(i)) == plain { return Ok(i) }
-        }
-        Err("{path}: not a file of the program")
-    }
     pub spot := (&self, place: int) -> Spot {
         number := self.file_at(place)
-        file := &self.files[number]
-        at := &file.typed is {
-            Some(it) => numbers.clamp(place, it.from, it.to)
-            None => place
-        }
-        line := file.line(at)
-        Spot(
-            number
-            file.line_number(at) - file.above()
-            self.width(line.from, at) + 1
-            line.from
-            line.to
-        )
+        self.reads(number, (file) {
+            at := &file.typed is {
+                Some(it) => numbers.clamp(place, it.from, it.to)
+                None => place
+            }
+            line := file.line(at)
+            Spot(
+                number
+                file.line_number(at) - file.above()
+                file.width(line.from, at) + 1
+                line.from
+                line.to
+            )
+        })
     }
-    // The position of a line and a column that count from 1, or nothing when the file ends before.
-    position := (&self, number: int, line: int, column: int) -> Option(int) {
-        file := &self.files[number]
-        mut at := file.from + file.starts().get(line - 1)?
-        end := file.line(at).to
-        for _ in 1..column {
-            if at >= end { return None }
-            at += 1
-            while at < end and goes_on(file.see(at)) { at += 1 }
-        }
-        Some(at)
-    }
-    // A character of several bytes is one column.
-    pub width := (&self, from: int, to: int) -> int {
-        file := &self.files[self.file_at(from)]
-        mut out := 0
-        for i in from..to { if not goes_on(file.see(i)) { out += 1 } }
-        out
-    }
-
     pub path := (&self, spot: &Spot) -> str {
         self.look.dirs => self.whole_path(spot.file)
         self.called(spot)
     }
-    whole_path := (&self, number: int) -> str {
+    pub(source) whole_path := (&self, number: int) -> str {
         file := &self.files[number]
         "{paths.join(file.dir, file.name)}.sn"
     }
@@ -479,4 +484,7 @@ pub Source := (
         above.file == spot.file => ""
         ", at {self.look.paint.paint(self.place(spot), ansi.Place)}"
     }
+}
+unpacked := (file: &File) -> str {
+    library.text(&file.name) is { Some(text) => text, None => panic("{file.name} has no text") }
 }

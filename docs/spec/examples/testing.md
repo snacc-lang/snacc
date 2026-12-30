@@ -23,6 +23,9 @@ test "files and variables" {
     dir.rename("a/b.txt", "a/c.txt")?
     dir.stat("a/c.txt")?.is_file
     dir.remove("a/c.txt")?
+    dir.copy("greeting.txt", "a/d.txt")?
+    dir.reader("a/d.txt")?.read(2)? == "he".bytes()
+    dir.remove_all("a/d.txt")?
     dir.list("a")?.len() == 0
     not dir.has("a/c.txt")
 }

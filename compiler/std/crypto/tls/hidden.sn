@@ -1,0 +1,157 @@
+pub(std.crypto)
+
+use std.crypto.tls.alert
+use std.crypto.tls.client
+use std.crypto.tls.cover
+use std.crypto.tls.exchange
+use std.crypto.tls.server
+use std.crypto.tls.signing
+use std.crypto.tls.steps
+use std.crypto.tls.suites
+use std.crypto.tls.talks
+use std.crypto.tls.tickets
+use std.crypto.x25519
+use std.crypto.x509
+use std.lists
+
+// Both sides of a handshake whose hello is encrypted.
+
+key := (byte: u8, name: str) -> cover.Key {
+    cover.Key.new(x25519.PrivateKey.random(&talks.Dice(byte)), name, id = 3)
+}
+// Whether what was sent in the open has the name in it.
+shows := (message: &List(u8), name: &str) -> bool {
+    wanted := name.bytes()
+    for i in 0..message.len() - wanted.len() {
+        if message.slice(i, i + wanted.len()) == wanted { return True }
+    }
+    False
+}
+test "a hidden name" {
+    roots := x509.Roots.from(&talks.root())?
+    own := signing.Identity.load(&talks.server_chain(), &talks.server_key())?
+    all := [key(5, "public.example")]
+    keys := tickets.Keys.new()
+    now := talks.when().unix()?
+    // With a second hello as well, and with another hash.
+    for i in 0..3 {
+        mut to := talks.wants(&roots, None)
+        to.ech = cover.config(&all[0].config())?
+        mut at := talks.gives(&own, None)
+        at.ech = Some(&all)
+        at.keys = Some(&keys)
+        if i == 1 {
+            at.groups = [exchange.P384]
+            to.groups = [exchange.X25519, exchange.P256, exchange.P384]
+        }
+        if i == 2 { at.suites = [suites.Aes256], to.suites = [suites.Aes256] }
+        mut one := client.Client.new(&to, &talks.Dice(1))
+        mut two := server.Server.new(&at)
+        if one.steps[0] is steps.Send(_, hello) {
+            shows(hello, "public.example") and not shows(hello, "example.org")
+        }
+        (left, right, whole) := talks.talk(&mut one, &mut two)?
+        one.is_hidden and two.opener is Some(_) and left.done and right.done
+        two.name == Some("example.org")
+        left.reads == right.writes and left.writes == right.reads
+        // The next one goes on with a ticket that is as hidden.
+        ticket := talks.given(&one, &right, now)?
+        mut again := to.copy()
+        again.ticket = Some(&ticket)
+        mut three := client.Client.new(&again, &talks.Dice(4))
+        mut four := server.Server.new(&at)
+        (last, _, _) := talks.talk(&mut three, &mut four)?
+        last.done and three.is_resumed and three.is_hidden
+        mut place := 0
+        while place < whole {
+            mut five := client.Client.new(&to, &talks.Dice(1))
+            mut six := server.Server.new(&at)
+            if talks.talk(&mut five, &mut six, place) is Ok((ours, theirs, _))
+                    and ours.done
+                    and theirs.done {
+                panic("byte {place} of {i}")
+            }
+            place += 7
+        }
+    }
+}
+// What the client then has to say, once both have finished.
+refused := (
+    to: &client.Options
+    at: &server.Options
+) -> Result(Option(List(u8)), steps.Fault) {
+    (left, right, _) := talks.meet(to, at)?
+    left.done => Ok(None)
+    right.done => Ok(left.refused.copy())
+    Ok(None)
+}
+test "a key that the server does not have" {
+    roots := x509.Roots.from(&talks.root())?
+    own := signing.Identity.load(&talks.server_chain(), &talks.server_key())?
+    // The certificate is for example.org, which here is the name that everybody sees.
+    old := key(5, "example.org")
+    now := [key(6, "example.org")]
+    for i in 0..2 {
+        mut to := talks.wants(&roots, None)
+        to.name = "secret.example"
+        to.ech = cover.config(&old.config())?
+        mut at := talks.gives(&own, None)
+        at.ech = Some(&now)
+        if i == 1 {
+            at.groups = [exchange.P384]
+            to.groups = [exchange.X25519, exchange.P256, exchange.P384]
+        }
+        refused(&to, &at)? == Some(now[0].config())
+        // One that has none says nothing of keys.
+        none: List(cover.Key) = []
+        for keys in [None, Some(&none)] {
+            at.ech = keys.copy()
+            refused(&to, &at)? == Some([])
+        }
+        // It is not told who we are, though we would have an answer.
+        user := signing.Identity.load(&talks.client_chain(), &talks.client_key())?
+        to.identity = Some(&user)
+        at.clients = Some(&roots)
+        talks.meet(&to, &at) is Err(steps.Protocol(alert.CertificateRequired))
+        at.clients = None
+        // Only who has a certificate for the public name may say so.
+        to.ech = cover.config(&key(5, "public.example").config())?
+        talks.meet(&to, &at) is Err(steps.Certificate(x509.WrongName))
+    }
+}
+test "a client without a key" {
+    roots := x509.Roots.from(&talks.root())?
+    own := signing.Identity.load(&talks.server_chain(), &talks.server_key())?
+    all := [key(5, "public.example")]
+    to := talks.wants(&roots, None)
+    mut at := talks.gives(&own, None)
+    at.ech = Some(&all)
+    mut one := client.Client.new(&to, &talks.Dice(1))
+    mut two := server.Server.new(&at)
+    (left, _, _) := talks.talk(&mut one, &mut two)?
+    // It sent something that looks like one, and was told of the keys, which it does not mind.
+    left.done and two.tells and not one.is_hidden
+    // Both look alike, whatever the name.
+    mut sizes: List(int) = []
+    for name in ["a.example", "secret-longer-host-name.example"] {
+        for config in [None, Some(all[0].known().copy())] {
+            mut other := to.copy()
+            other.name = name
+            other.ech = config.copy()
+            begun := client.Client.new(&other, &talks.Dice(1))
+            hello := { begun.cover is Some(it) => it.hello.copy(), begun.hello.copy() }
+            sizes.push!(hello.find(0xFE0D)?.len())
+        }
+    }
+    sizes.all((size) { size == sizes[0] })
+    // The mark of an inner hello has no place outside.
+    mut three := client.Client.new(&to, &talks.Dice(1))
+    for it in &mut three.hello.extensions { if it.kind == 0xFE0D { it.content = [1] } }
+    without := talks.gives(&own, None)
+    mut five := server.Server.new(&without)
+    five.take!(&three.hello.write(), &talks.Dice(2)) is Err(steps.Protocol(alert.IllegalParameter))
+    mut four := server.Server.new(&at)
+    four.take!(&three.hello.write(), &talks.Dice(2)) is Err(
+        steps.Protocol(alert.IllegalParameter)
+    )
+}

@@ -1,0 +1,231 @@
+use std.base64
+use std.crypto.tls
+use std.crypto.x509
+use std.io
+use std.lists
+use std.net
+use std.time
+
+// What BoGo, the test runner of BoringSSL, talks with: see its PORTING.md. Exit code 89 says that a
+// flag asks for something that we do not have.
+
+// A stream that is still there when TLS gave up, so that the other side can read why.
+Line := (inner: &net.Stream) {
+    read := (&self, most: int) -> Result(List(u8), io.Error) { self.inner.read(most) }
+    write := (&self, bytes: &List(u8)) -> Result((), io.Error) { self.inner.write(bytes) }
+    set_timeout := (&self, read: Option(int), write: Option(int)) -> Result((), io.Error) {
+        self.inner.set_timeout(read, write)
+    }
+    timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { self.inner.timeouts() }
+}
+Wish := (
+    port: int
+    id: int
+    is_server: bool
+    chain: str
+    key: str
+    trust: str
+    name: str
+    oldest: tls.Version
+    version: int
+    begins: bool
+    asks: bool
+    again: int
+    protocols: List(str)
+    protocol: Option(str)
+    ech: List(u8)
+    later: Option(List(u8))
+    // Whether the name has to be hidden, the first time and after that.
+    hidden: List(bool)
+    keys: Option(List(u8))
+    misses: bool
+) {
+    read := (args: &List(str)) -> Option(Wish) {
+        mut out := Wish(
+            0
+            0
+            False
+            ""
+            ""
+            ""
+            "test"
+            tls.V12
+            0
+            False
+            False
+            0
+            []
+            None
+            []
+            None
+            [False, False]
+            None
+            False
+        )
+        mut i := 0
+        while i < args.len() {
+            flag := args[i]
+            i += 1
+            { flag } is {
+                "-server" => { out.is_server = True, continue }
+                "-ipv6" => continue
+                "-shim-writes-first" => { out.begins = True, continue }
+                "-require-any-client-certificate" | "-verify-peer" => { out.asks = True, continue }
+                "-no-tls1" | "-no-tls11" | "-no-ssl3" => continue
+                "-no-tls12" => { out.oldest = tls.V13, continue }
+                "-decline-alpn" | "-use-custom-verify-callback" | "-reverify-on-resume" => continue
+                "-expect-no-ech-name-override" | "-on-resume-expect-no-ech-name-override" =>
+                    continue
+                "-expect-ech-accept" => {
+                    out.hidden = [True, True]
+                    continue
+                }
+                "-on-initial-expect-ech-accept" => { out.hidden[0] = True, continue }
+                "-on-resume-expect-ech-accept" => { out.hidden[1] = True, continue }
+                "-expect-no-ech-retry-configs" => { out.keys = Some([]), continue }
+                "-expect-session-miss" => { out.misses = True, continue }
+                "-enable-ech-grease" | "-async" | "-implicit-handshake" | "-expect-hrr" => continue
+                "-expect-no-hrr" | "-expect-verify-result" | "-expect-extended-master-secret" =>
+                    continue
+                "-check-close-notify" | "-expect-msg-callback" => continue
+                _ => { }
+            }
+            if i >= args.len() { return None }
+            value := args[i]
+            i += 1
+            { flag } is {
+                "-port" => out.port = int.parse(&value)?
+                "-shim-id" => out.id = int.parse(&value)?
+                "-cert-file" => out.chain = value
+                "-key-file" => out.key = value
+                "-trust-cert" => out.trust = value
+                "-host-name" => out.name = value
+                "-min-version" => {
+                    if int.parse(&value)? == 0x304 { out.oldest = tls.V13 }
+                }
+                "-max-version" => if int.parse(&value)? != 0x304 { return None }
+                "-expect-version" => out.version = int.parse(&value)?
+                "-resume-count" => out.again = int.parse(&value)?
+                "-advertise-alpn" => {
+                    bytes := value.bytes()
+                    mut at := 0
+                    while at < bytes.len() {
+                        end := at + 1 + int(bytes[at])
+                        out.protocols.push!(str.from(&bytes.slice(at + 1, end)))
+                        at = end
+                    }
+                }
+                "-select-alpn" => out.protocols = [value]
+                "-expect-alpn" => out.protocol = Some(value)
+                "-ech-config-list" => out.ech = base64.parse(&value)?
+                "-on-resume-ech-config-list" => out.later = Some(base64.parse(&value)?)
+                "-expect-ech-retry-configs" => out.keys = Some(base64.parse(&value)?)
+                "-expect-server-name" | "-expect-ech-name-override" | "-expect-curve-id" => { }
+                "-expect-peer-signature-algorithm" | "-expect-total-renegotiations" => { }
+                _ => return None
+            }
+        }
+        Some(out)
+    }
+}
+// Says back all that it hears, each bit turned.
+echo := (stream: &tls.Stream(Line), begins: bool) -> Result((), io.Error) {
+    if begins { stream.write(&"hello".bytes())? }
+    while {
+        heard := stream.read(500)?
+        if heard.len() == 0 { return stream.shutdown() }
+        stream.write(&heard.map((one) { bits.xor(one, 0xFF) }))?
+    }
+}
+judge := (wish: &Wish, stream: &tls.Stream(Line), round: int) -> Option(str) {
+    version := { stream.version() is tls.V12 => 0x303, 0x304 }
+    wish.version != 0 and wish.version != version => Some("another version: {version}")
+    wish.protocol is Some(name) and stream.protocol() != Some(name) =>
+        Some("another protocol: {stream.protocol()}")
+    wish.hidden[{ round == 0 => 0, 1 }] != stream.is_hidden() =>
+        Some("hidden: {stream.is_hidden()}")
+    wish.misses and stream.is_resumed() => Some("resumed")
+    None
+}
+main := (sys: System) -> int {
+    args := sys.args()
+    args.has("-is-handshaker-supported") => { sys.stdout.print("No"), 0 }
+    Some(wish) := Wish.read(&args) else => return 89
+    text := (name: &str) -> str { str.from(&sys.fs.read(name).expect("a file")) }
+    roots := { wish.trust.len() > 0 => x509.Roots.from(&text(&wish.trust)), None }
+    mut own: Option(tls.Identity) = None
+    if wish.key.len() > 0 {
+        own = tls.Identity.load(&text(&wish.chain), &text(&wish.key))
+        if own is None { return 89 }
+    }
+    wish.is_server and own is None => 89
+    not wish.is_server and roots is None => 89
+    wish.is_server and wish.asks and roots is None => 89
+    mut ticket: Option(tls.Ticket) = None
+    server := &own is {
+        Some(it) => {
+            clients := { wish.asks and roots is Some(all) => Some(all), None }
+            protocols := wish.protocols.copy()
+            Some(tls.Server(it, &sys.random, &sys.clock, protocols = protocols, clients = clients))
+        }
+        None => None
+    }
+    for round in 0..wish.again + 1 {
+        below := sys.net.host("localhost", wish.port)
+            .connect(timeout = 5 * time.second)
+            .expect("the runner")
+        mut id: List(u8) = []
+        for i in 0..8 { id.push!(u8.truncate(bits.shr(wish.id, i * 8))) }
+        below.write(&id).expect("the runner")
+        below.set_timeout(read = Some(10 * time.second)).expect("a timeout")
+        made := server is {
+            Some(it) and wish.is_server => it.accept(Line(&below))
+            _ => {
+                identity := { own is Some(it) => Some(it), None }
+                client := tls.Client(
+                    { roots is Some(all) => all, return 89 }
+                    &sys.random
+                    &sys.clock
+                    protocols = wish.protocols.copy()
+                    identity = identity
+                    oldest = wish.oldest
+                )
+                ech := { round > 0 and wish.later is Some(it) => it.copy(), wish.ech.copy() }
+                client.connect(
+                    Line(&below)
+                    &wish.name
+                    ticket = replace(&mut ticket, None)
+                    ech = &ech
+                )
+            }
+        }
+        mut why: Option(str) = None
+        { made } is {
+            Ok(stream) => {
+                if echo(&stream, round == 0 and wish.begins) is Err(late) {
+                    why = Some("{late}")
+                }
+                if why is None { why = judge(&wish, &stream, round) }
+                ticket = stream.ticket()
+            }
+            Err(error) => {
+                // Nobody spoke a version that we have: that is meant to be.
+                if error is tls.Error.Alert(tls.Alert.ProtocolVersion)
+                        or error is tls.Protocol(tls.Alert.ProtocolVersion) {
+                    return 89
+                }
+                why = Some("{error}")
+                if error is tls.EchRefused(keys) and wish.keys is Some(wanted) and keys != wanted {
+                    why = Some("other keys: {keys}")
+                }
+            }
+        }
+        if why is Some(it) {
+            sys.stderr.print(it)
+            _ = below.shutdown()
+            while below.read(16_384) is Ok(rest) and rest.len() > 0 { }
+            return 1
+        }
+    }
+    0
+}
