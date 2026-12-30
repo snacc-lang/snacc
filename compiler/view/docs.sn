@@ -6,6 +6,7 @@ use facts.definitions
 use facts.said
 use gather
 use library
+use pages
 use privacy
 use source
 use source.highlight
@@ -13,15 +14,18 @@ use std.ansi
 use std.layout
 use std.lists
 use std.maps
+use std.numbers
+use std.paths
 use std.sort
 use std.strings
+use types
 use view.screen
 
 // `snacc doc`: what the library or a program defines for others, with the comment that stands above
 // it. It is read from the source, so it is never older than that.
 
 // `begins` is the first one of its module, and `about` the first comment of that file.
-Doc := (module: str, about: str, begins: bool, name: str, says: str, doc: str) {
+pub Doc := (module: str, about: str, begins: bool, name: str, says: str, doc: str) {
     pub line := (&self, paint: &ansi.Colors) -> str {
         head := {
             self.begins =>
@@ -63,6 +67,7 @@ pub show := (
     of: Option(str)
     private: bool
     from: Option(str)
+    html: Option(str)
     on: &screen.Screen
 ) -> Result(int, str) {
     plain := on.way()
@@ -75,6 +80,12 @@ pub show := (
     }
     all := found(&known, of is None, private)
     all.len() == 0 and not private => Err("nothing here is `pub`: `--private` shows the rest")
+    if html is Some(dir) {
+        title := { of is Some(path) => titled(sys, &path)?, "snacc" }
+        count := pages.write(sys, &dir, &title, all)?
+        on.done("wrote", dir, [screen.counted(count, "page")])
+        return Ok(0)
+    }
     Some(asked) := name else => {
         if of is Some(_) { on.texts(&all), return Ok(0) }
         mut modules: List(Module) = []
@@ -105,6 +116,11 @@ pub show := (
     on.texts(&out)
     Ok(0)
 }
+// What the site of a package is called: like its directory.
+titled := (sys: &System, path: &str) -> Result(str, str) {
+    here := sys.cwd().map_err((why) { why.str() })?
+    Ok(paths.stem(&paths.normalize(paths.join(here, path))))
+}
 // A program that uses every module.
 importing := (sys: &System, from: Option(str)) -> Result(str, str) {
     mut out := ""
@@ -128,7 +144,9 @@ means := (asked: &str, one: &Doc) -> bool {
 }
 ends := (module: &str, asked: &str) -> bool { module == asked or module.ends_with(".{asked}") }
 
-Found := (at: int, name: str, says: str, doc: str)
+// `at` is where it stands, or where the name stands that a type of an inner file has for others,
+// and `rank` its place among what belongs to that one.
+Found := (at: int, rank: int, name: str, says: str, doc: str)
 found := (c: &check.Checker, of_library: bool, private: bool) -> List(Doc) {
     files := &c.tree.source
     mut all: List(Found) = []
@@ -157,6 +175,7 @@ found := (c: &check.Checker, of_library: bool, private: bool) -> List(Doc) {
         span := c.tree.nodes[node].span
         Some(Found(
             span.from
+            0
             name
             "{owner}{said.written(c, facts.Fact(span, what, type, facts.Node(node)), node, &word)}"
             said.comment(c, &marked, node)
@@ -176,16 +195,48 @@ found := (c: &check.Checker, of_library: bool, private: bool) -> List(Doc) {
                 "{it.name}{said.written(c, facts.Fact(c.tree.node(c.values[real].node).span, facts.Function, -1, facts.Node(c.values[real].node)), c.values[real].node, "").strip_prefix(c.word(c.values[real].name)).or("")}"
             it.says.copy()
         }
-        all.push!(Found(it.at, it.name, says, it.doc))
+        all.push!(Found(it.at, 0, it.name, says, it.doc))
     }
+    mut brought: maps.Map(int, Found) = maps.Map.new()
     for one in &c.types.declarations {
         if not shows(one.node, one.name) { continue }
-        if of(one.node, facts.Type, -1, "", one.name) is Some(it) { all.push!(it) }
+        Some(raw) := of(one.node, facts.Type, -1, "", one.name) else => continue
+        it := Found(raw.at, 0, raw.name.copy(), open(one, &raw.says, private), raw.doc.copy())
+        behind := { private => None, inner(c, one) }
+        behind is {
+            Some(d) => {
+                real := &c.types.declarations[d]
+                node := real.node
+                fact := facts.Fact(c.tree.nodes[node].span, facts.Type, -1, facts.Node(node))
+                says := said.written(c, fact, node, &c.word(real.name))
+                doc := { it.doc == "" => said.comment(c, &marked, node), it.doc.copy() }
+                rest := open(real, &says, private).strip_prefix(c.word(real.name)).or("")
+                whole := Found(it.at, 0, it.name, "{it.name}{rest}", doc)
+                brought.set!(d, whole.copy())
+                all.push!(whole)
+            }
+            None => all.push!(it)
+        }
     }
     for one in &c.types.members {
         if one.own >= 0 {
             type := &c.types.declarations[one.own]
             if not private and c.views.audiences[one.audience] != privacy.All { continue }
+            if brought.get(&one.own) is Some(it) {
+                node := definitions.of_member(c, one)
+                if node <= 0 { continue }
+                span := c.tree.nodes[node].span
+                word := c.word(one.called)
+                fact := facts.Fact(span, facts.Method, one.type, facts.Node(node))
+                all.push!(Found(
+                    it.at
+                    span.from
+                    "{it.name}.{word}"
+                    "{it.name}.{said.written(c, fact, node, &word)}"
+                    said.comment(c, &marked, node)
+                ))
+                continue
+            }
             // One that is added to a type of the library has it from there.
             if type.node > 0 and not shows(type.node, type.name) { continue }
             if of(
@@ -201,7 +252,8 @@ found := (c: &check.Checker, of_library: bool, private: bool) -> List(Doc) {
             }
         }
     }
-    all.sort_by!((a, b) { a.at < b.at })
+    for i in 0..all.len() { all[i].says = level(&all[i].says) }
+    all.sort_by!((a, b) { a.at < b.at or (a.at == b.at and a.rank < b.rank) })
     mut out: List(Doc) = []
     mut last := -1
     for one in all {
@@ -217,6 +269,36 @@ found := (c: &check.Checker, of_library: bool, private: bool) -> List(Doc) {
         )
     }
     out
+}
+// What others see of a type: an interface has its functions below it, and what is `priv` as a whole
+// says so and no more.
+open := (one: &types.Declaration, says: &str, private: bool) -> str {
+    private => says.copy()
+    end := {
+        one.shape == types.Interface => says.find(" \{")
+        says.find(" := priv (").map((at) { at + " := priv".len() })
+    }
+    { end is Some(at) => says.slice(0, at), says.copy() }
+}
+// Lines that all stand deeper than the first are one step in.
+level := (says: &str) -> str {
+    lines := says.split("\n")
+    mut least := int.max()
+    for line in lines.skip(1) { least = numbers.min(least, line.len() - line.trim_start().len()) }
+    not (least > step and least < int.max()) => says.copy()
+    mut out := [lines[0].copy()]
+    for line in lines.skip(1) { out.push!(line.slice(least - step, line.len())) }
+    out.join("\n")
+}
+step := 4
+// The type of an inner file that a name brings to others.
+inner := (c: &check.Checker, one: &types.Declaration) -> Option(int) {
+    one.shape != types.Alias => None
+    types.Known(d, _) := c.types.see(one.alias) else => None
+    node := c.types.declarations[d].node
+    node <= 0 or one.of.len() > 0 => None
+    file := &c.tree.source.files[c.tree.source.file_at(c.tree.nodes[node].span.from)]
+    { file.audience == privacy.All => None, Some(d) }
 }
 aliased := (c: &check.Checker, v: int) -> int {
     mut at := v
