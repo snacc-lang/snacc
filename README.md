@@ -23,6 +23,8 @@ snacc run hello  # compiles it and runs it
 
 `new` gives you a `hello/main.sn` with a test in it. `snacc test hello` runs that, `snacc build hello` leaves an executable in `hello/hello`, and `snacc --help` has the rest. If it refuses your program it says where, why, and often what to write instead.
 
+There's a Windows target too (`--target x86_64-windows`), but it has only ever run under wine, so expect surprises there.
+
 It's one file. The standard library is in there too (as source), so there's nothing else to install.
 
 `snacc package add NAME URL` gets a package with git and writes its commit and hash into your `package.sn`. There's no registry, and only `snacc package` ever touches the network. More in [packages](docs/spec/packages.md).
