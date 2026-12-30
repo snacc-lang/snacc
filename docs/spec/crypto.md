@@ -9,6 +9,8 @@ Hashes, codes, keys and sealed messages. Everything here is ordinary snacc, held
 | `std.crypto.hmac` | HMAC, RFC 2104: whether a message comes from who has the key |
 | `std.crypto.hkdf` | HKDF, RFC 5869: keys out of one secret |
 | `std.crypto.chacha` | ChaCha20-Poly1305, RFC 8439, and XChaCha20-Poly1305: messages that others can neither read nor change |
+| `std.crypto.x25519` | X25519, RFC 7748: two sides agree on a secret |
+| `std.crypto.ed25519` | Ed25519, RFC 8032: signatures |
 | `std.crypto.constant` | comparing, choosing and wiping without a trace of the numbers |
 
 ## Hashes
@@ -48,6 +50,26 @@ Compare two of them as digests, with `==`. Two strings or lists stop at the firs
 
 ChaCha20 alone is not offered: without the tag a message can be changed bit by bit, and nobody notices.
 
+## Key agreement
+Each side has an `x25519.PrivateKey` and gives the other one its `key.public()`. `key.shared(&other)` is then the same 32 bytes on both sides, and whoever listened cannot work them out.
+
+- **They are no key yet.** `hkdf.of(hash, &shared, &salt, &context, count)` makes one, with both public keys in `context`.
+- `shared` gives `None` for a public key of low order. Such a key makes zeros of every private key, so no honest side has one.
+- **It does not say who the other side is.** Somebody in between can agree with both. A signature over the public keys tells that apart.
+
+## Signatures
+`key.sign(&message)` with an `ed25519.PrivateKey` gives a `Signature`, and `public.verifies(&message, &signature)` says whether that key signed exactly this message. The same message gives the same signature, and nothing random is asked for.
+
+What counts as right is told by few libraries in the same way, so here it is in full:
+
+- S has to be below the order of the base point, or one signature would have several forms.
+- A public key has to be a point in its only form. `PublicKey.from` gives `None` for others, and for one of low order, which would fit nearly every message.
+- `S B - k A` has to give the bytes of R, without the factor of 8 that RFC 8032 allows as well. An R of low order is refused.
+
+These are the rules of libsodium. Signatures of an honest key hold by those of every library.
+
+`PrivateKey.from(&bytes)` takes the 32 bytes that RFC 8032 calls the private key. Some programs keep 64: these and the public key behind them.
+
 ## Constant time
 How long a program takes tells others about its secrets, when a branch or a place in memory depends on one. `std.crypto.constant` has what is needed instead, for those who write such code themselves.
 
@@ -68,7 +90,7 @@ A `Choice` is a yes or no that no `if` takes. It is made by comparing, and only 
 `wipe` reaches the value that it is given, and no copy. Registers, a value that was put together before it got its name, and the old memory of a list that grew keep theirs.
 
 ## Secrets and time
-What runs, and where it reads and writes, does not depend on a key, a secret or the bytes that are hashed. It depends on how many there are, and on whether a message was genuine, which `open` says. The suite looks at that: it runs each function with several secrets under valgrind, compares every instruction and every address, and refuses a division on the way.
+What runs, and where it reads and writes, does not depend on a key, a secret or the bytes that are hashed. It depends on how many there are, and on whether a message was genuine, which `open` says. `verifies` works with what everybody knows, and is left out. The suite looks at that: it runs each function with several secrets under valgrind, compares every instruction and every address, and refuses a division on the way.
 
 That holds for the functions here, on Linux, on x86-64 and ARM, for the secrets that were tried. The programs for macOS and Windows are made by the same compiler and are not looked at. **Nobody looks at your program**: a secret that it compares with `==` as a list, branches on or uses as an index shows in its time.
 
