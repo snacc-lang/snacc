@@ -28,7 +28,7 @@ Has to be in it:
 | Regular expressions, with the classes of Unicode | done |
 | `std.encoding` with JSON, hex, Base64, binary, TOML and CSV | done |
 | `Secret(T)` for passwords, tokens and keys | done |
-| Fields of a record at their own size, so three `u8` take 3 bytes and not 24 | open |
+| Small fields of a record share words, so three `u8` take 4 bytes and not 24 ([layout](decisions/layout.md)) | done |
 | Sums in types | open |
 | `@Inline(Always)` and `@Inline(Never)` | done |
 | `test --coverage`, `debug profile --flame` | open |

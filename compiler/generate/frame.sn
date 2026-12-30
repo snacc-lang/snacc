@@ -1,9 +1,9 @@
 pub(generate)
 
 use check
-use cover
 use generate
 use generate.known
+use generate.laying
 use generate.owners
 use generate.parts
 use generate.requests
@@ -79,22 +79,8 @@ pub nothing := (g: &mut generate.Generator, type: int) {
 pub load := (g: &mut generate.Generator, spot: generate.Spot, type: int) {
     size := g.size!(type)
     if size == 1 {
-        width := g.width(type)
-        spot is {
-            generate.Slot(at) => {
-                g.emit!(step.Get, at)
-                // Whoever has the address writes only as much as is its own, and leaves the sign
-                // that stands before it.
-                if width < 0 { g.emit!(step.Extend, width) }
-            }
-            generate.Fixed(at) => g.emit!(step.Load, at)
-            generate.Via(slot, more) => {
-                g.emit!(step.Get, slot)
-                narrow(g, width)
-                g.emit!(step.GetAt, more)
-            }
-            generate.Far(more) => { narrow(g, width), g.emit!(step.GetAt, more) }
-        }
+        width := g.width!(type)
+        read(g, spot, width)
     } else if size > many {
         address(g, spot)
         g.emit!(step.PushWords, size)
@@ -105,11 +91,53 @@ pub load := (g: &mut generate.Generator, spot: generate.Spot, type: int) {
             generate.Fixed(at) => { g.code.static!(at), 0 }
             generate.Via(slot, more) => { g.emit!(step.Get, slot), more }
             generate.Far(more) => more
+            generate.Inside(_, _) => panic(in_one)
         }
         how := { spot is generate.Slot(_) => step.PushFrame, step.PushAt }
         for i in 0..size { g.emit!(how, from + (size - 1 - i) * step.word) }
         g.depth += size
     }
+}
+pub in_one := "a part of one word cannot take several"
+// Reads one word, or as much of it as belongs to the value.
+pub read := (g: &mut generate.Generator, spot: generate.Spot, width: int) {
+    spot is {
+        generate.Slot(at) => {
+            g.emit!(step.Get, at)
+            // Whoever has the address writes only as much as is its own, and leaves the sign that
+            // stands before it.
+            if width < 0 { g.emit!(step.Extend, width) }
+        }
+        generate.Inside(at, add) => {
+            g.emit!(step.Get, at)
+            if add > 0 { g.emit!(step.SetOther, add * 8), g.emit!(step.ShiftRight, 0) }
+            if width < 0 or add + width < step.word { g.emit!(step.Extend, width) }
+        }
+        generate.Fixed(at) and width == step.word => g.emit!(step.Load, at)
+        // It may share its word.
+        generate.Fixed(at) => { g.code.static!(at), narrow(g, width), g.emit!(step.GetAt, 0) }
+        generate.Via(slot, more) => {
+            g.emit!(step.Get, slot)
+            narrow(g, width)
+            g.emit!(step.GetAt, more)
+        }
+        generate.Far(more) => { narrow(g, width), g.emit!(step.GetAt, more) }
+    }
+}
+// Puts the value between the others that share its word.
+into := (g: &mut generate.Generator, at: int, add: int, width: int) {
+    many := step.bits_of(width)
+    g.emit!(step.Extend, many / 8)
+    if add > 0 { g.emit!(step.SetOther, add * 8), g.emit!(step.ShiftLeft, 0) }
+    new := room(g, 1)
+    g.emit!(step.Set, new)
+    g.number!(bits.not(bits.shl(bits.shl(1, many) - 1, add * 8)))
+    g.emit!(step.Move, 0)
+    g.emit!(step.Get, at)
+    g.emit!(step.Both, 0)
+    g.emit!(step.GetOther, new)
+    g.emit!(step.Either, 0)
+    g.emit!(step.Set, at)
 }
 // The next load or store is of so many bytes.
 pub narrow := (g: &mut generate.Generator, width: int) {
@@ -118,10 +146,18 @@ pub narrow := (g: &mut generate.Generator, width: int) {
 pub store := (g: &mut generate.Generator, spot: generate.Spot, type: int) {
     size := g.size!(type)
     if size == 1 {
-        width := g.width(type)
+        width := g.width!(type)
         spot is {
             generate.Slot(at) => g.emit!(step.Set, at)
-            generate.Fixed(at) => g.emit!(step.Store, at)
+            generate.Inside(at, add) => into(g, at, add, width)
+            generate.Fixed(at) and width == step.word => g.emit!(step.Store, at)
+            generate.Fixed(at) => {
+                g.push!()
+                g.code.static!(at)
+                g.pop_other!()
+                narrow(g, width)
+                g.emit!(step.PutAt, 0)
+            }
             generate.Via(slot, more) => {
                 g.emit!(step.GetOther, slot)
                 narrow(g, width)
@@ -138,6 +174,7 @@ pub store := (g: &mut generate.Generator, spot: generate.Spot, type: int) {
             generate.Fixed(at) => { g.code.static!(at), 0 }
             generate.Via(slot, more) => { g.emit!(step.Get, slot), more }
             generate.Far(more) => more
+            generate.Inside(_, _) => panic(in_one)
         }
         how := { spot is generate.Slot(_) => step.PopFrame, step.PopAt }
         for i in 0..size { g.emit!(how, to + i * step.word) }
@@ -147,6 +184,10 @@ pub store := (g: &mut generate.Generator, spot: generate.Spot, type: int) {
 pub address := (g: &mut generate.Generator, spot: generate.Spot) {
     spot is {
         generate.Slot(at) => g.emit!(step.FrameAddress, at)
+        generate.Inside(at, add) => {
+            g.emit!(step.FrameAddress, at)
+            if add != 0 { g.emit!(step.Plus, add) }
+        }
         generate.Fixed(at) => g.code.static!(at)
         generate.Via(slot, more) => {
             g.emit!(step.Get, slot)
@@ -155,12 +196,13 @@ pub address := (g: &mut generate.Generator, spot: generate.Spot) {
         generate.Far(more) => { if more != 0 { g.emit!(step.Plus, more) } }
     }
 }
-pub moved_by := (spot: generate.Spot, count: int) -> generate.Spot {
+pub moved_by := (spot: generate.Spot, bytes: int) -> generate.Spot {
     spot is {
-        generate.Slot(at) => generate.Slot(at + count * step.word)
-        generate.Fixed(at) => generate.Fixed(at + count * step.word)
-        generate.Via(slot, more) => generate.Via(slot, more + count * step.word)
-        generate.Far(more) => generate.Far(more + count * step.word)
+        generate.Slot(at) => generate.Slot(at + bytes)
+        generate.Inside(at, add) => generate.Inside(at, add + bytes)
+        generate.Fixed(at) => generate.Fixed(at + bytes)
+        generate.Via(slot, more) => generate.Via(slot, more + bytes)
+        generate.Far(more) => generate.Far(more + bytes)
     }
 }
 // Where the pointer at this spot points.
@@ -290,12 +332,7 @@ pub part := (g: &mut generate.Generator, base: generate.At, name: int) -> genera
         types.Known(d, _) => g.c.types.cases[g.c.types.declarations[d].cases.from].names
         _ => tree.Span(0, 0)
     }
-    parts := cover.case_parts(&mut g.c.types, at.type, 0)
-    i := g.c.types.find(words, name)
-    generate.At(
-        moved_by(at.spot, g.part_at!(at.type, parts, i))
-        g.c.types.plain(g.c.types.at(parts, i))
-    )
+    laying.part(g, at, 0, g.c.types.find(words, name))
 }
 index := (g: &mut generate.Generator, of: int, which: int) -> generate.At {
     base := follow(g, find_spot(g, of), False)

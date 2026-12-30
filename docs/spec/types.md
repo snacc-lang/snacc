@@ -28,6 +28,8 @@ A field can have a default, like a [parameter](functions.md#calls): with `Config
 
 A type can contain itself: `Tree := Leaf | Node(Tree, int, Tree)`.
 
+How a value stands in memory is up to the compiler, which puts small parts together: `(a: u8, n: int, b: bool)` takes 16 bytes and a list of variants without parts one byte for each. The order of the fields changes nothing.
+
 ## Leaving the type out
 Where a type is expected it need not be repeated. That is behind `name: Type =`, in an argument, a field, an item, and in what a function returns.
 
