@@ -33,4 +33,8 @@ It's one file. The standard library is in there too (as source), so there's noth
 
 New here? Start with the [tour](docs/tour.md), it takes you from nothing to modules and tests. The spec is in [`docs/spec`](docs/spec/README.md). It's short, start with [philosophy](docs/spec/philosophy.md). [library](docs/spec/library.md) lists everything that is there before you write anything, [std](docs/spec/std.md) what you can ask for. Every command is in [commands](docs/commands.md). There are bigger programs in `bench/`, and the compiler itself is in `compiler/`.
 
-It's young. The language still changes, and there is no macOS and no Windows.
+It's young. The language still changes, and there's no macOS yet.
+
+## License
+
+Apache-2.0 with the LLVM exception, see [LICENSE](LICENSE). The exception is there because `std` ends up inside every program you compile. Your programs are yours, you don't have to mention snacc anywhere.

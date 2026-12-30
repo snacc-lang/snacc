@@ -7,6 +7,7 @@ The first version.
 - Runs on and writes programs for `x86_64-linux` and `aarch64-linux`. `x86_64-windows` works under wine and has never been tried on Windows.
 - The language is in [spec](spec/README.md), and the [tour](tour.md) is the short way in.
 - Editors get errors, completion, renames and hovers from `snacc lsp`: [editors](editors.md).
+- The license is Apache-2.0 with the LLVM exception.
 
 Known gaps:
 - There is no way to call C.
