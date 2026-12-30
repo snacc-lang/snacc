@@ -48,6 +48,7 @@ The [editors](editors.md) use these. All take `--json`.
 | `snacc debug assembly PATH` | machine code beside its source. `--function NAME` for one. It needs `objdump` |
 | `snacc debug profile PATH` | profile with `perf` |
 | `snacc debug time PATH` | time of each compiler stage |
+| `snacc debug constants PATH` | how each constant was worked out: by a program, or by the slower evaluator and why |
 | `snacc debug passes PATH` | size and time of each pass |
 | `snacc debug tokens PATH`, `snacc debug tree PATH` | tokens, syntax tree |
 | `snacc debug steps PATH`, `snacc debug form PATH` | stack code, SSA form |

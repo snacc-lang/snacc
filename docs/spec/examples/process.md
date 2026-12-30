@@ -14,16 +14,18 @@ main := (sys: System) -> Result((), io.Error) {
         sys.stdout.print("{caught.wait()?}")
         return Ok(())
     }
+    if sys.args() == ["alone"] {
+        sys.stdout.print("{sys.env.get("ONLY").or("")} {sys.env.get("PATH") is None}")
+        return Ok(())
+    }
     sys.stdout.print("{sys.process.current()?.run(&["again"])?}")
     sh := sys.process.program("sh")?
     sys.stdout.print("{sh.run(&["-c", "exit 3"])?}")
     got := sh.capture(&["-c", "cat; echo $NAME"], process.Options(stdin = "in ", env = process.Patch([("NAME", "value")]), timeout = Some(10 * time.second)))?
     sys.stdout.print("{got.code}, {got.stdout.trim()}")
     // None of the variables around this program.
-    if process.system != "windows" {
-        bare := process.Options(env = process.Patch([("ONLY", "this")], clear = True))
-        _ = sh.run(&["-c", "echo \"$ONLY$HOME\""], bare)?
-    }
+    bare := process.Options(env = process.Patch([("ONLY", "this")], clear = True))
+    _ = sys.process.current()?.run(&["alone"], bare)?
     // One that goes on beside this program.
     mut child := sh.start(&["-c", "sleep 10"])?
     sys.stdout.print("{child.poll!()?}")
@@ -52,7 +54,7 @@ main := (sys: System) -> Result((), io.Error) {
 4
 3
 0, in value
-this
+this True
 None
 143
 line

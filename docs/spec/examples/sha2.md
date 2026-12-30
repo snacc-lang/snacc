@@ -8,7 +8,7 @@ test "SHA-256" {
     digest.str()
         == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     sha2.Digest.parse(&digest.str()) == Some(digest)
-    sha2.Digest.from(&digest.bytes.list()) == Some(digest)
+    sha2.Digest.from(&digest.bytes()) == Some(digest)
     mut hasher := sha2.Sha256.new()
     hasher.push!(&"a".bytes())
     hasher.push!(&"bc".bytes())

@@ -2,7 +2,7 @@
 
 Integers in bytes, checksums, compression, and bytes as text. For JSON see [json](json.md), for hashes [crypto](crypto.md).
 
-## std.binary
+## std.encoding.binary
 Integers in bytes, of any type of [integers](values.md#integers): the width is that of the type.
 
 | Function | Does |
@@ -13,10 +13,10 @@ Integers in bytes, of any type of [integers](values.md#integers): the width is t
 
 The low byte comes first. With `binary.Big` as the last argument the high byte does, as in most protocols. A place where not all of its bytes are there panics.
 
-## std.hex
+## std.encoding.hex
 `hex.print(&bytes)` gives two hex digits for each byte, and `hex.parse(&text)` an `Option(List(u8))`.
 
-## std.base64
+## std.encoding.base64
 `base64.print(&bytes)` and `base64.parse(&text)` do the same with four characters for three bytes. With `url = True` they write and read what addresses and file names want: `-` and `_` instead of `+` and `/`, and no `=` at the end. Only what `print` writes is read.
 
 ## std.compress

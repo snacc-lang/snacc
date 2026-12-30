@@ -34,7 +34,7 @@ program
 >> expression
 panics the code it panics with
 >> expression
-panics the code at 3:9 in half, lib.sn:7:5 in boom, 2 more
+panics the code at std/lists.sn in map, 3:9 in half, lib.sn:7:5 in boom, 2 more
 ```
 
 The places after `at` are all that the program has to name, the innermost first, up to the question itself. The case's own file goes without its name.

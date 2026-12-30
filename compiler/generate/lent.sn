@@ -1,0 +1,263 @@
+pub(generate)
+
+use check
+use generate
+use generate.calls
+use generate.frame
+use generate.inline
+use generate.ready
+use generate.sites
+use std.lists
+use std.maps
+use tree
+use types
+
+// Functions that are only called, by a parameter or a name of a block. Who is given one that is
+// written at the call is written out there, and so is the one that it is given, where it is called.
+// Nothing stands between the two then, and what one captures stands in the same frame.
+
+// The function that the name `id` stands for, with what stands for its type parameters, and whose
+// code it is part of.
+pub Lent := (
+    id: int
+    function: int
+    names: tree.Span
+    arguments: tree.Span
+    around: sites.Around
+)
+// How often a name is called, whether a loop does that, and the calls that pass it on.
+pub Use := (calls: int, rounds: bool, passed: List(int))
+// How many nodes a function has, whether a `?` or `return` can leave it, and what it does with each
+// name that holds a function. None is something else than calling it or passing it on.
+pub Body := (nodes: int, leaves: bool, uses: maps.Map(int, Option(Use)))
+
+// Who has more nodes than this is not written out for what it is given.
+longest := 400
+// One that is called at several places may have so many nodes in all of them together.
+copies := 60
+// Without a loop only a short one is worth it.
+once := 40
+// So many functions pass one on, or stand in each other.
+deepest := 6
+
+pub of := (g: &generate.Generator, id: int) -> Option(Lent) {
+    g.lent.len() == 0 => None
+    first := frame.last_of(g, id)
+    i := g.lent.find_last((one) { one.id == first })?
+    Some(g.lent[i].copy())
+}
+// Whether this call goes to a name that stands for one.
+pub is_called := (g: &generate.Generator, e: int) -> bool {
+    tree.Call(of, _) := g.kind(e) else => False
+    is_name(g, of)
+}
+is_name := (g: &generate.Generator, e: int) -> bool {
+    g.lent.len() > 0
+        and g.kind(e) is tree.Name(_)
+        and g.c.fact(e) is check.IsLocal(id)
+        and of(g, id) is Some(_)
+}
+// Whether this call passes one on.
+pub is_passed := (g: &generate.Generator, e: int) -> bool {
+    g.lent.len() == 0 => False
+    tree.Call(_, items) := g.kind(e) else => False
+    g.c.tree.list(items).any((item) {
+        g.kind(item) is tree.Item(_, value) and is_name(g, value)
+    })
+}
+// Whose code a function that is lent is part of.
+pub around := (g: &generate.Generator, function: int) -> Option(sites.Around) {
+    i := g.lent.find_last((one) { one.function == function })?
+    Some(g.lent[i].around)
+}
+// What this call lends the function that it goes to, by the values that are written.
+pub given := (g: &mut generate.Generator, e: int, callee: generate.Callee) -> List(int) {
+    mut out: List(int) = []
+    tree.Call(_, items) := g.kind(e) else => return out
+    callee.function == 0 or g.build.inline == 0 or g.requests.alone => out
+    for j in 0..items.len() {
+        tree.Item(_, value) := g.kind(g.link(items.from + j)) else => continue
+        if is_name(g, value) {
+            out.push!(value)
+        } else if g.kind(value) is tree.Function(_, _, _)
+                and g.inside.len() < deepest
+                and is_plain(g, value)
+                and parameter(g, e, callee.function, j) is Some(id)
+                and used(g, callee, id, deepest) is Some(how)
+                and pays(g, callee.function, value, &how) {
+            out.push!(value)
+        }
+    }
+    out
+}
+pays := (g: &mut generate.Generator, function: int, value: int, how: &Use) -> bool {
+    how.calls > 0
+        and (how.rounds or nodes(g, function) <= once)
+        and (how.calls == 1 or nodes(g, value) * how.calls <= copies)
+}
+pub lend := (g: &generate.Generator, value: int, id: int) -> Lent {
+    g.c.fact(value) is check.IsLocal(before) and of(g, before) is Some(one) =>
+        Lent(id, one.function, one.names, one.arguments, one.around)
+    Lent(id, value, g.names, g.arguments, g.trail.around)
+}
+// The same for a name of a block that nothing but calls it. Then nobody needs its value.
+pub is_defined := (g: &mut generate.Generator, value: int, id: int) -> bool {
+    g.build.inline == 0
+        or g.requests.alone
+        or not g.kind(value) is tree.Function(_, _, _)
+        or not is_plain(g, value) => False
+    mut function := g.c.tree.around(value)
+    while function > 0 and not g.kind(function) is tree.Function(_, _, _) {
+        function = g.c.tree.around(function)
+    }
+    function == 0 => False
+    Some(how) := uses(g, function, id) else => return False
+    how.passed.len() == 0
+        and how.calls > 0
+        and (how.calls == 1 or nodes(g, value) * how.calls <= copies)
+}
+
+// Whether it can be written out: what it takes owns nothing, and it gives what the call wants.
+is_plain := (g: &mut generate.Generator, value: int) -> bool {
+    g.real!(g.c.typed_at(value)) == g.real!(g.c.wanted_at(value))
+        and inline.unfit(g, generate.Callee(value, g.names, g.arguments)) == None
+}
+// The parameter that gets the value written at this place.
+parameter := (g: &generate.Generator, e: int, function: int, written: int) -> Option(int) {
+    parameters := inline.parameters_of(g, function)
+    (order, own) := g.c.fact(e) is {
+        check.IsDot(_, _, all) => (all, 1)
+        check.IsCall(all) => (all, 0)
+        _ => return None
+    }
+    i := own + { order.len() == 0 => written, g.c.types.at(order, written) }
+    { i < parameters.len() => Some(g.c.types.at(parameters, i)), None }
+}
+// What this function and those that it passes the parameter on to do with it.
+used := (
+    g: &mut generate.Generator
+    callee: generate.Callee
+    id: int
+    left: int
+) -> Option(Use) {
+    left == 0 or inline.unfit(g, callee) is Some(_) or nodes(g, callee.function) > longest => None
+    mut out := uses(g, callee.function, id)?
+    (names, arguments) := (g.names, g.arguments)
+    g.names = callee.names
+    g.arguments = callee.arguments
+    mut whole := True
+    for e in out.passed.copy() {
+        if passed(g, e, id, callee.function, left) is Some(how) {
+            out.calls += how.calls
+            if how.rounds { out.rounds = True }
+        } else {
+            whole = False
+        }
+    }
+    g.names = names
+    g.arguments = arguments
+    { whole => Some(out), None }
+}
+passed := (
+    g: &mut generate.Generator
+    e: int
+    id: int
+    from: int
+    left: int
+) -> Option(Use) {
+    to := calls.target(g, e)
+    tree.Call(_, items) := g.kind(e) else => return None
+    to.function == 0 or to.function == from => None
+    mut out: Option(Use) = None
+    for j in 0..items.len() {
+        if g.kind(g.link(items.from + j)) is tree.Item(_, value)
+                and g.kind(value) is tree.Name(_)
+                and g.c.fact(value) is check.IsLocal(first)
+                and frame.last_of(g, first) == id {
+            // Given twice it has two names there.
+            if out is Some(_) { return None }
+            out = Some(used(g, to, parameter(g, e, to.function, j)?, left - 1)?)
+        }
+    }
+    out
+}
+
+nodes := (g: &mut generate.Generator, function: int) -> int {
+    look(g, function)
+    g.bodies.get(&function) is { Some(it) => it.nodes, None => 0 }
+}
+pub leaves := (g: &mut generate.Generator, function: int) -> bool {
+    look(g, function)
+    g.bodies.get(&function) is Some(it) and it.leaves
+}
+uses := (g: &mut generate.Generator, function: int, id: int) -> Option(Use) {
+    look(g, function)
+    g.bodies.get(&function)?.uses.get(&id)?.copy()
+}
+// Goes through the nodes of a function once.
+look := (g: &mut generate.Generator, function: int) {
+    if g.bodies.has(&function) { return }
+    mut out := Body(0, False, maps.Map.new())
+    tree.Function(_, _, body) := g.kind(function) else => {
+        g.bodies.set!(function, out)
+        return
+    }
+    for part in &ready.nodes(g, function, body) {
+        for e in part.from..part.to {
+            out.nodes += 1
+            if g.kind(e) is tree.Try(_) | tree.Return(_) { out.leaves = True }
+            // The checker puts a `&` in front where one is wanted, and then the name stands behind
+            // it as a node of its own.
+            name := { g.kind(e) is tree.Borrow(_, of) and of > e => of, e }
+            if g.kind(name) is tree.Name(_)
+                    and g.c.fact(name) is check.IsLocal(first)
+                    and g.see(g.c.local(first).type) is types.Arrow(_, _) {
+                id := frame.last_of(g, first)
+                before := out.uses.get(&id) is {
+                    Some(it) => it.copy()
+                    None => Some(Use(0, False, []))
+                }
+                after := before is {
+                    Some(it) and name == e => more(g, function, body, e, &it)
+                    _ => None
+                }
+                out.uses.set!(id, after)
+            }
+        }
+    }
+    g.bodies.set!(function, out)
+}
+// One more place where a name is used.
+more := (g: &generate.Generator, function: int, body: int, e: int, before: &Use) -> Option(Use) {
+    mut out := before.copy()
+    up := g.c.tree.around(e)
+    g.kind(up) is {
+        tree.Call(of, _) and of == e => {
+            out.calls += 1
+            if in_loop(g, function, body, up)? { out.rounds = True }
+        }
+        tree.Item(_, _) and g.kind(g.c.tree.around(up)) is tree.Call(_, _) => {
+            _ = in_loop(g, function, body, up)?
+            out.passed.push!(g.c.tree.around(up))
+        }
+        _ => return None
+    }
+    Some(out)
+}
+// Nothing when a function in between keeps the name for later.
+in_loop := (g: &generate.Generator, function: int, body: int, e: int) -> Option(bool) {
+    mut out := False
+    mut at := e
+    while at != body and at != function {
+        up := g.c.tree.around(at)
+        g.kind(up) is {
+            tree.Loop(_, _) => out = True
+            tree.Each(_, over, _) => if over != at { out = True }
+            tree.Function(_, _, _) and up != function => return None
+            _ and up == 0 => return None
+            _ => ()
+        }
+        at = up
+    }
+    Some(out)
+}

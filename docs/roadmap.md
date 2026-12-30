@@ -15,31 +15,35 @@ What goes into which version, and how a version comes to be. What a release tech
 - After 0.1: a `0.N.0` when its list is done, with changes that break programs allowed, and `0.N.P` for bugs only, from the tag. A hole in security is a `0.N.P` at once.
 - 1.0 comes after two versions in a row that broke nothing, with programs in use that somebody else wrote. From then on nothing breaks before 2.0.
 
-## 0.1: the language and a library that one can count on
-Blocks it:
+## 0.1: the language, and a library that one can count on
+Has to be in it:
 
 | What | State |
 |---|---|
-| CI is green on all five systems on one commit | macOS and Windows were red over two of our tests, both are fixed |
-| No known bug that gives wrong results or lets something in | open in `std.crypto` (three) and `std.compress` (two) |
-| Interfaces that many programs will write against have their last form: `io.Reader`, `std.encoding`, names that mean the same thing twice | open |
-| A borrow ends at its last use and not at the end of its block, and two fields of one value can be lent at once ([costs](decisions/costs.md)). It is what people meet on the first day | open |
+| CI is green on all five systems on one commit | open |
+| No known bug that gives wrong results or lets something in | none known |
+| A borrow ends at its last use, and a method borrows only the fields it touches ([borrows](decisions/borrows.md)) | begun |
+| C: callbacks, records by value, `--guard` | open |
+| HTTP/1.1 and HTTP/2, client and server, then router, forms, multipart, cookies and WebSocket | begun |
+| Regular expressions, with the classes of Unicode | begun |
+| `std.encoding` with JSON, hex, Base64, binary, TOML and CSV | open |
+| Sums in types, `@Inline(Always)` | open |
+| `test --coverage`, `debug profile --flame` | open |
+| Every public name of `core` and `std` has a sentence, and `docs.missing` keeps it so | open, about 450 |
 | `release.yml` and the installers take `-alpha.N` and `-rc.N` | open |
-| Every public name of `core` and `std` has a sentence, and `docs.missing` keeps it so | open, about 1000 |
-| `std.crypto` says on its page and in its reference that nobody outside has audited it | open |
-| Installing on a machine that never saw snacc, on each system, by the script that people will use | tested in the suite, not yet by hand |
-| Where to report a bug or a hole, and the page that links the download | open, needs the owner |
-| Three real programs | open, needs the owner for at least one |
+| Installing on a machine that never saw snacc, on each system | tested in the suite, not yet by hand |
+| Three real programs, the first one a `grep` that is measured against `ripgrep` | open |
 
-Does not block it: the self-build in 0.1 s, callbacks from C, HTTP, coverage of tests, flame graphs, the prompt, speed that is within a few times of the best.
+Comes if it is ready by then, and does not hold it up: UUIDs, versions, globs, time zones, queues between tasks, UDP and Unix sockets, QUIC and HTTP/3, Noise.
 
-## 0.2: the network
-HTTP/1.1 and HTTP/2, router, forms, cookies and WebSocket, callbacks, records by value and `--guard` for C, sums in types, regular expressions, `test --coverage`, `debug profile --flame`.
+The repository opens with the first alpha, and bugs are reported there from then on.
+
+## 0.2: snacc without a system
+`--target x86_64-none` and `aarch64-none`: an image that boots in a virtual machine, with the program as the only thing in it. The outside world is `System` already, so the kernel is one more implementation of it, beside those for Linux, macOS and Windows, and a program that never asks for the network has no driver for it.
 
 ## Later
-QUIC and HTTP/3, Noise, SQLite as a package, Unicode beyond width, time zones, TOML and CSV, records whose fields have their own size.
+SQLite as a package, records whose fields have their own size, the self-build in 0.1 s.
 
 ## Waits for the owner
-- Secret types: whether `Secret(T)` comes at all, and when.
-- Which program of theirs is written in snacc first.
-- When the repository is opened, and where reports go.
+- Secret types: whether `Secret(T)` comes.
+- Where a hole in security is reported in private.

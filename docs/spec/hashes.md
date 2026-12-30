@@ -11,13 +11,13 @@ Hashes, codes with a key and keys out of a secret. For the rest of `std.crypto` 
 | `blake3.of(&bytes)` | `blake3.Hasher` | a `Digest(32)` |
 | `sha3.shake128(&bytes, count)`, `shake256` | `sha3.Shake128`, `Shake256` | `count` bytes, a `List(u8)` |
 
-- In `"{digest}"` stand its hex digits, `digest.bytes` is an `Array` of its bytes, `Digest.parse(&text)` reads the digits again, and `Digest.from(&bytes)` takes bytes that came from somewhere. Both give `None` for another length. `==` takes the same time however much of one is right.
-- The types have `new()`, `push!(&bytes)` and `finish()`, which gives the digest of all that came so far. That of a SHAKE is `finish(count)`.
+- In `"{digest}"` stand its hex digits, `digest.bytes()` gives its bytes, `Digest.parse(&text)` reads the digits again, and `Digest.from(&bytes)` takes bytes that came from somewhere. Both give `None` for another length. `==` takes the same time however much of one is right.
+- The types have `new()`, `push!(&bytes)` and `finish()`, which gives the digest of all that came so far. A SHAKE has `bytes(count)` instead.
 - `wipe!()` writes zeros over what one of them holds, for when that was a secret. HMAC and all that is built on it here do that by themselves. Nothing wipes itself when it is dropped, and what was wiped gives nothing of use any more: begin a new one.
 - More bytes of a SHAKE begin with the same ones, so two uses of one input need different inputs, and not different lengths.
 - `blake2.Blake2b.keyed(&key)` takes a key of 1 to 64 bytes and then gives a code, as HMAC does. The size is a part of the hash: a digest of 32 bytes is not the beginning of one of 64.
 - `blake3.Hasher.keyed(&key)` takes a `Key(32)` and gives a code. `hasher.bytes(count)` gives as many bytes as are asked for, as a SHAKE does, and `finish()` the first 32.
-- `key: keys.Key(32) = blake3.derive("example.org 2026-12-30 sessions", &secret)` makes a key for one use out of a secret that is a good key already. For any other secret take `hkdf`. The text says which use, and has to be written in the program and not come from outside.
+- `key: keys.Key(32) = blake3.derive(&secret, "example.org 2026-12-30 sessions")` makes a key for one use out of a secret that is a good key already. For any other secret take `hkdf`. The text says which use, and has to be written in the program and not come from outside.
 - Take SHA-256 where others have to read it, and BLAKE3 for large files of your own. BLAKE3 is not a standard of NIST.
 - None of these is for passwords: all of them are fast, for an attacker too. For those there is [Argon2id](#passwords).
 

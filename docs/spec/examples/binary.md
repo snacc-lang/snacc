@@ -1,7 +1,7 @@
-# std.binary
+# std.encoding.binary
 
 ```test
-use std.binary
+use std.encoding.binary
 
 test "a length in front of what follows" {
     mut out: List(u8) = []

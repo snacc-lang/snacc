@@ -1,7 +1,7 @@
-# std.base64
+# std.encoding.base64
 
 ```test
-use std.base64
+use std.encoding.base64
 
 test "bytes as base64" {
     base64.print(&"hello".bytes()) == "aGVsbG8="

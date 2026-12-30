@@ -32,7 +32,7 @@ dot := (a: &List(f32), b: &List(f32)) -> f32 {
 | `a.saturating_add(b)`, `a.saturating_sub(b)` | integers, which stop at the ends of the type |
 | `a.and(b)`, `a.or(b)`, `a.xor(b)`, `a.not()`, `a.shl(n)`, `a.shr(n)` | the bits of integers. Zeros come in |
 | `a.min(b)`, `a.max(b)` | of each two lanes. Where one is a NaN, or both are a zero, it is what `b` has |
-| `a.sum()`, `a.product()`, `a.reduce_min()`, `a.reduce_max()` | one number. `sum` adds the first half of the lanes to the second, and then the halves of that, until one is left |
+| `a.sum()`, `a.product()`, `a.reduce_min()`, `a.reduce_max()` | one number. With a NaN among them, the least and the largest depend on where it stands. `sum` adds the first half of the lanes to the second, and then the halves of that, until one is left |
 
 | To put lanes elsewhere | |
 |---|---|

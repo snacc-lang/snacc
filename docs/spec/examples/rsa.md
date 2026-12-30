@@ -1,7 +1,7 @@
 # std.crypto.rsa
 
 ```test
-use std.base64
+use std.encoding.base64
 use std.crypto.rsa
 use std.lists
 use std.strings
@@ -16,7 +16,7 @@ test "a signature with PSS" {
     // `sys.random` in a program.
     signature := key.sign(&message, rsa.Hash.Sha256, &testing.entropy(1))
     public := key.public()
-    signature.len() == 256 and public.verifies(&message, &signature, rsa.Hash.Sha256)
+    signature.bytes().len() == 256 and public.verifies(&message, &signature, rsa.Hash.Sha256)
     not public.verifies(&"other".bytes(), &signature, rsa.Hash.Sha256)
     // Another hash, and another padding.
     not public.verifies(&message, &signature, rsa.Hash.Sha384)

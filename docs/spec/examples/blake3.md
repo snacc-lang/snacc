@@ -17,8 +17,8 @@ test "BLAKE3" {
 test "with a key" {
     // `keys.Key.random(&sys.random)` in a program.
     secret := List.repeat(u8(7), 32)
-    key: keys.Key(32) = blake3.derive("example.org 2026-12-30 codes", &secret)
-    other: keys.Key(32) = blake3.derive("example.org 2026-12-30 files", &secret)
+    key: keys.Key(32) = blake3.derive(&secret, "example.org 2026-12-30 codes")
+    other: keys.Key(32) = blake3.derive(&secret, "example.org 2026-12-30 files")
     key != other
     mut code := blake3.Hasher.keyed(&key)
     code.push!(&"abc".bytes())

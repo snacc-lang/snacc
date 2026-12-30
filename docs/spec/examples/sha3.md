@@ -2,7 +2,7 @@
 
 ```test
 use std.crypto.sha3
-use std.hex
+use std.encoding.hex
 
 test "SHA3-256" {
     digest := sha3.sha256(&"abc".bytes())
@@ -29,13 +29,13 @@ test "SHAKE128" {
     mut hasher := sha3.Shake128.new()
     hasher.push!(&"a".bytes())
     hasher.push!(&"bc".bytes())
-    hasher.finish(1000) == sha3.shake128(&"abc".bytes(), 1000)
+    hasher.bytes(1000) == sha3.shake128(&"abc".bytes(), 1000)
 }
 test "SHAKE256" {
     hex.print(&sha3.shake256(&"abc".bytes(), 16)) == "483366601360a8771c6863080cc4114d"
     mut hasher := sha3.Shake256.new()
     hasher.push!(&"a".bytes())
     hasher.push!(&"bc".bytes())
-    hasher.finish(1000) == sha3.shake256(&"abc".bytes(), 1000)
+    hasher.bytes(1000) == sha3.shake256(&"abc".bytes(), 1000)
 }
 ```

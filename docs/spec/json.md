@@ -3,7 +3,7 @@
 Reads JSON into the types of a program, and writes them. There is nothing to declare.
 
 ```parts
-use std.json
+use std.encoding.json
 
 Task := (id: int, title: str, tags: List(str) = [], due: Option(int))
 
@@ -45,7 +45,7 @@ A `json.Value` is looked into with these. Each is `None` when nothing stands the
 | `pointer(way: &str)` | `Option(&Value)`, what stands at the end of a way like `"/tasks/0/title"`, as RFC 6901 has it |
 
 ```parts
-use std.json
+use std.encoding.json
 
 port := (settings: &json.Value) -> Option(int) {
     found := settings.pointer("/servers/0/port")?

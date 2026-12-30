@@ -1,7 +1,7 @@
-# std.json
+# std.encoding.json
 
 ```test
-use std.json
+use std.encoding.json
 
 Server := (host: str, port: int = 80, @json.Key("max-age") age: Option(int))
 

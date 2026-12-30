@@ -1,7 +1,7 @@
-# std.hex
+# std.encoding.hex
 
 ```test
-use std.hex
+use std.encoding.hex
 
 test "bytes as hex" {
     hex.print(&[1, 255]) == "01ff"

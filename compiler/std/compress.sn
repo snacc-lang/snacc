@@ -6,15 +6,18 @@ use std.compress.writer
 use std.compress.zstd.frames
 use std.compress.zstd.packer
 use std.compress.zstd.parse
+use std.encoding.hex
 use std.hash.adler32
 use std.hash.crc32
-use std.hex
 use std.lists
+use std.numbers
 
 // DEFLATE, RFC 1951, alone or in zlib, RFC 1950, or gzip, RFC 1952. Zstandard, RFC 8878.
 
 none: List(u8) = []
+// Raw DEFLATE, zlib or gzip around it, or Zstandard.
 pub Format := Deflate | Zlib | Gzip | Zstd
+// Why `unpack` refused.
 pub Error :=
         Truncated |
         Invalid |
@@ -49,9 +52,10 @@ pub Packer := priv (
     format: Format
     tries: int
     dictionary: List(u8)
-    // Where what starts in the dictionary, for Zstandard.
+    // Where what starts in the dictionary.
     seen: chains.Chains
 ) {
+    // Panics on a dictionary with `Gzip`, which is the default format.
     pub new := (
         format: Format = Gzip
         tries: int = 64
@@ -59,10 +63,15 @@ pub Packer := priv (
     ) -> Packer {
         size := dictionary.len()
         if size > 0 { refuse_gzip(format) }
-        mut seen := parse.empty({ format == Zstd => size, 0 })
-        if format == Zstd { parse.enter(dictionary, 0, size, &mut seen) }
+        mut seen := { format == Zstd => parse.empty(size), deflate.empty() }
+        if format == Zstd {
+            parse.enter(dictionary, 0, size, &mut seen)
+        } else {
+            deflate.enter(dictionary, &mut seen)
+        }
         Packer(format, tries, dictionary.copy(), seen)
     }
+    // As `compress.pack` with these settings.
     pub pack := (&self, bytes: &List(u8)) -> List(u8) {
         from := self.dictionary.len()
         from == 0 => self.packed(bytes, 0)
@@ -74,10 +83,16 @@ pub Packer := priv (
     }
     packed := (&self, bytes: &List(u8), from: int) -> List(u8) {
         self.format == Zstd => packer.all(bytes, from, &self.seen, self.tries)
-        framed(bytes, from, self.format, self.tries)
+        framed(bytes, from, self.format, self.tries, self.seen.copy())
     }
 }
-framed := (bytes: &List(u8), from: int, format: Format, tries: int) -> List(u8) {
+framed := (
+    bytes: &List(u8)
+    from: int
+    format: Format
+    tries: int
+    seen: chains.Chains
+) -> List(u8) {
     mut to := writer.Writer()
     format is {
         Deflate | Zstd => ()
@@ -89,7 +104,7 @@ framed := (bytes: &List(u8), from: int, format: Format, tries: int) -> List(u8) 
         // No name, no time, no system.
         Gzip => { to.write!(0x88B1F, 32), to.write!(0, 32), to.write!(0xFF00, 16) }
     }
-    deflate.pack(&mut to, bytes, from, tries)
+    deflate.pack(&mut to, bytes, from, tries, seen)
     format is {
         Deflate | Zstd => ()
         Zlib => { sum(&mut to, bytes, from, bytes.len()) }
@@ -102,10 +117,12 @@ framed := (bytes: &List(u8), from: int, format: Format, tries: int) -> List(u8) 
 }
 // The sum of zlib, the highest byte first.
 sum := (to: &mut writer.Writer, bytes: &List(u8), from: int, end: int) {
-    sum := int(adler32.of(&bytes.slice(from, end)))
+    sum := int(adler32.of_slice(bytes, from, end))
     for i in 0..4 { to.write!(bits.shr(sum, 24 - i * 8) % 256, 8) }
 }
-refuse_gzip := (format: Format) { if format == Gzip { panic("gzip has no dictionaries") } }
+refuse_gzip := (format: Format) {
+    if format == Gzip { panic("gzip has no dictionaries: take Zstd, Zlib or Deflate") }
+}
 // `most`: refuses larger results, since a few bytes can stand for gigabytes. `dictionary`: the one
 // that it was packed with.
 pub unpack := (
@@ -161,9 +178,13 @@ read_sum := (from: &mut reader.Reader) -> Result(int, Error) {
 }
 finish_inflate := (into: &mut inflate.Inflater, dictionary: &List(u8)) -> Result((), Error) {
     size := dictionary.len()
-    if size > 0 { into.out = dictionary.copy(), into.most += size }
+    most := into.most.copy()
+    if size > 0 {
+        into.out = dictionary.copy()
+        into.most = numbers.min(most, int.max() - size) + size
+    }
     into.all!()
-    if size > 0 { into.out = into.out.slice(size, into.out.len()), into.most -= size }
+    if size > 0 { into.out = into.out.slice(size, into.out.len()), into.most = most }
     into.from.wrong is {
         None => Ok(())
         Some(reader.Ends) => Err(Truncated)
@@ -447,5 +468,12 @@ test "nothing that is broken stops the program with Zstandard" {
         }
         // The checksum finds what the form does not.
         wrong == 0
+    }
+}
+test "no limit, with a dictionary" {
+    bytes := "one two three".bytes()
+    for format in [Deflate, Zlib, Zstd] {
+        packed := pack(&bytes, format, dictionary = &bytes)
+        unpack(&packed, format, most = int.max(), dictionary = &bytes) == Ok(bytes.copy())
     }
 }

@@ -6,6 +6,7 @@ Signatures of RSA, RFC 8017, for certificates and for keys that are already ther
 | `PrivateKey.from_der(&bytes)` | PKCS #8 or PKCS #1, which PEM calls `PRIVATE KEY` and `RSA PRIVATE KEY` |
 | `key.public()` | the other half |
 | `key.sign(&message, hash, &sys.random)` | RSASSA-PSS, with a salt as long as the hash |
+| `signature.bytes()`, `Signature.from(&bytes)` | the bytes that are sent. `None` for fewer than 256 or more than 1024 |
 | `PublicKey.from_der(&bytes)` | a SubjectPublicKeyInfo, which PEM calls `PUBLIC KEY` |
 | `PublicKey.from(&modulus, exponent)` | the modulus with its high byte first, as in a JSON Web Key |
 | `public.verifies(&message, &signature, hash)` | whether it is a signature with PSS and a salt as long as the hash |

@@ -11,51 +11,88 @@ use std.random
 
 // AES-GCM-SIV, RFC 8452. A nonce that comes twice shows only whether both messages were the same.
 
+// The message, which nobody else can read or change. `associated` is not in it, and `open` has to
+// be given the same.
 pub seal(n: int) := (
     key: &keys.Key(n)
     nonce: &Nonce
     message: &List(u8)
     associated: &List(u8) = &words.none
 ) -> List(u8) {
-    if message.len() > counting.most {
-        panic("a message of {message.len()} bytes is too long to seal")
-    }
-    own := Own.new(&counting.schedule(key), nonce, n)
-    tag := own.tag(nonce, message, associated)
-    mut out := List.repeat(u8(0), message.len())
-    counting.mix(&own.keys, begin(&tag, 0), False, message, message.len(), &mut out)
-    out.extend!(&tag)
-    out
+    Cipher.new(key).seal(nonce, message, associated)
 }
+// The message, when it was sealed with this key, nonce and `associated`.
 pub open(n: int) := (
     key: &keys.Key(n)
     nonce: &Nonce
     sealed: &List(u8)
     associated: &List(u8) = &words.none
 ) -> Result(List(u8), Error) {
-    count := sealed.len() - counting.tag
-    count < 0 => Err(sealing.TooShort)
-    count > counting.most => Err(sealing.Unauthentic)
-    own := Own.new(&counting.schedule(key), nonce, n)
-    mut out := List.repeat(u8(0), count)
-    counting.mix(&own.keys, begin(sealed, count), False, sealed, count, &mut out)
-    tag := own.tag(nonce, &out, associated)
-    // The tag is that of the message, so it can only be compared once that is there.
-    if not constant.equal_bytes(&tag, &sealed.slice(count, sealed.len())).reveal() {
-        secrets.wipe_bytes(&mut out)
-        return Err(sealing.Unauthentic)
-    }
-    Ok(out)
+    Cipher.new(key).open(nonce, sealed, associated)
 }
+// A key for many messages: what AES makes of it is made once.
+pub Cipher := priv (keys: cipher.Schedule, size: int) {
+    // With a key of 16 or 32 bytes.
+    pub new(n: int) := (key: &keys.Key(n)) -> Cipher { Cipher(counting.schedule(key), n) }
+    // Constant time.
+    pub == := (&self, other: &Self) -> bool { self.keys == other.keys }
+    // The same for every one, so that it tells nothing.
+    pub hash := (&self) -> int { 0 }
+    // As `seal` of this module.
+    pub seal := (
+        &self
+        nonce: &Nonce
+        message: &List(u8)
+        associated: &List(u8) = &words.none
+    ) -> List(u8) {
+        if message.len() > counting.most {
+            panic("a message of {message.len()} bytes is too long to seal")
+        }
+        own := Own.new(&self.keys, nonce, self.size)
+        tag := own.tag(nonce, message, associated)
+        mut out := List.repeat(u8(0), message.len())
+        counting.mix(&own.keys, begin(&tag.list, 0), False, message, message.len(), &mut out)
+        out.extend!(&tag.list)
+        out
+    }
+    // As `open` of this module.
+    pub open := (
+        &self
+        nonce: &Nonce
+        sealed: &List(u8)
+        associated: &List(u8) = &words.none
+    ) -> Result(List(u8), Error) {
+        count := sealed.len() - counting.tag
+        count < 0 => Err(sealing.TooShort)
+        count > counting.most => Err(sealing.Unauthentic)
+        own := Own.new(&self.keys, nonce, self.size)
+        mut out := List.repeat(u8(0), count)
+        counting.mix(&own.keys, begin(sealed, count), False, sealed, count, &mut out)
+        tag := own.tag(nonce, &out, associated)
+        // The tag is that of the message, so it can only be compared once that is there.
+        if not constant.equal_bytes(&tag.list, &sealed.slice(count, sealed.len())).reveal() {
+            secrets.wipe_bytes(&mut out)
+            return Err(sealing.Unauthentic)
+        }
+        Ok(out)
+    }
+}
+// Why a message did not open.
 pub Error := sealing.Error
+// The 12 bytes that differ from message to message.
 pub Nonce := priv (content: List(u8)) {
+    // A new one for each message.
     pub random := (source: &random.Source) -> Nonce {
         Nonce(secrets.drawn(source, counting.nonce).list.copy())
     }
+    // None for another length.
     pub from := (bytes: &List(u8)) -> Option(Nonce) {
         bytes.len() == counting.nonce => Some(Nonce(bytes.copy()))
         None
     }
+    // The message with this number.
+    pub number := (n: u64) -> Nonce { Nonce(counting.number(n)) }
+    // To send it or to keep it.
     pub bytes := (&self) -> List(u8) { self.content.copy() }
 }
 
@@ -79,7 +116,7 @@ Own := (priv sum: secrets.Bytes, keys: cipher.Schedule) {
         }
         Own(all.slice(0, 16), cipher.Schedule.by(&all.slice(16, count * 8).list, keys.direct))
     }
-    pub tag := (&self, nonce: &Nonce, message: &List(u8), associated: &List(u8)) -> List(u8) {
+    pub tag := (&self, nonce: &Nonce, message: &List(u8), associated: &List(u8)) -> secrets.Bytes {
         mut sum := sums.Sum.polyval(&self.sum.list, self.keys.direct)
         sum.push!(associated, associated.len())
         sum.push!(message, message.len())
@@ -87,12 +124,6 @@ Own := (priv sum: secrets.Bytes, keys: cipher.Schedule) {
         mut plain := secrets.Bytes(sum.finish())
         for (i, one) in nonce.bytes().enumerate() { plain.list[i] = bits.xor(plain.list[i], one) }
         plain.list[15] = bits.and(plain.list[15], 0x7F)
-        made := self.keys.block(counting.block(&plain.list, 0))
-        mut out := List.repeat(u8(0), 16)
-        for i in 0..2 {
-            word := bits.or(u64(made[i * 2]), bits.shl(u64(made[i * 2 + 1]), 32))
-            words.put(&mut out, i * 8, word)
-        }
-        out
+        counting.bytes(self.keys.block(counting.block(&plain.list, 0)))
     }
 }

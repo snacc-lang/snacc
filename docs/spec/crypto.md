@@ -2,6 +2,8 @@
 
 Keys, sealed messages, agreement and signatures. Hashes, and what is made of them, are on [a page of their own](hashes.md). Everything is ordinary snacc, held against the vectors of NIST, of Wycheproof and of the authors.
 
+**Nobody outside of this project has audited it.** The tests find wrong results and most ways in which time shows a secret. They do not replace somebody who looks for mistakes for a living. If a break would cost you much, take a library that was audited.
+
 | Module | Is |
 |---|---|
 | `std.crypto.sha2` | SHA-256, SHA-384 and SHA-512, FIPS 180-4 |
@@ -47,7 +49,8 @@ Keys, sealed messages, agreement and signatures. Hashes, and what is made of the
 `gcm.seal` and `gcm.open`, `gcmsiv.seal` and `gcmsiv.open` are used in the same way, with the errors `gcm.Error` and `gcmsiv.Error`, which are the one of `chacha`. The key is a `Key(16)` or a `Key(32)`, and another size does not compile. The nonce has 12 bytes and the tag 16.
 
 - **`gcm` is for protocols that ask for it.** Its `Nonce.number(n)` has to be counted: with one that comes twice others can make messages of their own, for as long as the key is used.
-- `gcmsiv` has `Nonce.random(&sys.random)`. When one comes twice, it shows whether both messages were the same, and nothing else. It goes over each message twice.
+- `cipher := gcm.Cipher.new(&key)` is for many messages with one key. `cipher.seal(&nonce, ..)` and `cipher.open(&nonce, ..)` do the same, and what AES makes of the key is made once. `gcmsiv.Cipher` is used in the same way.
+- `gcmsiv` has `Nonce.random(&sys.random)`, and `number(n)` too. When one comes twice, it shows whether both messages were the same, and nothing else. It goes over each message twice.
 - A message has at most 2^36 - 32 bytes. A longer one panics, and `open` finds it `Unauthentic`.
 - How long it takes tells nothing of the key. The program asks the CPU it runs on for its AES instructions, whatever `--level` it was built for, and with them both are about twice as fast as `chacha`. Without them they are some six times slower, and `chacha` is the one to take when nobody asks for AES.
 
@@ -91,7 +94,9 @@ These are the rules of libsodium. Signatures of an honest key hold by those of e
 `PrivateKey.from(&bytes)` takes the 32 bytes that RFC 8032 calls the private key. Some programs keep 64: these and the public key behind them.
 
 ## Keys in files
-Programs like OpenSSL keep a private key as PEM, which [`pem.parse(&text)`](x509.md#stdcryptopem) turns into blocks. `from_der(&block.bytes)` of each `PrivateKey` in `ed25519`, `ed448`, `ecdsa`, `rsa` and `mldsa` reads one: PKCS #8, `BEGIN PRIVATE KEY`, and for `ecdsa` and `rsa` also the older `BEGIN EC PRIVATE KEY` and `BEGIN RSA PRIVATE KEY`. It gives `None` for a key of another kind or curve, for one with a password (`BEGIN ENCRYPTED PRIVATE KEY`), for a curve that is written out and not named, for the [sizes that `rsa` does not have](rsa.md), when a public key stands in the file that is not its own, and for whatever is no such file. The text and the blocks are not wiped.
+Programs like OpenSSL keep a private key as PEM, which [`pem.parse(&text)`](x509.md#stdcryptopem) turns into blocks. `PrivateKey.from_der(&block.bytes)` reads one: PKCS #8, `BEGIN PRIVATE KEY`, and for `ecdh`, `ecdsa`, `secp256k1` and `rsa` also the older `BEGIN EC PRIVATE KEY` and `BEGIN RSA PRIVATE KEY`. It gives `None` for a key of another kind or curve, for one with a password (`BEGIN ENCRYPTED PRIVATE KEY`), for a curve that is written out and not named, for the [sizes that `rsa` does not have](rsa.md), when a public key stands in the file that is not its own, and for whatever is no such file. The text and the blocks are not wiped.
+
+`PublicKey.from_der(&block.bytes)` reads what stands in `BEGIN PUBLIC KEY`, and gives `None` in the same cases. A point of a curve has to be in its long form. Both are in `ed25519`, `ed448`, `x25519`, `x448`, `ecdsa`, `ecdh`, `secp256k1`, `rsa` and `mldsa`.
 
 ## Signatures that a quantum computer does not forge
 ML-DSA is used like Ed25519, with larger keys and signatures:
