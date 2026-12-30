@@ -34,6 +34,29 @@ There is no `return` in a test, since there is no function to return from. A `?`
 
 A test fails when an assertion does not hold, when a `?` in it meets a failure, when it panics, and when it ends the process itself. What a panic says is passed on.
 
+## Coverage
+`snacc test --coverage` says below the tests what of the program they ran:
+
+```sh
+$ snacc test --coverage
+✓ 1 passed
+
+    lines       arms  file     never ran
+83.3% 5/6  50.0% 3/6  main.sn  1:38, 4:33, 7:63, 10
+```
+
+| Word | Counts |
+|---|---|
+| line | a line of a block on which something stands that does something. It ran when anything on it did |
+| arm | what stands behind `=>` or `else`, the body of an `if` and of its `else`, and the value below the last arm |
+| never ran | lines that never ran, and `line:column` for what never ran on a line that did |
+
+Only the files of the program count: not the library, not packages, not the tests, and not what is worked out while compiling, such as the value of a constant. A function that only a constant calls never ran, and neither did one that nobody calls. A generic function counts once, whatever its types. A loop is no arm: a body on a line of its own shows as a line that never ran.
+
+A test that fails ends before it says what it ran, so what only the failed ones ran is not counted. Nor is what a program that a test starts runs. Every place is either reached or not, so threads lose nothing, and a measured test takes about a quarter longer.
+
+`--lcov FILE` writes the same in the format of `lcov`, which editors and services for CI read, with the arms as branches and 0 or 1 for each count. It needs no `--coverage`, which shows the table. That has at most three lines of places for a file. `--json` has all of them, one object a file. A build without these options is the same as ever.
+
 ## An assertion that does not hold
 This test
 ```

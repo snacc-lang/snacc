@@ -1,0 +1,138 @@
+// Spans of 64 KiB, which all pieces below 1 MiB are cut from. One for pieces below `wide` begins
+// with three words: how many bytes were cut from it (0 while its thread still cuts), how many of
+// those a sweep has found free, and the next empty span. Wider pieces stay with their size.
+span := 64 * 1024
+header := 32
+wide := 8 * 1024
+// No sweep before so much is mapped. After one, an eighth more has to be mapped before the next,
+// which pays for its walk over all free pieces.
+slight := 8 * 1024 * 1024
+// In place of the free bytes of a span that is empty.
+gone := -1
+
+// Gives this thread a new span for small pieces. What is left of the one before becomes pieces too.
+open_span := () {
+    mine := blocks.mine()
+    if mine.end != 0 {
+        while mine.end - mine.at >= 16 {
+            size := { mine.end - mine.at < small => bits.and(mine.end - mine.at, -16), small }
+            push_piece(list_of(size), mine.at, size)
+            mine.at += size
+        }
+        raw.put(mine.end - span, mine.at - (mine.end - span) - header)
+    }
+    from := new_span()
+    raw.put(from, 0)
+    raw.put(from + 8, 0)
+    mine.at = from + header
+    mine.end = from + span
+}
+cut_wide := (size: int) -> int {
+    size >= span => cut(size)
+    mine := blocks.mine()
+    if mine.wide.at + size > mine.wide.end {
+        while mine.wide.at < mine.wide.end {
+            push_piece(free_list(wide), mine.wide.at, wide)
+            mine.wide.at += wide
+        }
+        mine.wide.at = new_span()
+        mine.wide.end = mine.wide.at + span
+    }
+    at := mine.wide.at
+    mine.wide.at = at + size
+    at
+}
+// An empty one, or one that nobody had yet.
+new_span := () -> int {
+    mine := blocks.mine()
+    if blocks.program().spans.empty == 0 and mine.chunk.at + span > mine.chunk.end { sweep() }
+    blocks.program().spans.empty == 0 => cut(span)
+    if raw.threaded() { lock.take(shared_lock()) }
+    from := blocks.program().spans.empty
+    if from != 0 { blocks.program().spans.empty = raw.word(from + 16) }
+    if raw.threaded() { lock.give(shared_lock()) }
+    { from == 0 => cut(span), from }
+}
+// So many bytes of whole spans, side by side, from the chunk of this thread.
+cut := (size: int) -> int {
+    mine := blocks.mine()
+    if mine.chunk.at + size > mine.chunk.end {
+        more := { mine.chunk.end == 0 and size == span => large, huge }
+        got := map(more == huge, more)
+        // Only a hint: of two threads that add at once, one can get lost.
+        blocks.program().spans.mapped += more
+        mine.chunk.at = bits.and(got + span - 1, -span)
+        mine.chunk.end = bits.and(got + more, -span)
+    }
+    at := mine.chunk.at
+    mine.chunk.at = at + size
+    at
+}
+// Free pieces go back to their spans, and a span that has all of its pieces back is empty. Those of
+// other threads stay where they are, and so does their span. It comes before more memory is mapped,
+// so that what one size gave back serves another.
+sweep := () {
+    mapped := blocks.program().spans.mapped
+    mapped < blocks.program().spans.swept + blocks.program().spans.swept / 8 + slight
+        or not blocks.program().live => return
+    if raw.threaded()
+            and raw.compare_swap(raw.address(&blocks.program().spans.sweeping), 0, 1) != 0 {
+        return
+    }
+    blocks.program().spans.swept = mapped
+    // The pieces of no bytes hold nothing, and would point into spans that are used anew.
+    raw.put(free_lists(), 0)
+    // All free pieces below `wide`, each with its size as its second word.
+    mut chain := 0
+    mut emptied := 0
+    // The lists of the sizes up to `small`, then those of the powers of two below `wide`.
+    steps := small / 16
+    for class in 1..(free_list(wide) - free_lists()) / 8 {
+        list := free_lists() + class * 8
+        size := { class <= steps => class * 16, bits.shl(small * 2, class - steps - 1) }
+        mut piece := raw.word(list)
+        raw.put(list, 0)
+        while {
+            if piece == 0 and raw.threaded() { piece = refill(list) }
+            if piece == 0 { break }
+            next := raw.word(piece)
+            raw.put(piece, chain)
+            raw.put(piece + 8, size)
+            chain = piece
+            from := bits.and(piece, -span)
+            free := raw.word(from + 8) + size
+            raw.put(from + 8, free)
+            if free == raw.word(from) {
+                raw.put(from + 8, gone)
+                raw.put(from + 16, emptied)
+                emptied = from
+            }
+            piece = next
+        }
+    }
+    while chain != 0 {
+        next := raw.word(chain)
+        from := bits.and(chain, -span)
+        if raw.word(from + 8) != gone {
+            size := raw.word(chain + 8)
+            raw.put(from + 8, 0)
+            push_piece(list_of(size), chain, size)
+        }
+        chain = next
+    }
+    if raw.threaded() { lock.take(shared_lock()) }
+    while emptied != 0 {
+        next := raw.word(emptied + 16)
+        raw.put(emptied + 16, blocks.program().spans.empty)
+        blocks.program().spans.empty = emptied
+        emptied = next
+    }
+    if raw.threaded() {
+        lock.give(shared_lock())
+        _ = raw.compare_swap(raw.address(&blocks.program().spans.sweeping), 1, 0)
+    }
+}
+list_of := (size: int) -> int {
+    size <= small => free_lists() +% bits.shr(size, 1)
+    free_list(size)
+}

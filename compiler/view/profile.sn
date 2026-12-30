@@ -3,11 +3,13 @@ use make
 use std.ansi
 use std.io
 use std.layout
+use std.lists
 use std.maps
 use std.paths
 use std.process
 use std.sort
 use std.strings
+use view.flame
 use view.screen
 
 // Where a program spends its time. `perf` of Linux looks at it while it runs, and knows the
@@ -34,18 +36,22 @@ pub Part := (function: str, cycles: int, share: int) {
     }
 }
 
+// The table and, with `stacks`, the samples behind it.
+pub Taken := (parts: List(Part), samples: List(flame.Sample))
+
 pub taken := (
     sys: &System
     on: &screen.Screen
     image: &List(u8)
     rate: int
     with: &List(str)
-) -> Result(List(Part), str) {
+    stacks: bool
+) -> Result(Taken, str) {
     perf := sys.process.program("perf").map_err((_: io.Error) -> str {
         "perf not found: install linux-tools or perf"
     })?
     dir := sys.fs.temp_dir(sys.env.temp()).map_err(gather.said)?
-    watched(sys, on, &perf, dir.path(), image, rate, with)
+    watched(sys, on, &perf, dir.path(), image, rate, with, stacks)
 }
 watched := (
     sys: &System
@@ -55,47 +61,70 @@ watched := (
     image: &List(u8)
     rate: int
     with: &List(str)
-) -> Result(List(Part), str) {
+    stacks: bool
+) -> Result(Taken, str) {
     (program, data) := (paths.join(dir, "program"), paths.join(dir, "data"))
     make.put(sys, program, image)?
-    mut args := [
-        "record"
-        "-q"
-        "-F"
-        rate.str()
-        "-e"
-        "cycles:u"
-        "-o"
-        data.copy()
-        "--"
-        program
-    ]
+    mut args := ["record", "-q", "-F", rate.str(), "-e", "cycles:u", "-o", data.copy()]
+    // `perf` follows the frames by what `--debug` says of them, which also holds for functions
+    // without a frame of their own.
+    if stacks { args.extend!(&["--call-graph", "dwarf"]) }
+    args.extend!(&["--", program])
     args.extend!(with)
     ran := perf.capture(&args).map_err(gather.said)?
     // The output is for what is found out.
     on.beneath("{ran.stdout}{ran.stderr}")
     not sys.fs.has(data) => Err("perf recorded nothing: exit code {ran.code}")
-    got := perf.capture(&[
-        "report", "-i", data, "--stdio", "--no-children", "-q", "-F", "period,symbol", "-g", "none"
-    ]).map_err(
-        gather.said
-    )?
-    got.code != 0 => Err("perf report: exit code {got.code}: {got.stderr.trim()}")
-    // `  1234  [.] types.Types.plain`, once for each kind of core that a machine has.
+    got := perf.capture(&["script", "-i", data, "-F", "period,ip,sym"]).map_err(gather.said)?
+    got.code != 0 => Err("perf script: exit code {got.code}: {got.stderr.trim()}")
+    samples := read(&got.stdout)
+    samples.len() == 0 => Err("no samples: run longer or raise --rate")
+    Ok(Taken(parts(&samples), samples))
+}
+// What `perf script` writes: a line for each sample with its period, and either its one frame as
+// address and name behind that, or its frames on lines of their own below, the innermost first.
+// Those begin with a tab.
+read := (text: &str) -> List(flame.Sample) {
+    mut out: List(flame.Sample) = []
+    for line in &text.split("\n") {
+        mut frame := line.trim()
+        if frame == "" { continue }
+        if not line.starts_with("\t") {
+            (first, after) := frame.cut(" ").or((frame.copy(), ""))
+            Some(period) := int.parse(first) else => continue
+            out.push!(flame.Sample([], period))
+            frame = after.trim()
+        }
+        if out.len() > 0 and frame.cut(" ") is Some((_, name)) {
+            out[out.len() - 1].stack.push!(name.trim())
+        }
+    }
+    out.filter((one) { one.stack.len() > 0 })
+}
+// How much was spent in each function itself.
+parts := (samples: &List(flame.Sample)) -> List(Part) {
+    // Once for each kind of core that a machine has.
     mut sums: maps.Map(str, int) = maps.Map.new()
     mut all := 0
-    for line in &got.stdout.split("\n") {
-        Some((count, name)) := line.trim().cut(" ") else => continue
-        Some(cycles) := int.parse(count) else => continue
-        function := name.cut("] ") is { Some((_, it)) => it.trim(), None => name.trim() }
-        sums.set!(function, sums.get(&function).or(0) + cycles)
-        all += cycles
+    for one in samples {
+        sums.set!(one.stack[0].copy(), sums.get(&one.stack[0]).or(0) + one.cycles)
+        all += one.cycles
     }
     mut out: List(Part) = []
     for (name, cycles) in sums.pairs() {
         if cycles > 0 { out.push!(Part(name.copy(), cycles, cycles * 1000 / all)) }
     }
-    out.len() == 0 => Err("no samples: run longer or raise --rate")
     out.sort_by!((a, b) { a.cycles > b.cycles })
-    Ok(out)
+    out
+}
+
+test "samples with one frame on their line, and with several below it" {
+    read("  20  401000 main.deep\n  30  402000 around main\n") == [
+        flame.Sample(["main.deep"], 20)
+        flame.Sample(["around main"], 30)
+    ]
+    read("  20 \n\t401000 main.leaf\n\t402000 main.main\n\n  5 \n\t402000 main.main\n\n") == [
+        flame.Sample(["main.leaf", "main.main"], 20)
+        flame.Sample(["main.main"], 5)
+    ]
 }

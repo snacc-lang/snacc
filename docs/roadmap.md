@@ -31,8 +31,8 @@ Has to be in it:
 | Small fields of a record share words, so three `u8` take 4 bytes and not 24 ([layout](decisions/layout.md)) | done |
 | Sums in types | open |
 | `@Inline(Always)` and `@Inline(Never)` | done |
-| `test --coverage`, `debug profile --flame` | open |
-| Every public name of `core` and `std` has a sentence, and `docs.missing` keeps it so | open, about 450 |
+| `test --coverage`, `debug profile --flame` | done |
+| Every public name of `core` and `std` has a sentence, and `docs.missing` keeps it so | done |
 | `release.yml` and the installers take `-alpha.N` and `-rc.N` | done |
 | Installing on a machine that never saw snacc, on each system | tested in the suite, not yet by hand |
 | Three real programs, the first one `forage`, a `grep` that is measured against `ripgrep` | open |

@@ -10,7 +10,7 @@ Programs use the `core` and `std` built into `snacc`. `--library DIR` takes them
 | `snacc run PATH [ARGUMENT...]` | compile and run. What follows the path is for the program, without the first `--` |
 | `snacc eval EXPRESSION` | run an expression and print its value. The usual modules of `std` are there, and `--use MODULE` adds one. `sys` is the system |
 | `snacc check PATH` | report errors, and what the [checks](spec/checks.md) find: `--list` has them all, `--only` picks some, `--fix` applies unambiguous suggestions, `--strict` fails on notes too, and `--target` checks for another system |
-| `snacc test PATH` | run tests. `--only NAME` filters, `--list` runs none, `--timeout TIME` limits each, `--repeat TIMES` finds those that fail by chance, `--slowest COUNT` shows where the time goes, and `--junit FILE` writes a report for CI |
+| `snacc test PATH` | run tests. `--only NAME` filters, `--list` runs none, `--timeout TIME` limits each, `--repeat TIMES` finds those that fail by chance, `--coverage` says [what they ran](spec/testing.md#coverage) and `--lcov FILE` writes that for tools, `--slowest COUNT` shows where the time goes, and `--junit FILE` writes a report for CI |
 | `snacc build PATH` | compile. `--out FILE`, `--target TARGET`, `--level LEVEL`, `--tests` for the test binary, `--debug` with the lines, names and frames that `gdb`, `lldb` and `perf` read |
 | `snacc format PATH` | format source files, `--check` only lists them |
 | `snacc doc NAME` | document a module, type or function. `--of PATH` for a package. `--html DIR` writes a website with links and a search, for the library or a package. `--guide FILE` adds that page of Markdown and all that it links to |
@@ -48,12 +48,17 @@ The [editors](editors.md) use these. All take `--json`.
 | `snacc debug why PATH` | inlining and register allocation |
 | `snacc debug size PATH` | code size |
 | `snacc debug assembly PATH` | machine code beside its source. `--function NAME` for one. It needs `objdump` |
-| `snacc debug profile PATH` | profile with `perf` |
+| `snacc debug profile PATH` | profile with `perf`. `--flame FILE` writes a [flame graph](#flame-graphs) |
 | `snacc debug time PATH` | time of each compiler stage |
 | `snacc debug constants PATH` | how each constant was worked out: by a program, or by the slower evaluator and why |
 | `snacc debug passes PATH` | size and time of each pass |
 | `snacc debug tokens PATH`, `snacc debug tree PATH` | tokens, syntax tree |
 | `snacc debug steps PATH`, `snacc debug form PATH` | stack code, SSA form |
+
+### Flame graphs
+`snacc debug profile --flame flame.svg PATH` writes one SVG file that any browser shows, in light or dark. Each frame is a function, as wide as its share of the cycles, on the one that called it. The pointer over it says its name and shares, and the search of the browser finds names. It has no script, so nothing zooms. What follows the path is for the program, so the option stands before it.
+
+`perf` follows the calls by the DWARF that `--debug` writes, with 8 KB of the stack for each sample: a recursion deeper than that, or than 127 frames, loses its lower part. A function that is written out in place is part of its caller, since the DWARF does not have it yet. Where `perf` may not look at a program, its own message says what to change.
 
 ## For all of them
 
