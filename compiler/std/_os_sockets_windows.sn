@@ -1,0 +1,141 @@
+use std._os
+use std._os_calls
+use std._os_pipes
+use std._pointers
+use std.io
+use std.lists
+
+// Sockets of Windows.
+
+// WSA_FLAG_OVERLAPPED and WSA_FLAG_NO_HANDLE_INHERIT.
+_flags := 0x81
+_sol_socket := 0xFFFF
+_exclusive := -5
+_sndtimeo := 0x1005
+_rcvtimeo := 0x1006
+_failed := 0x1007
+_tcp := 6
+_at_once := 1
+_pending := 997
+_wouldblock := 10_035
+
+// What a function gives that says 0 when it worked.
+_check := (got: int) -> Result((), io.Kind) { _os_calls.half(got) == 0 => Ok(()), Err(_os_calls.last()) }
+_real := (socket: &_os.Handle) -> int { socket.number - 1 }
+// Its number with the bit that says what it is.
+_owned := (socket: int) -> Result(_os.Handle, io.Kind) { socket == -1 => Err(_os_calls.last()), Ok(_os.Handle(socket + 1)) }
+// Version 2.2. Every call but the first only counts.
+start := () -> Result((), io.Kind) {
+    room: Array(int, 64) = Array.repeat(0)
+    // It gives its error, and does not leave it for others.
+    got := _os_calls.half(_os_calls.ask(raw.imported("ws2_32.dll", "WSAStartup"), 0x202, raw.address(&room)))
+    got == 0 => Ok(())
+    Err(_os_calls.kind(got))
+}
+
+sockaddr := (address: &List(u8), port: int) -> List(u8) {
+    var out := [{ address.len() == 4 => u8(2), 23 }, 0, u8.truncate(port / 256), u8.truncate(port)]
+    if address.len() == 16 { out.extend!(&[0, 0, 0, 0]) }
+    out.extend!(address)
+    // Zero padding.
+    while out.len() < 16 or (address.len() == 16 and out.len() < 28) { out.push!(0) }
+    out
+}
+open_socket := (address: &List(u8), streams: bool) -> Result(_os.Handle, io.Kind) {
+    start()?
+    _owned(_os_calls.ask(raw.imported("ws2_32.dll", "WSASocketW"), { address.len() == 4 => 2, 23 }, { streams => 1, 2 }, 0, 0, 0, _flags))
+}
+// Whether it is connected already. Else the socket can be written to once it is known.
+start_connect := (socket: &_os.Handle, to: &List(u8)) -> Result(bool, io.Kind) {
+    got := _os_calls.half(_os_calls.ask(raw.imported("ws2_32.dll", "connect"), _real(socket), _pointers.address(to), to.len()))
+    got == 0 => Ok(True)
+    code := _os_calls.code()
+    code == _wouldblock => Ok(False)
+    Err(_os_calls.kind(code))
+}
+// Why it is not connected, once that is known.
+connected := (socket: &_os.Handle) -> Result((), io.Kind) {
+    failed := _option(socket, _failed)?
+    failed == 0 => Ok(())
+    Err(_os_calls.kind(failed))
+}
+listen := (socket: &_os.Handle, to: &List(u8)) -> Result((), io.Kind) {
+    // SO_EXCLUSIVEADDRUSE: nobody else gets the same port. A port is free again at once here, and SO_REUSEADDR would let two have it.
+    _set(socket, _sol_socket, _exclusive, 1)?
+    _check(_os_calls.ask(raw.imported("ws2_32.dll", "bind"), _real(socket), _pointers.address(to), to.len()))?
+    _check(_os_calls.ask(raw.imported("ws2_32.dll", "listen"), _real(socket), 128))
+}
+// None when nobody is there any more.
+accept_now := (socket: &_os.Handle) -> Result(Option(_os.Handle), io.Kind) {
+    got := _os_calls.ask(raw.imported("ws2_32.dll", "accept"), _real(socket), 0, 0)
+    if got == -1 {
+        code := _os_calls.code()
+        return { code == _wouldblock => Ok(None), Err(_os_calls.kind(code)) }
+    }
+    one := _os.Handle(got + 1)
+    // HANDLE_FLAG_INHERIT.
+    _ = _os_calls.ask(raw.imported("kernel32.dll", "SetHandleInformation"), got, 1, 0)
+    // It does not wait either, since its listener does not.
+    _os.set_nonblocking(&one, False)?
+    Ok(Some(one))
+}
+port_of := (socket: &_os.Handle) -> Result(int, io.Kind) { Ok(_named(raw.imported("ws2_32.dll", "getsockname"), socket)?.port) }
+peer_of := (socket: &_os.Handle) -> Result((bytes: List(u8), port: int), io.Kind) { _named(raw.imported("ws2_32.dll", "getpeername"), socket) }
+_named := (function: int, socket: &_os.Handle) -> Result((bytes: List(u8), port: int), io.Kind) {
+    room := sockaddr(&List.repeat(u8(0), 16), 0)
+    size: Array(int, 1) = [room.len()]
+    _check(_os_calls.ask(function, _real(socket), _pointers.address(&room), raw.address(&size)))?
+    bytes := { room[0] == 2 => room.slice(4, 8), room.slice(8, 24) }
+    Ok((bytes = bytes, port = int(room[2]) * 256 + int(room[3])))
+}
+// None waits forever, which is 0 here.
+set_patience := (socket: &_os.Handle, writes: bool, most: &Option(int)) -> Result((), io.Kind) {
+    timeout := most is { None => 0, Some(n) => { n <= 0 => 1, _os_calls.millis(n) } }
+    _set(socket, _sol_socket, { writes => _sndtimeo, _rcvtimeo }, timeout)
+}
+patience := (socket: &_os.Handle, writes: bool) -> Result(Option(int), io.Kind) {
+    most := _option(socket, { writes => _sndtimeo, _rcvtimeo })?
+    Ok({ most == 0 => None, Some(most * 1_000_000) })
+}
+set_nodelay := (socket: &_os.Handle) -> Result((), io.Kind) { _set(socket, _tcp, _at_once, 1) }
+_set := (socket: &_os.Handle, of: int, what: int, to: int) -> Result((), io.Kind) {
+    room: Array(int, 1) = [to]
+    _check(_os_calls.ask(raw.imported("ws2_32.dll", "setsockopt"), _real(socket), of, what, raw.address(&room), 4))
+}
+_option := (socket: &_os.Handle, what: int) -> Result(int, io.Kind) {
+    room: Array(int, 2) = [0, 4]
+    _check(_os_calls.ask(raw.imported("ws2_32.dll", "getsockopt"), _real(socket), _sol_socket, what, raw.address(&room), raw.address(&room) + 8))?
+    Ok(_os_calls.half(room[0]))
+}
+// These wait as long as the patience of the socket, and the others give None instead.
+receive := (socket: &_os.Handle, at: int, size: int) -> Result(int, io.Kind) { _count(_os_calls.half(_os_calls.ask(raw.imported("ws2_32.dll", "recv"), _real(socket), at, size, 0))) }
+send := (socket: &_os.Handle, at: int, size: int) -> Result(int, io.Kind) { _count(_os_calls.half(_os_calls.ask(raw.imported("ws2_32.dll", "send"), _real(socket), at, size, 0))) }
+_count := (got: int) -> Result(int, io.Kind) { got == 0xFFFF_FFFF => Err(_os_calls.last()), Ok(got) }
+receive_now := (socket: &_os.Handle, at: int, size: int) -> Result(Option(int), io.Kind) { _now(socket, False, at, size) }
+send_now := (socket: &_os.Handle, at: int, size: int) -> Result(Option(int), io.Kind) { _now(socket, True, at, size) }
+// Starts it with an event and ends it at once when it has to wait. No flag says this for one call, and one for the whole socket would be seen by other tasks.
+_now := (socket: &_os.Handle, writes: bool, at: int, size: int) -> Result(Option(int), io.Kind) {
+    event := _os.Handle(_os.bell(False)?)
+    buffer: Array(int, 2) = [size, at]
+    // OVERLAPPED, and then how many bytes, and flags.
+    state: Array(int, 6) = [0, 0, 0, event.number, 0, 0]
+    from := raw.address(&state)
+    got := {
+        writes => _os_calls.ask(raw.imported("ws2_32.dll", "WSASend"), _real(socket), raw.address(&buffer), 1, from + 32, 0, from, 0)
+        _os_calls.ask(raw.imported("ws2_32.dll", "WSARecv"), _real(socket), raw.address(&buffer), 1, from + 32, from + 40, from, 0)
+    }
+    if _os_calls.half(got) != 0 {
+        code := _os_calls.code()
+        if code == _wouldblock { return Ok(None) }
+        if code != _pending { return Err(_os_calls.kind(code)) }
+        _os_pipes.cancel(_real(socket), from, event.number)
+        if not _os_calls.done(_os_calls.ask(raw.imported("ws2_32.dll", "WSAGetOverlappedResult"), _real(socket), from, from + 32, 0, from + 40)) {
+            why := _os_calls.code()
+            // WSA_OPERATION_ABORTED.
+            return { why == 995 => Ok(None), Err(_os_calls.kind(why)) }
+        }
+    }
+    Ok(Some(_os_calls.half(state[4])))
+}
+// Nothing more is sent.
+finish := (socket: &_os.Handle) -> Result((), io.Kind) { _check(_os_calls.ask(raw.imported("ws2_32.dll", "shutdown"), _real(socket), 1)) }

@@ -6,7 +6,7 @@
 |---|---|
 | `snacc new NAME` | create a package |
 | `snacc run PATH [ARGUMENT...]` | compile and run |
-| `snacc check PATH` | report errors and unused names. `--fix` applies unambiguous suggestions |
+| `snacc check PATH` | report errors and unused names. `--fix` applies unambiguous suggestions, and `--target` checks for another system |
 | `snacc test PATH` | run tests, `--only NAME` filters, `--timeout SECONDS` limits each |
 | `snacc build PATH` | compile. `--out FILE`, `--target TARGET`, `--level LEVEL`, `--tests` for the test binary, `--symbols` for `perf` and `gdb` |
 | `snacc format PATH` | format source files, `--check` only lists them |
