@@ -29,7 +29,7 @@ The [tour](../tour.md) is the way in. How it is used from a shell is in [command
 | [concurrency](concurrency.md) | `std.parallel`: work on all cores, `sys.tasks`: work that waits |
 | [floats](floats.md) | `std.floats`: powers, logarithms and angles |
 | [system](system.md) | Files, the network and the rest of the world, and who may touch them |
-| [crypto](crypto.md) | Hashes, codes with a key, keys out of a secret, sealed messages, key agreement and signatures |
+| [crypto](crypto.md) | Hashes, codes with a key, keys out of a secret, sealed messages, key agreement, ML-KEM and signatures |
 | [process](process.md) | Other programs, and the variables around this one |
 | [time](time.md) | Clocks, lengths of time, and dates |
 | [machine](machine.md) | How `+` is defined |

@@ -1,0 +1,208 @@
+use std.crypto._hidden
+use std.crypto._mlkem.coding
+use std.crypto._mlkem.ring
+use std.crypto.constant
+use std.crypto.sha3
+use std.lists
+use std.random
+
+// ML-KEM, FIPS 203: a secret for the holder of a key, which a quantum computer does not find
+// either.
+
+DecapsulationKey512 := DecapsulationKey(2)
+DecapsulationKey768 := DecapsulationKey(3)
+DecapsulationKey1024 := DecapsulationKey(4)
+EncapsulationKey512 := EncapsulationKey(2)
+EncapsulationKey768 := EncapsulationKey(3)
+EncapsulationKey1024 := EncapsulationKey(4)
+
+// The private one. `k` is 2, 3 or 4.
+DecapsulationKey(k: int) := (
+    _bytes: List(u8)
+    _other: List(u8)
+    _secret: List(ring.Poly)
+    _public: EncapsulationKey(k)
+) {
+    drop! := (&var self) {
+        _hidden.wipe_bytes(&var self._bytes)
+        _hidden.wipe_bytes(&var self._other)
+        _wipe_all(&var self._secret)
+    }
+    random := (source: &random.Source) -> DecapsulationKey(k) { _expanded(source.bytes(64)) }
+    // From the 64 bytes that `random` starts with, d and z of the standard, or from the long form
+    // that others keep. None for another length, and for a long one that does not fit itself.
+    from := (bytes: &List(u8)) -> Option(DecapsulationKey(k)) {
+        if bytes.len() == 64 { return Some(_expanded(bytes.copy())) }
+        half := k * _wide
+        if bytes.len() != 2 * half + 96 { return None }
+        public: EncapsulationKey(k) = EncapsulationKey.from(&bytes.slice(half, 2 * half + 32))?
+        if bytes.slice(2 * half + 32, 2 * half + 64) != public._hash { return None }
+        var secret: List(ring.Poly) = []
+        for i in 0..k { secret.push!(coding.unpack(bytes, i * _wide, 12).settled()) }
+        Some(DecapsulationKey(
+            bytes.copy()
+            bytes.slice(2 * half + 64, 2 * half + 96)
+            secret
+            public
+        ))
+    }
+    // What it was made from, to keep it somewhere. It is a secret there too.
+    bytes := (&self) -> List(u8) { self._bytes.copy() }
+    str := (&self) -> str { "DecapsulationKey" }
+    // Constant time. A long key is not equal to the short one that it came from.
+    == := (&self, other: &Self) -> bool {
+        constant.equal_bytes(&self._bytes, &other._bytes).reveal()
+    }
+    hash := (&self) -> int { bits.hash(&self._bytes) }
+    public := (&self) -> EncapsulationKey(k) { self._public.copy() }
+    // The secret in a ciphertext. One that was not made for this key gives other bytes, and does
+    // not say so. None when it has another length.
+    decapsulate := (&self, ciphertext: &List(u8)) -> Option(List(u8)) {
+        set := _Set.of(k)
+        if ciphertext.len() != set.len() { return None }
+        var message := _decrypted(&set, &self._secret, ciphertext)
+        var both := _hashed(&message, &self._public._hash)
+        var again := _encrypted(&set, &self._public, &message, &both.slice(32, 64))
+        var other := sha3.Shake256.new()
+        other.push!(&self._other)
+        other.push!(ciphertext)
+        out := constant.select_bytes(
+            &constant.equal_bytes(ciphertext, &again)
+            &both.slice(0, 32)
+            &other.finish(32)
+        )
+        _hidden.wipe_bytes(&var message)
+        _hidden.wipe_bytes(&var both)
+        _hidden.wipe_bytes(&var again)
+        Some(out)
+    }
+}
+// The public one.
+EncapsulationKey(k: int) := (
+    _bytes: List(u8)
+    _hash: List(u8)
+    _row: List(ring.Poly)
+    _matrix: List(ring.Poly)
+) {
+    // None for another length, and for numbers that are not below the modulus.
+    from := (bytes: &List(u8)) -> Option(EncapsulationKey(k)) {
+        if bytes.len() != k * _wide + 32 { return None }
+        var row: List(ring.Poly) = []
+        for i in 0..k {
+            poly := coding.unpack(bytes, i * _wide, 12)
+            for one in poly.at { if one >= ring.modulus { return None } }
+            row.push!(poly)
+        }
+        Some(EncapsulationKey(
+            bytes.copy()
+            sha3.sha256(bytes).bytes.list()
+            row
+            ring.matrix(&bytes.slice(k * _wide, k * _wide + 32), k)
+        ))
+    }
+    bytes := (&self) -> List(u8) { self._bytes.copy() }
+    encapsulate := (&self, source: &random.Source) -> Encapsulation {
+        var message := source.bytes(32)
+        var both := _hashed(&message, &self._hash)
+        ciphertext := _encrypted(&_Set.of(k), self, &message, &both.slice(32, 64))
+        out := Encapsulation(both.slice(0, 32), ciphertext)
+        _hidden.wipe_bytes(&var message)
+        _hidden.wipe_bytes(&var both)
+        out
+    }
+}
+// `secret` has 32 bytes, which can be a key as they are. The other side gets the ciphertext.
+Encapsulation := (secret: List(u8), ciphertext: List(u8))
+
+// The bytes of a polynomial with 12 bits for each number.
+_wide := 384
+// How large the noise is in the keys, and how many bits are left of the two parts of a ciphertext.
+_Set := (k: int, noise: int, first: int, second: int) {
+    of := (k: int) -> _Set {
+        k == 2 => _Set(2, 3, 10, 4)
+        k == 3 => _Set(3, 2, 10, 4)
+        k == 4 => _Set(4, 2, 11, 5)
+        panic("ML-KEM has no size {k}")
+    }
+    len := (&self) -> int { 32 * (self.k * self.first + self.second) }
+}
+_hashed := (a: &List(u8), b: &List(u8)) -> List(u8) {
+    var hasher := sha3.Sha512.new()
+    hasher.push!(a)
+    hasher.push!(b)
+    hasher.finish().bytes.list()
+}
+_wipe_all := (all: &var List(ring.Poly)) { for i in 0..all.len() { all[i].wipe!() } }
+// `count` polynomials of noise, from the number `from` on.
+_noise := (seed: &List(u8), from: int, count: int, most: int) -> List(ring.Poly) {
+    var out: List(ring.Poly) = []
+    for i in from..from + count {
+        var hasher := sha3.Shake256.new()
+        hasher.push!(seed)
+        hasher.push!(&[u8(i)])
+        out.push!(coding.noise(&hasher.finish(64 * most), most))
+    }
+    out
+}
+_expanded(k: int) := (seed: List(u8)) -> DecapsulationKey(k) {
+    set := _Set.of(k)
+    var both := _hashed(&seed.slice(0, 32), &[u8(k)])
+    (open, hidden) := (both.slice(0, 32), both.slice(32, 64))
+    matrix := ring.matrix(&open, k)
+    var secret := _noise(&hidden, 0, k, set.noise)
+    var errors := _noise(&hidden, k, k, set.noise)
+    for i in 0..k { secret[i].transform!(), errors[i].transform!() }
+    var bytes: List(u8) = []
+    var row: List(ring.Poly) = []
+    for i in 0..k {
+        one := ring.product(&matrix, i * k, 1, &secret, k).plus(&errors[i])
+        coding.pack(&one, 12, &var bytes)
+        row.push!(one)
+    }
+    bytes.extend!(&open)
+    _wipe_all(&var errors)
+    _hidden.wipe_bytes(&var both)
+    hash := sha3.sha256(&bytes).bytes.list()
+    other := seed.slice(32, 64)
+    DecapsulationKey(seed, other, secret, EncapsulationKey(bytes, hash, row, matrix))
+}
+_encrypted(k: int) := (
+    set: &_Set
+    key: &EncapsulationKey(k)
+    message: &List(u8)
+    seed: &List(u8)
+) -> List(u8) {
+    var secret := _noise(seed, 0, k, set.noise)
+    var errors := _noise(seed, k, k + 1, 2)
+    for i in 0..k { secret[i].transform!() }
+    var out: List(u8) = []
+    for i in 0..k {
+        // The columns of the matrix here.
+        var one := ring.product(&key._matrix, i, k, &secret, k)
+        one.restore!()
+        coding.pack(&coding.compress(&one.plus(&errors[i]), set.first), set.first, &var out)
+    }
+    var last := ring.product(&key._row, 0, 1, &secret, k)
+    last.restore!()
+    sum := last.plus(&errors[k]).plus(&coding.decompress(&coding.unpack(message, 0, 1), 1))
+    coding.pack(&coding.compress(&sum, set.second), set.second, &var out)
+    _wipe_all(&var secret)
+    _wipe_all(&var errors)
+    out
+}
+_decrypted := (set: &_Set, secret: &List(ring.Poly), ciphertext: &List(u8)) -> List(u8) {
+    var first: List(ring.Poly) = []
+    for i in 0..set.k {
+        var one := coding.unpack(ciphertext, i * 32 * set.first, set.first)
+        one = coding.decompress(&one, set.first)
+        one.transform!()
+        first.push!(one)
+    }
+    second := coding.unpack(ciphertext, set.k * 32 * set.first, set.second)
+    var hides := ring.product(secret, 0, 1, &first, set.k)
+    hides.restore!()
+    var out: List(u8) = []
+    whole := coding.decompress(&second, set.second).minus(&hides)
+    coding.pack(&coding.compress(&whole, 1), 1, &var out)
+    out
+}

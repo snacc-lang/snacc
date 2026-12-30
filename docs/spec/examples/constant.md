@@ -20,6 +20,7 @@ test "without a branch" {
     var b := 2
     constant.swap(&longer, &var a, &var b)
     a == 2 and b == 1
+    constant.select_bytes(&longer, &[1, 2], &[3, 4]) == [1, 2]
     constant.select_item(&[10, 20, 30], 2) == 30
 }
 test "zeros in the end" {

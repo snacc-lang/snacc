@@ -11,6 +11,7 @@ Hashes, codes, keys and sealed messages. Everything here is ordinary snacc, held
 | `std.crypto.chacha` | ChaCha20-Poly1305, RFC 8439, and XChaCha20-Poly1305: messages that others can neither read nor change |
 | `std.crypto.x25519` | X25519, RFC 7748: two sides agree on a secret |
 | `std.crypto.ed25519` | Ed25519, RFC 8032: signatures |
+| `std.crypto.mlkem` | ML-KEM, FIPS 203: a secret for the holder of a key, safe from quantum computers too |
 | `std.crypto.constant` | comparing, choosing and wiping without a trace of the numbers |
 
 ## Hashes
@@ -57,6 +58,21 @@ Each side has an `x25519.PrivateKey` and gives the other one its `key.public()`.
 - `shared` gives `None` for a public key of low order. Such a key makes zeros of every private key, so no honest side has one.
 - **It does not say who the other side is.** Somebody in between can agree with both. A signature over the public keys tells that apart.
 
+## Key encapsulation
+ML-KEM does what X25519 does, in one direction, and no quantum computer is known to break it. Whoever wants a secret with the holder of a key makes one with the public key, and sends the ciphertext:
+
+| | |
+|---|---|
+| `mlkem.DecapsulationKey768.random(&sys.random)` | the private key. `bytes()` gives the 64 bytes to keep |
+| `key.public()`, `EncapsulationKey768.from(&bytes)` | the public one. `None` when it is not one in the standard's form |
+| `public.encapsulate(&sys.random)` | an `Encapsulation`: `secret`, 32 bytes, and `ciphertext`, which is sent |
+| `key.decapsulate(&ciphertext)` | the same `secret`. `None` for another length |
+
+- There are three sizes, `512`, `768` and `1024`, each with types of its own. Take 768 when nobody asks for another one.
+- **A ciphertext that is wrong gives other bytes, and no error.** The standard wants that. The two sides notice when what they encrypt with it does not open.
+- `DecapsulationKey768.from` also takes the long form of 2400 bytes that other programs keep, and looks whether it fits itself.
+- The `secret` can be a key as it is. It does not say who the other side is, as with X25519.
+
 ## Signatures
 `key.sign(&message)` with an `ed25519.PrivateKey` gives a `Signature`, and `public.verifies(&message, &signature)` says whether that key signed exactly this message. The same message gives the same signature, and nothing random is asked for.
 
@@ -84,13 +100,14 @@ A `Choice` is a yes or no that no `if` takes. It is made by comparing, and only 
 | `one.and(&other)`, `or`, `xor`, `one.not()` | a `Choice` |
 | `select(&choice, a, b)` | `a` when it holds, else `b` |
 | `swap(&choice, &var a, &var b)` | exchanges two integers when it holds |
+| `select_bytes(&choice, &a, &b)` | the same for two `List(u8)` of one length. Two lengths panic |
 | `select_item(&table, index)` | the item with a secret number. It reads the whole table, and gives 0 when there is none |
 | `wipe(&var n)`, `wipe_bytes(&var bytes)` | writes zeros that the compiler does not leave out |
 
 `wipe` reaches the value that it is given, and no copy. Registers, a value that was put together before it got its name, and the old memory of a list that grew keep theirs.
 
 ## Secrets and time
-What runs, and where it reads and writes, does not depend on a key, a secret or the bytes that are hashed. It depends on how many there are, and on whether a message was genuine, which `open` says. `verifies` works with what everybody knows, and is left out. The suite looks at that: it runs each function with several secrets under valgrind, compares every instruction and every address, and refuses a division on the way.
+What runs, and where it reads and writes, does not depend on a key, a secret or the bytes that are hashed. The one exception is the matrix of ML-KEM: its seed comes from the private key and is a part of the public one. It depends on how many there are, and on whether a message was genuine, which `open` says. `verifies` works with what everybody knows, and is left out. The suite looks at that: it runs each function with several secrets under valgrind, compares every instruction and every address, and refuses a division on the way.
 
 That holds for the functions here, on Linux, on x86-64 and ARM, for the secrets that were tried. The programs for macOS and Windows are made by the same compiler and are not looked at. **Nobody looks at your program**: a secret that it compares with `==` as a list, branches on or uses as an index shows in its time.
 
