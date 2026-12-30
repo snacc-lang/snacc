@@ -82,6 +82,7 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `pattern.names` | patterns joined with `\|` bind different names |
 | `pattern.may_fail` | the pattern may not fit and there is no `else` |
 | `match.missing` | a case is not covered |
+| `match.large` | whether the arms cover everything takes too long to find out |
 | `match.never` | a match or an `else` can never be reached |
 | `compile.late` | what stands behind an `@` uses something that is only known when the program runs |
 | `compile.failed` | it panics, never ends, or takes too much memory |

@@ -46,7 +46,15 @@ The two sides of an operator meet in the wider type. `u64` and `int` do not mix,
 
 `n += 1` is `n = n + 1`, for each of these operators, for floats and for a type that has the function of one. The place can be a field or an item, and what says which item runs once: `counts[next()] += 1` asks `next` one time.
 
-`+%`, `-%` and `*%` wrap around, for hashes and ciphers. `u16.min()` and `u16.max()` are the ends of a type.
+`+%`, `-%` and `*%` wrap around, for hashes and ciphers. They wrap at the type of their operands, and only the result goes into a wider one. Numbers written as they are have no type of their own yet, so `x: u8 = 200 +% 100` is 44 and the same into a `u32` is 300:
+
+```
+sum := (a: u8, b: u8) -> u32 { a +% b }
+
+test "it wraps before it is widened" { sum(200, 100) == 44 }
+```
+
+`u16.min()` and `u16.max()` are the ends of a type.
 
 `1_000`, `0xFF` and `0b1010` are literals, and `'a'` is the `u8` of that character. A literal is whatever number it stands beside or is wanted as, if it fits. That holds in a list and between the arms of a block or a match, in any order: `[1, n]` is a list of what `n` is.
 
@@ -113,4 +121,4 @@ main := () { }
 1 passed, 0 failed
 ```
 
-They stand together in one block in the file of the type, since what is equal has the same hash. A type parameter that is not `Eq` there is refused by `==`.
+They stand together in one block in the file of the type, since what is equal has the same hash. A type parameter that is not `Eq` there is refused by `==`. Their block asks no more of a type parameter than `Eq` and what the type itself asks, so that they are there for every value that can be compared.
