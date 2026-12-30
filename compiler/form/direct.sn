@@ -1,0 +1,193 @@
+use form
+use form.escape
+use form.writes
+use std.lists
+use step
+
+// Copy elision: a large value that is made on the stack and taken from there at once is made where
+// it goes, and what is written to a room that nobody reads is not written.
+
+// `taken` are the copies after which nobody looks at what they copied, `owned` the rooms that
+// nobody else reaches, and `gives` says how many words a call does.
+direct := (
+    f: &var form.Form
+    taken: &List(int)
+    owned: &List(form.Area)
+    gives: (int) -> int
+) {
+    same := List.repeat(-1, f.ops.len())
+    var at := 0
+    for b in f.order.copy() {
+        (from, to) := (f.blocks[b].from, f.blocks[b].to)
+        while at < taken.len() and taken[at] < to {
+            if taken[at] > from { _moved(f, &same, b, taken[at], owned, gives) }
+            at += 1
+        }
+    }
+    for v in taken { if f.ops[v].what == form.CopyWords { _given(f, &same, v, owned) } }
+    // A function inside of this one reads the frame where it was said to be.
+    if f.ops.any((op) { op.what == form.Pointer }) { return }
+    var words := 0
+    for op in &f.ops {
+        if op.what == form.Frame and op.n < -words * step.word { words = -op.n / step.word }
+    }
+    f.words = words
+}
+_moved := (
+    f: &var form.Form
+    same: &List(int)
+    block: int
+    v: int
+    owned: &List(form.Area)
+    gives: (int) -> int
+) {
+    copy := f.ops[v]
+    size := copy.n * step.word
+    Some(stack) := f.placed(copy.a, same) else => return
+    goes := f.placed(copy.b, same)
+    var b := block
+    var u := v - 1
+    while not f.ops[u].what.writes() {
+        if u == f.blocks[b].from {
+            // The end of a function is a block of its own, also when only one way leads there.
+            ways := &f.blocks[b].ways
+            if ways.len() != 1 or f.ops[f.blocks[ways[0]].to].what != form.Jump { return }
+            b = ways[0]
+            u = f.blocks[b].to
+            continue
+        }
+        // Whoever reads one of the two places in between needs it as it is.
+        if f.ops[u].what is form.Load | form.LoadLanes and _reads(f, same, u, stack, size, goes) {
+            return
+        }
+        u -= 1
+    }
+    made := f.ops[u]
+    if made.what == form.CopyWords and made.n == copy.n and f.placed(made.b, same) == Some(stack) {
+        f.ops[v].a = made.a
+        f.ops[u] = form.Op(form.Nothing, 0, 0, 0, 0)
+        return
+    }
+    if made.what != form.Call or made.c == 0 or gives(made.n) != copy.n { return }
+    // A call can see where it goes unless nobody else reaches that place and it is given none of
+    // it.
+    gift := f.links[made.a + made.b - 1]
+    Some(place) := goes else => return
+    Some(area) := escape.find(owned, place) else => return
+    if f.placed(gift, same) != Some(stack) { return }
+    for i in made.a..made.a + made.b - 1 {
+        if escape.room(f, f.links[i], same) is Some(at) and escape.find(owned, at) == Some(area) {
+            return
+        }
+    }
+    f.ops[gift].n = place
+    f.ops[v] = form.Op(form.Nothing, 0, 0, 0, 0)
+}
+// A room whose value is the last thing that is copied to where the caller wants the result is that
+// place from the beginning.
+_given := (f: &var form.Form, same: &List(int), v: int, owned: &List(form.Area)) {
+    copy := f.ops[v]
+    gift := form.root(same, copy.b)
+    if f.ops[gift].what != form.Gift { return }
+    Some(at) := f.placed(copy.a, same) else => return
+    Some(number) := escape.find(owned, at) else => return
+    area := owned[number]
+    if area.at != at or area.size != copy.n * step.word { return }
+    var next := v + 1
+    while f.ops[next].what is form.Nothing | form.Frame { next += 1 }
+    if f.ops[next].what != form.Leave { return }
+    // Another way may give something else, and still read the room after that.
+    for one in 0..f.ops.len() {
+        if one == v { continue }
+        for i in 0..f.takes(one) { if form.root(same, f.taken(one, i)) == gift { return } }
+    }
+    for op in &var f.ops {
+        if op.what == form.Frame and op.n >= at and op.n < at + area.size {
+            op = form.Op(form.Item, gift, -1, 0, op.n - at)
+        }
+    }
+    f.ops[v] = form.Op(form.Nothing, 0, 0, 0, 0)
+}
+_reads := (
+    f: &form.Form
+    same: &List(int)
+    load: int
+    stack: int
+    size: int
+    goes: Option(int)
+) -> bool {
+    Some((area, _)) := writes.read(f, &f.ops[load], same) else => return True
+    area.meets(&form.Area(stack, size)) or (goes is Some(to) and area.meets(&form.Area(to, size)))
+}
+
+// Takes out what is written to private rooms that nobody reads, and gives whether it did.
+unread := (f: &var form.Form) -> bool {
+    if f.private.len() == 0 { return False }
+    same := List.repeat(-1, f.ops.len())
+    var read := List.repeat(False, f.private.len())
+    var into: List((op: int, area: int)) = []
+    for v in 0..f.ops.len() {
+        op := &f.ops[v]
+        if op.what == form.Item and op.b < 0 { continue }
+        for i in 0..f.takes(v) {
+            Some(at) := f.placed(f.taken(v, i), &same) else => continue
+            Some(area) := escape.find(&f.private, at) else => continue
+            writes := {
+                op.what is form.Store | form.StoreLanes => i == 0
+                op.what == form.CopyWords => i == 1
+                False
+            }
+            if writes { into.push!((op = v, area = area)) } else { read[area] = True }
+        }
+    }
+    var some := False
+    for one in &into {
+        if not read[one.area] {
+            f.ops[one.op] = form.Op(form.Nothing, 0, 0, 0, 0)
+            some = True
+        }
+    }
+    some
+}
+
+_op := (what: form.What, a: int, b: int, c: int, n: int) -> form.Op { form.Op(what, a, b, c, n) }
+// What a call is told to write to, whose result goes to the room at -320, which it is given too or
+// not.
+_goes := (given: bool, owned: bool) -> int {
+    ops := [
+        _op(form.Start, 0, 0, 0, 0)
+        _op(form.Frame, 0, 0, 0, -320)
+        _op(form.Frame, 0, 0, 0, -640)
+        _op(form.Call, { given => 0, 1 }, { given => 2, 1 }, 1, 0)
+        _op(form.Frame, 0, 0, 0, -640)
+        _op(form.CopyWords, 4, 1, 0, 40)
+        _op(form.Leave, 0, 0, 0, 0)
+    ]
+    areas := { owned => [form.Area(-320, 320)], [] }
+    var f := form.Form(ops, [1, 2], [form.Block(0, 6, [], [], -1)], [0], [], [], 80, 0, [])
+    direct(&var f, &[5], &areas, (_) { 40 })
+    f.ops[2].n
+}
+test "a call writes to the room that its result goes to" { _goes(False, True) == -320 }
+test "but not when it reads that room or somebody else can" {
+    _goes(True, True) == -640
+    _goes(False, False) == -640
+}
+// How many stores are left of one to a room, with a load of it or without.
+_stores := (reads: bool) -> int {
+    ops := [
+        _op(form.Start, 0, 0, 0, 0)
+        _op(form.Frame, 0, 0, 0, -8)
+        _op(form.Number, 0, 0, 0, 1)
+        _op(form.Store, 1, 2, step.word, 0)
+        _op({ reads => form.Load, form.Item }, 1, -1, step.word, 0)
+        _op(form.Leave, 0, 0, 0, 0)
+    ]
+    blocks := [form.Block(0, 5, [], [], -1)]
+    var f := form.Form(ops, [], blocks, [0], [], [], 1, 0, [form.Area(-8, 8)])
+    _ = unread(&var f)
+    var out := 0
+    for op in &f.ops { if op.what == form.Store { out += 1 } }
+    out
+}
+test "what nobody reads is not written" { _stores(False) == 0 and _stores(True) == 1 }
