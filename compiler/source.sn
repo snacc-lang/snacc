@@ -1,11 +1,13 @@
 use compile
 use complete
 use complete.reads
+use library
 use packages
 use refusal
 use sign
 use std.ansi
 use std.io
+use std.fs
 use std.lists
 use std.maps
 use std.parallel
@@ -62,11 +64,7 @@ file_at := (files: &List(File), at: int) -> int {
 goes_on := (c: u8) -> bool { c >= 128 and c < 192 }
 // A path in a package, as one of the whole program.
 inside := (package: &str, path: &str) -> str { package == "" => path.copy(), "{package}:{path}" }
-lines := (text: &str) -> List(int) {
-    var out := [0]
-    for i in 0..text.len() { if text[i] == '\n' { out.push!(i + 1) } }
-    out
-}
+lines := (text: &str) -> List(int) { var out := [0], for i in 0..text.len() { if text[i] == '\n' { out.push!(i + 1) } }, out }
 // What the first name of a path says when it means the library, whatever stands in the directory of a program.
 brought := ["core", "std"]
 // Whether the last part of a path starts with `_`: such a file is only for those of its own directory.
@@ -85,8 +83,11 @@ plain := Look(ansi.Colors(False), False)
 // is `open`. Turns up to `from` are left out, since `compile.again` starts over with the same files. `said` has the places
 // of the mistakes so far. Who asks for facts gets those of all that is right: `leaves` has the turns that end with a mistake, and `tells` what is asked.
 Rest := (goes_on: bool = False, from: int = 0, said: List(int) = [], turn: int = 0, open: bool = False, leaves: List(int) = [], tells: Option(Tells) = None, at: tree.Span = tree.Span(0, 0))
-Tells := (out: &io.Output, within: Option(str), at: Option(str), defined: bool)
+Tells := (out: &io.Output, within: Option(str), at: Option(str), wants: Wants)
+Wants := Uses | Definitions | Type | Implementations
 _most := 10
+// Whether bodies can be checked on several cores, are now, or were and one has a mistake.
+Speculation := Possible | Active | Failed
 // Where somebody types and wants to know what there is: `complete.sn` reads the program with a name there that nobody can write, in one of its ways.
 Hole := (way: reads.Reading, kind: sign.Sign)
 nobody := "?"
@@ -97,12 +98,12 @@ Asks := (at: int, way: int, without: List(int) = [], span: tree.Span = tree.Span
 Call := (name: str, before: int, named: str)
 // What is compiled, and who hears about it. `numbers` has that of each file by its package and its name. With `lazy` the library counts as checked. `stop` is there
 // where files are read on several cores: a mistake ends that, and they are read one after the other. The first `known` files are those of `library.prelude`, and the program starts with the file
-// `first`. Without an `out` there is nobody to hear of a mistake, and it is a panic.
-Source := (out: Option(&io.Output), files: List(File), held: List(Held), look: Look, rest: Rest = Rest(), asks: Option(Asks) = None, packages: List(packages.Package) = [], numbers: maps.Map((str, str), int) = maps.Map.new(), lazy: bool = False, stop: Option(&parallel.Stop) = None, known: int = 0, first: int = 0) {
+// `first`. Without an `out` there is nobody to hear of a mistake, and it is a panic. `disk` is there where the program is a directory.
+Source := (out: Option(&io.Output), files: List(File), held: List(Held), look: Look, rest: Rest = Rest(), asks: Option(Asks) = None, packages: List(packages.Package) = [], numbers: maps.Map((str, str), int) = maps.Map.new(), lazy: bool = False, stop: Option(&parallel.Stop) = None, known: int = 0, first: int = 0, speculation: Speculation = Possible, disk: Option(&fs.Dir) = None) {
     print := (&self, text: str) { self.out is { Some(out) => out.print(text), None => panic(text) } }
     // Whether the next turn has to be taken. It stands at these positions.
     turn! := (&var self, at: tree.Span) -> bool {
-        if self.asks is Some(asks) { return at.from <= asks.at and asks.at <= at.to }
+        self.asks is Some(asks) => at.from <= asks.at and asks.at <= at.to
         self.rest.turn += 1
         self.rest.at = at
         self.rest.open = True
@@ -117,10 +118,10 @@ Source := (out: Option(&io.Output), files: List(File), held: List(Held), look: L
     }
     // The same files as a source of their own, which `put!` brings back.
     taken! := (&var self) -> Source {
-        Source(self.out, replace(&var self.files, []), replace(&var self.held, []), self.look.copy(), self.rest.copy(), self.asks.copy(), replace(&var self.packages, []), replace(&var self.numbers, maps.Map.new()), self.lazy, None, self.known, self.first)
+        Source(self.out, replace(&var self.files, []), replace(&var self.held, []), self.look.copy(), self.rest.copy(), self.asks.copy(), replace(&var self.packages, []), replace(&var self.numbers, maps.Map.new()), self.lazy, None, self.known, self.first, disk = self.disk)
     }
     put! := (&var self, whole: Source) {
-        Source(_, files, held, _, _, _, all_packages, numbers, _, _, _, _) := whole
+        Source(_, files, held, _, _, _, all_packages, numbers, _, _, _, _, _, _) := whole
         self.files = files
         self.held = held
         self.packages = all_packages
@@ -132,6 +133,7 @@ Source := (out: Option(&io.Output), files: List(File), held: List(Held), look: L
         var out := self.copy()
         out.rest = rest
         out.asks = asks
+        if self.speculation == Active { out.speculation = Failed }
         out
     }
     // The word around a position, or that position alone.
@@ -180,7 +182,7 @@ Source := (out: Option(&io.Output), files: List(File), held: List(Held), look: L
     // consists of is only seen through its `package.sn`, so a path into one is an Err.
     seek := (&self, file: int, path: &str) -> Result((str, str), str) {
         first := path.split("/")[0]
-        if brought.has(&first) { return Ok(("", path.copy())) }
+        if brought.has(&first) { return Ok(("", library.standing(path))) }
         own := &self.files[file].package
         for one in &self.packages {
             if one.name != own or not one.uses.has(&first) { continue }
@@ -191,10 +193,7 @@ Source := (out: Option(&io.Output), files: List(File), held: List(Held), look: L
     // Whether a comment begins here.
     remarks := (&self, at: int) -> bool { self.slice(at, at + 2) == "//" }
     // Whether nothing but blanks stands in front of this on its line.
-    is_first := (&self, at: int) -> bool {
-        spot := self.spot(at)
-        self.slice(spot.start, at).trim() == ""
-    }
+    is_first := (&self, at: int) -> bool { self.slice(self.spot(at).start, at).trim() == "" }
     str := (&self, path: &str) -> Option(str) {
         for one in &self.held { if one.path == path { return Some(one.text) } }
         if not path.ends_with(".sn") { return None }
@@ -212,8 +211,11 @@ Source := (out: Option(&io.Output), files: List(File), held: List(Held), look: L
             self.print({ self.look.json => refused.print(self, &all[i], refused.Unused), self.shown(&all[i], refused.Unused) })
         }
     }
+    // Checks one body after the other.
+    restart := (&self) -> Never { compile.in_order(self._again(Rest(self.rest.goes_on, tells = self.rest.tells.copy()), None)) }
     refuse := (&self, r: refusal.Refusal) -> Never {
         if self.stop is Some(stop) { stop.now() }
+        if self.speculation == Active { self.restart() }
         if self.asks is Some(asks) { complete.again(self, &asks, &r) }
         // A file that cannot be read has names that nobody knows, so then there are no facts.
         if self.rest.tells is Some(_) and self.rest.open and self.rest.turn >= self.entering() and self.rest.leaves.len() < _most {

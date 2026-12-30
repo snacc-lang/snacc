@@ -1,6 +1,6 @@
 # The snacc language
 
-How it is used from a shell is in [commands](../commands.md). The compiler in `compiler/` is written in it and compiles itself.
+The [tour](../tour.md) is the way in. How it is used from a shell is in [commands](../commands.md). The compiler in `compiler/` is written in it and compiles itself.
 
 | File | Answers |
 |---|---|
@@ -30,6 +30,7 @@ How it is used from a shell is in [commands](../commands.md). The compiler in `c
 | [process](process.md) | Other programs, and the variables around this one |
 | [time](time.md) | Clocks, lengths of time, and dates |
 | [machine](machine.md) | How `+` is defined |
+| [examples](examples/) | Every function of `std` in use, a page for each module |
 | [refusals](refusals.md) | Every way a program is refused or panics, with its code |
 
 ```

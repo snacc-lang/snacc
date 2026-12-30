@@ -1,0 +1,47 @@
+# std.testing
+
+What a function takes from `sys` can be one of these in a test.
+
+```test
+use std.fs
+use std.io
+use std.process
+use std.testing
+use std.time
+
+_greeting := (dir: &fs.Reader, env: &process.Env) -> Result(str, io.Error) { Ok("{fs.read_str(dir, "greeting.txt")?} {env.get("USER").or("you")}") }
+
+test "files and variables" {
+    dir := testing.dir([("greeting.txt", "hello")])
+    env := testing.env([("USER", "ada")])
+    _greeting(&dir, &env)? == "hello ada"
+    env.names() == ["USER"]
+    dir.make_dir("a")?
+    dir.write("a/b.txt", &"b".bytes())?
+    dir.write_atomic("a/b.txt", &"c".bytes())?
+    dir.dir("a")?.read("b.txt")? == "c".bytes()
+    dir.rename("a/b.txt", "a/c.txt")?
+    dir.stat("a/c.txt")?.is_file
+    dir.remove("a/c.txt")?
+    dir.list("a")?.len() == 0
+    not dir.has("a/c.txt")
+}
+test "time stands still" {
+    clock := testing.clock(5)
+    clock.sleep(time.second)?
+    clock.now() == time.second + 5
+    clock.steady() == time.second + 5
+}
+test "streams" {
+    from := testing.input("abc", chunk = 2)
+    from.read(10)? == "ab".bytes()
+    out := testing.output(capacity = 2)
+    out.write(&"ab".bytes())?
+    out.write(&"c".bytes()) is Err(error) and error.kind == io.Full
+    out.str() == "ab"
+}
+test "numbers by chance are the same each time" {
+    testing.entropy(1).bytes(4) == testing.entropy(1).bytes(4)
+    testing.entropy(1).seed() == testing.entropy(1).seed()
+}
+```

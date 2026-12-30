@@ -58,7 +58,9 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[gate]** Every file has the layout that `snacc format` gives.
 - **[gate]** A right, which is a type of `std` with `drop!` or a handle, has no field that others see.
 - **[gate]** A public file of `std` begins with what it is for, with an empty line behind it: `snacc doc` lists it with that.
+- **[gate]** Each public function of a module of `std` has an example on its page in `docs/spec/examples/`, in a block marked `test`, or in a program with its `output` below. `rules.sn` lists the modules.
 - **[gate]** Only `target.sn` and the directory of a machine use it. Everything else speaks in the steps of `step.sn`, and asks `target`.
+- **[gate]** In `core` and `std` only files that end with `_linux.sn` know a system. Everything else uses `_os`, `_os_files` and so on: `docs/decisions/systems.md`.
 - **[review]** A large type keeps its parts and its smallest functions. The rest stands in a directory of the same name, one file for each concern: `check.sn` and `check/`.
 - **[review]** Inline until the third caller. One home for each fact.
 

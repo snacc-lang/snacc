@@ -79,4 +79,4 @@ An argument that is only a name, `x`, `&x` or `&var x`, says which place is mean
 **Taking is taking, whoever does it.** `self`, the left side of an operator and `?` follow the same rule as `:=`: what is only borrowed cannot be given away.
 
 ## Several owners
-`Rc(value)` can have many owners: `s.copy()` adds one and costs almost nothing. `s.value()` gives a `&` to what it holds. That can be read, not changed, and is freed with the last owner. A name that holds one can still be given another, with `=` or through a `&var` to it.
+`Rc(value)` can have many owners: `s.copy()` adds one and costs almost nothing. `s.value()` gives a `&` to what it holds. That can be read, not changed, and is freed with the last owner. `s.swap!(other)` gives the value back in exchange for `other`, or `None` when there is another owner. A name that holds one can still be given another, with `=` or through a `&var` to it.

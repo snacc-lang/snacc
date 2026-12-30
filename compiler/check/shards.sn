@@ -1,0 +1,107 @@
+use check
+use check.bodies
+use check.merged
+use check.places
+use names
+use source
+use std.lists
+use std.parallel
+use std.sort
+use tree
+
+// Bodies are checked on all cores, a shard of them on each. A body reads what the heads of all definitions say, and writes only about its own nodes and what it
+// makes itself. So a shard stands on what was known before, and what it found is moved behind that, in the order of the shards.
+
+// How many nodes a shard has at least. It is not a matter of the cores, since the numbers of the types come from it.
+_least := 16 * 1024
+
+// Gives whether it did. A mistake ends it, and the program is read again on one core: that says which one is first.
+check_all := (c: &var check.Checker) -> bool {
+    if c.tree.source.speculation != source.Possible or c.tree.source.asks is Some(_) or c.tree.source.rest.from > 0 or c.tree.source.rest.leaves.len() > 0 { return False }
+    shards := _shards(c)
+    if shards.len() < 2 { return False }
+    c.tree.source.speculation = source.Active
+    _heads(c)
+    size := merged.Size.of(c)
+    var words := Rc(replace(&var c.tree.names, names.Names.none()))
+    var rows := Rc(c.tree.lower!())
+    var known := Rc(check.Known(replace(&var c.facts, []), replace(&var c.typed, []), replace(&var c.wanted, [])))
+    all := _checked(c, &shards, &size, &words, &rows, &known)
+    // The shards let go of them.
+    (Some(own_names), Some(own_rows), Some(own_known)) := (words.swap!(names.Names.none()), rows.swap!(tree.Rows([], [], [], [])), known.swap!(check.Known([], [], []))) else => panic("a shard keeps what it stands on")
+    c.tree.names = own_names
+    c.tree.raise!(own_rows)
+    merged.all(c, all, &own_known, &size)
+    c.spelled = []
+    c.tree.source.speculation = source.Possible
+    True
+}
+_checked := (c: &check.Checker, shards: &List(tree.Span), size: &merged.Size, words: &Rc(names.Names), rows: &Rc(tree.Rows), known: &Rc(check.Known)) -> List(merged.Shard) {
+    var bare: List(source.File) = []
+    for file in &c.tree.source.files { bare.push!(_bare(file)) }
+    files := bare
+    (first, before, lazy) := (c.tree.source.first, c.tree.source.known, c.tree.source.lazy)
+    (kinds, called, entries, heads, values, locals) := (&c.types, &c.words, &c.entries, &c.heads, &c.values, &c.locals)
+    (spelled, signatures, uses, tests, additions) := (&c.spelled, &c.signatures, &c.uses, &c.tests, &c.additions)
+    (repeats, presets, makers, given, entered, cells) := (&c.repeats, &c.presets, &c.makers, &c.attributes, &c.entered, &c.cells)
+    of_core := (c.bool, c.option, c.result, c.error, c.simd, c.order)
+    parallel.map_or(shards, (one, stop) {
+        alone := source.Source(None, files.copy(), [], source.plain, lazy = lazy, stop = Some(stop), known = before, first = first)
+        below := known.value()
+        var out := check.Checker(tree.Tree.over(rows, alone, names.Names.over(words.copy()), one.from, one.to), kinds.copy(), called.copy(), below.facts.slice(one.from, one.to), below.typed.slice(one.from, one.to), below.wanted.slice(one.from, one.to), check.outside())
+        out.base = Some(known.copy())
+        out.entries = entries.copy()
+        out.heads = heads.copy()
+        out.values = values.copy()
+        out.locals = locals.copy()
+        out.spelled = spelled.copy()
+        out.signatures = signatures.copy()
+        out.uses = uses.copy()
+        out.tests = tests.copy()
+        out.additions = additions.copy()
+        out.repeats = repeats.copy()
+        out.presets = presets.copy()
+        out.makers = makers.copy()
+        out.attributes = given.copy()
+        out.entered = entered.copy()
+        out.cells = cells.copy()
+        (truth, option, result, error, simd, order) := of_core
+        out.bool = truth
+        out.option = option
+        out.result = result
+        out.error = error
+        out.simd = simd
+        out.order = order
+        bodies.turns(&var out)
+        merged.Shard.of(out, size)
+    }, () { c.tree.source.restart() })
+}
+// Without the starts of its lines, which only messages need.
+_bare := (file: &source.File) -> source.File { source.File(file.name.copy(), file.text.copy(), file.from, file.home, file.origin, file.dir.copy(), [], file.package.copy(), file.raw, file.lazy) }
+// The types of all values, which bodies ask for. A constant has its body checked for that.
+_heads := (c: &var check.Checker) {
+    for v in 0..c.values.len() {
+        if c.repeats.has(v) { continue }
+        _ = bodies.value_type(c, v)
+        if not c.kind(c.values[v].body) is tree.Function(_, _, _) { places.enter(c, v) }
+    }
+}
+// Runs of nodes that hold whole definitions, without those that wait.
+_shards := (c: &check.Checker) -> List(tree.Span) {
+    var ends: List((int, bool)) = []
+    for v in 0..c.entered.values { ends.push!((c.values[v].node, bodies.waits(c, c.values[v].file))) }
+    for d in 0..c.types.declarations.len() { ends.push!((c.types.declarations[d].node, bodies.waits(c, c.types.declarations[d].file))) }
+    for one in &c.additions { ends.push!((one.node, bodies.waits(c, one.where.file))) }
+    for one in &c.tests { ends.push!((one.node, bodies.waits(c, one.file))) }
+    var out: List(tree.Span) = []
+    var from := c.entered.own
+    var to := from
+    for (end, waits) in ends.sorted_on((end) { (at, _) := end, at.copy() }) {
+        if end < from { continue }
+        if not waits { to = end + 1 }
+        if to > from and (waits or to - from >= _least) { out.push!(tree.Span(from, to)) }
+        if waits or to - from >= _least { from = end + 1, to = from }
+    }
+    if to > from { out.push!(tree.Span(from, to)) }
+    out
+}

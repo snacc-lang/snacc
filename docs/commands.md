@@ -28,7 +28,7 @@ The [editors](editors.md) use these. All take `--json`.
 
 | Command | |
 |---|---|
-| `snacc query names PATH` | resolve names. `--at FILE:LINE:COLUMN` for references, `--defined` for definitions |
+| `snacc query names PATH` | resolve names. `--at FILE:LINE:COLUMN` for references, with `--type` for the definition of its type, with `--implementations` for the types that fit an interface or the interfaces that a type fits. `--defined` for definitions |
 | `snacc query complete PATH` | completions at a position |
 | `snacc query call PATH` | signature of the enclosing call |
 | `snacc query modules PATH` | list modules, sizes and imports |
