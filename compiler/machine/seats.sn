@@ -4,6 +4,7 @@ use form.lives
 use form.ways
 use machine
 use machine.body
+use std.lists
 use std.maps
 use target
 
@@ -38,7 +39,8 @@ _at := (p: &body.Place, size: int) -> Seat { size < _least => At(p), Span(p, siz
 
 // A function on its way to bytes. Of the calls of its checks, in `stubs`, so many are `written`.
 // The first spare register still has the value `known` from the operation before, or none for -1.
-// `pushed` words stand on the stack for a call that is written now.
+// `pushed` words stand on the stack for a call that is written now. `touched` are the registers
+// that the operation wrote so far.
 Work := (
     f: form.Form
     l: lives.Lives
@@ -51,6 +53,7 @@ Work := (
     known: int
     pushed: int
     ways: ways.Places
+    touched: Touched
 ) {
     // The place of the stub with this call. There is one of each that is told the same, so what
     // comes after it jumps back to it.
@@ -85,6 +88,7 @@ Work := (
         }
     }
     home := (&self, v: int) -> Seat {
+        self.touched.read(homes.register(self.homes.homes[v]))
         at := self.seated(self.homes.homes[v])
         size := self.f.span(v)
         size == 0 => at
@@ -109,13 +113,22 @@ Work := (
     // A register that holds the value. One from memory comes into the spare that is given.
     register! := (&var self, v: int, spare: int) -> int {
         first := spare == self.machine.spare
-        if first and v == self.known { return spare }
+        if first and v == self.known { self.touched.add!(spare), return spare }
         seat := self.seat!(v)
         seat is In(r) => return r
-        target.fill(self, spare, seat)
+        if not self.reads(seat, homes.of(spare)) { self.touched.read(spare) }
+        self._load!(spare, seat)
         // What a folded one reads can be another by the next time.
         if first { self.known = { self.l.folded[v] => -1, v } }
         spare
+    }
+    // Fills a spare register. The other one is free again when it only said where to read.
+    _load! := (&var self, spare: int, seat: &Seat) {
+        target.fill(self, spare, seat)
+        if not self.touched.checked { return }
+        for r in [self.machine.spare, self.machine.second] {
+            if r != spare and self.reads(seat, homes.of(r)) { self.touched.free!(r) }
+        }
     }
     // The place in memory that is n behind what this value says. It uses the first spare register
     // when a part of it is not in one.
@@ -148,15 +161,20 @@ Work := (
         index := self.register!(op.b, self.machine.second)
         whole := body.Place(base.base, index, op.c, base.off)
         if index != self.machine.second { return whole }
-        target.fill(self, self.machine.spare, Lies(whole))
+        self._load!(self.machine.spare, Lies(whole))
         self.known = -1
         body.Place(self.machine.spare, -1, 1, 0)
     }
 
     // Several values go to their homes as if at once. `spare` is used when they go around in a
-    // circle.
+    // circle: a register that none of them goes to or is read from.
     move! := (&var self, all: List(Move), spare: int) {
         var left := all
+        if self.touched.checked and left.any((one) {
+            one.to == homes.of(spare) or self.reads(one.from, homes.of(spare))
+        }) {
+            panic("register {spare} is not free to put something aside")
+        }
         while left.len() > 0 {
             var done := False
             var i := 0
@@ -175,7 +193,11 @@ Work := (
                 to := left[0].to
                 aside := self._aside(&left, to, spare)
                 self._put_aside!(aside, to)
-                for j in 0..left.len() { if self.reads(left[j].from, to) { left[j].from = aside } }
+                for j in 0..left.len() {
+                    if self.reads(left[j].from, to) {
+                        left[j].from = _instead(left[j].from, homes.register(to), aside)
+                    }
+                }
             }
         }
     }
@@ -190,11 +212,11 @@ Work := (
                 return one.from is {
                     Wide(_, size) | Span(_, size) => Wide(_aside_real, size)
                     Real(_) => Real(_aside_real)
-                    _ => In(spare)
+                    _ => self.seated(homes.of(spare))
                 }
             }
         }
-        In(spare)
+        self.seated(homes.of(spare))
     }
     _put_aside! := (&var self, aside: &Seat, to: int) {
         aside is {
@@ -211,14 +233,13 @@ Work := (
     reads := (&self, seat: &Seat, home: int) -> bool {
         r := homes.register(home)
         here := (p: &body.Place) -> bool {
-            (r >= 0 and (p.base == r or p.index == r))
-                or (p.base == self.machine.frame and p.index < 0 and p.off == home)
+            p.uses(r) or (p.base == self.machine.frame and p.index < 0 and p.off == home)
         }
         seat is {
             In(other) => r == other
             Real(x) | Wide(x, _) => r == x + homes.real_register
             Span(p, _) | At(p) => here(p)
-            Lies(p) => r >= 0 and (p.base == r or p.index == r)
+            Lies(p) => p.uses(r)
             _ => False
         }
     }
@@ -241,6 +262,25 @@ Work := (
         }
     }
 }
+// What was read from a register, or by way of it, now that `aside` has what stood there.
+_instead := (from: &Seat, r: int, aside: &Seat) -> Seat {
+    (from, aside) is {
+        (At(p), In(other)) and p.uses(r) => At(p.moved(r, other))
+        (Lies(p), In(other)) and p.uses(r) => Lies(p.moved(r, other))
+        (Span(p, size), In(other)) and p.uses(r) => Span(p.moved(r, other), size)
+        _ => aside.copy()
+    }
+}
+// The registers that an operation wrote. With `checked` nothing may read what stood in them before.
+Touched := (checked: bool, all: int = 0) {
+    begin! := (&var self) { self.all = 0 }
+    add! := (&var self, r: int) { self.all = bits.or(self.all, homes.bit(r)) }
+    free! := (&var self, r: int) { self.all = bits.and(self.all, bits.not(homes.bit(r))) }
+    has := (&self, r: int) -> bool { r >= 0 and bits.and(self.all, homes.bit(r)) != 0 }
+    read := (&self, r: int) {
+        if self.checked and self.has(r) { panic("register {r} is needed after it was written") }
+    }
+}
 // The same place for a value of so many bytes.
 _whole := (at: &Seat, size: int) -> Seat {
     at is { Real(x) => Wide(x, size), At(p) => Span(p, size), _ => at }
@@ -249,6 +289,8 @@ _whole := (at: &Seat, size: int) -> Seat {
 // memory to memory, one for what is put aside.
 _spare_real := 0
 _aside_real := 1
+// The number of the last one among all registers.
+aside := homes.real_register + _aside_real
 // The call behind a check, and where it is written.
 // `stop` is the operation when the call is told what it compared, or -1.
 Stub := (call: int, spot: int, stop: int)
@@ -257,3 +299,21 @@ Move := (to: int, from: Seat)
 fits_half := (n: int) -> bool { n >= -0x80000000 and n <= 0x7FFFFFFF }
 // Whether this can be read where it stands, without being worked out.
 stands := (seat: &Seat) -> bool { seat is In(_) | At(_) }
+
+test "what is read by way of a register that was put aside is read by way of the other one" {
+    place := body.Place(2, 6, 8, 16)
+    _instead(At(place), 2, In(10)) == At(body.Place(10, 6, 8, 16))
+    _instead(Lies(place), 6, In(10)) == Lies(body.Place(2, 10, 8, 16))
+    _instead(In(2), 2, In(10)) == In(10)
+    _instead(In(2), 2, Real(_aside_real)) == Real(_aside_real)
+}
+test "a register is known to be written until the next operation" {
+    var one := Touched(True)
+    one.add!(10)
+    one.has(10) and not one.has(11) and not one.has(-1)
+    one.add!(11)
+    one.free!(11)
+    one.has(10) and not one.has(11)
+    one.begin!()
+    not one.has(10)
+}

@@ -1,5 +1,6 @@
 use std._os
 use std._os.files
+use std._os.separators
 use std.hex
 use std.io
 use std.paths
@@ -13,6 +14,8 @@ Reader := interface {
     list: (&self, path: str) -> Result(List(Entry), io.Error)
     has: (&self, path: str) -> bool
     dir: (&self, path: str) -> Result(Self, io.Error)
+    // The same where `path` is a directory itself: what a link leads to is `NotDir`.
+    child: (&self, path: str) -> Result(Self, io.Error)
 }
 // Write access.
 Writer := interface {
@@ -26,14 +29,22 @@ write_str := (dir: &Writer, path: str, text: &str) -> Result((), io.Error) {
     dir.write(path, &text.bytes())
 }
 // Recursive list; does not follow directory links.
-walk := (dir: &Reader, path: str) -> Result(List(str), io.Error) {
+walk := (dir: &Reader, path: str) -> Result(List(str), io.Error) { _below(&dir.dir(path)?, path) }
+// Goes down from one handle to the next by single names, so a link that takes the place of a
+// directory meanwhile leads nowhere.
+_below := (dir: &Reader, path: str) -> Result(List(str), io.Error) {
     var out: List(str) = []
-    for one in dir.list(path)? {
-        if one.is_dir and one.is_link { continue }
-        if one.is_dir {
-            for inner in walk(dir, paths.join(path, one.name))? { out.push!("{one.name}/{inner}") }
-        } else {
-            out.push!(one.name)
+    for one in dir.list(".").map_err((why) { io.Error(path.copy(), why.kind) })? {
+        if not one.is_dir { out.push!(one.name), continue }
+        if one.is_link { continue }
+        at := paths.join(path, one.name)
+        dir.child(one.name) is {
+            Ok(inner) => {
+                for name in _below(&inner, at)? { out.push!("{one.name}/{name}") }
+            }
+            // No longer a directory since it was listed.
+            Err(why) and why.kind == io.NotDir => ()
+            Err(why) => return Err(io.Error(at, why.kind))
         }
     }
     Ok(out)
@@ -60,6 +71,11 @@ Dir := (_at: Option(_os.Handle)) {
     dir := (&self, path: str) -> Result(Dir, io.Error) {
         Ok(Dir(Some(_told(files.open_dir(&self._at, path), path)?)))
     }
+    // A subdirectory that is no link.
+    child := (&self, path: str) -> Result(Dir, io.Error) {
+        // A slash at the end would ask for what a link leads to.
+        Ok(Dir(Some(_told(files.open_dir(&self._at, _bare(&path), False), path)?)))
+    }
 
     // Regular files only.
     read := (&self, path: str) -> Result(List(u8), io.Error) {
@@ -79,7 +95,13 @@ Dir := (_at: Option(_os.Handle)) {
         before := self.stat(path)?
         not before.is_file => Err(io.Error(path, { before.is_dir => io.IsDir, io.NotFile }))
         // Closed before its place is taken, which can be its own.
-        self._atomic(to, before.mode, (file) { _ = io.copy(&self.open(path)?, file)?, Ok(()) })
+        self._atomic(to, before.mode, (file) {
+            from := self.open(path)?
+            // Of what is read, since another file can stand there by now.
+            file.set_mode(from.stat()?.mode)?
+            _ = io.copy(&from, file)?
+            Ok(())
+        })
     }
     // Follows symlinks.
     stat := (&self, path: str) -> Result(Stat, io.Error) {
@@ -106,7 +128,7 @@ Dir := (_at: Option(_os.Handle)) {
         above := self.dir(path)?
         name := _random_name()
         _told(files.make_dir(&above._at, name, mode(7, 0, 0)), path)?
-        Ok(Temp(above.dir(name)?, paths.join(path, name), above, name))
+        Ok(Temp(above.child(name)?, paths.join(path, name), above, name))
     }
     // Atomic rename.
     rename := (&self, path: str, to: str) -> Result((), io.Error) {
@@ -118,13 +140,27 @@ Dir := (_at: Option(_os.Handle)) {
     }
     // Recursive; does not follow links.
     remove_all := (&self, path: str) -> Result((), io.Error) {
-        gone := self.remove(path)
-        gone is Err(why) and why.kind == io.NotFound => Ok(())
+        var gone := self.remove(path)
         if gone is Err(why) and why.kind == io.NotEmpty {
-            for one in self.list(path)? { self.remove_all("{path}/{one.name}")? }
-            return self.remove(path)
+            self._empty(path)?
+            gone = self.remove(path)
         }
+        gone is Err(why) and why.kind == io.NotFound => Ok(())
         gone
+    }
+    // Removes what is in a directory by single names from a handle of it, never by paths that can
+    // lead elsewhere by then: CVE-2022-21658.
+    _empty := (&self, path: str) -> Result((), io.Error) {
+        inner := self.child(path) is {
+            Ok(it) => it
+            // A link or a file stands there now, or nothing: `remove` takes it as it is.
+            Err(why) and (why.kind == io.NotDir or why.kind == io.NotFound) => return Ok(())
+            Err(why) => return Err(why)
+        }
+        for name in _told(files.read_dir(&inner._at), path)? {
+            inner.remove_all(name).map_err((why) { io.Error("{path}/{why.what}", why.kind) })?
+        }
+        Ok(())
     }
 
     open := (&self, path: str, how: Mode = Read, mode: int = 420) -> Result(File, io.Error) {
@@ -188,6 +224,11 @@ File := (_handle: _os.Handle, _path: str) {
 
 _told(T) := (done: Result(T, io.Kind), path: str) -> Result(T, io.Error) {
     done.map_err((kind) { io.Error(path, kind) })
+}
+_bare := (path: &str) -> str {
+    var end := path.len()
+    while end > separators.root(path) and separators.separates(path[end - 1]) { end -= 1 }
+    path.slice(0, end)
 }
 _random_name := () -> str { ".{hex.print(&_os.random(8))}" }
 _entries := (at: &Option(_os.Handle), path: &str) -> Result(List(Entry), io.Kind) {

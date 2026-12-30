@@ -1,6 +1,11 @@
+use std._os
+use std._tasks.blocks
+
 // Insertion-ordered hash map and set; remove swaps the last in.
 
-Map(K, V) := (_keys: List(K), _values: List(V), _slots: List(i32))
+// `_seed` is 0 and the places follow `bits.hash`, until keys crowd one part of the table. Then a
+// secret of the system picks the places. What the map gives, and in which order, stays the same.
+Map(K, V) := (_keys: List(K), _values: List(V), _slots: List(i32), _seed: int = 0)
 Map(K: Eq, V) {
     new := () -> Map(K, V) { Map([], [], _empty(_min_slots)) }
     // Last wins.
@@ -58,7 +63,12 @@ Map(K: Eq, V) {
         while kept * 2 > places { places *= 4 }
         self._rehash!(places)
     }
-    clear! := (&var self) { self._keys = [], self._values = [], self._slots = _empty(_min_slots) }
+    clear! := (&var self) {
+        self._keys = []
+        self._values = []
+        self._slots = _empty(_min_slots)
+        self._seed = 0
+    }
     map(W) := (&self, to: (&K, &V) -> W) -> Map(K, W) {
         var out: Map(K, W) = Map.new()
         for (key, value) in self.pairs() { out.set!(key.copy(), to(key, value)) }
@@ -68,7 +78,11 @@ Map(K: Eq, V) {
         self._slots[place] = i32(self._keys.len())
         self._keys.push!(key)
         self._values.push!(value)
-        if self._keys.len() * 2 > self._slots.len() { self._grow!() }
+        if self._keys.len() * 2 > self._slots.len() {
+            self._grow!()
+        } else if _reseeds(&self._slots, place, &var self._seed) {
+            self._rehash!(self._slots.len())
+        }
         self._keys.len() - 1
     }
     remove! := (&var self, key: &K) -> Option(V) {
@@ -107,7 +121,7 @@ Map(K: Eq, V) {
     // Slot of a key, or the free one.
     _slot := (&self, key: &K) -> int {
         most := self._slots.len() - 1
-        var i := bits.and(bits.hash(key), most)
+        var i := bits.and(self._home(key), most)
         while self._slots[i] >= 0 and self._keys[self._slots[i]] != key {
             i = bits.and(i + 1, most)
         }
@@ -119,7 +133,7 @@ Map(K: Eq, V) {
         var free := place
         var i := bits.and(place + 1, most)
         while self._slots[i] >= 0 {
-            start := bits.and(bits.hash(&self._keys[self._slots[i]]), most)
+            start := bits.and(self._home(&self._keys[self._slots[i]]), most)
             if bits.and(i - start, most) >= bits.and(i - free, most) {
                 self._slots[free] = self._slots[i]
                 free = i
@@ -134,7 +148,22 @@ Map(K: Eq, V) {
         for at in 0..self._keys.len() {
             place := self._slot(&self._keys[at])
             self._slots[place] = i32(at)
+            if _reseeds(&self._slots, place, &var self._seed) {
+                self._rehash!(places)
+                return
+            }
         }
+    }
+    // Where the search for a key begins, before the table is cut to its size.
+    _home := (&self, key: &K) -> int {
+        // A `hash` of its own can look in another map while this one has put its seed.
+        held := blocks.key()
+        blocks.seal(self._seed)
+        var out := bits.hash(key)
+        // Such a `hash` need not ask `bits.hash`, which is what takes the seed.
+        if self._seed != 0 { out = bits.hash(&out) }
+        blocks.seal(held)
+        out
     }
 }
 Map(K: Eq, V: Eq) {
@@ -207,6 +236,26 @@ Set(T: Eq) {
     str := (&self) -> str { "Set({self.items()})" }
 }
 _min_slots := 8
+// A power of 2 that divides every larger table. Keys that spread well do not fill so many places
+// in a row.
+_run := 128
+// Takes a seed when the key that was put at `place` filled a whole run of places: all are then
+// placed anew. So no search is longer than two runs, however the keys were chosen.
+_reseeds := (slots: &List(i32), place: int, seed: &var int) -> bool {
+    if seed != 0 or slots.len() <= _run { return False }
+    from := bits.and(place, -_run)
+    for i in from..from + _run { if slots[i] < 0 { return False } }
+    seed = _secret()
+    seed != 0
+}
+// Not 0, except while compiling: the places of a map in a constant are part of the program, which
+// has to be the same each time.
+_secret := () -> int {
+    if not blocks.program().live { return 0 }
+    var out := 0
+    for byte in _os.random(8) { out = bits.or(bits.shl(out, 8), int(byte)) }
+    bits.or(out, 1)
+}
 _empty := (size: int) -> List(i32) {
     List.repeat(-1, size)
 }
@@ -311,4 +360,36 @@ test "a map that was large is small again" {
         and not all.has(8)
     all.clear!()
     all._slots.len() == _min_slots and all.len() == 0 and not all.has(7)
+}
+test "keys that were chosen to meet are spread" {
+    // Two words each, the second of which undoes the first in `bits.hash` without a seed.
+    mix := (a: int, b: int) -> int {
+        all := bits.xor(a, b) *% 0x9E3779B97F4A7C1
+        bits.xor(all, bits.shr(all, 32))
+    }
+    key := (one: int, other: int) -> str {
+        var out: List(u8) = []
+        for word in [one, other] {
+            for i in 0..8 { out.push!(u8.truncate(bits.shr(word, i * 8))) }
+        }
+        str.from(&out)
+    }
+    var names := Set.new()
+    var numbers := Set.new()
+    for i in 0..3000 {
+        names.push!(key(i, bits.xor(mix(16, i), 5)))
+        numbers.push!(bits.shl(i, 44))
+    }
+    longest := (slots: &List(i32)) -> int {
+        var most := 0
+        var now := 0
+        for at in slots { now = { at < 0 => 0, now + 1 }, if now > most { most = now } }
+        most
+    }
+    longest(&names._map._slots) < 2 * _run and longest(&numbers._map._slots) < 2 * _run
+    names.len() == 3000 and names.has(&key(2999, bits.xor(mix(16, 2999), 5)))
+    for i in 0..3000 { if i % 3 != 0 { _ = numbers.remove!(&bits.shl(i, 44)) } }
+    var wrong := 0
+    for i in 0..3000 { if numbers.has(&bits.shl(i, 44)) != (i % 3 == 0) { wrong += 1 } }
+    wrong == 0
 }

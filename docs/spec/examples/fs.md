@@ -26,7 +26,7 @@ test "directories" {
     dir.make_dir("tests")?
     dir.list(".")?.map((one) { one.name.copy() }) == ["docs", "src", "tests"]
     fs.walk(&dir, "src")? == ["main.sn"]
-    dir.dir("src")?.has("main.sn")
+    dir.dir("src")?.has("main.sn") and dir.child("src")?.has("main.sn")
 }
 ```
 

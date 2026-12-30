@@ -19,7 +19,7 @@ test "files and variables" {
     dir.make_dir("a")?
     dir.write("a/b.txt", &"b".bytes())?
     dir.write_atomic("a/b.txt", &"c".bytes())?
-    dir.dir("a")?.read("b.txt")? == "c".bytes()
+    dir.dir("a")?.read("b.txt")? == "c".bytes() and dir.child("a")?.has("b.txt")
     dir.rename("a/b.txt", "a/c.txt")?
     dir.stat("a/c.txt")?.is_file
     dir.remove("a/c.txt")?

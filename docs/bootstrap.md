@@ -19,5 +19,5 @@ and the same with `aarch64`. The bytes do not depend on the machine or the day, 
 | Decided | Why |
 |---|---|
 | A binary stands in the repository | A clone builds without a download, and there is no second compiler in another language to keep. Zig does the same |
-| It is not renewed with every change | Each renewal stays in the history for good, at about 1.3 MB for both machines |
+| It is renewed once per release at most | Each renewal stays in the history for good, at about 3 MB for both machines. What a new part of the language makes nicer waits in the compiler until the next one |
 | The history is no way to build one | The first compiler was run by an interpreter in Python, and each one after it made the next. Some revisions stand for several of those steps at once, so that a compiler of before them cannot build them |

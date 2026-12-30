@@ -14,7 +14,7 @@ Who may ask for the time has a `&time.Clock`, see [system](system.md). What come
 | `time.Deadline.new(&clock, after)` | one with `left()`, which is 0 at the end, and `has_passed()`. `int.max()` never comes |
 
 ## std.date
-A `Date` has `year`, `month`, `day`, `hour`, `minute`, `second` and `nanosecond`, in UTC, and the ones behind the day can be left out: `date.Date(2026, 12, 29)`. The earlier one is less.
+A `Date` has `year`, `month`, `day`, `hour`, `minute`, `second` and `nanosecond`, in UTC, and the ones behind the day can be left out: `date.Date(2026, 12, 29)`. The earlier one is less. A field that is out of range goes on into the one before it, and a date is the moment that this names: `Date(2026, 1, 32) == Date(2026, 2, 1)`, and it is written as the second. The fields keep what they were given.
 
 | Function | Gives |
 |---|---|

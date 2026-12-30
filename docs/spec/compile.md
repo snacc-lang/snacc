@@ -44,6 +44,8 @@ Numbers, `str`, functions, lists, tuples, records and variants, however deep. A 
 
 They can all be used on the way there.
 
+A program and its constants together have room for 252 MB. More is refused with `compile.kept`.
+
 ## When it fails
 A panic while compiling refuses the program, and says which calls led there. So a check that costs nothing at run time is a function that panics.
 
