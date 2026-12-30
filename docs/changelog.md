@@ -11,6 +11,7 @@ The first version.
 - Runs on and writes programs for `x86_64-linux` and `aarch64-linux`. CI runs the suite on real machines for `x86_64-windows`, `aarch64-macos` and, with Rosetta, `x86_64-macos`.
 - Short functions that call themselves are written out in themselves once, and answers that need no frame leave before there is one: recursion takes about two thirds of the time.
 - `sort!` of integers goes by their bytes, about ten times as fast on random ones, and memory that one size of piece gave back serves another.
+- A copy of more than 16 words onto a place that overlaps it lost a word, on ARM and with `--level v3`.
 - `snacc nutshell` runs one expression after the other, on `std.terminal.line`, an editor for prompts.
 - Small fields share words: three `u8` take 4 bytes, and a variant without parts one.
 - The language is in [spec](spec/README.md), and the [tour](tour.md) is the short way in.
