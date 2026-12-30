@@ -25,11 +25,12 @@ The [tour](../tour.md) is the way in. How it is used from a shell is in [command
 | [lists](lists.md) | What `std.lists` and `std.sort` add to a list |
 | [json](json.md) | How values are read from JSON and written as it |
 | [std](std.md) | What comes with the compiler and is asked for |
-| [encoding](encoding.md) | Checksums, compression, and bytes as text |
+| [encoding](encoding.md) | Integers in bytes, checksums, compression, and bytes as text |
 | [concurrency](concurrency.md) | `std.parallel`: work on all cores, `sys.tasks`: work that waits |
 | [floats](floats.md) | `std.floats`: powers, logarithms and angles |
 | [system](system.md) | Files, the network and the rest of the world, and who may touch them |
-| [crypto](crypto.md) | Hashes, codes with a key, keys out of a secret, sealed messages, key agreement, ML-KEM, X-Wing, ML-DSA, SLH-DSA and signatures |
+| [hashes](hashes.md) | SHA-2, SHA-3, BLAKE2b and BLAKE3, codes with a key, keys out of a secret, and passwords |
+| [crypto](crypto.md) | Sealed messages, AES, key agreement, ML-KEM, X-Wing, ML-DSA, SLH-DSA and signatures |
 | [process](process.md) | Other programs, and the variables around this one |
 | [time](time.md) | Clocks, lengths of time, and dates |
 | [c](c.md) | `std.c`: calling libraries of C |

@@ -1,0 +1,339 @@
+pub(std.crypto)
+
+use std.crypto.secrets
+use std.crypto.words
+use std.hex
+use std.lists
+
+// AES, FIPS 197, only in the direction that seals. No table is read, since the place in it would
+// show the key: the bits of eight blocks stand in eight values, and the S-box is a circuit of them.
+
+// Two halves with four blocks each, the bit `i` of all bytes in the value `i`.
+Slices := Array(Simd(u64, 2), 8)
+
+// The keys of all rounds, 8 words each.
+pub Schedule := priv (words: List(u64)) {
+    pub drop! := (&mut self) { for i in 0..self.words.len() { secrets.wipe(&mut self.words[i]) } }
+    // Of 16 or 32 bytes.
+    pub new := (key: &List(u8)) -> Schedule {
+        size := key.len() / 4
+        if key.len() != 16 and key.len() != 32 { panic("AES has no keys of {key.len()} bytes") }
+        rounds := size + 6
+        // Four words for each round and one more, in the order of the key.
+        mut plain := List.repeat(u32(0), (rounds + 1) * 4)
+        for i in 0..size / 2 {
+            word := words.little(key, i * 8)
+            plain[i * 2] = u32.truncate(word)
+            plain[i * 2 + 1] = u32.truncate(bits.shr(word, 32))
+        }
+        mut round: u32 = 1
+        for i in size..plain.len() {
+            mut last := plain[i - 1]
+            place := bits.and(i, size - 1)
+            if place == 0 {
+                last = bits.xor(replaced(bits.or(bits.shr(last, 8), bits.shl(last, 24))), round)
+                round = bits.xor(bits.shl(round, 1), bits.shr(round, 7) *% 0x11B)
+            } else if size == 8 and place == 4 {
+                last = replaced(last)
+            }
+            plain[i] = bits.xor(plain[i - size], last)
+        }
+        mut out := List.repeat(u64(0), (rounds + 1) * 8)
+        for i in 0..rounds + 1 {
+            mut x := spread([plain[i * 4], plain[i * 4 + 1], plain[i * 4 + 2], plain[i * 4 + 3]])
+            turn(&mut x)
+            for j in 0..8 { out[i * 8 + j] = x[j].lanes[0] }
+        }
+        for i in 0..plain.len() { secrets.wipe(&mut plain[i]) }
+        Schedule(out)
+    }
+    // One block of four words, the low byte first.
+    pub block := (&self, words: Array(u32, 4)) -> Array(u32, 4) {
+        mut x := spread(words)
+        self.run(&mut x)
+        (low, high) := (together(x[0]), together(x[4]))
+        [low.lanes[0], high.lanes[0], low.lanes[1], high.lanes[1]]
+    }
+    // Eight blocks that count up from this one into 32 words. `big`: the last word counts, with its
+    // high byte first, and else the first one with its low byte first. Both go around.
+    pub blocks := (&self, from: Array(u32, 4), big: bool, out: &mut List(u32)) {
+        mut x: Slices = Array.repeat(Simd.splat(0))
+        for half in 0..2 {
+            for i in 0..4 {
+                mut words := from
+                count := u32(half * 4 + i)
+                if big {
+                    words[3] = turned(turned(words[3]) +% count)
+                } else {
+                    words[0] = words[0] +% count
+                }
+                (low, high) := (apart(words[0], words[2]), apart(words[1], words[3]))
+                x[i].lanes[half] = low
+                x[i + 4].lanes[half] = high
+            }
+        }
+        self.run(&mut x)
+        for i in 0..4 {
+            (low, high) := (x[i], x[i + 4])
+            for half in 0..2 {
+                (a, c) := joined(low.lanes[half])
+                (b, d) := joined(high.lanes[half])
+                at := (half * 4 + i) * 4
+                out[at] = a
+                out[at + 1] = b
+                out[at + 2] = c
+                out[at + 3] = d
+            }
+        }
+    }
+    run := (&self, x: &mut Slices) {
+        turn(&mut x)
+        self.add(&mut x, 0)
+        rounds := self.words.len() / 8 - 1
+        for round in 1..rounds {
+            replace(&mut x)
+            mix(&mut x)
+            self.add(&mut x, round)
+        }
+        replace(&mut x)
+        for i in 0..8 { x[i] = shifted(x[i]) }
+        self.add(&mut x, rounds)
+        turn(&mut x)
+    }
+    add := (&self, x: &mut Slices, round: int) {
+        for i in 0..8 { x[i] = x[i].xor(Simd.splat(self.words[round * 8 + i])) }
+    }
+}
+// The bytes in the other order.
+pub turned := (word: u32) -> u32 {
+    a := bits.or(bits.shl(word, 16), bits.shr(word, 16))
+    bits.or(bits.and(bits.shr(a, 8), 0x00FF_00FF), bits.shl(bits.and(a, 0x00FF_00FF), 8))
+}
+// Two words of 32 bits into the bytes of one of 64, with one byte of the other between each two.
+apart := (a: u32, b: u32) -> u64 { bits.or(loose(a), bits.shl(loose(b), 8)) }
+loose := (word: u32) -> u64 {
+    a := u64(word)
+    b := bits.and(bits.or(a, bits.shl(a, 16)), 0x0000_FFFF_0000_FFFF)
+    bits.and(bits.or(b, bits.shl(b, 8)), 0x00FF_00FF_00FF_00FF)
+}
+joined := (word: u64) -> (u32, u32) { (tight(word), tight(bits.shr(word, 8))) }
+tight := (word: u64) -> u32 {
+    a := bits.and(word, 0x00FF_00FF_00FF_00FF)
+    b := bits.and(bits.or(a, bits.shr(a, 8)), 0x0000_FFFF_0000_FFFF)
+    u32.truncate(bits.or(b, bits.shr(b, 16)))
+}
+together := (x: Simd(u64, 2)) -> (lanes: Array(u32, 2)) {
+    (a, b) := joined(x.lanes[0])
+    (lanes = [a, b])
+}
+// One block in the place of all.
+spread := (words: Array(u32, 4)) -> Slices {
+    (low, high) := (Simd.splat(apart(words[0], words[2])), Simd.splat(apart(words[1], words[3])))
+    [low, low, low, low, high, high, high, high]
+}
+// The S-box for each byte of a word.
+replaced := (word: u32) -> u32 {
+    mut x: Slices = Array.repeat(Simd.splat(0))
+    x[0] = Simd.splat(u64(word))
+    turn(&mut x)
+    replace(&mut x)
+    turn(&mut x)
+    u32.truncate(x[0].lanes[0])
+}
+// Bit `i` of the byte `j` changes places with bit `j` of the byte `i`. Twice is nothing.
+turn := (x: &mut Slices) {
+    for i in 0..4 { cross(&mut x, i * 2, i * 2 + 1, 1, 0x5555_5555_5555_5555) }
+    for i in 0..4 {
+        j := bits.and(i, 1) + bits.and(i, 2) * 2
+        cross(&mut x, j, j + 2, 2, 0x3333_3333_3333_3333)
+    }
+    for i in 0..4 { cross(&mut x, i, i + 4, 4, 0x0F0F_0F0F_0F0F_0F0F) }
+}
+cross := (x: &mut Slices, i: int, j: int, by: int, low: u64) {
+    mask := Simd.splat(low)
+    (a, b) := (x[i], x[j])
+    x[i] = a.and(mask).or(b.and(mask).shl(by))
+    x[j] = a.shr(by).and(mask).or(b.and(mask.not()))
+}
+shifted := (x: Simd(u64, 2)) -> Simd(u64, 2) {
+    kept := x.and(Simd.splat(0x0000_0000_0000_FFFF))
+    one := part(x, 0x0000_0000_FFF0_0000).shr(4).or(part(x, 0x0000_0000_000F_0000).shl(12))
+    two := part(x, 0x0000_FF00_0000_0000).shr(8).or(part(x, 0x0000_00FF_0000_0000).shl(8))
+    three := part(x, 0xF000_0000_0000_0000).shr(12).or(part(x, 0x0FFF_0000_0000_0000).shl(4))
+    kept.or(one).or(two).or(three)
+}
+part := (x: Simd(u64, 2), mask: u64) -> Simd(u64, 2) { x.and(Simd.splat(mask)) }
+rolled := (x: Simd(u64, 2), by: int) -> Simd(u64, 2) { x.shr(by).or(x.shl(64 - by)) }
+// ShiftRows and MixColumns.
+mix := (x: &mut Slices) {
+    (q0, q1, q2, q3) := (shifted(x[0]), shifted(x[1]), shifted(x[2]), shifted(x[3]))
+    (q4, q5, q6, q7) := (shifted(x[4]), shifted(x[5]), shifted(x[6]), shifted(x[7]))
+    // Each column with the next row, which is what is doubled.
+    (r0, r1, r2, r3) := (rolled(q0, 16), rolled(q1, 16), rolled(q2, 16), rolled(q3, 16))
+    (r4, r5, r6, r7) := (rolled(q4, 16), rolled(q5, 16), rolled(q6, 16), rolled(q7, 16))
+    (s0, s1, s2, s3) := (q0.xor(r0), q1.xor(r1), q2.xor(r2), q3.xor(r3))
+    (s4, s5, s6, s7) := (q4.xor(r4), q5.xor(r5), q6.xor(r6), q7.xor(r7))
+    x[0] = r0.xor(rolled(s0, 32)).xor(s7)
+    x[1] = r1.xor(rolled(s1, 32)).xor(s0).xor(s7)
+    x[2] = r2.xor(rolled(s2, 32)).xor(s1)
+    x[3] = r3.xor(rolled(s3, 32)).xor(s2).xor(s7)
+    x[4] = r4.xor(rolled(s4, 32)).xor(s3).xor(s7)
+    x[5] = r5.xor(rolled(s5, 32)).xor(s4)
+    x[6] = r6.xor(rolled(s6, 32)).xor(s5)
+    x[7] = r7.xor(rolled(s7, 32)).xor(s6)
+}
+// The S-box by Boyar and Peralta, "A depth-16 circuit for the AES S-box", 2011.
+replace := (x: &mut Slices) {
+    (x0, x1, x2, x3) := (x[7], x[6], x[5], x[4])
+    (x4, x5, x6, x7) := (x[3], x[2], x[1], x[0])
+    // In front of the inverse.
+    y14 := x3.xor(x5)
+    y13 := x0.xor(x6)
+    y9 := x0.xor(x3)
+    y8 := x0.xor(x5)
+    t0 := x1.xor(x2)
+    y1 := t0.xor(x7)
+    y4 := y1.xor(x3)
+    y12 := y13.xor(y14)
+    y2 := y1.xor(x0)
+    y5 := y1.xor(x6)
+    y3 := y5.xor(y8)
+    t1 := x4.xor(y12)
+    y15 := t1.xor(x5)
+    y20 := t1.xor(x1)
+    y6 := y15.xor(x7)
+    y10 := y15.xor(t0)
+    y11 := y20.xor(y9)
+    y7 := x7.xor(y11)
+    y17 := y10.xor(y11)
+    y19 := y10.xor(y8)
+    y16 := t0.xor(y11)
+    y21 := y13.xor(y16)
+    y18 := x0.xor(y16)
+    t2 := y12.and(y15)
+    t3 := y3.and(y6)
+    t4 := t3.xor(t2)
+    t5 := y4.and(x7)
+    t6 := t5.xor(t2)
+    t7 := y13.and(y16)
+    t8 := y5.and(y1)
+    t9 := t8.xor(t7)
+    t10 := y2.and(y7)
+    t11 := t10.xor(t7)
+    t12 := y9.and(y11)
+    t13 := y14.and(y17)
+    t14 := t13.xor(t12)
+    t15 := y8.and(y10)
+    t16 := t15.xor(t12)
+    t17 := t4.xor(t14)
+    t18 := t6.xor(t16)
+    t19 := t9.xor(t14)
+    t20 := t11.xor(t16)
+    t21 := t17.xor(y20)
+    t22 := t18.xor(y19)
+    t23 := t19.xor(y21)
+    t24 := t20.xor(y18)
+    t25 := t21.xor(t22)
+    t26 := t21.and(t23)
+    t27 := t24.xor(t26)
+    t28 := t25.and(t27)
+    t29 := t28.xor(t22)
+    t30 := t23.xor(t24)
+    t31 := t22.xor(t26)
+    t32 := t31.and(t30)
+    t33 := t32.xor(t24)
+    t34 := t23.xor(t33)
+    t35 := t27.xor(t33)
+    t36 := t24.and(t35)
+    t37 := t36.xor(t34)
+    t38 := t27.xor(t36)
+    t39 := t29.and(t38)
+    t40 := t25.xor(t39)
+    t41 := t40.xor(t37)
+    t42 := t29.xor(t33)
+    t43 := t29.xor(t40)
+    t44 := t33.xor(t37)
+    t45 := t42.xor(t41)
+    // Behind it.
+    z0 := t44.and(y15)
+    z1 := t37.and(y6)
+    z2 := t33.and(x7)
+    z3 := t43.and(y16)
+    z4 := t40.and(y1)
+    z5 := t29.and(y7)
+    z6 := t42.and(y11)
+    z7 := t45.and(y17)
+    z8 := t41.and(y10)
+    z9 := t44.and(y12)
+    z10 := t37.and(y3)
+    z11 := t33.and(y4)
+    z12 := t43.and(y13)
+    z13 := t40.and(y5)
+    z14 := t29.and(y2)
+    z15 := t42.and(y9)
+    z16 := t45.and(y14)
+    z17 := t41.and(y8)
+    t46 := z15.xor(z16)
+    t47 := z10.xor(z11)
+    t48 := z5.xor(z13)
+    t49 := z9.xor(z10)
+    t50 := z2.xor(z12)
+    t51 := z2.xor(z5)
+    t52 := z7.xor(z8)
+    t53 := z0.xor(z3)
+    t54 := z6.xor(z7)
+    t55 := z16.xor(z17)
+    t56 := z12.xor(t48)
+    t57 := t50.xor(t53)
+    t58 := z4.xor(t46)
+    t59 := z3.xor(t54)
+    t60 := t46.xor(t57)
+    t61 := z14.xor(t57)
+    t62 := t52.xor(t58)
+    t63 := t49.xor(t58)
+    t64 := z4.xor(t59)
+    t65 := t61.xor(t62)
+    t66 := z1.xor(t63)
+    s0 := t59.xor(t63)
+    t67 := t64.xor(t65)
+    s3 := t53.xor(t66)
+    s4 := t51.xor(t66)
+    s5 := t47.xor(t65)
+    x[7] = s0
+    x[6] = t64.xor(s3.not())
+    x[5] = t55.xor(t67.not())
+    x[4] = s3
+    x[3] = s4
+    x[2] = s5
+    x[1] = t56.xor(t62.not())
+    x[0] = t48.xor(t60.not())
+}
+
+test "the cases of FIPS 197" {
+    given: Array(u32, 4) = [0x3322_1100, 0x7766_5544, 0xBBAA_9988, 0xFFEE_DDCC]
+    mut key: List(u8) = []
+    for i in 0..32 { key.push!(u8(i)) }
+    shown(Schedule.new(&key.slice(0, 16)).block(given)) == "69c4e0d86a7b0430d8cdb78070b4c55a"
+    shown(Schedule.new(&key).block(given)) == "8ea2b7ca516745bfeafc49904b496089"
+}
+test "eight that count" {
+    keys := Schedule.new(&List.repeat(u8(7), 16))
+    for big in [True, False] {
+        from: Array(u32, 4) = [0xFFFF_FFFD, 2, 3, 0xFDFF_FFFF]
+        mut out := List.repeat(u32(0), 32)
+        keys.blocks(from, big, &mut out)
+        for i in 0..8 {
+            mut one := from
+            if big { one[3] = turned(turned(one[3]) +% u32(i)) } else { one[0] = one[0] +% u32(i) }
+            made := keys.block(one)
+            for j in 0..4 { out[i * 4 + j] == made[j] }
+        }
+    }
+}
+shown := (block: Array(u32, 4)) -> str {
+    mut out := List.repeat(u8(0), 16)
+    for i in 0..2 {
+        words.put(&mut out, i * 8, bits.or(u64(block[i * 2]), bits.shl(u64(block[i * 2 + 1]), 32)))
+    }
+    hex.print(&out)
+}

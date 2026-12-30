@@ -1,0 +1,163 @@
+use std.crypto.blake3.tree
+use std.crypto.keys
+use std.crypto.secrets
+use std.crypto.sha.digest
+use std.crypto.words
+use std.lists
+use std.strings
+
+// BLAKE3: a hash that is fast for much data, a code with a key, and keys out of a key.
+
+pub Digest := digest.Digest
+pub of := (bytes: &List(u8)) -> Digest(32) {
+    mut sum := Hasher.new()
+    sum.push!(bytes)
+    sum.finish()
+}
+// A key out of a secret that is a good one already, for one use. The context says which, and is no
+// secret: the name of the program, a date and the use.
+pub derive(n: int) := (context: &str, secret: &List(u8)) -> keys.Key(n) {
+    mut name := Hasher.begun(tree.start, tree.context)
+    name.push!(&context.bytes())
+    mut sum := Hasher.begun(eight(&name.bytes(32)), tree.material)
+    sum.push!(secret)
+    out := secrets.Bytes(sum.bytes(n))
+    sum.wipe!()
+    out.key()
+}
+pub Hasher := priv (
+    key: Array(u32, 8)
+    flags: u32
+    // The left halves that wait for their right one, the largest first.
+    left: List(Array(u32, 8))
+    // How many chunks are behind the one that is held.
+    count: u64
+    held: List(u8)
+) {
+    begun := (key: Array(u32, 8), flags: u32) -> Hasher { Hasher(key, flags, [], 0, []) }
+    pub new := () -> Hasher { Hasher.begun(tree.start, 0) }
+    // Of who has the key.
+    pub keyed := (key: &keys.Key(32)) -> Hasher {
+        Hasher.begun(eight(key.bytes()), tree.keyed)
+    }
+    pub wipe! := (&mut self) {
+        for i in 0..8 { secrets.wipe(&mut self.key[i]) }
+        while self.left.len() > 0 { _ = self.taken!() }
+        secrets.wipe_bytes(&mut self.held)
+    }
+    pub push! := (&mut self, bytes: &List(u8)) {
+        mut at := 0
+        // What fills the chunk that has begun. The last bytes always wait: they may be the root.
+        if self.held.len() > 0 {
+            room := tree.chunk - self.held.len()
+            at = { bytes.len() < room => bytes.len(), room }
+            secrets.extend(&mut self.held, bytes, 0, at, tree.chunk)
+            if at == bytes.len() { return }
+            self.close!()
+        }
+        while bytes.len() - at > tree.chunk {
+            // Eight that make a tree of their own.
+            if self.count % 8 == 0 and bytes.len() - at > 8 * tree.chunk {
+                all: Array(Simd(u32, 8), 8) = tree.chunks(
+                    bytes
+                    at
+                    &self.key
+                    self.count
+                    self.flags
+                )
+                value := tree.eighth(&all, &self.key, self.flags)
+                self.join!(value, 3)
+                at += 8 * tree.chunk
+                continue
+            }
+            secrets.extend(&mut self.held, bytes, at, at + tree.chunk, tree.chunk)
+            self.close!()
+            at += tree.chunk
+        }
+        secrets.extend(&mut self.held, bytes, at, bytes.len(), tree.chunk)
+    }
+    // What came so far. More can follow.
+    pub finish := (&self) -> Digest(32) {
+        Digest(Array.from(&secrets.Bytes(self.bytes(32)).list, 0))
+    }
+    // As many bytes as are asked for. Fewer are the beginning of more.
+    pub bytes := (&self, size: int) -> List(u8) {
+        mut node := self.last()
+        for i in 0..self.left.len() {
+            left := &self.left[self.left.len() - 1 - i]
+            node = tree.joined(left, &node.value(), &self.key, self.flags)
+        }
+        node.flags = bits.or(node.flags, tree.root)
+        mut whole := secrets.Bytes(List.repeat(u8(0), (size + 63) / 64 * 64))
+        for i in 0..whole.list.len() / 64 {
+            all := node.all(u64(i))
+            for w in 0..8 {
+                pair := bits.or(u64(all[w * 2]), bits.shl(u64(all[w * 2 + 1]), 32))
+                words.put(&mut whole.list, i * 64 + w * 8, pair)
+            }
+        }
+        // Nobody asked for the rest of the last block.
+        whole.list.slice(0, size)
+    }
+    // The chunk that is held is whole, and more comes behind it.
+    close! := (&mut self) {
+        value := self.last().value()
+        self.join!(value, 0)
+        secrets.wipe_bytes(&mut self.held)
+        self.held.truncate!(0)
+    }
+    // The value of a tree over 2^`height` chunks. As many larger ones are complete with it as the
+    // count of such trees has zeros at its end.
+    join! := (&mut self, value: Array(u32, 8), height: int) {
+        // 2^64 bytes have no more.
+        if self.left.len() == 0 { self.left.reserve!(54) }
+        mut one := value
+        self.count +%= bits.shl(u64(1), height)
+        mut count := bits.shr(self.count, height)
+        while bits.and(count, 1) == 0 {
+            left := self.taken!()
+            one = tree.joined(&left, &one, &self.key, self.flags).value()
+            count = bits.shr(count, 1)
+        }
+        self.left.push!(one)
+    }
+    // The last left half, whose place is zeros afterwards.
+    taken! := (&mut self) -> Array(u32, 8) {
+        at := self.left.len() - 1
+        out := self.left[at]
+        for i in 0..8 { secrets.wipe(&mut self.left[at][i]) }
+        self.left.truncate!(at)
+        out
+    }
+    // The last block of the chunk that is held.
+    last := (&self) -> tree.Node {
+        mut above := self.key
+        mut first := tree.begins
+        mut at := 0
+        while self.held.len() - at > 64 {
+            above = tree.Node(
+                above
+                tree.read(&self.held, at)
+                self.count
+                64
+                bits.or(self.flags, first)
+            ).value()
+            first = 0
+            at += 64
+        }
+        size := self.held.len() - at
+        mut block := secrets.Bytes(List.repeat(u8(0), 64))
+        for i in 0..size { block.list[i] = self.held[at + i] }
+        flags := bits.or(self.flags, bits.or(first, tree.ends))
+        tree.Node(above, tree.read(&block.list, 0), self.count, u32(size), flags)
+    }
+}
+eight := (bytes: &List(u8)) -> Array(u32, 8) {
+    mut out: Array(u32, 8) = Array.repeat(0)
+    for i in 0..4 {
+        word := words.little(bytes, i * 8)
+        out[i * 2] = u32.truncate(word)
+        out[i * 2 + 1] = u32.truncate(bits.shr(word, 32))
+    }
+    out
+}

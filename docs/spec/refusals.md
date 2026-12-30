@@ -106,7 +106,6 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `drop.apart` | a value with `drop!` would be taken apart |
 | `drop.call` | `drop!` is called |
 | `foreign.library` | a function without a body does not say which library of C has it |
-| `foreign.system` | a program for Linux calls C, which is not built yet |
 | `foreign.type` | a function of C takes or gives something that C has not |
 | `equal.shape` | `==` or `hash` stands alone or away from its type, or is no function that `==` or `hash.of` can call |
 | `drop.shape` | `drop!` is not a function of the whole type, or takes or gives something |

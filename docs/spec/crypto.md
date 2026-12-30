@@ -1,15 +1,20 @@
 # Cryptography
 
-Hashes, codes, keys and sealed messages. Everything here is ordinary snacc, held against the vectors of NIST and of Wycheproof.
+Keys, sealed messages, agreement and signatures. Hashes, and what is made of them, are on [a page of their own](hashes.md). Everything is ordinary snacc, held against the vectors of NIST, of Wycheproof and of the authors.
 
 | Module | Is |
 |---|---|
 | `std.crypto.sha2` | SHA-256, SHA-384 and SHA-512, FIPS 180-4 |
 | `std.crypto.sha3` | SHA3-256, SHA3-512, SHAKE128 and SHAKE256, FIPS 202 |
+| `std.crypto.blake2` | BLAKE2b, RFC 7693: a hash of 1 to 64 bytes, with a key too |
+| `std.crypto.blake3` | BLAKE3: a hash that is fast for much data, with a key too |
 | `std.crypto.hmac` | HMAC, RFC 2104: whether a message comes from who has the key |
 | `std.crypto.hkdf` | HKDF, RFC 5869: keys out of one secret |
+| `std.crypto.argon2` | Argon2id, RFC 9106: for passwords |
 | `std.crypto.keys` | secret bytes that are wiped when nobody has them any more |
 | `std.crypto.chacha` | ChaCha20-Poly1305, RFC 8439, and XChaCha20-Poly1305: messages that others can neither read nor change |
+| `std.crypto.gcm` | AES-GCM, NIST SP 800-38D: the same, where a protocol asks for AES |
+| `std.crypto.gcmsiv` | AES-GCM-SIV, RFC 8452: the same, and a nonce that comes twice does little harm |
 | `std.crypto.x25519` | X25519, RFC 7748: two sides agree on a secret |
 | `std.crypto.ed25519` | Ed25519, RFC 8032: signatures |
 | `std.crypto.mlkem` | ML-KEM, FIPS 203: a secret for the holder of a key, safe from quantum computers too |
@@ -18,35 +23,12 @@ Hashes, codes, keys and sealed messages. Everything here is ordinary snacc, held
 | `std.crypto.slhdsa` | SLH-DSA, FIPS 205: signatures that need nothing but a good hash |
 | `std.crypto.constant` | comparing, choosing and wiping without a trace of the numbers |
 
-## Hashes
-| Function | Type for what comes in pieces | Gives |
-|---|---|---|
-| `sha2.sha256(&bytes)`, `sha384`, `sha512` | `sha2.Sha256`, `Sha384`, `Sha512` | a `Digest(32)`, `Digest(48)` or `Digest(64)` |
-| `sha3.sha256(&bytes)`, `sha512` | `sha3.Sha256`, `Sha512` | a `Digest(32)` or `Digest(64)` |
-| `sha3.shake128(&bytes, count)`, `shake256` | `sha3.Shake128`, `Shake256` | `count` bytes, a `List(u8)` |
-
-- In `"{digest}"` stand its hex digits, `digest.bytes` is an `Array` of its bytes, `Digest.parse(&text)` reads the digits again, and `Digest.from(&bytes)` takes bytes that came from somewhere. Both give `None` for another length. `==` takes the same time however much of one is right.
-- The types have `new()`, `push!(&bytes)` and `finish()`, which gives the digest of all that came so far. That of a SHAKE is `finish(count)`.
-- `wipe!()` writes zeros over what one of them holds, for when that was a secret. HMAC and all that is built on it here do that by themselves.
-- More bytes of a SHAKE begin with the same ones, so two uses of one input need different inputs, and not different lengths.
-- No hash here is for passwords: all of them are fast, for an attacker too.
-
-## HMAC
-`hmac.of(sha2.Sha256.new, &key, &bytes)` is the `Digest` that only who has the key can make. The first argument says which hash. `hmac.Hasher.new(sha2.Sha256.new, &key)` is the same for pieces. Any type that fits `hmac.Hash` can be given. Its `block()` is how many bytes it takes at once. `hasher.again()` is one more with the same key and all that came so far.
-
-Compare two of them as digests, with `==`. Two strings or lists stop at the first difference, and that tells an attacker how far a guess was right.
-
 ## Keys
 `keys.Key(32)` is 32 secret bytes. All here that gives a secret gives one, and what takes a key takes one.
 
 - `Key.random(&sys.random)` makes one. `Key.from(&bytes)` takes bytes that `hkdf` or a random source gave, never a password as it is, and gives `None` for another length.
 - `key.bytes()` lends them, to use them somewhere or to keep them. Whoever copies them has a list as any other, which nobody wipes.
 - It writes zeros over its bytes when it is freed. In `"{key}"` stands `Key`, and `==` takes the same time however much of one is right. `hash.of` gives the same for all keys.
-
-## HKDF
-`key: keys.Key(32) = hkdf.of(sha2.Sha512.new, &secret, &salt, &context)` makes a key out of what is secret and no good key, such as what two sides agreed on. The type says how long it is, 255 digests at most. Another `context` gives one that says nothing of the first, so one secret is enough for many keys. `salt` can be known to everybody, and empty.
-
-`extract(hash, &secret, &salt)` and `expand(hash, &key, &context)` are its halves, for protocols that keep what is between them.
 
 ## Sealed messages
 | | With `chacha.Nonce` | With `chacha.XNonce` |
@@ -61,7 +43,15 @@ Compare two of them as digests, with `==`. Two strings or lists stop at the firs
 - **Whoever counts needs a key for each direction, and a new one after each start**, or the same number comes twice. `hkdf` makes them, with the direction in its context.
 - Use a key with one of the two nonces, not with both.
 
-ChaCha20 alone is not offered: without the tag a message can be changed bit by bit, and nobody notices.
+### With AES
+`gcm.seal` and `gcm.open`, `gcmsiv.seal` and `gcmsiv.open` are used in the same way, with the errors `gcm.Error` and `gcmsiv.Error`, which are the one of `chacha`. The key is a `Key(16)` or a `Key(32)`, and another size does not compile. The nonce has 12 bytes and the tag 16.
+
+- **`gcm` is for protocols that ask for it.** Its `Nonce.number(n)` has to be counted: with one that comes twice others can make messages of their own, for as long as the key is used.
+- `gcmsiv` has `Nonce.random(&sys.random)`. When one comes twice, it shows whether both messages were the same, and nothing else. It goes over each message twice.
+- A message has at most 2^36 - 32 bytes. A longer one panics, and `open` finds it `Unauthentic`.
+- How long it takes tells nothing of the key, and the instructions of the CPU for AES are not used yet. So it is some six times slower than `chacha`, which is the one to take when nobody asks for AES.
+
+AES alone is not offered, nor keys of 24 bytes, nonces of other lengths and shorter tags. ChaCha20 alone is not offered either: without the tag a message can be changed bit by bit, and nobody notices.
 
 ## Key agreement
 Each side has an `x25519.PrivateKey` and gives the other one its `key.public()`. `key.shared(&other)` is then the same `Key(32)` on both sides, and whoever listened cannot work them out.

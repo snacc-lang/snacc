@@ -1,0 +1,128 @@
+pub(std.crypto)
+
+use std.crypto.secrets
+use std.crypto.words
+
+// The sums of AES-GCM (GHASH, NIST SP 800-38D) and of AES-GCM-SIV (POLYVAL, RFC 8452): numbers of
+// 128 bits whose products have no carries, made of plain products that leave room for them.
+
+// `big`: a block begins with its highest byte, as for GHASH. POLYVAL turns the bytes around.
+pub Sum := priv (key: Array(u64, 6), sum: Array(u64, 2), big: bool) {
+    pub drop! := (&mut self) {
+        for i in 0..6 { secrets.wipe(&mut self.key[i]) }
+        for i in 0..2 { secrets.wipe(&mut self.sum[i]) }
+    }
+    // GHASH with 16 bytes.
+    pub ghash := (key: &List(u8)) -> Sum {
+        (high, low) := words.pair(key, 0)
+        keyed(high, low, True)
+    }
+    // POLYVAL with 16 bytes, which is GHASH with x times that key.
+    pub polyval := (key: &List(u8)) -> Sum {
+        (low, high) := (words.little(key, 0), words.little(key, 8))
+        back := bits.and(0 -% bits.and(low, 1), 0xE100_0000_0000_0000)
+        keyed(
+            bits.xor(bits.shr(high, 1), back)
+            bits.or(bits.shr(low, 1), bits.shl(high, 63))
+            False
+        )
+    }
+    // The first `count` bytes. What is no multiple of 16 ends with zeros.
+    pub push! := (&mut self, bytes: &List(u8), count: int) {
+        whole := (count / 16) * 16
+        self.blocks!(bytes, whole)
+        if whole < count {
+            mut last := List.repeat(u8(0), 16)
+            for i in whole..count { last[i - whole] = bytes[i] }
+            self.blocks!(&last, 16)
+            secrets.wipe_bytes(&mut last)
+        }
+    }
+    blocks! := (&mut self, bytes: &List(u8), count: int) {
+        (h0, h1, h2) := (self.key[0], self.key[1], self.key[2])
+        (r0, r1, r2) := (self.key[3], self.key[4], self.key[5])
+        mut y0 := self.sum[0]
+        mut y1 := self.sum[1]
+        mut at := 0
+        while at < count {
+            if self.big {
+                (high, low) := words.pair(bytes, at)
+                y1 = bits.xor(y1, high)
+                y0 = bits.xor(y0, low)
+            } else {
+                y0 = bits.xor(y0, words.little(bytes, at))
+                y1 = bits.xor(y1, words.little(bytes, at + 8))
+            }
+            y2 := bits.xor(y0, y1)
+            (b0, b1) := (reversed(y0), reversed(y1))
+            // By Karatsuba, and the upper halves out of the same numbers from the other end.
+            (z0, z1) := (product(y0, h0), product(y1, h1))
+            z2 := bits.xor(bits.xor(product(y2, h2), z0), z1)
+            (a0, a1) := (product(b0, r0), product(b1, r1))
+            a2 := bits.xor(bits.xor(product(bits.xor(b0, b1), r2), a0), a1)
+            (u0, u1, u2) := (upper(a0), upper(a1), upper(a2))
+            (w0, w1, w2) := (z0, bits.xor(u0, z2), bits.xor(z1, u2))
+            // One place up, since the lowest bit stands on top.
+            v0 := bits.shl(w0, 1)
+            v1 := bits.or(bits.shl(w1, 1), bits.shr(w0, 63))
+            v2 := bits.or(bits.shl(w2, 1), bits.shr(w1, 63))
+            v3 := bits.or(bits.shl(u1, 1), bits.shr(w2, 63))
+            // Modulo x^128 + x^7 + x^2 + x + 1.
+            m1 := bits.xor(v1, under(v0))
+            y0 = bits.xor(bits.xor(v2, over(v0)), under(m1))
+            y1 = bits.xor(v3, over(m1))
+            at += 16
+        }
+        self.sum = [y0, y1]
+    }
+    // Of all that came.
+    pub finish := (&self) -> List(u8) {
+        mut out := List.repeat(u8(0), 16)
+        if self.big {
+            words.put(&mut out, 0, words.turned(self.sum[1]))
+            words.put(&mut out, 8, words.turned(self.sum[0]))
+        } else {
+            words.put(&mut out, 0, self.sum[0])
+            words.put(&mut out, 8, self.sum[1])
+        }
+        out
+    }
+}
+keyed := (high: u64, low: u64, big: bool) -> Sum {
+    (a, b) := (reversed(low), reversed(high))
+    Sum([low, high, bits.xor(low, high), a, b, bits.xor(a, b)], [0, 0], big)
+}
+over := (v: u64) -> u64 {
+    bits.xor(bits.xor(v, bits.shr(v, 1)), bits.xor(bits.shr(v, 2), bits.shr(v, 7)))
+}
+under := (v: u64) -> u64 {
+    bits.xor(bits.xor(bits.shl(v, 63), bits.shl(v, 62)), bits.shl(v, 57))
+}
+upper := (word: u64) -> u64 { bits.shr(reversed(word), 1) }
+// The bits in the other order.
+reversed := (word: u64) -> u64 {
+    a := swapped(word, 1, 0x5555_5555_5555_5555)
+    b := swapped(a, 2, 0x3333_3333_3333_3333)
+    words.turned(swapped(b, 4, 0x0F0F_0F0F_0F0F_0F0F))
+}
+swapped := (word: u64, by: int, low: u64) -> u64 {
+    bits.or(bits.and(bits.shr(word, by), low), bits.shl(bits.and(word, low), by))
+}
+// The low 64 bits of a product without carries. Every fourth bit is taken, so that the three
+// between hold what a sum carries.
+product := (x: u64, y: u64) -> u64 {
+    (x0, x1) := (bits.and(x, every), bits.and(x, every *% 2))
+    (x2, x3) := (bits.and(x, every *% 4), bits.and(x, every *% 8))
+    (y0, y1) := (bits.and(y, every), bits.and(y, every *% 2))
+    (y2, y3) := (bits.and(y, every *% 4), bits.and(y, every *% 8))
+    a := four(x0 *% y0, x1 *% y3, x2 *% y2, x3 *% y1)
+    b := four(x0 *% y1, x1 *% y0, x2 *% y3, x3 *% y2)
+    c := four(x0 *% y2, x1 *% y1, x2 *% y0, x3 *% y3)
+    d := four(x0 *% y3, x1 *% y2, x2 *% y1, x3 *% y0)
+    bits.or(
+        bits.or(bits.and(a, every), bits.and(b, every *% 2))
+        bits.or(bits.and(c, every *% 4), bits.and(d, every *% 8))
+    )
+}
+every: u64 = 0x1111_1111_1111_1111
+four := (a: u64, b: u64, c: u64, d: u64) -> u64 { bits.xor(bits.xor(a, b), bits.xor(c, d)) }

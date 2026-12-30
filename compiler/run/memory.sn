@@ -1,5 +1,6 @@
 use machine
 use machine.image
+use std.binary
 use std.lists
 use std.maps
 use step
@@ -9,7 +10,7 @@ use tree
 pub heap := 0x10000000000
 pub(run) stack := 0x20000000000
 // The address of a function or of a table is its label, with room for the entries of one.
-code := 0x40000000000
+pub(generate) code := 0x40000000000
 row := 64 * 1024
 
 // What nobody changes: the program itself, and the tables of its interfaces by their labels.
@@ -17,6 +18,10 @@ row := 64 * 1024
 pub Fixed := (code: &machine.Code, tables: &maps.Map(int, List(int)), unmade: &List(tree.Span)) {
     pub bytes := (&self, at: int, size: int) -> int {
         from := at - self.code.texts_at()
+        if from >= 0 and from + size <= self.code.texts.len() {
+            if size == 8 { return binary.read(&self.code.texts, from) }
+            if size == 1 { return int(self.code.texts[from]) }
+        }
         mut out := 0
         for i in 0..size {
             if from + i >= 0 and from + i < self.code.texts.len() {
@@ -56,9 +61,9 @@ reach := 0x10000000
 // `astray` is an address that was written to and is no place of the program, or 0: only a wrong
 // `raw` gets there. `words` counts those that were given out, and `asked` ends with the last one of
 // them that was written. `free` has the pieces of them that were given back, by their words and in
-// order, and no two of them touch. `marks` has where each label stood, when machine code left this,
-// and `given` its heap as it wrote it, behind `skipped` words. `moved` is how far the system had
-// moved that program: its addresses below the heap are off by this.
+// order, and no two of them touch. `marks` has how far behind `base` each label stood, when machine
+// code left this, and `given` its heap as it wrote it, behind `skipped` words. `moved` is how far
+// the system had moved that program: its addresses below the heap are off by this.
 pub Memory := (
     own: maps.Map(int, int)
     asked: List(int)
@@ -67,7 +72,8 @@ pub Memory := (
     words: int = 0
     astray: int = 0
     marks: List(int) = []
-    given: str = ""
+    base: int = 0
+    given: List(u8) = []
     skipped: int = 0
     moved: int = 0
     limit: int = 0
@@ -76,14 +82,16 @@ pub Memory := (
     pub new := (limit: int) -> Memory { Memory(maps.Map.new(), [], [], [], limit = limit) }
     // What a program wrote: the words that belong at `at`, so many of them, then its heap, and then
     // where the first ones stood.
-    pub of := (written: str, at: int, count: int, marks: List(int)) -> Memory {
+    pub of := (written: str, at: int, count: int, marks: List(int), base: int) -> Memory {
         mut out := Memory.new(0)
-        for i in 0..count { out.own.set!(at / step.word + i, read(&written, i)) }
+        bytes := written.bytes()
+        for i in 0..count { out.own.set!(at / step.word + i, read(&bytes, i)) }
         out.words = written.len() / step.word - count - 1
         out.marks = marks
-        out.given = written
+        out.base = base
         out.skipped = count
-        out.moved = read(&written, count + out.words) - at
+        out.moved = read(&bytes, count + out.words) - at
+        out.given = bytes
         out
     }
     // Where an address that the program wrote belongs.
@@ -91,7 +99,7 @@ pub Memory := (
     // The function that this is the address of.
     pub label := (&self, at: int) -> int {
         at >= code => label(at)
-        self.marks.find((mark) { mark == self.home(at) }) is {
+        self.marks.find((mark) { mark == self.home(at) - self.base }) is {
             Some(it) => it
             None => panic("no function stands at {at}")
         }
@@ -201,9 +209,15 @@ pub Memory := (
         }
     }
     pub bytes := (&self, fixed: &Fixed, at: int, count: int) -> List(u8) {
-        if self.given != "" and at >= heap and at < stack {
+        if self.given.len() > 0 and at >= heap and at < stack {
             from := at - heap + self.skipped * step.word
-            return self.given.slice(from, from + count).bytes()
+            return self.given.slice(from, from + count)
+        }
+        if at < machine.free {
+            from := at - fixed.code.texts_at()
+            if from >= 0 and from + count <= fixed.code.texts.len() {
+                return fixed.code.texts.slice(from, from + count)
+            }
         }
         mut out: List(u8) = []
         for i in 0..count { out.push!(u8.truncate(self.load(fixed, at + i, 1))) }
@@ -217,7 +231,7 @@ pub Memory := (
     // What was never written is 0, as the system gives it.
     whole := (&self, from: int) -> int {
         from >= stack / step.word => word_at(&self.pushed, from - stack / step.word)
-        from >= heap / step.word and self.given != "" =>
+        from >= heap / step.word and self.given.len() > 0 =>
             read(&self.given, self.skipped + from - heap / step.word)
         from >= heap / step.word => word_at(&self.asked, from - heap / step.word)
         self.own.get(from).or(0)
@@ -233,13 +247,7 @@ pub Memory := (
     }
 }
 // A word of what a program wrote, the lowest byte first.
-read := (from: &str, i: int) -> int {
-    mut word := 0
-    for back in 1..step.word + 1 {
-        word = bits.or(bits.shl(word, 8), int(from[(i + 1) * step.word - back]))
-    }
-    word
-}
+read := (from: &List(u8), i: int) -> int { binary.read(from, i * step.word) }
 word_at := (words: &List(int), at: int) -> int { at < words.len() => words[at], 0 }
 put := (words: &mut List(int), at: int, value: int) {
     while words.len() <= at { words.push!(0) }
@@ -277,7 +285,7 @@ test "what a program wrote is found where it belongs, however far it was moved" 
         str.from(&out)
     }
     at := machine.free + 80
-    m := Memory.of("{word(7)}{word(9)}{word(at + image.page)}", at, 1, [at - 16])
+    m := Memory.of("{word(7)}{word(9)}{word(at + image.page)}", at, 1, [64], at - 80)
     m.moved == image.page and m.words == 1
     m.home(at + image.page) == at and m.home(heap) == heap
     m.whole(at / step.word) == 7 and m.whole(heap / step.word) == 9

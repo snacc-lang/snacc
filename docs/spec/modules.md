@@ -30,7 +30,7 @@ What a file uses is not visible through it: whoever wants `Map` too says so. Fun
 Files may use each other in circles.
 
 ## Who sees what
-A definition is for its own file. `pub` in front of it shows it to every file of the package, and with names behind it only to these modules and all below them. The same goes for each method of a type.
+A definition is for its own file. `pub` in front of it shows it to every file of the package, and with names behind it only to these modules and all below them. The same goes for each method of a type. [`pub(raw)`](c.md#who-may) shows it to files that may use `raw`.
 
 ```parts
 pub parse := (text: &str) -> Shape { build(tokens(text)) }

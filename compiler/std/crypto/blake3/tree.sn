@@ -1,0 +1,210 @@
+pub(std.crypto.blake3)
+
+use std.crypto.secrets
+use std.crypto.words
+use std.lists
+
+// The tree of BLAKE3: chunks of 1024 bytes are the leaves, and each node above joins two.
+
+pub chunk := 1024
+block := 64
+// What a block is.
+pub begins: u32 = 1
+pub ends: u32 = 2
+pub parent: u32 = 4
+pub root: u32 = 8
+pub keyed: u32 = 16
+pub context: u32 = 32
+pub material: u32 = 64
+
+pub start: Array(u32, 8) = [
+    0x6A09_E667, 0xBB67_AE85, 0x3C6E_F372, 0xA54F_F53A
+    0x510E_527F, 0x9B05_688C, 0x1F83_D9AB, 0x5BE0_CD19
+]
+// Which word goes where, in each of the rounds.
+order: Array(Array(u8, 16), 7) = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8]
+    [3, 4, 10, 12, 13, 2, 7, 14, 6, 5, 9, 0, 11, 15, 8, 1]
+    [10, 7, 12, 9, 14, 3, 13, 15, 4, 0, 11, 2, 5, 8, 1, 6]
+    [12, 13, 9, 11, 15, 10, 14, 8, 7, 2, 5, 3, 0, 1, 6, 4]
+    [9, 14, 11, 5, 8, 12, 15, 1, 13, 3, 0, 10, 2, 6, 4, 7]
+    [11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13]
+]
+// The words of a block, from a list that has them all.
+pub read := (bytes: &List(u8), from: int) -> Array(u32, 16) {
+    mut out: Array(u32, 16) = Array.repeat(0)
+    for i in 0..8 {
+        word := words.little(bytes, from + i * 8)
+        out[i * 2] = u32.truncate(word)
+        out[i * 2 + 1] = u32.truncate(bits.shr(word, 32))
+    }
+    out
+}
+// A block that is not the end of anything known yet.
+pub Node := (above: Array(u32, 8), block: Array(u32, 16), count: u64, size: u32, flags: u32) {
+    // The 16 words that the root gives for this number of a block of output.
+    pub all := (&self, count: u64) -> Array(u32, 16) {
+        mut x: Array(Simd(u32, 4), 16) = spread(&self.above)
+        x[12] = Simd.splat(u32.truncate(count))
+        x[13] = Simd.splat(u32.truncate(bits.shr(count, 32)))
+        x[14] = Simd.splat(self.size)
+        x[15] = Simd.splat(self.flags)
+        mut m: Array(Simd(u32, 4), 16) = Array.repeat(Simd.splat(0))
+        for i in 0..16 { m[i] = Simd.splat(self.block[i]) }
+        rounds(&mut x, &m)
+        mut out: Array(u32, 16) = Array.repeat(0)
+        for i in 0..8 {
+            out[i] = bits.xor(x[i].lanes[0], x[i + 8].lanes[0])
+            out[i + 8] = bits.xor(x[i + 8].lanes[0], self.above[i])
+        }
+        out
+    }
+    pub value := (&self) -> Array(u32, 8) {
+        all := self.all(self.count)
+        mut out: Array(u32, 8) = Array.repeat(0)
+        for i in 0..8 { out[i] = all[i] }
+        out
+    }
+}
+pub joined := (
+    left: &Array(u32, 8)
+    right: &Array(u32, 8)
+    key: &Array(u32, 8)
+    flags: u32
+) -> Node {
+    mut block: Array(u32, 16) = Array.repeat(0)
+    for i in 0..8 { block[i] = left[i], block[i + 8] = right[i] }
+    Node(key, block, 0, 64, bits.or(flags, parent))
+}
+// `n` whole chunks at once, which follow each other.
+pub chunks(n: int) := (
+    bytes: &List(u8)
+    from: int
+    key: &Array(u32, 8)
+    count: u64
+    flags: u32
+) -> Array(Simd(u32, n), 8) {
+    mut value: Array(Simd(u32, n), 8) = Array.repeat(Simd.splat(0))
+    for i in 0..8 { value[i] = Simd.splat(key[i]) }
+    mut low: Array(u32, n) = Array.repeat(0)
+    mut high: Array(u32, n) = Array.repeat(0)
+    for i in 0..n {
+        low[i] = u32.truncate(count +% u64(i))
+        high[i] = u32.truncate(bits.shr(count +% u64(i), 32))
+    }
+    for at in 0..chunk / block {
+        mut m: Array(Simd(u32, n), 16) = Array.repeat(Simd.splat(0))
+        for i in 0..16 / n { turn(&mut m, i * n, bytes, from + at * block + i * n * 4) }
+        first := { at == 0 => begins, 0 }
+        last := { at == chunk / block - 1 => ends, 0 }
+        value = mixed(&value, &m, Simd(low), Simd(high), bits.or(flags, bits.or(first, last)))
+    }
+    value
+}
+// Row `i` of chunk `k` becomes lane `k` of row `i`: a shuffle for each time that `n` can be halved.
+turn(n: int) := (m: &mut Array(Simd(u32, n), 16), row: int, bytes: &List(u8), from: int) {
+    mut now: Array(Simd(u32, n), n) = Array.repeat(Simd.splat(0))
+    for k in 0..n { now[k] = words.lanes(bytes, from + k * chunk) }
+    mut left := n
+    while left > 1 {
+        old := now
+        for i in 0..n / 2 {
+            (one, two) := old[i].zip(old[i + n / 2])
+            now[2 * i] = one
+            now[2 * i + 1] = two
+        }
+        left = left / 2
+    }
+    for i in 0..n { m[row + i] = now[i] }
+}
+// The node over eight chunks.
+pub eighth := (all: &Array(Simd(u32, 8), 8), key: &Array(u32, 8), flags: u32) -> Array(u32, 8) {
+    mut begun: Array(Simd(u32, 4), 8) = Array.repeat(Simd.splat(0))
+    for i in 0..8 { begun[i] = Simd.splat(key[i]) }
+    none: Simd(u32, 4) = Simd.splat(0)
+    // The left halves are the even lanes, and the right ones the odd lanes.
+    mut m: Array(Simd(u32, 4), 16) = Array.repeat(none)
+    for i in 0..8 {
+        (left, right) := halves(all[i].extract(0), all[i].extract(4))
+        m[i] = left
+        m[i + 8] = right
+    }
+    mut value := mixed(&begun, &m, none, none, bits.or(flags, parent))
+    for _ in 0..2 {
+        for i in 0..8 {
+            (left, right) := halves(value[i], value[i])
+            m[i] = left
+            m[i + 8] = right
+        }
+        value = mixed(&begun, &m, none, none, bits.or(flags, parent))
+    }
+    mut out: Array(u32, 8) = Array.repeat(0)
+    for i in 0..8 { out[i] = value[i].lanes[0] }
+    out
+}
+halves := (a: Simd(u32, 4), b: Simd(u32, 4)) -> (Simd(u32, 4), Simd(u32, 4)) { a.unzip(b) }
+// Whole blocks of 64 bytes.
+mixed(n: int) := (
+    value: &Array(Simd(u32, n), 8)
+    m: &Array(Simd(u32, n), 16)
+    low: Simd(u32, n)
+    high: Simd(u32, n)
+    flags: u32
+) -> Array(Simd(u32, n), 8) {
+    mut x: Array(Simd(u32, n), 16) = Array.repeat(Simd.splat(0))
+    for i in 0..8 { x[i] = value[i] }
+    for i in 0..4 { x[i + 8] = Simd.splat(start[i]) }
+    x[12] = low
+    x[13] = high
+    x[14] = Simd.splat(64)
+    x[15] = Simd.splat(flags)
+    rounds(&mut x, m)
+    mut out: Array(Simd(u32, n), 8) = Array.repeat(Simd.splat(0))
+    for i in 0..8 { out[i] = x[i].xor(x[i + 8]) }
+    out
+}
+spread(n: int) := (above: &Array(u32, 8)) -> Array(Simd(u32, n), 16) {
+    mut x: Array(Simd(u32, n), 16) = Array.repeat(Simd.splat(0))
+    for i in 0..8 { x[i] = Simd.splat(above[i]) }
+    for i in 0..4 { x[i + 8] = Simd.splat(start[i]) }
+    x
+}
+rounds(n: int) := (x: &mut Array(Simd(u32, n), 16), m: &Array(Simd(u32, n), 16)) {
+    for round in 0..7 {
+        s := &order[round]
+        quarter(&mut x, 0, 4, 8, 12, m, int(s[0]), int(s[1]))
+        quarter(&mut x, 1, 5, 9, 13, m, int(s[2]), int(s[3]))
+        quarter(&mut x, 2, 6, 10, 14, m, int(s[4]), int(s[5]))
+        quarter(&mut x, 3, 7, 11, 15, m, int(s[6]), int(s[7]))
+        quarter(&mut x, 0, 5, 10, 15, m, int(s[8]), int(s[9]))
+        quarter(&mut x, 1, 6, 11, 12, m, int(s[10]), int(s[11]))
+        quarter(&mut x, 2, 7, 8, 13, m, int(s[12]), int(s[13]))
+        quarter(&mut x, 3, 4, 9, 14, m, int(s[14]), int(s[15]))
+    }
+}
+quarter(n: int) := (
+    x: &mut Array(Simd(u32, n), 16)
+    a: int
+    b: int
+    c: int
+    d: int
+    m: &Array(Simd(u32, n), 16)
+    first: int
+    second: int
+) {
+    one := x[a] +% x[b] +% m[first]
+    four := turned(x[d].xor(one), 16)
+    three := x[c] +% four
+    two := turned(x[b].xor(three), 12)
+    last := one +% two +% m[second]
+    x[a] = last
+    fourth := turned(four.xor(last), 8)
+    x[d] = fourth
+    third := three +% fourth
+    x[c] = third
+    x[b] = turned(two.xor(third), 7)
+}
+turned(n: int) := (row: Simd(u32, n), by: int) -> Simd(u32, n) {
+    row.shr(by).or(row.shl(32 - by))
+}

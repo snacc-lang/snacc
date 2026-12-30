@@ -2,19 +2,37 @@ use std.tasks.lock
 
 // Allocator: size classes with free lists, cut from one small arena and then from huge pages; above
 // `large`, mmap.
+small := 512
 large := 1024 * 1024
 huge := 2 * 1024 * 1024
+// Both hand on what is rare as the last thing they do, so that the rest has nothing to keep.
 @raw.Allocate
 alloc := (count: int) -> int {
+    count > small => alloc_large(count)
+    size := bits.and(count +% 15, -16)
+    list := free_lists() +% bits.shr(size, 1)
+    piece := raw.word(list)
+    piece == 0 => fresh(list, size)
+    raw.put(list, raw.word(piece))
+    piece
+}
+alloc_large := (count: int) -> int {
     count > large => map(count >= huge, count)
-    small := count <= 512
-    size := { small => bits.and(count + 15, -16), size_class(count) }
-    list := { small => free_lists() + bits.shr(size, 1), free_list(size) }
-    mut piece := raw.word(list)
-    if raw.threaded() { if piece == 0 { piece = refill(list) } }
-    if piece != 0 {
-        raw.put(list, raw.word(piece))
-        return piece
+    size := size_class(count)
+    list := free_list(size)
+    piece := raw.word(list)
+    piece == 0 => fresh(list, size)
+    raw.put(list, raw.word(piece))
+    piece
+}
+// A piece for a list that has none.
+fresh := (list: int, size: int) -> int {
+    if raw.threaded() {
+        piece := refill(list)
+        if piece != 0 {
+            raw.put(list, raw.word(piece))
+            return piece
+        }
     }
     mine := blocks.mine()
     if mine.at + size > mine.end {
@@ -29,13 +47,23 @@ alloc := (count: int) -> int {
 }
 @raw.Free
 free := (at: int, count: int) {
+    if count > small { free_large(at, count), return }
+    size := bits.and(count +% 15, -16)
+    push_piece(free_lists() +% bits.shr(size, 1), at, size)
+}
+free_large := (at: int, count: int) {
     if count > large { unmap(at, count), return }
-    list := {
-        count <= 512 => free_lists() + bits.shr(bits.and(count + 15, -16), 1)
-        free_list(size_class(count))
+    size := size_class(count)
+    push_piece(free_list(size), at, size)
+}
+push_piece := (list: int, at: int, size: int) {
+    first := raw.word(list)
+    if raw.threaded() {
+        held := { first == 0 => 0, raw.word(first +% 8) }
+        if held >= full { share_full(list, at, size), return }
+        raw.put(at +% 8, held +% size)
     }
-    if raw.threaded() { share_full(list, at, count) }
-    raw.put(at, raw.word(list))
+    raw.put(at, first)
     raw.put(list, at)
 }
 // Per thread and size: a free list and one full spare. More goes to a list for all threads, which
@@ -55,15 +83,14 @@ refill := (list: int) -> int {
     lock.give(shared_lock())
     got
 }
-share_full := (list: int, at: int, count: int) {
-    first := raw.word(list)
-    held := { first == 0 => 0, raw.word(first + 8) }
-    raw.put(at + 8, { held >= full => 0, held } + usable(count))
-    if held < full { return }
+// The list becomes the spare, and this piece the first of a new one.
+share_full := (list: int, at: int, size: int) {
     spare := slack(list)
     kept := raw.word(spare)
-    raw.put(spare, first)
-    raw.put(list, 0)
+    raw.put(spare, raw.word(list))
+    raw.put(at, 0)
+    raw.put(at + 8, size)
+    raw.put(list, at)
     if kept == 0 { return }
     to := shared(list)
     lock.take(shared_lock())
@@ -80,7 +107,7 @@ shared := (list: int) -> int { list - free_lists() + raw.address(&blocks.program
 shared_lock := () -> int { raw.address(&blocks.program().lists.lock) }
 size_class := (count: int) -> int {
     mut size := 1024
-    while size < count { size *= 2 }
+    while size < count { size *%= 2 }
     size
 }
 free_list := (size: int) -> int {
@@ -105,7 +132,7 @@ unmap := (at: int, count: int) { os.unmap(at, page_align(count)) }
 page_align := (count: int) -> int { bits.and(count + 4095, -4096) }
 // Usable size for a request.
 usable := (count: int) -> int {
-    count <= 512 => bits.and(count + 15, -16)
+    count <= small => bits.and(count +% 15, -16)
     count > large => page_align(count)
     size_class(count)
 }
@@ -127,20 +154,20 @@ reserve := (list: int, stride: int, more: int) {
     size := raw.word(list + 8)
     old := raw.word(list + 16)
     size + more <= old => return
-    // Use the slack.
-    asked := (size * 2 + more + 4) * stride
-    count := usable(asked) / stride
+    // Use the slack. Whatever fits into this fits below too.
+    room := usable((size * 2 + more + 4) * stride)
+    count := { stride == 8 => bits.shr(room, 3), room / stride }
     from := raw.word(list)
-    to := {
-        old * stride > large => realloc(from, old * stride, count * stride)
-        alloc(count * stride)
+    (held, wanted) := (old *% stride, count *% stride)
+    raw.put(list +% 16, count)
+    if held > large {
+        raw.put(list, realloc(from, held, wanted))
+        return
     }
-    if old * stride <= large {
-        transfer(from, to, size * stride)
-        if old > 0 { free(from, old * stride) }
-    }
+    to := alloc(wanted)
     raw.put(list, to)
-    raw.put(list + 16, count)
+    transfer(from, to, size *% stride)
+    if old > 0 { free(from, held) }
 }
 // Puts so many items behind those of a list that has room for them.
 extend := (list: int, stride: int, from: int, count: int) {
@@ -157,8 +184,8 @@ transfer := (from: int, to: int, size: int) {
     if size > 256 { raw.copy(from, to, size), return }
     mut left := size
     while left >= 8 {
-        left -= 8
-        raw.put(to + left, raw.word(from + left))
+        left = left -% 8
+        raw.put(to +% left, raw.word(from +% left))
     }
     left == 0 => return
     if size > 8 { raw.put(to, raw.word(from)), return }
@@ -166,6 +193,19 @@ transfer := (from: int, to: int, size: int) {
         left -= 1
         raw.write(to + left, raw.byte(from + left))
     }
+}
+// Puts the same word everywhere.
+fill := (to: int, word: int, size: int) {
+    mut at := 0
+    while at +% 32 <= size {
+        here := to +% at
+        raw.put(here, word)
+        raw.put(here +% 8, word)
+        raw.put(here +% 16, word)
+        raw.put(here +% 24, word)
+        at = at +% 32
+    }
+    while at < size { raw.put(to +% at, word), at = at +% 8 }
 }
 // Byte equality; reading 8 bytes before a string is safe.
 eq := (a: int, b: int, size: int) -> bool {

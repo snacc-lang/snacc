@@ -1,0 +1,223 @@
+pub(std.crypto.argon2)
+
+use std.crypto.blake2.state
+use std.crypto.secrets
+use std.crypto.words
+use std.lists
+use std.numbers
+use std.parallel
+use std.pointers
+
+// Argon2id, RFC 9106. The names are those of the RFC where it has some.
+
+// What a guess costs: `memory` in KiB, how often it is gone through, and how many lanes of it are
+// filled at the same time.
+pub Cost := (memory: int = 0x1_0000, passes: int = 3, lanes: int = 4) {
+    // None if RFC 9106 has it.
+    pub wrong := (&self) -> Option(str) {
+        self.lanes < 1 or self.lanes > 0xFF_FFFF => Some("argon2 has 1 to 2^24 - 1 lanes")
+        self.passes < 1 or self.passes > 0xFFFF_FFFF => Some("argon2 has 1 to 2^32 - 1 passes")
+        self.memory < 8 * self.lanes => Some("argon2 needs 8 KiB for each lane")
+        self.memory > 0xFFFF_FFFF => Some("argon2 has less than 2^32 KiB of memory")
+        None
+    }
+}
+pub of := (
+    password: &List(u8)
+    salt: &List(u8)
+    cost: &Cost
+    size: int
+    secret: List(u8)
+    associated: &List(u8)
+) -> secrets.Bytes {
+    hidden := secrets.Bytes(secret)
+    if cost.wrong() is Some(why) { panic(why) }
+    if salt.len() < 8 { panic("a salt for argon2 has at least 8 bytes, not {salt.len()}") }
+    if size < 4 { panic("argon2 gives at least 4 bytes, not {size}") }
+    mut sum := state.State.new(64, &[])
+    for n in [cost.lanes, size, cost.memory, cost.passes, 0x13, kind] { sum.push!(&low(n)) }
+    for part in [password, salt, &hidden.list, associated] {
+        sum.push!(&low(part.len()))
+        sum.push!(part)
+    }
+    mut first := secrets.Bytes(secrets.room(72))
+    first.list.extend!(&secrets.Bytes(sum.finish()).list)
+    sum.wipe!()
+    first.list.extend!(&List.repeat(u8(0), 8))
+    // With one lane nothing is divided, here and in `next`: the check for secrets refuses it, and
+    // cannot know that these numbers are public.
+    quarter := bits.shr(cost.memory, 2)
+    segment := { cost.lanes == 1 => quarter, quarter / cost.lanes }
+    // Every block is written before it is read.
+    memory := secrets.Bytes(secrets.room(4 * segment * cost.lanes * block))
+    all := Matrix(pointers.address(&memory.list), segment, cost.copy())
+    for lane in 0..cost.lanes {
+        for i in 0..2 {
+            set(&mut first.list, 64, i)
+            set(&mut first.list, 68, lane)
+            begun := long(&first.list, block)
+            raw.copy(pointers.address(&begun.list), all.at(lane, i), block)
+        }
+    }
+    mut lanes := List.repeat(0, cost.lanes)
+    for i in 0..cost.lanes { lanes[i] = i }
+    for pass in 0..cost.passes {
+        for slice in 0..4 {
+            if cost.lanes == 1 { all.fill(pass, 0, slice), continue }
+            _ = parallel.map(&lanes, (lane) { all.fill(pass, lane, slice), 0 })
+        }
+    }
+    mut last := secrets.Bytes(List.repeat(u8(0), block))
+    for lane in 0..cost.lanes {
+        from := all.at(lane, 4 * segment - 1)
+        for i in 0..block / 8 {
+            word := bits.xor(words.little(&last.list, i * 8), u64.truncate(raw.word(from + i * 8)))
+            words.put(&mut last.list, i * 8, word)
+        }
+    }
+    long(&last.list, size)
+}
+
+block := 1024
+kind := 2
+Words := Array(u64, 128)
+// Where the blocks stand, with four segments in each lane.
+Matrix := priv (begin: int, segment: int, cost: Cost) {
+    pub at := (&self, lane: int, column: int) -> int {
+        self.begin + (lane * 4 * self.segment + column) * block
+    }
+    // One segment. None of those that are filled at the same time reads another.
+    pub fill := (&self, pass: int, lane: int, slice: int) {
+        if pass == 0 and slice < 2 {
+            self.blind(lane, slice)
+        } else {
+            self.seen(pass, lane, slice)
+        }
+    }
+    // Which blocks it reads has nothing to do with the password.
+    blind := (&self, lane: int, slice: int) {
+        zero: Words = Array.repeat(0)
+        mut places: Words = Array.repeat(0)
+        mut count: Words = Array.repeat(0)
+        count[1] = u64(lane)
+        count[2] = u64(slice)
+        count[3] = u64(4 * self.segment * self.cost.lanes)
+        count[4] = u64(self.cost.passes)
+        count[5] = u64(kind)
+        // The first two of a lane are there.
+        begin := { slice == 0 => 2, 0 }
+        for i in begin..self.segment {
+            if i == begin or bits.and(i, 127) == 0 {
+                count[6] +%= 1
+                mut once: Words = Array.repeat(0)
+                mix(&zero, &count, &mut once, False)
+                mix(&zero, &once, &mut places, False)
+            }
+            self.next(0, lane, slice, i, places[bits.and(i, 127)])
+        }
+    }
+    // Which blocks it reads comes from those before, and so from the password.
+    seen := (&self, pass: int, lane: int, slice: int) {
+        for i in 0..self.segment {
+            column := slice * self.segment + i
+            before := { column == 0 => 4 * self.segment, column } - 1
+            self.next(pass, lane, slice, i, u64.truncate(raw.word(self.at(lane, before))))
+        }
+    }
+    // The block at `i` in the segment, from the one before it and one that `place` chooses.
+    next := (&self, pass: int, lane: int, slice: int, i: int, place: u64) {
+        width := 4 * self.segment
+        column := slice * self.segment + i
+        chosen := {
+            self.cost.lanes == 1 or (pass == 0 and slice == 0) => lane
+            int(bits.shr(place, 32)) % self.cost.lanes
+        }
+        // How many it may choose from: what is ready of its own lane, or whole segments.
+        ready := { pass == 0 => slice, 3 } * self.segment
+        count := { chosen == lane => ready + i - 1, i == 0 => ready - 1, ready }
+        low := bits.and(place, half)
+        near := bits.shr(u64(count) * bits.shr(low *% low, 32), 32)
+        begin := { pass == 0 or slice == 3 => 0, (slice + 1) * self.segment }
+        found := begin + count - 1 - int(near)
+        one: &Words = raw.point(self.at(lane, { column == 0 => width, column } - 1))
+        other: &Words = raw.point(self.at(chosen, { found >= width => found - width, found }))
+        out: &mut Words = raw.point(self.at(lane, column))
+        mix(one, other, out, pass > 0)
+    }
+}
+half: u64 = 0xFFFF_FFFF
+// G. With `over`, what stands in `out` is mixed in as well.
+mix := (one: &Words, other: &Words, out: &mut Words, over: bool) {
+    mut r: Words = raw.blank()
+    for i in 0..128 { r[i] = bits.xor(one[i], other[i]) }
+    mut z := r
+    for i in 0..8 { permute(&mut z, i * 16, 2) }
+    for i in 0..8 { permute(&mut z, i * 2, 16) }
+    if over {
+        for i in 0..128 { out[i] = bits.xor(out[i], bits.xor(r[i], z[i])) }
+    } else {
+        for i in 0..128 { out[i] = bits.xor(r[i], z[i]) }
+    }
+}
+// P, over eight pairs of words that stand `step` apart.
+permute := (z: &mut Words, at: int, step: int) {
+    mut v: Array(u64, 16) = raw.blank()
+    for i in 0..8 {
+        v[2 * i] = z[at + i * step]
+        v[2 * i + 1] = z[at + i * step + 1]
+    }
+    quarter(&mut v, 0, 4, 8, 12)
+    quarter(&mut v, 1, 5, 9, 13)
+    quarter(&mut v, 2, 6, 10, 14)
+    quarter(&mut v, 3, 7, 11, 15)
+    quarter(&mut v, 0, 5, 10, 15)
+    quarter(&mut v, 1, 6, 11, 12)
+    quarter(&mut v, 2, 7, 8, 13)
+    quarter(&mut v, 3, 4, 9, 14)
+    for i in 0..8 {
+        z[at + i * step] = v[2 * i]
+        z[at + i * step + 1] = v[2 * i + 1]
+    }
+}
+quarter := (v: &mut Array(u64, 16), a: int, b: int, c: int, d: int) {
+    first := sum(v[a], v[b])
+    fourth := numbers.rotate_right(bits.xor(v[d], first), 32)
+    third := sum(v[c], fourth)
+    second := numbers.rotate_right(bits.xor(v[b], third), 24)
+    last := sum(first, second)
+    under := numbers.rotate_right(bits.xor(fourth, last), 16)
+    end := sum(third, under)
+    v[a] = last
+    v[d] = under
+    v[c] = end
+    v[b] = numbers.rotate_right(bits.xor(second, end), 63)
+}
+sum := (a: u64, b: u64) -> u64 {
+    a +% b +% bits.shl(bits.and(a, half) *% bits.and(b, half), 1)
+}
+// H', of any size.
+long := (bytes: &List(u8), size: int) -> secrets.Bytes {
+    mut sum := state.State.new({ size < 64 => size, 64 }, &[])
+    sum.push!(&low(size))
+    sum.push!(bytes)
+    mut last := secrets.Bytes(sum.finish())
+    sum.wipe!()
+    if size <= 64 { return last }
+    mut out := secrets.Bytes(secrets.room(size))
+    while size - out.list.len() > 64 {
+        out.list.extend_slice!(&last.list, 0, 32)
+        left := size - out.list.len()
+        last = secrets.Bytes(state.of(&last.list, { left < 64 => left, 64 }))
+    }
+    out.list.extend!(&last.list)
+    out
+}
+low := (n: int) -> List(u8) {
+    if n > 0xFFFF_FFFF { panic("argon2 takes less than 2^32 bytes, not {n}") }
+    mut out := List.repeat(u8(0), 4)
+    set(&mut out, 0, n)
+    out
+}
+set := (bytes: &mut List(u8), at: int, n: int) {
+    for i in 0..4 { bytes[at + i] = u8.truncate(bits.shr(n, i * 8)) }
+}

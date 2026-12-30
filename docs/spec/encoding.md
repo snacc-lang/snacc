@@ -1,6 +1,17 @@
 # Bytes in other forms
 
-Checksums, compression, and bytes as text. For JSON see [json](json.md), for hashes [crypto](crypto.md).
+Integers in bytes, checksums, compression, and bytes as text. For JSON see [json](json.md), for hashes [crypto](crypto.md).
+
+## std.binary
+Integers in bytes, of any type of [integers](values.md#integers): the width is that of the type.
+
+| Function | Does |
+|---|---|
+| `read(&bytes, at)` | gives the integer that begins there |
+| `put(&mut bytes, at, value)` | puts one where others stood |
+| `push(&mut bytes, value)` | adds one at the end |
+
+The low byte comes first. With `binary.Big` as the last argument the high byte does, as in most protocols. A place where not all of its bytes are there panics.
 
 ## std.hex
 `hex.print(&bytes)` gives two hex digits for each byte, and `hex.parse(&text)` an `Option(List(u8))`.
@@ -21,7 +32,7 @@ Checksums, compression, and bytes as text. For JSON see [json](json.md), for has
 ## std.hash
 `hash.of(&x)` gives one `int` for any value that `==` can compare, the same for two that are equal: [equality](values.md#equality). It is for tables in memory, and another release may give another number. What is kept or sent takes one of the sums below.
 
-Sums that find accidents, not forgeries: for those there is [std.crypto](crypto.md). Each is a module of its own, and `of(&bytes)` gives the sum of a `List(u8)`.
+Sums that find accidents, not forgeries: for those there is [std.crypto](hashes.md). Each is a module of its own, and `of(&bytes)` gives the sum of a `List(u8)`.
 
 | Module | Is | Gives | Also |
 |---|---|---|---|
