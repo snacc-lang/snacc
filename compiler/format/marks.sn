@@ -1,0 +1,296 @@
+use format.spaces
+use lexer
+use sign
+use std.lists
+use std.sort
+use std.strings
+
+// A file as the layout sees it: words and signs without what separates them, each with the comments
+// about it.
+
+// A comment on a line of its own. `apart` when an empty line stands above it.
+Note := (text: str, apart: bool)
+// `gap` is what stands in front of it on the same line, and `width` how many characters it takes
+// itself. `starts` begins an item: a statement, a field, a value of a list. `lines` counts the ends
+// of lines above it. `named` is what an attribute is about, `under` when it stood below that.
+// `partner` is the other bracket.
+Mark := (
+    kind: sign.Sign
+    text: str
+    width: int
+    gap: str
+    starts: bool
+    lines: int
+    named: bool
+    under: bool
+    partner: int
+    above: List(Note)
+    beside: str
+) {
+    opens := (&self) -> bool { self.partner >= 0 and spaces.opens(self.kind) }
+    closes := (&self) -> bool { self.partner >= 0 and spaces.closes(self.kind) }
+    // Whether the comma in front of it has to stay at the end of a line, since this would go on
+    // with that line.
+    goes_on := (&self) -> bool { self.starts and self.kind.continues() }
+}
+off := "// format off"
+on := "// format on"
+
+// Where a bracket is open. `tag` while an attribute is written, and `big` when it defines a type.
+_Level := (opener: int, tag: bool = False, big: bool = False)
+_Reader := (
+    text: str
+    base: int
+    tokens: &List(lexer.Token)
+    at: int
+    from: int
+    all: List(Mark)
+    open: List(_Level)
+    notes: List(Note)
+    lines: int
+    starts: bool
+    under: bool
+    before: sign.Sign
+    last: sign.Sign
+) {
+    slice := (&self, from: int, to: int) -> str {
+        self.text.slice(from - self.base, to - self.base)
+    }
+    level := (&self) -> int { self.open.len() - 1 }
+
+    // The comments up to here. One that begins what stays as it is gives where it stands.
+    comments! := (&var self, to: int) -> int {
+        while self.from < to {
+            c := self.text[self.from - self.base]
+            if c == '\n' { self.lines += 1 }
+            if c != '/' { self.from += 1, continue }
+            var end := self.from
+            while end < to and self.text[end - self.base] != '\n' { end += 1 }
+            text := self.slice(self.from, end).trim()
+            if self.lines == 0 and self.all.len() > 0 {
+                last := self.all.len() - 1
+                self.all[last].beside = {
+                    self.all[last].beside == "" => text
+                    "{self.all[last].beside} {text}"
+                }
+            } else {
+                text == off => return self.from
+                self.notes.push!(Note(text, self.lines > 1))
+                self.lines = 0
+            }
+            self.from = end
+        }
+        -1
+    }
+    push! := (&var self, kind: sign.Sign, text: str) {
+        level := self.level()
+        gap := {
+            self.all.len() == 0 => ""
+            self.starts and not spaces.closes(kind) and not spaces.opens(self.last) => ", "
+            { spaces.apart(self.before, self.last, kind) => " ", "" }
+        }
+        first := not spaces.closes(kind) and (self.starts or spaces.opens(self.last))
+        // An attribute ends in front of a name that no dot leads to.
+        was := self.open[level].tag
+        named := was
+            and kind is sign.Small | sign.Big | sign.Early
+            and self.last is sign.Small | sign.Big | sign.Close
+        // Behind any other sign it is a value, such as `@T.fields`.
+        begins := kind == sign.Early
+            and (first or named or self.last == sign.Bar or (
+                self.last == sign.Becomes and self.open[level].big
+            ))
+        self.open[level].tag = begins
+            or (
+                was
+                    and not named
+                    and kind is sign.Small | sign.Big | sign.Dot | sign.Open | sign.Close
+            )
+        // Behind attributes the name of a type says it as well.
+        if first or (named and not self.open[level].big) { self.open[level].big = kind == sign.Big }
+        width := { text.has("\n") => text.split("\n")[0], text }.count_chars()
+        self.all.push!(Mark(
+            kind
+            text
+            width
+            gap
+            self.starts and not spaces.closes(kind)
+            self.lines
+            named
+            named and self.under
+            -1
+            replace(&var self.notes, [])
+            ""
+        ))
+        self.lines = 0
+        self.starts = False
+        self.under = False
+        self.before = self.last
+        self.last = kind
+        here := self.all.len() - 1
+        if spaces.opens(kind) { self.open.push!(_Level(here)) }
+        if spaces.closes(kind) and self.open.len() > 1 and self.open.pop!() is Some(one) {
+            self.all[here].partner = one.opener
+            self.all[one.opener].partner = here
+        }
+    }
+    // What stands between these two marks stays as it is, as one word.
+    keep! := (&var self, from: int) -> Result((), str) {
+        rest := self.slice(from, self.base + self.text.len())
+        size := rest.find(on) is { Some(at) => at + on.len(), None => rest.trim_end().len() }
+        ends := from + size
+        var deep := 0
+        while self.tokens[self.at].kind != sign.End and self.tokens[self.at].span.from < ends {
+            kind := self.tokens[self.at].kind
+            if spaces.opens(kind) { deep += 1 }
+            if spaces.closes(kind) { deep -= 1 }
+            deep < 0 => return Err("`{off}` and `{on}` must stand in the same brackets")
+            self.at += 1
+        }
+        deep != 0 => Err("`{off}` and `{on}` must stand in the same brackets")
+        self.starts = True
+        self.push!(sign.Unquote, self.slice(from, ends).trim_end())
+        self.starts = True
+        self.from = ends
+        Ok(())
+    }
+}
+
+// The tokens of a file from `first` on. Behind the last word stands an `End` with the comments that
+// are left.
+read := (text: &str, base: int, tokens: &List(lexer.Token), first: int) -> Result(List(Mark), str) {
+    var r := _Reader(
+        text
+        base
+        tokens
+        first
+        base
+        []
+        [_Level(-1)]
+        []
+        0
+        True
+        False
+        sign.End
+        sign.End
+    )
+    while True {
+        token := &r.tokens[r.at]
+        if token.kind is sign.Comma | sign.Line {
+            // Below an attribute stands what it is about.
+            level := r.level()
+            if token.kind == sign.Line and r.open[level].tag {
+                r.under = True
+            } else {
+                r.starts = True
+                r.open[level].tag = False
+                // What stands in front of a comma says nothing about a `-` behind it.
+                r.last = sign.Comma
+            }
+            // The text of a line is its end, which counts.
+            if token.kind == sign.Comma {
+                kept := r.comments!(token.span.from)
+                if kept >= 0 { r.keep!(kept)?, continue }
+                r.from = token.span.to
+            }
+            r.at += 1
+            continue
+        }
+        kept := r.comments!(token.span.from)
+        if kept >= 0 { r.keep!(kept)?, continue }
+        if token.kind == sign.End {
+            r.starts = True
+            r.push!(sign.End, "")
+            return Ok(replace(&var r.all, []))
+        }
+        // A string is one word, with the blocks in it.
+        end := { token.kind == sign.Str => _behind(tokens, r.at), r.at }
+        kind := { token.kind == sign.Str => sign.Unquote, _kind(tokens, r.at, r.last) }
+        word := r.slice(token.span.from, tokens[end].span.to)
+        r.from = tokens[end].span.to
+        r.at = end + 1
+        r.push!(kind, word)
+    }
+}
+// A reserved word behind a dot is a name, and so is one or an operator that is defined.
+_kind := (tokens: &List(lexer.Token), i: int, last: sign.Sign) -> sign.Sign {
+    kind := tokens[i].kind
+    next := tokens[i + 1].kind
+    (last == sign.Dot or next == sign.Becomes) and kind.is_word() => sign.Small
+    { next is sign.Becomes | sign.Colon and kind.is_operator() => sign.Small, kind }
+}
+// Where the string ends that begins here.
+_behind := (tokens: &List(lexer.Token), at: int) -> int {
+    var deep := 0
+    var i := at
+    while True {
+        tokens[i].kind is {
+            sign.Str => deep += 1
+            sign.Unquote => deep -= 1
+            _ => ()
+        }
+        deep == 0 => return i
+        i += 1
+    }
+}
+// The same with the modules in order that it uses, where they stand below each other.
+sorted := (all: &List(Mark)) -> List(Mark) {
+    var out: List(Mark) = []
+    var i := 0
+    while i < all.len() {
+        var uses: List((text: str, marks: List(Mark))) = []
+        var at := i
+        while at < all.len()
+                and all[at].kind == sign.Use
+                and all[at].starts
+                and all[at].above.len() == 0
+                and (uses.len() == 0 or all[at].lines == 1) {
+            var end := at + 1
+            while not all[end].starts { end += 1 }
+            uses.push!((
+                text = all.slice(at + 1, end).map((one) { one.text.copy() }).join("")
+                marks = all.slice(at, end)
+            ))
+            at = end
+        }
+        if uses.len() == 0 { out.push!(all[i].copy()), i += 1, continue }
+        // The empty lines above belong to the place.
+        lines := all[i].lines
+        uses.sort_on!((one) { one.text })
+        for (k, one) in uses.enumerate() {
+            from := out.len()
+            out.extend!(&one.marks)
+            out[from].lines = { k == 0 => lines, 1 }
+        }
+        i = at
+    }
+    out
+}
+// What the second file says that the first does not, if anything: other words, or others apart from
+// each other.
+differs := (one: &List(Mark), other: &List(Mark)) -> Option(str) {
+    for i in 0..one.len() {
+        i >= other.len() => return Some("it ends in front of `{one[i].text}`")
+        (a, b) := (&one[i], &other[i])
+        if a.kind != b.kind or a.text != b.text { return Some("`{b.text}` in place of `{a.text}`") }
+        if a.starts != b.starts and i > 0 and not one[i - 1].opens() {
+            return Some("`{a.text}` behind `{one[i - 1].text}`")
+        }
+    }
+    _said(one) == _said(other) => None
+    Some("another comment")
+}
+// How many letters stand in comments, wherever those went.
+_said := (all: &List(Mark)) -> int {
+    var out := 0
+    count := (text: &str) -> int {
+        var n := 0
+        for c in text.bytes() { if not c is ' ' | '/' { n += 1 } }
+        n
+    }
+    for one in all {
+        out += count(&one.beside)
+        for note in &one.above { out += count(&note.text) }
+    }
+    out
+}

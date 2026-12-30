@@ -49,7 +49,7 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `use.package` | a path into a package, of which others see only its `package.sn` |
 | `use.both` | a name is a package and a file |
 | `package.plain` | what `package.sn` says of a package is not written out |
-| `package.setting` | `package.Build` has no such setting, or its value is out of range |
+| `package.setting` | `package.Build` or `package.Format` has no such setting, or its value is out of range |
 | `package.unknown` | there is no package in that directory |
 | `package.absent` | a package from an address is not on this machine |
 | `package.missing` | a package uses one that the program does not name |

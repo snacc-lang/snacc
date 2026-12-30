@@ -19,7 +19,7 @@ _read := (words: List(str)) -> Result(Config, cli.Stop) { cli.parse(words, name 
 // In a program: `config: Config = cli.args(&sys)`.
 test "a command line" {
     _read(["ann", "bob", "-l", "--times", "2"]) == Ok(Config(["ann", "bob"], True, 2))
-    _read(["--help"]) is Err(cli.Shown(text)) and text.has("Greets people.")
+    _read(["--help"]) is Err(stop) and stop is cli.Shown(_) and stop.str().has("Greets people.")
     _read(["--laud"]) is Err(cli.Wrong(text)) and text.has("--loud")
 }
 test "from the environment" {

@@ -39,7 +39,7 @@ The path starts at the file that says it. `..` leads out of its directory, and n
 See [packages](packages.md): a directory with a `package.sn`, which says what others see and which other packages it uses.
 
 ## Conventions
-- `snacc format` has one layout and no options: 4 spaces for each bracket that is open, one space between words, at most one empty line, none behind a line. Where a line ends is up to whoever writes it. `--check` changes nothing, and says which files are not laid out so.
+- `snacc format` lays out every file: [format](format.md).
 - `snacc check` needs no `main`, so it goes through a library too.
 - It also says what is [unused](refusals.md) in a program that is right.
 - Names are whole words. The path gives the context, so `reader.Token`, not `reader.JsonToken`.

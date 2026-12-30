@@ -40,7 +40,7 @@ use std.strings
 
 main := (sys: System) -> Result((), io.Error) {
     temp := sys.fs.temp_dir("/tmp")?
-    dir := &temp.dir
+    dir := temp.dir()
     file := dir.open("log.txt", fs.New)?
     file.write(&"one\ntwo\n".bytes())?
     file.sync()?

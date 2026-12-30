@@ -19,6 +19,7 @@ The [tour](../tour.md) is the way in. How it is used from a shell is in [command
 | [references](references.md) | Moving, copying, `&`, `&var`, `Rc` |
 | [testing](testing.md) | `test`, asserts, what a failed one says |
 | [modules](modules.md) | Files, conventions, the shape of the standard library |
+| [format](format.md) | The layout, its settings, and what editors get |
 | [packages](packages.md) | What others see of a directory, and what a program consists of |
 | [library](library.md) | Every name that is there before you write anything |
 | [lists](lists.md) | What `std.lists` and `std.sort` add to a list |

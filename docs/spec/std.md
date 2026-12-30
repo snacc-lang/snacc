@@ -17,7 +17,7 @@ Adds functions to `str`. A place and a length are counted in bytes, except where
 | `words()`, `lines()` | `List(str)`, what stands between blanks, and between line ends |
 | `char(at: int)` | `Option(str)`, the character that starts there |
 | `rune(at: int)`, `str.from_rune(code: int)` | `Option(int)`, the number of the character that starts there; `Option(str)`, the character with that number |
-| `chars()` | `List(str)`, its characters; a byte that is not UTF-8 is one of its own |
+| `chars()`, `count_chars()` | `List(str)`, its characters, and how many; a byte that is not UTF-8 is one of its own |
 | `lower()`, `upper()` | `str` with the letters from A to Z as small ones, or large ones |
 | `trim()`, `trim_start()`, `trim_end()` | `str` without spaces, tabs and line ends around it, or on one side |
 | `pad_start(width: int, with: str = " ")`, `pad_end(width, with)` | `str` that is at least so many characters wide. A longer `with` is cut where it is wide enough, and an empty one panics when there is something to fill |
@@ -157,4 +157,4 @@ A type with several variants is a choice of commands, `Tool := Run(...) | NewFil
 | `print(n, base: int)`, `parse(src: &str, base: int)` | `str` and `Option(T)` with the digits of a base from 2 to 36 |
 
 ## std.package
-What `package.sn` is written with: `package.Dir`, `package.Git` and `package.Build`, see [packages](packages.md).
+What `package.sn` is written with: `package.Dir`, `package.Git`, `package.Build` and `package.Format`, see [packages](packages.md) and [format](format.md).

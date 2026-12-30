@@ -38,6 +38,7 @@ test "layout" {
 }
 test "characters" {
     "h\xC3\xA9".len() == 3
+    "h\xC3\xA9".count_chars() == 2
     "h\xC3\xA9".chars() == ["h", "\xC3\xA9"]
     "h\xC3\xA9".char(1) == Some("\xC3\xA9")
     "h\xC3\xA9".rune(1) == Some(0xE9)
