@@ -9,6 +9,7 @@ Programs use the `core` and `std` built into `snacc`. `--library DIR` takes them
 | `snacc new PATH` | create a package |
 | `snacc run PATH [ARGUMENT...]` | compile and run. What follows the path is for the program, without the first `--` |
 | `snacc eval EXPRESSION` | run an expression and print its value. The usual modules of `std` are there, and `--use MODULE` adds one. `sys` is the system |
+| `snacc nutshell` | run one expression after the other, with colors, completion and a history: [below](#nutshell) |
 | `snacc check PATH` | report errors, and what the [checks](spec/checks.md) find: `--list` has them all, `--only` picks some, `--fix` applies unambiguous suggestions, `--strict` fails on notes too, and `--target` checks for another system |
 | `snacc test PATH` | run tests. `--only NAME` filters, `--list` runs none, `--timeout TIME` limits each, `--repeat TIMES` finds those that fail by chance, `--coverage` says [what they ran](spec/testing.md#coverage) and `--lcov FILE` writes that for tools, `--slowest COUNT` shows where the time goes, and `--junit FILE` writes a report for CI |
 | `snacc build PATH` | compile. `--out FILE`, `--target TARGET`, `--level LEVEL`, `--tests` for the test binary, `--debug` with the lines, names and frames that `gdb`, `lldb` and `perf` read |
@@ -17,6 +18,20 @@ Programs use the `core` and `std` built into `snacc`. `--library DIR` takes them
 | `snacc explain CODE` | explain an error, a panic or a check, with an example. The beginning of a code lists all of them |
 
 `-w` or `--watch` on `run`, `check` and `test` runs the command again when a file of the package changes, and ends a program that still runs. For `run` it stands before the path, `snacc run --watch .`, since what follows the path is for the program. A change of a source always counts, and one of any other file once the command is done, since the program can have written it.
+
+## Nutshell
+```
+> xs := [3, 1, 2]
+> xs.sorted()
+[1, 2, 3]  List(int)
+> f := (n: int) -> int { xs[n] * 2 }
+> f(0)
+6  int
+```
+
+Each entry is a program of its own with `sys` in it, so a refusal or a panic ends only that one, and nothing that it changed stays. What names a value or changes one is worked out again in front of whatever comes later. What only shows a value runs once. So `text := fs.read_str(&sys.fs, "a.txt")?` reads the file each time, and `sys.fs.remove("a.txt")?` removes it once.
+
+A name that comes again takes the place of the first one, and all that uses it sees the new one. When the input is no terminal, it is run up to the first mistake.
 
 ## Packages
 See [packages](spec/packages.md) for `acorn.sn`.
@@ -73,6 +88,7 @@ The [editors](editors.md) use these. All take `--json`.
 
 | Command | |
 |---|---|
+| `snacc util bindings HEADER LIBRARY` | print the declarations of a C header for [`std.c`](spec/c.md#from-a-header) |
 | `snacc util completion SHELL` | generate shell completions |
 | `snacc util info` | version, system, CPU and paths, for a bug report |
 | `snacc util library DIR` | write `core` and `std` without their tests to a directory, for `--library DIR` |

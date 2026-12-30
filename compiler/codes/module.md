@@ -91,6 +91,14 @@ A function without a body does not say which library of C has it.
 ## `foreign.function.type`
 A function of C takes or gives something that C has not.
 
+## `foreign.variadic.type`
+C has no type for a value that stands for `...`, so it passes an `f32` as an `f64`, and a `bool` or
+a number of 1 or 2 bytes as an `i32`. The declaration says the type that goes there.
+
+## `foreign.variadic.value`
+`@c.Variadic` is read while a function is checked, so it stands there itself and not a second name
+of it.
+
 ## `foreign.callback.type`
 C cannot call a function of this type, or the function of C that takes one is a method. What C
 gives to a callback and gets back is a number, a `bool`, a `c.Pointer` or a record with one such

@@ -1,0 +1,430 @@
+use bindings.constants
+use bindings.header
+use bindings.tokens
+use bindings.words
+use std.lists
+use std.maps
+use std.strings
+
+// Declarations of C. Only what stands outside of functions is read: the body of one is passed over.
+
+pub Reader := (
+    tokens: List(tokens.Token)
+    macros: maps.Map(str, tokens.Macro)
+    files: List(str)
+    i: int = 0
+    header: header.Header = header.Header()
+    numbers: maps.Map(str, header.Number) = maps.Map.new()
+    busy: List(str) = []
+    // Those whose code stands in the header, which may be declared as well.
+    inlined: List(header.Left) = []
+    // What `#pragma pack` says, the last one on top.
+    packing: List(bool) = [False]
+    unnamed: int = 0
+) {
+    pub now := (&self) -> &tokens.Token { &self.tokens[self.i] }
+    pub eat! := (&mut self, text: &str) -> bool {
+        self.now().reads(text) => { self.i += 1, True }
+        False
+    }
+    need! := (&mut self, text: &str) -> Result((), str) {
+        self.eat!(text) => Ok(())
+        Err("expected `{text}`, found {self.found()}")
+    }
+    found := (&self) -> str {
+        self.now().kind == tokens.End => "the end"
+        "`{self.now().text}`"
+    }
+    // From an opening bracket to behind the one that closes it.
+    skip! := (&mut self) -> Result((), str) {
+        mut depth := 0
+        while self.now().kind != tokens.End {
+            one := self.now()
+            step := {
+                one.reads("(") or one.reads("[") or one.reads("\{") => 1
+                one.reads(")") or one.reads("]") or one.reads("\}") => -1
+                0
+            }
+            depth += step
+            self.i += 1
+            if depth == 0 { return Ok(()) }
+        }
+        Err("a bracket without its other one")
+    }
+    // To one of these signs outside of all brackets, or behind the declaration.
+    pass! := (&mut self, ends: &List(str)) -> Result((), str) {
+        while self.now().kind != tokens.End and not ends.any((one) { self.now().reads(one) }) {
+            if self.now().reads("(") or self.now().reads("[") or self.now().reads("\{") {
+                self.skip!()?
+            } else {
+                self.i += 1
+            }
+        }
+        Ok(())
+    }
+    // Whether a type begins there.
+    pub is_type := (&self, i: int) -> bool {
+        one := &self.tokens[i]
+        one.kind == tokens.Word
+            and (words.begins_type(&one.text) or self.header.aliases.has(&one.text))
+    }
+    leave! := (&mut self, at: tokens.Place, name: str, why: str) {
+        self.header.left.push!(header.Left(at, name, why))
+    }
+}
+
+pub read := (source: tokens.Source) -> Reader {
+    tokens.Source(files, all, macros) := source
+    mut r := Reader(all, macros, files.items().copy())
+    while r.now().kind != tokens.End {
+        from := r.i
+        if declaration(&mut r) is Err(why) {
+            r.i = from
+            at := r.now().at
+            _ = r.pass!(&[";", "\{"])
+            words := r.tokens.slice(from, r.i).take(8).map((one) { one.text })
+            r.leave!(at, words.join(" "), why)
+            if r.now().reads("\{") { _ = r.skip!() }
+            _ = r.eat!(";")
+        }
+    }
+    for one in replace(&mut r.inlined, []) {
+        if not r.header.functions.has(&one.name) { r.header.left.push!(one) }
+    }
+    r
+}
+
+declaration := (r: &mut Reader) -> Result((), str) {
+    if r.now().kind == tokens.Packing {
+        packs(r)
+        r.i += 1
+        return Ok(())
+    }
+    r.eat!(";") => Ok(())
+    r.now().text is "_Static_assert" | "static_assert" | "__asm__" | "asm" => r.pass!(&[";"])
+    given := specifiers(r)?
+    r.eat!(";") => Ok(())
+    while {
+        at := r.now().at
+        (name, type) := declarator(r, given.type.copy())?
+        name == "" => return Err("expected a name, found {r.found()}")
+        mut symbol := name
+        mut odd := given.odd
+        while {
+            if r.now().text is "__asm__" | "asm" | "__asm" {
+                r.i += 1
+                symbol = label(r)?
+                continue
+            }
+            before := r.i
+            odd = words.either(odd, attributes(r)?)
+            r.i == before => break
+        }
+        unnamed(r, &type, &name)
+        r.now().reads("\{") => {
+            r.skip!()?
+            r.inlined.push!(header.Left(at, name, "its code is in the header"))
+            return Ok(())
+        }
+        if given.is_typedef {
+            made := { odd == "" => type, header.Odd(odd) }
+            if not r.header.aliases.has(&name) {
+                r.header.aliases.set!(name, header.Typedef(made, at))
+            }
+        } else if not r.header.plain(&type) is header.Arrow(_, _, _) {
+            r.leave!(at, name, "a variable, and only functions are looked up in a library")
+        } else if given.is_static {
+            r.inlined.push!(header.Left(at, name, "no other file sees it"))
+        } else if not r.header.functions.has(&name) {
+            made := { odd == "" => type, header.Odd(odd) }
+            r.header.functions.set!(name, header.Function(name, symbol, made, at))
+        }
+        if r.eat!("=") { r.pass!(&[",", ";"])? }
+        not r.eat!(",") => break
+    }
+    r.need!(";")
+}
+// `pack(push, 1)`, `pack(pop)`, `pack(1)` and `pack()`.
+packs := (r: &mut Reader) {
+    text := r.now().text
+    now := text.bytes().any((c) { c.is_digit() })
+    if text.has("pop") {
+        if r.packing.len() > 1 { _ = r.packing.pop!() }
+    } else if text.has("push") {
+        r.packing.push!(now or r.packing[r.packing.len() - 1])
+    } else {
+        r.packing[r.packing.len() - 1] = now
+    }
+}
+// The name that the library has for it.
+label := (r: &mut Reader) -> Result(str, str) {
+    r.need!("(")?
+    mut out := ""
+    while r.now().kind == tokens.Text {
+        out = "{out}{r.now().text.trim("\"")}"
+        r.i += 1
+    }
+    r.need!(")")?
+    Ok(out)
+}
+// A record or an enum without a name is called after what it is the type of.
+unnamed := (r: &mut Reader, type: &header.Type, name: &str) {
+    mut at := type.copy()
+    while at is header.Address(to) | header.Row(to) { at = to.copy() }
+    header.Tagged(key) := at else => return
+    if r.header.structs.get(&key) is Some(one) and one.name == "" {
+        mut named := one.copy()
+        named.name = name.copy()
+        r.header.structs.set!(key, named)
+    } else if r.header.enums.get(&key) is Some(one) and one.name == "" {
+        mut named := one.copy()
+        named.name = name.copy()
+        r.header.enums.set!(key, named)
+    }
+}
+
+// All that stands in front of the names of a declaration.
+Given := (
+    type: header.Type = header.Void
+    is_typedef: bool = False
+    is_static: bool = False
+    odd: str = ""
+)
+specifiers := (r: &mut Reader) -> Result(Given, str) {
+    mut out := Given()
+    mut found := False
+    mut numbers: List(str) = []
+    while {
+        before := r.i
+        out.odd = words.either(out.odd, attributes(r)?)
+        r.i > before => continue
+        r.now().kind != tokens.Word => break
+        word := r.now().text
+        if word is "struct" | "union" | "enum" {
+            out.type = { word == "enum" => counted(r)?, record(r)? }
+            found = True
+            continue
+        }
+        if words.typeof.has(&word) {
+            r.i += 1
+            r.skip!()?
+            out.type = header.Odd("a `typeof`")
+            found = True
+            continue
+        }
+        is_free := not found and numbers.len() == 0
+        if word == "typedef" {
+            out.is_typedef = True
+        } else if word == "static" {
+            out.is_static = True
+        } else if words.numbers.has(&word) {
+            numbers.push!(word)
+        } else if words.odd(&word) is Some(why) {
+            out.type = header.Odd(why)
+            found = True
+        } else if word == "void" {
+            found = True
+        } else if is_free and r.header.aliases.has(&word) {
+            out.type = header.Alias(word)
+            found = True
+        } else if not words.ignored.has(&word) {
+            break
+        }
+        r.i += 1
+    }
+    if numbers.len() > 0 {
+        out.type = words.number(&numbers)
+    } else if not found {
+        return Err("unknown type {r.found()}")
+    }
+    Ok(out)
+}
+// Goes over what a compiler is told beside the type, and says what of it changes how a value goes
+// somewhere or stands in memory.
+attributes := (r: &mut Reader) -> Result(str, str) {
+    mut odd := ""
+    while {
+        doubled := r.now().reads("[") and r.tokens[r.i + 1].reads("[")
+        if not doubled {
+            not words.attributes.has(&r.now().text) => break
+            r.i += 1
+            not r.now().reads("(") => continue
+        }
+        from := r.i
+        r.skip!()?
+        for one in r.tokens.slice(from, r.i) {
+            odd = words.either(odd, words.changes(&one.text).or(""))
+        }
+    }
+    Ok(odd)
+}
+tag := (r: &mut Reader) -> str {
+    if r.now().kind == tokens.Word {
+        word := r.now().text
+        r.i += 1
+        return word
+    }
+    r.unnamed += 1
+    // No tag of C has a space in it.
+    "unnamed {r.unnamed}"
+}
+is_named := (key: &str) -> bool { not key.has(" ") }
+
+record := (r: &mut Reader) -> Result(header.Type, str) {
+    at := r.now().at
+    is_union := r.now().text == "union"
+    r.i += 1
+    before := attributes(r)?
+    key := tag(r)
+    mut out := header.Struct({ is_named(&key) => key, "" }, at, is_union)
+    out.odd = words.either(before, attributes(r)?)
+    if not r.eat!("\{") {
+        if not r.header.structs.has(&key) { r.header.structs.set!(key, out) }
+        return Ok(header.Tagged(key))
+    }
+    if is_union { out.odd = "it is a union" }
+    if r.packing[r.packing.len() - 1] { out.odd = "it is packed" }
+    while not r.eat!("\}") { fields(r, &mut out)? }
+    out.odd = words.either(out.odd, attributes(r)?)
+    if out.fields.len() == 0 { out.odd = words.either(out.odd, "it has no field") }
+    out.is_complete = True
+    r.header.structs.set!(key, out)
+    Ok(header.Tagged(key))
+}
+// One line of a record.
+fields := (r: &mut Reader, out: &mut header.Struct) -> Result((), str) {
+    r.eat!(";") => Ok(())
+    r.now().text == "_Static_assert" => r.pass!(&[";"])
+    given := specifiers(r)?
+    out.odd = words.either(out.odd, given.odd)
+    if r.eat!(";") {
+        out.odd = words.either(out.odd, "it has a record without a name")
+        return Ok(())
+    }
+    while {
+        if not r.now().reads(":") {
+            (name, type) := declarator(r, given.type.copy())?
+            unnamed(r, &type, &{ out.name == "" => name, "{out.name}_{name}" })
+            if type is header.Row(_) {
+                out.odd = words.either(out.odd, "`{name}` is an array")
+            }
+            out.fields.push!(header.Item(name, type))
+        }
+        if r.eat!(":") {
+            r.pass!(&[",", ";"])?
+            out.odd = words.either(out.odd, "it has bit fields")
+        }
+        out.odd = words.either(out.odd, attributes(r)?)
+        not r.eat!(",") => break
+    }
+    r.need!(";")
+}
+counted := (r: &mut Reader) -> Result(header.Type, str) {
+    at := r.now().at
+    r.i += 1
+    _ = attributes(r)?
+    key := tag(r)
+    mut out := header.Enum({ is_named(&key) => key, "" }, at)
+    if r.eat!(":") { _ = specifiers(r)? }
+    if not r.eat!("\{") {
+        if not r.header.enums.has(&key) { r.header.enums.set!(key, out) }
+        return Ok(header.Tagged(key))
+    }
+    mut next := Some(header.Number(0))
+    while not r.eat!("\}") {
+        r.now().kind != tokens.Word => return Err("expected a name, found {r.found()}")
+        name := r.now().text
+        r.i += 1
+        _ = attributes(r)?
+        if r.eat!("=") {
+            next = constants.number(r)
+            r.pass!(&[",", "\}"])?
+        }
+        if next is Some(it) {
+            r.numbers.set!(name, it)
+            out.members.push!((name, Some(it)))
+            next = Some(header.Number(it.value +% 1).as(it.is_wide, it.is_unsigned))
+        } else {
+            out.members.push!((name, None))
+        }
+        if not r.eat!(",") and not r.now().reads("\}") {
+            return Err("expected `,`, found {r.found()}")
+        }
+    }
+    _ = attributes(r)?
+    r.header.enums.set!(key, out)
+    Ok(header.Tagged(key))
+}
+
+// A type that stands for itself, as in a cast.
+pub whole_type := (r: &mut Reader) -> Result(header.Type, str) {
+    given := specifiers(r)?
+    (_, type) := declarator(r, given.type.copy())?
+    Ok(type)
+}
+// The name in the middle of its type, `(*name)(int)`. What stands behind it binds tighter than what
+// stands in front, so the brackets in the middle are read last.
+declarator := (r: &mut Reader, base: header.Type) -> Result((str, header.Type), str) {
+    mut type := base
+    while {
+        before := r.i
+        odd := attributes(r)?
+        if odd != "" { type = header.Odd(odd) }
+        if r.eat!("*") {
+            type = header.Address(type)
+        } else if r.now().kind == tokens.Word and words.ignored.has(&r.now().text) {
+            r.i += 1
+        } else if r.now().reads("^") {
+            return Err("a block of Objective-C")
+        }
+        r.i == before => break
+    }
+    if r.now().reads("(") and is_nested(r) {
+        open := r.i
+        r.skip!()?
+        around := suffixes(r, type)?
+        after := r.i
+        r.i = open + 1
+        got := declarator(r, around)?
+        r.need!(")")?
+        r.i = after
+        return Ok(got)
+    }
+    mut name := ""
+    if r.now().kind == tokens.Word and not words.attributes.has(&r.now().text) {
+        name = r.now().text
+        r.i += 1
+    }
+    Ok((name, suffixes(r, type)?))
+}
+// Whether the brackets are around a name and not around parameters.
+is_nested := (r: &Reader) -> bool {
+    next := &r.tokens[r.i + 1]
+    next.reads("*") or next.reads("(") or next.reads("^") => True
+    next.kind == tokens.Word and not r.is_type(r.i + 1)
+}
+suffixes := (r: &mut Reader, base: header.Type) -> Result(header.Type, str) {
+    if r.now().reads("[") {
+        r.skip!()?
+        return Ok(header.Row(suffixes(r, base)?))
+    }
+    not r.eat!("(") => Ok(base)
+    if r.now().reads("void") and r.tokens[r.i + 1].reads(")") { r.i += 1 }
+    mut takes: List(header.Item) = []
+    mut more := False
+    while not r.eat!(")") {
+        if r.eat!("...") {
+            more = True
+            r.need!(")")?
+            break
+        }
+        given := specifiers(r)?
+        (name, type) := declarator(r, given.type.copy())?
+        odd := words.either(given.odd, attributes(r)?)
+        takes.push!(header.Item(name, { odd == "" => type, header.Odd(odd) }))
+        if not r.eat!(",") and not r.now().reads(")") {
+            return Err("expected `,`, found {r.found()}")
+        }
+    }
+    Ok(header.Arrow(takes, suffixes(r, base)?, more))
+}

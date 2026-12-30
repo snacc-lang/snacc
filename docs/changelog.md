@@ -11,6 +11,7 @@ The first version.
 - Runs on and writes programs for `x86_64-linux` and `aarch64-linux`. CI runs the suite on real machines for `x86_64-windows`, `aarch64-macos` and, with Rosetta, `x86_64-macos`.
 - Short functions that call themselves are written out in themselves once, and answers that need no frame leave before there is one: recursion takes about two thirds of the time.
 - `sort!` of integers goes by their bytes, about ten times as fast on random ones, and memory that one size of piece gave back serves another.
+- `snacc nutshell` runs one expression after the other, on `std.terminal.line`, an editor for prompts.
 - Small fields share words: three `u8` take 4 bytes, and a variant without parts one.
 - The language is in [spec](spec/README.md), and the [tour](tour.md) is the short way in.
 - `std.compress` for gzip, zlib, deflate and Zstandard, with dictionaries and `compress.Packer` for many small texts, and `std.hash` with CRC-32, Adler-32, XXH64 and XXH3: [encoding](spec/encoding.md).
@@ -51,6 +52,8 @@ The first version.
 - `snacc check` finds much more than errors: checks in seven layers, each with a level that `acorn.sn` chooses, and most with a fix: [checks](spec/checks.md).
 - `std.log` writes log lines with fields, `std.urls` takes URLs apart, and `std.terminal` reads keys and draws on the whole screen.
 - `std.c` calls functions of C libraries, with callbacks and records by value: [C](spec/c.md).
+- `@c.Variadic` declares a function of C that takes any number of values, such as `printf`: [C](spec/c.md#any-number-of-values).
+- `snacc util bindings` writes the declarations for a C header: [C](spec/c.md#from-a-header).
 - A shift of lanes by a known number is one instruction.
 - `snacc format` keeps lines at 100 characters, or what `acorn.sn` says: [format](spec/format.md).
 - Editors get errors, completion, renames and hovers from `snacc lsp`: [editors](editors.md).

@@ -62,6 +62,23 @@ pub sorted := (all: List(i32)) -> List(i32) {
 - C has to call it on a thread of the program. On a thread that C made itself the program stops.
 - A panic ends the program as everywhere. Its trace ends at the callback.
 
+## Any number of values
+A function whose declaration in C ends in `...` is declared with the values that a call gives. `@c.Variadic` stands in front of the first that the header has no name for, and those behind it are of the same kind:
+
+```parts
+libc := c.library("c")
+
+@libc
+open: (path: c.Pointer(u8), flags: i32, @c.Variadic mode: u32) -> i32
+@libc.named("printf")
+print_total: (form: c.Pointer(u8), @c.Variadic count: i32, total: f64) -> i32
+```
+
+- Another set of values is another declaration, under a name of its own.
+- Without `@c.Variadic` the call is wrong on some systems and right on others: macOS on arm64 and Windows pass these values another way.
+- C widens what has no type in the header, so an `f32` is written `f64` there, and a `bool` or a number of 1 or 2 bytes `i32`. Anything else is refused.
+- Nothing compares the values with what a format such as `"%d"` says, so keep a declaration next to its format.
+
 ## Memory
 C takes most things by their address:
 
@@ -84,9 +101,42 @@ pub moved := (all: &List(Point)) -> List(Point) {
 | `c.Text.from(&text)` | a string with a 0 at its end, `None` when there is one inside |
 | `c.Pointer(T)` | the address of a `T`, with `at(i)`, `is_null()` and `c.Pointer.null()` |
 | `p.read()`, `p.write(&value)`, `c.read_str(p)` | what stands there. Nobody knows whether it still does, so only a file that may use `raw` can ask |
-| `c.Long.from(n)`, `n.int()` | a `long`, which has 32 bits on Windows and 64 elsewhere |
+| `c.Long.from(n)`, `n.int()`, `c.ULong.from(n)`, `n.u64()` | a `long` and an `unsigned long`, which have 32 bits on Windows and 64 elsewhere |
 
-A pointer does not keep what it leads to: the `c.Memory` or `c.Text` has to have a name that lasts until C is done with it. Arrays in a record, unions, bit fields, packed records and variadic functions such as `printf` are not supported. Some systems call those another way, so do not declare one.
+A pointer does not keep what it leads to: the `c.Memory` or `c.Text` has to have a name that lasts until C is done with it. Arrays in a record, unions, bit fields and packed records are not supported.
+
+## From a header
+`snacc util bindings` prints the declarations of a header once, for a file of the sources:
+
+```sh
+snacc util bindings --abi 1 /usr/include/zlib.h z > zlib/zlib.sn
+```
+
+```parts
+pub ZStream := (
+    next_in: c.Pointer(Bytef)
+    avail_in: UInt
+)
+pub z_ok: i32 = 0
+@libz.named("compressBound")
+pub compress_bound: (source_len: ULong) -> ULong
+```
+
+| In C | Here |
+|---|---|
+| a function | the same, by its name in small letters. One that ends in `...` stands there without those values |
+| a `typedef` | a second name. One of a function is written out where it is used |
+| a `struct` | a record. One that cannot be laid out, or whose fields the header hides, is a type of its own that only goes behind a `c.Pointer` |
+| an `enum` | a record with a number, and a constant for each member: C can give one that has no name |
+| `#define` with a number, a string or an expression of these | a constant |
+| `char`, `void *` | `u8`, `c.Pointer(u8)` |
+
+- **What is not translated stands at the end, with its line and the reason**: macros with parameters, variables, `va_list`, `long double`, functions whose code is in the header.
+- Only what the header itself says is printed, with the types of others that it needs. `--also easy.h` prints an included one too, and the end names those that have functions.
+- The preprocessor is that of a C compiler, `cc` or `--cc PROGRAM`, and what follows the library goes to it, as in `-I include`. Without one, give the output of `cc -E -dD` as `FILE.i`. Building a program needs neither.
+- The output is for the system where it was made. A type can differ elsewhere: `off_t` is a `long` on Linux and not on Windows.
+- Where C may be given no function at all, declare it once more in a file of your own, with a `c.Pointer(u8)` in that place, and hand over `c.Pointer.null()`. The library is there for such lines: `@zlib.libz.named("inflateBack")`.
+- `pub(acorn)` in the first line says who may use the file. Add the others: `pub(acorn, reader)`.
 
 ## Who may
 C can do whatever the process can. So only a file that begins with `pub(..)` calls it, in a [package](packages.md#rights) whose line says `raw = True`. It is not called while compiling.

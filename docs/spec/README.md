@@ -33,7 +33,7 @@ The [tour](../tour.md) is the way in. How it is used from a shell is in [command
 | [version](version.md) | Semantic versions and requirements on them |
 | [globs](globs.md) | Patterns over paths, and the rules of `.gitignore` |
 | [log](log.md) | Log lines with a level and fields |
-| [terminal](terminal.md) | Keys one by one, and the whole screen |
+| [terminal](terminal.md) | Keys one by one, prompts, and the whole screen |
 | [regex](regex.md) | Regular expressions in linear time |
 | [urls](urls.md) | URLs, their parts, and references to them |
 | [std](std.md) | What comes with the compiler and is asked for |

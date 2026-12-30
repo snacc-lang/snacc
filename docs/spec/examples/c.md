@@ -9,6 +9,7 @@ test "which library" {
     z := c.library("z", version = "1")
     z.named("adler32") == c.Library(z.file, "adler32")
 }
+test "how a value is passed" { c.Variadic != c.Fixed }
 test "memory and pointers" {
     mut memory: c.Memory(i32) = c.Memory.new(2)
     memory.set!(&i32(7), 1)
@@ -24,5 +25,7 @@ test "what C reads" {
     text := c.Text.from(&"hi")?
     not text.pointer().is_null()
     c.Long.from(-3).int() == -3
+    memory := c.Memory.from(&[c.ULong.from(7)])
+    memory.get().u64() == 7
 }
 ```

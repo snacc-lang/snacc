@@ -23,8 +23,10 @@ Has to be in it:
 | CI is green on all five systems on one commit | open |
 | No known bug that gives wrong results or lets something in | none known |
 | A borrow ends at its last use, and a method borrows only the fields it touches ([borrows](decisions/borrows.md)) | done |
-| C: variadic functions, bindings, `--guard` | open |
+| C: variadic functions and bindings for a header ([c](decisions/c.md)) | done |
+| C: `--guard` | open |
 | HTTP/1.1 and HTTP/2, client and server, with routes, forms, multipart, cookies and WebSocket | done |
+| `snacc nutshell`, a prompt that runs one expression after the other ([nutshell](decisions/nutshell.md)) | done |
 | Regular expressions, with the classes of Unicode | done |
 | `std.encoding` with JSON, hex, Base64, binary, TOML and CSV | done |
 | `Secret(T)` for passwords, tokens and keys | done |
