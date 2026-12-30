@@ -1,5 +1,6 @@
 use std._os
 use std._os_calls
+use std._os_confined
 use std._os_files
 use std._os_paths
 use std._os_wide
@@ -11,7 +12,7 @@ use std.strings
 // Child processes of Windows.
 
 // Spawn parameters. A program that stands in a file which is `kept` open needs nothing more here.
-Spawn := (args: List(str), around: int, streams: List(int), dir: Option(_os.Handle), memory: Option(int), kept: Option(int), without: List(str), env: List((name: str, value: str)))
+Spawn := (args: List(str), around: int, streams: List(int), dir: Option(_os.Handle), memory: Option(int), confined: bool, kept: Option(int), without: List(str), env: List((name: str, value: str)))
 
 // Whether two bytes are the same in the name of a variable.
 same := (a: int, b: int) -> bool { _small(a) == _small(b) }
@@ -70,17 +71,19 @@ _copied := (handle: int, passes: bool) -> Result(_os.Handle, io.Kind) {
     Ok(_os.Handle(room[0]))
 }
 // What ends the child when this process does, however that ends, and holds its memory to a limit. What the child starts is not in it.
-_job := (memory: &Option(int)) -> Result(_os.Handle, io.Kind) {
+_job := (memory: &Option(int), confined: bool) -> Result(_os.Handle, io.Kind) {
     job := _os_calls.ask(raw.imported("kernel32.dll", "CreateJobObjectW"))
     if job == 0 { return Err(_os_calls.last()) }
     held := _os.Handle(job)
-    _limit(job, 0x3000 + { memory is Some(_) => 0x100, 0 }, memory.or(0))?
+    // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, then either SILENT_BREAKAWAY_OK or ACTIVE_PROCESS, and PROCESS_MEMORY.
+    _limit(job, 0x2000 + { confined => 8, 0x1000 } + { memory is Some(_) => 0x100, 0 }, memory.or(0))?
     Ok(held)
 }
-// JOBOBJECT_EXTENDED_LIMIT_INFORMATION: the flags in its third word, and the memory of a process in its 15th.
+// JOBOBJECT_EXTENDED_LIMIT_INFORMATION: the flags in its third word, how many processes in its sixth, and the memory of a process in its 15th.
 _limit := (job: int, flags: int, memory: int) -> Result((), io.Kind) {
     var room: Array(int, 18) = Array.repeat(0)
     room[2] = flags
+    room[5] = 1
     room[14] = memory
     _os_calls.check(_os_calls.ask(raw.imported("kernel32.dll", "SetInformationJobObject"), job, 9, raw.address(&room), 144))
 }
@@ -122,15 +125,24 @@ spawn := (path: &str, with: &Spawn) -> Result(int, io.Kind) {
     for i in 0..3 { start[10 + i] = streams[i] }
     start[13] = _pointers.address(&attributes)
     made: Array(int, 3) = [0, 0, 0]
-    job := _job(&with.memory)?
-    // CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT and EXTENDED_STARTUPINFO_PRESENT.
-    _os_calls.check(_os_calls.ask(
-        raw.imported("kernel32.dll", "CreateProcessW"), _pointers.address(&name), _pointers.address(&line), 0, 0, 1, 0x80404
-        _pointers.address(&variables), { dir.len() > 0 => _pointers.address(&dir), 0 }, raw.address(&start), raw.address(&made)
-    ))?
+    job := _job(&with.memory, with.confined)?
+    tokens := { with.confined => Some(_os_confined.tokens()?), None }
+    place_at := { dir.len() > 0 => _pointers.address(&dir), 0 }
+    // CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT and EXTENDED_STARTUPINFO_PRESENT. A confined one has DETACHED_PROCESS too, since it may not ask for a console.
+    _os_calls.check(&tokens is {
+        Some(one) => _os_calls.ask(
+            raw.imported("advapi32.dll", "CreateProcessAsUserW"), one.token.number, _pointers.address(&name), _pointers.address(&line), 0, 0, 1, 0x8040C
+            _pointers.address(&variables), place_at, raw.address(&start), raw.address(&made)
+        )
+        None => _os_calls.ask(
+            raw.imported("kernel32.dll", "CreateProcessW"), _pointers.address(&name), _pointers.address(&line), 0, 0, 1, 0x80404
+            _pointers.address(&variables), place_at, raw.address(&start), raw.address(&made)
+        )
+    })?
     (process, thread) := (_os.Handle(made[0]), _os.Handle(made[1]))
-    // Nothing of it runs before it is in the job.
-    if _os_calls.check(_os_calls.ask(raw.imported("kernel32.dll", "AssignProcessToJobObject"), job.number, process.number)) is Err(why) {
+    // Nothing of it runs before it is in the job, and before its first thread has the token that it begins with.
+    begins := &tokens is { Some(one) => _os_calls.ask(raw.imported("advapi32.dll", "SetThreadToken"), raw.address(&made) + 8, one.first.number), None => 1 }
+    if _os_calls.check({ _os_calls.done(begins) => _os_calls.ask(raw.imported("kernel32.dll", "AssignProcessToJobObject"), job.number, process.number), 0 }) is Err(why) {
         _end(process.number, 1)
         return Err(why)
     }
