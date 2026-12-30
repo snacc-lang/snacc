@@ -23,7 +23,7 @@ snacc run hello  # compiles it and runs it
 
 `new` gives you a `hello/main.sn` with a test in it. `snacc test hello` runs that, `snacc build hello` leaves an executable in `hello/hello`, and `snacc --help` has the rest. If it refuses your program it says where, why, and often what to write instead.
 
-There's a Windows target too (`--target x86_64-windows`), but it has only ever run under wine, so expect surprises there.
+There are Windows and macOS targets too (`--target x86_64-windows`, `--target x86_64-macos`), but they have only ever run under wine and Darling, so expect surprises there.
 
 It's one file. The standard library is in there too (as source), so there's nothing else to install.
 
@@ -33,7 +33,7 @@ It's one file. The standard library is in there too (as source), so there's noth
 
 New here? Start with the [tour](docs/tour.md), it takes you from nothing to modules and tests. The spec is in [`docs/spec`](docs/spec/README.md). It's short, start with [philosophy](docs/spec/philosophy.md). [library](docs/spec/library.md) lists everything that is there before you write anything, [std](docs/spec/std.md) what you can ask for. Every command is in [commands](docs/commands.md). There are bigger programs in `bench/`, and the compiler itself is in `compiler/`.
 
-It's young. The language still changes, and there's no macOS yet.
+It's young. The language still changes, and there's no native Apple silicon build yet.
 
 ## License
 

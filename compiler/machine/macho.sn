@@ -1,0 +1,151 @@
+use machine
+use machine.image
+use std.lists
+use std.sha256
+
+// The file of a program for macOS on x86-64, as `mach-o/loader.h` writes it down. It stands at fixed addresses, which that processor still allows. The memory of the
+// program is a segment that comes from the file, and at its end `dyld` puts the addresses of what is asked of the system.
+
+base := 0x400000
+// Room behind the commands lets `codesign` add its own.
+head := 896
+_library := "/usr/lib/libSystem.B.dylib"
+_linker := "/usr/lib/dyld"
+// Without undefined symbols, for `dyld`, and each symbol is looked for in its own library.
+_flags := 0x85
+// 11.0, in the bytes of a version.
+_oldest := 0xB0000
+_segment := 72
+_section := 80
+// Where each command stands, which are written in this order.
+_text := 32 + _segment
+_memory := _text + _segment + _section
+_links := _memory + _segment + _section
+_bound := _links + _segment
+_symbols := _bound + 48
+_dynamic := _symbols + 24
+_starts := _dynamic + 80
+_named := _starts + 24
+_built := _named + 24
+_loader := _built + 24
+_loaded := _loader + 32
+_end := _loaded + 56
+_commands := 12
+
+header := (out: &var List(u8)) {
+    // x86-64, all of its processors, a program.
+    _words(out, 4, [0xFEEDFACF, 0x1000007, 3, 2, _commands, _end - 32, _flags, 0])
+    _segmented(out, "__PAGEZERO", 0, base, 0, 0)
+    _segmented(out, "__TEXT", base, 0, 5, 1)
+    // Instructions and nothing else, as far as tools want to know.
+    _sectioned(out, "__text", "__TEXT", base + head, head, 0x80000400)
+    _segmented(out, "__DATA", machine.free, 0, 3, 1)
+    _sectioned(out, "__data", "__DATA", machine.free, 0, 0)
+    _segmented(out, "__LINKEDIT", 0, 0, 1, 0)
+    // LC_DYLD_INFO_ONLY, LC_SYMTAB, LC_DYSYMTAB, LC_MAIN and LC_UUID. What they say comes when the program stands.
+    for (what, size) in [(0x80000022, 48), (2, 24), (11, 80), (0x80000028, 24), (27, 24)] { _words(out, 4, [what, size]), _zeros(out, size - 8) }
+    // LC_BUILD_VERSION: macOS, and no tools.
+    _words(out, 4, [50, 24, 1, _oldest, _oldest, 0])
+    // LC_LOAD_DYLINKER.
+    _words(out, 4, [14, 32, 12])
+    _name(out, _linker, 20)
+    // LC_LOAD_DYLIB: no time, and any version.
+    _words(out, 4, [12, 56, 24, 2, 0x10000, 0x10000])
+    _name(out, _library, 32)
+    _zeros(out, head - out.len())
+}
+_words := (out: &var List(u8), size: int, all: List(int)) { for one in all { image.little(out, one, size) } }
+_zeros := (out: &var List(u8), count: int) { for _ in 0..count { out.push!(0) } }
+_name := (out: &var List(u8), name: str, size: int) {
+    for c in name { out.push!(c) }
+    _zeros(out, size - name.len())
+}
+// LC_SEGMENT_64. What may be done there is what is done.
+_segmented := (out: &var List(u8), name: str, at: int, size: int, may: int, sections: int) {
+    _words(out, 4, [25, _segment + sections * _section])
+    _name(out, name, 16)
+    _words(out, 8, [at, size, 0, 0])
+    _words(out, 4, [may, may, sections, 0])
+}
+// Its size comes later.
+_sectioned := (out: &var List(u8), name: str, segment: str, at: int, from: int, flags: int) {
+    _name(out, name, 16)
+    _name(out, segment, 16)
+    _words(out, 8, [at, 0])
+    _words(out, 4, [from, 0, 0, 0, flags, 0, 0, 0])
+}
+enter := (out: &var List(u8), at: int) { image.patch(out, _starts + 8, at - base, 8) }
+_paged := (size: int) -> int { bits.and(size + image.page - 1, -image.page) }
+settle := (out: &var List(u8)) {
+    size := _paged(out.len())
+    for at in [32, 48] { image.patch(out, _text + at, size, 8) }
+    image.patch(out, _text + _segment + 40, out.len() - head, 8)
+}
+
+// A word at the end of the memory for each function of the system.
+imports := (code: &var machine.Code) {
+    for one in code.imports.copy() {
+        if one.library != _library { panic("no program for macOS asks {one.library}") }
+        code.marks[one.label] = code.room!(1) - code.base
+    }
+}
+// The memory and what `dyld` reads come behind the program.
+close := (code: &var machine.Code) {
+    out := &var code.image
+    size := code.space - machine.free
+    from := _paged(out.len())
+    _zeros(out, from - out.len() + _paged(size))
+    for (at, value) in [(32, _paged(size)), (40, from), (48, _paged(size))] { image.patch(out, _memory + at, value, 8) }
+    image.patch(out, _memory + _segment + 40, _paged(size), 8)
+    image.patch(out, _memory + _segment + 48, from, 4)
+
+    start := out.len()
+    // The first library, a pointer, and in the third segment from the first word on. Each takes one and goes to the next.
+    first := size - code.imports.len() * 8
+    _words(out, 1, [0x11, 0x51, 0x72])
+    _varied(out, first)
+    for one in &code.imports {
+        _words(out, 1, [0x40, '_'])
+        _name(out, one.name.copy(), one.name.len() + 1)
+        out.push!(0x90)
+    }
+    out.push!(0)
+    while out.len() % 8 != 0 { out.push!(0) }
+    bound := out.len() - start
+    symbols := out.len()
+    var names := 1
+    for one in &code.imports {
+        // N_UNDF and N_EXT, from the first library.
+        _words(out, 4, [names])
+        _words(out, 2, [1, 0x100])
+        _words(out, 8, [0])
+        names += one.name.len() + 2
+    }
+    strings := out.len()
+    out.push!(0)
+    for one in &code.imports { out.push!('_'), _name(out, one.name.copy(), one.name.len() + 1) }
+    count := code.imports.len()
+    for (at, value) in [(16, start), (20, bound)] { image.patch(out, _bound + at, value, 4) }
+    for (i, value) in [symbols, count, strings, names].enumerate() { image.patch(out, _symbols + 8 + i * 4, value, 4) }
+    // No local ones and none for others, so all are asked for.
+    image.patch(out, _dynamic + 28, count, 4)
+    held := out.len() - start
+    for (at, value) in [(24, machine.free + _paged(size)), (32, _paged(held)), (40, start), (48, held)] { image.patch(out, _links + at, value, 8) }
+    // The same program has the same name.
+    sum := sha256.of(out)
+    for i in 0..16 { out[_named + 8 + i] = sum.bytes[i] }
+}
+// ULEB128: seven bits in each byte, and the highest says that more come.
+_varied := (out: &var List(u8), value: int) {
+    var left := value
+    while left > 127 { out.push!(u8(left % 128 + 128)), left /= 128 }
+    out.push!(u8(left))
+}
+test "the commands stand where they are looked for" {
+    var out: List(u8) = []
+    header(&var out)
+    out.len() == head and _end + 32 <= head
+    word := (at: int) -> int { int(out[at]) + int(out[at + 1]) * 256 + int(out[at + 3]) * 0x1000000 }
+    word(_text) == 25 and word(_memory) == 25 and word(_links) == 25 and word(_symbols) == 2 and word(_dynamic) == 11 and word(_named) == 27 and word(_built) == 50
+    word(_loader) == 14 and word(_loaded) == 12 and out[_end] == 0
+}

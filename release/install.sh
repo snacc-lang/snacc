@@ -9,9 +9,11 @@ dir=${SNACC_DIR:-$HOME/.local/bin}
 from=${SNACC_FROM:-https://github.com/snacc-lang/snacc/releases/download/v$version}
 
 fail() { echo "install: $1" >&2; exit 1; }
-for tool in curl sha256sum; do command -v "$tool" > /dev/null || fail "needs $tool"; done
+command -v curl > /dev/null || fail "needs curl"
+# macOS has only the second one.
+if command -v sha256sum > /dev/null; then sum=sha256sum; elif command -v shasum > /dev/null; then sum="shasum -a 256"; else fail "needs sha256sum or shasum"; fi
 
-case $(uname -s) in Linux) system=linux ;; *) fail "there is no snacc for $(uname -s) yet" ;; esac
+case $(uname -s) in Linux) system=linux ;; Darwin) system=macos ;; *) fail "there is no snacc for $(uname -s) yet" ;; esac
 case $(uname -m) in x86_64 | amd64) cpu=x86_64 ;; aarch64 | arm64) cpu=aarch64 ;; *) fail "there is no snacc for $(uname -m) yet" ;; esac
 name=snacc-$version-$cpu-$system
 
@@ -20,7 +22,7 @@ trap 'rm -r "$work"' EXIT
 curl -fsSL "$from/$name" -o "$work/$name" || fail "cannot fetch $from/$name"
 curl -fsSL "$from/SHA256SUMS" -o "$work/SHA256SUMS" || fail "cannot fetch $from/SHA256SUMS"
 grep "  $name\$" "$work/SHA256SUMS" > "$work/sum" || fail "SHA256SUMS does not list $name"
-(cd "$work" && sha256sum -c sum > /dev/null 2>&1) || fail "$name does not have the hash in SHA256SUMS"
+(cd "$work" && $sum -c sum > /dev/null 2>&1) || fail "$name does not have the hash in SHA256SUMS"
 
 mkdir -p "$dir"
 chmod 755 "$work/$name"

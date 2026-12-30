@@ -25,7 +25,7 @@ main := (sys: System) -> Result((), io.Error) {
     cat.close_stdin!()
     sys.stdout.print("{cat.wait!()?}\n")
     // One out of memory, as a compiler would run what it made.
-    held := sys.process.from_bytes("held", &sys.fs.read("/bin/true")?)?
+    held := sys.process.from_bytes("held", &"#!/bin/sh\nexit 0\n".bytes())?
     sys.stdout.print("{held.run(&[])?}\n")
     sys.stdout.print("{sys.env.get("PATH") is Some(_)} {sys.env.names().has("PATH")}\n")
     Ok(())
