@@ -31,6 +31,9 @@ main := (sys: System) -> Result((), io.Error) {
     sys.stdout.print("{child.poll!()?}")
     child.signal(process.Terminate)?
     sys.stdout.print("{child.wait!()?.code}")
+    // The bytes of one that writes much, without a copy as text.
+    mut much := sh.start(&["-c", "echo many"])?
+    sys.stdout.print("{much.status!()?}, {much.output()?.len()}")
     // One that is talked to.
     mut cat := sys.process.program("cat")?.stream(&[])?
     cat.write(&"line".bytes())?
@@ -57,6 +60,7 @@ main := (sys: System) -> Result((), io.Error) {
 this True
 None
 143
+0, 5
 line
 0
 True

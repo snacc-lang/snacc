@@ -42,6 +42,8 @@ Nothing watches the clock by itself. A child that runs past its `timeout` is end
 | On a `Child` | Gives |
 |---|---|
 | `wait!()` | `Result(Captured, io.Error)`, when it has ended |
+| `status!()` | `Result(int, io.Error)`, only the exit code, when it has ended |
+| `output()` | `Result(List(u8), io.Error)`, what it wrote to its stdout so far, as bytes |
 | `poll!()` | `Result(Option(int), io.Error)`, the exit code, or `None` while it runs |
 | `signal(which)` | `Result((), io.Error)`, with `Terminate`, which asks it to end, `Kill`, which does not ask, `Hangup`, `Interrupt`, `Quit`, `User1` or `User2`. One that has ended hears nothing, and that is no error. On Windows `Terminate` and `Kill` both end it at once, and the others are `io.Unsupported` |
 
