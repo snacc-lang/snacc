@@ -114,16 +114,7 @@ After a mistake the compiler goes on: with the next file when it cannot read one
 | `borrow.behind` | a reference would go behind a `&mut` or into an `any` |
 | `borrow.inside` | a `&mut` would be a part, an item or a `T` |
 
-`snacc check` also says what is unused, once nothing is wrong, and then ends with 1 too. `run`, `build` and `test` never speak of it, so a half-written program runs.
-
-| Code | Said because |
-|---|---|
-| `unused.name` | nothing reads a parameter or a local name, which may still get new values, or nothing uses what is not `pub` for others |
-| `unused.mut` | a `mut` never changes |
-| `unused.return` | `if c { return v }` as a line of a function is the arm `c => v` |
-| `unused.use` | nothing in the file needs what a `use` brings |
-
-A local name or a parameter that starts with `_` is left alone. A parameter only counts where nobody else decides on it: not in a function without a name, in one that is handed on as a value, or in a method with the name of one that an interface asks for.
+What `snacc check` says of a program that is right stands in [checks](checks.md).
 
 A running program can panic. It never carries on with a wrong answer.
 

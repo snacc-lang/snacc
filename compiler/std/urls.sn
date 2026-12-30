@@ -1,0 +1,356 @@
+use std.hex
+use std.lists
+use std.strings
+use std.urls.escapes
+use std.urls.hosts
+
+// URLs and references to them, RFC 3986. What the grammar does not have is an error.
+
+pub Problem := BadScheme | BadHost | BadPort | BadEscape | BadByte(u8) {
+    pub str := (&self) -> str {
+        self is {
+            BadScheme => "a scheme is a letter, and then letters, digits, +, - and ."
+            BadHost => "this is no host"
+            BadPort => "a port is a number up to 65535"
+            BadEscape => "% needs two hex digits"
+            BadByte(c) => {
+                c > ' ' and c < 0x7F => "{str.from(&[c])} has to be escaped here"
+                "the byte {hex.print(&[c])} has to be escaped"
+            }
+        }
+    }
+}
+pub escape := escapes.escape
+pub unescape := escapes.unescape
+// `at` is the byte in the text where it goes wrong.
+pub Error := (at: int, problem: Problem) {
+    pub str := (&self) -> str { "{self.at}: {self.problem}" }
+}
+Authority := (user: Option(str), host: str, port: Option(str))
+Parts := (
+    scheme: str
+    authority: Option(Authority)
+    path: str
+    query: Option(str)
+    fragment: Option(str)
+)
+// Holds its parts as they were written.
+pub Url := priv (raw: Parts) {
+    // Lower case, and empty for a reference such as `../a`.
+    pub scheme := (&self) -> str { self.raw.scheme.lower() }
+    // What stands before the `@`, still escaped.
+    pub user := (&self) -> Option(str) { self.raw.authority.copy()?.user }
+    // Lower case, without escapes and without the brackets of an IPv6 address.
+    pub host := (&self) -> Option(str) {
+        one := self.raw.authority.copy()?
+        inner := one.host.strip_prefix("[").or(one.host).strip_suffix("]").or(one.host)
+        Some(escapes.unescaped(&inner).lower())
+    }
+    pub port := (&self) -> Option(int) { int.parse(self.raw.authority.copy()?.port?) }
+    // Still escaped.
+    pub path := (&self) -> str { self.raw.path.copy() }
+    // The parts between the slashes, without escapes. One can hold a `/` or be `..`.
+    pub segments := (&self) -> List(str) {
+        self.raw.path == "" => []
+        self.raw.path.strip_prefix("/").or(self.raw.path).split("/").map((part) {
+            escapes.unescaped(part)
+        })
+    }
+    // Still escaped.
+    pub query := (&self) -> Option(str) { self.raw.query.copy() }
+    // The query as a form writes it: `a=1&b=x+y`, without escapes.
+    pub pairs := (&self) -> List((str, str)) {
+        mut out: List((str, str)) = []
+        for part in self.raw.query.or("").split("&") {
+            if part == "" { continue }
+            (name, value) := part.replace("+", " ").cut("=").or((part.replace("+", " "), ""))
+            out.push!((escapes.unescaped(&name), escapes.unescaped(&value)))
+        }
+        out
+    }
+    // Still escaped.
+    pub fragment := (&self) -> Option(str) { self.raw.fragment.copy() }
+    pub str := (&self) -> str {
+        mut out := { self.raw.scheme == "" => "", "{self.raw.scheme}:" }
+        if self.raw.authority is Some(one) {
+            user := { one.user is { Some(user) => "{user}@", None => "" } }
+            port := { one.port is { Some(port) => ":{port}", None => "" } }
+            out = "{out}//{user}{one.host}{port}"
+        }
+        query := { self.raw.query is { Some(query) => "?{query}", None => "" } }
+        fragment := { self.raw.fragment is { Some(fragment) => "#{fragment}", None => "" } }
+        "{out}{self.raw.path}{query}{fragment}"
+    }
+    // What a reference means on the page of this one, RFC 3986, 5.2.
+    pub join := (&self, reference: &Url) -> Url {
+        mut out := reference.copy()
+        reference.raw.scheme != "" => out.cleaned()
+        out.raw.scheme = self.raw.scheme.copy()
+        reference.raw.authority is Some(_) => out.cleaned()
+        out.raw.authority = self.raw.authority.copy()
+        if reference.raw.path == "" {
+            out.raw.path = self.raw.path.copy()
+            if reference.raw.query is None { out.raw.query = self.raw.query.copy() }
+            return out
+        }
+        if not reference.raw.path.starts_with("/") {
+            before := self.raw.path.slice(0, self.raw.path.find_last("/").or(-1) + 1)
+            is_bare := self.raw.path == "" and self.raw.authority is Some(_)
+            out.raw.path = "{ is_bare => "/", before }{reference.raw.path}"
+        }
+        out.cleaned()
+    }
+    // One way to write each URL, RFC 3986, 6.2.2: scheme and host in lower case, no escape that is
+    // not needed, and no `.` or `..`.
+    pub normal := (&self) -> Url {
+        mut out := self.copy()
+        out.raw.scheme = self.scheme()
+        if self.raw.authority is Some(one) {
+            out.raw.authority = Some(Authority(
+                one.user.map((user) { escapes.settled(&user) })
+                escapes.settled(escapes.settled(&one.host).lower())
+                { one.port == Some("") => None, one.port.copy() }
+            ))
+        }
+        out.raw.path = escapes.settled(&self.raw.path)
+        out.raw.query = self.raw.query.map((query) { escapes.settled(&query) })
+        out.raw.fragment = self.raw.fragment.map((fragment) { escapes.settled(&fragment) })
+        { out.raw.scheme != "" or out.raw.path.starts_with("/") => out.cleaned(), out }
+    }
+    // Another path of these parts, which are escaped. None for one that is `.` or `..`, since those
+    // are steps in every form.
+    pub with_segments := (&self, parts: &List(str)) -> Option(Url) {
+        for part in parts { if part == "." or part == ".." { return None } }
+        mut out := self.copy()
+        out.raw.path = "/{parts.map((part) { escapes.escape(part) }).join("/")}"
+        Some(out.guarded())
+    }
+    // Another query of these pairs, which are escaped.
+    pub with_pairs := (&self, pairs: &List((str, str))) -> Url {
+        mut out := self.copy()
+        out.raw.query = Some(
+            pairs.map((pair) {
+                (name, value) := pair
+                "{escapes.escape(name)}={escapes.escape(value)}"
+            }).join("&")
+        )
+        out
+    }
+    // Without name and password, for a log.
+    pub without_user := (&self) -> Url {
+        mut out := self.copy()
+        if self.raw.authority is Some(one) {
+            out.raw.authority = Some(Authority(None, one.host.copy(), one.port.copy()))
+        }
+        out
+    }
+    cleaned := (&self) -> Url {
+        mut out := self.copy()
+        out.raw.path = walked(&self.raw.path)
+        out.guarded()
+    }
+    // Without a host, a path that begins with two slashes would be read as one.
+    guarded := (&self) -> Url {
+        mut out := self.copy()
+        if self.raw.authority is None and self.raw.path.starts_with("//") {
+            out.raw.path = "/.{self.raw.path}"
+        }
+        out
+    }
+}
+pub parse := (text: &str) -> Result(Url, Error) {
+    mut out := Url(Parts("", None, "", None, None))
+    mut from := 0
+    mut end := text.len()
+    if text.find("#") is Some(at) {
+        out.raw.fragment = Some(checked(text, at + 1, end, ":@/?")?)
+        end = at
+    }
+    if text.slice(0, end).find("?") is Some(at) {
+        out.raw.query = Some(checked(text, at + 1, end, ":@/?")?)
+        end = at
+    }
+    head := text.slice(0, end)
+    // A first part with a colon can only be a scheme.
+    if head.find(":") is Some(at) and at < head.find("/").or(end) {
+        for i in 0..at {
+            c := text[i]
+            if not (c.is_letter() or (i > 0 and (c.is_digit() or c is '+' | '-' | '.'))) {
+                return Err(Error(i, BadScheme))
+            }
+        }
+        if at == 0 { return Err(Error(0, BadScheme)) }
+        out.raw.scheme = text.slice(0, at)
+        from = at + 1
+    }
+    if text.slice(from, end).starts_with("//") {
+        from += 2
+        to := { text.slice(from, end).find("/") is { Some(at) => from + at, None => end } }
+        out.raw.authority = Some(authority(text, from, to)?)
+        from = to
+    }
+    out.raw.path = checked(text, from, end, ":@/")?
+    Ok(out)
+}
+
+// RFC 3986, 5.2.4.
+walked := (path: &str) -> str {
+    parts := path.split("/")
+    mut out: List(str) = []
+    is_rooted := path.starts_with("/")
+    begin := { is_rooted => 1, 0 }
+    for i in begin..parts.len() {
+        is_last := i == parts.len() - 1
+        if parts[i] == ".." { _ = out.pop!() }
+        if parts[i] == "." or parts[i] == ".." {
+            if is_last { out.push!("") }
+        } else {
+            out.push!(parts[i].copy())
+        }
+    }
+    "{ is_rooted => "/", "" }{out.join("/")}"
+}
+authority := (text: &str, from: int, end: int) -> Result(Authority, Error) {
+    whole := text.slice(from, end)
+    mut at := from
+    mut user: Option(str) = None
+    if whole.find("@") is Some(i) {
+        user = Some(checked(text, from, from + i, ":")?)
+        at = from + i + 1
+    }
+    mut to := end
+    if text.slice(at, end).starts_with("[") {
+        Some(close) := text.slice(at, end).find("]") else => return Err(Error(at, BadHost))
+        to = at + close + 1
+        if not hosts.is_literal(text.slice(at + 1, to - 1)) { return Err(Error(at, BadHost)) }
+        if to < end and text[to] != ':' { return Err(Error(to, BadHost)) }
+    } else {
+        if text.slice(at, end).find(":") is Some(i) { to = at + i }
+        // The grammar lets a `/` or a zero stand in a host when it is escaped. No host has one, and
+        // whoever reads it without the escape is led astray.
+        for c in escapes.unescaped(&checked(text, at, to, "")?).bytes() {
+            if c < 0x80 and not escapes.is_plain(c) and not escapes.is_sign(c) {
+                return Err(Error(at, BadHost))
+            }
+        }
+    }
+    to == end => Ok(Authority(user, text.slice(at, to), None))
+    port := text.slice(to + 1, end)
+    for c in port.bytes() { if not c.is_digit() { return Err(Error(to + 1, BadPort)) } }
+    port != "" and int.parse(port).or(0x1_0000) > 0xFFFF => Err(Error(to + 1, BadPort))
+    Ok(Authority(user, text.slice(at, to), Some(port)))
+}
+// The part of `text`, when it has nothing but escapes, what is always allowed, and `more`.
+checked := (text: &str, from: int, end: int, more: &str) -> Result(str, Error) {
+    for i in from..end {
+        c := text[i]
+        if c == '%' {
+            if escapes.escaped(text, i, end) is None { return Err(Error(i, BadEscape)) }
+        } else if not escapes.is_plain(c) and not escapes.is_sign(c) and not c.is_in(more) {
+            return Err(Error(i, BadByte(c)))
+        }
+    }
+    Ok(text.slice(from, end))
+}
+
+url := (text: &str) -> Url { parse(text) is { Ok(it) => it, Err(e) => panic("{text}: {e}") } }
+test "the parts of a URL" {
+    one := url("HTTPS://me:pw@Example.ORG:8443/a%20b/c%2Fd?q=x+y&n=%26#top")
+    one.scheme() == "https" and one.host() == Some("example.org") and one.port() == Some(8443)
+    one.user() == Some("me:pw") and one.path() == "/a%20b/c%2Fd"
+    one.segments() == ["a b", "c/d"]
+    one.pairs() == [("q", "x y"), ("n", "&")]
+    one.fragment() == Some("top")
+    one.str() == "HTTPS://me:pw@Example.ORG:8443/a%20b/c%2Fd?q=x+y&n=%26#top"
+    one.without_user().str() == "HTTPS://Example.ORG:8443/a%20b/c%2Fd?q=x+y&n=%26#top"
+}
+test "what may be missing" {
+    for text in ["", "?", "#", "//", "//h:", "a:", "a:?#", "../x", "mailto:a@b.c", "file:///x"] {
+        url(text).str() == text
+    }
+    url("a").host() == None and url("file:///x").host() == Some("")
+    url("//h:").port() == None and url("?").query() == Some("") and url("a").query() == None
+    url("http://[::1]:80/").host() == Some("::1")
+}
+test "what is refused" {
+    for (text, why) in [
+        ("http://a b/", "8: the byte 20 has to be escaped")
+        ("/a|b", "2: | has to be escaped here")
+        ("/%2", "1: % needs two hex digits")
+        ("http://h:65536/", "9: a port is a number up to 65535")
+        ("http://h:8a/", "9: a port is a number up to 65535")
+        ("1a:b", "0: a scheme is a letter, and then letters, digits, +, - and .")
+        ("http://[::1", "7: this is no host")
+        ("http://[1:2]/", "7: this is no host")
+        ("http://a%2Fb/", "7: this is no host")
+        ("http://a%00/", "7: this is no host")
+    ] {
+        parse(text) is Err(error) and error.str() == why
+    }
+}
+test "references" {
+    base := url("http://a/b/c/d;p?q#f")
+    // All of RFC 3986, 5.4.
+    for (text, wanted) in [
+        ("g:h", "g:h")
+        ("g", "http://a/b/c/g")
+        ("./g", "http://a/b/c/g")
+        ("g/", "http://a/b/c/g/")
+        ("/g", "http://a/g")
+        ("//g", "http://g")
+        ("?y", "http://a/b/c/d;p?y")
+        ("g?y", "http://a/b/c/g?y")
+        ("#s", "http://a/b/c/d;p?q#s")
+        ("g#s", "http://a/b/c/g#s")
+        ("g?y#s", "http://a/b/c/g?y#s")
+        (";x", "http://a/b/c/;x")
+        ("g;x", "http://a/b/c/g;x")
+        ("g;x?y#s", "http://a/b/c/g;x?y#s")
+        ("", "http://a/b/c/d;p?q")
+        (".", "http://a/b/c/")
+        ("./", "http://a/b/c/")
+        ("..", "http://a/b/")
+        ("../", "http://a/b/")
+        ("../g", "http://a/b/g")
+        ("../..", "http://a/")
+        ("../../", "http://a/")
+        ("../../g", "http://a/g")
+        ("../../../g", "http://a/g")
+        ("../../../../g", "http://a/g")
+        ("/./g", "http://a/g")
+        ("/../g", "http://a/g")
+        ("g.", "http://a/b/c/g.")
+        (".g", "http://a/b/c/.g")
+        ("g..", "http://a/b/c/g..")
+        ("..g", "http://a/b/c/..g")
+        ("./../g", "http://a/b/g")
+        ("./g/.", "http://a/b/c/g/")
+        ("g/./h", "http://a/b/c/g/h")
+        ("g/../h", "http://a/b/c/h")
+        ("g;x=1/./y", "http://a/b/c/g;x=1/y")
+        ("g;x=1/../y", "http://a/b/c/y")
+        ("g?y/./x", "http://a/b/c/g?y/./x")
+        ("g?y/../x", "http://a/b/c/g?y/../x")
+        ("g#s/./x", "http://a/b/c/g#s/./x")
+        ("g#s/../x", "http://a/b/c/g#s/../x")
+        ("http:g", "http:g")
+    ] {
+        base.join(&url(text)).str() == wanted
+    }
+    url("http://a").join(&url("g")).str() == "http://a/g"
+    // Two slashes at the beginning would be a host.
+    url("a:/b/c").join(&url("..//h/x")).str() == "a:/.//h/x"
+}
+test "one way to write it" {
+    url("HTTP://ExAmple.org:/%7ea/./b/../%c3%A9%2f?%41#%42").normal()
+        .str() == "http://example.org/~a/%C3%A9%2F?A#B"
+    url("../a/./b").normal().str() == "../a/./b"
+}
+test "built from what somebody typed" {
+    base := url("https://example.org/old?x#y")
+    base.with_segments(&["files", "a/b?c"])?
+        .with_pairs(&[("q", "a&b=c d")])
+        .str() == "https://example.org/files/a%2Fb%3Fc?q=a%26b%3Dc%20d#y"
+    base.with_segments(&["files", ".."]) == None
+    url("a:b").with_segments(&["", "h"])?.str() == "a:/.//h"
+}

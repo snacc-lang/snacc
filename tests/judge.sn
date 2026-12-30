@@ -6,6 +6,7 @@ use std.fs
 use std.io
 use std.json
 use std.lists
+use std.numbers
 use std.process
 use std.strings
 
@@ -95,7 +96,7 @@ pub Judge := (
         if limits.timeout == None { limits.timeout = Some(self.time) }
         if limits.memory == None { limits.memory = memory }
         self.started(program, &args, limits).map_err((e) {
-            { e.kind == io.TimedOut => "the program does not end", "{e}" }
+            { e.kind == io.TimedOut => "the program does not end", e.str() }
         })
     }
     started := (
@@ -132,16 +133,21 @@ pub Judge := (
     refused := (&self, c: &cases.Case, how: &cases.Refused) -> Result(str, str) {
         // Without a main only `build` refuses.
         building := how.code.starts_with("main.")
-        text := { building => self.traced(&c.files)?, self.told(&c.files, how.unused)? }
+        found := { building => [], self.told(&c.files, how)? }
+        text := { building => self.traced(&c.files)?, said(&found) }
         said := text.trim()
-        how.unused and self.make(&c.files)?.code != 0 => Err("it cannot be built: {said}")
+        how.finds is Some(_) and self.make(&c.files)?.code != 0 => Err("it cannot be built: {said}")
+        how.finds is Some(it) and it.silent => {
+            said == "" => Ok("")
+            Err("found, and it should not be: {said}")
+        }
         said == "" => Err("accepted, but should be refused with {how.code}")
         refusals.code(said) != how.code => Err("refused: {said}, not with {how.code}")
         Some((line, column)) := refusals.place(said) else => Err("refused without a place: {said}")
         how.line > 0 and line != how.line => Err("refused at line {line}, not {how.line}: {said}")
         how.column > 0 and column != how.column =>
             Err("refused at column {column}, not {how.column}: {said}")
-        if not building { self.helped(&c.files, text, how.unused)? }
+        if not building { self.helped(&c.files, &found, how)? }
         Ok(text)
     }
     traced := (&self, files: &List(cases.File)) -> Result(str, str) {
@@ -149,12 +155,20 @@ pub Judge := (
         ended(made)?
         Ok(made.stderr)
     }
-    // What `check` says is wrong, and with `unused` also what nobody needs, as a person reads it.
-    told := (&self, files: &List(cases.File), unused: bool = False) -> Result(str, str) {
-        asked := self.make(files, more = ["--json"], command = ["check"])?
+    // What `check` says is wrong, or what this one check finds, as a person reads it.
+    told := (
+        &self
+        files: &List(cases.File)
+        how: &cases.Refused
+    ) -> Result(List(refusals.Told), str) {
+        mut more := ["--json"]
+        if how.finds is Some(it) {
+            more.extend!(&["--only", how.code, "--set", "{how.code}={it.set}"])
+        }
+        asked := self.make(files, more = more, command = ["check"])?
         ended(asked)?
         asked.stderr != "" => Err("check --json says what is no JSON: {asked.stderr}")
-        mut out: List(str) = []
+        mut out: List(refusals.Told) = []
         for line in asked.stdout.lines() {
             one: refusals.Told = json.parse(line).map_err((why) {
                 "check --json says what is no JSON: {why}: {line}"
@@ -162,52 +176,62 @@ pub Judge := (
             if refusals.code(one.rendered) != one.code {
                 return Err("check --json says {one.code} for {one.rendered}")
             }
-            if unused or one.level == "wrong" { out.push!(one.rendered) }
+            if how.finds is Some(_) or one.level == "error" { out.push!(one) }
         }
-        Ok(out.join("\n"))
+        Ok(out)
     }
     // Writes what each help of a refusal says to write, and again while the same mistake stands
     // there once more. It has to be gone then.
     pub helped := (
         &self
         files: &List(cases.File)
-        said: &str
-        unused: bool = False
+        found: &List(refusals.Told)
+        how: &cases.Refused = &plainly
     ) -> Result((), str) {
-        for one in refusals.each(said) { self.applied(files, one, unused)? }
+        for one in found { self.applied(files, one, how)? }
         Ok(())
     }
-    applied := (&self, files: &List(cases.File), said: &str, unused: bool) -> Result((), str) {
-        about := refusals.about(said)
-        for n in 0..refusals.helps(said).len() {
+    applied := (
+        &self
+        files: &List(cases.File)
+        one: &refusals.Told
+        how: &cases.Refused
+    ) -> Result((), str) {
+        about := refusals.about(one.rendered)
+        for n in 0..one.help.len() {
             mut now := files.copy()
-            mut still := Some(said.str())
+            mut still := Some(one.copy())
             mut last := ""
             for _ in 0..4 {
-                Some(same) := &still else => break
-                all := refusals.helps(same)
-                if all.len() == 0 { break }
-                one := &all[{ n < all.len() => n, all.len() - 1 }]
-                last = "{one.what}: {one.text}"
+                Some(same) := still.copy() else => break
+                if same.help.len() == 0 { break }
+                help := &same.help[numbers.min(n, same.help.len() - 1)]
+                last = "{help.what}: {help.write}"
                 mut before := cases.File("", "")
                 for file in &mut now {
-                    if file.name == one.file {
+                    if "{file.name}.sn" == help.at.file {
                         before = file.copy()
-                        file = refusals.written(file, one)
+                        file = refusals.written(file, help)
                     }
                 }
-                said_now := self.told(&now, unused)?
-                still = remaining(said_now, about.copy())
+                found := self.told(&now, how)?
+                still = found.find((other) { refusals.about(other.rendered) == about }).map((at) {
+                    found[at].copy()
+                })
                 // The mistake is gone, so what the help wrote has to be right itself.
                 if still == None {
-                    for other in refusals.each(said_now) {
-                        if refusals.blames(other, before, one) {
-                            return Err("the help writes what is wrong itself: {last}: {other}")
+                    for other in &found {
+                        if refusals.blames(other.rendered, before, help) {
+                            return Err(
+                                "the help writes what is wrong itself: {last}: {other.rendered}"
+                            )
                         }
                     }
                 }
             }
-            if still is Some(same) { return Err("the help does not help: {last}: still {same}") }
+            if still is Some(same) {
+                return Err("the help does not help: {last}: still {same.rendered}")
+            }
         }
         Ok(())
     }
@@ -253,7 +277,7 @@ pub Judge := (
     ) -> Result((), str) {
         asked := (number: int) -> Result(process.Captured, str) {
             mut one := how.copy()
-            one.stdin = "{number}"
+            one.stdin = number.str()
             self.run(program, how = one)
         }
         all := asked(c.asks.len())?
@@ -297,7 +321,7 @@ pub Judge := (
         c: &cases.Case
         work: (&process.Options) -> Result((), str)
     ) -> Result((), str) {
-        broken := (e: io.Error) -> str { "{e}" }
+        broken := (e: io.Error) -> str { e.str() }
         temp := self.sys.fs.temp_dir("bin/run").map_err(broken)?
         if c.threads { fs.write_str(temp.dir(), mark, "").map_err(broken)? }
         work(
@@ -359,9 +383,8 @@ pub stopped := (
     Ok(())
 }
 // The first refusal that is about this.
-remaining := (said: &str, about: (int, str)) -> Option(str) {
-    for one in refusals.each(said) { if refusals.about(one) == about { return Some(one) } }
-    None
+said := (found: &List(refusals.Told)) -> str {
+    found.map((one) { one.rendered.copy() }).join("\n")
 }
 compare := (got: &process.Captured, said: str, code: int, colors: &ansi.Colors) -> Result((), str) {
     got.stdout != said =>
@@ -370,6 +393,7 @@ compare := (got: &process.Captured, said: str, code: int, colors: &ansi.Colors) 
     Ok(())
 }
 // A compiler that neither makes a program nor refuses it is wrong, whatever the case is about.
+plainly := cases.Refused("")
 ended := (made: &process.Captured) -> Result((), str) {
     made.code == 0 or made.code == 1 => Ok(())
     Err("the compiler ends with {made.code}: {made.stderr.trim()}")

@@ -24,18 +24,23 @@ The [tour](../tour.md) is the way in. How it is used from a shell is in [command
 | [library](library.md) | Every name that is there before you write anything |
 | [lists](lists.md) | What `std.lists` and `std.sort` add to a list |
 | [json](json.md) | How values are read from JSON and written as it |
+| [log](log.md) | Log lines with a level and fields |
+| [terminal](terminal.md) | Keys one by one, and the whole screen |
+| [urls](urls.md) | URLs, their parts, and references to them |
 | [std](std.md) | What comes with the compiler and is asked for |
 | [encoding](encoding.md) | Integers in bytes, checksums, compression, and bytes as text |
 | [concurrency](concurrency.md) | `std.parallel`: work on all cores, `sys.tasks`: work that waits |
 | [floats](floats.md) | `std.floats`: powers, logarithms and angles |
 | [system](system.md) | Files, the network and the rest of the world, and who may touch them |
 | [hashes](hashes.md) | SHA-2, SHA-3, BLAKE2b and BLAKE3, codes with a key, keys out of a secret, and passwords |
+| [hpke](hpke.md) | Messages for the holder of a public key |
 | [crypto](crypto.md) | Sealed messages, AES, key agreement, ML-KEM, X-Wing, ML-DSA, SLH-DSA and signatures |
 | [process](process.md) | Other programs, and the variables around this one |
 | [time](time.md) | Clocks, lengths of time, and dates |
 | [c](c.md) | `std.c`: calling libraries of C |
 | [machine](machine.md) | How `+` is defined |
 | [examples](examples/) | Every function of `std` in use, a page for each module |
+| [checks](checks.md) | What `snacc check` says of a program that is right, and how a package chooses |
 | [refusals](refusals.md) | Every way a program is refused or panics, with its code |
 
 ```

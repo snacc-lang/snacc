@@ -23,7 +23,7 @@ snacc run hello  # compiles it and runs it
 
 `new` gives you a `hello/main.sn` with a test in it. `snacc test hello` runs that, `snacc build hello` leaves an executable in `hello/hello`, and `snacc --help` has the rest. If it refuses your program it says where, why, and often what to write instead.
 
-There are Windows and macOS targets too (`--target x86_64-windows`, `x86_64-macos` and `aarch64-macos`), but they have only ever run under wine and Darling, so expect surprises there.
+There are Windows and macOS targets too (`--target x86_64-windows`, `x86_64-macos` and `aarch64-macos`), and CI runs the test suite on a real Windows and a real Mac. The Intel Mac one has only run in Darling, so expect surprises there.
 
 It's one file. The standard library is in there too (as source), so there's nothing else to install.
 

@@ -4,7 +4,7 @@
 The first version.
 
 - One executable of about 4 MB with the compiler, the library, the formatter, the test runner, the package commands and the language server in it. It compiles itself from its own sources.
-- Runs on and writes programs for `x86_64-linux` and `aarch64-linux`. `x86_64-windows` works under wine, `x86_64-macos` and `aarch64-macos` under Darling. CI runs the whole suite on real macOS and Windows.
+- Runs on and writes programs for `x86_64-linux` and `aarch64-linux`. `x86_64-windows` and `aarch64-macos` pass the suite on real machines in CI, `x86_64-macos` in Darling.
 - The language is in [spec](spec/README.md), and the [tour](tour.md) is the short way in.
 - `std.compress` for gzip, zlib, deflate and Zstandard, and `std.hash` with CRC-32, Adler-32, XXH64 and XXH3: [encoding](spec/encoding.md).
 - `std.binary` reads and writes integers in bytes, in either order.
@@ -12,6 +12,8 @@ The first version.
 - `sys.signals` waits for signals: [process](spec/process.md).
 - `std.crypto`: SHA-2, SHA-3, SHAKE, BLAKE2b, BLAKE3, HMAC, HKDF, Argon2id, ChaCha20-Poly1305, XChaCha20-Poly1305, AES-GCM, AES-GCM-SIV, X25519, Ed25519, ML-KEM, X-Wing, ML-DSA and SLH-DSA: [hashes](spec/hashes.md) and [crypto](spec/crypto.md).
 - `print` ends the line itself. `print(text, end = "")` does not.
+- `snacc check` finds much more than errors: 75 checks in seven layers, each with a level that `package.sn` chooses, and most with a fix: [checks](spec/checks.md).
+- `std.log` writes log lines with fields, `std.urls` takes URLs apart, and `std.terminal` reads keys and draws on the whole screen.
 - `std.c` calls functions of C libraries: [C](spec/c.md).
 - A shift of lanes by a known number is one instruction.
 - `snacc format` keeps lines at 100 characters, or what `package.sn` says: [format](spec/format.md).

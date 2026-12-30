@@ -1,0 +1,100 @@
+use std.compress
+use std.crypto.hpke
+use std.crypto.keys
+use std.crypto.x25519
+use std.crypto.xwing
+use std.hex
+use std.json
+use std.lists
+
+// The samples of RFC 9180 for X25519, and that of the draft for X-Wing.
+
+@json.Ignored
+Case := (
+    kem: int
+    aead: int
+    info: str
+    private: str
+    public: str
+    enc: str
+    seed: str
+    encryptions: List(Message)
+    exports: List(Export)
+)
+Message := (aad: str, ct: str, pt: str)
+Export := (context: str, value: str)
+bytes := (src: &str) -> List(u8) {
+    hex.parse(src) is { Some(it) => it, None => panic("{src} is no hex") }
+}
+// Gives always the same, where the samples have a number for the test.
+Same := (all: List(u8)) {
+    bytes := (&self, count: int) -> List(u8) {
+        self.all.len() == count => self.all.copy()
+        panic("{count} bytes are asked for, and {self.all.len()} are there")
+    }
+    seed := (&self) -> u64 { 0 }
+}
+// How many messages and exports are right.
+right := (one: &Case, sender: hpke.Sender, receiver: hpke.Receiver) -> (int, int) {
+    mut from := sender
+    mut to := receiver
+    mut messages := 0
+    mut exports := 0
+    for it in &one.encryptions {
+        (plain, sealed, with) := (bytes(&it.pt), bytes(&it.ct), bytes(&it.aad))
+        if from.seal!(&plain, with.copy()) == sealed and to.open!(&sealed, with) == Ok(plain) {
+            messages += 1
+        }
+    }
+    for it in &one.exports {
+        name := bytes(&it.context)
+        mine: keys.Key(32) = from.export(&name)
+        if mine == to.export(&name) and mine.bytes() == bytes(&it.value) { exports += 1 }
+    }
+    (messages, exports)
+}
+test "samples of the RFC and of the draft for X-Wing" {
+    src := str.from(&compress.unpack(&(use "hpke.json.gz").bytes(), compress.Gzip)?)
+    all: List(Case) = json.parse(src)?
+    all.map((one) { (one.kem, one.aead) }) == [(32, 1), (32, 2), (32, 3), (0x647A, 3)]
+    mut counted: List((int, int)) = []
+    for one in &all {
+        cipher := [hpke.Aes128, hpke.Aes256, hpke.ChaCha20][one.aead - 1]
+        (info, sent, source) := (bytes(&one.info), bytes(&one.enc), Same(bytes(&one.seed)))
+        if one.kem == 32 {
+            public := x25519.PublicKey.from(&bytes(&one.public))?
+            key := x25519.PrivateKey.from(&bytes(&one.private))?
+            sender := hpke.Sender.new(&public, &info, &source, cipher)?
+            sender.sent() == sent
+            counted.push!(right(one, sender, hpke.Receiver.new(&key, &sent, &info, cipher)?))
+        } else {
+            public := xwing.EncapsulationKey.from(&bytes(&one.public))?
+            key := xwing.DecapsulationKey.from(&bytes(&one.private))?
+            sender := hpke.Sender.new(&public, &info, &source, cipher)?
+            sender.sent() == sent
+            counted.push!(right(one, sender, hpke.Receiver.new(&key, &sent, &info, cipher)?))
+        }
+    }
+    counted == [(257, 3), (257, 3), (257, 3), (10, 5)]
+}
+test "what is refused" {
+    source := Same(List.repeat(u8(7), 32))
+    key := x25519.PrivateKey.random(&source)
+    context: List(u8) = [1]
+    // A key of low order, on both sides.
+    zeros := List.repeat(u8(0), 32)
+    hpke.seal(&x25519.PublicKey.from(&zeros)?, &[], &context, &source) == None
+    hpke.Receiver.new(&key, &zeros, &context) is None
+    hpke.open(&key, &List.repeat(u8(0), 48), &context) == Err(hpke.Unauthentic)
+    sealed := hpke.seal(&key.public(), &[], &context, &source)?
+    sealed.len() == 48 and hpke.open(&key, &sealed, &context) == Ok([])
+    hpke.open(&key, &sealed.slice(0, 31), &context) == Err(hpke.TooShort)
+    hpke.open(&key, &sealed.slice(0, 47), &context) == Err(hpke.TooShort)
+    // Another cipher, and each byte with another bit.
+    hpke.open(&key, &sealed, &context, hpke.Aes256) == Err(hpke.Unauthentic)
+    for i in 0..48 {
+        mut other := sealed.copy()
+        other[i] = bits.xor(other[i], 1)
+        hpke.open(&key, &other, &context) == Err(hpke.Unauthentic)
+    }
+}

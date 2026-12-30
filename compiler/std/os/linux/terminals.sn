@@ -1,0 +1,98 @@
+pub(std)
+
+use std.io
+use std.os
+use std.os.syscalls
+use std.pointers
+use std.tasks.blocks
+use std.tasks.waits
+use std.terminal.taken
+
+// Terminals of Linux.
+
+// How many words hold what a terminal was before.
+pub words := 5
+tcgets := 0x5401
+// TCSETSW, which first lets all go out that was written.
+tcsets := 0x5403
+size_at := 0x5413
+
+// Gives each key at once and shows none. What was before goes to `to`.
+pub open := (input: int, _: int, to: int) -> Result((), io.Kind) {
+    os.check_unit(os.ask(syscalls.ioctl, input, tcgets, to))?
+    mut now: Array(int, words) = Array.repeat(0)
+    raw.copy(to, raw.address(&now), words * 8)
+    // The flags are four halves of a word: input, output, control and local ones. No BRKINT,
+    // ISTRIP, INLCR, IGNCR, ICRNL and IXON. Output stays, so a line still ends with one byte.
+    now[0] = bits.and(now[0], bits.not(0x5EB))
+    // CS8 without PARENB, and no ISIG, ICANON, ECHO, ECHONL and IEXTEN.
+    now[1] = bits.or(bits.and(now[1], bits.not(0x804B_0000_0130)), 0x30)
+    // A read waits for one byte: VTIME and VMIN, behind the line and five others.
+    at := raw.address(&now) + 17
+    raw.write(at + 5, 0)
+    raw.write(at + 6, 1)
+    os.check_unit(os.ask(syscalls.ioctl, input, tcsets, raw.address(&now)))
+}
+// Asks for no memory, since a signal can run it.
+pub close := (input: int, _: int, from: int) { _ = os.ask(syscalls.ioctl, input, tcsets, from) }
+// Columns and rows.
+pub dimensions := (file: int) -> Option((int, int)) {
+    room: Array(int, 1) = [0]
+    os.ask(syscalls.ioctl, file, size_at, raw.address(&room)) != 0 => None
+    (rows, columns) := (bits.and(room[0], 0xFFFF), bits.and(bits.shr(room[0], 16), 0xFFFF))
+    { rows > 0 and columns > 0 => Some((columns, rows)), None }
+}
+// Adds what was typed. False when nothing was before this moment.
+pub read := (out: &mut List(u8), input: int, until: &Option(int)) -> Result(bool, io.Kind) {
+    not waits.ready(input, os.to_read, until, late = True)? => Ok(False)
+    os.read(out, input, 4096)? == 0 => Err(io.Closed)
+    Ok(True)
+}
+
+// Both ends of a terminal that nobody sees.
+pub pair := () -> Result((os.Handle, os.Handle), io.Kind) {
+    path := "/dev/ptmx\x00"
+    // O_RDWR and O_NOCTTY.
+    outer := os.Handle(
+        os.check(os.ask(syscalls.openat, -100, raw.word(raw.address(&path)), 0x102))?
+    )
+    // TIOCSPTLCK and TIOCGPTPEER.
+    open: Array(int, 1) = [0]
+    os.check_unit(os.ask(syscalls.ioctl, outer.number, 0x4004_5431, raw.address(&open)))?
+    inner := os.Handle(os.check(os.ask(syscalls.ioctl, outer.number, 0x5441, 0x102))?)
+    Ok((outer, inner))
+}
+test "a terminal is as it was before" {
+    (outer, inner) := pair()?
+    (before, now) := (List.repeat(0, words), List.repeat(0, words))
+    open(inner.number, inner.number, pointers.address(&before))?
+    // One byte is there without the end of a line, and an end stays as it came.
+    os.write_str(outer.number, "\x03\r")?
+    mut got: List(u8) = []
+    while got.len() < 2 { _ = read(&mut got, inner.number, &None)? }
+    got == [3, '\r']
+    read(&mut got, inner.number, &Some(0)) == Ok(False)
+    close(inner.number, inner.number, pointers.address(&before))
+    os.ask(syscalls.ioctl, inner.number, tcgets, pointers.address(&now)) == 0
+    now == before
+    dimensions(inner.number) == None
+}
+test "what ends the program gives the terminal back, once" {
+    (outer, inner) := pair()?
+    before := List.repeat(0, words)
+    now := List.repeat(0, words)
+    file := inner.number
+    os.ask(syscalls.ioctl, file, tcgets, pointers.address(&before)) == 0
+    held := taken.take(file, file, True)?
+    // There is only one.
+    taken.take(file, file, False) is Err(io.Busy)
+    blocks.leave()
+    blocks.leave()
+    os.ask(syscalls.ioctl, file, tcgets, pointers.address(&now)) == 0
+    now == before and held.input() == file
+    all := "\x1B[?1049h\x1B[H\x1B[?2004h\x1B[?2004l\x1B[?25h\x1B[?1049l"
+    mut got: List(u8) = []
+    // What was written in two steps can come in two.
+    while got.len() < all.len() and os.read(&mut got, outer.number, 4096)? > 0 { }
+    str.from(&got) == all
+}

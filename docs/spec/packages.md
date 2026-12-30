@@ -50,7 +50,7 @@ build := package.Build(inline = 40, stack = 64 * 1024 * 1024)
 | `eval.steps` | 300_000_000 | how many steps a value may take at compile time |
 | `eval.memory` | 256M | how many bytes it may take |
 
-A value is an integer or a product of integers. For one build, `--set stack=64M` goes before `package.sn`, with K, M and G for 1024 and its powers. `snacc debug settings` lists all of them with where each comes from. What a dependency sets is ignored.
+A value is an integer or a product of integers. For one build, `--set stack=64M` goes before `package.sn`, with K, M and G for 1024 and its powers. `snacc debug settings` lists all of them with where each comes from. What a dependency sets is ignored. `checks := package.Checks(..)` in the same file chooses what [`snacc check`](checks.md) says.
 
 ## Rights
 A package has none of its own. What it can touch is what its functions take, so its signatures say all of it. `use "file"` reaches only what is in its directory.

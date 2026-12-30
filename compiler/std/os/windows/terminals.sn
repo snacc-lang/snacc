@@ -1,0 +1,165 @@
+pub(std)
+
+use std.io
+use std.numbers
+use std.os
+use std.os.calls
+use std.os.wide
+use std.pointers
+use std.tasks.waits
+
+// The console of Windows.
+
+// How many words hold what a console was before: how it takes keys, and how it shows text.
+pub words := 2
+
+// Gives each key at once and shows none, with the sequences of other systems for keys and for text.
+// What was before goes to `to`.
+pub open := (input: int, output: int, to: int) -> Result((), io.Kind) {
+    (keys, text) := (os.real(input), os.real(output))
+    calls.check(calls.ask(raw.imported("kernel32.dll", "GetConsoleMode"), keys, to))?
+    calls.check(calls.ask(raw.imported("kernel32.dll", "GetConsoleMode"), text, to + 8))?
+    // No ENABLE_PROCESSED_INPUT, LINE_INPUT and ECHO_INPUT, but VIRTUAL_TERMINAL_INPUT.
+    now := bits.or(bits.and(calls.half(raw.word(to)), bits.not(7)), 0x200)
+    calls.check(mode(keys, now))?
+    // ENABLE_PROCESSED_OUTPUT and VIRTUAL_TERMINAL_PROCESSING.
+    if calls.check(mode(text, bits.or(calls.half(raw.word(to + 8)), 5))) is Err(why) {
+        _ = mode(keys, calls.half(raw.word(to)))
+        return Err(why)
+    }
+    Ok(())
+}
+mode := (handle: int, to: int) -> int {
+    calls.ask(raw.imported("kernel32.dll", "SetConsoleMode"), handle, to)
+}
+// Asks for no memory, since it can run in a thread of the console.
+pub close := (input: int, output: int, from: int) {
+    _ = mode(os.real(input), calls.half(raw.word(from)))
+    _ = mode(os.real(output), calls.half(raw.word(from + 8)))
+}
+// Columns and rows: from the left of the window to the right and from its top to its bottom.
+pub dimensions := (file: int) -> Option((int, int)) {
+    room: Array(int, 3) = Array.repeat(0)
+    not calls.done(calls.ask(
+        raw.imported("kernel32.dll", "GetConsoleScreenBufferInfo")
+        os.real(file)
+        raw.address(&room)
+    )) => None
+    at := raw.address(&room) + 10
+    Some((wide.unit(at + 4) - wide.unit(at) + 1, wide.unit(at + 6) - wide.unit(at + 2) + 1))
+}
+record := 20
+most := 128
+// Between two looks at whether the task was stopped, in milliseconds.
+pause := 50
+// Adds what was typed. False when nothing was before this moment. The console also says when a key
+// is let go, so a wait can end without anything to read.
+pub read := (out: &mut List(u8), input: int, until: &Option(int)) -> Result(bool, io.Kind) {
+    room := List.repeat(0, most * record / 8)
+    mut units: List(u8) = []
+    while {
+        if waits.is_stopped() { return Err(io.Stopped) }
+        left := until is { Some(moment) => calls.millis(moment - os.clock(True)), None => pause }
+        got := calls.half(calls.ask(
+            raw.imported("kernel32.dll", "WaitForSingleObject")
+            os.real(input)
+            numbers.min(left, pause)
+        ))
+        if got == calls.late {
+            if until is Some(_) and left == 0 { return Ok(False) }
+            continue
+        }
+        if got != 0 { return Err(calls.last()) }
+        count: Array(int, 1) = [0]
+        calls.check(calls.ask(
+            raw.imported("kernel32.dll", "ReadConsoleInputW")
+            os.real(input)
+            pointers.address(&room)
+            most
+            raw.address(&count)
+        ))?
+        for i in 0..calls.half(count[0]) { typed(&mut units, pointers.address(&room) + i * record) }
+        size := units.len() / 2
+        // The second half of a pair comes as a key of its own.
+        if size > 0 and not is_half(&units) {
+            out.push_str!(wide.parse(pointers.address(&units), size))
+            return Ok(True)
+        }
+    }
+}
+// Adds the unit of a KEY_EVENT as often as it is repeated. One that is let go counts for Alt alone,
+// which gives the character of a number that was typed.
+typed := (units: &mut List(u8), at: int) {
+    unit := wide.unit(at + 14)
+    is_down := raw.byte(at + 4) != 0
+    if wide.unit(at) != 1 or unit == 0 or not (is_down or wide.unit(at + 10) == 0x12) { return }
+    for _ in 0..numbers.max(wide.unit(at + 8), 1) {
+        units.push!(u8.truncate(unit))
+        units.push!(u8.truncate(unit / 256))
+    }
+}
+is_half := (units: &List(u8)) -> bool {
+    last := units[units.len() - 1]
+    last >= 0xD8 and last < 0xDC
+}
+
+test "keys of a console" {
+    // The type, down, once, the key and its place, and the unit.
+    one := (down: int, key: int, unit: int) -> List(int) {
+        [1 + bits.shl(down, 32), 1 + bits.shl(key, 16) + bits.shl(unit, 48), 0]
+    }
+    mut units: List(u8) = []
+    for (down, key, unit) in [(1, 0x41, 0x61), (0, 0x41, 0x61), (0, 0x12, 0xE9), (1, 0x10, 0)] {
+        typed(&mut units, pointers.address(&one(down, key, unit)))
+    }
+    units == ['a', 0, 0xE9, 0]
+    not is_half(&units) and is_half(&[0x3D, 0xD8])
+}
+// The keys and the text of a console, which this makes when the program has none. None where
+// nothing can have one, as in a service.
+console := () -> Option((os.Handle, os.Handle)) {
+    _ = calls.ask(raw.imported("kernel32.dll", "AllocConsole"))
+    (keys, text) := (named("CONIN$"), named("CONOUT$"))
+    { os.is_tty(keys.number) and os.is_tty(text.number) => Some((keys, text)), None }
+}
+named := (name: str) -> os.Handle {
+    units := wide.print(&name).or([0, 0])
+    // GENERIC_READ and GENERIC_WRITE, shared for both, and OPEN_EXISTING.
+    os.Handle(calls.ask(
+        raw.imported("kernel32.dll", "CreateFileW")
+        pointers.address(&units)
+        0xC000_0000
+        3
+        0
+        3
+    ))
+}
+same := (one: &List(int), other: &List(int)) -> bool {
+    calls.half(one[0]) == calls.half(other[0]) and calls.half(one[1]) == calls.half(other[1])
+}
+// Whether a key that is typed is read, once, and the console is then as it was before.
+echoes := (keys: int, text: int) -> Result(bool, io.Kind) {
+    (before, now) := (List.repeat(0, words), List.repeat(0, words))
+    open(keys, text, pointers.address(&before))?
+    typed := [1 + bits.shl(1, 32), 1 + bits.shl(0x41, 16) + bits.shl(0x61, 48), 0]
+    count: Array(int, 1) = [0]
+    calls.check(calls.ask(
+        raw.imported("kernel32.dll", "WriteConsoleInputW")
+        keys
+        pointers.address(&typed)
+        1
+        raw.address(&count)
+    ))?
+    mut got: List(u8) = []
+    is_read := read(&mut got, keys, &None)? and not read(&mut got, keys, &Some(0))?
+    close(keys, text, pointers.address(&before))
+    open(keys, text, pointers.address(&now))?
+    close(keys, text, pointers.address(&now))
+    Ok(is_read and got == ['a'] and same(&now, &before))
+}
+test "what is typed into a console is read, and it is as it was before" {
+    console() is {
+        Some((keys, text)) => echoes(keys.number, text.number) == Ok(True)
+        None => True
+    }
+}

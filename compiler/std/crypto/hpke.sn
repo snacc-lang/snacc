@@ -1,0 +1,165 @@
+use std.crypto.chacha
+use std.crypto.gcm
+use std.crypto.hpke.labels
+use std.crypto.keys
+use std.crypto.mlkem
+use std.crypto.sealing
+use std.crypto.secrets
+use std.lists
+use std.random
+
+// HPKE, RFC 9180: messages for the holder of a key, of which only the public half is known.
+
+// `ChaCha20` is ChaCha20-Poly1305, and the others are AES-GCM.
+pub Cipher := Aes128 | Aes256 | ChaCha20 {
+    id := (&self) -> int { self is { Aes128 => 1, Aes256 => 2, ChaCha20 => 3 } }
+}
+pub Error := sealing.Error
+
+// A public key of `x25519` or `xwing`. `kem` is its number in the registry of HPKE.
+pub Recipient := interface {
+    kem: () -> int
+    // How many random bytes `wrap` takes.
+    draws: () -> int
+    wrap: (&self, drawn: &secrets.Bytes) -> Option(mlkem.Encapsulation)
+}
+// The private key to it.
+pub Holder := interface {
+    kem: () -> int
+    unwrap: (&self, sent: &List(u8)) -> Option(keys.Key(32))
+    // How long what `wrap` sends is.
+    sent: () -> int
+}
+
+// One message, with what the other side needs in front. `context` says what it is for, and `open`
+// has to be given the same. None for a public key that no honest side has.
+pub seal(R: Recipient) := (
+    to: &R
+    message: &List(u8)
+    context: &List(u8)
+    source: &random.Source
+    cipher: Cipher = ChaCha20
+    associated: List(u8) = []
+) -> Option(List(u8)) {
+    mut sender := Sender.new(to, context, source, cipher)?
+    mut out := sender.sent()
+    out.extend!(&sender.seal!(message, associated))
+    Some(out)
+}
+pub open(H: Holder) := (
+    key: &H
+    sealed: &List(u8)
+    context: &List(u8)
+    cipher: Cipher = ChaCha20
+    associated: List(u8) = []
+) -> Result(List(u8), Error) {
+    sealed.len() < H.sent() => Err(sealing.TooShort)
+    Some(made) := Receiver.new(key, &sealed.slice(0, H.sent()), context, cipher) else => {
+        return Err(sealing.Unauthentic)
+    }
+    mut receiver := made
+    receiver.open!(&sealed.slice(H.sent(), sealed.len()), associated)
+}
+
+// Many messages, which open in the order in which they were sealed.
+pub Sender := priv (state: State, start: List(u8)) {
+    // None for a public key that no honest side has.
+    pub new(R: Recipient) := (
+        to: &R
+        context: &List(u8)
+        source: &random.Source
+        cipher: Cipher = ChaCha20
+    ) -> Option(Sender) {
+        made := to.wrap(&secrets.drawn(source, R.draws()))?
+        Some(Sender(State.new(R.kem(), &made.secret, context, cipher), made.ciphertext.copy()))
+    }
+    // What `Receiver.new` needs. It is not secret.
+    pub sent := (&self) -> List(u8) { self.start.copy() }
+    pub seal! := (&mut self, message: &List(u8), associated: List(u8) = []) -> List(u8) {
+        nonce := self.state.nonce()
+        self.state.count += 1
+        self.state.cipher is {
+            Aes128 => gcm.seal(&self.state.short(), &gcm_nonce(&nonce), message, associated)
+            Aes256 => gcm.seal(&self.state.long(), &gcm_nonce(&nonce), message, associated)
+            ChaCha20 => chacha.seal(&self.state.long(), &chacha_nonce(&nonce), message, associated)
+        }
+    }
+    // A key for something else, the same on both sides.
+    pub export(n: int) := (&self, context: &List(u8)) -> keys.Key(n) { self.state.export(context) }
+}
+pub Receiver := priv (state: State) {
+    // `sent` is that of the `Sender`. None when it cannot be one. A wrong one shows with the first
+    // message.
+    pub new(H: Holder) := (
+        key: &H
+        sent: &List(u8)
+        context: &List(u8)
+        cipher: Cipher = ChaCha20
+    ) -> Option(Receiver) {
+        Some(Receiver(State.new(H.kem(), &key.unwrap(sent)?, context, cipher)))
+    }
+    // After an error it still waits for the same message.
+    pub open! := (
+        &mut self
+        sealed: &List(u8)
+        associated: List(u8) = []
+    ) -> Result(List(u8), Error) {
+        nonce := self.state.nonce()
+        done := self.state.cipher is {
+            Aes128 => gcm.open(&self.state.short(), &gcm_nonce(&nonce), sealed, associated)
+            Aes256 => gcm.open(&self.state.long(), &gcm_nonce(&nonce), sealed, associated)
+            ChaCha20 => chacha.open(&self.state.long(), &chacha_nonce(&nonce), sealed, associated)
+        }
+        if done is Ok(_) { self.state.count += 1 }
+        done
+    }
+    pub export(n: int) := (&self, context: &List(u8)) -> keys.Key(n) { self.state.export(context) }
+}
+
+State := (
+    suite: List(u8)
+    cipher: Cipher
+    key: secrets.Bytes
+    first: keys.Key(12)
+    exporter: keys.Key(32)
+    count: int = 0
+) {
+    new := (kem: int, shared: &keys.Key(32), context: &List(u8), cipher: Cipher) -> State {
+        mut suite := "HPKE".bytes()
+        // 1 is HKDF-SHA256.
+        for id in [kem, 1, cipher.id()] { suite.extend!(&labels.half(id)) }
+        // The mode without a key that both have already.
+        mut all: List(u8) = [0]
+        all.extend!(labels.extract(&suite, &[], "psk_id_hash", &[]).bytes())
+        all.extend!(labels.extract(&suite, &[], "info_hash", context).bytes())
+        secret := labels.extract(&suite, shared.bytes(), "secret", &[])
+        key := cipher is {
+            Aes128 => {
+                short: keys.Key(16) = labels.expand(&suite, &secret, "key", &all)
+                secrets.Bytes(short.bytes().copy())
+            }
+            _ => {
+                long: keys.Key(32) = labels.expand(&suite, &secret, "key", &all)
+                secrets.Bytes(long.bytes().copy())
+            }
+        }
+        first: keys.Key(12) = labels.expand(&suite, &secret, "base_nonce", &all)
+        exporter: keys.Key(32) = labels.expand(&suite, &secret, "exp", &all)
+        State(suite, cipher, key, first, exporter)
+    }
+    short := (&self) -> keys.Key(16) { self.key.key() }
+    long := (&self) -> keys.Key(32) { self.key.key() }
+    // The first one, with the number of the message in its last eight bytes.
+    nonce := (&self) -> List(u8) {
+        mut out := self.first.bytes().copy()
+        for i in 0..8 {
+            out[4 + i] = bits.xor(out[4 + i], u8.truncate(bits.shr(self.count, 56 - 8 * i)))
+        }
+        out
+    }
+    export(n: int) := (&self, context: &List(u8)) -> keys.Key(n) {
+        labels.expand(&self.suite, &self.exporter, "sec", context)
+    }
+}
+gcm_nonce := (bytes: &List(u8)) -> gcm.Nonce { gcm.Nonce.from(bytes).expect("12 bytes") }
+chacha_nonce := (bytes: &List(u8)) -> chacha.Nonce { chacha.Nonce.from(bytes).expect("12 bytes") }
