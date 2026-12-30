@@ -75,7 +75,7 @@ empty(T) := () -> T {
 ```
 
 ## Attributes
-An `@` in front of a type, a variant or a field attaches a value to it. It is any value, of any type that you define, and it does nothing by itself.
+An `@` in front of a type, a variant, a field or a function of a file attaches a value to it. It is any value, of any type that you define, and it does nothing by itself.
 
 ```
 Short := (letter: u8)
@@ -102,6 +102,29 @@ letters(T) := (_: &T) -> List(u8) {
 It is worked out while compiling, like everything behind an [`@`](compile.md), and sees what its file defines.
 
 `f.default()` is an `Option` too: what the field gets when a call leaves it out.
+
+## The functions of a module
+`m.functions` are the functions that other files can name in the module `m`, in the order of the file. A loop over them is written out like one over variants.
+
+```parts
+use commands
+
+// The commands that say what they do.
+listed := () -> List(str) {
+    var out: List(str) = []
+    for f in @commands.functions { if f.attr() is Some(commands.Help(text)) { out.push!("{f.name}: {text}") } }
+    out
+}
+```
+
+| Written | Is |
+|---|---|
+| `f.name` | its name |
+| `f.attr()` | its attribute of the type that is expected |
+| `f.value()` | the function, when it is of the type that is expected |
+| `m.functions.len()` | how many there are |
+
+`f.value()` is `None` for a function of another type, and for one with type parameters. A function with a name that starts with `_` is not among them, and neither is one that the module only names again.
 
 ## What stays closed
 A field that starts with `_` is not in `v.fields` outside of its file, `v.sealed` says that there is one, and `v.new` is refused for a type that has one. So nobody can make a capability this way.

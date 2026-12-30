@@ -75,7 +75,7 @@ typedef     = (Name | name) params_of? ":=" (interface | type members?)
 named       = name params_of? init
 params_of   = "(" (Name (":" bound ("+" bound)*)? ("=" type)?),* ")"
 bound       = (name ".")* Name ("(" type,* ")")?
-members     = "{" ((name | word) params_of? ":=" function),* "}"
+members     = "{" (attribute* (name | word) params_of? ":=" function),* "}"
 interface   = "interface" "{" ((name | word) ":" type),* "}"
 
 block       = "{" line,* "}"
@@ -87,7 +87,7 @@ line        = "var" name init
 if          = "if" expr block ("else" (if | block))?
 for         = "for" pattern "in" expr block
 while       = "while" expr block
-place       = name ("." name | "[" expr "]")*
+place       = (name | postfix tuple) ("." name | ".@" name | "[" expr "]")*
 
 expr        = "return" expr? | "break" | "continue" | either
 either      = both ("or" both)* | both ("and" both)*

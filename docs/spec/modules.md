@@ -27,6 +27,12 @@ area := shapes.area
 help := use "help.txt"
 ```
 
+A path that ends in `/` is a directory. Its value is a list with every file in it and below, in the order of their paths, which are seen from there.
+
+```parts
+pages: List((path: str, text: str)) = use "pages/"
+```
+
 The path starts at the file that says it. `..` leads out of its directory, and never out of the directory of the program, not by a link either. No `{ }` in the file is code, and its bytes stay as they are.
 
 ## Packages

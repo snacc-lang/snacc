@@ -75,7 +75,8 @@ module.exports = grammar({
     type_parameters: $ => seq('(', many($, choice($.type_parameter, $.value_parameter)), ')'),
     type_parameter: $ => seq(field('name', $.capital), optional(seq(':', $.named_type, repeat(seq('+', $.named_type)))), optional(seq('=', field('default', $._type)))),
     value_parameter: $ => seq(field('name', $.name), ':', field('type', $._type), optional(seq('=', field('default', $._type)))),
-    members: $ => seq('{', many($, $.definition), '}'),
+    members: $ => seq('{', many($, choice($.definition, alias($._marked, $.attributed))), '}'),
+    _marked: $ => seq(repeat1(seq($.attribute, optional($._line))), $.definition),
     interface: $ => seq('interface', '{', many($, $.requirement), '}'),
     requirement: $ => seq(field('name', choice($.name, $._word_name)), ':', field('type', $._type)),
 
