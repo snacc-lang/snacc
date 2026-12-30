@@ -27,8 +27,14 @@ The [tour](../tour.md) is the way in. How it is used from a shell is in [command
 | [html](html.md) | Pages as values, with text escaped where it stands |
 | [markdown](markdown.md) | CommonMark as a tree, and as a page |
 | [json](json.md) | How values are read from JSON and written as it |
+| [toml](toml.md) | How values are read from TOML and written as it |
+| [csv](csv.md) | Rows of CSV, and records by the names of the header |
+| [uuid](uuid.md) | UUIDs of versions 4 and 7 |
+| [version](version.md) | Semantic versions and requirements on them |
+| [globs](globs.md) | Patterns over paths, and the rules of `.gitignore` |
 | [log](log.md) | Log lines with a level and fields |
 | [terminal](terminal.md) | Keys one by one, and the whole screen |
+| [regex](regex.md) | Regular expressions in linear time |
 | [urls](urls.md) | URLs, their parts, and references to them |
 | [std](std.md) | What comes with the compiler and is asked for |
 | [encoding](encoding.md) | Integers in bytes, checksums, compression, and bytes as text |
@@ -37,17 +43,19 @@ The [tour](../tour.md) is the way in. How it is used from a shell is in [command
 | [system](system.md) | Files, the network and the rest of the world, and who may touch them |
 | [hashes](hashes.md) | SHA-2, SHA-3, BLAKE2b and BLAKE3, codes with a key, keys out of a secret, and passwords |
 | [curves](curves.md) | X448, Ed448, P-256, P-384, P-521 and secp256k1: ECDH, ECDSA and Schnorr signatures |
+| [http](http.md) | HTTP/1.1: a client and a server |
 | [tls](tls.md) | Streams that nobody in between can read or change |
 | [x509](x509.md) | Certificates and PEM |
 | [rsa](rsa.md) | Signatures of RSA |
 | [ristretto255](ristretto255.md) | A group of a prime order, to build protocols on |
 | [hpke](hpke.md) | Messages for the holder of a public key |
+| [secret](secret.md) | `Secret(T)`: what no text shows, no `if` takes and nobody finds in memory later |
 | [crypto](crypto.md) | Sealed messages, AES, key agreement, ML-KEM, X-Wing, ML-DSA, SLH-DSA and signatures |
 | [process](process.md) | Other programs, and the variables around this one |
-| [time](time.md) | Clocks, lengths of time, and dates |
+| [time](time.md) | Clocks, lengths of time, dates and time zones |
 | [c](c.md) | `std.c`: calling libraries of C |
 | [machine](machine.md) | How `+` is defined |
-| [examples](examples/) | Every function of `std` in use, a page for each module |
+| [examples](examples/) | `std` in use, mostly one page per module. Without one: `std.acorn`, `std.check`, `std.encoding`, `std.os`, `std.pointers` |
 | [checks](checks.md) | What `snacc check` says of a program that is right, and how a package chooses |
 | [refusals](refusals.md) | Every way a program is refused or panics, with its code |
 

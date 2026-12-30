@@ -34,6 +34,7 @@ Compare two of them as digests, with `==`. Two strings or lists stop at the firs
 ## Passwords
 Who steals a list of passwords tries billions of guesses. With Argon2id each of them costs memory and time.
 
+- `password` is a [`Secret`](secret.md), so no text or log shows it.
 - `argon2.stored(&password, &sys.random)` gives the line to keep, `$argon2id$v=19$m=65536,t=3,p=4$..`, with a random salt in it. Other programs read it too.
 - `argon2.matches(&line, &password)` is `Ok(True)` when the line was made from this password. The error is an `argon2.Refusal`: `Unreadable` for what is no such line, and `TooCostly` for one that asks for more than 1 GiB, 16 passes or 64 lanes. Another `most = argon2.Cost(..)` allows more, or less.
 - `key: keys.Key(32) = argon2.of(&password, &salt)` makes a key, to encrypt a file with a password. `salt` has at least 8 bytes, better 16 random ones, and is kept beside the file. A `secret` that is kept elsewhere and `associated` bytes can go in as well.

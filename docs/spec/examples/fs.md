@@ -62,7 +62,7 @@ main := (sys: System) -> Result((), io.Error) {
     dir.remove("cut.txt")?
     dir.copy("log.txt", "copy.txt")?
     sys.stdout.print("{dir.stat("copy.txt")?.mode == dir.stat("log.txt")?.mode}")
-    dir.symlink("link", "copy.txt")?
+    dir.symlink("copy.txt", "link")?
     sys.stdout.print("{dir.read_link("link")?}")
     dir.make_dir("old")?
     fs.write_str(dir, "old/a.txt", "")?

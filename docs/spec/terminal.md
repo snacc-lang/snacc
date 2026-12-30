@@ -29,7 +29,7 @@ While it is open nothing that is typed is shown, and Ctrl-C is a key like any ot
 ## std.layout
 Tables, sizes and times for people, as wide as there is room.
 
-`Table(columns)` has a `Column` for each heading: `Column("size", layout.Right)`. `push!(cells, depth = 0)` adds a `Row`, and one with a `depth` belongs to the row above it. A `Cell(text, role)` has a `Role` of [std.ansi](std.md#stdansi), which says its color. `print(&colors, width, heading = True)` gives the text. With the `width` of `sys.stdout.dimensions()` it fits into the terminal: a column without a text is left out, then the column with the highest `rank` goes, and one with 0 never does, and at last the widest text that may be cut is. `cut` is `Whole`, the default, `Middle`, `End`, or `Wrap` for a last column that goes on below itself.
+`Table(columns)` has a `Column` for each heading: `Column("size", layout.Right)`. `push!(cells, depth = 0)` adds a `Row`, and one with a `depth` belongs to the row above it. A `Cell(text, role)` has a `Role` of [std.ansi](std.md#stdansi), which says its color. `print(&colors, width, heading = True)` gives the text. To fit the `width` of `sys.stdout.dimensions()`, columns go in this order: first a column without text, then the column with the highest `rank`. A column with rank 0 never goes. Last, the widest text that may be cut is shortened. `cut` is `Whole`, the default, `Middle`, `End`, or `Wrap` for a last column that goes on below itself.
 
 | Function | Gives |
 |---|---|

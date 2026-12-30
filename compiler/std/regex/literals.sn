@@ -1,0 +1,243 @@
+pub(std.regex)
+
+use std.lists
+use std.regex.encoding
+use std.regex.tree
+use std.strings
+use std.unicode
+
+// Strings that stand in every match, to be looked for before any state is stepped.
+
+// One way that a match can go on: these bytes, and whether they are all of the part.
+pub Literal := (bytes: List(u8), whole: bool)
+
+// How many strings are worth looking for at once, how long, and of how many characters one place
+// of them may be.
+most := 64
+longest := 32
+widest := 10
+
+// The strings that every match of the node begins with, in the order of the ways. `None` where
+// no few strings say that.
+pub prefixes := (node: &tree.Node) -> Option(List(Literal)) {
+    node is {
+        Empty | Look(_, _) => Some([Literal([], True)])
+        Capture(sub, _) => prefixes(sub)
+        Class(set) => {
+            mut count := 0
+            for one in set { count += one.last - one.first + 1 }
+            if count == 0 or count > widest { return None }
+            mut out: List(Literal) = []
+            for one in set {
+                for code in one.first..one.last + 1 {
+                    mut bytes: List(u8) = []
+                    mut left := encoding.sequences(&[unicode.Range(code, code)], False)[0]
+                    while left != 0 {
+                        (byte, _) := encoding.front(left)
+                        bytes.push!(u8(byte))
+                        left = bits.shr(left, 16)
+                    }
+                    out.push!(Literal(bytes, True))
+                }
+            }
+            Some(out)
+        }
+        Concat(parts) => Some(joined(parts, 0))
+        Alternate(parts) => {
+            mut out: List(Literal) = []
+            for part in parts {
+                for one in &prefixes(part)? { out.push!(one.copy()) }
+                if out.len() > most * 4 { return None }
+            }
+            shortened(out)
+        }
+        Repeat(sub, least, most_times, greedy) => {
+            most_times == 0 => Some([Literal([], True)])
+            each := prefixes(sub)?
+            if least == 0 {
+                mut taken := each
+                if most_times != 1 { for one in &mut taken { one.whole = False } }
+                nothing := Literal([], True)
+                if not greedy {
+                    mut out := [nothing]
+                    out.extend!(&taken)
+                    return Some(out)
+                }
+                taken.push!(nothing)
+                return Some(taken)
+            }
+            mut out := each.copy()
+            for _ in 1..least {
+                if not crossed(&mut out, &each) { break }
+            }
+            if most_times != least { for one in &mut out { one.whole = False } }
+            Some(out)
+        }
+    }
+}
+
+// The same for the parts from `from` on, one behind the other.
+pub joined := (parts: &List(tree.Node), from: int) -> List(Literal) {
+    mut out := [Literal([], True)]
+    for i in from..parts.len() {
+        mut open := False
+        for one in &out { if one.whole { open = True, break } }
+        if not open { break }
+        Some(next) := prefixes(&parts[i]) else => {
+            for one in &mut out { one.whole = False }
+            break
+        }
+        if not crossed(&mut out, &next) { break }
+    }
+    out
+}
+
+// Puts each of `next` behind each string that is whole. `False` where that would be too many, and
+// then the strings stay as they are, as beginnings.
+crossed := (out: &mut List(Literal), next: &List(Literal)) -> bool {
+    mut count := 0
+    for one in &out { count += { one.whole => next.len(), 1 } }
+    if count > most {
+        for one in &mut out { one.whole = False }
+        return False
+    }
+    mut all: List(Literal) = []
+    for one in &out {
+        if not one.whole {
+            all.push!(one.copy())
+            continue
+        }
+        for after in next {
+            mut bytes := one.bytes.copy()
+            bytes.extend!(&after.bytes)
+            mut whole := after.whole
+            if bytes.len() > longest {
+                bytes.truncate!(longest)
+                whole = False
+            }
+            all.push!(Literal(bytes, whole))
+        }
+    }
+    out = all
+    True
+}
+
+// Too many strings are cut to shorter ones, of which there are fewer.
+shortened := (all: List(Literal)) -> Option(List(Literal)) {
+    all.len() <= most => Some(all)
+    for length in [4, 3, 2, 1] {
+        mut out: List(Literal) = []
+        for one in &all {
+            mut bytes := one.bytes.copy()
+            mut whole := one.whole
+            if bytes.len() > length {
+                bytes.truncate!(length)
+                whole = False
+            }
+            mut known := False
+            for other in &out { if other.bytes == bytes { known = True, break } }
+            if not known { out.push!(Literal(bytes, whole)) }
+        }
+        if out.len() <= most { return Some(out) }
+    }
+    None
+}
+
+// Bytes that stand so often in text that looking for one of them alone gains nothing.
+common := " etaoinsrhl\n"
+
+// How much looking for these strings is likely to pass over, 0 for not worth it.
+pub worth := (all: &List(Literal)) -> int {
+    all.len() == 0 or all.len() > most => 0
+    mut shortest := longest
+    mut rare := True
+    for one in all {
+        if one.bytes.len() < shortest { shortest = one.bytes.len() }
+        if one.bytes.len() > 0 and one.bytes[0].is_in(&common) { rare = False }
+    }
+    shortest == 0 => 0
+    shortest == 1 and (all.len() > 3 or not rare) => 0
+    score := shortest * 100 - all.len()
+    { score > 0 => score, 1 }
+}
+
+// The strings without those that another one in front of them begins.
+pub distinct := (all: &List(Literal)) -> List(List(u8)) {
+    mut out: List(List(u8)) = []
+    for one in all { if not out.has(&one.bytes) { out.push!(one.bytes.copy()) } }
+    out
+}
+
+// The place to search from in the middle of a pattern: the parts of the whole that stand in
+// front, and the strings that what follows begins with. It has to be so that of two places where
+// the strings stand, the earlier one never has a later beginning.
+pub inner := (node: &tree.Node) -> Option((List(tree.Node), List(Literal))) {
+    mut parts: List(tree.Node) = []
+    flat(node, &mut parts)
+    mut best := 0
+    mut score := 0
+    for i in 1..parts.len() {
+        found := joined(&parts, i)
+        here := worth(&found)
+        if here > score and ordered(&parts, i, &found) {
+            best = i
+            score = here
+        }
+    }
+    best == 0 => None
+    found := joined(&parts, best)
+    mut front: List(tree.Node) = []
+    for i in 0..best { front.push!(parts[i].copy()) }
+    Some((front, found))
+}
+
+flat := (node: &tree.Node, out: &mut List(tree.Node)) {
+    node is {
+        Concat(parts) => for part in parts { flat(part, out) }
+        Capture(sub, _) => flat(sub, out)
+        _ => out.push!(node.copy())
+    }
+}
+
+// Whether a match of the parts in front of `at` that ends before the first of two places of a
+// string begins no later than one that ends before the second.
+ordered := (parts: &List(tree.Node), at: int, found: &List(Literal)) -> bool {
+    mut front: List(tree.Node) = []
+    for i in 0..at { front.push!(parts[i].copy()) }
+    whole: tree.Node = .Concat(front)
+    // All of one length: the later place has the later beginning.
+    if tree.width(&whole) is Some(_) { return True }
+    mut taken: List(unicode.Range) = []
+    tree.characters(&whole, &mut taken)
+    taken = unicode.merged(taken)
+    if never_first(found, &taken) { return True }
+    // `Q Y+` where Q and Y have nothing in common, and no string begins with a Y.
+    tail := {
+        parts[at - 1] is {
+            Class(set) => set.copy()
+            Repeat(Class(set), least, _, _) and least > 0 => set.copy()
+            _ => return False
+        }
+    }
+    mut before: List(unicode.Range) = []
+    for i in 0..at - 1 { tree.characters(&parts[i], &mut before) }
+    for one in &before {
+        for other in &tail {
+            if one.first <= other.last and other.first <= one.last { return False }
+        }
+    }
+    never_first(found, &tail)
+}
+
+// Whether none of the strings begins with a byte that a character of the set begins with.
+never_first := (found: &List(Literal), set: &List(unicode.Range)) -> bool {
+    all := encoding.sequences(set, False)
+    for one in found {
+        if one.bytes.len() == 0 { return False }
+        for sequence in all {
+            (low, high) := encoding.front(sequence)
+            if int(one.bytes[0]) >= low and int(one.bytes[0]) <= high { return False }
+        }
+    }
+    True
+}

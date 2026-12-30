@@ -85,7 +85,7 @@ test "code of our own" {
 }
 ```
 
-Text is escaped by `std.html`, and `html.print` refuses what it always refuses: a link whose scheme can run code is an error, not a link that was left out. `link.href()` is the address as a page writes it, with `%` for what a URL cannot hold. A page has no link inside of a link, so of an inner one only the text is written.
+Text is escaped by `std.html`. A link or image whose scheme a page refuses is written as its text, unless a `link` of your own makes something else of it. A link to `#name` that no heading or element has is still an error of a whole `html.html`. `link.href()` is the address as a page writes it, with `%` for what a URL cannot hold. A page has no link inside of a link, so of an inner one only the text is written.
 
 Raw HTML that is trusted is not looked at. Trust only what you wrote yourself.
 

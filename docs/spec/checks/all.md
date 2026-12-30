@@ -2,7 +2,7 @@
 What each one finds, by layer. An empty level is that of its layer: [checks](../checks.md).
 
 ## unused
-A local name or a parameter that begins with `_` is left alone. A parameter only counts where nobody else decides on it: not in a function without a name, in one that is handed on as a value, or in a method with the name of one that an interface asks for.
+A local name or a parameter that begins with `_` is left alone. A parameter counts as used only when nothing else decides it. Not in a function without a name, not in one passed on as a value, and not in a method named like one an interface asks for.
 
 | Check | Level | Finds |
 |---|---|---|

@@ -1,0 +1,226 @@
+pub(std.http)
+
+use std.crypto.tls
+use std.http.headers
+use std.http.messages
+use std.http.one
+use std.http.wire
+use std.io
+use std.lists
+use std.net
+use std.numbers
+use std.numbers.integers
+use std.random
+use std.strings
+use std.tasks
+use std.tasks.monitor
+use std.time
+use std.urls
+
+// The side that answers.
+
+// What a handler gets. The body comes while it is read.
+pub ServerRequest := (
+    method: messages.Method
+    // With the host that the client asked for, which can say anything.
+    url: urls.Url
+    headers: headers.Headers
+    priv conn: &tasks.Shared(wire.Conn)
+) {
+    // At most `most` bytes of the body, and none at its end.
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) {
+        self.conn.change((all) { all.read!(most) })
+    }
+    // All that is left of the body. The error is `io.TooLong` for one of more than `most` bytes.
+    pub body := (&self, most: int) -> Result(List(u8), io.Error) {
+        wire.whole((count) { self.read(count) }, most)
+    }
+}
+
+// Answers requests. `count` connections at once, a head of at most `size` bytes with `headers`
+// headers. The waits are in nanoseconds: `idle` for the next request, `head` for all of a head once
+// it began, `body` for each 16 KB of a body.
+pub Server(C: time.Clock) := (
+    tasks: &tasks.Tasks
+    clock: &C
+    count: int = 64
+    size: int = 65_536
+    headers: int = 100
+    idle: int = 60 * time.second
+    head: int = 10 * time.second
+    body: int = 30 * time.second
+) {
+    // Answers whoever comes through the door, such as a `net.Listener`. It ends with an error when
+    // the door has a timeout, the task is stopped, or nobody could be let in for some time.
+    pub run(D: tasks.Source(Result(net.Stream, io.Error))) := (
+        &self
+        door: D
+        by: (&ServerRequest) -> messages.Response
+    ) -> Result((), io.Error) {
+        self.open(door, (stream, busy) { self.serve(wire.Plain(stream), "http", busy, by) })
+    }
+    // The same over TLS. Who does not get through the handshake is no error.
+    pub run_tls(D: tasks.Source(Result(net.Stream, io.Error)), R: random.Source, K: time.Clock) := (
+        &self
+        door: D
+        secure: &tls.Server(R, K)
+        by: (&ServerRequest) -> messages.Response
+    ) -> Result((), io.Error) {
+        self.open(door, (stream, busy) {
+            if secure.accept(stream) is Ok(one) { self.serve(wire.Sealed(one), "https", busy, by) }
+        })
+    }
+    // Answers one connection, over any stream, until it ends.
+    pub answer(S: wire.Transport) := (
+        &self
+        stream: S
+        by: (&ServerRequest) -> messages.Response
+    ) { self.serve(wire.Stream.from(stream), "http", &monitor.new(0), by) }
+    open(D: tasks.Source(Result(net.Stream, io.Error))) := (
+        &self
+        door: D
+        by: (net.Stream, &tasks.Shared(int)) -> ()
+    ) -> Result((), io.Error) {
+        busy := monitor.new(0)
+        mut failed := 0
+        for done in self.tasks.from(door, self.count, (stream) -> Result((), io.Error) {
+            // The system has no room for another one, and may have it in a moment.
+            if stream is Err(why) and not is_over(&why.kind) { self.clock.sleep(time.second)? }
+            one := stream?
+            busy.change((all) { all += 1 })
+            by(one, &busy)
+            busy.change((all) { all -= 1 })
+            Ok(())
+        }) {
+            done is {
+                Ok(_) => failed = 0
+                Err(why) => {
+                    failed += 1
+                    if is_over(&why.kind) or failed > 16 * self.count { return Err(why) }
+                }
+            }
+        }
+        Ok(())
+    }
+    // `busy` counts the connections.
+    serve := (
+        &self
+        stream: wire.Stream
+        scheme: &str
+        busy: &tasks.Shared(int)
+        by: (&ServerRequest) -> messages.Response
+    ) {
+        conn := monitor.new(wire.Conn.of(stream, pace = Some(self.body)))
+        while self.waits(&conn, busy) and self.once(&conn, scheme, by) { }
+        conn.change((all) { all.close!() })
+    }
+    // Whether another request comes. Once all places are taken, who is silent gives up the own one.
+    waits := (&self, conn: &tasks.Shared(wire.Conn), busy: &tasks.Shared(int)) -> bool {
+        until := integers.saturating_add(self.clock.steady(), self.idle)
+        while {
+            left := until - self.clock.steady()
+            if left <= 0 { return False }
+            conn.change((all) { all.comes!(numbers.min(left, time.second)) }) is {
+                Ok(True) => return True
+                Ok(False) => if busy.get() >= self.count { return False }
+                Err(_) => return False
+            }
+        }
+    }
+    // One request. Whether there can be another one.
+    once := (
+        &self
+        conn: &tasks.Shared(wire.Conn)
+        scheme: &str
+        by: (&ServerRequest) -> messages.Response
+    ) -> bool {
+        waits := wire.Waits(self.head, self.body)
+        limits := wire.Limits(self.size, self.headers)
+        lines := conn.change((all) { all.head!(self.clock, &waits, &limits) }) is {
+            Ok(lines) => lines
+            Err(messages.Malformed(why)) => return self.refuse(conn, why.status())
+            Err(_) => return False
+        }
+        (asked, body) := understood(&lines) is {
+            Ok(both) => both
+            Err(why) => return self.refuse(conn, why.status())
+        }
+        Some(url) := address(scheme, &asked) else => return self.refuse(conn, 400)
+        // This is no proxy.
+        asked.method == "CONNECT" => self.refuse(conn, 501)
+        waiting := asked.headers.get("expect")
+        waiting is Some(what) and what.lower() != "100-continue" => self.refuse(conn, 417)
+        is_waiting := waiting is Some(_) and asked.is_new and body.left() != Some(0)
+        conn.change_with(body, (all, rest) {
+            all.body = Some(rest)
+            all.asked = is_waiting
+        })
+        request := ServerRequest(
+            messages.Method.from(&asked.method)
+            url
+            asked.headers.copy()
+            conn
+        )
+        response := by(&request)
+        if response.status < 200 or response.status > 999 {
+            panic("{response.status} is no status of an answer")
+        }
+        // What the handler did not read stands in front of the next request.
+        is_kept := conn.change((all) { all.skip!(65_536, time.second, &waits) })
+            and asked.is_kept()
+            and (asked.is_new or response.body.len() is Some(_))
+            and response.headers.get("connection") is None
+        self.send(conn, response, asked.method == "HEAD", asked.is_new, is_kept) and is_kept
+    }
+    send := (
+        &self
+        conn: &tasks.Shared(wire.Conn)
+        response: messages.Response
+        is_head: bool
+        is_new: bool
+        is_kept: bool
+    ) -> bool {
+        mut all := response.headers.copy()
+        if not all.has("date") { _ = all.push!("date", &messages.dated(self.clock.now())) }
+        if not is_kept {
+            _ = all.set!("connection", "close")
+        } else if not is_new {
+            _ = all.set!("connection", "keep-alive")
+        }
+        what := {
+            response.status is 204 | 304 => wire.Head
+            is_head => wire.Length
+            wire.All
+        }
+        first := "HTTP/1.1 {response.status} {messages.reason(response.status)}"
+        conn.change_with(all, (it, heads) {
+            it.send!(&first, heads, &response.body, what, is_new)
+        }) == Ok(True)
+    }
+    refuse := (&self, conn: &tasks.Shared(wire.Conn), status: int) -> bool {
+        response := messages.Response.plain("{messages.reason(status)}\n", status)
+        _ = self.send(conn, response, False, True, False)
+        False
+    }
+}
+is_over := (why: &io.Kind) -> bool { why is io.Stopped | io.TimedOut | io.Closed }
+understood := (lines: &one.Lines) -> Result((one.Request, one.Body), one.Fault) {
+    asked := one.Request.read(lines)?
+    body := asked.body()?
+    Ok((asked, body))
+}
+// The URL that was asked for, RFC 9112, 3.2. The whole one wins over the header.
+address := (scheme: &str, asked: &one.Request) -> Option(urls.Url) {
+    target := &asked.target
+    target.has("#") => None
+    host := asked.headers.get("host").or("")
+    // Nothing but a host and a port may stand there.
+    host.bytes().any((c) { c is '/' | '?' | '#' | '@' | '\\' }) => None
+    base := "{scheme}://{host}"
+    target.starts_with("/") => urls.parse(&messages.mended("{base}{target}")).ok()
+    target == "*" and asked.method == "OPTIONS" => urls.parse(&base).ok()
+    asked.method == "CONNECT" => urls.parse(&base).ok()
+    url := urls.parse(&messages.mended(target)).ok()?
+    url.host() is Some(_) and url.scheme() is "http" | "https" => Some(url)
+    None
+}

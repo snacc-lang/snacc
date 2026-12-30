@@ -1,17 +1,21 @@
+use std.date
 use std.encoding.json.members
-use std.encoding.json.path
 use std.encoding.json.reader
 use std.encoding.json.values
 use std.encoding.json.writer
+use std.encoding.path
+use std.encoding.problem
+use std.encoding.record
 use std.maps
 use std.strings
+use std.strings.utf8
 
 // JSON to and from any type.
 
-// Field or variant name in JSON.
-pub Key := members.Key
+// Field or variant name. One attribute for every encoding: `toml.Key` and `csv.Key` are this one.
+pub Key := record.Key
 // Ignore unknown fields.
-pub Unknown := Ignored | Refused
+pub Unknown := record.Unknown
 pub Value := values.Value
 // Any JSON as it was written, to be read by its type later.
 pub Raw := priv (text: str) {
@@ -19,38 +23,28 @@ pub Raw := priv (text: str) {
     pub str := (&self) -> str { self.text.copy() }
 }
 
-// What the reader refused.
-pub Problem := reader.Problem
-// `path`: e.g. `tasks[3].title`.
-pub Error := (line: int, column: int, path: str, problem: Problem) {
-    pub str := (&self) -> str {
-        "{self.line}:{self.column}: {self.path}{ self.path == "" => "", ": " }{self.problem}"
-    }
-}
-
+// What is wrong with a text.
+pub Problem := problem.Problem
+// A problem with its line, column and way through the value.
+pub Error := problem.Error
 // Nesting limit.
 pub parse(T) := (src: str, depth: int = 128) -> Result(T, Error) {
-    mut from := reader.Reader(src, 0, depth, depth)
-    got: Result(T, reader.Fault) = read(&mut from)
+    start := { src.starts_with(problem.bom) => problem.bom.len(), 0 }
+    mut from := reader.Reader(src, start, depth, depth)
+    got: Result(T, problem.Fault) = read(&mut from)
     wrong := got is { Ok(_) => from.end!(), Err(fault) => Some(fault.copy()) }
-    wrong is Some(fault) => Err(placed(src, &fault))
+    wrong is Some(fault) => Err(fault.placed(src))
     Ok(value) := got else => panic("what is not right has a fault")
     Ok(value)
 }
-placed := (src: &str, fault: &reader.Fault) -> Error {
-    found := fault.of.value()
-    (line, column) := fault.place(src)
-    Error(line, column, found.path, found.problem)
-}
 // Unprintable value and its path.
-pub PrintError := (path: str, problem: writer.Unprintable) {
-    pub str := (&self) -> str { "{self.path}{ self.path == "" => "", ": " }{self.problem}" }
-}
+// Why a value has no text, and the way to it.
+pub PrintError := problem.PrintError
 // Compact, or with `indent` spaces a level; fails on a NaN, an infinity or invalid UTF-8.
 pub print(T) := (value: &T, indent: int = 0) -> Result(str, PrintError) {
     mut out := writer.Writer(indent)
     write(value, &mut out)
-    out.wrong is Some(problem) => Err(PrintError(out.path.copy(), problem))
+    out.wrong is Some(why) => Err(PrintError(out.path.copy(), why))
     Ok(str.from(&out.bytes))
 }
 
@@ -64,7 +58,7 @@ pub from(T) := (value: &Value) -> Result(T, Error) {
     print(value) is {
         Ok(text) => parse(text, int.max())
         Err(unsaid) =>
-            Err(Error(1, 1, unsaid.path.copy(), reader.Expected("JSON", unsaid.problem.str())))
+            Err(Error(1, 1, unsaid.path.copy(), problem.Expected("JSON", unsaid.problem.str())))
     }
 }
 
@@ -104,6 +98,13 @@ write(T) := (value: &T, out: &mut writer.Writer) {
         out.close!('\}')
         return
     }
+    if T is date.Date {
+        text := value.str()
+        // A date that has no text of RFC 3339, such as one behind the year 9999.
+        if date.parse(&text) is None { out.wrong = Some(problem.BadDatetime) }
+        out.string!(&text)
+        return
+    }
     if T is Value {
         value is {
             Null => out.write!("null")
@@ -116,44 +117,43 @@ write(T) := (value: &T, out: &mut writer.Writer) {
         return
     }
     if @(T.variants.len() == 0) { @panic("{T.name} has no JSON form") }
-    _ = @{ none: Option(T) = None, members.check_names(&none) }
     for v in @T.variants {
         if @v.sealed { @panic("{T.name} has private fields") }
         if not v.has(value) { continue }
-        name := @members.called(v.attr(), v.name)
-        several := @(T.variants.len() > 1)
+        shape := @{ none: Option(T) = None, record.shape(&none, v.name) }
         if @(v.fields.len() == 0) {
-            if several { out.string!(name) } else { out.write!("null") }
+            if shape.several { out.string!(&shape.name) } else { out.write!("null") }
             return
         }
-        if several { out.open!('\{'), out.key!(name) }
-        named := @{ mut named := False, for f in @v.fields { named = f.name != "" }, named }
-        alone := @(v.fields.len() == 1) and not named
-        if not alone { out.open!({ named => '\{', '[' }) }
+        if shape.several { out.open!('\{'), out.key!(&shape.name) }
+        if not shape.alone { out.open!({ shape.named => '\{', '[' }) }
         mut number := 0
         for f in @v.fields {
-            if named {
-                out.key!(@members.called(f.attr(), f.name))
-            } else if not alone {
+            if shape.named {
+                out.key!(&shape.keys[number])
+            } else if not shape.alone {
                 out.item!()
             }
             write(&value.@f, out)
-            if alone { continue }
+            if shape.alone { continue }
             if out.failed!({
-                named => @path.step(members.called(f.attr(), f.name))
+                shape.named => path.step(&shape.keys[number])
                 "[{number}]"
             }) {
                 break
             }
             number += 1
         }
-        if not alone { out.close!({ named => '\}', ']' }) }
-        if several { if out.failed!(path.step(name)) { return }, out.close!('\}') }
+        if not shape.alone { out.close!({ shape.named => '\}', ']' }) }
+        if shape.several {
+            if out.failed!(path.step(&shape.name)) { return }
+            out.close!('\}')
+        }
         return
     }
 }
 
-read(T) := (from: &mut reader.Reader) -> Result(T, reader.Fault) {
+read(T) := (from: &mut reader.Reader) -> Result(T, problem.Fault) {
     if T is bool {
         if from.literal!("true") { return Ok(True) }
         if from.literal!("false") { return Ok(False) }
@@ -163,6 +163,15 @@ read(T) := (from: &mut reader.Reader) -> Result(T, reader.Fault) {
     T is Float => reader.float(from)
     T is str => from.string!()
     T is Value => parse_value(from)
+    if T is date.Date {
+        _ = from.peek!()
+        at := from.at
+        text := from.string!()?
+        Some(found) := date.parse(&text) else => return Err(
+            problem.Fault.new(at, problem.Expected("a date of RFC 3339", "`{utf8.brief(&text)}`"))
+        )
+        return Ok(found)
+    }
     if T is Raw {
         _ = from.peek!()
         start := from.at
@@ -193,7 +202,7 @@ read(T) := (from: &mut reader.Reader) -> Result(T, reader.Fault) {
             _ = from.peek!()
             at := from.at
             name := from.key!()?
-            if out.has(name) { return Err(reader.Fault.new(at, reader.Duplicate(name))) }
+            if out.has(name) { return Err(problem.Fault.new(at, problem.Duplicate(name))) }
             read(from) is {
                 Ok(one) => { out.set!(name, one) }
                 Err(fault) => return Err(fault.in_field(name))
@@ -202,61 +211,61 @@ read(T) := (from: &mut reader.Reader) -> Result(T, reader.Fault) {
         return Ok(out)
     }
     if @(T.variants.len() == 0) { @panic("{T.name} has no JSON form") }
-    _ = @{ none: Option(T) = None, members.check_names(&none) }
     several := @(T.variants.len() > 1)
-    names := @{
-        mut all: List(str) = []
-        for v in @T.variants { all.push!(members.called(v.attr(), v.name)) }
-        all
-    }
+    names := @{ none: Option(T) = None, record.names(&none) }
     tag := { several => members.tag(from, &names)?, members.Tag("", from.at, False) }
     for v in @T.variants {
-        name := @members.called(v.attr(), v.name)
-        if several and tag.name != name { continue }
+        shape := @{ none: Option(T) = None, record.shape(&none, v.name) }
+        if several and tag.name != shape.name { continue }
         bare := @(v.fields.len() == 0)
         if several and tag.inside == bare { return Err(tag.other()) }
         if bare and not several and not from.literal!("null") { return Err(from.expected("null")) }
-        named := @{ mut named := False, for f in @v.fields { named = f.name != "" }, named }
-        alone := @(v.fields.len() == 1) and not named
-        fields := @{
-            mut all: List(str) = []
-            for f in @v.fields { all.push!(members.called(f.attr(), f.name)) }
-            all
-        }
-        skips := T.attr() is Some(Ignored) or v.attr() is Some(Ignored)
+        got: Result(T, problem.Fault) = payload(from, @v.name)
+        got is Err(fault) and several => return Err(fault.in_field(&shape.name))
+        value := got?
+        if several and not bare { from.close!('\}', "`\}`")? }
+        return Ok(value)
+    }
+    Err(problem.Fault.new(tag.at, problem.Unknown(tag.name, tag.name.nearest(&names))))
+}
+// The fields of the variant of this name.
+payload(T) := (from: &mut reader.Reader, tag: str) -> Result(T, problem.Fault) {
+    for v in @T.variants {
+        if @v.name != tag { continue }
+        shape := @{ none: Option(T) = None, record.shape(&none, v.name) }
+        bare := @(v.fields.len() == 0)
         mut members := members.Members([], maps.Map.new(), -1, False, False)
-        if named {
+        if shape.named {
             from.open!('\{', "an object")?
-        } else if not alone and not bare {
+        } else if not shape.alone and not bare {
             from.open!('[', "a list")?
         }
         start := from.at
         mut number := 0
         value := v.new(for f in @v.fields {
             @(f.name == "") => { number += 1, item(from, number, v.fields.len())? }
-            key := @members.called(f.attr(), f.name)
+            key := @record.called(f.attr(), f.name)
             members.find!(from, key)? => member(from, &mut members, key)?
             f.default() is Some(other) => other
             // A typo beats "missing".
-            absent() is {
+            record.absent() is {
                 Some(none) => none
-                None => return Err(members.lacks(key, start, &fields, skips))
+                None => return Err(members.lacks(key, start, &shape.keys, shape.skips))
             }
         })
-        if named {
-            members.finish!(from, skips)?
-        } else if not alone and not bare and from.more!(number == 0, ']')? {
+        if shape.named {
+            members.finish!(from, shape.skips)?
+        } else if not shape.alone and not bare and from.more!(number == 0, ']')? {
             return Err(from.expected("{number} items"))
         }
-        if several and not bare { from.close!('\}', "`\}`")? }
         return Ok(value)
     }
-    Err(reader.Fault.new(tag.at, reader.Unknown(tag.name, tag.name.nearest(&names))))
+    panic("a tag names one of the variants")
 }
-item(T) := (from: &mut reader.Reader, number: int, count: int) -> Result(T, reader.Fault) {
+item(T) := (from: &mut reader.Reader, number: int, count: int) -> Result(T, problem.Fault) {
     count > 1 and not from.more!(number == 1, ']')? =>
-        Err(reader.Fault.new(from.at - 1, reader.Expected("{count} items", "{number - 1}")))
-    got: Result(T, reader.Fault) = read(from)
+        Err(problem.Fault.new(from.at - 1, problem.Expected("{count} items", "{number - 1}")))
+    got: Result(T, problem.Fault) = read(from)
     got is Err(fault) and count > 1 => Err(fault.in_item(number - 1))
     got
 }
@@ -264,17 +273,13 @@ member(T) := (
     from: &mut reader.Reader
     members: &mut members.Members
     name: &str
-) -> Result(T, reader.Fault) {
-    got: Result(T, reader.Fault) = read(from)
+) -> Result(T, problem.Fault) {
+    got: Result(T, problem.Fault) = read(from)
     got is Err(fault) => Err(fault.in_field(name))
     members.behind!(from)
     got
 }
-absent(T) := () -> Option(T) {
-    T is Option(I) => Some(None)
-    None
-}
-parse_value := (from: &mut reader.Reader) -> Result(Value, reader.Fault) {
+parse_value := (from: &mut reader.Reader) -> Result(Value, problem.Fault) {
     c := from.peek!()
     c == '"' => Ok(String(from.string!()?))
     c == '[' => Ok(Array(read(from)?))
@@ -392,9 +397,30 @@ test "names that need an escape, or are empty" {
     odd("\{\"a\\\"b\": 1, \"tab\t\": 2\}") == "1:17: unescaped control character 9"
     odd("\{\"\\u001b[2J\": 1\}") == "1:2: unknown member \"\\u001b[2J\""
     inner: Result(maps.Map(str, int), Error) = parse("\{\"a\\nb\": true\}")
-    why(inner) == "1:10: [\"a\\u000ab\"]: expected a number, found true"
+    why(inner) == "1:10: [\"a\\nb\"]: expected a number, found true"
     twice: Result(Loose, Error) = parse("\{\"\": 1, \"\": 2\}")
     why(twice) == "1:9: duplicate member \"\"" and parse("\{\"\": 1, \"a\": 2\}") == Ok(Loose(2))
     behind: Result(Loose, Error) = parse("\{\"a\": 2, \"\": 1, \"\": 2\}")
     why(behind) == "1:17: duplicate member \"\""
+}
+test "a date is its text" {
+    day := date.Date(2026, 1, 2)
+    print(&day) == Ok("\"2026-01-02T00:00:00Z\"") and read_back(day)
+    bad: Result(date.Date, Error) = parse("\"soon\"")
+    why(bad) == "1:1: expected a date of RFC 3339, found `soon`"
+    print(&date.Date(10_000, 1, 1)) == Err(PrintError("", problem.BadDatetime))
+}
+test "the way through a variant has its name" {
+    one := (src: str) -> str { got: Result(List(Shape), Error) = parse(src), why(got) }
+    one("[\{\"Rect\":\{\"w\":1,\"h\":\"x\"\}\}]")
+        == "1:21: [0].Rect.h: expected a number, found a string"
+    one("[\{\"Circle\":\"x\"\}]") == "1:12: [0].Circle: expected a number, found a string"
+    one("[\{\"two\":[1,2]\}]") == "1:12: [0].two[1]: expected a string, found a number"
+}
+test "a byte order mark, and a long word in a message" {
+    parse("\xEF\xBB\xBF1") == Ok(1)
+    marked: Result(int, Error) = parse("\xEF\xBB\xBF x")
+    why(marked) == "1:2: expected a number, found x"
+    long: Result(int, Error) = parse("1.{"0".repeat(100_000)}")
+    why(long).len() < 200
 }

@@ -90,6 +90,24 @@ main := () { _ = area(width = 1, width = 2) }
 f := (yes: bool) -> bool { yes? }
 ```
 
+## `call.inline.circle`
+A function with `@Inline(Always)` would be written out inside itself.
+
+```
+@Inline(Always)
+f := (n: int) -> int { n == 0 => 0, f(n - 1) }
+main := (sys: System) { sys.stdout.print("{f(sys.args().len())}") }
+```
+
+## `call.inline.value`
+`@Inline` takes `Always` or `Never` as they are written, and nothing that is worked out later.
+
+```
+@Inline({ 1 < 2 => Always, Never })
+f := () { }
+main := () { f() }
+```
+
 ## `equal.function.shape`
 `==` or `hash` stands alone or away from its type, or is no function that `==` or `hash.of` can call.
 

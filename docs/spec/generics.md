@@ -15,7 +15,7 @@ swap(T) := (pair: Pair(T)) -> Pair(T) {
 
 They are never passed: a call works them out from its values and from what is expected of it.
 
-Each match of types is a copy of its own, so no function or type may use itself with ever larger types, even if nothing uses it: `grow(T)` cannot call `grow([x])`, and `Nest(T) := End | More(Nest(List(T)))` is refused. Passing `T` on, swapping two parameters and a fixed type like `List(int)` are all fine.
+Every match of types gets its own copy, so nothing may use itself with ever larger types, even if nothing calls it that way: `grow(T)` cannot call `grow([x])`, and `Nest(T) := End | More(Nest(List(T)))` is refused. Passing `T` on, swapping two parameters and a fixed type like `List(int)` are all fine.
 
 The rule behind it: a parameter leads to every parameter that is given a type with it inside, and that step grows when the type is larger than the parameter alone. No way that leads back to where it began may have a step that grows. In a type only what a value holds counts, not what a function type or an `any` names.
 
@@ -55,4 +55,4 @@ Log := (lines: List(str)) {
 }
 ```
 
-`log.write!("up")` makes `F` a `str`. The type of the default is the one it has on its own, so `[]` and `None` say too little for an `F`, and `b: T = 3` next to `a: T` is refused for a call with another `T`. A default that fits every `T`, like `[]` for a `List(T)`, leaves `T` to the other arguments. The fields of a type work the same way.
+`log.write!("up")` makes `F` a `str`. A default has the type it has on its own. So `[]` and `None` say too little for an `F`, and `b: T = 3` is refused next to `a: T` when `T` is another type. A default that fits every `T`, like `[]` for a `List(T)`, leaves `T` to the other arguments. The fields of a type work the same way.

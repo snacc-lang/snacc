@@ -1,0 +1,359 @@
+use std.date
+use std.date.zones.records
+use std.date.zones.rules
+use std.encoding.binary
+use std.fs
+use std.io
+use std.lists
+use std.numbers
+use std.os
+use std.process
+use std.sort
+use std.strings
+use std.testing
+use std.time
+
+// Time zones of the IANA database: what clocks show somewhere, and which moment that is.
+
+second := time.second
+day := 86_400
+
+// The rules of one place. `load`, `system`, `tzif` and `utc` give one.
+pub Zone := priv (label: str, file: records.File) {
+    // As it was asked for, like `Europe/Zurich`.
+    pub name := (&self) -> str { self.label.copy() }
+    // What the clocks of the zone show at a moment, in nanoseconds since 1970.
+    pub at := (&self, moment: int) -> Time {
+        seconds := moment / second - { moment % second < 0 => 1, 0 }
+        (kind, _) := self.period(seconds)
+        Time(moment, kind)
+    }
+    // Which moment it is when the clocks of the zone show the fields of `wall`. Where clocks were
+    // set forward or back that is none or two of them, and `Local` says which. None for more than
+    // 292 years from 1970.
+    pub resolve := (&self, wall: &date.Date) -> Option(Local) {
+        (days, rest) := wall.elapsed()?
+        if days < -200_000 or days > 200_000 { return None }
+        shown := days * day + rest / second
+        read := (ahead: int) -> Option(int) { date.nanoseconds(days, rest - ahead * second) }
+        // All that can be meant lies between these two.
+        mut from := shown - records.east - 1
+        mut found: List((at: int, kind: rules.Kind)) = []
+        mut before := self.period(from)
+        mut skipped: Option((earlier: rules.Kind, later: rules.Kind)) = None
+        mut first := True
+        while {
+            (kind, end) := self.period(from)
+            at := shown - kind.offset
+            if at >= from and at < end { found.push!((at, kind.copy())) }
+            (old, _) := &before
+            // Past the last of one kind, and before the first of the next.
+            if not first and shown - old.offset >= from and at < from {
+                skipped = Some((old.copy(), kind.copy()))
+            }
+            if end > shown + records.west { break }
+            before = (kind, end)
+            first = False
+            from = end
+        }
+        if found.len() == 0 {
+            Some((old, new)) := &skipped else => panic("no moment and no gap")
+            early := Time(read(new.offset)?, old.copy())
+            late := Time(read(old.offset)?, new.copy())
+            return Some(Gap(early, late))
+        }
+        last := &found[found.len() - 1]
+        one := Time(read(found[0].kind.offset)?, found[0].kind.copy())
+        if found.len() == 1 { return Some(One(one)) }
+        Some(Overlap(one, Time(read(last.kind.offset)?, last.kind.copy())))
+    }
+    // What clocks show at `at`, in seconds, and until when at least.
+    period := (&self, at: int) -> (rules.Kind, int) {
+        steps := &self.file.steps
+        passed := steps.partition_point((step) { step.at <= at })
+        if passed < steps.len() {
+            to := { passed == 0 => 0, steps[passed - 1].to }
+            return (self.file.kinds[to].copy(), steps[passed].at)
+        }
+        if self.file.rule is Some(rule) { return rules.period(rule, at) }
+        to := { passed == 0 => 0, steps[passed - 1].to }
+        (self.file.kinds[to].copy(), int.max())
+    }
+}
+
+// A moment, and what the clocks of a zone show at it. Two are equal when they are the same moment,
+// wherever that is.
+pub Time := priv (moment: int, kind: rules.Kind) {
+    // In nanoseconds since 1970.
+    pub unix := (&self) -> int { self.moment }
+    // The fields that clocks show. Its own `unix` is off by `offset`.
+    pub date := (&self) -> date.Date { date.shifted(self.moment, self.offset()) }
+    // What clocks are ahead of UTC, in nanoseconds.
+    pub offset := (&self) -> int { self.kind.offset * second }
+    // Like `CET`, or `+0330` where there is no name.
+    pub abbr := (&self) -> str { self.kind.abbr.copy() }
+    // Whether the database counts it as daylight saving time.
+    pub is_dst := (&self) -> bool { self.kind.dst }
+    pub == := (&self, other: &Self) -> bool { self.moment == other.moment }
+    pub hash := (&self) -> int { self.moment }
+    pub < := (&self, other: &Time) -> bool { self.moment < other.moment }
+    // RFC 3339, as in `2026-03-29T03:00:00+02:00`. A distance with seconds has them at its end.
+    pub str := (&self) -> str {
+        mut out: List(u8) = []
+        self.date().written(&mut out)
+        ahead := self.kind.offset
+        if ahead == 0 {
+            out.push!('Z')
+        } else {
+            out.push!({ ahead < 0 => '-', '+' })
+            size := { ahead < 0 => -ahead, ahead }
+            date.digits(size / 3600, 2, &mut out)
+            out.push!(':')
+            date.digits((size / 60) % 60, 2, &mut out)
+            if size % 60 != 0 {
+                out.push!(':')
+                date.digits(size % 60, 2, &mut out)
+            }
+        }
+        str.from(&out)
+    }
+}
+
+// What a reading of clocks means: one moment, none because they were set over it, or two because
+// they showed it twice. `Gap` holds what a clock that was not yet or already set would mean, the
+// earlier moment first, and `Overlap` the two times that it was shown.
+pub Local := One(Time) | Gap(Time, Time) | Overlap(Time, Time) {
+    // The moment, when there is exactly one.
+    pub single := (&self) -> Option(Time) {
+        self is {
+            One(it) => Some(it.copy())
+            Gap(_, _) | Overlap(_, _) => None
+        }
+    }
+    // The first moment that can be meant. In a gap the clocks show less than was asked for.
+    pub earlier := (&self) -> Time {
+        self is {
+            One(it) => it.copy()
+            Gap(it, _) => it.copy()
+            Overlap(it, _) => it.copy()
+        }
+    }
+    // The last one. In a gap the clocks show more than was asked for.
+    pub later := (&self) -> Time {
+        self is {
+            One(it) => it.copy()
+            Gap(_, it) => it.copy()
+            Overlap(_, it) => it.copy()
+        }
+    }
+}
+
+// A time as `Time` is written, or as RFC 3339 with any distance. It keeps that distance and has no
+// abbreviation. None without a distance, and more than 292 years from 1970.
+pub parse := (text: &str) -> Option(Time) {
+    (wall, ahead) := date.fields(text)?
+    offset := ahead?
+    (days, rest) := wall.elapsed()?
+    Some(Time(date.nanoseconds(days, rest - offset * second)?, rules.Kind(offset, False, "")))
+}
+
+// The zone that is never set and is nowhere ahead.
+pub utc := () -> Zone { Zone("UTC", records.File([rules.Kind(0, False, "UTC")], [], None)) }
+
+// The zone that the bytes of a TZif file hold, for a program that brings its own. None when they
+// are none.
+pub tzif := (name: str, bytes: &List(u8)) -> Option(Zone) {
+    Some(Zone(name, records.parse(bytes)?))
+}
+
+// The directory of the zones of this system, or the one that `TZDIR` names. Windows has none, so
+// there it is `TZDIR` or `io.Unsupported`.
+pub open(D: fs.Reader) := (root: &D, env: &process.Env) -> Result(D, io.Error) {
+    path := env.get("TZDIR").or(os.zones)
+    path == "" => Err(io.Error("time zones", io.Unsupported))
+    root.dir(path)
+}
+
+// The zone `name` out of a directory of TZif files, as `open` gives one. A file that is none is
+// `io.Corrupt`.
+pub load := (dir: &fs.Reader, name: str) -> Result(Zone, io.Error) {
+    read_zone(&name, &dir.read(name)?)
+}
+read_zone := (name: &str, bytes: &List(u8)) -> Result(Zone, io.Error) {
+    Some(file) := records.parse(bytes) else => return Err(io.Error(name.copy(), io.Corrupt))
+    Ok(Zone(name.copy(), file))
+}
+
+// The name of the zone that this system is set to: what `TZ` says, or what `/etc/localtime` leads
+// to. Windows says it itself, from Windows 10 1903 on.
+pub system_name := (root: &fs.Dir, env: &process.Env) -> Result(str, io.Error) {
+    if env.get("TZ") is Some(set) { return Ok(named(&set)) }
+    if os.localtime == "" {
+        return os.host_zone().map_err((kind) { io.Error("the zone of the system", kind) })
+    }
+    path := root.canonicalize(os.localtime)?
+    after_database(&path) is {
+        Some(name) => Ok(name)
+        // A copy says nothing about where it is from.
+        None => Err(io.Error(path, io.NotFound))
+    }
+}
+// `TZ` as glibc reads it: empty is UTC, and a `:` in front means nothing.
+named := (set: &str) -> str {
+    path := set.strip_prefix(":").or(set.copy())
+    path == "" => "UTC"
+    path.starts_with("/") => after_database(&path).or(path)
+    path
+}
+after_database := (path: &str) -> Option(str) {
+    (_, name) := path.cut_last("zoneinfo/")?
+    Some(name)
+}
+
+// The zone of this system. `TZ` can also be the text of a rule, like `CET-1CEST,M3.5.0,M10.5.0/3`.
+// Nothing falls back to UTC: whoever wants that says so. Where Windows has no files of zones,
+// `load` the `system_name` from a directory of your own.
+pub system := (root: &fs.Dir, env: &process.Env) -> Result(Zone, io.Error) {
+    set := env.get("TZ")
+    if set is None and os.localtime != "" {
+        // What the file holds counts, whether or not it has a name.
+        bytes := root.read(os.localtime)?
+        return read_zone(&system_name(root, env).or("localtime"), &bytes)
+    }
+    name := system_name(root, env)?
+    if set is Some(text) {
+        if text == "" { return Ok(utc()) }
+        path := text.strip_prefix(":").or(text.copy())
+        if path.starts_with("/") { return read_zone(&name, &root.read(path)?) }
+    }
+    found := open(root, env) is {
+        Ok(dir) => load(&dir, name.copy())
+        Err(why) => Err(why)
+    }
+    if found is Err(why)
+            and set is Some(_)
+            and (why.kind == io.NotFound or why.kind == io.Unsupported)
+            and rules.parse(&name) is Some(rule) {
+        return Ok(Zone(name, records.File([rule.standard.copy()], [], Some(rule.copy()))))
+    }
+    found
+}
+
+// A TZif file of the version `version` with one kind of time, and the rule behind it.
+sample := (version: u8, rule: &str) -> List(u8) {
+    mut out: List(u8) = []
+    for _ in 0..{ version == 0 => 1, 2 } {
+        out.extend!(&"TZif".bytes())
+        out.push!(version)
+        out.extend!(&List.repeat(u8(0), 15))
+        for count in [0, 0, 0, 1, 1, 4] { binary.push(&mut out, u32(count), binary.Big) }
+        // A change at 0, to the kind that there is, one hour ahead.
+        out.extend!(&List.repeat(u8(0), { version == 0 or out.len() < 45 => 4, 8 }))
+        out.extend!(&[u8(0), 0, 0, 14, 16, 0, 0])
+        out.extend!(&"CET\x00".bytes())
+    }
+    if version != 0 { out.extend!(&"\n{rule}\n".bytes()) }
+    out
+}
+posix := (rule: &str) -> Zone { tzif(rule.copy(), &sample('3', rule)).or(utc()) }
+shown := (zone: &Zone, wall: date.Date) -> List(str) {
+    zone.resolve(&wall) is {
+        Some(One(it)) => [it.str()]
+        Some(Gap(a, b)) => ["gap", a.str(), b.str()]
+        Some(Overlap(a, b)) => ["overlap", a.str(), b.str()]
+        None => []
+    }
+}
+
+test "every version is read" {
+    for version in [u8(0), '2', '3', '4'] {
+        tzif("x", &sample(version, "CET-1")) is Some(zone)
+            and zone.at(time.day).str() == "1970-01-02T01:00:00+01:00"
+    }
+    tzif("x", &sample('5', "CET-1")) is None
+    tzif("x", &sample('1', "CET-1")) is None
+}
+test "nothing that is no TZif file is one, and nothing panics" {
+    whole := sample('2', "CET-1CEST,M3.5.0,M10.5.0/3")
+    tzif("x", &[]) is None
+    for size in 0..whole.len() { tzif("x", &whole.slice(0, size)) is None }
+    mut longer := whole.copy()
+    longer.push!('\n')
+    tzif("x", &longer) is None
+    for i in 0..whole.len() {
+        for value in [u8(0), 1, 2, 10, 127, 128, 255] {
+            mut bytes := whole.copy()
+            bytes[i] = value
+            if tzif("x", &bytes) is Some(zone) {
+                for moment in [int.min(), -1, 0, time.day * 20_000, int.max()] {
+                    at := zone.at(moment)
+                    wall := at.date()
+                    _ = zone.resolve(&wall)
+                }
+            }
+        }
+    }
+    // Leap seconds, which no clock here counts.
+    mut leaping := sample(0, "")
+    leaping[31] = 1
+    leaping.extend!(&List.repeat(u8(0), 8))
+    tzif("x", &leaping) is None
+}
+test "a gap and an overlap" {
+    zone := posix("CET-1CEST,M3.5.0,M10.5.0/3")
+    shown(&zone, date.Date(2026, 3, 29, 2, 30))
+        == ["gap", "2026-03-29T01:30:00+01:00", "2026-03-29T03:30:00+02:00"]
+    shown(&zone, date.Date(2026, 3, 29, 1, 59, 59)) == ["2026-03-29T01:59:59+01:00"]
+    shown(&zone, date.Date(2026, 3, 29, 3)) == ["2026-03-29T03:00:00+02:00"]
+    shown(&zone, date.Date(2026, 10, 25, 2, 30))
+        == ["overlap", "2026-10-25T02:30:00+02:00", "2026-10-25T02:30:00+01:00"]
+    // Fields out of range go on, as in a `Date`, and parts of a second stay.
+    shown(&zone, date.Date(2026, 6, 31, nanosecond = 5)) == ["2026-07-01T00:00:00.000000005+02:00"]
+    // More than nanoseconds hold.
+    shown(&zone, date.Date(1600, 1, 1)) == []
+    shown(&zone, date.Date(2300, 1, 1)) == []
+    zone.resolve(&date.Date(int.parse("300000").or(0), 1, 1)) is None
+}
+test "rules that wrap around a year" {
+    // Behind standard time in winter, as Ireland has it.
+    irish := posix("IST-1GMT0,M10.5.0,M3.5.0/1")
+    winter := irish.at(date.Date(2026, 1, 1).unix().or(0))
+    summer := irish.at(date.Date(2026, 7, 1).unix().or(0))
+    winter.is_dst() and winter.abbr() == "GMT" and winter.offset() == 0
+    not summer.is_dst() and summer.abbr() == "IST" and summer.offset() == time.hour
+    // All year, as version 3 can say it.
+    always := posix("EST5EDT,0/0,J365/25")
+    for month in 1..13 {
+        always.at(date.Date(2026, month, 1).unix().or(0)).abbr() == "EDT"
+    }
+    shown(&always, date.Date(2027, 1, 1)) == ["2027-01-01T00:00:00-04:00"]
+}
+test "a distance with seconds, and the ends of the range" {
+    zone := posix("LMT0:25:21")
+    zone.at(time.day).str() == "1970-01-01T23:34:39-00:25:21"
+    parse("1970-01-01T23:34:39-00:25:21") == Some(zone.at(time.day))
+    parse("1970-01-02T00:00:00Z") == Some(utc().at(time.day))
+    parse("1970-01-02") == None and parse("1970-01-02T00:00:00") == None
+    parse("0001-01-01T00:00:00Z") == None
+    for moment in [int.min(), int.max()] {
+        for one in [posix("CET-14"), posix("CET14"), utc()] {
+            at := one.at(moment)
+            at.unix() == moment
+            wall := at.date()
+            one.resolve(&wall) is Some(One(back)) and back == at
+        }
+    }
+}
+test "what `TZ` can say" {
+    named("") == "UTC" and named(":Europe/Dublin") == "Europe/Dublin"
+    named("/usr/share/zoneinfo/Asia/Tokyo") == "Asia/Tokyo" and named("/etc/zone") == "/etc/zone"
+}
+test "a directory of zones" {
+    bytes := sample('2', "CET-1")
+    disk := testing.dir([("zones/A/B", str.from(&bytes)), ("zones/C", "TZif")])
+    env := testing.env([("TZDIR", "zones")])
+    db := open(&disk, &env)?
+    load(&db, "A/B")?.name() == "A/B"
+    load(&db, "C") is Err(broken) and broken.kind == io.Corrupt
+    load(&db, "D") is Err(missing) and missing.kind == io.NotFound
+}

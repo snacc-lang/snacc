@@ -27,7 +27,10 @@ Adds functions to `str`. A place and a length are counted in bytes, except where
 | `distance(other: &str)` | `int`, how many characters have to change |
 | `nearest(of: &List(str))` | `Option(str)`, the one that was probably meant: at most one character in three differs, and the first of several that are as close |
 
-and `join(between: &str) -> str` to `List(str)`. A `u8` gets `is_digit()`, `is_letter()` and `is_space()`, which know ASCII only, and `is_in(of: &str)` for whether it is one of these bytes: `c.is_in("+-.eE")`.
+`List(str)` has `join(between: &str) -> str`, which puts `between` between the items. A `u8` gets `is_digit()`, `is_letter()` and `is_space()`, which know ASCII only, `is_in(of: &str)` for whether it is one of these bytes: `c.is_in("+-.eE")`, and `digit(base = 10)` for its value as a digit, an `Option(u8)`, up to base 36.
+
+## std.regex, std.unicode
+Regular expressions with the syntax of RE2 and of the Rust crate `regex`, in linear time, and the categories, scripts and case folding of Unicode: [regex](regex.md).
 
 ## std.maps
 ```parts
@@ -53,9 +56,9 @@ A key can be of any type that `==` compares, and so can an item of a `Set`. Goin
 | `map(to: (&K, &V) -> W)` | `Map(K, W)` with the same keys |
 | `keys()`, `values()` | `&List(K)` and `&List(V)`, in the same order |
 | `pairs()` | both together, in that order: `for (key, value) in ages.pairs()` |
-| `entries()` | `List((K, V))`, copies of both, for a list that is sorted: `counts.entries().sorted_on((one) { (word, n) := one, (-n, word.copy()) })` |
+| `entries()` | `List((K, V))`, copies of both, in the order they came. With `use std.sort`, `counts.entries().sorted_on((one) { (word, n) := one, (-n, word) })` sorts by count, then by word |
 
-`Set(T)` has `new()`, `from(&items)`, `len()`, `has(item)`, `items()`, `push!(item)`, which says whether it was new, `intern!(item)`, which puts it there if it is new and says where it stands in `items()`, and `remove!(item)`, which says whether it was there. `union(&other)`, `intersection(&other)` and `difference(&other)` give a new one, and `is_subset(&other)` compares. Two maps, or two sets, are equal when they have the same in them, in whatever order it came. `extend!`, `retain!` and `clear!` are those of a map.
+`Set(T)` has `new()`, `from(&items)`, `len()`, `has(item)`, `items()`, `push!(item)` (says whether it was new), `intern!(item)` (adds it if new and says where it stands in `items()`), and `remove!(item)` (says whether it was there). `union(&other)`, `intersection(&other)` and `difference(&other)` give a new one, and `is_subset(&other)` compares. Two maps, or two sets, are equal when they have the same in them, in whatever order it came. `extend!`, `retain!` and `clear!` are those of a map.
 
 `maps.group(&items, key)` gives a `Map(K, List(T))`: the items under what `key` gives for each.
 
@@ -64,15 +67,14 @@ A key can be of any type that `==` compares, and so can an item of a `Set`. Goin
 |---|---|
 | `dir(path)`, `name(path)` | `"a"`, `"b.sn"` |
 | `ext(path)`, `stem(path)` | `"sn"`, `"b"` |
-| `without_ext(path)`, `with_ext(path, "c")` | `"a/b"`, `"a/b.c"`. What names no file, like `"a/"` and `".."`, stays |
+| `without_ext(path)`, `with_ext(path, "c")` | `"a/b"`, `"a/b.c"`. What names no file, like `"a/"` and `".."`, stays. A separator in the new extension panics |
 | `parts(path)` | `["a", "b.sn"]`. An absolute one starts with `"/"` |
 | `join(base, path)` | the path seen from the directory `base` |
 | `relative(from, to)` | `Option(str)`, the way from a directory to a path: `"../c"` from `"a/b"` to `"a/c"` |
 | `normalize(path)` | the same path without `.`, `..` and empty parts |
-| `matches(path, pattern)` | `bool`: `*` is any row of characters in one part, `?` one of them, and a part `**` any number of parts, as in `"src/**/*.sn"` |
-| `is_absolute(path)`, `escapes(path)` | `bool`; whether a plain path leaves the directory it starts in |
+| `is_absolute(path)`, `escapes(path)` | `bool`; whether it begins at a root, and whether it leaves the directory it starts in |
 
-All of them only look at the string of a path. `sys.fs` knows what is there.
+On Windows a drive alone, as in `C:a`, is a prefix and no root: `name` gives `a`, `join("C:", "f")` is `C:f`, and it is not absolute, although it `escapes`. All of them only look at the string of a path. `sys.fs` knows what is there. Patterns over paths and the rules of `.gitignore`: [std.paths.glob and std.paths.ignore](globs.md).
 
 ## std.ansi
 `Colors(on)` has `bold`, `dim`, `underline`, `red`, `green`, `yellow`, `blue`, `magenta` and `cyan`, each `(text: str) -> str`. When it is off, the string stays as it is. `detect(&sys.env, sys.stdout.is_tty(), when)` gives one for what somebody asks for with `when: ansi.When`: `Always`, `Never`, or `Auto`, the default, which is on when a person looks or `FORCE_COLOR` is set, and off where `NO_COLOR` is. `Status.new(&sys.stderr)` is a line at the bottom of a terminal: `draw!(text)` draws it again, `clear!()` takes it away before other lines are printed, and so does its end.
@@ -108,7 +110,7 @@ main := (sys: System) {
 | Function | Gives |
 |---|---|
 | `args(sys: &System)` | the value. For `--help` and `--version` it says so and ends the program with 0. A mistake ends it with 2 |
-| `parse(words, name, paint, env, width)` | `Result(T, cli.Stop)`, for a test or a program that goes on. Only `words` is needed. `env` is a function from a name to an `Option(str)`, and `width` is where the help breaks its lines |
+| `parse(words, name, colors, env, width)` | `Result(T, cli.Stop)`, for a test or a program that goes on. Only `words` is needed. `env` is a function from a name to an `Option(str)`, and `width` is where the help breaks its lines |
 | `complete(&words, &none)` | `Ok` with what can stand as the last of the words, or `Err` with the way to what is asked for, like `"run [PATH]"`. `none: Option(Tool) = None` says which type |
 | `quoted(word)` | `str`, the word as somebody has to type it in a shell |
 | `script(shell, program, asks)` | the lines that make a `Bash`, `Zsh`, `Fish` or `Nushell` complete a program. `asks` are the words of its command that prints the offers |
@@ -120,6 +122,7 @@ main := (sys: System) {
 | `only: List(str)` | `--only a --only b` |
 | `form: Form`, whose variants have no fields | `--form plain`, one of their names |
 | a type that has `parse := (text: &str) -> Result(Self, str)` | one word, read by that function |
+| `cli.Positive`, `cli.Duration` | such types: a whole number from 1 on in `value`, and a time above 0 in `nanoseconds`, as `90` (seconds), `500ms` or `1m30s` |
 
 | Attribute | Does |
 |---|---|
@@ -150,7 +153,6 @@ A type with several variants is a choice of commands, `Tool := Run(...) | NewFil
 | `count_ones(n)`, `leading_zeros(n)`, `trailing_zeros(n)`, `rotate_left(n, by: int)`, `rotate_right(n, by: int)` | bits of an integer. Zero has as many zeros as its type has bits |
 | `add(a, b)`, `sub(a, b)`, `mul(a, b)` | `Option(T)`, None when it does not fit, for sizes that somebody else gives |
 | `print(n, base: int)`, `parse(src: &str, base: int)` | `str` and `Option(T)` with the digits of a base from 2 to 36. In base 10 they are `n.str()` and `int.parse` |
-| `mul_wide(a: u64, b: u64)`, `swap_bytes(n)` | `(high, low)`, the whole product; the bytes the other way round |
 
-## std.package
-What `package.sn` is written with: `package.Dir`, `package.Git`, `package.Build` and `package.Format`, see [packages](packages.md) and [format](format.md).
+## Pages of their own
+[std.encoding.toml](toml.md), [std.encoding.csv](csv.md), [std.uuid](uuid.md), [std.version](version.md), [std.date.zones](time.md#stddatezones), and `std.acorn`, which `acorn.sn` is written with, in [packages](packages.md) and [format](format.md).

@@ -1,0 +1,393 @@
+pub(std.regex)
+
+use std.lists
+use std.maps
+use std.regex.program
+use std.regex.tree
+use std.strings
+use std.unicode
+
+// Sets of states of a program as the states of one automaton, made when they are first reached.
+// A match is seen one byte late, so that the byte behind it can decide what holds at its end.
+
+// What a step can lead to besides a state. A state is where its row of the table begins.
+pub match_tag := 0x80000000
+pub dead_tag := 0x40000000
+pub start_tag := 0x20000000
+pub unknown_tag := 0x10000000
+// Stands in a column of its own, for a byte whose character has to be read first.
+pub slow_tag := 0x08000000
+
+// What is known of one direction of a program before anything is searched.
+pub Automaton := (
+    program: program.Program
+    // The class of each byte: bytes that no state tells apart are of one.
+    classes: List(u8)
+    // What a loop looks up, which leads to the column of `slow_tag` where `wide`.
+    hot: List(u8)
+    // One byte of each class.
+    samples: List(u8)
+    looks: bool
+    // Whether a boundary of words asks for more than ASCII, and the word characters then.
+    wide: bool
+    word: List(unicode.Range)
+    // Whether what stands behind the first way to match is dropped, as Perl has it.
+    first: bool
+)
+
+Automaton {
+    pub stride := (&self) -> int {
+        { self.wide => self.samples.len() * 3 + 2, self.samples.len() + 1 }
+    }
+    // The column of the end of the text, and of a character of a word that starts with this class.
+    pub end := (&self) -> int { self.samples.len() }
+    pub worded := (&self, class: int) -> int { self.samples.len() + 2 + class }
+    // The column of a byte that is no part of a character, which `\B` does not stand beside.
+    pub broken := (&self, class: int) -> int { self.samples.len() * 2 + 2 + class }
+    pub class := (&self, symbol: int) -> int {
+        symbol < self.samples.len() => symbol
+        (symbol - self.samples.len() - 2) % self.samples.len()
+    }
+}
+
+pub describe := (
+    machine: program.Program
+    first: bool
+    word: &List(unicode.Range)
+) -> Automaton {
+    mut ends: List(bool) = List.repeat(False, 257)
+    mut looks := False
+    mut wide := False
+    for state in &machine.states {
+        state is {
+            Byte(low, high, _) => {
+                ends[int(low)] = True
+                ends[int(high) + 1] = True
+            }
+            Sparse(edges) => for one in edges {
+                ends[int(one.low)] = True
+                ends[int(one.high) + 1] = True
+            }
+            Look(anchor, ascii, _) => {
+                looks = True
+                if anchor is LineStart | LineEnd {
+                    ends[10] = True
+                    ends[11] = True
+                }
+                if not anchor is Start | End | LineStart | LineEnd {
+                    for edge in ['0', ':', 'A', '[', '_', '`', 'a', '\{'] { ends[int(edge)] = True }
+                    ends[128] = True
+                    if not ascii { wide = True }
+                }
+            }
+            _ => ()
+        }
+    }
+    mut classes: List(u8) = []
+    mut samples: List(u8) = [0]
+    for byte in 0..256 {
+        if byte > 0 and ends[byte] { samples.push!(u8(byte)) }
+        classes.push!(u8(samples.len() - 1))
+    }
+    mut hot := classes.copy()
+    if wide { for byte in 128..256 { hot[byte] = u8(samples.len() + 1) } }
+    set := { wide => word.copy(), [] }
+    Automaton(machine, classes, hot, samples, looks, wide, set, first)
+}
+
+// What has been made of an automaton so far.
+pub Cache := (
+    table: List(u32)
+    // The states of the program of each state, behind what is known of the byte before them.
+    keys: maps.Map(List(int), int)
+    // The first state for each kind of byte before it, and for each way to begin.
+    starts: List(u32)
+    // Whether the state with this number is where a search for the next match stands.
+    idle: List(bool)
+    closure: Closure
+    // Steps of the program that were looked at, for a limit.
+    work: int
+)
+
+// The states that take a byte, as they follow from a state in front of one kind of byte.
+Closure := (
+    state: int
+    ahead: int
+    matched: bool
+    out: List(int)
+    seen: List(u32)
+    round: u32
+    stack: List(int)
+    taken: List(u32)
+    // The key of the last state that a step led to, and where it stands: the next column often
+    // leads there too.
+    last: List(int)
+    entry: int
+)
+
+// What is known of the byte before a state.
+pub edge_behind := 1
+pub line_behind := 2
+pub word_behind := 4
+pub plain_behind := 8
+pub broken_behind := 16
+
+// The most entries of the table of a search, before it is emptied and begun again.
+room := bits.shl(1, 20)
+
+Cache {
+    pub new := () -> Cache {
+        closure := Closure(-1, 0, False, [], [], 0, [], [], [], -1)
+        Cache([], maps.Map.new(), [], [], closure, 0)
+    }
+
+    // Forgets everything but the dead state.
+    pub clear! := (&mut self, auto: &Automaton) {
+        self.table = List.repeat(u32(dead_tag), auto.stride())
+        self.keys.clear!()
+        self.keys.set!([], 0)
+        self.starts = List.repeat(u32(unknown_tag), kinds * 2)
+        self.idle = [False]
+        self.closure.state = -1
+        self.closure.entry = -1
+    }
+
+    pub ready! := (&mut self, auto: &Automaton) {
+        if self.table.len() > 0 { return }
+        self.closure.seen = List.repeat(0, auto.program.states.len())
+        self.closure.taken = List.repeat(0, auto.program.states.len())
+        self.clear!(auto)
+    }
+
+    // The number of a state, which is new where there was none for this key. `idle` is the key of
+    // the state from which a prefilter may jump ahead.
+    intern! := (&mut self, auto: &Automaton, key: List(int), idle: bool) -> int {
+        if self.keys.get(&key) is Some(at) { return at.copy() }
+        number := self.keys.len()
+        self.keys.set!(key, number)
+        self.idle.push!(idle)
+        stride := auto.stride()
+        for _ in 0..stride { self.table.push!(u32(unknown_tag)) }
+        if auto.wide { self.table[number * stride + auto.end() + 1] = u32(slow_tag) }
+        number
+    }
+
+    entry := (&self, auto: &Automaton, number: int) -> int {
+        number * auto.stride() + { self.idle[number] => start_tag, 0 }
+    }
+
+    // The entry of the state where a search begins behind a byte of this kind.
+    pub start! := (
+        &mut self
+        auto: &Automaton
+        kind: int
+        anchored: bool
+        skipping: bool
+    ) -> int {
+        slot := kind * 2 + { anchored => 1, 0 }
+        known := int(self.starts[slot])
+        if known != unknown_tag { return known }
+        if self.table.len() > room { self.clear!(auto) }
+        id := { anchored => auto.program.anchored, auto.program.anywhere }
+        flags := { auto.looks => behind_of(kind), 0 }
+        number := self.intern!(auto, [flags, id], skipping and not anchored)
+        out := self.entry(auto, number)
+        self.starts[slot] = u32(out)
+        out
+    }
+
+    // Where the state at `row` goes with the column `symbol`, which is worked out and kept.
+    pub step! := (
+        &mut self
+        auto: &Automaton
+        row: int
+        symbol: int
+        skipping: bool
+    ) -> int {
+        stride := auto.stride()
+        mut number := row / stride
+        (eoi, newline, word, plain) := properties(auto, symbol)
+        broken := not eoi and symbol >= auto.broken(0)
+        ahead := {
+            not auto.looks => 0
+            (
+                {
+                    eoi => 1
+                    0
+                } + {
+                    newline => 2
+                    0
+                } + {
+                    word => 4
+                    0
+                } + {
+                    plain => 8
+                    0
+                } + {
+                    broken => 16
+                    0
+                }
+            )
+        }
+        if self.closure.state != number or self.closure.ahead != ahead {
+            self.close!(auto, number, ahead)
+        }
+        mut out := dead_tag
+        mut emptied := False
+        if not eoi {
+            class := auto.class(symbol)
+            byte := auto.samples[class]
+            flags := {
+                not auto.looks => 0
+                (
+                    {
+                        newline => line_behind
+                        0
+                    } + {
+                        word => word_behind
+                        0
+                    } + {
+                        plain => plain_behind
+                        0
+                    } + {
+                        broken => broken_behind
+                        0
+                    }
+                )
+            }
+            mut key: List(int) = [flags]
+            self.closure.round +%= 1
+            round := self.closure.round
+            for id in &self.closure.out {
+                to := follow(&auto.program.states[id], byte)
+                if to >= 0 and self.closure.taken[to] != round {
+                    self.closure.taken[to] = round
+                    key.push!(to)
+                }
+            }
+            if key.len() > 1 {
+                if key == self.closure.last and self.closure.entry >= 0 {
+                    out = self.closure.entry
+                } else if self.table.len() > room {
+                    matched := self.closure.matched
+                    self.clear!(auto)
+                    self.closure.matched = matched
+                    emptied = True
+                    out = self.made!(auto, key, skipping)
+                } else {
+                    out = self.made!(auto, key, skipping)
+                }
+            }
+        }
+        if self.closure.matched { out += match_tag }
+        if not emptied { self.table[row + symbol] = u32(out) }
+        out
+    }
+
+    made! := (&mut self, auto: &Automaton, key: List(int), skipping: bool) -> int {
+        idle := skipping and key.len() == 2 and key[1] == auto.program.anywhere
+        self.closure.last = key.copy()
+        number := self.intern!(auto, key, idle)
+        self.closure.entry = self.entry(auto, number)
+        self.closure.entry
+    }
+
+    // Follows everything that takes no byte, in the order of the ways.
+    close! := (&mut self, auto: &Automaton, number: int, ahead: int) {
+        key := self.keys.keys()[number].copy()
+        self.closure.state = number
+        self.closure.ahead = ahead
+        self.closure.matched = False
+        self.closure.out.truncate!(0)
+        self.closure.round +%= 1
+        round := self.closure.round
+        for i in 1..key.len() {
+            self.closure.stack.push!(key[i])
+            while self.closure.stack.pop!() is Some(id) {
+                if self.closure.seen[id] == round { continue }
+                self.closure.seen[id] = round
+                self.work += 1
+                auto.program.states[id] is {
+                    Byte(_, _, _) => self.closure.out.push!(id)
+                    Sparse(_) => self.closure.out.push!(id)
+                    Union(to) => {
+                        for j in 0..to.len() { self.closure.stack.push!(to[to.len() - 1 - j]) }
+                    }
+                    Save(_, next) => self.closure.stack.push!(next)
+                    Look(anchor, ascii, next) => if holds(anchor, ascii, key[0], ahead) {
+                        self.closure.stack.push!(next)
+                    }
+                    Match => {
+                        self.closure.matched = True
+                        if auto.first {
+                            self.closure.stack.truncate!(0)
+                            return
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The kinds of a byte before a place: any other, none, a line end, a word character of ASCII,
+// one that is none of ASCII, and one that is in no character.
+pub kinds := 6
+
+behind_of := (kind: int) -> int {
+    kind == 1 => edge_behind
+    kind == 2 => line_behind
+    kind == 3 => word_behind + plain_behind
+    kind == 4 => word_behind
+    kind == 5 => broken_behind
+    0
+}
+
+properties := (auto: &Automaton, symbol: int) -> (bool, bool, bool, bool) {
+    symbol == auto.end() => (True, False, False, False)
+    byte := auto.samples[auto.class(symbol)]
+    plain := byte.is_letter() or byte.is_digit() or byte == '_'
+    (False, byte == '\n', plain or (symbol > auto.end() and symbol < auto.broken(0)), plain)
+}
+
+holds := (anchor: &tree.Anchor, ascii: bool, behind: int, ahead: int) -> bool {
+    anchor is {
+        Start => bits.and(behind, edge_behind) != 0
+        End => bits.and(ahead, 1) != 0
+        LineStart => bits.and(behind, edge_behind + line_behind) != 0
+        LineEnd => bits.and(ahead, 3) != 0
+        _ => {
+            before := bits.and(behind, { ascii => plain_behind, word_behind }) != 0
+            after := bits.and(ahead, { ascii => 8, 4 }) != 0
+            anchor is {
+                Boundary => before != after
+                Inside => before == after
+                    and (
+                        ascii or (bits.and(behind, broken_behind) == 0 and bits.and(ahead, 16) == 0)
+                    )
+                WordStart => not before and after
+                StartHalf => not before
+                EndHalf => not after
+                _ => before and not after
+            }
+        }
+    }
+}
+
+// The state that `byte` leads to, or -1.
+follow := (state: &program.State, byte: u8) -> int {
+    state is {
+        Byte(low, high, next) => { low <= byte and byte <= high => next, -1 }
+        Sparse(edges) => {
+            mut low := 0
+            mut high := edges.len()
+            while low < high {
+                middle := (low + high) / 2
+                if edges[middle].high < byte { low = middle + 1 } else { high = middle }
+            }
+            if low < edges.len() and edges[low].low <= byte { return edges[low].next }
+            -1
+        }
+        _ => -1
+    }
+}

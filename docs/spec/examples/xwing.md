@@ -9,7 +9,7 @@ test "a secret for the holder of a key" {
     source := testing.entropy(1)
     key := xwing.DecapsulationKey.random(&source)
     key.str() == "DecapsulationKey"
-    xwing.DecapsulationKey.from(key.bytes())? == key
+    xwing.DecapsulationKey.from(key.reveal())? == key
     // The other side has the bytes of the public key.
     public := xwing.EncapsulationKey.from(&key.public().bytes())?
     made := public.encapsulate(&source)

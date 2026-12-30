@@ -19,18 +19,22 @@ pub Date := (
 ) {
     // Nanoseconds since 1970, or None beyond 292 years from there.
     pub unix := (&self) -> Option(int) {
-        (day, rest) := self.moment()
-        // Before 1970 the start of the day can be out of range and the moment not.
-        ahead := { day < 0 => 1, 0 }
-        numbers.add(numbers.mul(day + ahead, time.day)?, rest - ahead * time.day)
+        (day, rest) := self.elapsed()?
+        nanoseconds(day, rest)
+    }
+    // The days since 1970 and the nanoseconds into that day, or None where no int counts them.
+    pub(std) elapsed := (&self) -> Option((int, int)) {
+        (era, of, rest) := self.moment()
+        Some((numbers.add(numbers.mul(era, era_days)?, of - epoch)?, rest))
     }
     // 1970-01-01 is a Thursday.
     pub weekday := (&self) -> Weekday {
-        (day, _) := self.moment()
-        weekdays[mod(day + 3, 7)]
+        // 400 years are whole weeks.
+        (_, of, _) := self.moment()
+        weekdays[mod(of - epoch + 3, 7)]
     }
     pub == := (&self, other: &Self) -> bool { self.moment() == other.moment() }
-    pub hash := (&self) -> (int, int) { self.moment() }
+    pub hash := (&self) -> (int, int, int) { self.moment() }
     pub < := (&self, other: &Date) -> bool { self.moment() < other.moment() }
     // RFC 3339.
     pub str := (&self) -> str {
@@ -40,9 +44,24 @@ pub Date := (
     }
     // The same, behind the bytes that are there.
     pub(std) stamp := (&self, out: &mut List(u8)) {
-        (day, rest) := self.moment()
-        of := date(day, rest)
-        digits(of.year, 4, out)
+        self.written(out)
+        out.push!('Z')
+    }
+    // All of it but the distance from UTC.
+    pub(std) written := (&self, out: &mut List(u8)) {
+        (era, day, rest) := self.moment()
+        of := date(day - epoch, rest)
+        // In hundreds and what is left, since carried fields can name a year past what an int has.
+        (hundreds, last) := split(of.year, 100)
+        all := 4 * era + hundreds
+        if all >= 0 {
+            digits(all, 2, out)
+            digits(last, 2, out)
+        } else {
+            out.push!('-')
+            digits({ last == 0 => -all, -all - 1 }, 2, out)
+            digits(mod(-last, 100), 2, out)
+        }
         for (sign, part) in [
             ('-', of.month)
             ('-', of.day)
@@ -58,26 +77,54 @@ pub Date := (
             digits(of.nanosecond, 9, out)
             while out[out.len() - 1] == '0' { _ = out.pop!() }
         }
-        out.push!('Z')
     }
-    // The days since 1970 and the nanoseconds into that day, which no count of years overflows.
-    moment := (&self) -> (int, int) {
+    // The 400 years that the day is in, the days into them, and the nanoseconds into the day,
+    // counted from 0000-03-01. No field overflows these.
+    moment := (&self) -> (int, int, int) {
         (seconds, nanosecond) := split(self.nanosecond, time.second)
-        (minutes, second) := split(self.second + seconds, 60)
-        (hours, minute) := split(self.minute + minutes, 60)
-        (days, hour) := split(self.hour + hours, 24)
+        (minutes, second) := carry(self.second, seconds, 60)
+        (hours, minute) := carry(self.minute, minutes, 60)
+        (days, hour) := carry(self.hour, hours, 24)
+        // Years start in March.
+        (years, since) := carry(self.month, -3, 12)
+        (eras, year) := carry(self.year, years, 400)
+        (more, day) := carry(self.day, days, era_days)
+        (last, of) := split(
+            day - 1 + year * 365 + year / 4 - year / 100 + (since * 153 + 2) / 5
+            era_days
+        )
         (
-            from_civil(self.year, self.month, self.day) + days
+            eras + more + last
+            of
             hour * time.hour + minute * time.minute + second * time.second + nanosecond
         )
     }
 }
+// The days of 400 years, and those from 0000-03-01 to 1970.
+era_days := 146_097
+epoch := 719_468
+
 weekdays := [Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday]
 
 // From Unix nanoseconds.
 pub from_unix := (moment: int) -> Date {
     (day, rest) := split(moment, time.day)
     date(day, rest)
+}
+// The nanoseconds since 1970 of a day since then and what is past it, also more than a day or less
+// than nothing.
+pub(std) nanoseconds := (from: int, past: int) -> Option(int) {
+    (more, rest) := split(past, time.day)
+    day := from + more
+    // Before 1970 the start of the day can be out of range and the moment not.
+    ahead := { day < 0 => 1, 0 }
+    numbers.add(numbers.mul(day + ahead, time.day)?, rest - ahead * time.day)
+}
+// What clocks show that are `ahead` of UTC by less than a day or two.
+pub(std) shifted := (moment: int, ahead: int) -> Date {
+    (day, rest) := split(moment, time.day)
+    (more, left) := split(rest + ahead, time.day)
+    date(day + more, left)
 }
 date := (day: int, rest: int) -> Date {
     (year, month, of) := civil(day)
@@ -93,10 +140,29 @@ date := (day: int, rest: int) -> Date {
 }
 // RFC 3339 or a bare date.
 pub parse := (text: &str) -> Option(Date) {
+    (wall, ahead) := fields(text)?
+    Some(seconds) := ahead else => return Some(wall)
+    (day, rest) := Date(
+        wall.year
+        wall.month
+        wall.day
+        wall.hour
+        wall.minute
+        wall.second - seconds
+        wall.nanosecond
+    ).elapsed()?
+    out := date(day, rest)
+    // A distance can lead out of the years that such a text can hold.
+    out.year < 0 or out.year > 9999 => None
+    Some(out)
+}
+// The fields as they are written, and how many seconds they are ahead of UTC. A bare date has no
+// distance.
+pub(std) fields := (text: &str) -> Option((Date, Option(int))) {
     if text.len() < 10 or text[4] != '-' or text[7] != '-' { return None }
     (year, month, day) := (number(text, 0, 4)?, number(text, 5, 7)?, number(text, 8, 10)?)
     if month < 1 or month > 12 or day < 1 or day > days_in(year, month) { return None }
-    if text.len() == 10 { return Some(Date(year, month, day)) }
+    if text.len() == 10 { return Some((Date(year, month, day), None)) }
     if text.len() < 20 or not text[10].is_in("Tt ") or text[13] != ':' or text[16] != ':' {
         return None
     }
@@ -120,12 +186,8 @@ pub parse := (text: &str) -> Option(Date) {
         }
         if at == first { return None }
     }
-    away := offset(text.slice(at, text.len()))?
-    (days, rest) := Date(year, month, day, hour, minute - away, second, part).moment()
-    out := date(days, rest)
-    // A distance can lead out of the years that such a text can hold.
-    out.year < 0 or out.year > 9999 => None
-    Some(out)
+    ahead := offset(text.slice(at, text.len()))?
+    Some((Date(year, month, day, hour, minute, second, part), Some(ahead)))
 }
 pub is_leap := (year: int) -> bool { year % 4 == 0 and (year % 100 != 0 or year % 400 == 0) }
 pub days_in := (year: int, month: int) -> int {
@@ -133,13 +195,16 @@ pub days_in := (year: int, month: int) -> int {
     { month == 2 => { is_leap(year) => 29, 28 }, month is 4 | 6 | 9 | 11 => 30, 31 }
 }
 
-// UTC offset in minutes.
+// The distance from UTC in seconds. Old local mean time has seconds, which RFC 3339 cannot say.
 offset := (text: &str) -> Option(int) {
     if text == "Z" or text == "z" { return Some(0) }
-    if text.len() != 6 or not text[0].is_in("+-") or text[3] != ':' { return None }
+    long := text.len() == 9
+    if (text.len() != 6 and not long) or not text[0].is_in("+-") or text[3] != ':' { return None }
+    if long and text[6] != ':' { return None }
     (hours, minutes) := (number(text, 1, 3)?, number(text, 4, 6)?)
-    if hours > 23 or minutes > 59 { return None }
-    all := hours * 60 + minutes
+    seconds := { long => number(text, 7, 9)?, 0 }
+    if hours > 23 or minutes > 59 or seconds > 59 { return None }
+    all := hours * 3600 + minutes * 60 + seconds
     Some({ text[0] == '-' => -all, all })
 }
 number := (text: &str, from: int, to: int) -> Option(int) {
@@ -169,28 +234,27 @@ mod := (n: int, step: int) -> int {
     left
 }
 
-// Years start in March; 400-year eras of 146097 days.
-from_civil := (year: int, month: int, day: int) -> int {
-    since := mod(month - 3, 12)
-    begun := year + (month - 3 - since) / 12
-    of := mod(begun, 400)
-    (begun - of) / 400 * 146_097 +
-        of * 365 +
-        of / 4 -
-        of / 100 +
-        (since * 153 + 2) / 5 +
-        day -
-        1 -
-        719_468
+// The quotient and remainder of a sum that need not fit an int.
+carry := (a: int, b: int, step: int) -> (int, int) {
+    (one, first) := split(a, step)
+    (two, second) := split(b, step)
+    (more, left) := split(first + second, step)
+    (one + two + more, left)
 }
-civil := (days: int) -> (int, int, int) {
-    all := days + 719_468
-    left := mod(all, 146_097)
+// The days since 1970 of a year that clocks show.
+pub(std) days := (year: int, month: int, day: int) -> int {
+    (out, _) := Date(year, month, day).elapsed().expect("a year of clocks")
+    out
+}
+// Years start in March.
+pub(std) civil := (days: int) -> (int, int, int) {
+    all := days + epoch
+    left := mod(all, era_days)
     of := (left - left / 1460 + left / 36_524 - left / 146_096) / 365
     day := left - (of * 365 + of / 4 - of / 100)
     since := (day * 5 + 2) / 153
     month := { since < 10 => since + 3, since - 9 }
-    year := (all - left) / 146_097 * 400 + of
+    year := (all - left) / era_days * 400 + of
     ({ month < 3 => year + 1, year }, month, day - (since * 153 + 2) / 5 + 1)
 }
 
@@ -214,8 +278,8 @@ test "every day follows the one before" {
     mut month := 1
     mut day := 1
     mut wrong := 0
-    for n in from_civil(1896, 1, 1)..from_civil(2105, 1, 1) {
-        if civil(n) != (year, month, day) or from_civil(year, month, day) != n { wrong += 1 }
+    for n in days(1896, 1, 1)..days(2105, 1, 1) {
+        if civil(n) != (year, month, day) or days(year, month, day) != n { wrong += 1 }
         day += 1
         if day > days_in(year, month) { day = 1, month += 1 }
         if month > 12 { month = 1, year += 1 }
@@ -250,6 +314,23 @@ test "two ways to name a moment are one date" {
     // Far from what `unix` can say.
     Date(9000, 1, 32) == Date(9000, 2, 1)
 }
+test "fields at the ends of an int name a moment all the same" {
+    most := int.max()
+    for one in [
+        Date(most, 1, 1)
+        Date(int.min(), 1, 1)
+        Date(1, most, most, most, most, most, most)
+        Date(1, int.min(), int.min(), int.min(), int.min(), int.min(), int.min())
+    ] {
+        one.unix() == None
+        _ = (one.weekday(), hash.of(&one), "{one}")
+    }
+    "{Date(most, 12, 31)}" == "9223372036854775807-12-31T00:00:00Z"
+    "{Date(most, 13, 1)}" == "9223372036854775808-01-01T00:00:00Z"
+    "{Date(-1, 1, 1)} {Date(-100, 1, 1)} {Date(-101, 12, 31)}"
+        == "-0001-01-01T00:00:00Z -0100-01-01T00:00:00Z -0101-12-31T00:00:00Z"
+    Date(most, 1, 1) < Date(most, 1, 2) and Date(int.min(), 1, 1) < Date(1, 1, 1)
+}
 test "a distance that leads out of four digits" {
     parse("9999-12-31T23:00:00-23:00") == None
     parse("0000-01-01T00:00:00+01:00") == None
@@ -261,6 +342,8 @@ test "reading" {
     parse("2026-12-31T23:30:00.25-01:00") == Some(Date(2027, 1, 1, 0, 30, 0, 250_000_000))
     parse("2024-03-01 00:30:00+01:00") == Some(Date(2024, 2, 29, 23, 30))
     parse("0001-01-01T00:00:00Z") == Some(Date(1, 1, 1))
+    // Old local mean time, as `std.date.zones` writes it.
+    parse("1880-01-01T00:00:00-00:25:21") == Some(Date(1880, 1, 1, 0, 25, 21))
     for text in [
         ""
         "2026-02-29"
@@ -272,6 +355,8 @@ test "reading" {
         "2026-12-29T14:06:00.Z"
         "2026-12-29T14:06:00+1:00"
         "+026-12-29"
+        "2026-12-29T14:06:00+01:00:60"
+        "2026-12-29T14:06:00+01:00.00"
     ] {
         parse(text) == None
     }

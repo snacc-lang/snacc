@@ -61,7 +61,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[gate]** Every file has the layout that `snacc format` gives: at most 100 characters on a line, and one item on each when they do not fit. Only a string can be longer.
 - **[gate]** A right, which is a type of `std` with `drop!` or a handle, has no field that others see.
 - **[gate]** A public file of `std` begins with what it is for, with an empty line behind it: `snacc doc` lists it with that.
-- **[gate]** Each public function of a module of `std` has an example on its page in `docs/spec/examples/`, in a block marked `test`, or in a program with its `output` below. `rules.sn` lists the modules.
+- **[gate]** Each public function of a module of `std` has an example on its page in `docs/spec/examples/`, in a block marked `test`, or in a program with its `output` below.
 - **[gate]** Only `target.sn` and the directory of a machine use it. Everything else speaks in the steps of `step.sn`, and asks `target`.
 - **[gate]** In `core` and `std` only the files of `std/os/linux`, `std/os/windows` and `std/os/macos` know a system. Everything else uses `std.os`, `std.os.files` and so on: `docs/decisions/systems.md`.
 - Files that belong together share a directory, never a prefix: `std/floats/log.sn`, not `std/floats_log.sn`.

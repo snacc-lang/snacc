@@ -1,0 +1,293 @@
+pub(std)
+
+use std.encoding.problem
+use std.encoding.toml.quotes
+use std.encoding.toml.scalars
+use std.encoding.toml.values
+use std.maps
+use std.strings
+use std.strings.utf8
+
+// The tables of a TOML document, with where each value stands.
+
+// A value and the byte where it is written.
+pub Node := (at: int, item: Item)
+// What stands there.
+pub Item :=
+    Scalar(values.Value) |
+    // Written as a whole, and `[[a]]` headers cannot add to it.
+    Static(List(Node)) |
+    Appended(List(Node)) |
+    Table(Branch)
+// The members of a table.
+pub Branch := (entries: maps.Map(str, Node), kind: Kind)
+// How a table came to be, which decides what may still add to it.
+pub Kind :=
+    // Only named on the way to another one.
+    Implicit |
+    Header |
+    // By a dotted key in the section of this number.
+    Dotted(int) |
+    Inline
+
+// A table with nothing in it.
+pub empty := (kind: Kind) -> Branch { Branch(maps.Map.new(), kind) }
+
+// The document as one table.
+pub read := (src: &str, depth: int) -> Result(Node, problem.Fault) {
+    if not utf8.valid(src) {
+        mut at := 0
+        while at < src.len() and utf8.len(src, at) > 0 { at += utf8.len(src, at) }
+        return Err(problem.Fault.new(at, problem.BadUtf8))
+    }
+    start := { src.starts_with(problem.bom) => problem.bom.len(), 0 }
+    mut from := Reader(src.copy(), start, depth, 0)
+    mut root := empty(Header)
+    from.body!(&mut root, 0)?
+    while from.at < from.src.len() { from.header!(&mut root)? }
+    Ok(Node(0, Table(root)))
+}
+
+Reader := (src: str, at: int, depth: int, section: int) {
+    fault := (&self, what: problem.Problem) -> problem.Fault { problem.Fault.new(self.at, what) }
+    expected := (&self, what: str) -> problem.Fault {
+        self.fault(problem.Expected(what, problem.found(&self.src, self.at)))
+    }
+    peek := (&self) -> u8 {
+        self.at < self.src.len() => self.src[self.at]
+        0
+    }
+    eat! := (&mut self, c: u8) -> bool {
+        self.peek() != c or self.at == self.src.len() => False
+        self.at += 1
+        True
+    }
+    blanks! := (&mut self) { while self.peek() == ' ' or self.peek() == '\t' { self.at += 1 } }
+    // A line end here, if there is one.
+    newline! := (&mut self) -> bool {
+        self.eat!('\n') => True
+        if self.peek() == '\r' and self.src.get(self.at + 1) == Some('\n') {
+            self.at += 2
+            return True
+        }
+        False
+    }
+    comment! := (&mut self) -> Result((), problem.Fault) {
+        self.peek() != '#' => Ok(())
+        while self.at < self.src.len() {
+            c := self.src[self.at]
+            if c == '\n' or (c == '\r' and self.src.get(self.at + 1) == Some('\n')) { break }
+            if (c < ' ' and c != '\t') or c == 0x7F { return Err(self.fault(problem.Control(c))) }
+            self.at += 1
+        }
+        Ok(())
+    }
+    // Blanks, comments and line ends.
+    space! := (&mut self) -> Result((), problem.Fault) {
+        while {
+            self.blanks!()
+            self.comment!()?
+            if not self.newline!() { return Ok(()) }
+        }
+    }
+    line_end! := (&mut self) -> Result((), problem.Fault) {
+        self.blanks!()
+        self.comment!()?
+        self.at >= self.src.len() or self.newline!() => Ok(())
+        Err(self.expected("the end of the line"))
+    }
+    // The pairs up to the next header.
+    body! := (&mut self, table: &mut Branch, level: int) -> Result((), problem.Fault) {
+        while {
+            self.space!()?
+            if self.at >= self.src.len() or self.peek() == '[' { return Ok(()) }
+            self.pair!(table, level)?
+            self.line_end!()?
+        }
+    }
+    header! := (&mut self, root: &mut Branch) -> Result((), problem.Fault) {
+        start := self.at
+        self.at += 1
+        many := self.eat!('[')
+        self.blanks!()
+        path := self.key!()?
+        not self.eat!(']') or (many and not self.eat!(']')) =>
+            Err(self.expected({ many => "`]]`", "`]`" }))
+        self.line_end!()?
+        self.section += 1
+        self.open!(root, &path, 0, many, start)
+    }
+    // Goes down the names of a header and reads the body into what they lead to.
+    open! := (
+        &mut self
+        table: &mut Branch
+        path: &List(str)
+        i: int
+        many: bool
+        start: int
+    ) -> Result((), problem.Fault) {
+        name := &path[i]
+        last := i == path.len() - 1
+        level := i + 1
+        level > self.depth => Err(problem.Fault.new(start, problem.TooDeep(self.depth)))
+        new := not table.entries.has(name)
+        if new {
+            item: Item = {
+                last and many => Appended([])
+                Table(empty({ last => Header, Implicit }))
+            }
+            table.entries.set!(name.copy(), Node(start, item))
+        }
+        node := table.entries.entry!(name.copy(), Node(start, Table(empty(Implicit))))
+        &mut node.item is {
+            Scalar(_) => Err(duplicate(name, start))
+            Static(_) => Err(fixed(name, start))
+            Appended(all) => {
+                if last {
+                    if not many { return Err(duplicate(name, start)) }
+                    all.push!(Node(start, Table(empty(Header))))
+                }
+                end := all.len() - 1
+                &mut all[end].item is Table(inner) => {
+                    return {
+                        last => self.body!(inner, level)
+                        self.open!(inner, path, i + 1, many, start)
+                    }
+                }
+                panic("an array of tables holds tables")
+            }
+            Table(inner) => {
+                if inner.kind is Inline { return Err(fixed(name, start)) }
+                if not last { return self.open!(inner, path, i + 1, many, start) }
+                if many or (not new and not (inner.kind is Implicit)) {
+                    return Err(duplicate(name, start))
+                }
+                inner.kind = Header
+                self.body!(inner, level)
+            }
+        }
+    }
+    // A name, or several with dots between them, and the blanks behind it.
+    key! := (&mut self) -> Result(List(str), problem.Fault) {
+        mut out: List(str) = []
+        while {
+            self.blanks!()
+            out.push!(self.name!()?)
+            if out.len() > self.depth { return Err(self.fault(problem.TooDeep(self.depth))) }
+            self.blanks!()
+            if not self.eat!('.') { return Ok(out) }
+        }
+    }
+    name! := (&mut self) -> Result(str, problem.Fault) {
+        c := self.peek()
+        c == '"' or c == '\'' => quotes.line(&self.src, &mut self.at)
+        start := self.at
+        while bare(self.peek()) { self.at += 1 }
+        start == self.at => Err(self.expected("a key"))
+        Ok(self.src.slice(start, self.at))
+    }
+    pair! := (&mut self, table: &mut Branch, level: int) -> Result((), problem.Fault) {
+        start := self.at
+        path := self.key!()?
+        not self.eat!('=') => Err(self.expected("`=`"))
+        self.blanks!()
+        deep := level + path.len()
+        deep > self.depth => Err(problem.Fault.new(start, problem.TooDeep(self.depth)))
+        node := self.value!(deep)?
+        self.set!(table, &path, 0, node, start)
+    }
+    set! := (
+        &mut self
+        table: &mut Branch
+        path: &List(str)
+        i: int
+        node: Node
+        start: int
+    ) -> Result((), problem.Fault) {
+        name := &path[i]
+        if i == path.len() - 1 {
+            if table.entries.has(name) { return Err(duplicate(name, start)) }
+            table.entries.set!(name.copy(), node)
+            return Ok(())
+        }
+        if not table.entries.has(name) {
+            table.entries.set!(name.copy(), Node(start, Table(empty(Dotted(self.section)))))
+        }
+        next := table.entries.entry!(name.copy(), Node(start, Table(empty(Implicit))))
+        &mut next.item is {
+            Table(inner) => {
+                inner.kind is {
+                    Implicit => inner.kind = Dotted(self.section)
+                    Dotted(section) and section == self.section => ()
+                    Inline => return Err(fixed(name, start))
+                    _ => return Err(duplicate(name, start))
+                }
+                self.set!(inner, path, i + 1, node, start)
+            }
+            Static(_) => Err(fixed(name, start))
+            _ => Err(duplicate(name, start))
+        }
+    }
+    value! := (&mut self, level: int) -> Result(Node, problem.Fault) {
+        start := self.at
+        c := self.peek()
+        if c == '"' or c == '\'' {
+            text := quotes.value(&self.src, &mut self.at)?
+            return Ok(Node(start, Scalar(values.String(text))))
+        }
+        (c == '[' or c == '\{') and level >= self.depth =>
+            Err(self.fault(problem.TooDeep(self.depth)))
+        c == '[' => self.array!(level)
+        c == '\{' => self.inline!(level)
+        while part(self.peek()) { self.at += 1 }
+        // A space can stand between a date and its time.
+        if self.at - start == 10
+                and self.peek() == ' '
+                and self.src[start + 4] == '-'
+                and self.src.get(self.at + 3) == Some(':') {
+            self.at += 1
+            while part(self.peek()) { self.at += 1 }
+        }
+        start == self.at => Err(self.expected("a value"))
+        found := scalars.bare(&self.src.slice(start, self.at), start)?
+        Ok(Node(start, Scalar(found)))
+    }
+    array! := (&mut self, level: int) -> Result(Node, problem.Fault) {
+        start := self.at
+        self.at += 1
+        mut all: List(Node) = []
+        while {
+            self.space!()?
+            if self.eat!(']') { break }
+            all.push!(self.value!(level + 1)?)
+            self.space!()?
+            if self.eat!(']') { break }
+            if not self.eat!(',') { return Err(self.expected("`,` or `]`")) }
+        }
+        Ok(Node(start, Static(all)))
+    }
+    inline! := (&mut self, level: int) -> Result(Node, problem.Fault) {
+        start := self.at
+        self.at += 1
+        mut table := empty(Inline)
+        self.blanks!()
+        self.eat!('\}') => Ok(Node(start, Table(table)))
+        while {
+            self.pair!(&mut table, level)?
+            self.blanks!()
+            if self.eat!('\}') { break }
+            if not self.eat!(',') { return Err(self.expected("`,` or `\}`")) }
+            self.blanks!()
+        }
+        Ok(Node(start, Table(table)))
+    }
+}
+duplicate := (name: &str, at: int) -> problem.Fault {
+    problem.Fault.new(at, problem.Duplicate(name.copy()))
+}
+fixed := (name: &str, at: int) -> problem.Fault {
+    problem.Fault.new(at, problem.Fixed(name.copy()))
+}
+// Whether a key can have this byte without quotes.
+pub bare := (c: u8) -> bool { c.is_letter() or c.is_digit() or c == '_' or c == '-' }
+part := (c: u8) -> bool { bare(c) or c == '+' or c == '.' or c == ':' }

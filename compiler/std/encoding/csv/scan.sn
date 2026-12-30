@@ -1,0 +1,217 @@
+pub(std)
+
+use std.encoding.problem
+use std.io
+use std.lists
+use std.numbers
+
+// Rows one by one, without holding more of the input than the one that is read.
+
+Error := problem.Error
+chunk := 64 * 1024
+
+// Panics for a separator and a quote that cannot be told apart.
+pub check := (separator: u8, quote: u8) {
+    if separator == quote
+            or separator == '\n'
+            or separator == '\r'
+            or quote == '\n'
+            or quote == '\r' {
+        panic("the separator and the quote of CSV are two bytes that end no line")
+    }
+}
+// Rows of what is held, and then of what the reader gives.
+pub new(R: io.Reader) := (
+    from: &R
+    separator: u8
+    quote: u8
+    most: int
+    held: List(u8)
+) -> Rows(R) {
+    check(separator, quote)
+    Rows(from, separator, quote, most, held, 0, False, 1, 0, -1, None)
+}
+
+// The rows of a reader.
+pub Rows(R: io.Reader) := priv (
+    from: &R
+    separator: u8
+    quote: u8
+    most: int
+    held: List(u8)
+    // Where the next row begins, in `held`.
+    at: int
+    ended: bool
+    // Of the next row, and of the one that was given last.
+    ahead: int
+    last: int
+    // Fields of the first row.
+    width: int
+    failed: Option(io.Error)
+) {
+    // The line on which the last row began.
+    pub line := (&self) -> int { self.last }
+    // Gives no more rows.
+    pub stop! := (&mut self) {
+        self.held.truncate!(0)
+        self.at = 0
+        self.ended = True
+        self.failed = None
+    }
+    // A row with another number of fields than the first is an error, behind which the next one is
+    // read. After any other error there is no more.
+    pub next! := (&mut self) -> Option(Result(List(str), Error)) {
+        self.compact!()
+        if self.width < 0
+                and self.has!(problem.bom.len() - 1)
+                and self.held.slice(0, problem.bom.len()) == problem.bom.bytes() {
+            self.at = problem.bom.len()
+        }
+        if not self.has!(self.at) {
+            Some(error) := self.failed.copy() else => return None
+            self.failed = None
+            return Some(Err(Error(self.ahead, 1, "", problem.Io(error))))
+        }
+        self.last = self.ahead
+        self.row!() is {
+            Err(error) => {
+                self.stop!()
+                Some(Err(error))
+            }
+            Ok(fields) => {
+                if self.width < 0 { self.width = fields.len() }
+                fields.len() == self.width => Some(Ok(fields))
+                what := problem.Expected("{self.width} fields", "{fields.len()}")
+                Some(Err(Error(self.last, 1, "", what)))
+            }
+        }
+    }
+    // What was read is dropped once it is the larger part, so each byte moves once at most.
+    compact! := (&mut self) {
+        if self.at == self.held.len() {
+            self.held.truncate!(0)
+            self.at = 0
+        } else if self.at >= chunk and self.at >= self.held.len() / 2 {
+            mut rest: List(u8) = []
+            rest.extend_slice!(&self.held, self.at, self.held.len())
+            self.held = rest
+            self.at = 0
+        }
+    }
+    // Whether there is a byte at `i`, after reading as far as that takes.
+    has! := (&mut self, i: int) -> bool {
+        while i >= self.held.len() and not self.ended {
+            // The row is too long already, and `row!` says so.
+            if self.held.len() - self.at > self.most { return False }
+            self.from.read(chunk) is {
+                Ok(piece) => {
+                    if piece.len() == 0 { self.ended = True }
+                    self.held.extend!(&piece)
+                }
+                Err(error) => {
+                    self.failed = Some(error)
+                    self.ended = True
+                }
+            }
+        }
+        i < self.held.len()
+    }
+    row! := (&mut self) -> Result(List(str), Error) {
+        mut fields: List(str) = []
+        mut i := self.at
+        mut start := i
+        while {
+            mut field: List(u8) = []
+            if self.has!(i) and self.held[i] == self.quote {
+                opened := (line = self.ahead, start = start, at = i)
+                i += 1
+                while {
+                    from := i
+                    while i < self.held.len() and self.held[i] != self.quote {
+                        if self.held[i] == '\n' { self.ahead += 1, start = i + 1 }
+                        i += 1
+                    }
+                    field.extend_slice!(&self.held, from, i)
+                    if i == self.held.len() {
+                        if self.has!(i) { continue }
+                        return Err(self.ran_out(opened.line, self.column(opened.start, opened.at)))
+                    }
+                    // Two quotes are one of them.
+                    if self.has!(i + 1) and self.held[i + 1] == self.quote {
+                        field.push!(self.quote)
+                        i += 2
+                        continue
+                    }
+                    i += 1
+                    break
+                }
+            } else {
+                from := i
+                while {
+                    while i < self.held.len() {
+                        c := self.held[i]
+                        if c == self.separator or c == '\n' or c == '\r' or c == self.quote {
+                            break
+                        }
+                        i += 1
+                    }
+                    if not self.has!(i) { break }
+                    c := self.held[i]
+                    if c == self.quote {
+                        return Err(Error(self.ahead, self.column(start, i), "", problem.StrayQuote))
+                    }
+                    if c == self.separator or c == '\n' { break }
+                    if c == '\r' {
+                        if self.has!(i + 1) and self.held[i + 1] == '\n' { break }
+                        // Alone it is a byte like any other.
+                        i += 1
+                    }
+                }
+                field.extend_slice!(&self.held, from, i)
+            }
+            fields.push!(str.from(&field))
+            if i - self.at > self.most
+                    or (self.held.len() - self.at > self.most and not self.has!(i)) {
+                return Err(Error(self.last, 1, "", problem.TooLong(self.most)))
+            }
+            if not self.has!(i) {
+                if self.failed is Some(error) {
+                    return Err(Error(self.ahead, 1, "", problem.Io(error)))
+                }
+                break
+            }
+            c := self.held[i]
+            if c == self.separator { i += 1, continue }
+            if c == '\r' and self.has!(i + 1) and self.held[i + 1] == '\n' { i += 1 }
+            if self.held[i] != '\n' {
+                // The whole character, as far as it goes.
+                _ = self.has!(i + 3)
+                mut next: List(u8) = []
+                next.extend_slice!(&self.held, i, numbers.min(i + 4, self.held.len()))
+                found := problem.found(&str.from(&next), 0)
+                what := problem.Expected("a separator or the end of the line", found)
+                return Err(Error(self.ahead, self.column(start, i), "", what))
+            }
+            i += 1
+            self.ahead += 1
+            break
+        }
+        self.at = i
+        Ok(fields)
+    }
+    // The column, in characters, of the byte at `i`, whose line begins at `start`.
+    column := (&self, start: int, i: int) -> int {
+        mut column := 1
+        for n in start..i { if self.held[n] < 0x80 or self.held[n] >= 0xC0 { column += 1 } }
+        column
+    }
+    // Why no more bytes came inside of the quoted field that opened there.
+    ran_out := (&self, line: int, column: int) -> Error {
+        what := {
+            self.failed is Some(error) => problem.Io(error)
+            self.held.len() - self.at > self.most => problem.TooLong(self.most)
+            problem.Unterminated
+        }
+        Error(line, column, "", what)
+    }
+}

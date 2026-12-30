@@ -47,11 +47,11 @@ identity := [1, 0,
 Without the second one that holds up to the end of the file. Both have to stand in the same brackets.
 
 ## Settings
-They stand in `package.sn` and count for all files of that package. A package without them has the defaults, also inside of another.
+They stand in `acorn.sn` and count for all files of that package. A package without them has the defaults, also inside of another.
 ```
-use std.package
+use std.acorn
 
-format := package.Format(width = 80, indent = 2)
+format := acorn.Format(width = 80, indent = 2)
 ```
 
 | Setting | Default | |

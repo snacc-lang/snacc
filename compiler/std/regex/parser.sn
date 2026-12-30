@@ -1,0 +1,366 @@
+pub(std.regex)
+
+use std.regex
+use std.regex.classes
+use std.regex.tree
+use std.strings
+use std.unicode
+
+// The syntax of RE2 and of the Rust crate `regex`.
+
+pub Parser := (
+    text: str
+    at: int
+    flags: regex.Flags
+    // The names of the groups, `""` for one without. The whole match is the first.
+    names: List(str)
+    depth: int
+)
+
+// How deep groups and classes may stand in each other.
+deepest := 200
+// The most that a counted repeat may say.
+highest := 100_000
+
+pub parse := (text: &str, flags: regex.Flags) -> Result((tree.Node, List(str)), regex.Error) {
+    mut parser := Parser(text.copy(), 0, flags, [""], 0)
+    if not text.is_utf8() {
+        return Err(parser.syntax(first_invalid(text), "UTF-8", "a byte that is none"))
+    }
+    node := parser.alternate!()?
+    if parser.at < parser.text.len() {
+        return Err(parser.syntax(parser.at, "the end of the pattern", "`)`"))
+    }
+    Ok((node, replace(&mut parser.names, [])))
+}
+
+first_invalid := (text: &str) -> int {
+    mut at := 0
+    while at < text.len() {
+        one := text.char(at).or("")
+        if not one.is_utf8() { break }
+        at += one.len()
+    }
+    at
+}
+
+Parser {
+    pub error := (&self, at: int, fault: regex.Fault) -> regex.Error {
+        regex.Error.new(&self.text, at, fault)
+    }
+    pub syntax := (&self, at: int, expected: str, found: str) -> regex.Error {
+        self.error(at, .Syntax(expected, found))
+    }
+    // What stands at a place, for a message.
+    pub found := (&self, at: int) -> str {
+        self.text.char(at) is Some(one) => "`{one}`"
+        "the end of the pattern"
+    }
+    pub peek := (&self) -> Option(u8) { self.text.get(self.at) }
+    pub eat! := (&mut self, sign: u8) -> bool {
+        self.text.get(self.at) is Some(c) and c == sign => {
+            self.at += 1
+            True
+        }
+        False
+    }
+    // The code point here, which is passed. The text is UTF-8.
+    pub take! := (&mut self) -> Option(int) {
+        out := self.text.rune(self.at)?
+        self.at += tree.encoded(out)
+        Some(out)
+    }
+    // Passes what the flag `x` lets stand anywhere.
+    pub blanks! := (&mut self) {
+        if not self.flags.verbose { return }
+        while self.text.get(self.at) is Some(c) {
+            if c == '#' {
+                self.at = self.text.find("\n", self.at).or(self.text.len())
+            } else {
+                if not (c.is_space() or c == 0x0B or c == 0x0C) { break }
+                self.at += 1
+            }
+        }
+    }
+    pub enter! := (&mut self) -> Result((), regex.Error) {
+        self.depth += 1
+        self.depth > deepest => Err(self.error(self.at, .TooDeep(most = deepest)))
+        Ok(())
+    }
+
+    alternate! := (&mut self) -> Result(tree.Node, regex.Error) {
+        mut all: List(tree.Node) = [self.concat!()?]
+        while self.eat!('|') { all.push!(self.concat!()?) }
+        all.len() == 1 => Ok(all.pop!().expect("one"))
+        Ok(.Alternate(all))
+    }
+
+    concat! := (&mut self) -> Result(tree.Node, regex.Error) {
+        mut all: List(tree.Node) = []
+        while {
+            self.blanks!()
+            Some(c) := self.peek() else => break
+            c == '|' or c == ')' => break
+            if c == '*' or c == '+' or c == '?' or c == '\{' {
+                return Err(self.syntax(self.at, "something to repeat", self.found(self.at)))
+            }
+            one := self.atom!()?
+            Some(node) := one else => continue
+            all.push!(self.repeated!(node)?)
+        }
+        all.len() == 1 => Ok(all.pop!().expect("one"))
+        all.len() == 0 => Ok(.Empty)
+        Ok(.Concat(all))
+    }
+
+    // The repeat behind a part, if one stands there.
+    repeated! := (&mut self, sub: tree.Node) -> Result(tree.Node, regex.Error) {
+        self.blanks!()
+        from := self.at
+        (least, most) := {
+            self.eat!('*') => (0, -1)
+            self.eat!('+') => (1, -1)
+            self.eat!('?') => (0, 1)
+            self.eat!('\{') => self.counted!(from)?
+            return Ok(sub)
+        }
+        lazy := self.eat!('?')
+        self.blanks!()
+        if self.peek() is Some(c) and (c == '*' or c == '+' or c == '?' or c == '\{') {
+            return Err(self.error(self.at, .Nested))
+        }
+        Ok(.Repeat(sub, least, most, greedy = lazy == self.flags.ungreedy))
+    }
+
+    // `{n}`, `{n,}` and `{n,m}`, behind the brace.
+    counted! := (&mut self, from: int) -> Result((int, int), regex.Error) {
+        least := self.number!()?
+        mut most := least
+        self.blanks!()
+        if self.eat!(',') {
+            self.blanks!()
+            most = -1
+            if self.peek() is Some(c) and c.is_digit() { most = self.number!()? }
+        }
+        self.blanks!()
+        if not self.eat!('\}') { return Err(self.syntax(self.at, "`\}`", self.found(self.at))) }
+        if most >= 0 and most < least { return Err(self.error(from, .Reversed)) }
+        Ok((least, most))
+    }
+
+    number! := (&mut self) -> Result(int, regex.Error) {
+        self.blanks!()
+        from := self.at
+        mut out := 0
+        while self.peek() is Some(c) and c.is_digit() {
+            out = out * 10 + (c - '0')
+            if out > highest { return Err(self.error(from, .TooLarge("a count", highest))) }
+            self.at += 1
+        }
+        if self.at == from { return Err(self.syntax(from, "a number", self.found(from))) }
+        Ok(out)
+    }
+
+    // One part. `None` for one that only changes the flags.
+    atom! := (&mut self) -> Result(Option(tree.Node), regex.Error) {
+        from := self.at
+        c := self.peek().expect("a part")
+        if c == '(' { return self.group!() }
+        if c == '[' {
+            set := classes.bracket(self)?
+            return Ok(Some(self.class(set, from)?))
+        }
+        self.at += 1
+        if c == '.' {
+            all := {
+                self.flags.dotall => [unicode.Range(0, 0x10FFFF)]
+                [unicode.Range(0, 9), unicode.Range(11, 0x10FFFF)]
+            }
+            return Ok(Some(self.class(classes.Set(all, False), from)?))
+        }
+        lines := self.flags.multiline or self.flags.linewise
+        if c == '^' {
+            return Ok(Some(.Look({ lines => .LineStart, .Start }, ascii = False)))
+        }
+        if c == '$' { return Ok(Some(.Look({ lines => .LineEnd, .End }, ascii = False))) }
+        if c == '\\' { return self.escaped!() }
+        self.at = from
+        code := self.take!().expect("a character")
+        Ok(Some(self.literal(code, from)?))
+    }
+
+    literal := (&self, code: int, from: int) -> Result(tree.Node, regex.Error) {
+        self.class(classes.Set([unicode.Range(code, code)], False), from)
+    }
+
+    // A set as the flags have it.
+    pub class := (&self, set: classes.Set, from: int) -> Result(tree.Node, regex.Error) {
+        mut all := classes.finished(&set, &self.flags)
+        if self.flags.linewise {
+            all = classes.without(&all, '\n')
+            if all.len() == 0 { return Err(self.error(from, .LineEnd)) }
+        }
+        Ok(.Class(all))
+    }
+
+    // What follows a backslash outside of a set.
+    escaped! := (&mut self) -> Result(Option(tree.Node), regex.Error) {
+        from := self.at - 1
+        ascii := not self.flags.unicode
+        Some(c) := self.peek() else => return Err(self.syntax(self.at, "an escape", "the end"))
+        anchor: Option(tree.Anchor) = {
+            c == 'A' => Some(.Start)
+            c == 'z' => Some(.End)
+            c == 'B' => Some(.Inside)
+            c == '<' => Some(.WordStart)
+            c == '>' => Some(.WordEnd)
+            None
+        }
+        if anchor is Some(it) {
+            self.at += 1
+            return Ok(Some(.Look(it, ascii)))
+        }
+        if c == 'b' {
+            self.at += 1
+            return Ok(Some(.Look(self.boundary!()?, ascii)))
+        }
+        if c == 'Q' {
+            self.at += 1
+            end := self.text.find("\\E", self.at)
+            stop := end.or(self.text.len())
+            mut all: List(tree.Node) = []
+            while self.at < stop {
+                here := self.at
+                code := self.take!().expect("a character")
+                all.push!(self.literal(code, here)?)
+            }
+            if end is Some(_) { self.at += 2 }
+            // A repeat behind it takes the last character only.
+            last := all.pop!()
+            Some(node) := last else => return Ok(None)
+            all.push!(self.repeated!(node)?)
+            return Ok(Some(.Concat(all)))
+        }
+        set := classes.escape(self, from)?
+        Ok(Some(self.class(set, from)?))
+    }
+
+    // `\b`, and `\b\{start\}`, `\b\{end\}` and their halves.
+    boundary! := (&mut self) -> Result(tree.Anchor, regex.Error) {
+        // `\b\{2\}` repeats the boundary.
+        self.text.get(self.at) != Some('\{') => Ok(.Boundary)
+        Some(next) := self.text.get(self.at + 1) else => Ok(.Boundary)
+        not next.is_letter() => Ok(.Boundary)
+        kinds := [
+            ("\{start\}", tree.Anchor.WordStart)
+            ("\{end\}", .WordEnd)
+            ("\{start-half\}", .StartHalf)
+            ("\{end-half\}", .EndHalf)
+        ]
+        for (name, anchor) in kinds {
+            if self.text.starts_with(&name, self.at) {
+                self.at += name.len()
+                return Ok(anchor.copy())
+            }
+        }
+        Err(self.syntax(self.at, "`start`, `end`, `start-half` or `end-half`", "another word"))
+    }
+
+    group! := (&mut self) -> Result(Option(tree.Node), regex.Error) {
+        from := self.at
+        self.at += 1
+        self.enter!()?
+        before := self.flags.copy()
+        mut index := -1
+        if self.eat!('?') {
+            for sign in ["=", "!", "<=", "<!"] {
+                if self.text.starts_with(&sign, self.at) {
+                    return Err(self.error(from, .Lookaround))
+                }
+            }
+            if self.text.starts_with("<", self.at) or self.text.starts_with("P<", self.at) {
+                index = self.named!()?
+            } else {
+                if self.flagged!()? {
+                    // `(?i)`: they hold to the end of the group around it.
+                    self.depth -= 1
+                    return Ok(None)
+                }
+            }
+        } else {
+            index = self.names.len()
+            self.names.push!("")
+        }
+        if self.names.len() > groups { return Err(self.error(from, .TooLarge("groups", groups))) }
+        node := self.alternate!()?
+        if not self.eat!(')') { return Err(self.syntax(self.at, "`)`", self.found(self.at))) }
+        self.flags = before
+        self.depth -= 1
+        index < 0 => Ok(Some(node))
+        Ok(Some(.Capture(node, index)))
+    }
+
+    // `(?<name>` and `(?P<name>`, from the `<` or the `P` on.
+    named! := (&mut self) -> Result(int, regex.Error) {
+        _ = self.eat!('P')
+        self.at += 1
+        from := self.at
+        while self.peek() is Some(c)
+                and (c.is_letter() or c == '_' or c >= 0x80 or (
+                    self.at > from and (c.is_digit() or c == '.' or c == '[' or c == ']')
+                )) {
+            self.at += 1
+        }
+        name := self.text.slice(from, self.at)
+        if name == "" { return Err(self.syntax(from, "a name", self.found(from))) }
+        if not self.eat!('>') { return Err(self.syntax(self.at, "`>`", self.found(self.at))) }
+        if self.names.has(&name) { return Err(self.error(from, .Twice(name))) }
+        self.names.push!(name)
+        Ok(self.names.len() - 1)
+    }
+
+    // The flags behind `(?`, and whether the group ends with them.
+    flagged! := (&mut self) -> Result(bool, regex.Error) {
+        mut on := True
+        mut said := 0
+        while {
+            from := self.at
+            Some(c) := self.peek() else => return Err(self.syntax(from, "`)`", "the end"))
+            self.at += 1
+            if c == ')' or c == ':' {
+                // `(?:` needs no flag, `(?)` and a `-` without one behind it do.
+                if said == 0 and (not on or c == ')') {
+                    return Err(self.syntax(from, "a flag", self.found(from)))
+                }
+                return Ok(c == ')')
+            }
+            if c == '-' {
+                if not on { return Err(self.syntax(from, "a flag", "a second `-`")) }
+                on = False
+                said = 0
+                continue
+            }
+            said += 1
+            if c == 'i' {
+                self.flags.caseless = on
+            } else if c == 'm' {
+                self.flags.multiline = on
+            } else if c == 's' {
+                self.flags.dotall = on
+            } else if c == 'U' {
+                self.flags.ungreedy = on
+            } else if c == 'x' {
+                self.flags.verbose = on
+            } else if c == 'u' {
+                self.flags.unicode = on
+            } else if c == '>' {
+                return Err(self.error(from, .Unsupported("an atomic group")))
+            } else {
+                return Err(self.syntax(from, "a flag, `i m s x U u`", self.found(from)))
+            }
+        }
+    }
+}
+
+// The most groups of one pattern.
+groups := 1000

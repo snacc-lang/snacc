@@ -26,9 +26,4 @@ test "where a path leads" {
     paths.escapes("a/../../b")
     not paths.escapes("a/../b")
 }
-test "patterns" {
-    paths.matches("src/a/b.sn", "src/**/*.sn")
-    paths.matches("b1.sn", "b?.sn")
-    not paths.matches("src/b.sn", "*.sn")
-}
 ```

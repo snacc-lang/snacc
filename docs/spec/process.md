@@ -23,12 +23,20 @@
 | `stdin = ""` | what it reads |
 | `dir = "."` | where it starts |
 | `merged = False` | whether what it writes for people goes to `stdout` too, in the order in which it came |
-| `timeout: Option(int)` | how many nanoseconds it may take. After that it is ended, and `wait!` gives `io.TimedOut` |
+| `timeout: Option(int)` | how many nanoseconds it may take, counted from the start. See [time and groups](#time-and-groups) |
 | `memory: Option(int)` | how many bytes it may ask for |
 | `confined = False` | whether it can open nothing by itself: no file, no other program, only what it was given. Windows can do this to programs of snacc, others keep the rights that they are loaded with. Elsewhere it is `io.Unsupported` |
+| `foreground: Option(bool)` | whether it stays in the process group of this program. Left out, only `run` without `stdin` does |
 | `env = process.Patch(set = [], remove = [], clear = False)` | variables that it gets besides or with another value, `[("LANG", "C")]`, the names of those that it does not get, and with `clear` none but those of `set` |
 
-A `Program` is the right to start that one. What a program starts never outlives it: a `Child` that nobody has any more is ended, and so is every one when the program itself ends.
+A `Program` is the right to start that one. A `Child` or `Stream` that nobody has any more while it runs is ended, and so is every child when the program itself ends.
+
+## Time and groups
+A child that is not in the foreground leads a process group of its own, on Windows a job. To end it, by its time, by dropping it or with `signal`, reaches all that it has started and that has stayed in the group. One in the foreground is ended or signaled alone. It can read at the terminal, and Ctrl-C reaches it and what it starts. One in a group of its own that reads there is stopped by the system, so a program that asks for a password needs `foreground = Some(True)`.
+
+Ctrl-C does not reach a group of its own. It ends this program, and with it the child, but what the child started goes on. A program that has to end that too catches the signal and passes it on with `signal`. The same holds for a program that is killed, except on Windows, where the job ends as a whole.
+
+Nothing watches the clock by itself. A child that runs past its `timeout` is ended when `wait!` or `poll!` finds it so, or a `Stream` waits for it: those give `io.TimedOut`. Reading and writing a `Stream` give `io.TimedOut` then too, and do not end it. One that ended by itself, however long it took, gives its code to whoever asks later.
 
 ## While it runs
 | On a `Child` | Gives |
@@ -84,7 +92,7 @@ serve := (all: &tasks.Tasks, door: &net.Listener, caught: &process.Caught, answe
 
 - When nobody has the `Caught` any more, its signals do again what they did before. One that came and was not asked for is gone.
 - Each signal goes to one place: a second `catch` of it is `io.Busy`. `Kill` cannot be caught and is `io.Unsupported`.
-- Programs that are started do not inherit it. A terminal sends Ctrl-C to them too.
+- Programs that are started do not inherit it. A terminal sends Ctrl-C to those in the [foreground](#time-and-groups) too.
 - On Windows `Interrupt` is Ctrl-C and Ctrl-Break, and `Terminate` is a window that is closed, a user who logs off, or the machine shutting down. After `Terminate` Windows ends the program itself within some seconds. The others are `io.Unsupported`.
 
 On Windows a `.bat` or `.cmd` file is `io.NotExec`, since nobody can quote arguments for it safely.

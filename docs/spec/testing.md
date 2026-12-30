@@ -30,7 +30,7 @@ There is no `return` in a test, since there is no function to return from. A `?`
 | `--timeout 5` | stops a test after so many seconds, 60 without it |
 | `--jobs 1` | runs so many at once |
 
-`snacc build --tests` makes a program that runs them one after the other, without a time limit, and counts them in its last line. What follows is what it says.
+`snacc build --tests` makes a program that runs them one after the other, without a time limit, and counts them in its last line. What follows is what it says. `snacc test` reports the same failures in its own layout.
 
 A test fails when an assertion does not hold, when a `?` in it meets a failure, when it panics, and when it ends the process itself. What a panic says is passed on.
 
@@ -75,9 +75,17 @@ test "joined and split again" {
     testing.counterexample((words: &List(str)) { words.join(",").split(",") == words }) == None
 }
 ```
-says that `testing.counterexample(...) is Some([])`, since an empty list comes back as `[""]`.
+fails, since an empty list comes back as `[""]`, and its run says
+```tests
+failed: main.sn "joined and split again"
+main.sn:5:5: assertion failed
+  5 |     testing.counterexample((words: &List(str)) { words.join(",").split(",") == words }) == None
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  testing.counterexample((words: &List(str)) { words.join(",").split(",") == words }) is Some([])
+0 passed, 1 failed
+```
 
-The values are of the type that the function takes: numbers, with the first and the last of their type among them, `f64` with infinity and NaN, `bool`, `str`, lists, `Rc`, tuples, records and variants of these. Several come as a tuple, `(it: &(int, str))`. A type with private fields is made in the function, from its parts. `tries = 200` says how many values, and `seed = 0` which ones: the same seed gives the same, so a test does not fail on some days only. A panic ends the test as always, and does not say for which value.
+Values have the type the function takes: numbers, including the first and last of their type, `f64` with infinity and NaN, `bool`, `str`, lists, `Rc`, tuples, records and variants of these. Several come as a tuple, `(it: &(int, str))`. A type with private fields is made in the function, from its parts. `tries = 200` says how many values, and `seed = 0` which ones: the same seed gives the same, so a test does not fail on some days only. A panic ends the test as always, and does not say for which value.
 
 ## How values are shown
 A value is written the way a program writes it. A type with a `str` function of its own says what that gives.

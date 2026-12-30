@@ -17,8 +17,8 @@ done := (src: str) -> Result(str) {
 | Function | Gives |
 |---|---|
 | `parse(src: str, depth: int = 128)` | `Result(T, json.Error)`, where `T` is what is expected. `depth` is how far lists and objects may stand in each other |
-| `print(value: &T, indent: int = 0)` | `Result(str, json.Unsaid)`, on one line without an indent. A NaN, an infinity and a string that is not UTF-8 are an error with the way to them, `[0].title: this string is not UTF-8` |
-| `value(of: &T)` | `Result(json.Value, json.Unsaid)`, what `print` would write, as a value |
+| `print(value: &T, indent: int = 0)` | `Result(str, json.PrintError)`, on one line without an indent. A NaN, an infinity and a string that is not UTF-8 are an error with the way to them, `[0].title: invalid UTF-8` |
+| `value(of: &T)` | `Result(json.Value, json.PrintError)`, what `print` would write, as a value |
 | `from(value: &json.Value)` | `Result(T, json.Error)`, for a value whose type only shows on the way: `kind` first, then the rest |
 
 | Type | JSON |
@@ -29,11 +29,12 @@ done := (src: str) -> Result(str) {
 | a variant without fields | its name, `"Up"` |
 | a variant with fields | an object with one member: `{"Move": {"x": 1}}`, `{"Left": 3}` for one field without a name, `{"Both": [1, 2]}` for several |
 | `maps.Map(str, V)` | an object |
+| `date.Date` | its text of RFC 3339, `"2026-01-02T00:00:00Z"`; a day alone is read too |
 | `json.Value` | anything: `Null`, `Bool`, `Number` with the digits as they are, `String`, `Array`, `Object` |
 
-`@json.Key("user-id")` in front of a field or a variant is its name in JSON. Two with one name are refused while compiling. A member that no field has is an error, as is one that is given twice. `@json.Ignored` in front of a type leaves the unknown ones out.
+`@json.Key("user-id")` in front of a field or a variant is its name in JSON, and in [TOML](toml.md) and [CSV](csv.md), which have the same attribute. Two with one name are refused while compiling. A member that no field has is an error, as is one that is given twice. `@json.Ignored` in front of a type leaves the unknown ones out.
 
-The error says the line, the column and the way through the value: `3:14: [0].title: expected a string, found a number`. A name in it that is more than letters, digits, `_` and `-` stands in quotes with escapes, `["a b"]` on the way, so an error never sends a terminal what the source holds. A type with a function, an `any`, or fields that only its own file sees is refused while compiling.
+A byte order mark at the start is passed over. The error says the line, the column and the way through the value: `3:14: [0].title: expected a string, found a number`. A name in it that is more than letters, digits, `_` and `-` stands in quotes with escapes, `["a b"]` on the way, so an error never sends a terminal what the source holds. A type with a function, an `any`, or fields that only its own file sees is refused while compiling.
 
 ## Any JSON
 A `json.Value` is looked into with these. Each is `None` when nothing stands there, or when the value is no object or no list.

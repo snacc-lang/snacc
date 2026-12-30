@@ -14,6 +14,14 @@ An index that is known lies outside of an `Array`.
 main := () { a: Array(u8, 2) = [1, 2], _ = a[2] }
 ```
 
+## `type.loop.changed`
+A loop goes over an iterator behind a `&`. Each round changes it, so the line has to say `&mut`.
+
+```
+Down := (n: int) { next! := (&mut self) -> Option(int) { self.n -= 1, None } }
+f := (d: &mut Down) { for n in &d { _ = n } }
+```
+
 ## `type.loop.unsupported`
 A loop goes over something that has no items.
 

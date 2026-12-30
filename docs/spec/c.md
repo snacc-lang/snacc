@@ -3,7 +3,7 @@
 A function without a body is one of a C library. The attribute in front says which:
 
 ```parts
-pub(package)
+pub(acorn)
 
 use std.c
 
@@ -49,7 +49,7 @@ pub moved := (all: &List(Point)) -> List(Point) {
 | `p.read()`, `p.write(&value)`, `c.read_str(p)` | what stands there. Nobody knows whether it still does, so only a file that may use `raw` can ask |
 | `c.Long.from(n)`, `n.int()` | a `long`, which has 32 bits on Windows and 64 elsewhere |
 
-A pointer does not keep what it leads to: the `c.Memory` or `c.Text` has to have a name that lasts until C is done with it. A record is laid out in the order of its fields. A union, a bit field, a record given by itself and a function with any number of values, such as `printf`, are not there yet: on some systems those are called in another way, so do not declare one.
+A pointer does not keep what it leads to: the `c.Memory` or `c.Text` has to have a name that lasts until C is done with it. A record is laid out in the order of its fields. Unions, bit fields, records passed by themselves and variadic functions such as `printf` are not supported yet. Some systems call them another way, so do not declare one.
 
 ## Who may
 C can do whatever the process can. So only a file that begins with `pub(..)` calls it, in a [package](packages.md#rights) whose line says `raw = True`. It is not called while compiling.

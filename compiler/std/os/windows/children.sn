@@ -9,24 +9,10 @@ use std.os.files
 use std.os.separators
 use std.os.wide
 use std.pointers
+use std.process.environment
 use std.strings
 
 // Child processes of Windows.
-
-// Spawn parameters. A program that stands in a file which is `kept` open needs nothing more here.
-pub Spawn := (
-    args: List(str)
-    around: int
-    streams: List(int)
-    dir: Option(os.Handle)
-    memory: Option(int)
-    confined: bool
-    kept: Option(int)
-    without: List(str)
-    env: List((name: str, value: str))
-    // None of the variables around this program.
-    clear: bool
-)
 
 // Whether two bytes are the same in the name of a variable.
 pub same := (a: int, b: int) -> bool { small(a) == small(b) }
@@ -53,7 +39,7 @@ pub quoted := (args: &List(str)) -> Result(str, io.Kind) {
     Ok(str.from(&out))
 }
 // All variables one after the other, with an empty one at the end.
-environment := (with: &Spawn) -> Result(List(u8), io.Kind) {
+block := (with: &environment.Spawn) -> Result(List(u8), io.Kind) {
     mut gone := with.without.map(wide.fold)
     for one in &with.env {
         if one.name == "" or one.name.has("=") { return Err(io.BadPath) }
@@ -88,8 +74,8 @@ copied := (handle: int, passes: bool) -> Result(os.Handle, io.Kind) {
     Ok(os.Handle(room[0]))
 }
 // What ends the child when this process does, however that ends, and holds its memory to a limit.
-// What the child starts is not in it.
-job_object := (memory: &Option(int), confined: bool) -> Result(os.Handle, io.Kind) {
+// What a grouped child starts is in it too, and ends with it.
+job_object := (with: &environment.Spawn) -> Result(os.Handle, io.Kind) {
     job := calls.ask(raw.imported("kernel32.dll", "CreateJobObjectW"))
     job == 0 => Err(calls.last())
     held := os.Handle(job)
@@ -97,8 +83,15 @@ job_object := (memory: &Option(int), confined: bool) -> Result(os.Handle, io.Kin
     // PROCESS_MEMORY.
     limit(
         job
-        0x2000 + { confined => 8, 0x1000 } + { memory is Some(_) => 0x100, 0 }
-        memory.or(0)
+        0x2000 + {
+            with.confined => 8
+            with.grouped => 0
+            0x1000
+        } + {
+            with.memory is Some(_) => 0x100
+            0
+        }
+        with.memory.or(0)
     )?
     Ok(held)
 }
@@ -119,7 +112,7 @@ limit := (job: int, flags: int, memory: int) -> Result((), io.Kind) {
 }
 
 // The handle of the process, and that of its job in the upper half.
-pub spawn := (path: &str, with: &Spawn) -> Result(int, io.Kind) {
+pub spawn := (path: &str, with: &environment.Spawn) -> Result(int, io.Kind) {
     // Windows would look from where this program stands.
     place := &with.dir is { Some(one) => files.located(one)?, None => "" }
     near := { place != "" and separators.root(path) == 0 => "{place}/{path}", path.copy() }
@@ -129,7 +122,7 @@ pub spawn := (path: &str, with: &Spawn) -> Result(int, io.Kind) {
     folded.ends_with(".bat") or folded.ends_with(".cmd") => Err(io.NotExec)
     name := wide.print(program.replace("/", "\\"))?
     line := wide.print(quoted(&with.args)?)?
-    variables := environment(with)?
+    variables := block(with)?
     dir := { place == "" => [], wide.print(place)? }
     // Only these go to the child, so that no other thread passes one on by accident.
     mut held: List(os.Handle) = []
@@ -178,7 +171,7 @@ pub spawn := (path: &str, with: &Spawn) -> Result(int, io.Kind) {
     for i in 0..3 { start[10 + i] = streams[i] }
     start[13] = pointers.address(&attributes)
     made: Array(int, 3) = [0, 0, 0]
-    job := job_object(&with.memory, with.confined)?
+    job := job_object(with)?
     tokens := { with.confined => Some(confined.tokens()?), None }
     place_at := { dir.len() > 0 => pointers.address(&dir), 0 }
     // CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT and EXTENDED_STARTUPINFO_PRESENT. A confined one
@@ -247,12 +240,16 @@ pub spawn := (path: &str, with: &Spawn) -> Result(int, io.Kind) {
 end := (process: int, code: int) {
     _ = calls.ask(raw.imported("kernel32.dll", "TerminateProcess"), process, code)
 }
+// All that is in the job of a child, which is it alone unless it is grouped.
+ended := (child: int, code: int) {
+    _ = calls.ask(raw.imported("kernel32.dll", "TerminateJobObject"), bits.shr(child, 32), code)
+}
 // Kill and reap. The code is that of a program that SIGKILL ended.
-pub kill := (child: int) -> Result(int, io.Kind) { end(calls.half(child), 137), os.wait(child) }
+pub kill := (child: int) -> Result(int, io.Kind) { ended(child, 137), os.wait(child) }
 // Windows can only end a program.
 pub signal := (child: int, number: int) -> Result((), io.Kind) {
     number != 9 and number != 15 => Err(io.Unsupported)
-    end(calls.half(child), 128 + number)
+    ended(child, 128 + number)
     Ok(())
 }
 // A file that can be read once the child has ended.

@@ -16,7 +16,7 @@ Programs run with a runtime that checks sizes, spoils memory that was given back
 - `suite/*.test` are written by hand, one file per part of the spec. `misses.test` holds what broken compilers showed that nobody was watching.
 - `families/` makes the cases that are too many to write. A family works out every answer itself and never asks the compiler that is judged.
 - `whole/` and `whole.sn` are checks that no single case shows, like the compiler compiling itself.
-- `vectors/` compares `std.crypto` with what NIST and Wycheproof say: [vectors](vectors/README.md).
+- `vectors/` compares the library with what others say, NIST and Wycheproof among them. The suite runs every file there: [vectors](vectors/README.md).
 - `bogo/` drives `std.crypto.tls` with the tests of BoringSSL, by hand: [bogo](bogo/README.md).
 - `whole/secrets.sn` shows that no secret changes what a program runs or where it reads. It needs `valgrind`, on Linux.
 - `whole/grammar.sn` needs `tree-sitter` (`cargo binstall tree-sitter-cli`).

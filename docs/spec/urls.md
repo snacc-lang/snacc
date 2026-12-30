@@ -24,4 +24,4 @@ link := (page: &str, to: &str) -> Result(str, urls.Error) {
 | `without_user()` | the `Url` without name and password, for a log |
 | `urls.escape(text)`, `urls.unescape(text)` | `str` that can stand anywhere in a URL; `Option(str)`, `None` when a `%` has no two hex digits |
 
-A segment can hold a `/` or be `..` once its escapes are gone, so `segments()` is no path for a file. A host outside of ASCII is written in its `xn--` form, which this does not make.
+A segment can hold a `/` or be `..` once its escapes are gone, so `segments()` is no path for a file. A host outside of ASCII is written in its `xn--` form, which this does not make; escapes in a host have to give UTF-8.

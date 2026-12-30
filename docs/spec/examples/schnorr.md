@@ -15,6 +15,6 @@ test "a signature of BIP 340" {
     public.verifies(&message, &schnorr.Signature.from(&bytes)?)
     not public.verifies(&"other".bytes(), &schnorr.Signature.from(&bytes)?)
     public.verifies(&message, &key.sign_deterministic(&message))
-    schnorr.PrivateKey.from(key.bytes())? == key and key.str() == "PrivateKey"
+    schnorr.PrivateKey.from(key.reveal())? == key and key.str() == "PrivateKey"
 }
 ```

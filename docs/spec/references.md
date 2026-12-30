@@ -45,8 +45,8 @@ A function of a type that takes `&mut self` ends in `!`.
 `:=` takes a value, also with a pattern on its left: `Pair(a, b) := pair` takes the pair apart. `is` and `for` only look. When they look inside something that stays where it is, a field that would move becomes a reference to that field. Copied parts are copied. A block is a value and not a name, so `{ x } is { Some(it) => it, None => other }` takes `x` apart for good. Looking inside `&mut x` gives a `&mut` reference to every part, so `for x in &mut xs { x = x + 1 }` changes the items.
 
 ## The three rules
-1. **While a `&x` is alive, `x` cannot change or move. While a `&mut x` is alive, `x` cannot be used at all.** Different fields, like `s.a` and `s.b`, do not disturb each other.
-2. **A reference cannot outlive what it points at.** A reference returned by a function may point at anything it was given a reference to, so all of that stays borrowed, as far as the types allow: an `&int` cannot point into a list of strings.
+1. **While a `&x` is needed, `x` cannot change or move. While a `&mut x` is needed, `x` cannot be used at all.** When it is needed, is [below](#how-long-a-borrow-lasts). Different fields, like `s.a` and `s.b`, do not disturb each other.
+2. **A reference cannot outlive what it points at.** A returned reference may point at anything the function was given a reference to, and all of that stays borrowed as far as the types allow. So an `&int` cannot point into a list of strings.
 3. **A reference is never put behind a `&mut`, and never into an `any`.** Only names, and values while they are made, hold references. So no function can hide one in what it is given to change, and reading a call is enough to know what stays borrowed.
 
 | Instead of | write |
@@ -58,11 +58,39 @@ A function of a type that takes `&mut self` ends in `!`.
 
 `xs.push!(&x)` is fine when `xs`, or what holds it, is a name of this function. It is `xs = xs.pushed(&x)`.
 
-A function counts as holding references, since it finds the names around it where they stand. So it cannot outlive them. **A `T` holds none.** When a function with type parameters is used with a `T` that does, it is checked once more for that, and a refusal names both places: the use, and the line in the function that is not right for it.
+A function counts as holding references, since it finds the names around it where they stand. So it cannot outlive them. **A `T` holds none.** When a generic function is used with a `T` that holds references, it is checked again, and a refusal names both the use and the line in the function that does not fit.
 
 What a round of a loop borrows to a name outside is still borrowed in the next round. An iterator without a name lives until its loop is done.
 
-A reference lives as long as the name that holds it. One that no name holds ends with its line.
+## How long a borrow lasts
+**A change ends the borrows in its way, and a name that held one cannot be used after it.** A new value makes the name usable again. In a loop the next round counts as after. A type with a `drop!` that can look at the borrow needs it until its block ends.
+
+```refused
+main.sn:3:8: cannot borrow `xs` while it is borrowed [borrow.value.busy]
+  3 |     xs.push!(3) // here
+    |        ^^^^^
+  borrowed here
+    2 |     r := &xs[0]
+      |          ^^^^^^
+      |     ^ `r` may hold the borrow
+  `r` is used later
+    4 |     r.copy()
+      |       ^^^^
+```
+
+**A call `x.method()` in the file of the type borrows only the fields that the method touches**, itself or through other methods of the file. A method that does more with `self` than `self.field` and `self.method()` borrows all of `x`, and so does every call from another file.
+
+```refused
+main.sn:3:59: cannot borrow `self` while it is borrowed [borrow.value.busy]
+  3 |     show! := (&mut self) { for line in &self.lines { self.clear!(), print(line) } } // here
+    |                                                           ^^^^^^
+    |                                        ^^^^^^^^^^^ borrowed here
+  `clear!` touches `lines` here
+    2 |     clear! := (&mut self) { self.lines = [] }
+      |                                  ^^^^^
+```
+
+What an expression holds has no name, so it stays borrowed until the expression is done, and what a `for` goes through until the loop is.
 
 Rule 1 holds inside one expression too. Things happen from left to right, and what was already looked at stays as it is until the whole expression is done:
 
@@ -75,7 +103,7 @@ Rule 1 holds inside one expression too. Things happen from left to right, and wh
 
 An argument that is only a name, `x`, `&x` or `&mut x`, says which place is meant, and that place is looked at when the call starts. So the later arguments can use the name as usual, as long as it does not move: `add(&mut x, x.next!())` does the same as `x.add!(x.next!())`. Everything else stays borrowed as the table says, since `&xs[0]` or a reference that a function gave could point at something that goes away.
 
-**What may not have run is not relied on.** After `a and b`, a name that `b` moves is gone, and one that had moved before stays gone, even when `b` gives it a new value. What the test of a match moves is gone for the matches below it.
+**Code that may not run is not relied on.** After `a and b`, a name that `b` moves is gone, and a name that was gone before stays gone, even if `b` gives it a new value. What the test of a match moves is gone for the matches below it.
 
 **Taking is taking, whoever does it.** `self`, the left side of an operator and `?` follow the same rule as `:=`: what is only borrowed cannot be given away.
 

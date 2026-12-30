@@ -14,7 +14,7 @@ test "two keys out of one secret" {
 test "in two halves" {
     secret := "what both sides know".bytes()
     key := hkdf.extract(sha2.Sha512.new, &secret, &"salt".bytes())
-    mail: keys.Key(100) = hkdf.expand(sha2.Sha512.new, key.bytes(), &"mail".bytes())
+    mail: keys.Key(100) = hkdf.expand(sha2.Sha512.new, key.reveal(), &"mail".bytes())
     mail == hkdf.of(sha2.Sha512.new, &secret, &"salt".bytes(), &"mail".bytes())
 }
 ```

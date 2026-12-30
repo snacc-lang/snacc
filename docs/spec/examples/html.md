@@ -55,12 +55,14 @@ test "a whole page" {
     page.len() > 300
 }
 test "names without a function" {
-    written(html.element("svg", html.void("circle").set("r", "1")))
-        == "<svg><circle r=\"1\"></svg>"
+    written(html.element("svg", html.element("circle").set("r", "1")))
+        == "<svg><circle r=\"1\"></circle></svg>"
+    written(html.element("iframe").srcdoc(html.Trusted("<p>x")))
+        == "<iframe srcdoc=\"&lt;p&gt;x\"></iframe>"
 }
 test "mistakes" {
     written(html.a("x", href = "javascript:f()"))
-        == "a: `javascript:f()` has a scheme that can run code"
+        == "a: `javascript:f()` has a scheme that is not allowed"
     html.print(&html.div("x").set("onclick", "f()"))
         == Err(html.Error("div", html.Problem.BadName("onclick")))
     written(html.p(html.div())) == "p: a browser moves `<div>` out of `<p>`"

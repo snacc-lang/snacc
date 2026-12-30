@@ -39,6 +39,21 @@ A variant or a record with fields can stand where a function is wanted: `names.m
 
 The dot borrows `x` as the function asks: `&self` reads it, `&mut self` changes it. **A method that changes what stands left of the dot ends in `!`**, since the dot hides the `&mut`. Everywhere else the `&mut` is written, and so no other name has a `!`. The arguments are worked out before `x` is borrowed, so `xs.push!(xs.len())` is fine.
 
+## Written out or called
+A call of a short function is written out in its caller, and `inline` in [`acorn.Build`](packages.md) says for the whole program what is short. For one function, `@Inline` decides:
+
+```
+@Inline(Always)
+mixed := (a: u32, b: u32) -> u32 { (a *% 31) +% b }
+
+@Inline(Never)
+failed := (code: int) -> str { "failed with {code}" }
+```
+
+- `@Inline(Always)` writes the function out at each call, however long it is. One that would stand inside itself is refused.
+- `@Inline(Never)` leaves each call a call, so the function keeps a name of its own in a profile.
+- `snacc debug why FILE` says for each call what became of it.
+
 ## Surrounding names
 A name in a block can be the same as one outside of all functions, and hides it there. So a new definition never breaks a block that is there already. Two names of one function cannot be the same.
 

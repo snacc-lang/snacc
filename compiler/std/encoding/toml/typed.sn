@@ -1,0 +1,253 @@
+pub(std)
+
+use std.date
+use std.encoding.problem
+use std.encoding.record
+use std.encoding.toml.document
+use std.encoding.toml.values
+use std.maps
+use std.strings
+
+// A value of any type out of the tables of a document.
+
+Node := document.Node
+Value := values.Value
+
+// What stands at this node, as a `T`.
+pub read(T) := (node: &Node) -> Result(T, problem.Fault) {
+    if T is bool {
+        if node.item is Scalar(Boolean(b)) { return Ok(b) }
+        return Err(expected(node, "true or false"))
+    }
+    if T is Integer {
+        if node.item is Scalar(Int(n)) {
+            return T.from(n).ok_or(
+                problem.Fault.new(node.at, problem.OutOfRange(n.str(), T.name))
+            )
+        }
+        return Err(expected(node, "an integer"))
+    }
+    if T is Float {
+        x := {
+            node.item is {
+                Scalar(Real(x)) => x
+                Scalar(Int(n)) => f64(n)
+                _ => return Err(expected(node, "a number"))
+            }
+        }
+        out := T(x)
+        if x.is_finite() and not f64(out).is_finite() {
+            return Err(problem.Fault.new(node.at, problem.OutOfRange(x.str(), T.name)))
+        }
+        return Ok(out)
+    }
+    if T is str {
+        if node.item is Scalar(String(text)) { return Ok(text) }
+        return Err(expected(node, "a string"))
+    }
+    T is Value => Ok(plain(node))
+    if T is values.Datetime {
+        if node.item is Scalar(Datetime(moment)) { return Ok(moment) }
+        return Err(expected(node, "a datetime"))
+    }
+    if T is date.Date {
+        if node.item is Scalar(Datetime(moment)) and moment.moment() is Some(out) { return Ok(out) }
+        return Err(expected(node, "a datetime with an offset, or a date"))
+    }
+    T is Rc(I) => Ok(Rc(read(node)?))
+    if T is Option(Option(_)) { @panic("Option(Option(T)) has no TOML form") }
+    T is Option(I) => Ok(Some(read(node)?))
+    if T is List(I) {
+        Some(all) := items(node) else => return Err(expected(node, "an array"))
+        mut out: List(I) = []
+        for i in 0..all.len() {
+            read(&all[i]) is {
+                Ok(one) => out.push!(one)
+                Err(fault) => return Err(fault.in_item(i))
+            }
+        }
+        return Ok(out)
+    }
+    if T is maps.Map(str, V) {
+        Some(table) := entries(node) else => return Err(expected(node, "a table"))
+        mut out: maps.Map(str, V) = maps.Map.new()
+        for i in 0..table.len() {
+            name := &table.keys()[i]
+            read(&table.values()[i]) is {
+                Ok(one) => { out.set!(name.copy(), one) }
+                Err(fault) => return Err(fault.in_field(name))
+            }
+        }
+        return Ok(out)
+    }
+    if @(T.variants.len() == 0) { @panic("{T.name} has no TOML form") }
+    several := @(T.variants.len() > 1)
+    names := @{ none: Option(T) = None, record.names(&none) }
+    mut tag := ""
+    mut inside := False
+    mut payload := node
+    if several {
+        if node.item is Scalar(String(name)) {
+            tag = name
+        } else {
+            Some(table) := entries(node) else =>
+                return Err(expected(node, "one of {names.join(", ")}"))
+            if table.len() != 1 { return Err(expected(node, "one of {names.join(", ")}")) }
+            tag = table.keys()[0].copy()
+            payload = &table.values()[0]
+            inside = True
+        }
+    }
+    for v in @T.variants {
+        shape := @{ none: Option(T) = None, record.shape(&none, v.name) }
+        if several and tag != shape.name { continue }
+        bare := @(v.fields.len() == 0)
+        if several and inside == bare {
+            what := {
+                inside => "\"{shape.name}\" alone, since it has no fields"
+                "a table with the fields of {shape.name}"
+            }
+            return Err(expected(node, what))
+        }
+        if bare and not several {
+            if entries(node) is Some(table) and table.len() == 0 {
+            } else {
+                return Err(expected(node, "an empty table"))
+            }
+        }
+        got: Result(T, problem.Fault) = fields(payload, @v.name)
+        got is Err(fault) and several => return Err(fault.in_field(&shape.name))
+        return got
+    }
+    Err(problem.Fault.new(node.at, problem.Unknown(tag.copy(), tag.nearest(&names))))
+}
+// The fields of the variant of this name, out of what stands at the node.
+fields(T) := (payload: &Node, tag: str) -> Result(T, problem.Fault) {
+    for v in @T.variants {
+        if @v.name != tag { continue }
+        shape := @{ none: Option(T) = None, record.shape(&none, v.name) }
+        bare := @(v.fields.len() == 0)
+        none: maps.Map(str, Node) = maps.Map.new()
+        mut table := &none
+        list: List(Node) = []
+        holds := &list
+        mut all := holds
+        if shape.named {
+            Some(found) := entries(payload) else => return Err(expected(payload, "a table"))
+            table = found
+        } else if not shape.alone and not bare {
+            Some(found) := items(payload) else => return Err(expected(payload, "an array"))
+            count := @v.fields.len()
+            if found.len() != count {
+                return Err(
+                    problem.Fault.new(
+                        payload.at
+                        problem.Expected("{count} items", "{found.len()}")
+                    )
+                )
+            }
+            all = found
+        }
+        mut number := 0
+        value := v.new(for f in @v.fields {
+            key := @record.called(f.attr(), f.name)
+            {
+                shape.alone => read(payload)?
+                @(f.name == "") => {
+                    number += 1
+                    read(&all[number - 1]) is {
+                        Ok(one) => one
+                        Err(fault) => return Err(fault.in_item(number - 1))
+                    }
+                }
+                table.get(key) is Some(found) => {
+                    read(found) is {
+                        Ok(one) => one
+                        Err(fault) => return Err(fault.in_field(key))
+                    }
+                }
+                f.default() is Some(other) => other
+                record.absent() is {
+                    Some(missing) => missing
+                    None => return Err(lacking(key, payload, table, &shape.keys, shape.skips))
+                }
+            }
+        })
+        if shape.named and not shape.skips and stranger(table, &shape.keys) is Some(fault) {
+            return Err(fault)
+        }
+        return Ok(value)
+    }
+    panic("a tag names one of the variants")
+}
+// A typo beats "missing".
+lacking := (
+    key: &str
+    node: &Node
+    table: &maps.Map(str, Node)
+    fields: &List(str)
+    skips: bool
+) -> problem.Fault {
+    not skips and stranger(table, fields) is Some(fault) => fault
+    problem.Fault.new(node.at, problem.Missing(key.copy()))
+}
+stranger := (table: &maps.Map(str, Node), fields: &List(str)) -> Option(problem.Fault) {
+    for i in 0..table.len() {
+        name := &table.keys()[i]
+        if not fields.has(name) {
+            return Some(
+                problem.Fault.new(
+                    table.values()[i].at
+                    problem.Unknown(name.copy(), name.nearest(fields))
+                )
+            )
+        }
+    }
+    None
+}
+expected := (node: &Node, what: str) -> problem.Fault {
+    found := node.item is {
+        Scalar(value) => value.kind()
+        Static(_) | Appended(_) => "an array"
+        Table(_) => "a table"
+    }
+    problem.Fault.new(node.at, problem.Expected(what, found))
+}
+items := (node: &Node) -> Option(&List(Node)) {
+    node.item is { Static(all) | Appended(all) => Some(all), _ => None }
+}
+entries := (node: &Node) -> Option(&maps.Map(str, Node)) {
+    node.item is { Table(table) => Some(&table.entries), _ => None }
+}
+// Without the places.
+pub plain := (node: &Node) -> Value {
+    node.item is {
+        Scalar(value) => value.copy()
+        Static(all) | Appended(all) => {
+            mut out: List(Value) = []
+            for one in all { out.push!(plain(one)) }
+            Array(out)
+        }
+        Table(table) => {
+            mut out: maps.Map(str, Value) = maps.Map.new()
+            for (name, one) in table.entries.pairs() { out.set!(name.copy(), plain(one)) }
+            Table(out)
+        }
+    }
+}
+// The other way, for a value that no text stands behind.
+pub placed := (value: &Value) -> Node {
+    value is {
+        Array(all) => {
+            mut out: List(Node) = []
+            for one in all { out.push!(placed(one)) }
+            Node(0, document.Static(out))
+        }
+        Table(all) => {
+            mut out := document.empty(document.Inline)
+            for (name, one) in all.pairs() { out.entries.set!(name.copy(), placed(one)) }
+            Node(0, document.Table(out))
+        }
+        _ => Node(0, document.Scalar(value.copy()))
+    }
+}

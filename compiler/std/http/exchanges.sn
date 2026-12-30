@@ -1,0 +1,305 @@
+pub(std.http)
+
+use std.http.client
+use std.http.headers
+use std.http.messages
+use std.http.server
+use std.io
+use std.lists
+use std.numbers
+use std.strings
+use std.tasks
+use std.tasks.monitor
+use std.testing
+use std.time
+
+// Both sides over a stream that is only bytes, given in pieces of any size.
+
+Wire := (
+    // What the other side says. An empty piece is a wait that runs out.
+    said: tasks.Shared(List(List(u8)))
+    heard: Rc(tasks.Shared(List(u8)))
+) {
+    read := (&self, most: int) -> Result(List(u8), io.Error) {
+        self.said.change((all) {
+            all.len() == 0 => Ok([])
+            piece := all.remove!(0)
+            piece.len() == 0 => Err(io.Error("wire", io.TimedOut))
+            if piece.len() > most { all.insert!(0, piece.slice(most, piece.len())) }
+            Ok(piece.slice(0, numbers.min(piece.len(), most)))
+        })
+    }
+    write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        self.heard.value().change((all) { all.extend!(bytes) })
+        Ok(())
+    }
+    shutdown := (&self) -> Result((), io.Error) { Ok(()) }
+    set_timeout := (&self, read: Option(int), write: Option(int)) -> Result((), io.Error) { Ok(()) }
+    timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { Ok((None, None)) }
+}
+wire := (said: &List(str), heard: &Rc(tasks.Shared(List(u8)))) -> Wire {
+    Wire(monitor.new(said.map((one) { one.bytes() })), heard.copy())
+}
+// What the server sends to who says this.
+answered := (said: &List(str), count: int = 100) -> str {
+    heard := Rc(monitor.new([]))
+    schedule := testing.tasks(1)
+    // Sun, 06 Nov 1994 08:49:37 GMT.
+    clock := testing.clock(784_111_777 * time.second)
+    server.Server(&schedule.tasks, &clock, size = 400, headers = 5).answer(
+        wire(said, &heard)
+        (request) { answer(request, count) }
+    )
+    str.from(&heard.value().get()).replace("date: Sun, 06 Nov 1994 08:49:37 GMT\r\n", "")
+}
+answer := (request: &server.ServerRequest, most: int) -> messages.Response {
+    request.url.path() is {
+        "/ignored" => messages.Response(204)
+        "/stream" => messages.Response(200, body = messages.Body.from(testing.input("abcd", 3)))
+        _ => request.body(most) is {
+            Ok(bytes) => messages.Response.plain(
+                "{request.method} {request.url} {str.from(&bytes)}"
+            )
+            Err(why) => messages.Response.plain("{why.kind}", 413)
+        }
+    }
+}
+said := (status: str, more: str, body: str) -> str {
+    "HTTP/1.1 {status}\r\ncontent-type: text/plain; charset=utf-8\r\n{more}content-length: {body.len()}\r\n\r\n{body}"
+}
+
+test "requests one after the other, cut at every byte" {
+    all :=
+        "GET /a?b=c HTTP/1.1\r\nHost: x:81\r\n\r\nPOST / HTTP/1.1\r\nhost: y\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n1;x=y\r\nd\r\n0\r\nt: u\r\n\r\nPUT /z HTTP/1.1\r\nHost: y\r\nConnection: close\r\nContent-Length: 2\r\n\r\nhi"
+    right :=
+        "{said("200 OK", "", "GET http://x:81/a?b=c ")}{said("200 OK", "", "POST http://y/ abcd")}{said("200 OK", "connection: close\r\n", "PUT http://y/z hi")}"
+    for at in 1..all.len() {
+        got := answered(&[all.slice(0, at), all.slice(at, all.len())])
+        if got != right { panic("cut at {at}: {got}") }
+    }
+    answered(&all.bytes().map((c) { str.from(&[c]) })) == right
+}
+test "a connection that ends in the middle is no request" {
+    all := "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nab"
+    head := all.find("\r\n\r\n").expect("the end of the head") + 4
+    for at in 1..head { if answered(&[all.slice(0, at)]) != "" { panic("cut at {at}") } }
+    // The handler learns of it.
+    answered(&[all])
+        == said("413 Content Too Large", "connection: close\r\n", "changed or cut on the way")
+}
+test "what two servers could read in two ways is refused, and ends the connection" {
+    for (head, status) in [
+        ("GET / HTTP/1.1\r\n\r\n", "400 Bad Request")
+        ("GET / HTTP/1.1\r\nHost: x\r\nHost: x\r\n\r\n", "400 Bad Request")
+        ("GET / HTTP/1.1\r\nHost: x/y\r\n\r\n", "400 Bad Request")
+        ("GET / HTTP/1.1\r\nHost: a@x\r\n\r\n", "400 Bad Request")
+        ("GET /#a HTTP/1.1\r\nHost: x\r\n\r\n", "400 Bad Request")
+        ("GET / HTTP/1.1\r\nHost : x\r\n\r\n", "400 Bad Request")
+        ("GET / HTTP/1.1\r\nHost: x\r\n a: b\r\n\r\n", "400 Bad Request")
+        ("GET  / HTTP/1.1\r\nHost: x\r\n\r\n", "400 Bad Request")
+        (
+            "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n"
+            "400 Bad Request"
+        )
+        ("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: +1\r\n\r\n", "400 Bad Request")
+        (
+            "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n"
+            "400 Bad Request"
+        )
+        (
+            "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip, chunked\r\n\r\n"
+            "501 Not Implemented"
+        )
+        ("CONNECT x:80 HTTP/1.1\r\nHost: x:80\r\n\r\n", "501 Not Implemented")
+        ("GET / HTTP/2.0\r\nHost: x\r\n\r\n", "505 HTTP Version Not Supported")
+        ("GET / HTTP/1.1\r\nHost: x\r\nExpect: more\r\n\r\n", "417 Expectation Failed")
+        (
+            "GET / HTTP/1.1\r\nHost: x\r\na: {"b".repeat(400)}\r\n\r\n"
+            "431 Request Header Fields Too Large"
+        )
+        (
+            "GET / HTTP/1.1\r\nHost: x\r\n{"a: b\r\n".repeat(5)}\r\n"
+            "431 Request Header Fields Too Large"
+        )
+    ] {
+        got := answered(&["{head}GET /second HTTP/1.1\r\nHost: x\r\n\r\n"])
+        if not got.starts_with("HTTP/1.1 {status}\r\n")
+                or not got.has("connection: close\r\n")
+                or got.has("second") {
+            panic("{head}{got}")
+        }
+    }
+}
+test "nothing behind a broken body is a request" {
+    head := "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+    for body in [
+        "0\r\nbad\r\n\r\n"
+        "0\r\n a: b\r\n\r\n"
+        "1\r\nabc\r\n0\r\n\r\n"
+        "z\r\n0\r\n\r\n"
+        "-1\r\n\r\n"
+    ] {
+        for path in ["/", "/ignored"] {
+            got := answered(&[
+                "{head.replace("/", path)}{body}GET /second HTTP/1.1\r\nHost: x\r\n\r\n"
+            ])
+            if got.has("second") or not got.has("connection: close") { panic("{body}{got}") }
+        }
+    }
+}
+test "a body is asked for when the handler reads it" {
+    head := "PUT / HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n"
+    answered(&[head, "ok"])
+        == "HTTP/1.1 100 Continue\r\n\r\n{said("200 OK", "", "PUT http://x/ ok")}"
+    // Nobody read it, so nobody knows whether it still comes.
+    answered(&[head.replace("PUT /", "PUT /ignored"), "ok"])
+        == "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n"
+}
+test "a body that nobody reads, and one that is too long" {
+    first := "PUT /ignored HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\nGET / HTT"
+    answered(&["{first}GET / HTTP/1.1\r\nHost: x\r\n\r\n"])
+        == "HTTP/1.1 204 No Content\r\n\r\n{said("200 OK", "", "GET http://x/ ")}"
+    answered(&["PUT / HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nabcd"], count = 3)
+        == said("413 Content Too Large", "", "too long")
+}
+test "bodies of unknown length, and none for HEAD" {
+    answered(&["GET /stream HTTP/1.1\r\nHost: x\r\n\r\n"])
+        == "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\nabc\r\n1\r\nd\r\n0\r\n\r\n"
+    // An old client knows no chunks, and reads to the end.
+    answered(&["GET /stream HTTP/1.0\r\nConnection: keep-alive\r\n\r\n"])
+        == "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nabcd"
+    answered(&[
+        "HEAD /a HTTP/1.1\r\nHost: x\r\n\r\n"
+    ]) == "HTTP/1.1 200 OK\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 16\r\n\r\n"
+}
+// What a client makes of what this server says, and what it sent.
+asked := (
+    said: &List(str)
+    request: &messages.Request
+) -> (Result(client.ClientResponse, messages.Error), str) {
+    heard := Rc(monitor.new([]))
+    out := client.over(wire(said, &heard), &testing.clock(0), request)
+    (out, str.from(&heard.value().get()))
+}
+told := (said: &List(str)) -> str {
+    (out, _) := asked(said, &messages.Request(messages.Get, "http://x/"))
+    out is {
+        Ok(answer) => answer.body(100) is {
+            Ok(bytes) => "{answer.status} {str.from(&bytes)}"
+            Err(why) => "{answer.status} {why}"
+        }
+        Err(why) => why.str()
+    }
+}
+test "what a client sends" {
+    for (request, right) in [
+        (
+            messages.Request(messages.Get, "http://Example.org?a=b#c")
+            "GET /?a=b HTTP/1.1\r\nhost: example.org\r\nuser-agent: snacc\r\n\r\n"
+        )
+        (
+            messages.Request(messages.Post, "https://x:443/a|b")
+            "POST /a%7Cb HTTP/1.1\r\nhost: x\r\nuser-agent: snacc\r\ncontent-length: 0\r\n\r\n"
+        )
+        (
+            messages.Request(
+                messages.Other("PURGE")
+                "http://[::1]:81/"
+                body = messages.Bytes("ab".bytes())
+            )
+            "PURGE / HTTP/1.1\r\nhost: [::1]:81\r\nuser-agent: snacc\r\ncontent-length: 2\r\n\r\nab"
+        )
+        // Who gives a length or a host of their own gets the true one.
+        (
+            messages.Request(
+                messages.Put
+                "http://x/"
+                headers.Headers.of(&[("Host", "y"), ("Content-Length", "9"), ("User-Agent", "me")])
+                    .expect("headers")
+                messages.Body.from(testing.input("abc", 2))
+            )
+            "PUT / HTTP/1.1\r\nhost: x\r\nuser-agent: me\r\ntransfer-encoding: chunked\r\n\r\n2\r\nab\r\n1\r\nc\r\n0\r\n\r\n"
+        )
+    ] {
+        (_, sent) := asked(&["HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n"], &request)
+        if sent != right { panic("{sent}{right}") }
+    }
+}
+test "what a client refuses to ask" {
+    for (method, url) in [
+        (messages.Get, "ftp://x/")
+        (messages.Get, "/a")
+        (messages.Get, "http:///a")
+        (messages.Get, "http://a:b@x/")
+        (messages.Other("GET / HTTP/1.1\r\nx: y"), "http://x/")
+        (messages.Other(""), "http://x/")
+        (messages.Other("CONNECT"), "http://x/")
+    ] {
+        (out, sent) := asked(&[], &messages.Request(method, url))
+        if out is Ok(_) or sent != "" { panic("{method} {url}") }
+    }
+}
+test "answers, cut at every byte" {
+    for (all, right) in [
+        ("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc", "200 abc")
+        (
+            "HTTP/1.1 200\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n1\r\nc\r\n0\r\n\r\n"
+            "200 abc"
+        )
+        (
+            "HTTP/1.1 103 Early Hints\r\nlink: a\r\n\r\nHTTP/1.1 404 No\r\nContent-Length: 1\r\n\r\nx"
+            "404 x"
+        )
+        ("HTTP/1.1 204 No Content\r\n\r\n", "204 ")
+    ] {
+        for at in 1..all.len() {
+            got := told(&[all.slice(0, at), all.slice(at, all.len())])
+            if got != right { panic("cut at {at}: {got}") }
+            // One that ends there is never taken for a whole one.
+            cut := told(&[all.slice(0, at)])
+            if cut == right { panic("ended at {at}: {cut}") }
+        }
+    }
+    // Without a length the end of the connection is that of the body.
+    told(&["HTTP/1.0 200 OK\r\n\r\nab", "c"]) == "200 abc"
+}
+test "answers that are none" {
+    for (said, right) in [
+        ("", "the connection ended before the answer")
+        ("SSH-2.0-OpenSSH\r\n\r\n", "the answer: ")
+        ("HTTP/1.1 101 Switching Protocols\r\n\r\n", "the answer: ")
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n"
+            "the answer: "
+        )
+        ("HTTP/1.1 100 Continue\r\n\r\n".repeat(20), "the answer: ")
+        ("HTTP/1.1 200 OK\r\nContent-Length: 101\r\n\r\n{"a".repeat(101)}", "200 body: too long")
+    ] {
+        got := { said == "" => told(&[]), told(&[said]) }
+        if not got.starts_with(right) { panic("{said}{got}") }
+    }
+    // A wait that ran out.
+    (out, _) := asked(&["HTTP/1.1 2", ""], &messages.Request(messages.Get, "http://x/"))
+    out is Err(messages.Io(why)) and why.kind == io.TimedOut
+}
+test "a body that was cut says so each time" {
+    (out, _) := asked(
+        &["HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nab"]
+        &messages.Request(messages.Get, "http://x/")
+    )
+    answer := out.expect("an answer")
+    answer.read(100) == Ok("ab".bytes())
+        and answer.read(100) is Err(_)
+        and answer.read(100) is Err(_)
+}
+test "a body whose reader fails ends the request, and nobody waits for an answer" {
+    failing := (len: Option(int)) -> messages.Request {
+        from := testing.input("ab", error = Some(io.Denied))
+        messages.Request(messages.Put, "http://x/", body = messages.Body.from(from, len))
+    }
+    answer := "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n"
+    for (len, kind) in [(None, io.Denied), (Some(1), io.TooLong), (Some(9), io.Denied)] {
+        (out, _) := asked(&[answer], &failing(len))
+        if not (out is Err(messages.Io(why)) and why.kind == kind) { panic("{len}") }
+    }
+}

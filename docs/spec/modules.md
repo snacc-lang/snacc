@@ -45,7 +45,7 @@ pub Reader := (path: str, priv at: int = 0)
 pub File := priv (handle: int, path: str)
 ```
 
-`pub(json)` alone on the first line is about the whole file: only `json` and what is below it can use the module. What other packages see is said by `package.sn`: [packages](packages.md).
+`pub(json)` alone on the first line is about the whole file: only `json` and what is below it can use the module. What other packages see is said by `acorn.sn`: [packages](packages.md).
 
 ## Second names
 
@@ -74,7 +74,7 @@ pages: List((path: str, text: str)) = use "pages/"
 The path starts at the file that says it. `..` leads out of its directory, and never out of the directory of the program, not by a link either. No `{ }` in the file is code, and its bytes stay as they are.
 
 ## Packages
-See [packages](packages.md): a directory with a `package.sn`, which says what others see and which other packages it uses.
+See [packages](packages.md): a directory with an `acorn.sn`, which says what others see and which other packages it uses.
 
 ## Conventions
 - `snacc format` lays out every file: [format](format.md).

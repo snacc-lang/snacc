@@ -8,8 +8,8 @@ test "made and kept" {
     // `sys.random` in a program.
     key: keys.Key(32) = keys.Key.random(&testing.entropy(1))
     key.str() == "Key"
-    keys.Key.from(key.bytes())? == key
-    wrong: Option(keys.Key(16)) = keys.Key.from(key.bytes())
+    keys.Key.from(key.reveal())? == key
+    wrong: Option(keys.Key(16)) = keys.Key.from(key.reveal())
     wrong == None
 }
 ```

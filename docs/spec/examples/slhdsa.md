@@ -19,7 +19,7 @@ test "signed, checked and kept" {
     given := slhdsa.Signature.from(kind, &signature.bytes())?
     public.verifies(&message, &given, context = &purpose)
     not public.verifies(&message, &given)
-    key == slhdsa.PrivateKey.from(kind, key.bytes())?
+    key == slhdsa.PrivateKey.from(kind, key.reveal())?
 }
 test "the same signature each time" {
     key := slhdsa.PrivateKey.random(slhdsa.Kind.Sha128f, &testing.entropy(2))

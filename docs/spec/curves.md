@@ -12,12 +12,12 @@
 The types of `ecdh` and `ecdsa` carry the size of the curve, as `ecdsa.PrivateKey256`, `ecdh.PublicKey384` or `ecdsa.Signature521`. A key or a signature of one curve does not fit another, and a key for `ecdh` does not sign.
 
 ## X448 and Ed448
-They have the functions of [`x25519` and `ed25519`](crypto.md), and the same rules: `shared` gives `None` for a public key of low order, `ed448.PublicKey.from` refuses one, and a signature is always the same for the same message. Keys of X448 have 56 bytes, those of Ed448 have 57, and a signature has 114. It is the one without a context, and `Ed448ph` is not here.
+They have the functions of [`x25519` and `ed25519`](crypto.md) and the same rules. `shared` gives `None` for a public key of low order, `ed448.PublicKey.from` refuses one, and signatures for the same message are always the same. Keys of X448 have 56 bytes, those of Ed448 have 57, and a signature has 114. It is the one without a context, and `Ed448ph` is not here.
 
 They stand for 224 bits of strength, where the others have 128. **That is no reason to take them**: nobody breaks 128 bits, and a quantum computer breaks both.
 
 ## Keys of the others
-`random(&sys.random)`, `from(&bytes)`, `bytes()` and `public()` are those of the other keys. A private key is a number with its high byte first, of 32, 48 or 66 bytes, and `from` gives `None` for 0 and for one that is too large. Those of `ecdh`, `ecdsa` and `secp256k1` also come [from files](crypto.md#keys-in-files).
+`random(&sys.random)`, `from(&bytes)`, `reveal()` and `public()` are those of the other keys. A private key is a number with its high byte first, of 32, 48 or 66 bytes, and `from` gives `None` for 0 and for one that is too large. Those of `ecdh`, `ecdsa` and `secp256k1` also come [from files](crypto.md#keys-in-files).
 
 `PublicKey256.from` takes both forms of SEC 1: x and y behind a 4, or x alone behind a 2 or a 3. It gives `None` for what is no point of the curve. `bytes()` gives the long form and `short()` the other. A key of `schnorr` is x alone, 32 bytes.
 

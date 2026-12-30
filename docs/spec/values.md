@@ -41,12 +41,12 @@ The two sides of an operator meet in the wider type. `u64` and `int` do not mix,
 | | when it does not fit |
 |---|---|
 | `u16(n)` | panics |
-| `u16.from(n)` | gives `None`, and else `Some` |
+| `u16.from(n)` | `None` when it does not fit, else `Some` |
 | `u16.truncate(n)` | keeps the low bits |
 
 `n += 1` is `n = n + 1`, for each of these operators, for floats and for a type that has the function of one. The place can be a field or an item, and what says which item runs once: `counts[next()] += 1` asks `next` one time.
 
-`+%`, `-%` and `*%` wrap around, for hashes and ciphers. They wrap at the type of their operands, and only the result goes into a wider one. Numbers written as they are have no type of their own yet, so `x: u8 = 200 +% 100` is 44 and the same into a `u32` is 300:
+`+%`, `-%` and `*%` wrap around, for hashes and ciphers. They wrap at the type of their operands, and only the result goes into a wider one. A literal takes the type it is used at, so `x: u8 = 200 +% 100` wraps to 44, and `x: u32 = 200 +% 100` is 300:
 
 ```
 sum := (a: u8, b: u8) -> u32 { a +% b }
@@ -106,9 +106,9 @@ Its type looks the same: `(int, int)`, `(x: int, y: int)`. The order is part of 
 When everything in a tuple has an order, the tuple has one: the first part that differs says it, so `(1, "b") < (2, "a")`. That sorts by several things at once: `words.sorted_on((w) { (-w.count, w.text) })`.
 
 ## Equality
-`==` compares contents, also through references. It works for every type that holds no functions and no `any`. A type parameter says so with a bound: `same(T: Eq)`. `hash.of(&a)` from `std.hash` gives one `int` for such a value, the same for two that are equal. It is no secret and may differ from one version to the next. A map whose keys crowd places them by a secret of the system, and inside of a `hash` that it asks then, `hash.of` gives other numbers. So a `hash` does not compare what it gets from `hash.of` with a number from before. Nothing else shows: a map gives its keys in the order they came.
+`==` compares contents, also through references. It works for every type that holds no functions and no `any`. A type parameter says so with a bound: `same(T: Eq)`. `hash.of(&a)` from `std.hash` gives one `int` for such a value, the same for two that are equal. It is no secret and may differ from one version to the next. When the keys of a map crowd one part of its table, the map picks a secret seed for its places, and `hash.of` then gives other numbers. So do not keep a `hash.of` result, or compare it with one from another run. Nothing else shows: a map gives its keys in the order they came.
 
-A type whose fields do not say what it is defines `==` and `hash`, which gives what the type is hashed by, and wherever a value of it is compared or hashed, also inside of another one, they are asked:
+A type whose fields do not say what it is defines `==` and `hash`. `hash` gives what the type is hashed by. Wherever a value is compared or hashed, also inside another value, these functions are called:
 
 ```
 use std.sort

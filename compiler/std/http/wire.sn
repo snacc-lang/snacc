@@ -1,0 +1,313 @@
+pub(std.http)
+
+use std.crypto.tls
+use std.http.headers
+use std.http.messages
+use std.http.one
+use std.io
+use std.lists
+use std.net
+use std.numbers
+use std.numbers.integers
+use std.os
+use std.time
+
+// A connection that speaks HTTP/1.1, for both sides.
+
+// What a connection runs over.
+pub Transport := interface {
+    read: (&self, most: int) -> Result(List(u8), io.Error)
+    write: (&self, bytes: &List(u8)) -> Result((), io.Error)
+    shutdown: (&self) -> Result((), io.Error)
+    set_timeout: (&self, read: Option(int), write: Option(int)) -> Result((), io.Error)
+    timeouts: (&self) -> Result((Option(int), Option(int)), io.Error)
+}
+pub Stream := Plain(net.Stream) | Sealed(tls.Stream(net.Stream)) | Own(any Transport) {
+    pub from(S: Transport) := (stream: S) -> Stream { Own(Boxed(Rc(stream))) }
+    read := (&self, most: int) -> Result(List(u8), io.Error) {
+        self is {
+            Plain(it) => it.read(most)
+            Sealed(it) => it.read(most)
+            Own(it) => it.read(most)
+        }
+    }
+    write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        self is {
+            Plain(it) => it.write(bytes)
+            Sealed(it) => it.write(bytes)
+            Own(it) => it.write(bytes)
+        }
+    }
+    // Whether it is certain that nothing came and that it is open, without a wait.
+    is_silent := (&self) -> bool {
+        self is {
+            Plain(it) => it.is_silent()
+            Sealed(it) => it.is_silent((below) { below.is_silent() })
+            Own(_) => False
+        }
+    }
+    shutdown := (&self) -> Result((), io.Error) {
+        self is {
+            Plain(it) => it.shutdown()
+            Sealed(it) => it.shutdown()
+            Own(it) => it.shutdown()
+        }
+    }
+    pub set_timeout := (&self, read: Option(int), write: Option(int)) -> Result((), io.Error) {
+        self is {
+            Plain(it) => it.set_timeout(read, write)
+            Sealed(it) => it.set_timeout(read, write)
+            Own(it) => it.set_timeout(read, write)
+        }
+    }
+}
+// What has a `drop!` goes into an `any` only like this.
+Boxed(S: Transport) := (inner: Rc(S)) {
+    read := (&self, most: int) -> Result(List(u8), io.Error) { self.inner.value().read(most) }
+    write := (&self, bytes: &List(u8)) -> Result((), io.Error) { self.inner.value().write(bytes) }
+    shutdown := (&self) -> Result((), io.Error) { self.inner.value().shutdown() }
+    set_timeout := (&self, read: Option(int), write: Option(int)) -> Result((), io.Error) {
+        self.inner.value().set_timeout(read, write)
+    }
+    timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) {
+        self.inner.value().timeouts()
+    }
+}
+// How large a head can be, and how many headers it can have.
+pub Limits := (size: int = 65_536, count: int = 100)
+// How long to wait, in nanoseconds: for a whole head, and for each piece of a body.
+pub Waits := (head: int, body: int)
+
+// What is sent of a body: nothing, its length, or all.
+pub Part := Head | Length | All
+
+// How much waiting there may be for each 16 KB. A timeout for each piece alone would let somebody
+// who sends one byte at a time go on for ever.
+pub Pace := (most: Option(int), spent: int = 0, count: int = 0) {
+    // Counts a wait that began then and brought so many bytes. False: that was too slow.
+    pub keeps! := (&mut self, began: int, bytes: int) -> bool {
+        Some(most) := self.most else => return True
+        self.spent += os.clock(True) - began
+        self.count += bytes
+        if self.count >= piece {
+            self.count = 0
+            self.spent = 0
+        }
+        self.spent <= most
+    }
+}
+
+// `body` is what is still to be read of the message that came last. `asked`: the other side waits
+// for a word before it sends the body.
+pub Conn := (
+    stream: Stream
+    held: one.Held
+    body: Option(one.Body)
+    asked: bool
+    reading: Pace
+    writing: Pace
+) {
+    // `pace`: how long each 16 KB of a body can take, in both directions.
+    pub of := (stream: Stream, pace: Option(int) = None) -> Conn {
+        Conn(stream, one.Held.new(), None, False, Pace(pace), Pace(pace))
+    }
+    // Sends all of them, and goes on only while somebody takes them fast enough.
+    write! := (&mut self, bytes: &List(u8)) -> bool {
+        self.writing.most is None => self.stream.write(bytes) is Ok(_)
+        mut from := 0
+        while from < bytes.len() {
+            to := numbers.min(from + piece, bytes.len())
+            began := os.clock(True)
+            if self.stream.write(&bytes.slice(from, to)) is Err(_) { return False }
+            if not self.writing.keeps!(began, to - from) { return False }
+            from = to
+        }
+        True
+    }
+    // Whether something came within `most` nanoseconds.
+    pub comes! := (&mut self, most: int) -> Result(bool, messages.Error) {
+        self.held.len() > 0 => Ok(True)
+        self.more!(most)
+    }
+    more! := (&mut self, most: int) -> Result(bool, messages.Error) {
+        self.stream.set_timeout(Some(most), None).map_err(messages.Io)?
+        self.stream.read(piece) is {
+            Ok(bytes) => {
+                if bytes.len() == 0 { return Err(messages.Cut) }
+                self.held.push!(&bytes)
+                Ok(True)
+            }
+            Err(why) => {
+                if why.kind != io.TimedOut { return Err(messages.Io(why)) }
+                Ok(False)
+            }
+        }
+    }
+    // The lines in front of a body.
+    pub head!(C: time.Clock) := (
+        &mut self
+        clock: &C
+        waits: &Waits
+        limits: &Limits
+    ) -> Result(one.Lines, messages.Error) {
+        mut lines := one.Lines.new(limits.size, limits.count)
+        until := integers.saturating_add(clock.steady(), waits.head)
+        while not lines.take!(&mut self.held).map_err(messages.Malformed)? {
+            left := until - clock.steady()
+            if left <= 0 or not self.more!(left)? {
+                return Err(messages.Io(io.Error("head", io.TimedOut)))
+            }
+        }
+        self.stream.set_timeout(Some(waits.body), Some(waits.body)).map_err(messages.Io)?
+        Ok(lines)
+    }
+    // At most `most` bytes of the body, and none at its end.
+    pub read! := (&mut self, most: int) -> Result(List(u8), io.Error) {
+        most <= 0 => Ok([])
+        if self.asked {
+            self.asked = False
+            self.stream.write(&"HTTP/1.1 100 Continue\r\n\r\n".bytes())?
+        }
+        while {
+            found := &mut self.body is {
+                Some(body) => {
+                    body.next!(&mut self.held, most).map_err((_) { io.Error("body", io.Corrupt) })?
+                }
+                None => return Ok([])
+            }
+            found is {
+                one.Data(bytes) => return Ok(bytes.copy())
+                one.End => {
+                    self.body = None
+                    return Ok([])
+                }
+                one.More => {
+                    began := os.clock(True)
+                    bytes := self.stream.read(piece)?
+                    if not self.reading.keeps!(began, bytes.len()) {
+                        return Err(io.Error("body", io.TimedOut))
+                    }
+                    if bytes.len() == 0 {
+                        is_whole := &self.body is Some(body) and body.is_open()
+                        // One that was cut stays so, whoever asks again.
+                        if not is_whole { return Err(io.Error("body", io.Corrupt)) }
+                        self.body = None
+                        return Ok([])
+                    }
+                    self.held.push!(&bytes)
+                }
+            }
+        }
+    }
+    // Whether the rest of the body was at most `most` bytes and came within `within` nanoseconds.
+    // It is gone then. Without that nobody can go on here.
+    pub skip! := (&mut self, most: int, within: int, waits: &Waits) -> bool {
+        // Nobody sends it before a word comes.
+        self.asked => False
+        until := integers.saturating_add(os.clock(True), within)
+        mut left := most
+        while left > 0 and self.body is Some(_) {
+            time := until - os.clock(True)
+            if time <= 0 or self.stream.set_timeout(Some(time), None) is Err(_) { break }
+            Ok(bytes) := self.read!(numbers.min(left, piece)) else => break
+            left -= bytes.len()
+        }
+        self.stream.set_timeout(Some(waits.body), Some(waits.body)) is Ok(_) and self.body is None
+    }
+    // Sends a message. Without `chunks` a body of unknown length ends with the connection. False:
+    // the other side takes no more. An error is one of the reader of the body.
+    pub send! := (
+        &mut self
+        first: &str
+        all: headers.Headers
+        body: &messages.Body
+        what: Part
+        chunks: bool
+    ) -> Result(bool, io.Error) {
+        mut heads := all
+        for name in ["content-length", "transfer-encoding"] { heads.remove!(name) }
+        if what != Head {
+            (name, value) := body.len() is {
+                Some(len) => ("content-length", len.str())
+                None => ("transfer-encoding", "chunked")
+            }
+            if body.len() is Some(_) or chunks { _ = heads.push!(name, &value) }
+        }
+        mut out := one.head(first, &heads)
+        what != All => Ok(self.write!(&out))
+        body is {
+            messages.Bytes(bytes) => {
+                out.extend!(bytes)
+                Ok(self.write!(&out))
+            }
+            messages.Stream(from, len) => {
+                if not self.write!(&out) { return Ok(False) }
+                mut count := 0
+                while {
+                    bytes := from.read(piece)?
+                    if bytes.len() == 0 { break }
+                    count += bytes.len()
+                    // Anything else would be read as the next message.
+                    if len is Some(whole) and count > whole {
+                        return Err(io.Error("body", io.TooLong))
+                    }
+                    sent := {
+                        len is None and chunks => self.write!(&one.chunked(&bytes))
+                        self.write!(&bytes)
+                    }
+                    if not sent { return Ok(False) }
+                }
+                if len is Some(whole) and count < whole {
+                    return Err(io.Error("body", io.Corrupt))
+                }
+                len is None and chunks => Ok(self.write!(&one.chunked(&[])))
+                Ok(True)
+            }
+        }
+    }
+    // Ends it so that what was sent still arrives: a socket that is closed with something unread in
+    // it takes back what is on its way.
+    pub close! := (&mut self) {
+        if self.stream.shutdown() is Err(_) { return }
+        until := os.clock(True) + time.second
+        while {
+            left := until - os.clock(True)
+            if left <= 0 or self.stream.set_timeout(Some(left), None) is Err(_) { return }
+            Ok(bytes) := self.stream.read(piece) else => return
+            if bytes.len() == 0 { return }
+        }
+    }
+    // Whether the other side still waits for something new.
+    pub is_quiet := (&self) -> bool {
+        self.held.len() > 0 or self.body is Some(_) => False
+        self.stream.is_silent() => True
+        // A ticket of TLS, or the end.
+        self.stream.set_timeout(Some(time.microsecond), None) is Err(_) => False
+        self.stream.read(1) is Err(error) and error.kind == io.TimedOut
+    }
+}
+// Everything that is left of a body, when it is not more than `most` bytes.
+pub whole := (
+    read: (int) -> Result(List(u8), io.Error)
+    most: int
+) -> Result(List(u8), io.Error) {
+    mut out: List(u8) = []
+    while {
+        // One more, to know that there is more.
+        bytes := read(numbers.min(piece, most + 1 - out.len()))?
+        if bytes.len() == 0 { return Ok(out) }
+        out.extend!(&bytes)
+        if out.len() > most { return Err(io.Error("body", io.TooLong)) }
+    }
+}
+piece := 16_384
+
+test "a pace allows so much waiting for each 16 KB, and not for each piece" {
+    mut slow := Pace(Some(time.hour))
+    began := os.clock(True) - 25 * time.minute
+    slow.keeps!(began, 1) and slow.keeps!(began, 1) and not slow.keeps!(began, 1)
+    mut fast := Pace(Some(time.hour))
+    for _ in 0..9 { if not fast.keeps!(began, piece / 2) { panic("too slow") } }
+    mut free := Pace(None)
+    free.keeps!(began - time.day, 0)
+}

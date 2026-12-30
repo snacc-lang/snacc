@@ -1,0 +1,125 @@
+# std.http
+
+A server and a client in one program:
+
+```
+use std.crypto.x509
+use std.http
+use std.io
+use std.net
+use std.strings
+use std.testing
+use std.time
+
+// Lets one in, so that the program ends.
+Door := (of: &net.Listener, open: bool) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        not self.open => None
+        self.open = False
+        Some(self.of.accept())
+    }
+}
+answer := (request: &http.ServerRequest) -> http.Response {
+    (request.method, request.url.path()) is {
+        (http.Get, "/") => http.Response.html("<h1>Hello</h1>")
+        (http.Post, "/count") => request.body(1000) is {
+            Ok(bytes) => http.Response.json("\{\"bytes\": {bytes.len()}\}")
+            Err(why) => http.Response.plain("{why}", status = 413)
+        }
+        (http.Get, "/old") => http.Response.redirect("/").expect("a place")
+        _ => http.Response.plain("not found", status = 404)
+    }
+}
+ask := (sys: &System, port: int) -> Result(str) {
+    roots := x509.Roots.system(&sys.fs)?
+    all := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
+    // This one asks nobody else.
+    client := all.only(&["127.0.0.1"])
+    base := "http://127.0.0.1:{port}"
+    page := client.get("{base}/old")?
+    mut out := "{page.status} {page.url.path()} {str.from(&page.body(1000)?)}"
+    headers := http.Headers.of(&[("accept", "application/json")]).expect("headers")
+    for body in [http.Bytes("abc".bytes()), http.Body.from(testing.input("x".repeat(2000)))] {
+        got := client.send(&http.Request(http.Post, "{base}/count", headers.copy(), body))?
+        out = "{out}\n{got.status} {str.from(&got.body(1000)?)}"
+    }
+    Ok("{out}\n{client.get("https://example.org/") is Err(http.Outside(_))}")
+}
+main := (sys: System) -> Result(()) {
+    listener := sys.net.listen(0)?
+    listener.set_timeout(Some(20 * time.second))?
+    port := listener.port()?
+    for said in sys.tasks.over(&[True, False], 2, (side) -> Result(str) {
+        not side => ask(&sys, port)
+        http.Server(&sys.tasks, &sys.clock).run(Door(&listener, True), (one) { answer(one) })?
+        Ok("")
+    }) {
+        text := said?
+        if text != "" { sys.stdout.print("{text}") }
+    }
+    Ok(())
+}
+```
+```output
+200 / <h1>Hello</h1>
+200 {"bytes": 3}
+413 body: too long
+True
+```
+
+Headers, and what is known of a method and a body:
+
+```test
+use std.http
+
+test "headers" {
+    mut all := http.Headers.new()
+    all.push!("Accept", "text/html") and all.push!("X-One", "1") and all.push!("x-one", "2")
+    all.get("accept") == Some("text/html") and all.list("X-ONE") == ["1", "2"]
+    all.set!("x-one", "3") and all.len() == 2
+    // This would be two headers.
+    not all.push!("x-two", "a\r\nx-three: b")
+    all.remove!("accept")
+    not all.has("accept") and all.pairs() == [("x-one", "3")]
+    http.Headers.of(&[("a name", "")]) is None
+    _ = all.set!("authorization", "Bearer 1234")
+    all.str() == "x-one: 3\nauthorization: (hidden)"
+}
+test "methods and bodies" {
+    http.Method.from("PURGE") == http.Other("PURGE") and http.Delete.str() == "DELETE"
+    http.Put.is_idempotent() and not http.Post.is_idempotent()
+    http.Bytes("abc".bytes()).len() == Some(3)
+    http.BadMethod.str() == "the method is no token"
+}
+```
+
+Both sides also work over a stream that is already there, which is how they are tested without a network:
+
+```test
+use std.http
+use std.io
+use std.strings
+use std.testing
+
+Wire := (said: testing.Input, heard: Rc(testing.Output)) {
+    read := (&self, most: int) -> Result(List(u8), io.Error) { self.said.read(most) }
+    write := (&self, bytes: &List(u8)) -> Result((), io.Error) { self.heard.value().write(bytes) }
+    shutdown := (&self) -> Result((), io.Error) { Ok(()) }
+    set_timeout := (&self, read: Option(int), write: Option(int)) -> Result((), io.Error) { Ok(()) }
+    timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { Ok((None, None)) }
+}
+test "asking over a stream" {
+    heard := Rc(testing.output())
+    wire := Wire(testing.input("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok"), heard.copy())
+    answer := http.over(wire, &testing.clock(0), &http.Request(http.Get, "http://a/b")).expect("ok")
+    answer.read(1) == Ok("o".bytes()) and answer.body(10) is Ok(rest) and rest == "k".bytes()
+    heard.value().str() == "GET /b HTTP/1.1\r\nhost: a\r\nuser-agent: snacc\r\n\r\n"
+}
+test "answering over a stream" {
+    heard := Rc(testing.output())
+    wire := Wire(testing.input("GET /#a HTTP/1.1\r\nhost: a\r\n\r\n"), heard.copy())
+    http.Server(&testing.tasks(1).tasks, &testing.clock(0)).answer(wire, (_request) { http.Response.plain("ok") })
+    heard.value().str().starts_with("HTTP/1.1 400 Bad Request\r\n")
+}
+test "why it was refused" { http.TooLarge.status() == 431 }
+```

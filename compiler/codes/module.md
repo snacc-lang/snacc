@@ -15,16 +15,16 @@ use std.string
 ```
 
 ## `use.package.private`
-A path goes into a package, of which others see only its `package.sn`.
+A path goes into a package, of which others see only its `acorn.sn`.
 
 ## `use.name.shared`
 A name is a package and a file.
 
 ## `package.file.constant`
-What `package.sn` says of a package is not written out.
+What `acorn.sn` says of a package is not written out.
 
 ## `package.setting.invalid`
-`package.sn` has a setting that does not exist, or a value out of range.
+`acorn.sn` has a setting that does not exist, or a value out of range.
 
 ## `package.dir.unknown`
 There is no package in that directory.

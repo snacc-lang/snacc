@@ -3,7 +3,7 @@
   <img src="brand/made/midnight/logo-dark.png#gh-dark-mode-only" alt="snacc" width="380">
 </h1>
 
-A small language and its compiler, for Linux on x86-64 and 64-bit ARM. The compiler is written in snacc, compiles itself in a second or two and is about 4 MB (a good part of that is the library, already parsed, checked and partly compiled, so a small program builds in a millisecond or two). No libc, no linker, no runtime to install. A hello world is about 8 KB.
+A small language and its compiler, for Linux on x86-64 and 64-bit ARM. The compiler is written in snacc, compiles itself. Part of it is the library, already parsed, checked and partly compiled, so a small program builds at once. No libc, no linker, no runtime to install.
 
 ```snacc
 main := (sys: System) {
@@ -13,21 +13,31 @@ main := (sys: System) {
 }
 ```
 
+## Install
+
+From 0.1.0-alpha.1 on, each release has a script that fetches the compiler for your machine, checks its hash and puts it into `~/.local/bin` (`%LOCALAPPDATA%\snacc` on Windows):
+
+```sh
+curl -fsSL https://github.com/snacc-lang/snacc/releases/download/v0.1.0-alpha.1/install.sh | sh
+```
+
+On Windows it's `install.ps1`, from the same place. By hand: take `snacc-VERSION-TARGET` and `SHA256SUMS`, compare the hash, rename the file to `snacc` and `chmod +x` it.
+
 ## Try it
 
 ```sh
-./build          # makes bin/snacc, put it on your PATH
+./build          # or from source: makes bin/snacc, put it on your PATH
 snacc new hello  # a directory with a program and a test
 snacc run hello  # compiles it and runs it
 ```
 
 `new` gives you a `hello/main.sn` with a test in it. `snacc test hello` runs that, `snacc build hello` leaves an executable in `hello/hello`, and `snacc --help` has the rest. If it refuses your program it says where, why, and often what to write instead.
 
-There are Windows and macOS targets too (`--target x86_64-windows`, `x86_64-macos` and `aarch64-macos`), and CI runs the test suite on a real Windows and a real Mac. The Intel Mac one has only run in Darling, so expect surprises there.
+There are Windows and macOS targets too (`--target x86_64-windows`, `x86_64-macos` and `aarch64-macos`), and CI runs the test suite on a real Windows and a real Mac. The Intel Mac one runs there with Rosetta and has never seen an Intel Mac, so expect surprises.
 
 It's one file. The standard library is in there too (as source), so there's nothing else to install.
 
-`snacc package add NAME URL` gets a package with git and writes its commit and hash into your `package.sn`. There's no registry, and only `snacc package` ever touches the network. More in [packages](docs/spec/packages.md).
+`snacc acorn add NAME URL` gets a package with git and writes its commit and hash into your `acorn.sn`. There's no registry, and only `snacc acorn` ever touches the network. More in [packages](docs/spec/packages.md).
 
 ## The language
 
@@ -37,4 +47,4 @@ It's young, and the language still changes.
 
 ## License
 
-Boost Software License 1.0, see [LICENSE](LICENSE). `std` ends up inside every program you compile, and this license asks nothing of compiled programs: they are yours, and you don't have to mention snacc anywhere.
+Boost Software License 1.0, see [LICENSE](LICENSE). `std` ends up inside every program you compile, and this license asks nothing of compiled programs: they are yours, and you don't have to mention snacc anywhere. Some modules of `std` come from others (floats and their text, hashes, AES, Unicode tables) and keep their terms, which count for a program that uses them: [THIRD-PARTY](THIRD-PARTY).

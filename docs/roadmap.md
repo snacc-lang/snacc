@@ -22,19 +22,22 @@ Has to be in it:
 |---|---|
 | CI is green on all five systems on one commit | open |
 | No known bug that gives wrong results or lets something in | none known |
-| A borrow ends at its last use, and a method borrows only the fields it touches ([borrows](decisions/borrows.md)) | begun |
+| A borrow ends at its last use, and a method borrows only the fields it touches ([borrows](decisions/borrows.md)) | done |
 | C: callbacks, records by value, `--guard` | open |
-| HTTP/1.1 and HTTP/2, client and server, then router, forms, multipart, cookies and WebSocket | begun |
-| Regular expressions, with the classes of Unicode | begun |
-| `std.encoding` with JSON, hex, Base64, binary, TOML and CSV | open |
-| Sums in types, `@Inline(Always)` | open |
+| HTTP/1.1 (done) and HTTP/2, client and server, then router, forms, multipart, cookies and WebSocket | begun |
+| Regular expressions, with the classes of Unicode | done |
+| `std.encoding` with JSON, hex, Base64, binary, TOML and CSV | done |
+| `Secret(T)` for passwords, tokens and keys | done |
+| Fields of a record at their own size, so three `u8` take 3 bytes and not 24 | open |
+| Sums in types | open |
+| `@Inline(Always)` and `@Inline(Never)` | done |
 | `test --coverage`, `debug profile --flame` | open |
 | Every public name of `core` and `std` has a sentence, and `docs.missing` keeps it so | open, about 450 |
-| `release.yml` and the installers take `-alpha.N` and `-rc.N` | open |
+| `release.yml` and the installers take `-alpha.N` and `-rc.N` | done |
 | Installing on a machine that never saw snacc, on each system | tested in the suite, not yet by hand |
-| Three real programs, the first one a `grep` that is measured against `ripgrep` | open |
+| Three real programs, the first one `forage`, a `grep` that is measured against `ripgrep` | open |
 
-Comes if it is ready by then, and does not hold it up: UUIDs, versions, globs, time zones, queues between tasks, UDP and Unix sockets, QUIC and HTTP/3, Noise.
+Comes if it is ready by then, and does not hold it up: queues between tasks, UDP and Unix sockets, QUIC and HTTP/3, Noise.
 
 The repository opens with the first alpha, and bugs are reported there from then on.
 
@@ -42,8 +45,7 @@ The repository opens with the first alpha, and bugs are reported there from then
 `--target x86_64-none` and `aarch64-none`: an image that boots in a virtual machine, with the program as the only thing in it. The outside world is `System` already, so the kernel is one more implementation of it, beside those for Linux, macOS and Windows, and a program that never asks for the network has no driver for it.
 
 ## Later
-SQLite as a package, records whose fields have their own size, the self-build in 0.1 s.
+SQLite as a package, the self-build in 0.1 s.
 
 ## Waits for the owner
-- Secret types: whether `Secret(T)` comes.
 - Where a hole in security is reported in private.

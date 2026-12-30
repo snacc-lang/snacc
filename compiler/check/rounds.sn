@@ -11,11 +11,37 @@ use check.recheck
 use check.values
 use check.why
 use refusal
+use std.maps
 use std.strings
 use tree
 use types
 
 // Loops: what they go through, and what holds in every round.
+
+// `again` is what the next round changes, for the loop at a node, and `ended` which names lost what
+// they had borrowed in this one.
+pub Round := (
+    before: tree.Span
+    depth: int
+    breaks: tree.Span
+    broke: bool
+    again: tree.Span
+    at: int
+    ended: tree.Span = tree.Span(0, 0)
+)
+
+// The indexes that were worked out in this round. Those of a round go when the next one begins.
+pub Worked := (order: List(int), there: maps.Set(int)) {
+    pub len := (&self) -> int { self.order.len() }
+    pub has := (&self, node: &int) -> bool { self.there.has(node) }
+    pub push! := (&mut self, node: int) { self.order.push!(node), _ = self.there.push!(node) }
+    pub truncate! := (&mut self, count: int) {
+        while self.order.len() > count {
+            if self.order.pop!() is Some(node) { _ = self.there.remove!(&node) }
+        }
+    }
+}
+
 // What a loop goes through, and the name of one item.
 // Gives what the next round changes: the iterator, unless it belongs to the loop.
 pub each := (c: &mut check.Checker, e: int, left: int, over: int) -> tree.Span {
@@ -84,6 +110,16 @@ pub each := (c: &mut check.Checker, e: int, left: int, over: int) -> tree.Span {
                 r := c.bad(over, "type.loop.unsupported", "`{c.show(t)}` is not iterable")
                 c.refuse({ why.is_shared(c, t) => why.shared(c, r, over), offers(c, r, t, inner) })
             }
+            // Each round changes it, and a `&` would hide that from who reads it.
+            if by_loan and not changes {
+                c.refuse(
+                    c.bad(over, "type.loop.changed", "a loop over `{c.show(t)}` changes it").try(
+                        "write `&mut`"
+                        tree.Span(c.tree.node(over).span.from, c.tree.node(inner).span.from)
+                        "&mut "
+                    )
+                )
+            }
             behind := by_loan or { stays_put => c.types.is_reference(c.typed_at(inner)), stays }
             borrowed = {
                 stays_put and behind => borrowing.borrow(c, p, True, over)
@@ -130,29 +166,50 @@ is_row := (c: &mut check.Checker, t: int) -> bool {
         and (d == types.list_declaration or d == types.array_declaration) => True
     fits.fit_member(c, t, c.words.next) is Some(m) and m.how == tree.Changes
 }
+// A name from outside the loop that lost its borrow in a round, and had it when the loop began.
+pub loses := (c: &check.Checker, before: tree.Span) -> Option(int) {
+    round := &c.rounds[c.rounds.len() - 1]
+    mut i := round.ended.from
+    while i < round.ended.to {
+        local := c.types.links[i]
+        if c.locals[local].depth <= round.depth and borrowing.moved_at(c, before, local) == -1 {
+            return Some(local)
+        }
+        i += 2
+    }
+    None
+}
 // The rounds of a loop. A test of 0 is none, of -1 that this goes through something.
 pub repeated := (c: &mut check.Checker, e: int, cond: int, body: int, again: tree.Span) -> bool {
     depth := c.marks.len() - 1
-    before := c.body.moved
+    worked := c.worked.len()
+    mut before := c.body.moved
     if cond > 0 { values.condition(c, cond) }
     mut after := c.body.moved
     none := tree.Span(0, 0)
     mut borrowed := borrowing.held(c, depth)
-    c.rounds.push!(check.Round(before, depth, none, False, again, e))
+    c.rounds.push!(Round(before, depth, none, False, again, e))
     mut got := lines.block(c, body, types.unit_type, True)
-    // What a round borrowed is still borrowed in the next one, so the body has to be right with
-    // that too.
-    while borrowing.held(c, depth) > borrowed {
+    if not c.types.is_never(got.type) { values.next_round(c) }
+    // What a round borrowed is still borrowed in the next one, and what lost its borrow has none,
+    // so the body has to be right with that too.
+    while borrowing.held(c, depth) > borrowed or loses(c, before) is Some(_) {
         borrowed = borrowing.held(c, depth)
+        before = borrowing.both_moved(c, before, c.rounds[c.rounds.len() - 1].ended)
         c.body.moved = before
+        c.worked.truncate!(worked)
         if cond > 0 { values.condition(c, cond) }
         after = c.body.moved
         got = lines.block(c, body, types.unit_type, True)
+        if not c.types.is_never(got.type) { values.next_round(c) }
     }
     round := c.rounds[c.rounds.len() - 1]
     _ = c.rounds.pop!()
-    if not c.types.is_never(got.type) { values.next_round(c, round) }
-    c.body.moved = borrowing.both_moved(c, after, round.breaks)
+    c.body.moved = {
+        not round.broke => after
+        cond == 0 => round.breaks
+        borrowing.both_moved(c, after, round.breaks)
+    }
     names.pop(c)
     cond == 0 and not round.broke
 }

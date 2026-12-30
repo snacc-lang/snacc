@@ -31,7 +31,7 @@ main := (sys: System) -> Result {
 - **What is lent comes back.** A `&dir` is gone when the call returns, since no reference outlives what it was lent to. Nothing here can be copied. Handing over `dir` itself gives it away for good.
 - **Nobody makes one.** The fields are private, and `raw`, which reaches the machine, is there in `core` and in the files of `std` that begin with `pub(...)` only.
 
-What this does not promise: a program that is started has every right of the user, and so nearly has `sys.fs`, since the settings of a shell are files too. A function can also run forever or panic.
+What this does not promise: a program that is started has every right of the user, and so nearly has `sys.fs`, since the settings of a shell are files too. A function can also run forever, panic or end the program with `exit`, even with success.
 
 ## std.io
 | Name | Is |
@@ -46,7 +46,7 @@ What this does not promise: a program that is started has every right of the use
 | `lines(from: &Reader, max: int = int.max())` | goes through the lines, each a `Result(str, Error)`: `for line in io.lines(&sys.stdin) { sys.stdout.print("{line?}") }` in a function that gives a `Result`. It reads ahead, so whoever stops in the middle asks the same one for the rest: `next!()`, `exact!(count)` for so many bytes, `rest!()` for all of them. A line with more than `max` bytes, not counting its end, is `TooLong`, for what strangers send, and the next one is the line behind it |
 | `buffered(to: &Writer)` | a buffered `Writer`, which tasks can share: what is written first leaves first. `flush()` writes the rest, and so does dropping it, which panics on an error |
 | `Error` | `what`, the path or name it was about, and `kind`. Written out it says both, so nobody has to add the path |
-| `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotFile`, `NotEmpty`, `NotExec`, `NotLink`, `BadPath`, `Outside`, `CrossDevice`, `Busy`, `Full`, `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `BadAddress`, `TooLong`, `Closed`, `Stopped`, which is what a wait in a [task](concurrency.md) gives once its loop was left, `Corrupt`, for bytes that were changed or cut on the way, as only an encrypted stream can tell, `Unsupported`, for what the system cannot do, or `Other(number)` |
+| `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotFile`, `NotEmpty`, `NotExec`, `NotLink`, `BadPath`, `Outside`, `CrossDevice`, `Busy`, `Full`, `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `BadAddress`, `TooLong`, `TooManyOpen`, `Closed`, `Stopped`, which is what a wait in a [task](concurrency.md) gives once its loop was left, `Corrupt`, for bytes that were changed or cut on the way, as only an encrypted stream can tell, `Unsupported`, for what the system cannot do, or `Other(number)` |
 
 ## std.fs
 | On a `Dir` | Gives |
@@ -60,9 +60,9 @@ What this does not promise: a program that is started has every right of the use
 | `canonicalize(path)` | `Result(str, io.Error)`, the path without links, `.` and `..`. All of it has to be there. A link that leads out is `io.Outside` |
 | `write(path, bytes)` | `Result((), io.Error)`; makes the file or replaces what it held |
 | `write_atomic(path, bytes)` | the same, atomically, also across a crash. Keeps the mode of a file that is there, and a new one has what `write` would give it. A symlink is replaced itself |
-| `copy(path, to)` | the same with what another file holds, and who can do what with that |
+| `copy(path, to)` | atomically, with what another file holds and who can do what with that. It does not wait for the disk |
 | `stat(path)` | `Result(Stat, io.Error)` with `size`, `modified`, in nanoseconds since 1970, `mode`, `is_dir` and `is_file`. Follows symlinks |
-| `symlink(path, to)`, `read_link(path)` | `Result((), io.Error)`, `Result(str, io.Error)`: makes a symlink at `path` with the target `to`, and returns the target of one |
+| `symlink(to, link)`, `read_link(path)` | `Result((), io.Error)`, `Result(str, io.Error)`: makes `link`, a symlink that leads to `to`, as `ln -s` does, and returns the target of one |
 | `watch(paths)` | `Result(fs.Watch, io.Error)`, whose `changed(within)` waits until one of these files or directories changes and gives `Ok(False)` when that takes longer. It is for one change. The next one needs a new `watch`, since another file can stand at the path by then |
 | `temp_dir(path)` | `Result(Temp, io.Error)`, a new directory below `path` with `dir`, the right to it, and `path`. It goes with all that is in it when nobody has it any more |
 | `make_dir(path)` | the same, in a directory that is there |
@@ -71,9 +71,9 @@ What this does not promise: a program that is started has every right of the use
 | `remove_all(path)` | the same, with everything below. A link goes, and what it leads to stays |
 | `open(path, how = Read, mode = fs.mode(6, 4, 4))` | `Result(File, io.Error)`, with `Read`, `Write`, `Append`, or `New`, which is `io.Exists` when anything stands there, a link too. `mode` is for a file that is made: what the owner, the group and all others can do, 4 to read, 2 to write and 1 to run |
 
-`Reader` has `read`, `reader`, `stat`, `list`, `has`, `dir` and `child`. `Writer` has `write`, `write_atomic`, `copy`, `make_dir`, `rename`, `remove` and `remove_all`. `fs.read_str(&dir, path)` gives a file as a string, and `fs.write_str(&dir, path, text)` makes one of it. `fs.walk(&dir, path, skip = ...)` gives an `fs.Walk` of what is below a directory: `entries`, each an `Entry` whose `name` is its path in there, a directory before what is in it, and `unread`, the errors of the directories that could not be read. What `skip(&entry)` says yes to is left out with all below it. `files()` of a `Walk` gives the paths of all but the directories, or the first of those errors. It goes through no link, also not one that takes the place of a directory while it walks. `fs.make_dirs(&dir, path)` makes a directory and all above it that are missing, and is fine with one that is there. An absolute path, a `..` that leaves the directory and a link that leads out are `io.Outside`. The system checks that while it walks the path, so nobody can swap a link in between. `sys.fs` alone has no such border.
+`Reader` has `read`, `reader`, `stat`, `list`, `has`, `dir` and `child`. `Writer` has `write`, `write_atomic`, `copy`, `make_dir`, `rename`, `remove` and `remove_all`. `fs.read_str(&dir, path)` gives a file as a string, and `fs.write_str(&dir, path, text)` makes one of it. `fs.walk(&dir, path, skip = ...)` gives an `fs.Walk` of what is below a directory: `entries`, each an `Entry` whose `name` is its path in there, a directory before what is in it, and `unread`, the errors of the directories that could not be read. What `skip(&entry)` says yes to is left out with all below it. `files()` of a `Walk` gives the paths of all but the directories, or the first of those errors. It goes through no link, also not one that takes the place of a directory while it walks. It holds each directory open on the way down, as `remove_all` does, so a very deep tree is `io.TooManyOpen`. `fs.make_dirs(&dir, path)` makes a directory and all above it that are missing, and is fine with one that is there. An absolute path, a `..` that leaves the directory and a link that leads out are `io.Outside`. The system checks that while it walks the path, so nobody can swap a link in between. `sys.fs` alone has no such border. A `/` at the end of a path names a directory itself: for `remove`, `rename`, `symlink` and `read_link` a file or a link there is `io.NotDir`.
 
-A `File` has `read(max)`, `write(bytes)`, `seek(to)` from the start, `truncate(len)`, which cuts it or adds zeros, `sync()`, which is `fsync`, `len()`, `stat()`, `path()`, `set_mode(mode)`, and `set_executable()`, after which those who can read it can start it. It is closed when nobody has it any more.
+A `File` has `read(max)`, `write(bytes)`, `seek(to)` from the start, `truncate(len)` (cuts it or adds zeros), `sync()` (`fsync`), `len()`, `stat()`, `path()`, `set_mode(mode)`, and `set_executable()`, which lets anyone who can read it start it. It is closed when nobody has it any more.
 
 Windows has no modes: without 2 for the owner a file is read-only, and nothing else of a mode counts. A link there needs the developer mode or an administrator, or it is `io.Denied`.
 

@@ -4,6 +4,7 @@
 use std.ansi
 use std.cli
 use std.strings
+use std.time
 
 @cli.Help("Greets people.") @cli.Version("1.0")
 Config := (
@@ -37,6 +38,13 @@ test "commands" {
     read(["show", "--last", "3"]) == Ok(Tool(0, Show(False, Some(3))))
     read(["show", "--all", "--last", "3"]) is Err(cli.Wrong(_))
 }
+test "numbers and times above 0" {
+    read: Result(Limited, cli.Stop) = cli.parse(["--jobs", "4", "--timeout", "1m30s"])
+    read == Ok(Limited(cli.Positive(4), cli.Duration(90 * time.second)))
+    cli.Positive.parse("0") is Err(_) and cli.Duration.parse("-5s") is Err(_)
+    cli.Duration.parse("2") == Ok(cli.Duration(2 * time.second))
+}
+Limited := (jobs: cli.Positive, timeout: cli.Duration)
 test "a type of its own" {
     read: Result(Sized, cli.Stop) = cli.parse(["--size", "2x3"])
     read == Ok(Sized(Size(2, 3)))

@@ -1,0 +1,226 @@
+HTTP over sockets, both sides in one program.
+
+=== a client keeps a connection, follows redirects, and gives a key only to the origin it is for
+use std.crypto.x509
+use std.http
+use std.io
+use std.net
+use std.strings
+use std.time
+
+// Ends after so many connections.
+Door := (of: &net.Listener, left: int) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.of.accept())
+    }
+}
+answer := (request: &http.ServerRequest) -> http.Response {
+    more := request.url.query().or("")
+    request.url.path() is {
+        "/303" => http.Response.redirect(&more).expect("a place")
+        "/307" => http.Response.redirect(&more, status = 307).expect("a place")
+        "/bye" => http.Response(200, http.Headers.of(&[("connection", "close")]).expect("headers"))
+        _ => http.Response.plain(
+            "{request.method} {request.url.path()} {request.headers.get("authorization").or("-")} {str.from(&request.body(9).or([]))}."
+        )
+    }
+}
+serve := (sys: &System, door: &net.Listener, count: int) -> Result(str) {
+    door.set_timeout(Some(20 * time.second))?
+    http.Server(&sys.tasks, &sys.clock).run(Door(door, count), (request) { answer(request) })?
+    Ok("")
+}
+ask := (sys: &System, one: int, two: int) -> Result(str) {
+    roots := x509.Roots.system(&sys.fs)?
+    client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
+    mut out: List(str) = []
+    base := "http://127.0.0.1:{one}"
+    key := http.Headers.of(&[("Authorization", "key")]).expect("headers")
+    for (method, url) in [
+        (http.Get, "{base}/a")
+        (http.Post, "{base}/a")
+        (http.Post, "{base}/303?/b")
+        (http.Post, "{base}/307?/b")
+        (http.Post, "{base}/bye")
+        (http.Put, "{base}/307?http://127.0.0.1:{two}/c")
+    ] {
+        got := client.send(&http.Request(method, url, key.copy(), http.Bytes("body".bytes())))?
+        out.push!(str.from(&got.body(100)?))
+    }
+    out.push!("{client.get("{base}/303?/303?/303?/a")?.url.path()}")
+    few := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock, redirects = 1)
+    out.push!("{few.get("{base}/303?/303?/a").map((it) { it.status })}")
+    out.push!("{client.only(&["example.org"]).get("{base}/a").map((it) { it.status })}")
+    out.push!("{client.get("ftp://127.0.0.1/").map((it) { it.status })}")
+    Ok(out.join("\n"))
+}
+main := (sys: System) -> Result(()) {
+    doors := [sys.net.listen(0)?, sys.net.listen(0)?]
+    ports := [doors[0].port()?, doors[1].port()?]
+    for said in sys.tasks.over(&[0, 1, 2], 3, (side) {
+        side == 0 => ask(&sys, ports[0], ports[1])
+        // Only so many connections, so each one is used again until the server ends it.
+        serve(&sys, &doors[side - 1], { side == 1 => 3, 1 })
+    }) {
+        text := said?
+        if text != "" { sys.stdout.print("{text}") }
+    }
+    Ok(())
+}
+prints
+GET /a key body.
+POST /a key body.
+GET /b key .
+POST /b key body.
+
+PUT /c - body.
+/a
+Err(too many redirects)
+Err(127.0.0.1: this client may not ask that host)
+Err(the URL: neither http nor https)
+=== over TLS, and a body from a reader that one side sends while the other reads
+use std.crypto.tls
+use std.crypto.x509
+use std.http
+use std.io
+use std.net
+use std.strings
+use std.testing
+use std.time
+
+// Made for this test, for 127.0.0.1.
+chain := "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+key := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
+Door := (of: &net.Listener, left: int) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.of.accept())
+    }
+}
+serve := (sys: &System, door: &net.Listener) -> Result(str) {
+    identity := tls.Identity.load(&chain, &key).expect("a certificate and its key")
+    secure := tls.Server(&identity, &sys.random, &sys.clock)
+    door.set_timeout(Some(20 * time.second))?
+    http.Server(&sys.tasks, &sys.clock).run_tls(Door(door, 2), &secure, (request) {
+        mut count := 0
+        while request.read(1000) is Ok(bytes) and bytes.len() > 0 { count += bytes.len() }
+        http.Response.plain("{request.url.scheme()} {count}")
+    })?
+    Ok("")
+}
+ask := (sys: &System, port: int) -> Result(str) {
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
+    url := "https://127.0.0.1:{port}/"
+    mut out := ""
+    for size in [0, 1, 200_000] {
+        body := http.Body.from(testing.input("a".repeat(size)))
+        got := client.send(&http.Request(http.Put, url, body = body))?
+        out = "{out}{str.from(&got.body(100)?)}, "
+    }
+    // Nobody stands behind it for others.
+    system := x509.Roots.system(&sys.fs)?
+    other := http.Client.new(&sys.net, &system, &sys.random, &sys.clock)
+    Ok("{out}{other.get("https://127.0.0.1:{port}/x") is Err(_)}")
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    port := door.port()?
+    for said in sys.tasks.over(&[True, False], 2, (side) { side => serve(&sys, &door), ask(&sys, port) }) {
+        text := said?
+        if text != "" { sys.stdout.print("{text}") }
+    }
+    Ok(())
+}
+prints
+https 0, https 1, https 200000, True
+=== who is silent gives up the own place once all are taken
+use std.http
+use std.io
+use std.net
+use std.time
+
+Door := (of: &net.Listener, left: int) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.of.accept())
+    }
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    host := sys.net.host("127.0.0.1", door.port()?)
+    door.set_timeout(Some(20 * time.second))?
+    silent := host.connect()?
+    for said in sys.tasks.over(&[True, False], 2, (side) -> Result(str) {
+        if side {
+            server := http.Server(&sys.tasks, &sys.clock, count = 1)
+            server.run(Door(&door, 2), (_request) { http.Response.plain("here") })?
+            return Ok("")
+        }
+        began := sys.clock.steady()
+        stream := host.connect()?
+        stream.set_timeout(read = Some(20 * time.second))?
+        got := http.over(stream, &sys.clock, &http.Request(http.Get, "http://x/"))?
+        took := sys.clock.steady() - began
+        Ok("{str.from(&got.body(9)?)} {took < 10 * time.second} {silent.read(1)?.len()}")
+    }) {
+        text := said?
+        if text != "" { sys.stdout.print("{text}") }
+    }
+    Ok(())
+}
+prints
+here True 0
+=== who sends a body byte by byte does not keep a place, neither before the answer nor after it
+use std.http
+use std.io
+use std.net
+use std.strings
+use std.time
+
+Door := (of: &net.Listener, left: int) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.of.accept())
+    }
+}
+// Sends a byte again and again, until nobody takes it.
+drip := (sys: &System, stream: &net.Stream) {
+    for _ in 0..200 {
+        if stream.write(&"a".bytes()) is Err(_) { return }
+        if sys.clock.sleep(50 * time.millisecond) is Err(_) { return }
+    }
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    host := sys.net.host("127.0.0.1", door.port()?)
+    door.set_timeout(Some(20 * time.second))?
+    streams := [host.connect()?, host.connect()?]
+    streams[0].write(&"POST /read HTTP/1.1\r\nhost: a\r\ncontent-length: 9999\r\n\r\n".bytes())?
+    streams[1].write(&"POST / HTTP/1.1\r\nhost: a\r\ncontent-length: 9999\r\n\r\n".bytes())?
+    began := sys.clock.steady()
+    for said in sys.tasks.over(&[0, 1, 2, 3], 4, (side) -> Result(str) {
+        if side == 3 {
+            server := http.Server(&sys.tasks, &sys.clock, count = 1, body = 300 * time.millisecond)
+            server.run(Door(&door, 3), (request) {
+                request.url.path() is {
+                    "/read" => http.Response.plain("{request.body(9999) is Err(_)}")
+                    _ => http.Response.plain("unread")
+                }
+            })?
+            return Ok("")
+        }
+        if side < 2 { drip(&sys, &streams[side]), return Ok("") }
+        got := http.over(host.connect()?, &sys.clock, &http.Request(http.Get, "http://a/")) is Ok(_)
+        Ok("{got}")
+    }) { _ = said? }
+    sys.stdout.print("{sys.clock.steady() - began < 8 * time.second}")
+    Ok(())
+}
+prints
+True

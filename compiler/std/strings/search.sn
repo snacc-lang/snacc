@@ -26,9 +26,29 @@ pub first := (whole: &str, what: &str, from: int) -> Option(int) {
     two := one + size - 1
     head := int(what[0]) *% ones
     tail := int(what[size - 1]) *% ones
+    heads: Simd(u8, 16) = Simd.splat(what[0])
+    tails: Simd(u8, 16) = Simd.splat(what[size - 1])
     mut at := from
     mut spent := 0
     while at <= most {
+        // Far from the end, 64 places at once with lanes, as long as none has both ends.
+        while at + 63 <= most {
+            front0: Simd(u8, 16) = Simd(raw.read(raw.point(one + at)))
+            back0: Simd(u8, 16) = Simd(raw.read(raw.point(two + at)))
+            front1: Simd(u8, 16) = Simd(raw.read(raw.point(one + at + 16)))
+            back1: Simd(u8, 16) = Simd(raw.read(raw.point(two + at + 16)))
+            front2: Simd(u8, 16) = Simd(raw.read(raw.point(one + at + 32)))
+            back2: Simd(u8, 16) = Simd(raw.read(raw.point(two + at + 32)))
+            front3: Simd(u8, 16) = Simd(raw.read(raw.point(one + at + 48)))
+            back3: Simd(u8, 16) = Simd(raw.read(raw.point(two + at + 48)))
+            some := front0.eq(heads)
+                .and(back0.eq(tails))
+                .or(front1.eq(heads).and(back1.eq(tails)))
+                .or(front2.eq(heads).and(back2.eq(tails)))
+                .or(front3.eq(heads).and(back3.eq(tails)))
+            if some.any() { break }
+            at += 64
+        }
         while at + 31 <= most {
             a := bits.or(bits.xor(raw.word(one + at), head), bits.xor(raw.word(two + at), tail))
             b := bits.or(
@@ -66,6 +86,70 @@ pub first := (whole: &str, what: &str, from: int) -> Option(int) {
         at = base + 8
     }
     None
+}
+// Where `what` stands first in `from..to` of a list, looking for the bytes it has at `one` and at
+// `two`, which the caller chooses as the rarest. Each place that has both is compared, so this is
+// for strings of a bounded length.
+pub rare := (
+    whole: &List(u8)
+    what: &List(u8)
+    one: int
+    two: int
+    from: int
+    to: int
+) -> Option(int) {
+    size := what.len()
+    most := to - size
+    far := numbers.max(one, two)
+    head: Simd(u8, 16) = Simd.splat(what[one])
+    tail: Simd(u8, 16) = Simd.splat(what[two])
+    // A list begins with the address of its items, as a string does.
+    front := raw.word(raw.address(whole)) + one
+    back := front - one + two
+    mut at := from
+    // The last start of a block whose two loads lie in the list.
+    end := whole.len() - far - 16
+    while at <= most and at <= end {
+        left: Simd(u8, 16) = Simd(raw.read(raw.point(front + at)))
+        right: Simd(u8, 16) = Simd(raw.read(raw.point(back + at)))
+        mut places := left.eq(head).and(right.eq(tail)).bits()
+        while places != 0 {
+            place := at + numbers.trailing_zeros(places)
+            if place > most { return None }
+            if stands(whole, what, place) { return Some(place) }
+            places = bits.and(places, places - 1)
+        }
+        at += 16
+        // What is rare is rare for long: 64 places with one test.
+        while at + 48 <= end and at <= most {
+            a: Simd(u8, 16) = Simd(raw.read(raw.point(front + at)))
+            a2: Simd(u8, 16) = Simd(raw.read(raw.point(back + at)))
+            b: Simd(u8, 16) = Simd(raw.read(raw.point(front + at + 16)))
+            b2: Simd(u8, 16) = Simd(raw.read(raw.point(back + at + 16)))
+            c: Simd(u8, 16) = Simd(raw.read(raw.point(front + at + 32)))
+            c2: Simd(u8, 16) = Simd(raw.read(raw.point(back + at + 32)))
+            d: Simd(u8, 16) = Simd(raw.read(raw.point(front + at + 48)))
+            d2: Simd(u8, 16) = Simd(raw.read(raw.point(back + at + 48)))
+            some := a.eq(head)
+                .and(a2.eq(tail))
+                .or(b.eq(head).and(b2.eq(tail)))
+                .or(c.eq(head).and(c2.eq(tail)))
+                .or(d.eq(head).and(d2.eq(tail)))
+            if some.any() { break }
+            at += 64
+        }
+    }
+    while at <= most {
+        if stands(whole, what, at) { return Some(at) }
+        at += 1
+    }
+    None
+}
+// Whether `what` stands at `at`, all of it in the list.
+stands := (whole: &List(u8), what: &List(u8), at: int) -> bool {
+    mut same := 0
+    while same < what.len() and whole[at + same] == what[same] { same += 1 }
+    same == what.len()
 }
 // Where `what` stands last.
 pub last := (whole: &str, what: &str) -> Option(int) {
@@ -256,4 +340,24 @@ test "bytes with the highest bit" {
             bytes(&whole, u8(high)) >= 1
         }
     }
+}
+
+test "the search by two bytes finds what trying every place finds" {
+    // Sizes around one block of lanes and four of them, from places that are not aligned.
+    what: List(u8) = ['a', 'b', 'c']
+    mut wrong := 0
+    for size in [0, 1, 2, 3, 15, 16, 17, 18, 19, 63, 64, 65, 66, 67, 68, 130, 200] {
+        for place in 0..size - 2 {
+            mut whole: List(u8) = List.repeat('a', size)
+            whole[place + 1] = 'b'
+            whole[place + 2] = 'c'
+            for from in [0, 1, 7] {
+                for to in [size, size - 1] {
+                    want := { from <= place and place + 3 <= to => Some(place), None }
+                    if from <= size and rare(&whole, &what, 1, 2, from, to) != want { wrong += 1 }
+                }
+            }
+        }
+    }
+    wrong == 0
 }

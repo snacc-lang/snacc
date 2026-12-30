@@ -1,0 +1,337 @@
+pub(std.regex)
+
+use std.regex.dfa
+use std.regex.finder
+use std.strings
+use std.unicode
+
+// The loops that run an automaton over a text, from a place on or from a place back.
+
+// An automaton whose states were all made before, or nothing.
+pub Full := (table: List(u32), starts: List(u32))
+
+// Where a match ends or begins, -1 for none, and how far the text was looked at.
+pub Seen := (at: int, far: int)
+
+// The kind of the byte in front of `at`, as a search from there on has to know it.
+pub kind_before := (auto: &dfa.Automaton, src: &List(u8), at: int) -> int {
+    not auto.looks => 0
+    at <= 0 => 1
+    kind_of(auto, src, at - 1)
+}
+kind_after := (auto: &dfa.Automaton, src: &List(u8), at: int) -> int {
+    not auto.looks => 0
+    at >= src.len() => 1
+    kind_of(auto, src, at)
+}
+kind_of := (auto: &dfa.Automaton, src: &List(u8), at: int) -> int {
+    byte := src[at]
+    byte == '\n' => 2
+    byte.is_letter() or byte.is_digit() or byte == '_' => 3
+    byte >= 0x80 and auto.wide => { worded(auto, src, at) is { 1 => 4, 0 => 0, _ => 5 } }
+    0
+}
+
+// Whether the character that has the byte at `at` is one of a word, 1 or 0, and -1 where the byte
+// is in no character.
+pub worded := (auto: &dfa.Automaton, src: &List(u8), at: int) -> int {
+    mut first := at
+    while first > 0 and at - first < 3 and follows(src[first]) { first -= 1 }
+    (code, size) := decoded(src, first)
+    if code < 0 or first + size <= at { return -1 }
+    { unicode.within(&auto.word, code) => 1, 0 }
+}
+
+pub follows := (byte: u8) -> bool { bits.and(byte, 0xC0) == 0x80 }
+
+// Whether `at` is inside of a character, where no match begins or ends.
+pub inside := (src: &List(u8), at: int) -> bool {
+    at <= 0 or at >= src.len() or not follows(src[at]) => False
+    mut first := at
+    while first > 0 and at - first < 3 and follows(src[first]) { first -= 1 }
+    (code, size) := decoded(src, first)
+    code >= 0 and first + size > at
+}
+
+// The code point that begins at `at` and its length, or -1 and 1 for a byte that begins none.
+pub decoded := (src: &List(u8), at: int) -> (int, int) {
+    byte := src[at]
+    byte < 0x80 => (int(byte), 1)
+    size := {
+        byte < 0xC2 => return (-1, 1)
+        byte < 0xE0 => 2
+        byte < 0xF0 => 3
+        byte < 0xF5 => 4
+        return (-1, 1)
+    }
+    if at + size > src.len() { return (-1, 1) }
+    mut code := int(byte) - { size == 2 => 0xC0, size == 3 => 0xE0, 0xF0 }
+    for i in at + 1..at + size {
+        if not follows(src[i]) { return (-1, 1) }
+        code = code * 64 + int(src[i]) - 0x80
+    }
+    least := { size == 2 => 0x80, size == 3 => 0x800, 0x10000 }
+    if code < least or code > 0x10FFFF or (0xD800 <= code and code <= 0xDFFF) { return (-1, 1) }
+    (code, size)
+}
+
+// The column for the byte at `at`, or the one for the end of the text.
+symbol := (auto: &dfa.Automaton, src: &List(u8), at: int) -> int {
+    at < 0 or at >= src.len() => auto.end()
+    byte := src[at]
+    class := int(auto.classes[int(byte)])
+    not auto.wide or byte < 0x80 => class
+    worded(auto, src, at) is { 1 => auto.worded(class), 0 => class, _ => auto.broken(class) }
+}
+
+// Goes on while nothing but a match or another state comes up. Gives the state, the place, the
+// last match, and what stopped it, -1 at `to`.
+onward := (
+    table: &List(u32)
+    hot: &List(u8)
+    src: &List(u8)
+    state: int
+    at: int
+    to: int
+    matched: int
+) -> (int, int, int, int) {
+    mut now := state
+    mut here := at
+    mut last := matched
+    while here < to {
+        next := int(table[now + int(hot[int(src[here])])])
+        if next >= dfa.slow_tag {
+            // Only a match, which is noted on the way.
+            rest := next - dfa.match_tag
+            if rest < 0 or rest >= dfa.slow_tag { return (now, here, last, next) }
+            last = here
+            now = rest
+        } else {
+            now = next
+        }
+        here += 1
+    }
+    (now, here, last, -1)
+}
+
+back := (
+    table: &List(u32)
+    hot: &List(u8)
+    src: &List(u8)
+    state: int
+    at: int
+    from: int
+    matched: int
+) -> (int, int, int, int) {
+    mut now := state
+    mut here := at
+    mut last := matched
+    while here > from {
+        next := int(table[now + int(hot[int(src[here - 1])])])
+        if next >= dfa.slow_tag {
+            rest := next - dfa.match_tag
+            if rest < 0 or rest >= dfa.slow_tag { return (now, here, last, next) }
+            last = here
+            now = rest
+        } else {
+            now = next
+        }
+        here -= 1
+    }
+    (now, here, last, -1)
+}
+
+// The entry where the column `column` leads from `row`.
+followed := (
+    auto: &dfa.Automaton
+    full: &Full
+    cache: &mut dfa.Cache
+    row: int
+    column: int
+    skipping: bool
+) -> int {
+    if full.table.len() > 0 { return int(full.table[row + column]) }
+    known := int(cache.table[row + column])
+    known != dfa.unknown_tag => known
+    cache.step!(auto, row, column, skipping)
+}
+
+begin := (
+    auto: &dfa.Automaton
+    full: &Full
+    cache: &mut dfa.Cache
+    kind: int
+    anchored: bool
+    skipping: bool
+) -> int {
+    if full.table.len() > 0 { return int(full.starts[kind * 2 + { anchored => 1, 0 }]) }
+    cache.ready!(auto)
+    cache.start!(auto, kind, anchored, skipping)
+}
+
+untagged := (entry: int) -> int { { entry >= dfa.start_tag => entry - dfa.start_tag, entry } }
+
+// Where the first match ends that begins at `from` or later, and ends at `to` at the latest.
+// `earliest` takes the first place where any match ends.
+pub forward := (
+    auto: &dfa.Automaton
+    full: &Full
+    cache: &mut dfa.Cache
+    prefix: &finder.Finder
+    src: &List(u8)
+    from: int
+    to: int
+    anchored: bool
+    earliest: bool
+) -> Seen {
+    skipping := not anchored and prefix.active()
+    complete := full.table.len() > 0
+    mut here := from
+    mut last := -1
+    mut entry := begin(auto, full, cache, kind_before(auto, src, from), anchored, skipping)
+    // How often the prefix was looked for, and how much that passed over.
+    mut asked := 0
+    mut passed := 0
+    while {
+        if entry >= dfa.start_tag and entry < dfa.dead_tag {
+            entry -= dfa.start_tag
+            // A prefix that stands nearly everywhere is not worth looking for.
+            if asked < 64 or passed > asked * 8 {
+                found := prefix.next(src, here, to)
+                if found < 0 { return Seen(last, to) }
+                asked += 1
+                passed += found - here
+                if found > here {
+                    here = found
+                    kind := kind_before(auto, src, here)
+                    entry = untagged(begin(auto, full, cache, kind, anchored, skipping))
+                }
+            }
+        }
+        (state, at, matched, stop) := onward(
+            { complete => &full.table, &cache.table }
+            &auto.hot
+            src
+            entry
+            here
+            to
+            last
+        )
+        here = at
+        last = matched
+        if stop < 0 {
+            entry = state
+            break
+        }
+        mut next := stop
+        if stop == dfa.unknown_tag or stop == dfa.slow_tag {
+            next = followed(auto, full, cache, state, symbol(auto, src, here), skipping)
+        }
+        if next >= dfa.match_tag {
+            next -= dfa.match_tag
+            last = here
+            if earliest { return Seen(last, here) }
+        }
+        if next >= dfa.dead_tag { return Seen(last, here) }
+        entry = next
+        here += 1
+    }
+    next := followed(auto, full, cache, untagged(entry), symbol(auto, src, to), skipping)
+    if next >= dfa.match_tag { last = to }
+    Seen(last, to)
+}
+
+// Where the longest match begins that ends at `end`, not before `from`. The automaton is that of
+// the program from the end to the start.
+pub backward := (
+    auto: &dfa.Automaton
+    full: &Full
+    cache: &mut dfa.Cache
+    src: &List(u8)
+    from: int
+    end: int
+) -> Seen {
+    complete := full.table.len() > 0
+    mut here := end
+    mut last := -1
+    mut entry := begin(auto, full, cache, kind_after(auto, src, end), True, False)
+    while {
+        (state, at, matched, stop) := back(
+            { complete => &full.table, &cache.table }
+            &auto.hot
+            src
+            entry
+            here
+            from
+            last
+        )
+        here = at
+        last = matched
+        if stop < 0 {
+            entry = state
+            break
+        }
+        mut next := stop
+        if stop == dfa.unknown_tag or stop == dfa.slow_tag {
+            next = followed(auto, full, cache, state, symbol(auto, src, here - 1), False)
+        }
+        if next >= dfa.match_tag {
+            next -= dfa.match_tag
+            last = here
+        }
+        if next >= dfa.dead_tag { return Seen(last, here) }
+        entry = next
+        here -= 1
+    }
+    next := followed(auto, full, cache, entry, symbol(auto, src, from - 1), False)
+    if next >= dfa.match_tag { last = from }
+    Seen(last, from)
+}
+
+// The most states and entries of an automaton that is made as a whole, the most steps of the
+// program that may be looked at on the way, and the largest program that is tried at all.
+pub Budget := (states: int, entries: int, work: int, program: int)
+
+// For a pattern of a value of a file, which is worked out while the program is built.
+pub built := () -> Budget { Budget(1500, bits.shl(1, 17), 3_000_000, 3000) }
+// For one that is only known when the program runs, which would pay for it there.
+pub running := () -> Budget { Budget(100, 4096, 20_000, 300) }
+
+// All states of an automaton, or nothing where that would be too much.
+// `skipping` marks the states from which a prefix may be looked for.
+pub complete := (
+    auto: &dfa.Automaton
+    unanchored: bool
+    skipping: bool
+    budget: &Budget
+) -> Full {
+    nothing := Full([], [])
+    if auto.program.states.len() > budget.program { return nothing }
+    mut cache := dfa.Cache.new()
+    cache.ready!(auto)
+    for kind in 0..dfa.kinds {
+        _ = cache.start!(auto, kind, True, False)
+        if unanchored { _ = cache.start!(auto, kind, False, skipping) }
+    }
+    stride := auto.stride()
+    mut number := 1
+    while number < cache.keys.len() {
+        for column in 0..stride {
+            if auto.wide and column == auto.end() + 1 { continue }
+            // Only bytes above ASCII are ever of a character that has to be read.
+            if column > auto.end() and auto.samples[auto.class(column)] < 128 { continue }
+            _ = cache.step!(auto, number * stride, column, skipping)
+            if cache.keys.len() > budget.states
+                    or cache.table.len() > budget.entries
+                    or cache.work > budget.work {
+                return nothing
+            }
+        }
+        number += 1
+    }
+    mut table := replace(&mut cache.table, [])
+    for i in 0..table.len() {
+        if int(table[i]) == dfa.unknown_tag { table[i] = u32(dfa.dead_tag) }
+    }
+    Full(table, replace(&mut cache.starts, []))
+}

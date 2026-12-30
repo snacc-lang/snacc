@@ -50,6 +50,7 @@ test "characters" {
 }
 test "bytes" {
     '7'.is_digit() and 'x'.is_letter() and ' '.is_space()
+    'F'.digit(16) == Some(15)
     '+'.is_in("+-")
 }
 test "typing mistakes" {

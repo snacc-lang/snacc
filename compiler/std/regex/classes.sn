@@ -1,0 +1,303 @@
+pub(std.regex)
+
+use std.regex
+use std.regex.parser
+use std.regex.tree
+use std.strings
+use std.unicode
+
+// Sets of characters: brackets, and the escapes that stand for a set or a character.
+
+// A set as written: what is named in it, and whether it is all but that.
+pub Set := (all: List(unicode.Range), negated: bool)
+
+// The set that a flag and a negation make of what was written. Case is folded first.
+pub finished := (set: &Set, flags: &regex.Flags) -> List(unicode.Range) {
+    mut all := unicode.merged(set.all.copy())
+    if flags.caseless { all = { flags.unicode => unicode.caseless(&all), folded_ascii(all) } }
+    { set.negated => inverted(&all), all }
+}
+
+folded_ascii := (all: List(unicode.Range)) -> List(unicode.Range) {
+    mut out := all.copy()
+    for one in &all {
+        for (first, last, by) in [('A', 'Z', 32), ('a', 'z', -32)] {
+            low := { one.first > first => one.first, int(first) }
+            high := { one.last < last => one.last, int(last) }
+            if low <= high { out.push!(unicode.Range(low + by, high + by)) }
+        }
+    }
+    unicode.merged(out)
+}
+
+// Every code point that is in none of the ranges, which are in order.
+pub inverted := (all: &List(unicode.Range)) -> List(unicode.Range) {
+    mut out: List(unicode.Range) = []
+    mut next := 0
+    for one in all {
+        if one.first > next { out.push!(unicode.Range(next, one.first - 1)) }
+        next = one.last + 1
+    }
+    if next <= 0x10FFFF { out.push!(unicode.Range(next, 0x10FFFF)) }
+    out
+}
+
+pub both := (one: &List(unicode.Range), two: &List(unicode.Range)) -> List(unicode.Range) {
+    mut out: List(unicode.Range) = []
+    mut i := 0
+    mut j := 0
+    while i < one.len() and j < two.len() {
+        first := { one[i].first > two[j].first => one[i].first, two[j].first }
+        last := { one[i].last < two[j].last => one[i].last, two[j].last }
+        if first <= last { out.push!(unicode.Range(first, last)) }
+        if one[i].last < two[j].last { i += 1 } else { j += 1 }
+    }
+    out
+}
+
+pub without := (all: &List(unicode.Range), code: int) -> List(unicode.Range) {
+    both(all, &inverted(&[unicode.Range(code, code)]))
+}
+
+// `[...]`, from the bracket on.
+pub bracket := (from: &mut parser.Parser) -> Result(Set, regex.Error) {
+    start := from.at
+    from.at += 1
+    from.enter!()?
+    negated := from.eat!('^')
+    mut all: List(unicode.Range) = []
+    mut first := True
+    // The operator in front of the items that are being read, and what stood before it.
+    mut operator := 0
+    mut before: List(unicode.Range) = []
+    while {
+        from.blanks!()
+        Some(c) := from.peek() else =>
+            return Err(from.syntax(start, "`]`", "the end of the pattern"))
+        if c == ']' and not first {
+            from.at += 1
+            break
+        }
+        doubled := from.text.get(from.at + 1) == Some(c)
+        if doubled and (c == '&' or c == '-' or c == '~') and not first {
+            from.at += 2
+            all = combined(before, unicode.merged(all), operator, &from.flags)
+            before = replace(&mut all, [])
+            operator = int(c)
+            continue
+        }
+        first = False
+        if c == '[' {
+            if posix(from)? is Some(set) {
+                all.extend!(&set)
+            } else {
+                inner := bracket(from)?
+                all.extend!(&finished(&inner, &from.flags))
+            }
+            continue
+        }
+        one := item(from)?
+        from.blanks!()
+        // A `-` that does not stand in front of the end joins two characters to a range.
+        dash := from.peek() == Some('-')
+            and not (from.text.get(from.at + 1) is Some(next) and (next == ']' or next == '-'))
+        if not dash {
+            all.extend!(&finished(&one, &from.flags))
+            continue
+        }
+        at := from.at
+        from.at += 1
+        from.blanks!()
+        other := item(from)?
+        (Some(low), Some(high)) := (single(&one), single(&other)) else => return Err(
+            from.syntax(at, "a character on both sides of `-`", "a set")
+        )
+        if high < low { return Err(from.error(at, .Reversed)) }
+        all.push!(unicode.Range(low, high))
+    }
+    from.depth -= 1
+    all = unicode.merged(all)
+    if operator != 0 { all = combined(before, replace(&mut all, []), operator, &from.flags) }
+    Ok(Set(all, negated))
+}
+
+combined := (
+    one: List(unicode.Range)
+    two: List(unicode.Range)
+    operator: int
+    flags: &regex.Flags
+) -> List(unicode.Range) {
+    operator == 0 => two
+    // What is taken away or kept is meant in every case.
+    set := Set(two, False)
+    other := finished(&set, flags)
+    left := finished(&Set(one, False), flags)
+    operator == '&' => both(&left, &other)
+    operator == '-' => both(&left, &inverted(&other))
+    mut apart := both(&left, &inverted(&other))
+    apart.extend!(&both(&other, &inverted(&left)))
+    unicode.merged(apart)
+}
+
+single := (set: &Set) -> Option(int) {
+    if set.negated or set.all.len() != 1 or set.all[0].first != set.all[0].last { return None }
+    Some(set.all[0].first)
+}
+
+// A character or an escape inside of brackets.
+item := (from: &mut parser.Parser) -> Result(Set, regex.Error) {
+    at := from.at
+    if from.eat!('\\') { return escape(from, at) }
+    Some(code) := from.take!() else => return Err(from.syntax(at, "`]`", "the end of the pattern"))
+    Ok(Set([unicode.Range(code, code)], False))
+}
+
+// `[:alpha:]` and `[:^alpha:]`, or `None` where no name of that kind stands.
+posix := (from: &mut parser.Parser) -> Result(Option(List(unicode.Range)), regex.Error) {
+    not from.text.starts_with("[:", from.at) => Ok(None)
+    Some(end) := from.text.find(":]", from.at + 2) else => Ok(None)
+    mut name := from.text.slice(from.at + 2, end)
+    negated := name.starts_with("^")
+    if negated { name = name.slice(1, name.len()) }
+    for c in &name { if not c.is_letter() { return Ok(None) } }
+    Some(all) := ascii_class(&name) else => return Err(from.error(from.at, .UnknownClass(name)))
+    from.at = end + 2
+    set := Set(all, False)
+    mut out := finished(&set, &from.flags)
+    if negated { out = inverted(&out) }
+    Ok(Some(out))
+}
+
+ascii_class := (name: &str) -> Option(List(unicode.Range)) {
+    pairs := {
+        name == "alnum" => "09AZaz"
+        name == "alpha" => "AZaz"
+        name == "ascii" => "\x00\x7F"
+        name == "blank" => "\t\t  "
+        name == "cntrl" => "\x00\x1F\x7F\x7F"
+        name == "digit" => "09"
+        name == "graph" => "!~"
+        name == "lower" => "az"
+        name == "print" => " ~"
+        name == "punct" => "!/:@[`\{~"
+        name == "space" => "\t\r  "
+        name == "upper" => "AZ"
+        name == "word" => "09AZ__az"
+        name == "xdigit" => "09AFaf"
+        return None
+    }
+    mut out: List(unicode.Range) = []
+    mut i := 0
+    while i < pairs.len() {
+        out.push!(unicode.Range(int(pairs[i]), int(pairs[i + 1])))
+        i += 2
+    }
+    Some(out)
+}
+
+// Every character of a word, as UTS #18 has it.
+pub word := () -> List(unicode.Range) {
+    mut out: List(unicode.Range) = []
+    for name in ["alphabetic", "M", "Nd", "Pc", "joincontrol"] {
+        out.extend!(&named(name))
+    }
+    unicode.merged(out)
+}
+
+named := (name: str) -> List(unicode.Range) { unicode.ranges(&name).expect(name) }
+
+// `\d`, `\s` and `\w`, by their small letter.
+perl := (letter: u8, unicode_too: bool) -> List(unicode.Range) {
+    if not unicode_too {
+        name := { letter == 'd' => "digit", letter == 's' => "space", "word" }
+        return ascii_class(&name).expect("an ASCII class")
+    }
+    letter == 'd' => named("Nd")
+    letter == 's' => named("whitespace")
+    word()
+}
+
+// What follows a backslash, where a set or a character is wanted.
+pub escape := (from: &mut parser.Parser, start: int) -> Result(Set, regex.Error) {
+    Some(c) := from.peek() else =>
+        return Err(from.syntax(start, "an escape", "the end of the pattern"))
+    from.at += 1
+    if c is 'd' | 's' | 'w' { return Ok(Set(perl(c, from.flags.unicode), False)) }
+    if c is 'D' | 'S' | 'W' { return Ok(Set(perl(c + 32, from.flags.unicode), True)) }
+    if c is 'p' | 'P' { return property(from, start, c == 'P') }
+    if c.is_digit() and c != '0' { return Err(from.error(start, .Backreference)) }
+    if c == 'k' or c == 'g' { return Err(from.error(start, .Backreference)) }
+    code := {
+        c == 'n' => 10
+        c == 't' => 9
+        c == 'r' => 13
+        c == 'f' => 12
+        c == 'v' => 11
+        c == 'a' => 7
+        c == 'x' => hex(from, 2)?
+        c == 'u' => hex(from, 4)?
+        c == 'U' => hex(from, 8)?
+        if c >= 0x80 or c.is_letter() or c.is_digit() or c < ' ' {
+            from.at -= 1
+            return Err(from.syntax(start, "a known escape", "`\\{from.text.char(from.at).or("")}`"))
+        }
+        int(c)
+    }
+    Ok(Set([unicode.Range(code, code)], False))
+}
+
+// `\x41`, or `\x{1F600}` with any of `x`, `u` and `U`.
+hex := (from: &mut parser.Parser, count: int) -> Result(int, regex.Error) {
+    braced := from.eat!('\{')
+    start := from.at
+    mut out := 0
+    while braced or from.at < start + count {
+        Some(c) := from.peek() else => break
+        digit := {
+            c.is_digit() => c - '0'
+            'a' <= c and c <= 'f' => c - 'a' + 10
+            'A' <= c and c <= 'F' => c - 'A' + 10
+            break
+        }
+        out = out * 16 + digit
+        if out > 0x10FFFF { return Err(from.syntax(start, "a code point", "a larger number")) }
+        from.at += 1
+    }
+    enough := { braced => from.at > start, from.at == start + count }
+    if not enough { return Err(from.syntax(from.at, "a hex digit", from.found(from.at))) }
+    if braced and not from.eat!('\}') {
+        return Err(from.syntax(from.at, "`\}`", from.found(from.at)))
+    }
+    if 0xD800 <= out and out <= 0xDFFF {
+        return Err(from.syntax(start, "a code point", "half of a surrogate pair"))
+    }
+    Ok(out)
+}
+
+// `\pL` and `\p{Greek}`.
+property := (
+    from: &mut parser.Parser
+    start: int
+    negated: bool
+) -> Result(Set, regex.Error) {
+    mut name := ""
+    if from.eat!('\{') {
+        Some(end) := from.text.find("\}", from.at) else => return Err(
+            from.syntax(from.text.len(), "`\}`", "the end of the pattern")
+        )
+        name = from.text.slice(from.at, end)
+        from.at = end + 1
+    } else {
+        Some(_) := from.take!() else => return Err(
+            from.syntax(from.at, "the name of a property", "the end of the pattern")
+        )
+        name = from.text.slice(start + 2, from.at)
+    }
+    mut not_these := negated
+    if name.starts_with("^") {
+        name = name.slice(1, name.len())
+        not_these = not not_these
+    }
+    Some(all) := unicode.ranges(&name) else => return Err(from.error(start, .UnknownClass(name)))
+    Ok(Set(all, not_these))
+}

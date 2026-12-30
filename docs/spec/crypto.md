@@ -29,8 +29,8 @@ Keys, sealed messages, agreement and signatures. Hashes, and what is made of the
 `keys.Key(32)` is 32 secret bytes. All here that gives a secret gives one, and what takes a key takes one.
 
 - `Key.random(&sys.random)` makes one. `Key.from(&bytes)` takes bytes that `hkdf` or a random source gave, never a password as it is, and gives `None` for another length.
-- `key.bytes()` lends them, to use them somewhere or to keep them. Whoever copies them has a list as any other, which nobody wipes.
-- It writes zeros over its bytes when it is freed. In `"{key}"` stands `Key`, and `==` takes the same time however much of one is right. `hash.of` gives the same for all keys.
+- `key.reveal()` lends them, to use them somewhere or to keep them. Whoever copies them has a list as any other, which nobody wipes.
+- It writes zeros over its bytes when it is freed. In `"{key}"` stands `Key`, and `==` takes the same time however much of one is right. `hash.of` gives the same for all keys. So it is with every type here that holds a secret: a private key, a hasher or a `Scalar`.
 
 ## Sealed messages
 | | With `chacha.Nonce` | With `chacha.XNonce` |
@@ -59,7 +59,7 @@ AES alone is not offered, nor keys of 24 bytes, nonces of other lengths and shor
 ## Key agreement
 Each side has an `x25519.PrivateKey` and gives the other one its `key.public()`. `key.shared(&other)` is then the same `Key(32)` on both sides, and whoever listened cannot work them out.
 
-- **They are no key yet.** `hkdf.of(hash, shared.bytes(), &salt, &context)` makes one, with both public keys in `context`.
+- **They are no key yet.** `hkdf.of(hash, shared.reveal(), &salt, &context)` makes one, with both public keys in `context`.
 - `shared` gives `None` for a public key of low order. Such a key makes zeros of every private key, so no honest side has one.
 - **It does not say who the other side is.** Somebody in between can agree with both. A signature over the public keys tells that apart.
 
@@ -68,7 +68,7 @@ ML-KEM does what X25519 does, in one direction, and no quantum computer is known
 
 | | |
 |---|---|
-| `mlkem.DecapsulationKey768.random(&sys.random)` | the private key. `bytes()` gives the 64 bytes to keep |
+| `mlkem.DecapsulationKey768.random(&sys.random)` | the private key. `reveal()` gives the 64 bytes to keep |
 | `key.public()`, `EncapsulationKey768.from(&bytes)` | the public one. `None` when it is not one in the standard's form |
 | `public.encapsulate(&sys.random)` | an `Encapsulation`: `secret`, a `Key(32)`, and `ciphertext`, which is sent |
 | `key.decapsulate(&ciphertext)` | the same `secret`. `None` for another length |
@@ -78,7 +78,7 @@ ML-KEM does what X25519 does, in one direction, and no quantum computer is known
 - `DecapsulationKey768.from` also takes the long form of 2400 bytes that other programs keep, and looks whether its public half is one and has the hash that stands behind it.
 - The `secret` can be a key as it is. It does not say who the other side is, as with X25519.
 
-ML-KEM is young. `std.crypto.xwing` joins ML-KEM-768 and X25519, and its secret is safe as long as one of the two is: **take it when both sides are yours**. It is used in the same way, with `xwing.DecapsulationKey`, whose `bytes()` are 32, and `xwing.EncapsulationKey`. Its public key has 1216 bytes and its ciphertext 1120. It is a draft, and a later version of it could give other bytes.
+ML-KEM is young. `std.crypto.xwing` joins ML-KEM-768 and X25519, and its secret is safe as long as one of the two is: **take it when both sides are yours**. It is used in the same way, with `xwing.DecapsulationKey`, whose `reveal()` gives 32, and `xwing.EncapsulationKey`. Its public key has 1216 bytes and its ciphertext 1120. It is a draft, and a later version of it could give other bytes.
 
 ## Signatures
 `key.sign(&message)` with an `ed25519.PrivateKey` gives a `Signature`, and `public.verifies(&message, &signature)` says whether that key signed exactly this message. The same message gives the same signature, and nothing random is asked for.
@@ -94,7 +94,7 @@ These are the rules of libsodium. Signatures of an honest key hold by those of e
 `PrivateKey.from(&bytes)` takes the 32 bytes that RFC 8032 calls the private key. Some programs keep 64: these and the public key behind them.
 
 ## Keys in files
-Programs like OpenSSL keep a private key as PEM, which [`pem.parse(&text)`](x509.md#stdcryptopem) turns into blocks. `PrivateKey.from_der(&block.bytes)` reads one: PKCS #8, `BEGIN PRIVATE KEY`, and for `ecdh`, `ecdsa`, `secp256k1` and `rsa` also the older `BEGIN EC PRIVATE KEY` and `BEGIN RSA PRIVATE KEY`. It gives `None` for a key of another kind or curve, for one with a password (`BEGIN ENCRYPTED PRIVATE KEY`), for a curve that is written out and not named, for the [sizes that `rsa` does not have](rsa.md), when a public key stands in the file that is not its own, and for whatever is no such file. The text and the blocks are not wiped.
+Programs like OpenSSL keep a private key as PEM, which [`pem.parse(&text)`](x509.md#stdcryptopem) turns into blocks. `PrivateKey.from_der(&block.bytes)` reads one: PKCS #8, `BEGIN PRIVATE KEY`, and for `ecdh`, `ecdsa`, `secp256k1` and `rsa` also the older `BEGIN EC PRIVATE KEY` and `BEGIN RSA PRIVATE KEY`. It gives `None` for a key of another kind or curve, for a key with a password (`BEGIN ENCRYPTED PRIVATE KEY`), for a curve written out instead of named, and for [sizes that `rsa` does not have](rsa.md). It also gives `None` for a public key in a file that is not its own, and for a file that is no key. The text and the blocks are not wiped.
 
 `PublicKey.from_der(&block.bytes)` reads what stands in `BEGIN PUBLIC KEY`, and gives `None` in the same cases. A point of a curve has to be in its long form. Both are in `ed25519`, `ed448`, `x25519`, `x448`, `ecdsa`, `ecdh`, `secp256k1`, `rsa` and `mldsa`.
 
@@ -109,7 +109,7 @@ ML-DSA is used like Ed25519, with larger keys and signatures:
 
 - `key.sign(&message, &sys.random)` gives another signature each time. `key.sign_deterministic(&message)` asks for nothing random. Prefer the first: a fault in the computer while it signs can give the key away with the second.
 - Both, and `verifies`, take a `context` of at most 255 bytes at the end. A signature for one context is none for another, so one key can serve several uses. A longer one panics when signing, and `verifies` says no.
-- `bytes()` of a private key gives the 32 bytes to keep. `from` also takes the long form that other programs keep, and looks whether it fits itself.
+- `reveal()` of a private key gives the 32 bytes to keep. `from` also takes the long form that other programs keep, and looks whether it fits itself.
 - How long signing takes differs from message to message, since most attempts are thrown away. The standard has it that way: how many there are is as likely for every key. With `sign_deterministic` the same message takes as long each time.
 
 SLH-DSA rests on its hash alone, so it is the one to take for what has to hold for decades, such as the root of an update. Its keys are small and its signatures large. A `slhdsa.Kind` says which of the twelve it is:
@@ -128,7 +128,7 @@ SLH-DSA rests on its hash alone, so it is the one to take for what has to hold f
 - `sign`, `sign_deterministic` and `verifies` are those of ML-DSA.
 
 ## Constant time
-How long a program takes tells others about its secrets, when a branch or a place in memory depends on one. `std.crypto.constant` has what is needed instead, for those who write such code themselves.
+How long a program takes tells others about its secrets, when a branch or a place in memory depends on one. `std.crypto.constant` has what is needed instead, for those who write such code themselves. Numbers that should not even get into a condition by accident stand in a [`Secret`](secret.md).
 
 A `Choice` is a yes or no that no `if` takes. It is made by comparing, and only `reveal()` turns it into a `bool`. Whoever branches on that shows it, so it is for what is public anyway, such as whether a message was genuine.
 
@@ -148,7 +148,7 @@ A `Choice` is a yes or no that no `if` takes. It is made by comparing, and only 
 `wipe` reaches the value that it is given, and no copy. Registers, the stack, and the old memory of a list that grew keep theirs. What `std.crypto` makes of a secret in memory of its own is wiped before that is free again. The suite looks for it in all that a program has but its stack.
 
 ## Secrets and time
-What runs, and where it reads and writes, does not depend on a key, a secret or the bytes that are hashed. It does depend on how many bytes there are, on whether a message was genuine, which `open` says, and on whether bytes are a key at all. These are the exceptions, and none of them tells of the key: the matrix of ML-KEM and ML-DSA, whose seed is a part of the public key; how many attempts a signature of ML-DSA takes, and the hints and challenge in it; and which random bytes ML-DSA leaves out when it makes a key. SLH-DSA is not looked at: its secrets go nowhere but into SHA-2 and SHA-3, which are, and what else decides is in the signature. `verifies` works with what everybody knows, and is left out. The suite looks at that: it runs each function with several secrets under valgrind, compares every instruction and every address, and refuses a division on the way.
+What runs, and where it reads and writes, does not depend on a key, a secret or the bytes that are hashed. It does depend on how many bytes there are, on whether a message was genuine, which `open` says, and on whether bytes are a key at all. These are the exceptions. None of them reveals the key: the matrix of ML-KEM and ML-DSA, whose seed is part of the public key; how many attempts an ML-DSA signature takes, and the hints and challenge in it; and which random bytes ML-DSA leaves out when it makes a key. SLH-DSA is not looked at: its secrets go nowhere but into SHA-2 and SHA-3, which are, and what else decides is in the signature. `verifies` works with what everybody knows, and is left out. The suite looks at that: it runs each function with several secrets under valgrind, compares every instruction and every address, and refuses a division on the way.
 
 That holds for the functions here, on Linux, on x86-64 and ARM, for the secrets that were tried. The programs for macOS and Windows are made by the same compiler and are not looked at. **Nobody looks at your program**: a secret that it compares with `==` as a list, branches on or uses as an index shows in its time.
 

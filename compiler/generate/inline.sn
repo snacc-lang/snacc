@@ -14,6 +14,7 @@ use generate.needs
 use generate.owners
 use generate.patterns
 use generate.sites
+use generate.told
 use generate.values
 use generate.weight
 use need
@@ -51,7 +52,7 @@ pub written_out := (g: &mut generate.Generator, e: int) -> bool {
     if lends.len() == 0 and not called {
         if not short(g, e, callee) { return False }
     } else if g.record.on() {
-        g.record.see!(e, g.writing, watch.WrittenOut(callee.function))
+        g.record.see!(e, g.writing, watch.WrittenOut(callee.function, False))
     }
     all := place_arguments(g, e, &lends)
     write(g, e, callee, &all)
@@ -70,7 +71,8 @@ short := (g: &mut generate.Generator, e: int, callee: generate.Callee) -> bool {
     }
     if g.record.on() and (callee.function > 0 or open(g, e)) {
         g.record.see!(e, g.writing, why is {
-            None => watch.WrittenOut(callee.function)
+            None =>
+                watch.WrittenOut(callee.function, told.of(g, callee.function) == Some(told.Always))
             Some(reason) => watch.Called(callee.function, reason)
         })
     }
@@ -135,6 +137,11 @@ against := (
     generate.Callee(function, _, _) := callee
     // A worker cannot write out what was not looked at yet.
     function == 0 or g.requests.alone => Some(watch.Unknown)
+    if told.of(g, function) == Some(told.Always) {
+        if not is_around(g, function) { return None }
+        told.ends(g, function, g.trail.around.node)
+        return Some(watch.Around)
+    }
     unfit(g, callee) is Some(why) => Some(why)
     heft := weight.of(g, function, limit(g))
     heft >= weight.never => Some(watch.Branched)
@@ -143,10 +150,14 @@ against := (
     g.inside.len() > 0 and g.grown + heft > brings * limit(g) => Some(watch.Deep)
     None
 }
-// What makes it impossible, however short it is.
+is_around := (g: &generate.Generator, function: int) -> bool {
+    function == g.writing or g.inside.has(&function)
+}
+// What makes it impossible, however short it is, unless `@Inline(Always)` asks for it.
 pub unfit := (g: &mut generate.Generator, callee: generate.Callee) -> Option(watch.Reason) {
     generate.Callee(function, words, arguments) := callee
-    function == g.writing or g.inside.has(&function) => Some(watch.Around)
+    is_around(g, function) => Some(watch.Around)
+    told.of(g, function) == Some(told.Never) => Some(watch.Told)
     parameters := parameters_of(g, function)
     for i in parameters.from..parameters.to {
         if owners.owns(
@@ -182,7 +193,9 @@ pub parameters_of := (g: &generate.Generator, function: int) -> tree.Span {
 pub Place := Stands(int) | Lends(int)
 pub argument := (g: &mut generate.Generator, value: int) -> Place {
     want := g.real!(g.c.wanted_at(value))
-    if owners.is_whole(g, value)
+    owns := owners.owns(g, want)
+    if not owns
+            and owners.is_whole(g, value)
             and g.c.fact(value) is check.IsLocal(id)
             and not g.c.local(frame.last_of(g, id)).changes {
         at := frame.find_spot(g, value)
@@ -192,6 +205,7 @@ pub argument := (g: &mut generate.Generator, value: int) -> Place {
     values.emit_value(g, value)
     slot := kept(g, want)
     if number { _ = g.numbers.push!(slot) }
+    if owns { owners.own(g, slot, want, True) }
     Stands(slot)
 }
 // Works the arguments of a call out as they are written, and gives their places in the order of the
@@ -232,7 +246,12 @@ place_arguments := (
     out
 }
 pub receiver := (g: &mut generate.Generator, at: generate.At, takes: bool) -> int {
-    if takes { frame.load(g, at.spot, at.type), return kept(g, at.type) }
+    if takes {
+        owners.take(g, at)
+        slot := kept(g, at.type)
+        owners.own(g, slot, at.type, True)
+        return slot
+    }
     at.spot is generate.Via(slot, more) and more == 0 => slot
     slot := frame.room(g, 1)
     frame.address(g, at.spot)
@@ -291,6 +310,26 @@ bind := (g: &mut generate.Generator, function: int, places: &List(Place)) {
     }
 }
 
+// The body drops what it is given, like a function. What was worked out for the call besides that
+// stays until the line around it is done. Gives where that begins which the body owns.
+hand_over := (
+    g: &mut generate.Generator
+    callee: generate.Callee
+    places: &List(Place)
+) -> int {
+    mark := g.owned.len()
+    parameters := parameters_of(g, callee.function)
+    for i in 0..parameters.len() {
+        Stands(slot) := places[i] else => continue
+        type := g.c.types.replace!(
+            g.c.local(g.c.types.at(parameters, i)).type
+            callee.names
+            callee.arguments
+        )
+        if owners.owns(g, type) { owners.disown(g, slot), owners.own(g, slot, type, True) }
+    }
+    mark
+}
 // Writes the body out, with where each of its values stands.
 pub write := (
     g: &mut generate.Generator
@@ -302,6 +341,7 @@ pub write := (
     owner := lent.around(g, callee.function)
     lends := g.lent.len()
     bind(g, callee.function, places)
+    mark := hand_over(g, callee, places)
     before := enter(g, e, callee)
     // What has no name belongs to the function that it is written in.
     if owner is Some(around) and g.trail.around.function == 0 {
@@ -310,12 +350,10 @@ pub write := (
     end := g.label!()
     start := g.depth
     g.given = result(g, callee)
-    g.way = exits.Way(exits.At(end, start), g.owned.len(), g.pushed.len(), again)
-    if g.kind(callee.function) is tree.Function(_, _, body) { lines.block(g, body, g.owned.len()) }
-    if g.way.taken {
-        exits.put(g, end)
-        patterns.settle(g, start, g.given)
-    }
+    g.way = exits.Way(exits.At(end, start), mark, g.pushed.len(), again)
+    if g.kind(callee.function) is tree.Function(_, _, body) { lines.block(g, body, mark) }
+    if g.way.taken { exits.put(g, end) }
+    patterns.settle(g, start, g.given)
     back(g, before)
     g.lent.truncate!(lends)
 }
@@ -330,7 +368,7 @@ pub again := (g: &mut generate.Generator, at: generate.At, name: int) -> bool {
     why := against(g, callee, alone)
     if g.record.on() {
         g.record.see!(g.trail.around.node, g.writing, why is {
-            None => watch.WrittenOut(callee.function)
+            None => watch.WrittenOut(callee.function, False)
             Some(reason) => watch.Called(callee.function, reason)
         })
     }
@@ -350,7 +388,7 @@ looks := (g: &mut generate.Generator, e: int) -> bool {
         not fits.turns(&g.c, g.c.types.bare(have), want)
     }
     callee := calls.target(g, e)
-    not inlinable(g, callee) or lent.is_passed(g, e) => False
+    not inlinable(g, callee) or unfit(g, callee) is Some(_) or lent.is_passed(g, e) => False
     line := only(g, callee.function)
     // Whoever looks there has no way out of the function.
     line < 0 or lent.leaves(g, callee.function) => False

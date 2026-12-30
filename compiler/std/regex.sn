@@ -1,0 +1,432 @@
+use std.lists
+use std.numbers
+use std.regex.captures
+use std.regex.parser
+use std.regex.plan
+use std.regex.scan
+use std.regex.template
+use std.regex.window
+use std.strings
+
+// Regular expressions with the syntax of RE2 and of the Rust crate `regex`, in time that grows
+// with the text and no faster.
+
+// What a pattern means, besides what it says itself with `(?imsxuU)`.
+pub Flags := (
+    // Letters match in each of their cases.
+    caseless: bool = False
+    // `^` and `$` also hold around line ends.
+    multiline: bool = False
+    // `.` also matches a line end.
+    dotall: bool = False
+    // `x*` takes as few as it can, and `x*?` as many.
+    ungreedy: bool = False
+    // Blanks and comments from `#` on mean nothing.
+    verbose: bool = False
+    // `\d`, `\s`, `\w`, `\b` and the cases know all of Unicode, not only ASCII.
+    unicode: bool = True
+    // For a search through lines: nothing matches a line end, and `^` and `$` hold at each.
+    linewise: bool = False
+)
+
+// What is wrong with a pattern.
+pub Fault :=
+    Syntax(expected: str, found: str) |
+    Backreference |
+    Lookaround |
+    Unsupported(what: str) |
+    UnknownClass(name: str) |
+    Reversed |
+    Nested |
+    LineEnd |
+    Twice(name: str) |
+    TooDeep(most: int) |
+    TooLarge(what: str, most: int)
+
+Fault {
+    pub str := (&self) -> str {
+        self is {
+            Syntax(expected, found) => "expected {expected}, found {found}"
+            Backreference => "backreferences are not supported: no search for one is linear"
+            Lookaround => "lookahead and lookbehind are not supported"
+            Unsupported(what) => "{what} is not supported"
+            UnknownClass(name) => "unknown class `{name}`"
+            Reversed => "the range ends before it begins"
+            Nested => "a repeat cannot follow a repeat: put the first in a group"
+            LineEnd => "a search through lines cannot match a line end"
+            Twice(name) => "there is a group named `{name}` already"
+            TooDeep(most) => "more than {most} groups stand in each other"
+            TooLarge(what, most) => "{what} may be at most {most}"
+        }
+    }
+}
+
+// A fault and the place of the pattern where it is: the byte, and the line and the character in
+// it, both from 1.
+pub Error := (fault: Fault, at: int, line: int, column: int, pattern: str)
+
+Error {
+    // The error for a fault at this byte of the pattern.
+    pub new := (pattern: &str, at: int, fault: Fault) -> Error {
+        before := pattern.slice(0, at)
+        line := before.count("\n") + 1
+        begin := before.find_last("\n") is { Some(end) => end + 1, None => 0 }
+        column := before.slice(begin, before.len()).count_chars() + 1
+        Error(fault, at, line, column, pattern.copy())
+    }
+
+    // The fault, and the line of the pattern with a mark under the place.
+    pub str := (&self) -> str {
+        shown := self.pattern.split("\n")[self.line - 1].copy()
+        mark := " ".repeat(self.column - 1)
+        "line {self.line}, column {self.column}: {self.fault}\n  {shown}\n  {mark}^"
+    }
+}
+
+// Where a match stands, up to but not including `end`.
+pub Match := (start: int, end: int)
+
+Match {
+    // How many bytes the match has.
+    pub len := (&self) -> int { self.end - self.start }
+}
+
+// A pattern that is ready to search with. One of a value of a file is worked out while the
+// program is built.
+pub Regex := priv (plan: plan.Plan, names: List(str))
+
+// The pattern, ready. Panics where it is wrong, so a value of a file refuses the program then.
+// `parse` is for a pattern that is only known when the program runs.
+pub new := (pattern: &str, flags: Flags = Flags()) -> Regex {
+    built(pattern, flags, &scan.built()) is { Ok(out) => out, Err(why) => wrong(&why) }
+}
+wrong := (why: &Error) -> Never { panic("wrong pattern: {why}") }
+
+// The pattern, ready, or what is wrong with it.
+pub parse := (pattern: &str, flags: Flags = Flags()) -> Result(Regex, Error) {
+    built(pattern, flags, &scan.running())
+}
+built := (pattern: &str, flags: Flags, budget: &scan.Budget) -> Result(Regex, Error) {
+    (node, names) := parser.parse(pattern, flags)?
+    plan.prepare(&node, names.len() > 1, budget) is {
+        Ok(ready) => Ok(Regex(ready, names))
+        Err(why) => Err(Error.new(pattern, 0, why))
+    }
+}
+
+// The pattern that matches the text as it is.
+pub escape := (text: &str) -> str {
+    mut out: List(u8) = []
+    for c in text {
+        if c.is_in("\\.+*?()|[]\{\}^$#&-~") or c.is_space() { out.push!('\\') }
+        // A blank stays one in a pattern with the flag `x`.
+        if c.is_space() and c != ' ' {
+            out.push_str!({ c == '\n' => "n", c == '\t' => "t", "r" })
+        } else {
+            out.push!(c)
+        }
+    }
+    str.from(&out)
+}
+
+bound := (from: int, len: int) {
+    if from < 0 or from > len { outside(from, len) }
+}
+outside := (from: int, len: int) -> Never { panic("index {from} out of bounds: 0 to {len}") }
+
+Regex {
+    // How many groups there are, the whole match as the first.
+    pub groups := (&self) -> int { self.names.len() }
+
+    // The number of the group with this name.
+    pub group := (&self, name: &str) -> Option(int) {
+        name.len() == 0 => None
+        self.names.find((one) { one == name })
+    }
+
+    // Keeps what searches make, for many of them one after the other.
+    pub searcher := (&self) -> Searcher { Searcher(self, plan.state()) }
+
+    // Whether there is a match in `from..to`.
+    pub is_match(T: window.Text) := (&self, text: &T, from: int = 0, to: int = int.max()) -> bool {
+        mut search := self.searcher()
+        search.is_match!(text, from, to)
+    }
+
+    // The first match that begins at `from` or later and ends by `to`. Anchors and boundaries
+    // see the whole text.
+    pub find(T: window.Text) := (
+        &self
+        text: &T
+        from: int = 0
+        to: int = int.max()
+    ) -> Option(Match) {
+        mut search := self.searcher()
+        search.find!(text, from, to)
+    }
+
+    // All matches, none of them in another.
+    pub find_all(T: window.Text) := (
+        &self
+        text: &T
+        from: int = 0
+        to: int = int.max()
+    ) -> Matches(T) {
+        view := text.window()
+        bound(from, view.bytes().len())
+        end := numbers.min(to, view.bytes().len())
+        Matches(self, text, view, plan.state(), plan.walk(from), end)
+    }
+
+    // How many matches there are, which is faster than going through them.
+    pub count(T: window.Text) := (&self, text: &T, from: int = 0, to: int = int.max()) -> int {
+        view := text.window()
+        src := view.bytes()
+        bound(from, src.len())
+        end := numbers.min(to, src.len())
+        mut state := plan.state()
+        mut walk := plan.walk(from)
+        mut out := 0
+        while walk.next!(&self.plan, &mut state, src, end, False) is Some(_) { out += 1 }
+        out
+    }
+
+    // The first match and what each group of it matched.
+    pub captures(T: window.Text) := (
+        &self
+        text: &T
+        from: int = 0
+        to: int = int.max()
+    ) -> Option(Captures(T)) {
+        found := self.find(text, from, to)?
+        view := text.window()
+        mut memory := captures.room()
+        places := slots(self, &mut memory, view.bytes(), &found)
+        Some(Captures(self, text, places))
+    }
+
+    // The same for all matches.
+    pub captures_all(T: window.Text) := (
+        &self
+        text: &T
+        from: int = 0
+        to: int = int.max()
+    ) -> CaptureMatches(T) {
+        CaptureMatches(self.find_all(text, from, to), captures.room())
+    }
+
+    // The text between the matches, one piece more than there are of them.
+    pub split(T: window.Text) := (&self, text: &T) -> List(str) {
+        view := text.window()
+        mut out: List(str) = []
+        mut from := 0
+        mut all := self.find_all(text)
+        while all.next!() is Some(found) {
+            out.push!(piece(view.bytes(), from, found.start))
+            from = found.end
+        }
+        out.push!(piece(view.bytes(), from, view.bytes().len()))
+        out
+    }
+
+    // The text with the first `limit` matches replaced, all by default. In `with`, `$1`, `$name`
+    // and `${name}` stand for groups, and `$$` for a `$`.
+    pub replace(T: window.Text) := (
+        &self
+        text: &T
+        with: &str
+        limit: int = int.max()
+    ) -> str {
+        view := text.window()
+        src := view.bytes()
+        pieces := template.parse(with, &self.names)
+        mut grouped := False
+        for one in &pieces { if one is Group(number) and number > 0 { grouped = True } }
+        mut out: List(u8) = []
+        mut from := 0
+        mut all := self.find_all(text)
+        mut memory := captures.room()
+        mut done := 0
+        while done < limit and all.next!() is Some(found) {
+            out.extend_slice!(src, from, found.start)
+            places := {
+                grouped => slots(self, &mut memory, src, &found)
+                [found.start, found.end]
+            }
+            for one in &pieces {
+                one is {
+                    Words(words) => out.push_str!(words)
+                    Group(number) => {
+                        start := places[number * 2]
+                        if start >= 0 { out.extend_slice!(src, start, places[number * 2 + 1]) }
+                    }
+                }
+            }
+            from = found.end
+            done += 1
+        }
+        out.extend_slice!(src, from, src.len())
+        str.from(&out)
+    }
+
+    // The text with the first `limit` matches replaced by what `with` gives for each.
+    pub replace_by(T: window.Text) := (
+        &self
+        text: &T
+        with: (&Captures(T)) -> str
+        limit: int = int.max()
+    ) -> str {
+        view := text.window()
+        src := view.bytes()
+        mut out: List(u8) = []
+        mut from := 0
+        mut all := self.captures_all(text)
+        mut done := 0
+        while done < limit and all.next!() is Some(found) {
+            whole := found.span(0).expect("the whole match")
+            out.extend_slice!(src, from, whole.start)
+            out.push_str!(&with(&found))
+            from = whole.end
+            done += 1
+        }
+        out.extend_slice!(src, from, src.len())
+        str.from(&out)
+    }
+}
+
+piece := (src: &List(u8), from: int, to: int) -> str {
+    mut out: List(u8) = []
+    out.extend_slice!(src, from, to)
+    str.from(&out)
+}
+
+slots := (
+    regex: &Regex
+    memory: &mut captures.Room
+    src: &List(u8)
+    found: &Match
+) -> List(int) {
+    captures.slots(
+        &regex.plan.forward.auto
+        memory
+        src
+        found.start
+        found.end
+        regex.names.len()
+    )
+}
+
+// What searches keep from one to the next: the states that were made for a pattern with too many
+// to make them all before.
+pub Searcher := (regex: &Regex, state: plan.State)
+
+Searcher {
+    // As `Regex.is_match`.
+    pub is_match!(T: window.Text) := (
+        &mut self
+        text: &T
+        from: int = 0
+        to: int = int.max()
+    ) -> bool {
+        view := text.window()
+        src := view.bytes()
+        bound(from, src.len())
+        end := numbers.min(to, src.len())
+        from > end => False
+        // Where an empty match can fall into a character, it takes the longer way.
+        if self.regex.plan.empty {
+            mut walk := plan.walk(from)
+            return walk.next!(&self.regex.plan, &mut self.state, src, end, False) is Some(_)
+        }
+        plan.search(&self.regex.plan, &mut self.state, src, from, end, False, True).at >= 0
+    }
+
+    // As `Regex.find`.
+    pub find!(T: window.Text) := (
+        &mut self
+        text: &T
+        from: int = 0
+        to: int = int.max()
+    ) -> Option(Match) {
+        view := text.window()
+        src := view.bytes()
+        bound(from, src.len())
+        end := numbers.min(to, src.len())
+        from > end => None
+        mut walk := plan.walk(from)
+        hit := walk.next!(&self.regex.plan, &mut self.state, src, end, True)?
+        Some(Match(hit.start, hit.at))
+    }
+
+    // As `Regex.captures`.
+    pub captures!(T: window.Text) := (
+        &mut self
+        text: &T
+        from: int = 0
+        to: int = int.max()
+    ) -> Option(Captures(T)) {
+        found := self.find!(text, from, to)?
+        view := text.window()
+        places := slots(self.regex, &mut self.state.memory, view.bytes(), &found)
+        Some(Captures(self.regex, text, places))
+    }
+}
+
+// The matches of one text, one after the other.
+pub Matches(T: window.Text) := (
+    regex: &Regex
+    text: &T
+    view: window.Window
+    state: plan.State
+    walk: plan.Walk
+    to: int
+)
+
+Matches(T: window.Text) {
+    // The next match.
+    pub next! := (&mut self) -> Option(Match) {
+        hit := self.walk.next!(
+            &self.regex.plan
+            &mut self.state
+            self.view.bytes()
+            self.to
+            True
+        )?
+        Some(Match(hit.start, hit.at))
+    }
+}
+
+// The matches of one text with their groups.
+pub CaptureMatches(T: window.Text) := (all: Matches(T), memory: captures.Room)
+
+CaptureMatches(T: window.Text) {
+    // The next match and its groups.
+    pub next! := (&mut self) -> Option(Captures(T)) {
+        found := self.all.next!()?
+        places := slots(self.all.regex, &mut self.memory, self.all.view.bytes(), &found)
+        Some(Captures(self.all.regex, self.all.text, places))
+    }
+}
+
+// What the groups of one match matched.
+pub Captures(T: window.Text) := (regex: &Regex, text: &T, places: List(int))
+
+Captures(T: window.Text) {
+    // Where the group with this number stands, `None` for one that took no part. 0 is the whole.
+    pub span := (&self, number: int) -> Option(Match) {
+        number < 0 or number >= self.regex.names.len() => None
+        start := self.places[number * 2]
+        start < 0 => None
+        Some(Match(start, self.places[number * 2 + 1]))
+    }
+
+    // What the group with this number matched.
+    pub get := (&self, number: int) -> Option(str) {
+        found := self.span(number)?
+        view := self.text.window()
+        Some(piece(view.bytes(), found.start, found.end))
+    }
+
+    // What the group with this name matched.
+    pub named := (&self, name: &str) -> Option(str) { self.get(self.regex.group(name)?) }
+}

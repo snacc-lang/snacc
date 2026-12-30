@@ -1,0 +1,414 @@
+pub(std.http)
+
+use std.http.headers
+use std.lists
+use std.numbers
+use std.strings
+
+// HTTP/1.1 as bytes, RFC 9112. Where the RFC lets a reader repair something, this one refuses:
+// two readers that repair in different ways see different messages.
+
+pub Fault := Syntax | Framing | TooLarge | Version | Coding {
+    // What a server answers.
+    pub status := (&self) -> int {
+        self is { Syntax | Framing => 400, TooLarge => 431, Version => 505, Coding => 501 }
+    }
+    pub str := (&self) -> str {
+        self is {
+            Syntax => "this is no HTTP"
+            Framing => "it is not clear where the message ends"
+            TooLarge => "the headers are too large"
+            Version => "the version is not supported"
+            Coding => "the transfer coding is not supported"
+        }
+    }
+}
+// What came and was not read yet.
+pub Held := (bytes: List(u8), at: int, seen: int) {
+    pub new := () -> Held { Held([], 0, 0) }
+    pub len := (&self) -> int { self.bytes.len() - self.at }
+    pub push! := (&mut self, bytes: &List(u8)) {
+        if self.at > 0 {
+            self.bytes = self.bytes.slice(self.at, self.bytes.len())
+            self.at = 0
+        }
+        self.bytes.extend!(bytes)
+    }
+    pub take! := (&mut self, count: int) -> List(u8) {
+        self.at += count
+        self.seen = 0
+        self.bytes.slice(self.at - count, self.at)
+    }
+    // A line without its end, or None when more has to come first.
+    line! := (&mut self, most: int) -> Result(Option(str), Fault) {
+        while self.seen < self.len() {
+            c := self.bytes[self.at + self.seen]
+            c == '\n' => return Err(Syntax)
+            if c == '\r' {
+                if self.seen + 1 == self.len() { return Ok(None) }
+                if self.bytes[self.at + self.seen + 1] != '\n' { return Err(Syntax) }
+                count := self.seen
+                out := str.from(&self.take!(count))
+                _ = self.take!(2)
+                return Ok(Some(out))
+            }
+            if self.seen == most { return Err(TooLarge) }
+            self.seen += 1
+        }
+        Ok(None)
+    }
+}
+// The first line and the headers of a message, line by line as they come.
+pub Lines := (first: Option(str), all: headers.Headers, left: int, count: int) {
+    pub new := (most: int, count: int) -> Lines { Lines(None, headers.Headers.new(), most, count) }
+    // True: the empty line was there.
+    pub take! := (&mut self, held: &mut Held) -> Result(bool, Fault) {
+        while held.line!(self.left)? is Some(line) {
+            self.left -= line.len() + 2
+            if self.left < 0 { return Err(TooLarge) }
+            if self.first is None {
+                // Some old clients send an empty line behind a body, 2.2.
+                if line.len() > 0 { self.first = Some(line) }
+                continue
+            }
+            if line.len() == 0 { return Ok(True) }
+            if self.all.len() == self.count { return Err(TooLarge) }
+            colon := line.find(":").ok_or(Syntax)?
+            value := headers.trim(&line.slice(colon + 1, line.len()))
+            if not self.all.push!(&line.slice(0, colon), &value) { return Err(Syntax) }
+        }
+        Ok(False)
+    }
+}
+// Whether the message is of HTTP/1.1, and not of 1.0.
+version := (text: &str) -> Result(bool, Fault) {
+    text is {
+        "HTTP/1.1" => Ok(True)
+        "HTTP/1.0" => Ok(False)
+        _ and text.starts_with("HTTP/") => Err(Version)
+        _ => Err(Syntax)
+    }
+}
+pub Request := (method: str, target: str, is_new: bool, headers: headers.Headers) {
+    pub read := (lines: &Lines) -> Result(Request, Fault) {
+        parts := lines.first.copy().ok_or(Syntax)?.split(" ")
+        parts.len() != 3 or not headers.is_token(&parts[0]) => Err(Syntax)
+        for c in parts[1].bytes() { if c <= ' ' or c >= 0x7F { return Err(Syntax) } }
+        parts[1].len() == 0 => Err(Syntax)
+        is_new := version(&parts[2])?
+        hosts := lines.all.list("host").len()
+        // 3.2: exactly one, which only 1.0 may leave out.
+        hosts > 1 or (hosts == 0 and is_new) => Err(Syntax)
+        Ok(Request(parts[0].copy(), parts[1].copy(), is_new, lines.all.copy()))
+    }
+    pub body := (&self) -> Result(Body, Fault) {
+        Ok(framed(&self.headers, self.is_new)?.or(Body.new(Rest(0))))
+    }
+    pub is_kept := (&self) -> bool { stays(&self.headers, self.is_new) }
+}
+pub Response := (status: int, is_new: bool, headers: headers.Headers) {
+    pub read := (lines: &Lines) -> Result(Response, Fault) {
+        line := lines.first.copy().ok_or(Syntax)?
+        parts := line.split(" ")
+        parts.len() < 2 or parts[1].len() != 3 => Err(Syntax)
+        is_new := version(&parts[0])?
+        status := amount(&parts[1]).ok_or(Syntax)?
+        status < 100 => Err(Syntax)
+        Ok(Response(status, is_new, lines.all.copy()))
+    }
+    // `asks`: the method of the request, RFC 9112, 6.3.
+    pub body := (&self, asks: &str) -> Result(Body, Fault) {
+        found := framed(&self.headers, self.is_new)?
+        asks == "HEAD" or self.status < 200 or self.status is 204 | 304 => Ok(Body.new(Rest(0)))
+        Ok(found.or(Body.new(Open)))
+    }
+    pub is_kept := (&self) -> bool { stays(&self.headers, self.is_new) }
+}
+stays := (all: &headers.Headers, is_new: bool) -> bool {
+    mut out := is_new
+    for line in all.list("connection") {
+        for one in line.split(",") {
+            headers.trim(&one).lower() is {
+                "close" => return False
+                "keep-alive" => out = True
+                _ => { }
+            }
+        }
+    }
+    out
+}
+// Digits and nothing else: no sign, no blank, and nothing that could overflow.
+amount := (text: &str, base: int = 10) -> Option(int) {
+    text.len() == 0 or text.len() > 15 => None
+    text.bytes().any((c) { not (c.is_letter() or c.is_digit()) }) => None
+    numbers.parse(text, base)
+}
+// How long the body is, when the headers say so.
+framed := (all: &headers.Headers, is_new: bool) -> Result(Option(Body), Fault) {
+    codings := all.list("transfer-encoding")
+    sizes := all.list("content-length")
+    // Both together, or one of them twice, is how a second message is hidden in the first.
+    codings.len() + sizes.len() > 1 => Err(Framing)
+    if codings.len() == 1 {
+        if not is_new { return Err(Framing) }
+        if codings[0].lower() != "chunked" { return Err(Coding) }
+        return Ok(Some(Body.new(Size)))
+    }
+    sizes.len() == 0 => Ok(None)
+    Ok(Some(Body.new(Rest(amount(&sizes[0]).ok_or(Framing)?))))
+}
+
+// Where a body is: in the line with the size of a chunk, inside of one, at its end, in what
+// stands behind the last one, in one with a known end, or in one that ends with the stream. After
+// `Broken` nobody knows where the next message begins.
+Place := Size | Chunk(int) | Tail | Trailers | Rest(int) | Open | Done | Broken(Fault)
+pub Piece := Data(List(u8)) | More | End
+pub Body := (place: Place, lines: Lines) {
+    new := (place: Place) -> Body { Body(place, Lines.new(limit, 100)) }
+    // How much is left, when that is known.
+    pub left := (&self) -> Option(int) {
+        self.place is { Rest(count) => Some(count), Done => Some(0), _ => None }
+    }
+    pub is_open := (&self) -> bool { self.place is Open }
+    // What stood behind the last chunk, once all was read.
+    pub trailers := (&self) -> headers.Headers { self.lines.all.copy() }
+    // At most `most` bytes. `More`: the stream has to give something first.
+    pub next! := (&mut self, held: &mut Held, most: int) -> Result(Piece, Fault) {
+        out := self.step!(held, most)
+        if &out is Err(why) { self.place = Broken(why) }
+        out
+    }
+    step! := (&mut self, held: &mut Held, most: int) -> Result(Piece, Fault) {
+        while {
+            &mut self.place is {
+                Done | Rest(0) => {
+                    self.place = Done
+                    return Ok(End)
+                }
+                Broken(why) => return Err(why.copy())
+                Chunk(0) => self.place = Tail
+                Open => {
+                    if held.len() == 0 { return Ok(More) }
+                    return Ok(Data(held.take!(numbers.min(most, held.len()))))
+                }
+                Rest(left) | Chunk(left) => {
+                    count := numbers.min(numbers.min(most, held.len()), left)
+                    if count == 0 { return Ok(More) }
+                    left -= count
+                    return Ok(Data(held.take!(count)))
+                }
+                Tail => {
+                    if held.len() < 2 { return Ok(More) }
+                    if held.take!(2) != "\r\n".bytes() { return Err(Framing) }
+                    self.place = Size
+                }
+                Size => {
+                    Some(line) := held.line!(longest)? else => return Ok(More)
+                    size := chunk(&line).ok_or(Framing)?
+                    self.place = {
+                        size > 0 => Chunk(size)
+                        Trailers
+                    }
+                }
+                Trailers => {
+                    // There is no first line here.
+                    self.lines.first = Some("")
+                    if not self.lines.take!(&mut held)? { return Ok(More) }
+                    self.place = Done
+                }
+            }
+        }
+    }
+}
+// How large all trailers can be.
+limit := 8192
+// The line of a chunk, with what may stand behind its size.
+longest := 256
+chunk := (line: &str) -> Option(int) {
+    size := line.split(";")[0]
+    // Blanks may stand in front of the `;`, 7.1.1.
+    digits := { size.len() < line.len() => headers.trim(&size), size }
+    not headers.is_value(&headers.trim(line)) => None
+    amount(&digits, 16)
+}
+// The head of a message. `first` is the line without its end.
+pub head := (first: &str, all: &headers.Headers) -> List(u8) {
+    mut out := first.bytes()
+    out.extend!(&"\r\n".bytes())
+    for (name, value) in all.pairs() { out.extend!(&"{name}: {value}\r\n".bytes()) }
+    out.extend!(&"\r\n".bytes())
+    out
+}
+// One chunk of a body. An empty one ends it.
+pub chunked := (bytes: &List(u8)) -> List(u8) {
+    mut out := "{numbers.print(bytes.len(), 16)}\r\n".bytes()
+    out.extend!(bytes)
+    out.extend!(&"\r\n".bytes())
+    out
+}
+
+// Everything in a message that comes in pieces of `step` bytes: the first line, and the body.
+Whole := (request: Request, body: List(u8), trailers: headers.Headers, left: int)
+taken := (text: &str, step: int) -> Result(Option(Whole), Fault) {
+    mut held := Held.new()
+    mut lines := Lines.new(1000, 10)
+    mut rest := text.bytes()
+    more := (all: &mut List(u8), to: &mut Held) -> bool {
+        count := numbers.min(step, all.len())
+        to.push!(&all.slice(0, count))
+        all = all.slice(count, all.len())
+        count > 0
+    }
+    while not lines.take!(&mut held)? { if not more(&mut rest, &mut held) { return Ok(None) } }
+    request := Request.read(&lines)?
+    mut body := request.body()?
+    mut out: List(u8) = []
+    while {
+        body.next!(&mut held, 7)? is {
+            Data(bytes) => out.extend!(&bytes)
+            More => if not more(&mut rest, &mut held) { return Ok(None) }
+            End => return Ok(Some(Whole(request, out, body.trailers(), held.len() + rest.len())))
+        }
+    }
+}
+test "a request, cut at every byte" {
+    plain :=
+        "POST /a?b HTTP/1.1\r\nHost: x\r\nContent-Length: 11\r\nx:\t a b \r\n\r\nhello worldGET"
+    pieces :=
+        "\r\nPOST /a?b HTTP/1.1\r\nhost:x\r\nTransfer-Encoding: Chunked\r\nX: a b\r\n\r\n5\r\nhello\r\n06 ;a=\"b\"\r\n world\r\n0\r\nSum: 1\r\n\r\nGET"
+    for text in [plain, pieces] {
+        for step in 1..text.len() + 1 {
+            Some(it) := taken(&text, step)? else => panic("nothing with {step}")
+            right := it.request.method == "POST"
+                and it.request.target == "/a?b"
+                and it.request.headers.get("x") == Some("a b")
+                and it.request.is_kept()
+                and str.from(&it.body) == "hello world"
+                and it.left == 3
+            if not right { panic("in pieces of {step}") }
+        }
+        // Whatever is cut off, nobody takes the rest for all of it.
+        for end in 0..text.len() - 3 {
+            if taken(&text.slice(0, end), 9)? is Some(_) { panic(end.str()) }
+        }
+        // Whatever is changed, there is an answer.
+        for i in 0..text.len() {
+            for c in ['\n', '\r', ' ', ':', '0', '\xFF', ';'] {
+                mut other := text.bytes()
+                other[i] = c
+                _ = taken(&str.from(&other), 1000)
+            }
+        }
+    }
+    taken(&pieces, 5)? is Some(it) and it.trailers.get("sum") == Some("1")
+}
+test "what could hide a second request" {
+    // Known from RFC 9112, 11.2, and from what servers had to repair.
+    refuses := (more: &str, body: &str, why: Fault) -> bool {
+        text := "POST / HTTP/1.1\r\nhost: x\r\n{more}\r\n\r\n{body}\r\n\r\n"
+        taken(&text, 1000) is {
+            Err(found) => found == why
+            Ok(_) => False
+        }
+    }
+    refuses("content-length: 3\r\ntransfer-encoding: chunked", "0", Framing)
+    refuses("content-length: 3\r\ncontent-length: 3", "abc", Framing)
+    refuses("content-length: 3, 3", "abc", Framing)
+    for size in ["+3", "-3", "0x3", "3 3", "", "3_0", "9999999999999999999", "3a"] {
+        if not refuses("content-length: {size}", "abc", Framing) { panic(size) }
+    }
+    refuses("transfer-encoding: chunked\r\ntransfer-encoding: chunked", "0", Framing)
+    for coding in [
+        "gzip, chunked"
+        "chunked, identity"
+        "identity"
+        "xchunked"
+        "\"chunked\""
+        ""
+    ] {
+        if not refuses("transfer-encoding: {coding}", "0", Coding) { panic(coding) }
+    }
+    refuses("transfer-encoding\x0B: chunked", "0", Syntax)
+    refuses("transfer-encoding : chunked", "0", Syntax)
+    refuses(" transfer-encoding: chunked", "0", Syntax)
+    refuses("a: b\r\n folded: c", "", Syntax)
+    refuses("a: b\ntransfer-encoding: chunked", "0", Syntax)
+    refuses("a: b\rc", "", Syntax)
+    refuses("a: \x00", "", Syntax)
+    refuses("host: y", "", Syntax)
+    refuses("no colon", "", Syntax)
+    refuses(": nothing", "", Syntax)
+    chunked := "transfer-encoding: chunked"
+    for size in ["", "-1", "+1", "0x1", "1 1", "g", "1_0", " 1", "1 ", "FFFFFFFFFFFFFFFFF"] {
+        if not refuses(chunked, "{size}\r\na\r\n0", Framing) { panic(size) }
+    }
+    refuses(chunked, "1;\na\r\n0", Syntax) and refuses(chunked, "1;\x00\r\na\r\n0", Framing)
+    // More in it than it said, and an end that is none.
+    refuses(chunked, "1\r\nab\r\n0", Framing) and refuses(chunked, "1\r\na\n\n0", Framing)
+    refuses(chunked, "0\r\na b: c", Syntax)
+    taken("POST / HTTP/1.0\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n", 1000) is Err(Framing)
+}
+test "first lines and limits" {
+    fault := (text: &str) -> Option(Fault) {
+        taken(text, 1000) is { Err(why) => Some(why), Ok(_) => None }
+    }
+    end := "\r\nhost: x\r\n\r\n"
+    fault("GET / HTTP/1.1{end}") is None and fault("GET * HTTP/1.0\r\n\r\n") is None
+    for line in [
+        "GET /"
+        "GET  / HTTP/1.1"
+        " GET / HTTP/1.1"
+        "GET / HTTP/1.1 "
+        "G\tT / HTTP/1.1"
+        "GET /\x7F HTTP/1.1"
+        "GET /é HTTP/1.1"
+        "GET / http/1.1"
+        "(/ / HTTP/1.1"
+    ] {
+        if fault("{line}{end}") != Some(Syntax) { panic(line) }
+    }
+    fault("GET / HTTP/2.0{end}") == Some(Version)
+        and fault("GET / HTTP/1.1\r\n\r\n") == Some(Syntax)
+    fault("GET /{"a".repeat(1000)} HTTP/1.1{end}") == Some(TooLarge)
+    fault("GET / HTTP/1.1\r\nhost: x\r\n{"a: b\r\n".repeat(10)}\r\n") == Some(TooLarge)
+    fault("\r\n".repeat(600)) == Some(TooLarge)
+}
+test "answers" {
+    read := (text: &str) -> Result(Response, Fault) {
+        mut held := Held.new()
+        held.push!(&text.bytes())
+        mut lines := Lines.new(1000, 10)
+        not lines.take!(&mut held)? => Err(Syntax)
+        Response.read(&lines)
+    }
+    size := "content-length: 5\r\n\r\n"
+    left := (text: &str, asks: &str) -> Option(int) { read(text).ok()?.body(asks).ok()?.left() }
+    left("HTTP/1.1 200 All is well\r\n{size}", "GET") == Some(5)
+    // These have none, whatever they say.
+    left("HTTP/1.1 200 OK\r\n{size}", "HEAD") == Some(0)
+    left("HTTP/1.1 304\r\n{size}", "GET") == Some(0)
+        and left("HTTP/1.1 204 \r\n\r\n", "GET") == Some(0)
+    read("HTTP/1.1 200 OK\r\n\r\n")?.body("GET")?.is_open()
+    read("HTTP/1.1 200 OK\r\n\r\n")?.is_kept() and not read("HTTP/1.0 200 OK\r\n\r\n")?.is_kept()
+    not read("HTTP/1.1 200 OK\r\nconnection: a, Close\r\n\r\n")?.is_kept()
+    read("HTTP/1.0 200 OK\r\nconnection: Keep-Alive\r\n\r\n")?.is_kept()
+    read("HTTP/1.1 200 OK\r\ncontent-length: 1\r\ntransfer-encoding: chunked\r\n\r\n")?.body(
+        "GET"
+    ) is Err(
+        Framing
+    )
+    for line in [
+        "HTTP/1.1", "HTTP/1.1 20", "HTTP/1.1 2000", "HTTP/1.1 -20", "HTTP/1.1 099", "ICY 200 OK"
+    ] {
+        if read("{line}\r\n\r\n") is Ok(_) { panic(line) }
+    }
+}
+test "what is written can be read" {
+    mut all := headers.Headers.new()
+    all.push!("Host", "x") and all.push!("transfer-encoding", "chunked")
+    mut text := head("PUT / HTTP/1.1", &all)
+    for part in ["hello ", "world", ""] { text.extend!(&chunked(&part.bytes())) }
+    taken(&str.from(&text), 100)? is Some(it)
+        and str.from(&it.body) == "hello world"
+        and it.left == 0
+}

@@ -32,7 +32,7 @@ test "numbers and elements" {
     one + two == ristretto255.Element.base(&(a + b))
     one - two == ristretto255.Element.base(&(a - b)) and one + -one == ristretto255.Element.neutral()
     one * b == ristretto255.Element.base(&(a * b))
-    ristretto255.Scalar.from(&a.bytes())? == a and a.str() == "Scalar"
+    ristretto255.Scalar.from(&a.reveal())? == a and a.str() == "Scalar"
     bytes := List.repeat(u8(7), 64)
     ristretto255.Scalar.derived(&bytes)? != a
     ristretto255.Element.derived(&bytes)? != one

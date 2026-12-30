@@ -3,6 +3,7 @@
 ```test
 use std.compress
 use std.lists
+use std.strings
 
 test "smaller, and back" {
     text := "again and again and again and again"
@@ -14,6 +15,7 @@ test "what is no gzip" {
     compress.unpack(&"plain".bytes()) == Err(compress.WrongFormat(compress.Gzip))
     zeros := compress.pack(&List.repeat(0, 1_000_000))
     compress.unpack(&zeros, most = 1000) == Err(compress.TooLarge(1000))
+    compress.TooLarge(1000).str().has("1000")
 }
 test "the format of png" {
     packed := compress.pack(&"plain".bytes(), compress.Zlib)

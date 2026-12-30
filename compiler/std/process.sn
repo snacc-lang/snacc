@@ -20,7 +20,7 @@ pub Env := interface { get: (&self, name: str) -> Option(str) }
 pub Vars := priv (around: int) {
     pub drop! := (&mut self) { }
     pub get := (&self, name: str) -> Option(str) { environment.env(self.around, name) }
-    // The directory for files that nobody keeps, for `fs.temp_dir`.
+    // The directory for files that nobody keeps, for `Dir.temp_dir`.
     pub temp := (&self) -> str {
         (name, usual) := os.temp
         self.get(name) is { Some(it) and it != "" => it, _ => usual }
@@ -30,7 +30,7 @@ pub Vars := priv (around: int) {
 }
 
 // The right to start programs, `sys.process`.
-pub Process := priv (around: int) {
+pub Process := priv (around: int, start: int) {
     pub drop! := (&mut self) { }
     // Path or PATH lookup.
     pub program := (&self, name: str) -> Result(Program, io.Error) {
@@ -45,7 +45,8 @@ pub Process := priv (around: int) {
     // This program itself.
     pub current := (&self) -> Result(Program, io.Error) {
         path := io.about(&"this program", files.itself())?
-        Ok(Program(path, path, None, self.around))
+        // It is called as this one was, whatever its file is.
+        Ok(Program(environment.own(self.start).or(path.copy()), path, None, self.around))
     }
     // Executable from memory.
     pub from_bytes := (&self, name: str, image: &List(u8)) -> Result(Program, io.Error) {
@@ -56,7 +57,9 @@ pub Process := priv (around: int) {
 // What a program gets besides the variables around this one, and what it does not get. With
 // `clear` it gets none of those around, only what `set` has.
 pub Patch := (set: List((name: str, value: str)) = [], remove: List(str) = [], clear: bool = False)
-// Spawn options.
+// Spawn options. A child in the foreground stays in the process group of this program, and with
+// that at the terminal. Every other one leads a group of its own, which ends as a whole. Left out,
+// it is `run` without `stdin` that stays, since it reads what this program reads.
 pub Options := (
     stdin: str = ""
     dir: str = "."
@@ -65,6 +68,7 @@ pub Options := (
     memory: Option(int) = None
     confined: bool = False
     env: Patch = Patch()
+    foreground: Option(bool) = None
 )
 
 // A program that was found; `run`, `start` and `stream` each start it anew.
@@ -140,11 +144,13 @@ pub Program := priv (name: str, path: str, image: Option(files.Image), around: i
         all.extend!(args)
         dir := { how.dir == "." => None, Some(io.about(&how.dir, files.open_dir(&None, how.dir))?) }
         kept := &self.image is { Some(held) => held.kept(), None => None }
+        // With nothing of its own to read it is `run`, which shares what this program reads.
+        foreground := how.foreground.or(streams.len() == 0)
         io.about(
             &self.name
             children.spawn(
                 self.path
-                &children.Spawn(
+                &environment.Spawn(
                     all
                     self.around
                     streams
@@ -155,12 +161,13 @@ pub Program := priv (name: str, path: str, image: Option(files.Image), around: i
                     how.env.remove.copy()
                     how.env.set.copy()
                     how.env.clear
+                    not foreground
                 )
             )
         )
     }
 }
-// Killed on drop.
+// Killed on drop, with its group.
 pub Child := priv (
     name: str
     child: int
@@ -174,10 +181,14 @@ pub Child := priv (
         code := self.status!()?
         Ok(Captured(code, self.written(1)?, self.written(2)?))
     }
-    // The exit code, or None while it runs.
+    // The exit code, or None while it runs. One that runs past its time is ended here.
     pub poll! := (&mut self) -> Result(Option(int), io.Error) {
-        if self.code is None and io.about(&self.name, os.poll(self.child))? is Some(code) {
-            self.code = Some(Ok(code))
+        if self.code is None {
+            if io.about(&self.name, os.poll(self.child))? is Some(code) {
+                self.code = Some(Ok(code))
+            } else if self.deadline is Some(end) and os.clock(True) >= end {
+                self.code = Some(cut(self.child))
+            }
         }
         self.code is {
             Some(before) => Ok(Some(io.about(&self.name, before)?))
@@ -297,12 +308,18 @@ await_exit := (child: int, until: &Option(int)) -> Result(int, io.Kind) {
     if until is Some(_) or waits.is_task() {
         ended := environment.wait_until(child, until)
         if ended != Ok(True) {
-            _ = children.kill(child)
+            code := cut(child)
             _ = ended?
-            return Err(io.TimedOut)
+            return code
         }
     }
     os.wait(child)
+}
+// Ends one whose time is up. One that ended by itself meanwhile keeps its code.
+cut := (child: int) -> Result(int, io.Kind) {
+    code := children.kill(child)?
+    // What SIGKILL gives.
+    { code == 128 + 9 => Err(io.TimedOut), Ok(code) }
 }
 // The exit code, 128 + signal if killed, and all that was written.
 pub Captured := (code: int, stdout: str, stderr: str)

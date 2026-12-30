@@ -1,0 +1,195 @@
+pub(std.regex)
+
+use std.lists
+use std.regex.assert
+use std.regex.dfa
+use std.strings
+
+// Where the groups of a match stand, once it is known where the whole begins and ends. A short
+// one is backtracked, with each state at each place only once; a long one is stepped through by
+// all ways at once, after Pike. Both take no more than the states times the bytes.
+
+// The most places times states that are kept in mind for backtracking.
+most_visited := bits.shl(1, 21)
+
+// What both of them keep from one match to the next.
+pub Room := (
+    visited: List(u64)
+    // A state and its place to come back to, or a slot and what it was, as `-1 - slot`.
+    stack: List((int, int))
+    slots: List(int)
+)
+
+pub room := () -> Room { Room([], [], []) }
+
+// The places where each group begins and ends, -1 for one that took no part. The match from
+// `start` to `end` is known to be there.
+pub slots := (
+    auto: &dfa.Automaton
+    memory: &mut Room
+    src: &List(u8)
+    start: int
+    end: int
+    count: int
+) -> List(int) {
+    states := auto.program.states.len()
+    span := end - start + 1
+    span <= most_visited / states => backtracked(auto, memory, src, start, end, count)
+    stepped(auto, memory, src, start, end, count)
+}
+
+backtracked := (
+    auto: &dfa.Automaton
+    memory: &mut Room
+    src: &List(u8)
+    start: int
+    end: int
+    count: int
+) -> List(int) {
+    states := auto.program.states.len()
+    words := (states * (end - start + 1) + 63) / 64
+    memory.visited.truncate!(0)
+    for _ in 0..words { memory.visited.push!(0) }
+    memory.slots.truncate!(0)
+    for _ in 0..count * 2 { memory.slots.push!(-1) }
+    memory.stack.truncate!(0)
+    memory.stack.push!((auto.program.anchored, start))
+    while memory.stack.pop!() is Some(job) {
+        (first, second) := job
+        if first < 0 {
+            memory.slots[-1 - first] = second
+            continue
+        }
+        mut id := first
+        mut at := second
+        while {
+            bit := (at - start) * states + id
+            mask := bits.shl(u64(1), bit % 64)
+            if bits.and(memory.visited[bit / 64], mask) != 0 { break }
+            memory.visited[bit / 64] = bits.or(memory.visited[bit / 64], mask)
+            auto.program.states[id] is {
+                Union(to) => {
+                    if to.len() == 0 { break }
+                    for i in 1..to.len() { memory.stack.push!((to[to.len() - i], at)) }
+                    id = to[0]
+                }
+                Look(anchor, ascii, next) => {
+                    if not assert.holds(auto, anchor, ascii, src, at) { break }
+                    id = next
+                }
+                Save(slot, next) => {
+                    memory.stack.push!((-1 - slot, memory.slots[slot]))
+                    memory.slots[slot] = at
+                    id = next
+                }
+                Match => return memory.slots.copy()
+                _ => {
+                    if at >= end { break }
+                    next := assert.taken(&auto.program.states[id], src[at])
+                    if next < 0 { break }
+                    id = next
+                    at += 1
+                }
+            }
+        }
+    }
+    memory.slots.copy()
+}
+
+// The threads at one place, in the order of the ways, each with its slots.
+Threads := (ids: List(int), slots: List(int), seen: List(u32), round: u32)
+
+Threads {
+    new := (states: int) -> Threads { Threads([], [], List.repeat(0, states), 0) }
+
+    clear! := (&mut self) {
+        self.ids.truncate!(0)
+        self.slots.truncate!(0)
+        self.round +%= 1
+    }
+
+    // Adds what follows from a state without taking a byte.
+    enter! := (
+        &mut self
+        auto: &dfa.Automaton
+        stack: &mut List((int, int))
+        slots: &mut List(int)
+        src: &List(u8)
+        from: int
+        at: int
+    ) {
+        if self.round == 0 { self.round = 1 }
+        stack.push!((from, 0))
+        while stack.pop!() is Some(job) {
+            (id, old) := job
+            if id < 0 {
+                slots[-1 - id] = old
+                continue
+            }
+            if self.seen[id] == self.round { continue }
+            self.seen[id] = self.round
+            auto.program.states[id] is {
+                Union(to) => {
+                    for i in 0..to.len() { stack.push!((to[to.len() - 1 - i], 0)) }
+                }
+                Look(anchor, ascii, next) => {
+                    if assert.holds(auto, anchor, ascii, src, at) { stack.push!((next, 0)) }
+                }
+                Save(slot, next) => {
+                    stack.push!((-1 - slot, slots[slot]))
+                    slots[slot] = at
+                    stack.push!((next, 0))
+                }
+                _ => {
+                    self.ids.push!(id)
+                    self.slots.extend!(slots)
+                }
+            }
+        }
+    }
+}
+
+stepped := (
+    auto: &dfa.Automaton
+    memory: &mut Room
+    src: &List(u8)
+    start: int
+    end: int
+    count: int
+) -> List(int) {
+    width := count * 2
+    states := auto.program.states.len()
+    mut now := Threads.new(states)
+    mut then := Threads.new(states)
+    now.round = 1
+    then.round = 1
+    mut scratch: List(int) = List.repeat(-1, width)
+    mut out := scratch.copy()
+    memory.stack.truncate!(0)
+    now.enter!(auto, &mut memory.stack, &mut scratch, src, auto.program.anchored, start)
+    for at in start..end + 1 {
+        if now.ids.len() == 0 { break }
+        then.clear!()
+        for i in 0..now.ids.len() {
+            id := now.ids[i]
+            auto.program.states[id] is {
+                Match => {
+                    out.truncate!(0)
+                    out.extend_slice!(&now.slots, i * width, (i + 1) * width)
+                    break
+                }
+                _ => {
+                    if at >= end { continue }
+                    next := assert.taken(&auto.program.states[id], src[at])
+                    if next < 0 { continue }
+                    scratch.truncate!(0)
+                    scratch.extend_slice!(&now.slots, i * width, (i + 1) * width)
+                    then.enter!(auto, &mut memory.stack, &mut scratch, src, next, at + 1)
+                }
+            }
+        }
+        old := replace(&mut now, replace(&mut then, Threads.new(0)))
+        then = old
+    }
+    out
+}

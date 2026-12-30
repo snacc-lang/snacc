@@ -15,7 +15,7 @@ test "the same secret on both sides" {
     one.shared(&other) == two.shared(&one.public())
     // The short form is the same key.
     ecdh.PublicKey256.from(&other.short())?.bytes() == other.bytes()
-    ecdh.PrivateKey256.from(one.bytes())? == one and one.str() == "PrivateKey"
+    ecdh.PrivateKey256.from(one.reveal())? == one and one.str() == "PrivateKey"
     ecdh.PublicKey256.from(&[4, 1, 1]) is None
 }
 test "keys in files" {

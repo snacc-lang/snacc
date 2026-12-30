@@ -12,8 +12,16 @@ use tree
 // In a path: one of the fields, and nobody knows which. It may be any other.
 pub some_field := -3
 // What is borrowed and what has moved. A set of moves is pairs of a local and the node that moved
-// it.
+// it. A name whose borrow ended cannot be used either, and has `gone` and its number there.
+gone := (number: int) -> int { -2 - number }
+// Added to the node when it moved on some of the ways that lead here, and not on all of them.
+perhaps := bits.shl(1, 48)
+// The node, -1 for a name that is fine, and less for one whose borrow ended.
 pub moved_at := (c: &check.Checker, moved: tree.Span, local: int) -> int {
+    node_of(entry(c, moved, local))
+}
+pub node_of := (entry: int) -> int { entry >= perhaps => entry - perhaps, entry }
+entry := (c: &check.Checker, moved: tree.Span, local: int) -> int {
     mut i := moved.from
     while i < moved.to {
         if c.types.links[i] == local { return c.types.links[i + 1] }
@@ -22,7 +30,7 @@ pub moved_at := (c: &check.Checker, moved: tree.Span, local: int) -> int {
     -1
 }
 pub unmoved := (c: &mut check.Checker, moved: tree.Span, local: int) -> tree.Span {
-    moved_at(c, moved, local) < 0 => moved
+    moved_at(c, moved, local) == -1 => moved
     mut out: List(int) = []
     mut i := moved.from
     while i < moved.to {
@@ -34,14 +42,30 @@ pub unmoved := (c: &mut check.Checker, moved: tree.Span, local: int) -> tree.Spa
     }
     c.types.span!(&out)
 }
+// Where two ways meet.
 pub both_moved := (c: &mut check.Checker, a: tree.Span, b: tree.Span) -> tree.Span {
-    mut out := c.types.list(a)
-    mut i := b.from
-    while i < b.to {
-        if moved_at(c, a, c.types.links[i]) < 0 {
-            out.push!(c.types.links[i])
-            out.push!(c.types.links[i + 1])
+    a == b => a
+    mut out: List(int) = []
+    for (own, other) in [(a, b), (b, a)] {
+        mut i := own.from
+        while i < own.to {
+            (local, at) := (c.types.links[i], c.types.links[i + 1])
+            i += 2
+            there := entry(c, other, local)
+            if there != -1 and own == b { continue }
+            is_sure := at < 0 or at >= perhaps or (there >= 0 and there < perhaps)
+            out.extend!(&[local, { is_sure => at, at + perhaps }])
         }
+    }
+    c.types.span!(&out)
+}
+
+// The names in there whose borrow ended.
+pub ended := (c: &mut check.Checker, moved: tree.Span) -> tree.Span {
+    mut out: List(int) = []
+    mut i := moved.from
+    while i < moved.to {
+        if c.types.links[i + 1] < -1 { out.extend!(&[c.types.links[i], c.types.links[i + 1]]) }
         i += 2
     }
     c.types.span!(&out)
@@ -53,25 +77,53 @@ holding := (c: &check.Checker) -> int {
     while i > 0 and c.holders[i - 1] >= c.body.scope { i -= 1 }
     i
 }
-pub access := (c: &check.Checker, p: check.Place, use_as: check.Use, e: int) {
+pub access := (c: &mut check.Checker, p: check.Place, use_as: check.Use, e: int) {
     if p.root < 0 { return }
-    if c.body.moved.len() > 0 and moved_at(c, c.body.moved, p.root) >= 0 {
-        why.moved(c, p.root, moved_at(c, c.body.moved, p.root), e)
+    usable(c, p.root, e)
+    c.locals[p.root].lent is {
+        check.Unlent => return
+        check.Immutable and shares(use_as) => return
+        _ => ()
     }
-    lent := &c.locals[p.root].lent
-    if lent == check.Unlent or (lent == check.Immutable and shares(use_as)) { return }
     for i in holding(c)..c.holders.len() {
         id := c.scope[c.holders[i]]
         held_by := c.locals[id].borrowed
         for j in held_by.from..held_by.to {
-            clash(c, c.borrows[c.types.links[j]], id, p.root, p.path, use_as, e)
+            borrow := c.borrows[c.types.links[j]]
+            if meets(c, borrow, p.root, p.path, use_as) {
+                ends(c, borrow, id, use_as, e)
+                break
+            }
         }
     }
+}
+pub usable := (c: &mut check.Checker, local: int, e: int) {
+    if c.body.moved.len() == 0 { return }
+    at := moved_at(c, c.body.moved, local)
+    if at >= 0 { why.moved(c, local, at, e) }
+    if at < -1 {
+        one := c.ended[gone(at)].copy()
+        why.busy(c, one.borrow, local, one.by, one.at, e)
+    }
+}
+// The name that holds this borrow cannot be used from here on. What has no name is still needed,
+// and so is what a `drop!` looks at when the block ends.
+ends := (c: &mut check.Checker, borrow: check.Borrowed, holder: int, use_as: check.Use, e: int) {
+    // What moved on some ways only still goes at the end of the block on the others.
+    at := entry(c, c.body.moved, holder)
+    if at != -1 and (at < perhaps or not c.types.watches!(c.locals[holder].type)) { return }
+    if c.locals[holder].name < 0 { why.busy(c, borrow, holder, use_as, e) }
+    if c.types.watches!(c.locals[holder].type) {
+        why.busy(c, borrow, holder, use_as, e, why.at_drop)
+    }
+    c.ended.push!(check.Ended(borrow, use_as, e))
+    one := c.types.span!(&[holder, gone(c.ended.len() - 1)])
+    c.body.moved = c.types.joined!(c.body.moved, one)
 }
 shares := (use_as: check.Use) -> bool { use_as is check.Reading | check.Lending }
 // `holder` is the name that holds the borrow, or -1.
 pub clash := (
-    c: &check.Checker
+    c: &mut check.Checker
     borrow: check.Borrowed
     holder: int
     root: int
@@ -79,16 +131,24 @@ pub clash := (
     use_as: check.Use
     e: int
 ) {
-    if borrow.root != root { return }
-    if not borrow.changes and shares(use_as) { return }
-    shorter := numbers.min(borrow.path.len(), path.len())
-    for i in 0..shorter {
+    if meets(c, borrow, root, path, use_as) { why.busy(c, borrow, holder, use_as, e) }
+}
+// Whether this use of a place is in the way of a borrow.
+meets := (
+    c: &check.Checker
+    borrow: check.Borrowed
+    root: int
+    path: tree.Span
+    use_as: check.Use
+) -> bool {
+    borrow.root != root or (not borrow.changes and shares(use_as)) => False
+    for i in 0..numbers.min(borrow.path.len(), path.len()) {
         a := c.types.at(borrow.path, i)
         b := c.types.at(path, i)
-        if a == some_field or b == some_field { break }
-        if a != b { return }
+        if a == some_field or b == some_field { return True }
+        if a != b { return False }
     }
-    why.busy(c, borrow, holder, use_as, e)
+    True
 }
 // A value with these borrows goes to a place that lives as long as the scope before `depth`.
 pub leaves := (c: &check.Checker, borrowed: tree.Span, depth: int, e: int) {
@@ -158,7 +218,9 @@ nobody := (c: &mut check.Checker, type: int, borrowed: tree.Span) -> int {
 pub stays := (c: &mut check.Checker, p: check.Place, e: int) {
     c.lend!(check.Borrowed(p.root, p.path, False, True, -1, e))
     one := c.types.span!(&[c.borrows.len() - 1])
-    names.hidden(c, one)
+    // A name that is not used again could lose what it holds, and this would still read that.
+    still := quiet(c, kept_by(c, p))
+    names.hidden(c, c.types.merged!(one, still))
 }
 // The name that is meant when this only says which, `x`, `&x` or `&mut x`, or -1. That name stays
 // where it is, whatever it holds.
@@ -199,8 +261,11 @@ pub waits := (c: &mut check.Checker, before: tree.Span, borrowed: tree.Span, e: 
             why.moved(c, root, moved_at(c, c.body.moved, root), e)
         }
     }
-    if borrowed.len() > 0 and says_which(c, e) < 0 {
-        still := quiet(c, borrowed)
+    // A name may still change, but not what it points at.
+    which := says_which(c, e)
+    needed := { which < 0 => borrowed, c.locals[which].borrowed }
+    if borrowed.len() > 0 and needed.len() > 0 {
+        still := quiet(c, needed)
         names.hidden(c, still)
     }
     c.types.merged!(before, borrowed)
@@ -337,7 +402,7 @@ pub held := (c: &check.Checker, depth: int) -> int {
     out
 }
 
-pub apart := (c: &check.Checker, old: tree.Span, new: tree.Span, e: int) {
+pub apart := (c: &mut check.Checker, old: tree.Span, new: tree.Span, e: int) {
     for i in old.from..old.to {
         for j in new.from..new.to {
             borrow := c.borrows[c.types.links[j]]
@@ -364,7 +429,7 @@ pub kept_here := (c: &mut check.Checker, type: int, borrowed: tree.Span, e: int)
     lent_out(c, check.Place(type, id, tree.Span(0, 0), True, check.Directly, borrowed), True, e)
 }
 // The next round changes the iterator, so nothing outside the loop can still point into it.
-pub again := (c: &check.Checker, borrowed: tree.Span, depth: int, e: int) {
+pub again := (c: &mut check.Checker, borrowed: tree.Span, depth: int, e: int) {
     for i in c.body.scope..{ borrowed.len() > 0 => c.marks[depth], c.body.scope } {
         mut part_of_it := False
         for j in borrowed.from..borrowed.to {
