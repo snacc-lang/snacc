@@ -24,6 +24,7 @@ The [tour](../tour.md) is the way in. How it is used from a shell is in [command
 | [packages](packages.md) | What others see of a directory, and what a program consists of |
 | [library](library.md) | Every name that is there before you write anything |
 | [lists](lists.md) | What `std.lists` and `std.sort` add to a list |
+| [html](html.md) | Pages as values, with text escaped where it stands |
 | [json](json.md) | How values are read from JSON and written as it |
 | [log](log.md) | Log lines with a level and fields |
 | [terminal](terminal.md) | Keys one by one, and the whole screen |
