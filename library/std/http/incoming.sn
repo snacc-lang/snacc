@@ -5,7 +5,6 @@ use std.http.one
 use std.http.session
 use std.http.wire
 use std.io
-use std.lists
 use std.numbers
 use std.os
 use std.time
@@ -13,13 +12,14 @@ use std.time
 // What comes to a server over HTTP/2.
 
 // The requests that come to a server, until the connection ends or falls silent. Whoever waits for
-// the next one reads for all others. `is_full`:
-// whether others wait for a place.
+// the next one reads for all others. `is_full`: whether others wait for a place. `is_ending`:
+// whether the server takes no more requests.
 pub Requests := priv (
     of: &session.Session
     waits: wire.Waits
     idle: int
     is_full: () -> bool
+    is_ending: () -> bool
 ) {
     // Those from now on.
     pub new := (
@@ -27,32 +27,40 @@ pub Requests := priv (
         waits: wire.Waits
         idle: int
         is_full: () -> bool
+        is_ending: () -> bool
     ) -> Requests {
-        Requests(of, waits, idle, is_full)
+        Requests(of, waits, idle, is_full, is_ending)
     }
-    // The next request and the number of its stream. None at the end, and while nothing comes and
+    // The next request and the number of its stream. The task that has it is one of those that work
+    // for the connection. None at the end, and while nothing comes and
     // nobody works on one.
     pub next! := (&mut self) -> Option((int, one.Request)) {
+        self.of.stream.value().join()
         who := self.of.state.change((all) { all.enter!() })
         found := self.found!(who)
         self.of.state.change((all) { all.leave!(who) })
+        if found is None { self.of.stream.value().part() }
         found
     }
     found! := (&mut self, who: int) -> Option((int, one.Request)) {
         link := self.of
         began := os.clock(True)
         while {
-            (found, is_over) := link.state.when(
+            // What was asked for until here is still answered.
+            if link.state.change((all) { not all.link.is_leaving }) and (self.is_ending)() {
+                link.state.change((all) { all.link.leave!(frames.no_error) })
+            }
+            (found, is_over) := link.rest(
+                int.max()
                 (all) { all.asked.len() > 0 or all.over is Some(_) or all.reader == who }
                 (all) {
                     all.over is Some(_) => (None, True)
-                    all.asked.len() > 0 => (Some(all.asked.remove!(0)), False)
-                    (None, False)
+                    (all.pick!(), False)
                 }
             ).ok()?
             if found is Some(_) { return found }
             is_over => return None
-            if link.state.change((all) { all.is_idle() }) and link.stream.is_silent() {
+            if link.state.change((all) { all.is_idle() }) and link.stream.value().is_silent() {
                 return None
             }
             // Whoever works on the last one does not end this wait. So it takes longer only when
@@ -69,13 +77,14 @@ pub Requests := priv (
     goes_on! := (&mut self) -> bool {
         link := self.of
         now := os.clock(True)
-        (middle, quiet, waiting) := link.state.change((all) {
+        link.state.change((all) { all.link.is_leaving and all.boxes.len() == 0 }) => False
+        (middle, quiet) := link.state.change((all) {
             // Not when something else came, or a ping now and then would hold it for ever.
             if all.boxes.len() > 0 or all.link.last != all.last { all.quiet = now }
             all.last = all.link.last
             // One frame, or all headers of one message, have to come in this time.
             all.mark!(now)
-            (all.middle.copy(), all.quiet.copy(), all.link.waiting())
+            (all.middle.copy(), all.quiet.copy())
         })
         is_slow := middle is Some((_, since)) and now - since > self.waits.head
         if is_slow or now - quiet > self.idle or (now - quiet > time.second and (self.is_full)()) {
@@ -84,13 +93,6 @@ pub Requests := priv (
             })
             return False
         }
-        // Who makes us say more than it reads has to wait, and not for ever.
-        waiting <= most_waiting
-            or link.state.when(
-                (all) { all.link.waiting() <= most_waiting or all.over is Some(_) }
-                (_all) { }
-                timeout = Some(self.waits.body)
-            ) is Ok(_)
+        True
     }
 }
-most_waiting := 4 * session.ahead

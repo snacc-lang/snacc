@@ -42,6 +42,8 @@ pub Link := (
     packer: hpack.Packer
     unpacker: hpack.Unpacker
     streams: List(flow.Stream)
+    // How much the heads take of requests that nobody works on yet.
+    heads: int
     // The last one that the other side began, and the next of ours.
     last: int
     next: int
@@ -67,6 +69,7 @@ pub Link := (
             hpack.Unpacker.new(limits.heads)
             []
             0
+            0
             { is_client => 1, 2 }
             0xFFFF
             flow.ahead
@@ -79,14 +82,11 @@ pub Link := (
             0
         )
         if is_client { out.out.extend!(&frames.greeting.bytes()) }
-        mut said: List(u8) = []
-        if is_client {
-            frames.setting(&mut said, 2, 0)
-        } else {
-            frames.setting(&mut said, 3, limits.streams)
-        }
-        frames.setting(&mut said, 4, flow.ahead)
-        frames.setting(&mut said, 6, limits.heads)
+        said := frames.listed(&[
+            { is_client => (2, 0), (3, limits.streams) }
+            (4, flow.ahead)
+            (6, limits.heads)
+        ])
         frames.write(&mut out.out, frames.settings, 0, 0, &said)
         out.widen!(0, flow.ahead - 0xFFFF)
         out
@@ -290,18 +290,16 @@ pub Link := (
         None
     }
     more! := (&mut self, out: &mut List(Event), flags: int, part: &List(u8)) -> Result((), int) {
-        Some(it) := replace(&mut self.pending, None) else => return Err(frames.protocol)
-        mut bytes := it.bytes.copy()
-        bytes.extend!(part)
-        // Empty pieces cost something too, or they could go on for ever.
-        cost := it.cost + part.len() + 9
-        cost > self.limits.heads => Err(frames.calm)
-        if not frames.has(flags, frames.is_whole) {
-            self.pending = Some(Pending(it.id, it.is_last, bytes, cost, it.began))
-            return Ok(())
+        if &mut self.pending is Some(it) {
+            it.bytes.extend!(part)
+            // Empty pieces cost something too, or they could go on for ever.
+            it.cost += part.len() + 9
+            if it.cost > self.limits.heads { return Err(frames.calm) }
         }
+        not frames.has(flags, frames.is_whole) => Ok(())
+        Some(it) := replace(&mut self.pending, None) else => return Err(frames.protocol)
         // Also when nobody wants them: the table is one for all streams.
-        all := self.unpacker.read!(&bytes).map_err((why) {
+        all := self.unpacker.read!(&it.bytes).map_err((why) {
             why is { coded.TooLong => frames.calm, coded.Broken => frames.compression }
         })?
         self.whole!(&mut out, it.id, it.is_last, &all)
@@ -366,6 +364,9 @@ pub Link := (
         Some(asked) := fields.request(all) else => return self.refuse!(id, frames.protocol)
         Some(size) := fields.extent(&asked.headers) else => return self.refuse!(id, frames.protocol)
         is_last and size.or(0) > 0 => { self.refuse!(id, frames.protocol), return }
+        // As many as fit into four large ones. The client can ask for the others again.
+        self.heads > 3 * self.limits.heads => { self.refuse!(id, frames.refused), return }
+        self.heads += asked.weight()
         self.streams.push!(
             flow.Stream.begun(id, self.bounds.window, size)
         )
@@ -420,6 +421,8 @@ pub Link := (
         self.read_of!(None, count)
         if self.find(id) is Some(at) { self.read_of!(Some(at), count) }
     }
+    // Somebody works on this one from now on.
+    pub picked! := (&mut self, asked: &one.Request) { self.heads -= asked.weight() }
     // Whether new requests can begin.
     pub is_open := (&self) -> bool { not self.is_leaving and self.next < frames.top }
     // Whether there are as many streams as the other side allows.

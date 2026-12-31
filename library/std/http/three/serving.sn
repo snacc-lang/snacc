@@ -4,6 +4,7 @@ use std.http.hall
 use std.http.messages
 use std.http.replies
 use std.http.requests
+use std.http.seats
 use std.http.server
 use std.http.three
 use std.http.three.links
@@ -55,7 +56,7 @@ Door(D: Next(Result(quic.Arrival, io.Error)), R: random.Source, K: time.Clock) :
         }
         // Each hears of it when it is looked at.
         is_failed := self.busy.change((it) {
-            it.is_closed = True
+            it.close!()
             it.failed is Some(_)
         })
         for one in self.hall.change((it) { it.all.values().map((one) { one.copy() }) }) {
@@ -153,8 +154,13 @@ pub run(
         (_none: ()) { }
     )?
     mut out: Result((), io.Error) = Ok(())
-    for done in here.tasks.crew(here.workers * here.parallel, (_number) {
-        done := attend(here, socket, secure, &room, &busy, by)
+    workers := here.workers * here.parallel
+    places := Rc(seats.Seats.new(workers, here.waiting))
+    for done in here.tasks.crew(workers + here.waiting, (_number) {
+        // A task that is stopped before it has a seat did nothing.
+        places.value().take() is Err(_) => Ok(())
+        done := attend(here, socket, secure, &room, &places, &busy, by)
+        places.value().give()
         // The others do not hear of it by themselves.
         if done is Err(_) { socket.finish() }
         done
@@ -169,13 +175,18 @@ attend(C: time.Clock, R: random.Source, K: time.Clock) := (
     socket: &quic.Socket
     secure: &quic.Server(R, K)
     hall: &tasks.Shared(Hall)
+    places: &Rc(seats.Seats)
     busy: &tasks.Shared(hall.Hall)
     by: (&requests.ServerRequest) -> messages.Response
 ) -> Result((), io.Error) {
     limits := links.Limits(here.size, here.head, here.idle, here.parallel, here.body)
     mut is_new := True
     while {
-        if not is_new { hall.change((it) { it.free += 1 }) }
+        if not is_new {
+            // Only a stop ends that wait, and says so itself.
+            if places.value().renew() is Err(_) { return Ok(()) }
+            hall.change((it) { it.free += 1 })
+        }
         is_new = False
         Some(id) := socket.news()? else => return Ok(())
         // Somebody has to be there for the next one.
@@ -187,7 +198,7 @@ attend(C: time.Clock, R: random.Source, K: time.Clock) := (
         })
         if calls and not running.call() { hall.change((it) { it.free -= 1 }) }
         Some(found) := one else => continue
-        if greet(&found, secure, &limits) { work(here, &found, &limits, busy, by) }
+        if greet(&found, secure, &limits) { work(here, &found, &limits, places, busy, by) }
         is_gone := found.value().link.change((link) { link is Some(it) and it.is_gone })
             or (found.value().greets.change((it) { it is None }) and found.value().link.change(
                 (it) { it is None }
@@ -195,7 +206,7 @@ attend(C: time.Clock, R: random.Source, K: time.Clock) := (
         if is_gone and hall.change((it) {
             _ = it.all.remove!(&id)
             it.all.len() == 0
-        }) and busy.change((it) { it.is_closed.copy() }) { socket.finish() }
+        }) and busy.change((it) { it.is_closed() }) { socket.finish() }
     }
 }
 // Goes on with a handshake. Whether it is over, and well.
@@ -231,6 +242,7 @@ work(C: time.Clock) := (
     here: &server.Server(C)
     one: &Rc(One)
     limits: &links.Limits
+    places: &Rc(seats.Seats)
     busy: &tasks.Shared(hall.Hall)
     by: (&requests.ServerRequest) -> messages.Response
 ) {
@@ -239,7 +251,7 @@ work(C: time.Clock) := (
         (next, growth, own, conn) := at.change((it) {
             if &mut it is Some(link) {
                 // Not before: the door closes and then has all of them looked at.
-                closing := busy.change((all) { all.is_closed.copy() })
+                closing := busy.change((all) { all.is_closed() })
                 next := link.next!(limits, closing)
                 growth := link.growth!()
                 return (next, growth, link.told.copy(), Some(link.conn.copy()))
@@ -253,7 +265,7 @@ work(C: time.Clock) := (
         if is_much { road.value().close(three.load, "") }
         { next } is {
             links.Works(job) => {
-                answer(here, road, job, busy, by)
+                answer(here, road, job, places, busy, by)
                 at.change((it) { if &mut it is Some(link) { link.done!() } })
             }
             links.Rests | links.Gone => return
@@ -264,6 +276,7 @@ answer(C: time.Clock) := (
     here: &server.Server(C)
     conn: Rc(quic.Connection)
     job: links.Job
+    places: &Rc(seats.Seats)
     busy: &tasks.Shared(hall.Hall)
     by: (&requests.ServerRequest) -> messages.Response
 ) {
@@ -272,11 +285,12 @@ answer(C: time.Clock) := (
     if raw_stream.is_left() { return }
     stream := Rc(raw_stream)
     peer: Option(net.Addr) = { here.served is Some(_) => Some(conn.value().remote()), None }
-    road := streams.Road.new(stream.copy(), here.body)
+    seat := Rc(seats.Seat.new(places.copy(), seats.place(&conn.value().remote())))
+    road := streams.Road.new(stream.copy(), here.body, Some(seat.copy()))
     if is_large {
         here.refuse_on(road, &asked, &peer, 431)
     } else {
-        body := streams.Body.new(conn, stream.copy(), message, here.body)
+        body := streams.Body.new(conn, stream.copy(), message, here.body, Some(seat))
         here.work(road, &asked, requests.Three(&body), &peer, busy, by)
     }
     // It does not have to send what nobody read, 4.1.

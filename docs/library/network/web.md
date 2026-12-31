@@ -132,8 +132,8 @@ answer := (request: &http.ServerRequest) -> http.Response {
 | `closing()` | `Option(Closing)` with the `code` and `reason` of the other side, or the code this side refused a message with |
 | `protocol` | the protocol both chose |
 
-- Each 16 KB of a started message has to arrive within twice `idle`. `read` answers pings, so a side that never reads is dropped after a while.
-- Each open socket of `request.socket` takes one of the server's `workers`.
+- Each 16 KB of a started message has to arrive within twice `idle`. `read` answers pings, so a side that never reads is dropped after a while. `talk` needs no answer to them: one that waits for room is replaced by the next.
+- Each open socket of `request.socket` has a task: one of the server's `workers`, or of those [`waiting`](http.md#limits) while it waits for its client.
 - It works over HTTP/1.1, which browsers ask for by themselves.
 
 The server's `talk` hears what happens on the sockets of `request.upgrade`, one thing after the other for each:
@@ -152,8 +152,8 @@ serve := (sys: &System) -> Result(()) {
 ```
 
 - `Opened` comes first and once, `Ended` last and once, with what `closing()` says. Keep a copy of the `Rc` to send at any time, and drop it on `Ended`: until then the connection stays open.
-- `send` waits while the client reads too slowly, up to `idle` for each 16 KB. In `talk` that holds a worker.
-- When the door gives nobody anymore, a socket that is silent for a second is closed with 1001. One that goes on talking is served.
+- `send` waits while the client reads too slowly, up to `idle` for each 16 KB. In `talk` that takes one of the tasks that can be [`waiting`](http.md#limits).
+- When the door gives nobody anymore, a socket that is silent for a second is closed with 1001, and one that goes on talking after the [`grace`](http.md#limits).
 
 ## Example
 

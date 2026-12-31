@@ -51,8 +51,8 @@ The answer is a `ClientResponse` with `status`, `headers` and `url`, the one aft
 
 - Once a body is read, its connection is reused for the next request to the same origin. HTTP/2 takes many requests at once.
 - A 303, and a 301 or 302 after a POST, continue with GET and no body. Others repeat the request. A body from a reader can only be sent once, so there the redirect is the answer.
-- A redirect to another origin drops `authorization`, `cookie` and `proxy-authorization`. One from `https` to `http` is an error.
-- If a reused connection turns out to be closed, the request is sent again on another one, if its method [can be repeated](#methods-and-bodies) and its body is no reader.
+- A redirect to another origin drops `authorization`, `cookie` and `proxy-authorization`. **It keeps all other headers, such as `x-api-key`**, as curl and Go do: use `redirects = 0` or `only` with those. One from `https` to `http` is an error.
+- If a reused connection turns out to be closed, the request is sent again on another one, three times at most, if its method [can be repeated](#methods-and-bodies) and its body is no reader.
 - A URL with a name or password in it is refused. Use the `authorization` header.
 
 ## The server
@@ -63,9 +63,9 @@ The answer is a `ClientResponse` with `status`, `headers` and `url`, the one aft
 | `server.run_tls(door, &secure, (request) { .. })` | the same with a [`tls.Server`](tls.md). With `protocols = ["h2", "http/1.1"]` it speaks HTTP/2 too |
 | `server.answer(stream, (request) { .. })` | answers one connection over any stream |
 
-`run` ends with an error when the task is stopped, when the door's timeout runs out, or when nobody could be let in for some time. **When the door gives nobody anymore, it serves those who are there, closes a connection that is silent for a second, and ends without error.**
+`run` ends with an error when the task is stopped, when the door's timeout runs out, or when nobody could be let in for some time. **When the door gives nobody anymore, it answers what was asked, closes a connection that is silent for a second, and ends without error.** Nobody holds it up by asking on: after the `grace` the next answer is the last one of its connection.
 
-A handler gets a `&http.ServerRequest` with `method`, `url` and `headers`, `body(most)` and `read(most)` as on an answer, and `peer()`, an `Option` of the client's address. **The host in `url` is what the client says, so it proves nothing.**
+A handler gets a `&http.ServerRequest` with `method`, `url` and `headers`, `body(most)` and `read(most)` as on an answer, and `peer()`, an `Option` of the client's address. **The host in `url` is what the client says, so it proves nothing.** When the client sent a whole URL, the header `host` is the one of that URL.
 
 ### Limits
 
@@ -75,19 +75,21 @@ The limits are always on.
 |---|---|---|
 | `connections` | open connections | 10,000, or half of the files the system allows if that is less |
 | `workers` | connections worked on at once | 64 |
+| `waiting` | tasks that wait for a client, for a body or for room for an answer | 1,024 |
 | `size`, `headers` | the size of a head | 65,536 bytes, 100 headers |
 | `streams` | open requests on one HTTP/2 connection | 100 |
 | `parallel` | how many of those are worked on at once | 16 |
 | `idle` | the wait for the next request | 60 seconds |
 | `head` | the time for a whole head | 10 seconds |
 | `body` | the time for each 16 KB of a body, both ways | 30 seconds |
-| `grace` | the wait for the next [event](site.md#events) once nobody comes in anymore | 5 seconds |
+| `grace` | how long those who go on talking stay once nobody comes in anymore, and the wait for the next [event](site.md#events) | 5 seconds |
 | `unfinished` | bytes of incomplete [WebSocket](web.md#websocket) messages on the whole server | 64 MiB |
 
 - **A silent connection holds no task** and takes 1 to 2 KB, about 5 KB with TLS. When all places are taken, or the system has no room, the one silent the longest is closed, but never a WebSocket.
 - A worker is a connection with a request or a WebSocket of `request.socket`, not one whose handshake, head or frame is incomplete. Each has a task, which starts when all others are busy.
+- **A task that waits for its client is no worker for that long**, and another one takes its place. It keeps its stack, about 70 KB, so at most `waiting` do that. One address, or one /64 of IPv6, never has more of them than are left: half when it is alone, less when others wait too. Whoever would need more gets an `io.Busy` from `body` or `read`, or its answer is cut off. Raise `waiting` behind a proxy that does not buffer, since all clients have its address then. A connection that is over also waits up to a second for the client to close it, without any task.
 - An incomplete head holds up to `size` bytes.
-- The client is told about `streams`, and more are refused. Each can hold `size` bytes of headers, so all together take at most `workers` x `streams` x `size`, 400 MB by default.
+- The client is told about `streams`, and more are refused. Those that wait for their turn have up to 4 x `size` bytes of headers together, or are refused so that the client asks again. Of bodies a connection holds 1 MiB.
 - The first request has at least `head` to arrive, even with a shorter `idle`. A ping does not count as a request.
 - When all messages together go over `unfinished`, a client that has more than its part of it, `unfinished` / `connections`, is closed with 1013.
 
@@ -98,7 +100,7 @@ The limits are always on.
 ### Requests
 
 - The body is read when the handler reads it, and a client that waits with `expect: 100-continue` is told then.
-- The connection ends if a handler leaves more than 65,536 bytes unread, or the rest does not arrive within a second.
+- The answer does not wait for what a handler leaves unread. The connection ends if that is more than 65,536 bytes, or does not arrive within a second.
 - The server sets `date`, `content-length` and `transfer-encoding`. A length in your headers is ignored.
 - A request that two programs could read differently gets a 400 and the connection ends: two `content-length`, or one beside `transfer-encoding`, two hosts, a space before a colon, folded lines. In HTTP/2 only that request ends.
 - A panic in a handler ends the program.

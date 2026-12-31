@@ -3,6 +3,7 @@ pub(std.http)
 use std.http.frames
 use std.http.messages
 use std.http.one
+use std.http.paces
 use std.http.two
 use std.http.wire
 use std.io
@@ -24,11 +25,11 @@ Box := (
     bytes: List(u8)
     is_ended: bool
     code: Option(int)
-    reading: wire.Pace
-    writing: wire.Pace
+    reading: paces.Pace
+    writing: paces.Pace
 ) {
     new := (id: int, pace: &Option(int)) -> Box {
-        Box(id, None, [], False, None, wire.Pace(pace.copy()), wire.Pace(pace.copy()))
+        Box(id, None, [], False, None, paces.Pace(pace.copy()), paces.Pace(pace.copy()))
     }
 }
 // What the threads of one connection share.
@@ -103,6 +104,13 @@ pub State := (
             }
         }
     }
+    // The next request that nobody works on yet.
+    pub pick! := (&mut self) -> Option((int, one.Request)) {
+        self.asked.len() == 0 => None
+        (id, asked) := self.asked.remove!(0)
+        self.link.picked!(&asked)
+        Some((id, asked))
+    }
     // One more who waits, and its number. It reads when nobody else does.
     pub enter! := (&mut self) -> int {
         self.entered += 1
@@ -131,22 +139,42 @@ pub State := (
     }
 }
 // A connection of HTTP/2 that several threads use at once.
-pub Session := (stream: wire.Stream, state: tasks.Shared(State)) {
+pub Session := (stream: Rc(wire.Stream), state: tasks.Shared(State)) {
     // Begins with the settings of this side.
     pub of := (
         stream: wire.Stream
         is_client: bool
         limits: two.Limits
         pace: Option(int) = None
-    ) -> Session { Session(stream, monitor.new(State.new(is_client, limits, pace))) }
-    // Reads once, for all. False: nothing came in time.
+    ) -> Session { Session(Rc(stream), monitor.new(State.new(is_client, limits, pace))) }
+    // Waits without a seat until `fits`, unless it does so already.
+    pub rest(R) := (
+        &self
+        most: int
+        fits: (&State) -> bool
+        by: (&mut State) -> R
+    ) -> Result(R, io.Error) {
+        now := self.state.change((all) { { fits(all) => Some(by(all)), None } })
+        now is Some(_) => Ok(now.expect("a result"))
+        self.stream.value().waits(() { self.state.when(fits, by, timeout = Some(most)) })
+    }
+    // Reads once, for all. False: nothing came in time. Whoever makes this side say more than it
+    // reads is not heard until it has read some of that.
     pub hear := (&self, most: int) -> Result(bool, io.Kind) {
+        self.rest(
+            most
+            (all) { all.link.waiting() <= most_waiting or all.over is Some(_) }
+            (_all) { }
+        ) is Err(why) => { why.kind == io.TimedOut => Ok(False), Err(why.kind.copy()) }
         // The other streams are told how long with each read.
-        time := { self.stream is wire.Own(_) => most, patience }
+        time := { self.stream.value() is wire.Own(_) => most, patience }
         is_set := self.state.change((all) { replace(&mut all.time, time) == time })
-        ready := { is_set => Ok(()), self.stream.set_timeout(Some(time), Some(patience)) }
+        ready := {
+            is_set => Ok(())
+            self.stream.value().set_timeout(Some(time), Some(self.patience()))
+        }
         got := ready is {
-            Ok(_) => self.stream.read_within(piece, most)
+            Ok(_) => self.stream.value().read_within(piece, most)
             Err(why) => Err(why)
         }
         self.state.change((all) {
@@ -161,13 +189,14 @@ pub Session := (stream: wire.Stream, state: tasks.Shared(State)) {
                     Ok(True)
                 }
                 Err(why) => {
-                    // Others go on when only this task was stopped.
-                    if why.kind != io.Stopped { all.over = Some(why.kind.copy()) }
+                    // Others go on when only this task was stopped, or could not wait.
+                    if not (why.kind is io.Stopped | io.Busy) { all.over = Some(why.kind.copy()) }
                     Err(why.kind.copy())
                 }
             }
         })
     }
+    patience := (&self) -> int { self.state.change((all) { all.pace.copy() }).or(patience) }
     // Sends what waits, unless somebody is at it, who then takes this too.
     pub flush := (&self) -> Result((), io.Error) {
         while {
@@ -178,7 +207,8 @@ pub Session := (stream: wire.Stream, state: tasks.Shared(State)) {
                 out
             })
             if bytes.len() == 0 { return Ok(()) }
-            done := self.stream.write(&bytes)
+            mut pace := paces.Pace(Some(self.patience()))
+            done := self.stream.value().pour(&bytes, &mut pace)
             self.state.change((all) {
                 all.is_writing = False
                 // Nobody knows how much of it went out.
@@ -215,18 +245,18 @@ pub Session := (stream: wire.Stream, state: tasks.Shared(State)) {
         by: (&mut State) -> R
     ) -> Result(R, io.Error) {
         while {
-            left := numbers.max(until - os.clock(True), 0)
-            (done, over) := self.state.when(
+            (done, over) := self.rest(
+                numbers.max(until - os.clock(True), 0)
                 (all) { fits(all) or all.over is Some(_) or all.reader == who }
                 (all) {
                     fits(all) => (Some(by(all)), None)
                     (None, all.over.copy())
                 }
-                timeout = Some(left)
             )?
             if done is Some(_) { return Ok(done.expect("a result")) }
             if over is Some(why) { return Err(io.Error("stream", why)) }
-            heard := self.hear(left)
+            // The others may have read for long before it was up to this one.
+            heard := self.hear(numbers.max(until - os.clock(True), 0))
             // Answers to a ping, and more room for the other side.
             _ = self.flush()
             if heard == Ok(False) { return Err(io.Error("stream", io.TimedOut)) }
@@ -270,10 +300,10 @@ pub Session := (stream: wire.Stream, state: tasks.Shared(State)) {
     // can be the one that writes, and nothing comes from the other side when it is done.
     drain := (&self, wait: int) -> Result((), io.Error) {
         self.flush()?
-        self.state.when(
+        self.rest(
+            wait
             (all) { all.link.waiting() < ahead or all.over is Some(_) }
             (_all) { }
-            timeout = Some(wait)
         ).map_err((why) { io.Error("stream", why.kind.copy()) })
     }
     // Sends a piece of a body, as fast as the other side takes it. False: it wants no more.
@@ -405,7 +435,7 @@ pub Session := (stream: wire.Stream, state: tasks.Shared(State)) {
         who := self.state.change((all) { { all.reader == 0 => all.enter!(), 0 } })
         if who != 0 {
             mut left := 16
-            while left > 0 and not self.stream.is_silent() {
+            while left > 0 and not self.stream.value().is_silent() {
                 left -= 1
                 if self.hear(time.microsecond) != Ok(True) { break }
             }
@@ -431,12 +461,7 @@ pub Session := (stream: wire.Stream, state: tasks.Shared(State)) {
     pub dismiss := (&self) {
         self.state.change((all) { all.link.leave!(frames.no_error) })
         _ = self.flush()
-        _ = self.stream.shutdown()
-    }
-    // Closes it for a server, once nobody works on it.
-    pub end := (&self) {
-        _ = self.flush()
-        self.stream.closed()
+        _ = self.stream.value().shutdown()
     }
     // Whether the connection ended, for whatever reason.
     pub is_over := (&self) -> bool { self.state.change((all) { all.over is Some(_) }) }
@@ -444,6 +469,8 @@ pub Session := (stream: wire.Stream, state: tasks.Shared(State)) {
 piece := 0x4000
 // How much waits to be written at most, before those who write bodies have to wait.
 pub ahead := 0x1_0000
+// The same before nothing more is read.
+most_waiting := 4 * ahead
 patience := 30 * time.second
 
 test "what a server never looked at can be asked for again" {

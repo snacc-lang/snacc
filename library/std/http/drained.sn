@@ -1,19 +1,24 @@
 pub(std.http)
 
 use std.http.fields
+use std.http.frames
 use std.http.headers
 use std.http.incoming
+use std.http.one
 use std.http.session
 use std.http.two
 use std.http.wire
 use std.io
 use std.lists
+use std.os
 use std.tasks
 use std.tasks.monitor
+use std.tasks.running
+use std.tasks.waits
 use std.testing
 use std.time
 
-// A body that has to wait until another task has written what is in front of it.
+// Tasks of one connection of HTTP/2 that wait for each other and for a slow client.
 
 // What comes from the other side, and how many writes are let through.
 Pipe := (said: Rc(tasks.Shared(List(List(u8)))), open: Rc(tasks.Shared(int))) {
@@ -43,9 +48,13 @@ test "a body goes on once another task wrote what was in front of it" {
         False
         two.Limits(2000, 3)
     )
-    asks := incoming.Requests.new(&link, wire.Waits(time.minute, time.minute), time.minute, () {
-        False
-    })
+    asks := incoming.Requests.new(
+        &link
+        wire.Waits(time.minute, time.minute)
+        time.minute
+        () { False }
+        () { False }
+    )
     mut requests := asks
     requests.next!() is Some((1, _))
     link.say(1, &[(":status", "200")], False) is Ok(_)
@@ -68,4 +77,170 @@ test "a body goes on once another task wrote what was in front of it" {
         }
     }) { if not sent { whole = True } }
     not whole
+}
+// Asks for one thing after the other, without a wait for an answer.
+Asker := (client: Rc(tasks.Shared(two.Link)), end: int) {
+    read := (&self, _most: int) -> Result(List(u8), io.Error) {
+        os.clock(True) > self.end => Err(io.Error("asker", io.Closed))
+        self.client.value().change((all) {
+            mut head := headers.Headers.new()
+            _ = head.push!("host", "a.b")
+            _ = all.ask!(&fields.request_fields("GET", "https", "/", &head), True, False)
+            Ok(all.sent!())
+        })
+    }
+    write := (&self, _bytes: &List(u8)) -> Result((), io.Error) { Ok(()) }
+    shutdown := (&self) -> Result((), io.Error) { Ok(()) }
+    set_timeout := (&self, _read: Option(int), _write: Option(int)) -> Result((), io.Error) {
+        Ok(())
+    }
+    timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { Ok((None, None)) }
+}
+test "who asks without an end is not heard any more once the server ends" {
+    client := Rc(monitor.new(two.Link.new(True, two.Limits(2000, 3))))
+    end := os.clock(True) + 5 * time.second
+    link := session.Session.of(
+        wire.Stream.from(Asker(client, end))
+        False
+        two.Limits(2000, 3)
+    )
+    answered := monitor.new(0)
+    mut asks := incoming.Requests.new(
+        &link
+        wire.Waits(time.minute, time.minute)
+        time.minute
+        () { False }
+        () { answered.get() >= 5 }
+    )
+    while asks.next!() is Some((id, _)) {
+        _ = link.say(id, &[(":status", "200")], True)
+        link.release(id)
+        answered.change((count) { count += 1 })
+    }
+    // Those that were on their way when it said so are answered too.
+    answered.get() < 9 and link.is_over() and os.clock(True) < end
+}
+// Asks for so many streams, whose bodies are still to come.
+asking := (count: int) -> two.Link {
+    mut client := two.Link.new(True, two.Limits(2000, 3))
+    mut head := headers.Headers.new()
+    _ = head.push!("host", "a.b")
+    all := fields.request_fields("POST", "https", "/", &head)
+    for _ in 0..count { _ = client.ask!(&all, False, False) }
+    client
+}
+test "who waits for a body hears no more of a client than it takes of the answers" {
+    schedule := testing.tasks(1)
+    mut client := asking(1)
+    mut pings: List(u8) = []
+    for _ in 0..900 { frames.write(&mut pings, frames.ping, 0, 0, &List.repeat(0, 8)) }
+    said := Rc(monitor.new([client.sent!()]))
+    open := Rc(monitor.new(1000))
+    link := session.Session.of(
+        wire.Stream.from(Pipe(said.copy(), open.copy()))
+        False
+        two.Limits(2000, 3)
+    )
+    link.hear(time.minute) == Ok(True) and link.flush() is Ok(_)
+    said.value().change((all) { all = List.repeat(pings.copy(), 40) })
+    open.value().change((left) { left = 0 })
+    unheard := monitor.new(0)
+    for _ in schedule.tasks.over(&[0, 1, 2], 3, (part) {
+        part is {
+            // Writes, and stays in the write.
+            0 => _ = link.say(1, &[(":status", "200")], False)
+            1 => {
+                _ = schedule.clock.sleep(time.millisecond)
+                _ = link.read(time.minute, 1, 9)
+            }
+            _ => {
+                _ = schedule.clock.sleep(2 * time.millisecond)
+                unheard.change((it) { it = said.value().change((all) { all.len() }) })
+                open.value().change((left) { left = 1000 })
+            }
+        }
+    }) { }
+    unheard.get() > 0
+}
+// Notes how long each read may take, and gives nothing before it is `open`.
+Clocked := (
+    said: Rc(tasks.Shared(List(List(u8))))
+    open: Rc(tasks.Shared(bool))
+    times: Rc(tasks.Shared(List(int)))
+) {
+    read := (&self, _most: int) -> Result(List(u8), io.Error) {
+        self.open.value().when((it) { it.copy() }, (_it) { })?
+        self.said.value().change((all) {
+            all.len() == 0 => Err(io.Error("clocked", io.TimedOut))
+            Ok(all.remove!(0))
+        })
+    }
+    write := (&self, _bytes: &List(u8)) -> Result((), io.Error) { waits_long() }
+    shutdown := (&self) -> Result((), io.Error) { Ok(()) }
+    set_timeout := (&self, read: Option(int), _write: Option(int)) -> Result((), io.Error) {
+        self.times.value().change((all) { all.push!(read.or(0)) })
+        Ok(())
+    }
+    timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { Ok((None, None)) }
+}
+waits_long := () -> Result((), io.Error) {
+    waits.sleep(5 * time.millisecond).map_err((why) { io.Error("clocked", why) })
+}
+test "who reads after somebody else has only the time that is left" {
+    mut client := asking(2)
+    said := Rc(monitor.new([client.sent!()]))
+    open := Rc(monitor.new(True))
+    times: Rc(tasks.Shared(List(int))) = Rc(monitor.new([]))
+    link := session.Session.of(
+        wire.Stream.from(Clocked(said.copy(), open.copy(), times.copy()))
+        False
+        two.Limits(2000, 3)
+    )
+    link.hear(time.minute) == Ok(True) and link.flush() is Ok(_)
+    _ = client.send!(1, &"a".bytes(), 0, True)
+    said.value().change_with(client.sent!(), (all, bytes) { all.push!(bytes) })
+    open.value().change((it) { it = False })
+    all := running.plain()
+    for _ in all.together(&[1, 3, 0], (id) {
+        id is {
+            0 => {
+                _ = link.state.when((it) { it.queue.len() == 2 }, (_it) { })
+                _ = waits_long()
+                open.value().change((it) { it = True })
+            }
+            1 => _ = link.read(time.minute, 1, 9)
+            _ => {
+                _ = link.state.when((it) { it.queue.len() == 1 }, (_it) { })
+                _ = link.read(time.minute, 3, 9)
+            }
+        }
+    })? { }
+    times.value().get().last() is Some(left) and left <= time.minute - 5 * time.millisecond
+}
+test "a client that takes too long for what it is told is gone" {
+    link := session.Session.of(
+        wire.Stream.from(Clocked(
+            Rc(monitor.new([]))
+            Rc(monitor.new(True))
+            Rc(monitor.new([]))
+        ))
+        False
+        two.Limits(2000, 3)
+        Some(time.millisecond)
+    )
+    link.flush() is Err(why) and why.kind == io.TimedOut
+    link.is_over()
+}
+test "each body of a connection has its own time" {
+    said := Rc(monitor.new(List.repeat("a".bytes(), 3)))
+    pipe := Pipe(said, Rc(monitor.new(0)))
+    mut head := headers.Headers.new()
+    _ = head.push!("content-length", "1")
+    asked := one.Request("POST", "/", True, head)
+    mut conn := wire.Conn.of(wire.Stream.from(pipe), pace = Some(time.hour))
+    for _ in 0..3 {
+        conn.begin!(asked.body().expect("a length"), False)
+        conn.reading.keeps!(os.clock(True) - 40 * time.minute, 0)
+        if conn.read!(9) != Ok("a".bytes()) { panic("too slow") }
+    }
 }

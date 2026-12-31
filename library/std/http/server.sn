@@ -9,7 +9,9 @@ use std.http.messages
 use std.http.one
 use std.http.replies
 use std.http.requests
+use std.http.seats
 use std.http.session
+use std.http.sockets
 use std.http.talking
 use std.http.targets
 use std.http.three.serving
@@ -32,8 +34,6 @@ use std.time
 
 // Half of what the system lets a program open, so that handlers can open something too.
 room := (most: int) -> int { numbers.max(numbers.min(os.most_open() / 2, most), 1) }
-// So long a worker stays with one connection when others may wait.
-slice := 10 * time.millisecond
 
 // Answers requests. `connections` can be open, of which `workers` are worked on at once: those with
 // a request. The others hold no task. A head has at most `size` bytes with `headers` headers. The
@@ -41,8 +41,10 @@ slice := 10 * time.millisecond
 // `body` for each 16 KB of a body. `talk` hears of the requests that `upgrade` made a WebSocket,
 // and of those `unfinished` bytes can be here of messages without their end. `streams` requests can
 // be open on one connection of HTTP/2, of which `parallel` are worked on. `served` hears of each
-// answer once it is sent. `grace` is how long an answer of events has for its next one once the
-// door gives nobody any more.
+// answer once it is sent. Up to `waiting` tasks more can wait for clients, for a body that does not
+// come and an answer that nobody takes: those are no `workers` then. Once the door gives nobody any
+// more, `grace` is how long those who go on talking stay, and an answer of events waits for its
+// next one.
 pub Server(C: time.Clock) := (
     tasks: &tasks.Tasks
     clock: &C
@@ -59,11 +61,11 @@ pub Server(C: time.Clock) := (
     served: Option((&hall.Served) -> ()) = None
     talk: Option(talking.Answer) = None
     unfinished: int = 67_108_864
+    waiting: int = 1_024
 ) {
     // Answers whoever comes through the door, such as a `net.Listener`. It ends with an error when
     // the door has a timeout, the task is stopped, or nobody could be let in for some time. Once
-    // the door gives nobody any more, the requests that are there are requests.answered, and it
-    // ends well.
+    // the door gives nobody any more, the requests that are there are answered, and it ends well.
     pub run(D: Next(Result(net.Stream, io.Error))) := (
         &self
         door: D
@@ -71,8 +73,9 @@ pub Server(C: time.Clock) := (
     ) -> Result((), io.Error) {
         self.open(
             door
-            (way) {
-                hall.New(stream) := way else => return hall.Gone
+            (way, places) {
+                hall.New(came) := way else => return hall.Gone
+                stream := seats.Tcp.seated(places, came)
                 hall.Goes(self.begun(wire.Plain(stream), "http", os.clock(True)))
             }
             by
@@ -88,8 +91,8 @@ pub Server(C: time.Clock) := (
         options := secure.options()
         self.open(
             door
-            (way) {
-                sealed := { hall.greet(secure, &options, way) } is {
+            (way, places) {
+                sealed := { hall.greet(secure, &options, places, way) } is {
                     Ok(stream) => stream
                     Err(left) => return left
                 }
@@ -100,7 +103,7 @@ pub Server(C: time.Clock) := (
                 limits := two.Limits(self.size, self.streams)
                 link := session.Session.of(wire.Sealed(sealed), False, limits, Some(self.body))
                 link.starts(since)
-                peer := self.peer(&link.stream)
+                peer := self.peer(link.stream.value())
                 hall.Goes(hall.Shares(Rc(hall.Two(link, peer))))
             }
             by
@@ -132,6 +135,7 @@ pub Server(C: time.Clock) := (
         while conn.change((all) { all.comes!(self.idle) }) == Ok(True) {
             lines := conn.change((all) { all.head!(self.clock, &waits, &limits) })
             if not self.once(&conn, lines, "http", &None, &busy, by) { break }
+            if not conn.change((all) { all.skip!(&waits) }) { break }
         }
         if conn.change((all) { replace(&mut all.socket, None) }) is Some(socket) {
             talking.whole(socket, &self.talk)
@@ -142,7 +146,7 @@ pub Server(C: time.Clock) := (
     open(D: Next(Result(net.Stream, io.Error))) := (
         &self
         door: D
-        start: (hall.Way) -> hall.Left
+        start: (hall.Way, &Rc(seats.Seats)) -> hall.Left
         by: (&requests.ServerRequest) -> messages.Response
     ) -> Result((), io.Error) {
         all: idling.Idle(hall.Way) = io.about(
@@ -150,14 +154,18 @@ pub Server(C: time.Clock) := (
             idling.Idle.new(room(self.connections), self.idle)
         )?
         busy := monitor.new(hall.Hall())
+        places := Rc(seats.Seats.new(self.workers, self.waiting))
         // It never gives anything, so nobody has to look after it.
         _door := self.tasks.beside(
             hall.Door(door, &all, self.clock, &busy, self.early())
             (_none: ()) { }
         )?
         mut out: Result((), io.Error) = Ok(())
-        for done in self.tasks.crew(self.workers, (_number) {
-            done := self.attend(&all, &busy, start, by)
+        for done in self.tasks.crew(self.workers + self.waiting, (_number) {
+            // A task that is stopped before it has a seat did nothing.
+            places.value().take() is Err(_) => Ok(())
+            done := self.attend(&all, &places, &busy, start, by)
+            places.value().give()
             // The others do not hear of it by themselves.
             if done is Err(_) { all.stop() }
             done
@@ -172,8 +180,9 @@ pub Server(C: time.Clock) := (
     attend := (
         &self
         all: &idling.Idle(hall.Way)
+        places: &Rc(seats.Seats)
         busy: &tasks.Shared(hall.Hall)
-        start: (hall.Way) -> hall.Left
+        start: (hall.Way, &Rc(seats.Seats)) -> hall.Left
         by: (&requests.ServerRequest) -> messages.Response
     ) -> Result((), io.Error) {
         mut is_new := True
@@ -185,19 +194,22 @@ pub Server(C: time.Clock) := (
                     all.leave(key)
                 }
                 Some((key, places.Late(way) | places.Ready(way))) =>
-                    self.go(all, busy, key, way, start, by)
+                    self.go(all, places, busy, key, way, start, by)
             }
             is_new = False
+            // Only a stop ends that wait, and says so itself.
+            if places.value().renew() is Err(_) { return Ok(()) }
         }
     }
     // Something came for this one. It is worked on until it says nothing more, or is over.
     go := (
         &self
         all: &idling.Idle(hall.Way)
+        places: &Rc(seats.Seats)
         busy: &tasks.Shared(hall.Hall)
         key: int
         way: hall.Way
-        start: (hall.Way) -> hall.Left
+        start: (hall.Way, &Rc(seats.Seats)) -> hall.Left
         by: (&requests.ServerRequest) -> messages.Response
     ) {
         mut next := Some(way)
@@ -205,9 +217,16 @@ pub Server(C: time.Clock) := (
             left := replace(&mut next, None) is {
                 Some(hall.Asks(one)) => self.serve(one, busy, by)
                 Some(hall.Shares(two)) => self.share(two, busy, () { all.is_full() }, by)
-                Some(hall.Talks(it)) =>
-                    talking.turn(it, &self.talk, busy, self.unfinished, self.connections)
-                Some(it) => start(it)
+                Some(hall.Leaves(stream, since)) => hall.linger(stream, since)
+                Some(hall.Talks(it)) => talking.turn(
+                    it
+                    &self.talk
+                    busy
+                    self.unfinished
+                    self.connections
+                    self.grace
+                )
+                Some(it) => start(it, places)
                 None => hall.Gone
             }
             kept := { left } is {
@@ -256,13 +275,15 @@ pub Server(C: time.Clock) := (
             found := conn.change((all) { all.lines!(&waits, &limits) })
             lines := { found } is {
                 Ok(None) => {
-                    if not kept.is_begun and conn.change((all) { all.is_begun() }) {
-                        kept.is_begun = True
-                        kept.since = os.clock(True)
-                    }
-                    (is_begun, since) := (kept.is_begun, kept.since)
+                    (is_begun, is_passing) := conn.change((all) {
+                        (all.is_begun(), all.is_passing())
+                    })
+                    if is_begun and not kept.is_begun { kept.since = os.clock(True) }
+                    kept.is_begun = is_begun
+                    since := kept.since
+                    most := { is_passing => wire.linger, self.head }
                     return {
-                        is_begun => hall.Begun(hall.Asks(kept), since, self.head)
+                        is_begun => hall.Begun(hall.Asks(kept), since, most)
                         hall.Rests(hall.Asks(kept), since)
                     }
                 }
@@ -278,12 +299,11 @@ pub Server(C: time.Clock) := (
                 return hall.Rests(hall.Asks(kept), now)
             }
             // Whoever asks and asks does not keep the others waiting.
-            if now - began > slice { return hall.More(hall.Asks(kept)) }
+            if now - began > sockets.slice { return hall.More(hall.Asks(kept)) }
         }
         conn.change((all) { replace(&mut all.socket, None) }) is Some(socket) =>
             hall.Goes(hall.Talks(socket))
-        conn.change((all) { all.close() })
-        hall.Gone
+        hall.ends(conn.change((all) { all.stream.copy() }))
     }
     // Answers what is there on a connection of HTTP/2. False once it is over.
     share := (
@@ -295,7 +315,16 @@ pub Server(C: time.Clock) := (
     ) -> hall.Left {
         (link, peer) := (&two.value().link, &two.value().peer)
         waits := wire.Waits(self.head, self.body)
-        asks := incoming.Requests.new(link, waits, self.idle, is_full)
+        asks := incoming.Requests.new(
+            link
+            waits
+            self.idle
+            is_full
+            () { busy.change((all) { all.is_ending(self.grace) }) }
+        )
+        stream := link.stream.value()
+        // Each of those that work here counts itself, this one too.
+        stream.part()
         self.tasks.within(asks, self.parallel, (job) {
             (id, asked) := job
             // Many can be asked for and given up at once, which is no work then (CVE-2023-44487).
@@ -304,10 +333,12 @@ pub Server(C: time.Clock) := (
                 self.work(road, &asked, requests.Two(link, id, self.body), peer, busy, by)
             }
             link.release(id)
+            stream.part()
         })
+        stream.join()
         if link.is_over() {
-            link.end()
-            return hall.Gone
+            _ = link.flush()
+            return hall.ends(link.stream.copy())
         }
         quiet := link.quiet()
         link.middle() is Some(since) => hall.Begun(hall.Shares(two), since, self.head)
@@ -348,7 +379,6 @@ pub Server(C: time.Clock) := (
         busy: &tasks.Shared(hall.Hall)
         by: (&requests.ServerRequest) -> messages.Response
     ) -> bool {
-        waits := wire.Waits(self.head, self.body)
         lines := head is {
             Ok(lines) => lines
             Err(messages.Malformed(why)) => {
@@ -371,10 +401,7 @@ pub Server(C: time.Clock) := (
             self.refuse(conn, peer, &asked, began, 417)
         }
         is_waiting := waiting is Some(_) and asked.is_new and body.left() != Some(0)
-        conn.change_with(body, (all, rest) {
-            all.body = Some(rest)
-            all.asked = is_waiting
-        })
+        conn.change_with(body, (all, rest) { all.begin!(rest, is_waiting) })
         request := requests.ServerRequest.new(&asked, url, requests.One(conn))
         given := by(&request)
         conn.change((all) { all.is_taken }) => False
@@ -386,11 +413,13 @@ pub Server(C: time.Clock) := (
             })
             return False
         }
-        // What the handler did not read stands in front of the next request.
-        is_kept := conn.change((all) { all.skip!(65_536, time.second, &waits) })
+        // What the handler did not read stands in front of the next request, and nobody waits for
+        // it here.
+        is_kept := conn.change((all) { all.can_pass!() })
             and asked.is_kept()
             and (asked.is_new or response.body.len() is Some(_))
             and response.headers.get("connection") is None
+            and not busy.change((all) { all.is_ending(self.grace) })
         self.send(conn, peer, &asked, began, response, is_kept) and is_kept
     }
     send := (

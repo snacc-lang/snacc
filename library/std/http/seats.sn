@@ -1,0 +1,185 @@
+pub(std.http)
+
+use std.io
+use std.lists
+use std.maps
+use std.net
+use std.net.ip
+use std.tasks
+use std.tasks.monitor
+use std.tasks.watching
+
+// Which tasks of a server work, and which only wait for a client.
+
+State := (working: int, waiting: int, places: maps.Map(ip.Network, int))
+// At most `workers` tasks have a seat. Whoever waits for a client gives its seat to another task
+// for that long, and `most` can wait at once.
+pub Seats := (state: tasks.Shared(State), workers: int, most: int) {
+    // All seats are free.
+    pub new := (workers: int, most: int) -> Seats {
+        Seats(monitor.new(State(0, 0, maps.Map.new())), workers, most)
+    }
+    // Waits for a seat.
+    pub take := (&self) -> Result((), io.Error) {
+        self.state.when((it) { it.working < self.workers }, (it) { it.working += 1 })
+    }
+    // Is gone from it.
+    pub give := (&self) { self.state.change((it) { it.working -= 1 }) }
+    // Waits its turn again when more work than there are seats. Whoever comes back from a client
+    // goes on at once, since it can hold something that those with a seat wait for.
+    pub renew := (&self) -> Result((), io.Error) {
+        is_over := self.state.change((it) {
+            is_over := it.working > self.workers
+            if is_over { it.working -= 1 }
+            is_over
+        })
+        is_over => self.take()
+        Ok(())
+    }
+    // Counts one more that waits for a client from there. False: nobody has more than are left, so
+    // that one place never takes them all, and many places leave some to the next one.
+    enter := (&self, from: &Option(ip.Network)) -> bool {
+        self.state.change((it) {
+            own := from is { Some(place) => it.places.get(place).or(0), None => 0 }
+            own >= self.most - it.waiting => False
+            it.waiting += 1
+            if from is Some(place) { it.places.set!(place.copy(), own + 1) }
+            True
+        })
+    }
+    leave := (&self, from: &Option(ip.Network)) {
+        self.state.change((it) {
+            it.waiting -= 1
+            Some(place) := from else => return
+            left := it.places.get(place).or(0) - 1
+            if left > 0 { it.places.set!(place.copy(), left) } else { _ = it.places.remove!(place) }
+        })
+    }
+}
+// The seat of one connection, which it has while one of its `busy` tasks does not wait. `from` is
+// where the client is.
+pub Seat := (all: Rc(Seats), from: Option(ip.Network), busy: tasks.Shared(int)) {
+    // One whose first task has a seat.
+    pub new := (all: Rc(Seats), from: Option(ip.Network)) -> Seat {
+        Seat(all, from, monitor.new(1))
+    }
+    // One more task works for it.
+    pub join := (&self) {
+        self.busy.change((it) {
+            it += 1
+            if it == 1 { self.all.value().state.change((all) { all.working += 1 }) }
+        })
+    }
+    // One less.
+    pub part := (&self) {
+        self.busy.change((it) {
+            it -= 1
+            if it == 0 { self.all.value().give() }
+        })
+    }
+    // Calls `by`, which waits for the other side, while somebody else has the seat. `io.Busy`: too
+    // many wait already.
+    pub waits(R) := (&self, by: () -> Result(R, io.Error)) -> Result(R, io.Error) {
+        all := self.all.value()
+        not all.enter(&self.from) => Err(io.Error("client", io.Busy))
+        self.part()
+        out := by()
+        self.join()
+        all.leave(&self.from)
+        out
+    }
+}
+// The address, or for IPv6 the network that one customer gets.
+pub place := (addr: &net.Addr) -> Option(ip.Network) {
+    address := ip.parse(&addr.host)?
+    ip.Network.new(&address, { address.len() == 4 => 32, 64 })
+}
+
+// A connection over TCP. When it waits for the other side, somebody else has the seat.
+pub Tcp := (of: net.Stream, seat: Option(Rc(Seat)) = None) {
+    // One that somebody with a seat works on now.
+    pub seated := (all: &Rc(Seats), of: net.Stream) -> Tcp {
+        from := { of.peer_addr() is { Ok(addr) => place(&addr), Err(_) => None } }
+        Tcp(of, Some(Rc(Seat.new(all.copy(), from))))
+    }
+    // The same as of its seat.
+    pub waits(R) := (&self, by: () -> Result(R, io.Error)) -> Result(R, io.Error) {
+        self.seat is { Some(seat) => seat.value().waits(by), None => by() }
+    }
+    // What is there, and else what comes first.
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) {
+        self.seat is None => self.of.read(most)
+        self.of.read_within(most, 0)? is Some(bytes) => Ok(bytes)
+        self.waits(() { self.of.read(most) })
+    }
+    // The same within so many nanoseconds. None when nothing came.
+    pub read_within := (&self, most: int, time: int) -> Result(Option(List(u8)), io.Error) {
+        found := self.of.read_within(most, 0)?
+        found is Some(_) or time <= 0 => Ok(found)
+        self.waits(() { self.of.read_within(most, time) })
+    }
+    // Whether something comes within so many nanoseconds.
+    pub hears := (&self, time: int) -> Result(bool, io.Error) {
+        time <= 0 or not self.of.is_silent() => self.of.hears(time)
+        self.waits(() { self.of.hears(time) })
+    }
+    // Sends all of them.
+    pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        self.seat is None => self.of.write(bytes)
+        done := self.of.write_now(bytes)?
+        done == bytes.len() => Ok(())
+        self.waits(() { self.of.write(&bytes.slice(done, bytes.len())) })
+    }
+    // Says that nothing more comes from here.
+    pub shutdown := (&self) -> Result((), io.Error) { self.of.shutdown() }
+    // How long a read and a write can take.
+    pub set_timeout := (&self, read: Option(int), write: Option(int)) -> Result((), io.Error) {
+        self.of.set_timeout(read, write)
+    }
+    // What `set_timeout` was told last.
+    pub timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { self.of.timeouts() }
+    // Tells `by` to give `key` once something can be read here.
+    pub watch := (&self, by: &watching.Watch, key: int) -> Result((), io.Kind) {
+        self.of.watch(by, key)
+    }
+    // Whether nothing came and it is still open.
+    pub is_silent := (&self) -> bool { self.of.is_silent() }
+}
+
+test "one address leaves as many as it has, and others get some of those" {
+    all := Seats.new(1, 8)
+    at := (host: str) -> Option(ip.Network) { place(&net.Addr(host, 1)) }
+    enters := (host: str) -> int {
+        mut count := 0
+        while count < 9 and all.enter(&at(host.copy())) { count += 1 }
+        count
+    }
+    enters("10.0.0.1") == 4
+    enters("10.0.0.2") == 2
+    // Whoever has a network of IPv6 has all of its addresses.
+    enters("2001:db8::1") == 1
+    enters("2001:db8::2") == 0
+    all.leave(&at("10.0.0.1"))
+    enters("2001:db8::ffff") == 1
+    enters("10.0.0.1") == 0
+    for _ in 0..3 { all.leave(&at("10.0.0.1")) }
+    enters("10.0.0.3") == 2
+}
+test "a connection has its seat while one of its tasks works" {
+    all := Rc(Seats.new(1, 8))
+    all.value().take()?
+    seat := Seat.new(all.copy(), None)
+    working := () -> int { all.value().state.change((it) { it.working.copy() }) }
+    seat.join()
+    seat.part()
+    working() == 1
+    seat.part()
+    working() == 0
+    // Somebody else took it, and who comes back does not wait for that one.
+    all.value().take()?
+    seat.join()
+    working() == 2
+    seat.part()
+    all.value().renew()?
+    working() == 1
+}

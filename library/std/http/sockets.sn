@@ -3,6 +3,7 @@ pub(std.http)
 use std.crypto.sha2
 use std.http.frames
 use std.http.headers
+use std.http.paces
 use std.http.websocket
 use std.http.wire
 use std.io
@@ -23,7 +24,7 @@ pub Closing := (code: Option(int), reason: str)
 // `pace` is that of a message that began, and `since` when something came for the last time.
 Hearing := (
     reader: websocket.Reader
-    pace: wire.Pace
+    pace: paces.Pace
     has_asked: bool
     since: int
     is_new: bool
@@ -36,7 +37,27 @@ Hearing := (
 // turn, or the end.
 pub Found := Said(websocket.Message) | Waits(int) | More | Over
 // `seed` and `count` make the masks of a client. `over` is when this side said its last word.
-Saying := (over: Option(int), seed: List(u8), count: int) {
+Saying := (
+    over: Option(int)
+    seed: List(u8)
+    count: int
+    is_writing: bool
+    // What this side says by itself, at most one of each kind. Whoever writes sends it behind its
+    // own.
+    owed: List((int, List(u8)))
+) {
+    // Of two pings the last one is answered, RFC 6455, 5.5.3.
+    owe! := (&mut self, kind: int, body: List(u8)) {
+        self.owed = replace(&mut self.owed, []).filter((one) { one is (it, _) and it != kind })
+        self.owed.push!((kind, body))
+    }
+    // The first frame of that. Nothing: nobody writes then.
+    next! := (&mut self) -> List(u8) {
+        self.is_writing = self.owed.len() > 0
+        not self.is_writing => []
+        (kind, body) := self.owed.remove!(0)
+        websocket.frame(kind, &body, &self.key!())
+    }
     key! := (&mut self) -> Option(List(u8)) {
         self.seed.len() == 0 => None
         mut one := self.seed.copy()
@@ -71,14 +92,14 @@ pub Socket := (
             idle
             monitor.new(Hearing(
                 reader
-                wire.Pace(Some(integers.saturating_add(idle, idle)))
+                paces.Pace(Some(integers.saturating_add(idle, idle)))
                 False
                 os.clock(True)
                 True
                 False
                 0
             ))
-            monitor.new(Saying(None, seed, 0))
+            monitor.new(Saying(None, seed, 0, False, []))
             monitor.new(None)
         ))
     }
@@ -89,14 +110,19 @@ pub Socket := (
     pub read := (&self) -> Result(Option(websocket.Message), io.Error) {
         self.hearing.change((it) -> Result(Option(websocket.Message), io.Error) {
             while self.closing() is None {
-                if self.said(it)? is Some(message) { return Ok(Some(message)) }
+                if self.said(it, True)? is Some(message) { return Ok(Some(message)) }
                 if self.closing() is None { self.more(it)? }
             }
             Ok(None)
         })
     }
-    // The next message of what is there.
-    said := (&self, it: &mut Hearing) -> Result(Option(websocket.Message), io.Error) {
+    // The next message of what is there. Pings are answered on the way, without `waits` as far as
+    // there is room.
+    said := (
+        &self
+        it: &mut Hearing
+        waits: bool
+    ) -> Result(Option(websocket.Message), io.Error) {
         while self.closing() is None {
             it.reader.next!() is {
                 Err(code) => {
@@ -105,13 +131,15 @@ pub Socket := (
                     return Err(io.Error("websocket", { code == 1009 => io.TooLong, io.Corrupt }))
                 }
                 Ok(Some(websocket.Said(message))) => {
-                    it.pace = wire.Pace(it.pace.most.copy())
+                    it.pace = paces.Pace(it.pace.most.copy())
                     return Ok(Some(message))
                 }
                 Ok(Some(websocket.Ping(bytes))) => {
-                    // After a goodbye of this side what comes can still be read.
-                    out := self.put(websocket.pong, &bytes)
-                    if out is Err(why) and why.kind != io.Closed { return Err(why) }
+                    self.saying.change_with(bytes, (says, body) {
+                        // After a goodbye of this side what comes can still be read.
+                        if says.over is None { says.owe!(websocket.pong, body) }
+                    })
+                    _ = self.settle(waits)?
                 }
                 Ok(Some(websocket.Pong)) => { }
                 Ok(Some(websocket.Closed(code, reason))) => {
@@ -131,7 +159,7 @@ pub Socket := (
             began := os.clock(True)
             while {
                 if not it.is_deaf {
-                    self.said(it) is {
+                    self.said(it, False) is {
                         Ok(Some(message)) => return Ok(Said(message))
                         Ok(None) => if self.closing() is Some(_) { return Ok(Over) }
                         Err(why) => {
@@ -160,14 +188,20 @@ pub Socket := (
                 now := os.clock(True)
                 if self.over() is Some(at) {
                     // Only the goodbye of the other side is still to come.
-                    if now >= at + time.second { break }
-                    return Ok(Waits(at + time.second))
+                    if now >= at + farewell { break }
+                    return Ok(Waits(at + farewell))
                 }
                 if now >= ends { break }
-                if now < asks { return Ok(Waits(asks)) }
-                if not it.has_asked { self.put(websocket.ping, &[])? }
-                it.has_asked = True
-                return Ok(Waits(ends))
+                if now >= asks and not it.has_asked {
+                    self.saying.change((says) { says.owe!(websocket.ping, []) })
+                    it.has_asked = True
+                }
+                next := { now < asks => asks, ends }
+                // Nobody says when there is room again.
+                return Ok(Waits({
+                    self.settle(False)? => next
+                    numbers.min(next, now + time.second)
+                }))
             }
             Err(io.Error("websocket", io.TimedOut))
         })
@@ -214,42 +248,62 @@ pub Socket := (
             Err(why) => {
                 if why.kind != io.TimedOut or it.has_asked { return Err(why) }
                 it.has_asked = True
-                self.put(websocket.ping, &[])
+                self.saying.change((says) { says.owe!(websocket.ping, []) })
+                _ = self.settle(True)?
+                Ok(())
             }
         }
     }
     // An error when it is closed, by either side.
     pub send := (&self, message: &websocket.Message) -> Result((), io.Error) {
-        self.saying.change((it) { self.write(it, &message.said(&it.key!())) })
+        self.turn((it) { message.said(&it.key!()) })
     }
-    put := (&self, kind: int, body: &List(u8)) -> Result((), io.Error) {
-        self.saying.change((it) { self.write(it, &websocket.frame(kind, body, &it.key!())) })
-    }
-    write := (&self, it: &mut Saying, bytes: &List(u8)) -> Result((), io.Error) {
-        it.over is Some(_) => Err(io.Error("websocket", io.Closed))
-        out := self.pour(bytes)
-        // Half a frame may have gone out, and nothing can follow that.
-        if out is Err(_) { it.over = Some(os.clock(True)) }
-        out
-    }
-    // Each piece has its time, or else somebody who takes a byte now and then holds this task.
-    pour := (&self, bytes: &List(u8)) -> Result((), io.Error) {
-        mut pace := wire.Pace(Some(self.idle))
-        mut from := 0
-        while from < bytes.len() {
-            to := numbers.min(from + piece, bytes.len())
-            began := os.clock(True)
-            if to - from == bytes.len() {
-                self.stream.value().write(bytes)?
-            } else {
-                self.stream.value().write(&bytes.slice(from, to))?
-            }
-            if not pace.keeps!(began, to - from) {
-                return Err(io.Error("websocket", io.TimedOut))
-            }
-            from = to
+    // Sends what `by` makes once nobody else writes.
+    turn := (&self, by: (&mut Saying) -> List(u8)) -> Result((), io.Error) {
+        take := (it: &mut Saying) -> Option(List(u8)) {
+            it.over is Some(_) => None
+            it.is_writing = True
+            Some(by(it))
         }
-        Ok(())
+        is_free := (it: &Saying) -> bool { not it.is_writing or it.over is Some(_) }
+        now := self.saying.change((it) { { is_free(it) => Some(take(it)), None } })
+        first := { now } is {
+            Some(first) => first
+            None => self.stream.value().waits(() { self.saying.when(is_free, take) })?
+        }
+        Some(bytes) := first else => return Err(io.Error("websocket", io.Closed))
+        self.write(bytes)
+    }
+    // Sends these and what is owed. Only for whoever has set `is_writing`, and with nothing held:
+    // the other side may take none of it for long.
+    write := (&self, first: List(u8)) -> Result((), io.Error) {
+        mut next := first
+        while {
+            // Each piece has its time, or else somebody who takes a byte now and then holds this
+            // task.
+            mut pace := paces.Pace(Some(self.idle))
+            done := self.stream.value().pour(&next, &mut pace)
+            next = self.saying.change((it) {
+                // Half a frame may have gone out, and nothing can follow that.
+                if done is Err(_) {
+                    if it.over is None { it.over = Some(os.clock(True)) }
+                    it.owed = []
+                }
+                it.next!()
+            })
+            done?
+            if next.len() == 0 { return Ok(()) }
+        }
+    }
+    // Sends what is owed, or without `waits` only when there is room for it. False: it still waits.
+    settle := (&self, waits: bool) -> Result(bool, io.Error) {
+        (is_owed, is_free) := self.saying.change((it) { (it.owed.len() > 0, not it.is_writing) })
+        // Whoever writes sends it.
+        not is_owed or (waits and not is_free) => Ok(True)
+        not waits and not (is_free and self.stream.value().has_room()) => Ok(False)
+        frame := self.saying.change((it) { { it.is_writing => [], it.next!() } })
+        if frame.len() > 0 { self.write(frame)? }
+        Ok(True)
     }
     // Says goodbye. What the other side sent before it heard that can still be read. Panics for a
     // `code` that cannot be sent, and for a reason of more than 123 bytes.
@@ -260,11 +314,14 @@ pub Socket := (
         mut body: List(u8) = []
         frames.put(&mut body, code, 2)
         body.extend!(&reason.bytes())
-        self.saying.change((it) {
-            if it.over is Some(_) { return }
-            _ = self.write(it, &websocket.frame(websocket.close, &body, &it.key!()))
+        last := self.saying.change_with(body, (it, goodbye) {
+            it.over is Some(_) => []
             it.over = Some(os.clock(True))
+            it.owe!(websocket.close, goodbye)
+            // Whoever writes sends it.
+            { it.is_writing => [], it.next!() }
         })
+        if last.len() > 0 { _ = self.write(last) }
     }
     // Why the other side ended it, or the code with which this one refused what it said, once
     // `read` gave None or an error.
@@ -275,6 +332,8 @@ pub Socket := (
 piece := 16_384
 // So long one of them keeps a worker when others may wait.
 pub slice := 10 * time.millisecond
+// So long the other side has for its goodbye after the one of this side.
+pub farewell := time.second
 // Whether a page of this origin is at the host that was asked for.
 pub is_own := (origin: &str, asked: &urls.Url) -> bool {
     Ok(it) := urls.parse(origin) else => return False

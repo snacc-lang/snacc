@@ -1,6 +1,8 @@
 pub(std.http)
 
 use std.crypto.tls
+use std.http.paces
+use std.http.seats
 use std.http.session
 use std.http.sockets
 use std.http.wire
@@ -16,13 +18,23 @@ use std.time
 // The connections of a server between two requests, and how they come in.
 
 // What all of them share: how many answers of events there are, how many bytes of messages without
-// their end WebSockets have here, whether nobody comes in any more, and why nobody could be let in.
+// their end WebSockets have here, since when nobody comes in any more, and why nobody could be let
+// in.
 pub Hall := (
     feeds: int = 0
     unfinished: int = 0
-    is_closed: bool = False
+    closed: Option(int) = None
     failed: Option(io.Error) = None
 ) {
+    // Nobody comes in any more.
+    pub close! := (&mut self) { if self.closed is None { self.closed = Some(os.clock(True)) } }
+    // Whether nobody comes in any more.
+    pub is_closed := (&self) -> bool { self.closed is Some(_) }
+    // Whether that is so for as long as the `grace` of the server, and whoever talks on has to go
+    // too.
+    pub is_ending := (&self, grace: int) -> bool {
+        self.closed is Some(since) and os.clock(True) - since >= grace
+    }
     // Takes a place for an answer of events, of which there are at most `most`.
     pub claims! := (&mut self, most: int) -> bool {
         is_room := self.feeds < most
@@ -42,7 +54,8 @@ pub One := (conn: tasks.Shared(wire.Conn), scheme: str, peer: Option(net.Addr))
 pub Kept := (at: Rc(One), since: int, is_begun: bool)
 // A connection of HTTP/2, and who is at the other end.
 pub Two := (link: session.Session, peer: Option(net.Addr))
-// What a connection is between two requests. `Greets` is in the middle of its handshake since then.
+// What a connection is between two requests. `Greets` is in the middle of its handshake since then,
+// and `Leaves` was told so long ago that nothing more comes.
 // Each request moves one of these several times, and each connection that waits holds the room of
 // the largest, so what is large stands behind a pointer.
 pub Way :=
@@ -50,15 +63,17 @@ pub Way :=
         Greets(net.Stream, tls.Greeting, int) |
         Asks(Kept) |
         Shares(Rc(Two)) |
-        Talks(Rc(sockets.Socket)) {
+        Talks(Rc(sockets.Socket)) |
+        Leaves(Rc(wire.Stream), int) {
     // Has the `Watch` give the key once something comes.
     pub watch := (&self, by: &watching.Watch, key: int) -> Result((), io.Kind) {
         self is {
             New(stream) => stream.watch(by, key)
             Greets(stream, _, _) => stream.watch(by, key)
             Asks(kept) => kept.at.value().conn.change((all) { all.stream.value().watch(by, key) })
-            Shares(two) => two.value().link.stream.watch(by, key)
+            Shares(two) => two.value().link.stream.value().watch(by, key)
             Talks(socket) => socket.value().under().watch(by, key)
+            Leaves(stream, _) => stream.value().watch(by, key)
         }
     }
     // Whether something is there now.
@@ -69,8 +84,9 @@ pub Way :=
             Asks(kept) => {
                 kept.at.value().conn.change((all) { not all.stream.value().is_silent() })
             }
-            Shares(two) => not two.value().link.stream.is_silent()
+            Shares(two) => not two.value().link.stream.value().is_silent()
             Talks(socket) => not socket.value().under().is_silent()
+            Leaves(stream, _) => not stream.value().is_silent()
         }
     }
     // Ends one that nobody works on. All that was sent has long arrived.
@@ -78,12 +94,13 @@ pub Way :=
         self is {
             New(_) => ()
             Greets(_, _, _) => ()
+            Leaves(_, _) => ()
             Asks(kept) => kept.at.value().conn.change((all) {
                 hurry(all.stream.value())
                 _ = all.stream.value().shutdown()
             })
             Shares(two) => {
-                hurry(&two.value().link.stream)
+                hurry(two.value().link.stream.value())
                 two.value().link.dismiss()
             }
             // It is asked first, and told: `talking.turn`.
@@ -92,8 +109,29 @@ pub Way :=
     }
 }
 // Who does not read holds nobody for long with the last word.
-hurry := (stream: &wire.Stream) {
+pub hurry := (stream: &wire.Stream) {
     _ = stream.set_timeout(Some(time.second), Some(time.second))
+}
+// Says that nothing more comes. The connection stays until the other side ends it too: a socket
+// that is closed with something unread in it takes back what is on its way. Nobody waits for that.
+pub ends := (stream: Rc(wire.Stream)) -> Left {
+    hurry(stream.value())
+    stream.value().shutdown() is Err(_) => Gone
+    linger(stream, os.clock(True))
+}
+// Throws away what still comes.
+pub linger := (stream: Rc(wire.Stream), since: int) -> Left {
+    began := os.clock(True)
+    while {
+        now := os.clock(True)
+        if now - since > wire.linger { return Gone }
+        if now - began > sockets.slice { return More(Leaves(stream, since)) }
+        stream.value().read_within(paces.piece, 0) is {
+            Ok(Some(bytes)) => if bytes.len() == 0 { return Gone }
+            Ok(None) => return Begun(Leaves(stream, since), since, wire.linger)
+            Err(_) => return Gone
+        }
+    }
 }
 // What a connection does next: it is silent since then, is in the middle of something since then
 // that can take so long, has to be looked at again at a moment, can be worked on now, has more to
@@ -109,19 +147,21 @@ pub Left :=
 pub greet(R: random.Source, K: time.Clock) := (
     secure: &tls.Server(R, K)
     options: &tls.Options
+    places: &Rc(seats.Seats)
     way: Way
-) -> Result(tls.Stream(net.Stream), Left) {
+) -> Result(tls.Stream(seats.Tcp), Left) {
     (stream, greeting, since) := { way } is {
         New(it) => (it, tls.Greeting.new(secure.clock.now()), os.clock(True))
         Greets(it, greeting, since) => (it, greeting, since)
         _ => return Err(Gone)
     }
-    met := secure.greet(options, greeting, stream, (below, count) {
+    met := secure.greet(options, greeting, seats.Tcp.seated(places, stream), (below, count) {
         below.read_within(count, 0)?.ok_or(io.Error("tls", io.TimedOut))
     })
     { met } is {
         Ok(tls.Whole(sealed)) => Ok(sealed)
-        Ok(tls.Part(below, left)) => Err(Begun(Greets(below, left, since), since, secure.timeout))
+        Ok(tls.Part(seats.Tcp(below, _), left)) =>
+            Err(Begun(Greets(below, left, since), since, secure.timeout))
         Err(_) => Err(Gone)
     }
 }
@@ -145,7 +185,7 @@ pub Door(C: time.Clock, D: Next(Result(net.Stream, io.Error))) := (
                     if is_over(&why.kind) or count > tries {
                         self.hall.change_with(why, (it, new) {
                             it.failed = Some(new)
-                            it.is_closed = True
+                            it.close!()
                         })
                         self.all.stop()
                         return None
@@ -153,7 +193,7 @@ pub Door(C: time.Clock, D: Next(Result(net.Stream, io.Error))) := (
                 }
             }
         }
-        self.hall.change((it) { it.is_closed = True })
+        self.hall.change((it) { it.close!() })
         self.all.close()
         None
     }

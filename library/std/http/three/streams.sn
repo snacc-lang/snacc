@@ -3,9 +3,11 @@ pub(std.http)
 use std.crypto.tls
 use std.http.messages
 use std.http.one
+use std.http.paces
+use std.http.seats
 use std.http.three
-use std.http.wire
 use std.io
+use std.lists
 use std.net
 use std.numbers.integers
 use std.os
@@ -34,18 +36,20 @@ pub Body := (
     conn: Rc(quic.Connection)
     stream: Rc(quic.Stream)
     message: tasks.Shared(three.Message)
-    pace: tasks.Shared(wire.Pace)
+    pace: tasks.Shared(paces.Pace)
     wait: int
+    seat: Option(Rc(seats.Seat))
 ) {
-    // What follows the head that `message` gave.
+    // What follows the head that `message` gave. Whoever waits for it gives up `seat`.
     pub new := (
         conn: Rc(quic.Connection)
         stream: Rc(quic.Stream)
         message: three.Message
         wait: int
+        seat: Option(Rc(seats.Seat)) = None
     ) -> Body {
-        pace := wire.Pace(Some(wait))
-        Body(conn, stream, monitor.new(message), monitor.new(pace), wait)
+        pace := paces.Pace(Some(wait))
+        Body(conn, stream, monitor.new(message), monitor.new(pace), wait, seat)
     }
     // At most `most` bytes, and none at its end.
     pub read := (&self, most: int) -> Result(List(u8), io.Error) {
@@ -84,8 +88,13 @@ pub Body := (
     }
     more := (&self) -> Result(List(u8), io.Error) {
         began := os.clock(True)
-        until := integers.saturating_add(began, self.wait)
-        some := self.stream.value().read_by(piece, Some(until)).map_err((why) { io_error(&why) })?
+        some := self.stream.value().there(piece).map_err((why) { io_error(&why) })? is {
+            Some(some) => some
+            None => waits(&self.seat, () {
+                until := integers.saturating_add(began, self.wait)
+                self.stream.value().read_by(piece, Some(until)).map_err((why) { io_error(&why) })
+            })?
+        }
         is_slow := some.len() > 0 and not self.pace.change((it) { it.keeps!(began, some.len()) })
         is_slow => Err(io.Error("body", io.TimedOut))
         Ok(some)
@@ -93,13 +102,26 @@ pub Body := (
     // Where the other side is.
     pub peer := (&self) -> net.Addr { self.conn.value().remote() }
 }
+waits(R) := (
+    seat: &Option(Rc(seats.Seat))
+    by: () -> Result(R, io.Error)
+) -> Result(R, io.Error) {
+    seat is { Some(it) => it.value().waits(by), None => by() }
+}
 // How much is read at once.
 pub piece := 16_384
 
 // The other way of the same stream.
-pub Road := (stream: Rc(quic.Stream), wait: int, head: tasks.Shared(List(u8))) {
+pub Road := (
+    stream: Rc(quic.Stream)
+    wait: int
+    head: tasks.Shared(List(u8))
+    seat: Option(Rc(seats.Seat))
+) {
     // Each 16 KB can take `wait` nanoseconds.
-    pub new := (stream: Rc(quic.Stream), wait: int) -> Road { Road(stream, wait, monitor.new([])) }
+    pub new := (stream: Rc(quic.Stream), wait: int, seat: Option(Rc(seats.Seat)) = None) -> Road {
+        Road(stream, wait, monitor.new([]), seat)
+    }
     // Sends fields, or with `has_more` keeps them for the datagram that the body begins in.
     pub say := (
         &self
@@ -114,8 +136,15 @@ pub Road := (stream: Rc(quic.Stream), wait: int, head: tasks.Shared(List(u8))) {
         self.put(&three.fields_frame(all), is_last)
     }
     put := (&self, bytes: &List(u8), is_last: bool) -> Result((), io.Error) {
+        stream := self.stream.value()
+        done := stream.write_now(bytes, is_last).map_err((why) { io_error(&why) })?
+        done == bytes.len() => Ok(())
         until := integers.saturating_add(os.clock(True), self.wait)
-        self.stream.value().write_by(bytes, Some(until), is_last).map_err((why) { io_error(&why) })
+        waits(&self.seat, () {
+            stream.write_by(&bytes.slice(done, bytes.len()), Some(until), is_last).map_err((why) {
+                io_error(&why)
+            })
+        })
     }
     // Sends a body.
     pub pour := (&self, body: &messages.Body, sent: &mut int) -> Result(bool, io.Error) {
