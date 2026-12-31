@@ -1,0 +1,214 @@
+pub(std.http)
+
+use std.encoding.hex
+use std.http.coded
+use std.lists
+use std.random
+
+// QPACK, RFC 9204: how HTTP/3 writes headers. Without a table of those that came before, whose size
+// is 0 unless a side says more: so no stream ever waits for what another one brings.
+
+// Appendix A. The first one has number 0.
+fixed: List((str, str)) = [
+    (":authority", "")
+    (":path", "/")
+    ("age", "0")
+    ("content-disposition", "")
+    ("content-length", "0")
+    ("cookie", "")
+    ("date", "")
+    ("etag", "")
+    ("if-modified-since", "")
+    ("if-none-match", "")
+    ("last-modified", "")
+    ("link", "")
+    ("location", "")
+    ("referer", "")
+    ("set-cookie", "")
+    (":method", "CONNECT")
+    (":method", "DELETE")
+    (":method", "GET")
+    (":method", "HEAD")
+    (":method", "OPTIONS")
+    (":method", "POST")
+    (":method", "PUT")
+    (":scheme", "http")
+    (":scheme", "https")
+    (":status", "103")
+    (":status", "200")
+    (":status", "304")
+    (":status", "404")
+    (":status", "503")
+    ("accept", "*/*")
+    ("accept", "application/dns-message")
+    ("accept-encoding", "gzip, deflate, br")
+    ("accept-ranges", "bytes")
+    ("access-control-allow-headers", "cache-control")
+    ("access-control-allow-headers", "content-type")
+    ("access-control-allow-origin", "*")
+    ("cache-control", "max-age=0")
+    ("cache-control", "max-age=2592000")
+    ("cache-control", "max-age=604800")
+    ("cache-control", "no-cache")
+    ("cache-control", "no-store")
+    ("cache-control", "public, max-age=31536000")
+    ("content-encoding", "br")
+    ("content-encoding", "gzip")
+    ("content-type", "application/dns-message")
+    ("content-type", "application/javascript")
+    ("content-type", "application/json")
+    ("content-type", "application/x-www-form-urlencoded")
+    ("content-type", "image/gif")
+    ("content-type", "image/jpeg")
+    ("content-type", "image/png")
+    ("content-type", "text/css")
+    ("content-type", "text/html; charset=utf-8")
+    ("content-type", "text/plain")
+    ("content-type", "text/plain;charset=utf-8")
+    ("range", "bytes=0-")
+    ("strict-transport-security", "max-age=31536000")
+    ("strict-transport-security", "max-age=31536000; includesubdomains")
+    ("strict-transport-security", "max-age=31536000; includesubdomains; preload")
+    ("vary", "accept-encoding")
+    ("vary", "origin")
+    ("x-content-type-options", "nosniff")
+    ("x-xss-protection", "1; mode=block")
+    (":status", "100")
+    (":status", "204")
+    (":status", "206")
+    (":status", "302")
+    (":status", "400")
+    (":status", "403")
+    (":status", "421")
+    (":status", "425")
+    (":status", "500")
+    ("accept-language", "")
+    ("access-control-allow-credentials", "FALSE")
+    ("access-control-allow-credentials", "TRUE")
+    ("access-control-allow-headers", "*")
+    ("access-control-allow-methods", "get")
+    ("access-control-allow-methods", "get, post, options")
+    ("access-control-allow-methods", "options")
+    ("access-control-expose-headers", "content-length")
+    ("access-control-request-headers", "content-type")
+    ("access-control-request-method", "get")
+    ("access-control-request-method", "post")
+    ("alt-svc", "clear")
+    ("authorization", "")
+    ("content-security-policy", "script-src 'none'; object-src 'none'; base-uri 'none'")
+    ("early-data", "1")
+    ("expect-ct", "")
+    ("forwarded", "")
+    ("if-range", "")
+    ("origin", "")
+    ("purpose", "prefetch")
+    ("server", "")
+    ("timing-allow-origin", "*")
+    ("upgrade-insecure-requests", "1")
+    ("user-agent", "")
+    ("x-forwarded-for", "")
+    ("x-frame-options", "deny")
+    ("x-frame-options", "sameorigin")
+]
+// The number of an entry, and whether its value is the same too.
+find := (name: &str, value: &str) -> Option((int, bool)) {
+    mut near: Option((int, bool)) = None
+    for i in 0..fixed.len() {
+        if fixed[i] is (known, content) and known == name {
+            if content == value { return Some((i, True)) }
+            if near is None { near = Some((i, False)) }
+        }
+    }
+    near
+}
+// The section for these fields.
+pub write := (fields: &List((str, str))) -> List(u8) {
+    // It needs nothing of a table, 4.5.1.
+    mut out: List(u8) = [0, 0]
+    for (name, value) in fields {
+        found := find(name, value)
+        if found is Some((at, True)) {
+            coded.number(&mut out, 0xC0, 6, at)
+            continue
+        }
+        // Nobody on the way may put a secret into a table, 7.1.3.
+        is_secret := coded.is_secret(name)
+        if found is Some((at, _)) {
+            coded.number(&mut out, { is_secret => 0x70, 0x50 }, 4, at)
+        } else {
+            coded.literal(&mut out, { is_secret => 0x30, 0x20 }, 3, name)
+        }
+        coded.literal(&mut out, 0, 7, value)
+    }
+    out
+}
+// The fields of a whole section, which may count for `most`.
+pub read := (section: &List(u8), most: int) -> Result(List((str, str)), coded.Error) {
+    mut from := coded.Reader(section, 0)
+    // Whatever needs the table is wrong, since it has no entries. The base may be any that is not
+    // below 0.
+    from.number!(8)? > 0 => Err(coded.Broken)
+    section.get(from.at).ok_or(coded.Broken)? >= 0x80 => Err(coded.Broken)
+    _ = from.number!(7)?
+    mut out: List((str, str)) = []
+    mut size := 0
+    while from.at < section.len() {
+        kind := int(section[from.at])
+        (name, value) := {
+            kind >= 0xC0 => fixed.get(from.number!(6)?).ok_or(coded.Broken)?.copy()
+            bits.and(kind, 0xD0) == 0x50 => {
+                (name, _) := fixed.get(from.number!(4)?).ok_or(coded.Broken)?
+                (name, from.literal!(7)?)
+            }
+            bits.and(kind, 0xE0) == 0x20 => (from.literal!(3)?, from.literal!(7)?)
+            return Err(coded.Broken)
+        }
+        size += coded.weight(&name, &value)
+        if size > most { return Err(coded.TooLong) }
+        out.push!((name, value))
+    }
+    Ok(out)
+}
+
+bytes := (text: &str) -> List(u8) { hex.parse(text).expect("hexadecimal") }
+test "the request of RFC 9204, B.1" {
+    read(&bytes("0000510b2f696e6465782e68746d6c"), 100) == Ok([(":path", "/index.html")])
+}
+test "both ways" {
+    mut dice := random.Rng.new(8)
+    for round in 0..500 {
+        mut fields: List((str, str)) = []
+        for _ in 0..dice.below!(12) {
+            (name, value) := dice.choose!(&fixed).expect("one")
+            dice.below!(3) is {
+                0 => fields.push!((name, value))
+                1 => fields.push!((name, str.from(&dice.bytes!(dice.below!(200)))))
+                _ => fields.push!(("x-{dice.below!(1000)}", value))
+            }
+        }
+        if read(&write(&fields), 100_000) != Ok(fields.copy()) { panic("round {round}") }
+    }
+}
+test "short for what is usual, and marked for what is secret" {
+    write(&[(":method", "GET"), (":scheme", "https"), (":path", "/")]) == [0, 0, 0xD1, 0xD7, 0xC1]
+    write(&[("cookie", "a=b")])[2] == 0x75 and write(&[("authorization", "x")])[2] == 0x7F
+    write(&[("etag", "x")])[2] == 0x57
+}
+test "what is no section" {
+    refuses := (text: &str, why: coded.Error) -> bool { read(&bytes(text), 100) == Err(why) }
+    // Cut, with entries of a table, and with a base below 0.
+    refuses("", coded.Broken) and refuses("00", coded.Broken)
+    refuses("0200", coded.Broken) and refuses("0080", coded.Broken)
+    // Of the table, behind the base, a name of either, and one that the fixed table does not have.
+    refuses("000080", coded.Broken) and refuses("000010", coded.Broken)
+    refuses("0000400161", coded.Broken) and refuses("0000000161", coded.Broken)
+    refuses("0000ff24", coded.Broken)
+    refuses("0000d1d1d1", coded.TooLong)
+    mut dice := random.Rng.new(9)
+    whole := write(&[(":path", "/index.html"), ("custom-key", "custom-value"), ("accept", "x")])
+    for _ in 0..5000 {
+        mut changed := whole.slice(0, dice.range!(1, whole.len() + 1))
+        changed[dice.below!(changed.len())] = dice.bytes!(1)[0]
+        _ = read(&changed, 1000)
+    }
+}
