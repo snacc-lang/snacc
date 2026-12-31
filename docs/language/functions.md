@@ -59,6 +59,7 @@ failed := (code: int) -> str { "failed with {code}" }
 
 - `@Inline(Always)` inlines the function at each call, however long it is. A function that would have to be inlined into itself is refused.
 - `@Inline(Never)` keeps every call a call, so the function shows under its own name in a profile.
+- `@Inline(Cold)` does the same for what rarely runs, such as making room in a list that is full. The function saves every register that it uses, so a loop with such a call keeps its values in registers.
 - `snacc debug why FILE` says for each call what happened to it.
 
 `@PerLevel` compiles a function for [each level of the CPU](lanes.md#for-each-level).
