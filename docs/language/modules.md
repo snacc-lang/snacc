@@ -112,4 +112,4 @@ A file of `std` that uses `raw`, the way to the machine, begins with a line such
 - A function that makes a value of its type is `new`, or `from_...` when it converts.
 - A [test](../tools/testing.md) stands in the same file as what it tests.
 - [`snacc format`](../tools/format.md) lays out every file.
-- [`snacc check`](../tools/checks.md) needs no `main`, so it works on a library too. In a package without a `main.sn` it takes every file below, except packages and programs inside it. It also reports what is unused in a correct program.
+- [`snacc check`](../tools/checks.md) needs no `main`, so it works on a library too. In a package without a `main.sn` it takes every file below, except packages and programs inside it. A copy of the library is checked whole. Without either, name the files: `snacc check *.sn` takes each as a program of its own. It also reports what is unused in a correct program.

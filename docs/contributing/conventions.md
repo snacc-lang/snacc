@@ -75,6 +75,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[gate]** The compiler has at most 8 MB on every system. `snacc run release` refuses a larger one.
 - **[gate]** A file is named after what it is about, never `util`, `common`, `misc`, `helpers`, `manager` or `shared`.
 - **[gate]** A file uses every module that it names.
+- **[gate]** `snacc check --strict` finds nothing in `compiler/` and `library/`.
 - **[gate]** A decimal number with more than four digits has `_` in it: `100_000`.
 - **[review]** A number shows what it is. A size is a product, `64 * 1024`, a time comes from `std.time`, `20 * time.millisecond`, and flags are hexadecimal, `0x80000`.
 - **[gate]** An attribute stands above a definition, so that the line begins with the name. A field, a parameter or a variant can have it in front.

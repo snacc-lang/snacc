@@ -129,7 +129,7 @@ f(name: str) := (n: int) { _ = n }
 ```
 
 ## `grammar.pattern.invalid`
-This cannot be a pattern.
+This cannot be a pattern. A call is none, and neither is a list: bind it, and test its length with `and`.
 
 ```
 f := () -> int { g(1) := 2, 1 }

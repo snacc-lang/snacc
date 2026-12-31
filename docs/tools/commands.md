@@ -16,10 +16,10 @@ snacc format .     # format the source files
 | Command | |
 |---|---|
 | `snacc run PATH [ARGUMENT...]` | compile and run |
-| `snacc check PATH` | report errors and what the [checks](checks.md) find |
-| `snacc test PATH` | run [tests](testing.md) |
+| `snacc check PATH...` | report errors and what the [checks](checks.md) find |
+| `snacc test PATH...` | run [tests](testing.md) |
 | `snacc build PATH` | compile to a program |
-| `snacc format PATH` | format source files. `--check` only lists them |
+| `snacc format PATH...` | format source files. `--check` only lists them |
 | `snacc repl` | type expressions one by one: [REPL](#repl) |
 | `snacc eval EXPRESSION` | run an expression and print its value |
 | `snacc doc NAME` | show the documentation of a module, type or function |
@@ -27,11 +27,12 @@ snacc format .     # format the source files
 | `snacc bench PATH [ARGUMENT...]` | measure a program that calls [`std.bench`](bench.md), and show what changed since its last run |
 
 - **`run` and `bench`**: what follows the path goes to the program, without the first `--`.
+- **`check`, `test` and `format`** take several paths. For `check` and `test` each is a program of its own, so `snacc check examples/*.sn` looks at a directory of small programs without a `main.sn`.
 - **`check`**: `--list` shows all checks, `--only` picks some, `--fix` applies unambiguous suggestions, `--strict` fails on notes too, `--errors` only reports what is refused (faster), `--target` checks for another system.
 - **`test`**: `--only NAME` filters, `--list` runs none, `--timeout TIME` limits each test, `--repeat TIMES` finds flaky ones, `--coverage` shows [what ran](testing.md#coverage), `--lcov FILE` writes that for tools, `--slowest COUNT` shows where time goes, `--junit FILE` writes a report for CI.
 - **`build`**: `--out FILE`, `--target TARGET`, `--level LEVEL`, `--tests` for the test program, `--debug` adds the lines, names and frames that `gdb`, `lldb` and `perf` read.
 - **`eval`**: the usual modules of `std` are available, `--use MODULE` adds one, and `sys` is the system.
-- **`doc`**: `--of PATH` documents a package. `--all` shows every name of every module, and with `--json` also what kind of thing it is, its file and its line. `--html DIR` writes a website with links and search, for the library or a package. `--guide FILE` adds that Markdown page and all it links to.
+- **`doc`**: `--of PATH` documents a package. `--all` shows every name of every module, and with `--json` also what kind of thing it is, its file and its line. `--html DIR` writes a website with links and search, for the library or a package. `--guide FILE` adds that Markdown page and all it links to. A link to a file that is no Markdown stays as plain text.
 
 `--secrets` on `test` shows that no secret changes [how long a program takes](secrets.md).
 

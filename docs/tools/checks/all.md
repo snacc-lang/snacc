@@ -58,6 +58,8 @@ The program is right, and does work that nobody needs.
 | `cost.filter` | | a list that is built only to count it or to take one item |
 | `cost.text` | | text that is built only to compare it or to write it |
 
+`cost.shift` leaves a test alone, where a plain list is often what something faster is compared with.
+
 ## plain
 Nearly all of these come with what to write instead.
 

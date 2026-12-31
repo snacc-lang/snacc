@@ -49,7 +49,7 @@ Limit := 3
 ```
 
 ## `name.definition.twice`
-A file defines a name twice.
+A file defines a name twice, or a function gives a name that it has already to something else. A local name cannot be shadowed, in a pattern neither.
 
 ```
 limit := 1
