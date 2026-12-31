@@ -35,6 +35,7 @@ page := (sys: &System) -> Result(str) {
 | `oldest` | client: `tls.V12` for servers with [nothing newer](#servers-with-only-tls-12). `tls.V13` |
 | `clients` | server: who has to have signed client certificates. Clients without one are refused |
 | `ech` | server: its `EchKey`s, to read hidden names |
+| `keys` | server: what seals its tickets. Servers with one name can share a `tls.TicketKeys.new()` |
 | `timeout` | for a whole handshake, in nanoseconds. 10 seconds |
 
 The first protocol of the server that the client also has is taken. If both name some with none in common, there is no connection. A side that names none is accepted, and `protocol()` says so.
