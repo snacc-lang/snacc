@@ -75,4 +75,9 @@ test "packed" {
     p.len() == 2
     p.list() == points
 }
+test "a part of a string is added to bytes" {
+    mut out: List(u8) = []
+    out.push_slice!("hello", 1, 4)
+    str.from(&out) == "ell"
+}
 ```

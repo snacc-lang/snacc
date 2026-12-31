@@ -34,6 +34,16 @@ What it has no function for is a `for`.
 | `retain!(fits)` | nothing | nothing. Drops what does not fit |
 | `dedup!()` | `T: Eq` | nothing. Drops every item that is equal to the one before it |
 
+## Chains
+`all.map(..).filter(..).sum()` is written as one loop, without the lists in between, when nothing shows the difference. A step is any function that walks `self` in one `for` and pushes to the new list that it gives, like `map` and `filter`. An end is one that walks `self` in one `for` and uses it for nothing else, like `sum`, `count`, `any`, `all`, `fold`, or a step itself. Yours count like those of `std`. A chain keeps a list:
+
+- between two steps that can each show something: by output, by a panic (`+` can overflow, `/` and an index can fail), or by a call that is not the function written there;
+- in front of a step that can show something when the end may stop early;
+- where the items own memory, as strings and lists do, or the end changes what it is given by `&mut`;
+- where a function is kept in a name instead of written at the call.
+
+`snacc debug memory` shows the lists that are left: [why](../decisions/fusion.md).
+
 `Packed(T)` is a list that is kept or stored in a fraction of its memory, for plain records: integers, variants, and tuples and records of them. Anything else panics, and so does a list of a smaller integer than `int`, which is small already. It is read as a whole.
 
 | | |

@@ -44,6 +44,8 @@ greeting := (user: User) -> html.Element { html.p(["Hello ", user]) }
 ## What is refused
 `html.print` escapes text for where it stands. In `script`, `style`, `iframe`, `noembed`, `noframes` and `xmp` it is written as it is, so what a user wrote never belongs there. A mistake is an `html.Error`, with the path to it. A page that is a constant is printed while compiling, so there it is a mistake of the program.
 
+For markup that is put together by hand, `html.escape(&text)` writes `&`, `<`, `>` and both quotes out, which is enough for text and for a value in quotes.
+
 | Page | Error |
 |---|---|
 | `html.a("x", href = "javascript:f()")` | ``a: `javascript:f()` has a scheme that is not allowed`` |

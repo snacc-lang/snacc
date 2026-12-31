@@ -1,0 +1,292 @@
+pub(std.archive)
+
+use std.archive
+use std.compress
+use std.date
+use std.encoding.binary
+use std.hash.crc32
+use std.lists
+use std.numbers
+use std.strings
+use std.time
+
+// The records of a zip archive.
+
+// Zip archives, with members that are stored or deflated, and the large counts of zip64.
+
+// The signature in front of a member.
+pub local := u32(0x0403_4B50)
+// That of a line of the central directory.
+pub central := u32(0x0201_4B50)
+// That of the end record.
+pub last := u32(0x0605_4B50)
+// That of the end record of zip64.
+pub wide_last := u32(0x0606_4B50)
+// That of what says where this one is.
+pub locator := u32(0x0706_4B50)
+// What a field of 16 or 32 bits holds when the number stands in zip64 instead.
+pub full := 0xFFFF_FFFF
+// What both headers of a member say.
+pub Fields := (
+    name: str
+    flags: int
+    method: int
+    clock: u16
+    day: u16
+    sum: int
+    packed: int
+    size: int
+)
+// The line of the central directory. What does not fit in 32 bits stands in a zip64 field.
+pub listing := (table: &mut List(u8), fields: &Fields, mode: int, offset: int) {
+    mut wide: List(u8) = []
+    for n in [fields.size, fields.packed, offset] {
+        if n >= full { binary.push(&mut wide, u64.truncate(n)) }
+    }
+    extra := { wide.len() == 0 => 0, wide.len() + 4 }
+    binary.push(table, central)
+    // Made on Unix, so the mode counts.
+    binary.push(table, u16(0x0314))
+    binary.push(table, u16({ extra == 0 => 20, 45 }))
+    binary.push(table, u16.truncate(fields.flags))
+    binary.push(table, u16.truncate(fields.method))
+    binary.push(table, fields.clock)
+    binary.push(table, fields.day)
+    binary.push(table, u32.truncate(fields.sum))
+    binary.push(table, u32.truncate(numbers.min(fields.packed, full)))
+    binary.push(table, u32.truncate(numbers.min(fields.size, full)))
+    binary.push(table, u16.truncate(fields.name.len()))
+    binary.push(table, u16.truncate(extra))
+    // No comment, on the first disk.
+    for _ in 0..3 { binary.push(table, u16(0)) }
+    binary.push(table, u32.truncate(mode * 0x10000))
+    binary.push(table, u32.truncate(numbers.min(offset, full)))
+    table.push_str!(&fields.name)
+    if extra > 0 {
+        binary.push(table, u16(1))
+        binary.push(table, u16.truncate(wide.len()))
+        table.extend!(&wide)
+    }
+}
+// The header and data of a member that begins at `offset`; `table` gets its line of the central
+// directory.
+pub packed := (
+    entry: &archive.Entry
+    offset: int
+    packer: &compress.Packer
+    table: &mut List(u8)
+) -> List(u8) {
+    if entry.kind == archive.Link { panic("zip has no hard links: {entry.name}") }
+    name := { entry.kind == archive.Dir => "{entry.name.trim_end("/")}/", entry.name.copy() }
+    link := { entry.kind == archive.Symlink => entry.target.bytes(), [] }
+    plain := { entry.kind == archive.File => &entry.bytes, &link }
+    if plain.len() >= full or name.len() > 0xFFFF { panic("too large for zip: {name}") }
+    small := { plain.len() == 0 => [], packer.pack(plain) }
+    smaller := plain.len() > 0 and small.len() < plain.len()
+    data := { smaller => &small, plain }
+    (day, clock) := stamp(entry.modified)
+    // The flag says that the name is UTF-8.
+    fields := Fields(
+        name
+        0x0800
+        { smaller => 8, 0 }
+        clock
+        day
+        int(crc32.of(plain))
+        data.len()
+        plain.len()
+    )
+    mut out: List(u8) = []
+    binary.push(&mut out, local)
+    binary.push(&mut out, u16(20))
+    binary.push(&mut out, u16.truncate(fields.flags))
+    binary.push(&mut out, u16.truncate(fields.method))
+    binary.push(&mut out, clock)
+    binary.push(&mut out, day)
+    binary.push(&mut out, u32.truncate(fields.sum))
+    binary.push(&mut out, u32.truncate(fields.packed))
+    binary.push(&mut out, u32.truncate(fields.size))
+    binary.push(&mut out, u16.truncate(fields.name.len()))
+    binary.push(&mut out, u16(0))
+    out.push_str!(&fields.name)
+    out.extend!(data)
+    type := entry.kind is { Dir => 0x4000, Symlink => 0xA000, _ => 0x8000 }
+    listing(table, &fields, type + entry.permissions(), offset)
+    out
+}
+// The records behind the central directory, which begins at `start` and takes `size` bytes.
+pub ending := (out: &mut List(u8), count: int, size: int, start: int) {
+    if count >= 0xFFFF or start >= full or size >= full {
+        binary.push(out, wide_last)
+        binary.push(out, u64(44))
+        binary.push(out, u16(45))
+        binary.push(out, u16(45))
+        binary.push(out, u64(0))
+        binary.push(out, u64.truncate(count))
+        binary.push(out, u64.truncate(count))
+        binary.push(out, u64.truncate(size))
+        binary.push(out, u64.truncate(start))
+        binary.push(out, locator)
+        binary.push(out, u32(0))
+        binary.push(out, u64.truncate(start + size))
+        binary.push(out, u32(1))
+    }
+    binary.push(out, last)
+    binary.push(out, u32(0))
+    binary.push(out, u16.truncate(numbers.min(count, 0xFFFF)))
+    binary.push(out, u16.truncate(numbers.min(count, 0xFFFF)))
+    binary.push(out, u32.truncate(numbers.min(size, full)))
+    binary.push(out, u32.truncate(numbers.min(start, full)))
+    binary.push(out, u16(0))
+}
+// The number of 16 bits at `at`.
+pub word := (src: &List(u8), at: int) -> Result(int, archive.Error) {
+    at < 0 or at > src.len() - 2 => Err(archive.Truncated)
+    n: u16 = binary.read(src, at)
+    Ok(int(n))
+}
+// The number of 32 bits.
+pub double := (src: &List(u8), at: int) -> Result(int, archive.Error) {
+    at < 0 or at > src.len() - 4 => Err(archive.Truncated)
+    n: u32 = binary.read(src, at)
+    Ok(int(n))
+}
+// The number of 64 bits, which has to fit in an `int`.
+pub quad := (src: &List(u8), at: int) -> Result(int, archive.Error) {
+    at < 0 or at > src.len() - 8 => Err(archive.Truncated)
+    n: u64 = binary.read(src, at)
+    int.from(n).ok_or(archive.Corrupt("a number that is too large"))
+}
+// The count of members, where the central directory begins and its size. The end record stands at
+// the end, before a comment of up to 65535 bytes; `src` is the archive from byte `base` on.
+pub directory := (src: &List(u8), base: int) -> Result((int, int, int), archive.Error) {
+    mut at := src.len() - 22
+    lowest := numbers.max(at - 0xFFFF, 0)
+    while at >= lowest {
+        if double(src, at)? == int(last) and word(src, at + 20)? == src.len() - at - 22 { break }
+        at -= 1
+    }
+    if at < lowest { return Err(archive.Corrupt("no end of a zip archive")) }
+    mut count := word(src, at + 10)?
+    mut size := double(src, at + 12)?
+    mut start := double(src, at + 16)?
+    if at >= 20 and double(src, at - 20)? == int(locator) {
+        wide := quad(src, at - 12)? - base
+        if double(src, wide)? != int(wide_last) { return Err(archive.Corrupt("a lost zip64 end")) }
+        count = quad(src, wide + 32)?
+        size = quad(src, wide + 40)?
+        start = quad(src, wide + 48)?
+    }
+    Ok((count, start, size))
+}
+// What the central directory says of a member.
+pub Listed := (
+    name: str
+    method: int
+    clock: int
+    day: int
+    sum: int
+    packed: int
+    size: int
+    offset: int
+    made: int
+    attributes: int
+)
+// The member of the central directory at `at`, which moves to the next one.
+pub listed := (src: &List(u8), at: &mut int, most: int) -> Result(Listed, archive.Error) {
+    head := at.copy()
+    if double(src, head)? != int(central) { return Err(archive.Corrupt("a lost member")) }
+    made := word(src, head + 4)?
+    flags := word(src, head + 8)?
+    method := word(src, head + 10)?
+    clock := word(src, head + 12)?
+    day := word(src, head + 14)?
+    sum := double(src, head + 16)?
+    mut packed := double(src, head + 20)?
+    mut size := double(src, head + 24)?
+    name_len := word(src, head + 28)?
+    extra_len := word(src, head + 30)?
+    comment_len := word(src, head + 32)?
+    attributes := double(src, head + 38)?
+    mut offset := double(src, head + 42)?
+    end := head + 46 + name_len + extra_len + comment_len
+    if end > src.len() { return Err(archive.Truncated) }
+    name := str.from(&src.slice(head + 46, head + 46 + name_len))
+    // zip64 has the numbers that did not fit, in this order.
+    mut field := head + 46 + name_len
+    while field + 4 <= head + 46 + name_len + extra_len {
+        len := word(src, field + 2)?
+        if word(src, field)? == 1 {
+            mut from := field + 4
+            if size == full {
+                size = quad(src, from)?
+                from += 8
+            }
+            if packed == full {
+                packed = quad(src, from)?
+                from += 8
+            }
+            if offset == full { offset = quad(src, from)? }
+        }
+        field += 4 + len
+    }
+    at = end
+    if bits.and(flags, 1) != 0 { return Err(archive.Unsupported("encryption")) }
+    if size > most { return Err(archive.TooLarge(most)) }
+    Ok(Listed(name, method, clock, day, sum, packed, size, offset, made, attributes))
+}
+// The member, from the bytes that the archive holds for it.
+pub unpacked := (it: &Listed, raw: List(u8)) -> Result(archive.Entry, archive.Error) {
+    bytes := {
+        it.method == 0 => raw
+        it.method == 8 => compress.unpack(&raw, compress.Deflate, it.size).map_err((e) {
+            archive.Corrupt(e.str())
+        })?
+        return Err(archive.Unsupported("compression method {it.method}"))
+    }
+    if bytes.len() != it.size or int(crc32.of(&bytes)) != it.sum {
+        return Err(archive.Corrupt("`{it.name}` does not match its checksum"))
+    }
+    mut entry := described(it)?
+    if entry.kind == archive.Symlink { entry.target = str.from(&bytes) }
+    if entry.kind == archive.File { entry.bytes = bytes }
+    Ok(entry)
+}
+// The member as the central directory has it, without its bytes and the target of a link.
+pub described := (it: &Listed) -> Result(archive.Entry, archive.Error) {
+    unix := { it.made / 256 == 3 => it.attributes / 0x10000, 0 }
+    kind := {
+        bits.and(unix, 0xF000) == 0xA000 => archive.Symlink
+        it.name.ends_with("/") => archive.Dir
+        archive.File
+    }
+    mode := { unix == 0 => None, Some(bits.and(unix, 0xFFF)) }
+    Ok(archive.Entry(
+        archive.safe(it.name.trim_end("/"))?
+        []
+        kind
+        ""
+        mode
+        moment(it.day, it.clock)
+    ))
+}
+// The date and time of DOS, which count in steps of 2 seconds from 1980 to 2107 and know no zone.
+pub stamp := (modified: int) -> (u16, u16) {
+    at := date.from_unix(modified)
+    at.year < 1980 => (0x21, 0)
+    year := numbers.min(at.year - 1980, 127)
+    day := year * 512 + at.month * 32 + at.day
+    clock := at.hour * 2048 + at.minute * 32 + at.second / 2
+    (u16.truncate(day), u16.truncate(clock))
+}
+// The moment that a date and a time of DOS stand for.
+pub moment := (day: int, clock: int) -> int {
+    date.Date(
+        1980 + day / 512
+        numbers.max((day / 32) % 16, 1)
+        numbers.max(day % 32, 1)
+        clock / 2048
+        (clock / 32) % 64
+        (clock % 32) * 2
+    ).unix().or(0)
+}

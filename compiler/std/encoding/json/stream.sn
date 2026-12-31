@@ -1,0 +1,222 @@
+use std.encoding.json
+use std.encoding.problem
+use std.io
+
+// Documents of JSON one after the other, as in JSON Lines: only the one that is read is held.
+
+piece := 64 * 1024
+
+// Why no document came: the stream failed, or what it holds is wrong.
+pub Error := Read(io.Error) | Wrong(json.Error) {
+    pub str := (&self) -> str {
+        self is { Read(error) => error.str(), Wrong(error) => error.str() }
+    }
+}
+
+// The documents of a stream, parted by blanks or by nothing. One of more than `max` bytes is an
+// error.
+pub documents(R: io.Reader) := (from: &R, max: int = int.max()) -> Documents(R) {
+    Documents(from, max, Window())
+}
+
+// What `documents` gives. It ends behind the first error.
+pub Documents(R: io.Reader) := priv (from: &R, most: int, window: Window) {
+    // The next document as it is written, `None` at the end of the stream.
+    pub text! := (&mut self) -> Option(Result(str, Error)) {
+        while not self.window.done {
+            self.window.cut!() is Some(document) => return Some(Ok(document))
+            if self.window.ended { return None }
+            if self.window.held.len() - self.window.at > self.most {
+                return Some(Err(self.window.fail!(
+                    problem.OutOfRange("a document of more than {self.most} bytes", "the stream")
+                )))
+            }
+            self.from.read(piece) is {
+                Ok(bytes) => self.window.push!(&bytes)
+                Err(error) => {
+                    self.window.done = True
+                    return Some(Err(Read(error)))
+                }
+            }
+        }
+        None
+    }
+    // The next document as a `T`, with the line in the whole stream in an error.
+    pub next!(T) := (&mut self) -> Option(Result(T, Error)) {
+        self.text!() is {
+            Some(Ok(document)) => Some(self.window.parsed!(&document))
+            Some(Err(error)) => Some(Err(error))
+            None => None
+        }
+    }
+}
+
+// Every document of a text.
+pub parse_all(T) := (text: &str) -> Result(List(T), json.Error) {
+    mut window := Window()
+    window.push!(&text.bytes())
+    window.ended = True
+    mut all: List(T) = []
+    while window.cut!() is Some(document) {
+        got: Result(T, Error) = window.parsed!(&document)
+        { got } is {
+            Ok(one) => all.push!(one)
+            Err(Wrong(error)) => return Err(error.copy())
+            Err(Read(error)) => panic("a text that is held is not read: {error}")
+        }
+    }
+    Ok(all)
+}
+
+// The bytes that are held, and how far the document at their front was looked at.
+Window := (
+    held: List(u8) = []
+    // Where the next document begins, and what was looked at of it.
+    at: int = 0
+    seen: int = 0
+    depth: int = 0
+    quoted: bool = False
+    escaped: bool = False
+    // The line and column of `at`, and those of the document that was cut last.
+    line: int = 1
+    column: int = 1
+    began: (line: int, column: int) = (line = 1, column = 1)
+    ended: bool = False
+    done: bool = False
+) {
+    push! := (&mut self, bytes: &List(u8)) {
+        if bytes.len() == 0 { self.ended = True, return }
+        if self.at >= piece {
+            kept := self.held.len() - self.at
+            for i in 0..kept { self.held[i] = self.held[self.at + i] }
+            self.held.truncate!(kept)
+            self.seen -= self.at
+            self.at = 0
+        }
+        self.held.extend!(bytes)
+    }
+    // Moves on to `to`, and counts lines and characters.
+    pass! := (&mut self, to: int) {
+        for i in self.at..to {
+            c := self.held[i]
+            if c == '\n' {
+                self.line += 1
+                self.column = 1
+            } else if c < 0x80 or c >= 0xC0 {
+                self.column += 1
+            }
+        }
+        self.at = to
+    }
+    // The next document, if all of it is held.
+    cut! := (&mut self) -> Option(str) {
+        if self.seen <= self.at {
+            mut first := self.at
+            while first < self.held.len() and self.held[first] is ' ' | '\n' | '\t' | '\r' {
+                first += 1
+            }
+            self.pass!(first)
+            self.seen = first
+        }
+        self.at == self.held.len() => None
+        end := self.end!()?
+        self.began = (line = self.line, column = self.column)
+        mut document: List(u8) = []
+        document.extend_slice!(&self.held, self.at, end)
+        self.pass!(end)
+        self.seen = end
+        Some(str.from(&document))
+    }
+    // Where the document at `at` ends. What is wrong with it is left to the parser.
+    end! := (&mut self) -> Option(int) {
+        first := self.held[self.at]
+        nested := first == '\{' or first == '['
+        if not nested and first != '"' {
+            if first is ',' | ':' | ']' | '\}' { return Some(self.at + 1) }
+            while self.seen < self.held.len() {
+                if self.held[self.seen] is ' ' | '\n' | '\t' | '\r' | ',' | ':' | ']' | '\}' | '[' |
+                        '\{' | '"' {
+                    return Some(self.seen)
+                }
+                self.seen += 1
+            }
+            return { self.ended => Some(self.seen), None }
+        }
+        while self.seen < self.held.len() {
+            c := self.held[self.seen]
+            self.seen += 1
+            if self.quoted {
+                if self.escaped {
+                    self.escaped = False
+                } else if c == '\\' {
+                    self.escaped = True
+                } else if c == '"' {
+                    self.quoted = False
+                    if self.depth == 0 { return Some(self.seen) }
+                }
+                continue
+            }
+            c is {
+                '"' => self.quoted = True
+                '[' | '\{' => self.depth += 1
+                ']' | '\}' => {
+                    self.depth -= 1
+                    if self.depth == 0 { return Some(self.seen) }
+                }
+                _ => ()
+            }
+        }
+        { self.ended => Some(self.seen), None }
+    }
+    parsed!(T) := (&mut self, document: &str) -> Result(T, Error) {
+        got: Result(T, json.Error) = json.parse(document)
+        { got } is {
+            Ok(one) => Ok(one)
+            Err(error) => {
+                self.done = True
+                column := {
+                    error.line == 1 => self.began.column + error.column - 1
+                    error.column
+                }
+                line := self.began.line + error.line - 1
+                Err(Wrong(json.Error(line, column, error.path.copy(), error.problem.copy())))
+            }
+        }
+    }
+    fail! := (&mut self, what: problem.Problem) -> Error {
+        self.done = True
+        Wrong(json.Error(self.line, self.column, "", what))
+    }
+}
+
+// Feeds a window `size` bytes at a time, so that documents are cut anywhere.
+fed := (text: &str, size: int) -> List(str) {
+    bytes := text.bytes()
+    mut window := Window()
+    mut out: List(str) = []
+    mut at := 0
+    while {
+        while window.cut!() is Some(document) { out.push!(document) }
+        if window.ended { return out }
+        mut part: List(u8) = []
+        while at < bytes.len() and part.len() < size {
+            part.push!(bytes[at])
+            at += 1
+        }
+        window.push!(&part)
+    }
+}
+
+test "where documents end" {
+    text := "\{\"a\":\"\}\"\}[1,[2]] \"x \\\" y\"12\ntrue,null "
+    all := ["\{\"a\":\"\}\"\}", "[1,[2]]", "\"x \\\" y\"", "12", "true", ",", "null"]
+    for size in 1..5 { fed(&text, size) == all }
+    fed("", 1) == [] and fed("  \n ", 1) == []
+    fed("[1", 1) == ["[1"]
+}
+
+test "documents of a text, and the line of what is wrong" {
+    parse_all("1 2\n3") == Ok([1, 2, 3])
+    got: Result(List(List(int)), json.Error) = parse_all("[1]\n  [2, true]")
+    got.map_err((error) { error.str() }) == Err("2:7: [1]: expected a number, found true")
+}

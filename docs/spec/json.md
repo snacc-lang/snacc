@@ -38,6 +38,35 @@ An `Option` that is `None` is written as `null`. `@json.Omitted` in front of the
 
 A byte order mark at the start is passed over. The error says the line, the column and the way through the value: `3:14: [0].title: expected a string, found a number`. A name in it that is more than letters, digits, `_` and `-` stands in quotes with escapes, `["a b"]` on the way, so an error never sends a terminal what the source holds. A type with a function, an `any`, or fields that only its own file sees is refused while compiling.
 
+## Several documents
+`std.encoding.json.stream` reads documents that stand one after the other, as in JSON Lines or as programs print them, parted by blanks or by nothing. Only the one that is read is held, so the stream may be larger than memory.
+
+```parts
+use std.encoding.json
+use std.encoding.json.stream
+
+Task := (id: int)
+
+largest := (sys: &System) -> Result(int) {
+    mut all := stream.documents(&sys.stdin, max = 1_000_000)
+    mut out := 0
+    while all.next!() is Some(got) {
+        task: Task = got?
+        if task.id > out { out = task.id }
+    }
+    Ok(out)
+}
+```
+
+| Function | Gives |
+|---|---|
+| `stream.documents(from: &R, max = int.max())` | the documents of anything with `read`: standard input, a file, a connection. One of more than `max` bytes is an error |
+| `next!()` | `Option(Result(T, stream.Error))`, the next one as a `T`. The line of an error counts from the start of the stream |
+| `text!()` | `Option(Result(str, stream.Error))`, the next one as it is written, for who reads it another way |
+| `stream.parse_all(text)` | `Result(List(T), json.Error)`, every document of a string |
+
+It ends behind the first error.
+
 ## Any JSON
 A `json.Value` is looked into with these. Each is `None` when nothing stands there, or when the value is no object or no list.
 

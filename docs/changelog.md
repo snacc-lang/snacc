@@ -3,6 +3,8 @@
 ## 0.1.0-alpha.1, not released yet
 The first version.
 
+- Chains like `filter(..).map(..).count(..)` are one loop without the lists in between, when nothing shows the difference: [lists](spec/lists.md#chains).
+- `use std.cli.settings` reads a TOML file under the environment and the command line: [cli](spec/cli.md#settings-from-a-file).
 - `words` and short pieces of a string are faster, and a piece that is all of its string takes no memory: [why](decisions/pieces.md).
 - Lists above 1 MiB that come and go cost no page faults anew: their memory stays for the next one, at most 32 MiB and a quarter of what such lists hold. `bench/closures.sn` takes less than half the time on x86_64.
 - `repeat` of a short string is twice as fast on x86_64, and sorting records faster. `snacc run bench` times the programs against Rust too: [why](decisions/rust.md).
@@ -14,10 +16,17 @@ The first version.
 - `pub(..)` refuses a name that is no module.
 - A type without a value, and an arm of `T is` that is never taken, are refused.
 - `Ok(x) := r else => r` gives back `r` as it was. It gave memory that was freed when `r` holds a list.
+- `ansi.Color` has `Gray`, and `std.html` has `escape(text)`. `nibble` has `tostream`.
+- `push_slice!` adds a part of a string to bytes without slicing it.
+- An option of `std.cli` can take several words: a field that is a tuple, `List((str, str))` for `--define NAME VALUE`.
+- `std.encoding.json.stream` reads documents that stand one after the other, from a stream or a string: [json](spec/json.md).
+- `check` says where a copy of what a pattern lends is needless, since `{ v } is` takes the value apart (`cost.copy`).
+- `Out := (int) -> int` names the type of a function, and `Keep(T) := (T) -> bool` one with type parameters.
+- `x is Some(n) else => ..` is refused with the definition to write instead.
+- `programs/nibble` reads, filters and prints JSON with most of the language of jq.
+- `regex.Regex` has `name(number)`, the name of a group.
 - `get` of a list of references gives an `Option` of one reference. It gave a reference to a reference, which no `or` could take.
 - A number behind a `&mut` is read where a `T` or a part of a tuple is wanted, a `!` method runs on what a call lends by `&mut`, `&[]` can be a parameter's default, a panic names a number that is known while compiling, a refusal inside a generic function names every caller up to the one that chose the types, and every type that can be written can be shown.
-- A block that is a value counts once toward the 256 levels, `y := r` with a `&mut` says where it is refused how to copy, and two bounds that give one name to different functions are refused where they are written.
-- `&@f()` lends the constant where it stands, so it can be given out and nothing is copied. An `if` at the end of a line stopped the compiler.
 - `snacc lsp` folds, selects by syntax, shows who calls a function and the parameter in front of a value, runs a test from a line above it, takes changes in parts, and says mistakes before the checks have run, which `check --errors` does alone. It answers ten times sooner for a small program, and completion deep in a file no longer takes seconds. Completion offers a file that may use `raw` the modules that are kept for those: [editors](editors.md).
 
 - Writing into the items of a list no longer loads the list and checks the index anew each time, and a function that mostly returns early saves no registers on that way.
@@ -41,6 +50,7 @@ The first version.
 - A copy of more than 16 words onto a place that overlaps it lost a word, on ARM and with `--level v3`.
 - `parallel.extend` panics on a count below 0, which overwrote memory. A program out of memory no longer hangs when a thread had a lock of the allocator, and `--guard` watches a large piece that grew.
 - `std`: `sort!` of floats goes by their bytes too, eleven times as fast; reading numbers and records of JSON, `replace` of one byte, `find` of one byte, `count_chars`, `Set.extend!`, `Map.new`, CSV rows, `split` at one byte, `lines`, `join`, `has` of integers, looking up in maps, `==` of strings and printing integers, JSON and CSV and reading floats are faster. New are `text.lanes(at)`, `swap_remove!` of a list, and `symmetric_difference` and `is_disjoint` of a set. `bench/std` measures these, beside the same work in C++ and in Rust.
+- `std`: `sort!` of floats goes by their bytes too, eleven times as fast; reading numbers and records of JSON, `replace` of one byte, `find` of one byte, `count_chars`, `Set.extend!`, `Map.new`, CSV rows, `split` at one byte, `lines` and `has` of integers are faster. New are `text.lanes(at)`, `swap_remove!` of a list, and `symmetric_difference` and `is_disjoint` of a set. `bench/std` measures these, beside the same work in C++.
 - `snacc nutshell` runs one expression after the other, on `std.terminal.line`, an editor for prompts.
 - Sums stand in types, `Array(int, w * h)`, and constants of a file that are worked out, `size := 4 * 1024`: [generics](spec/generics.md#sums).
 - Small fields share words: three `u8` take 4 bytes, and a variant without parts one.
@@ -66,8 +76,9 @@ The first version.
 - `std.uuid` has versions 4 and 7, and `std.version` semantic versions and requirements like `>=1.2, <2`.
 - `std.heap`, `std.deque`, `std.btree` (a map and a set in order), `std.bitset` and `std.lru`: [collections](spec/collections.md). `std.stats` has mean, spread, quantiles, correlation and line fits: [statistics](spec/stats.md).
 - `date.plus(years, months, days)` steps through the calendar, and `days_until` counts the days between two dates.
-- `tar.Reader`, `tar.Writer`, `zip.Reader` and `zip.Writer` go member by member, so an archive can be larger than memory: [archives](spec/archive.md#member-by-member).
+- `tar.Reader`, `tar.Writer`, `zip.Reader` and `zip.Writer` go member by member, so an archive and each member can be larger than memory: [archives](spec/archive.md#member-by-member).
 - `use std.fs.lock` locks files, shared or exclusive: [system](spec/system.md#stdfs).
+- `tar.Reader`, `tar.Writer`, `zip.Reader` and `zip.Writer` go member by member, so an archive can be larger than memory: [archives](spec/archive.md#member-by-member).
 - `std.big` has integers, exact decimals and fractions of any size. `std.archive.tar` and `std.archive.zip` read and write archives, `std.net.ip` addresses and CIDR networks, and `std.encoding.dotenv` `.env` files.
 - `std.paths.glob` and `std.paths.ignore` match globs and `.gitignore` rules in linear time: [globs](spec/globs.md). They take the place of `paths.matches`.
 - `use std.(fs, maps.Map)` takes several modules, `old := use other.reader` gives one another name, and a type can be used alone: [modules](spec/modules.md).
@@ -78,6 +89,8 @@ The first version.
 - A part of a tuple takes the value behind a reference, as a name and an item of a list do: `xs.map((x) { (x, 1) })`.
 - `Dir.symlink(to, link)` takes the target first. A `/` at the end of a path names a directory, and `io.TooManyOpen` is a kind of its own.
 - `@Inline(Always)` and `@Inline(Never)` in front of a function: [functions](spec/functions.md#written-out-or-called).
+- `bits()` of lanes gives lanes of another width too, of the same size in all: `Simd(u64, 2)` as `Simd(u8, 16)`.
+- Lanes in a loop are no longer stored in the frame where nobody reads them, small numbers written out in an array are stored in words, and lane operations are written out however large the function is.
 - `@PerLevel` in front of a function compiles it for each level of the CPU, and the best one runs: [lanes](spec/lanes.md#for-each-level). `swizzle` of lanes, a search of `std.regex` for many words, BLAKE3 and ChaCha20 use it, so they need no `--level v3` to be fast.
 - `std.secret.Secret(T)` holds a password, a token or a number that no text shows, no condition takes and nobody finds in memory later. `reveal()` is the only way out, of keys as well: [secret](spec/secret.md).
 - `std.crypto`: SHA-2, SHA-3, SHAKE, BLAKE2b, BLAKE3, HMAC, HKDF, Argon2id, ChaCha20-Poly1305, XChaCha20-Poly1305, AES-GCM, AES-GCM-SIV, X25519, Ed25519, ECDH and ECDSA on P-256, P-384, P-521 and secp256k1, BIP 340, ristretto255, ML-KEM, X-Wing, ML-DSA and SLH-DSA: [hashes](spec/hashes.md) and [crypto](spec/crypto.md). `std.crypto.tls` is TLS 1.3 for clients and servers: [tls](spec/tls.md). Nobody outside has audited any of it.
@@ -133,6 +146,5 @@ Known gaps:
 - `sys.tasks.pool` shares work that leads to more work: [concurrency](spec/concurrency.md#taskspool).
 - `Searcher.find_all!`, `List.generate`, `ansi.Style` with `Colors.begin` for bytes, and `caseless` and `braces` for [globs](spec/globs.md).
 - A package brings checks of its own, `@check.Rule`, which `snacc check` runs while compiling: [checks](spec/checks.md#checks-of-your-own).
-- `plain.loop`, `plain.swap` and `plain.bytes` find what is written by hand that `std` has, and `plain.extreme` knows `clamp`.
 - `suspect.covered` and `suspect.shrink` are new, and `--fix` carries a `!` that was added or removed to the calls.
 - In a package without a `main.sn`, `snacc check` takes all of its files.

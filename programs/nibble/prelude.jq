@@ -47,3 +47,4 @@ def combinations: if length == 0 then [] else .[0][] as $x | (.[1:] | combinatio
 def del(f): delpaths([path(f)]);
 def pick(f): . as $in | reduce path(f) as $p (null; setpath($p; $in | getpath($p)));
 def abs: if . < 0 then - . else . end;
+def tostream: path(def r: (.[]? | r), .; r) as $p | getpath($p) | reduce path(.[]?) as $q ([$p, .]; [$p + $q]);

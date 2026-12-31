@@ -86,4 +86,19 @@ test "completion in a shell" {
     cli.script(cli.Bash, "notes", "notes complete").has("complete")
     cli.quoted("a b") == "'a b'"
 }
+Named := (define: List((name: str, value: str)) = [], size: Option((int, int)) = None, @cli.Arg file: str)
+
+test "an option that takes two words" {
+    read := (words: List(str)) -> Result(Named, str) {
+        cli.parse(words).map_err((stop: cli.Stop) -> str { stop.str() })
+    }
+    read(["--define", "a", "1", "f", "--define=b", "-2", "--size", "3", "4"])
+        == Ok(Named([("a", "1"), ("b", "-2")], Some((3, 4)), "f"))
+    read(["f"]) == Ok(Named([], None, "f"))
+    read(["--size", "1", "x", "f"]) is Err(what) and what.has("x is no whole number")
+    read(["--define", "a"]) is Err(short) and short.has("--define needs 2 values: NAME VALUE")
+    read(["--help"]) is Err(help) and help.has("--define NAME VALUE") and help.has("--size VALUE VALUE")
+    none: Option(Named) = None
+    cli.complete(&["--define", "a", ""], &none) == Err("--define NAME VALUE")
+}
 ```

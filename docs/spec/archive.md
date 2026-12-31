@@ -35,9 +35,9 @@ For an archive that need not fit in memory:
 |---|---|---|
 | `tar.Reader.new(from)` | any `io.Reader` | `next!()` gives the next `Option(archive.Entry)` without its bytes, `read!(most)` those in pieces, `left()` how many are still to come |
 | `tar.Writer.new(to)` | any `io.Writer` | `push!(&entry)`, or `begin!(&entry, size)` and `write!(&piece)` for a member that comes in pieces; `finish!()` |
-| `zip.Reader.new(from, most)` | an `archive.Source`, which reads and seeks, as an `fs.File` | `next!()` gives the next member with its bytes |
-| `zip.Writer.new(to)` | any `io.Writer` | `push!(&entry)`, `finish!()` |
+| `zip.Reader.new(from, most)` | an `archive.Source`, which reads and seeks, as an `fs.File` | `next!()`, `read!(most)` and `left()`, as for tar |
+| `zip.Writer.new(to)` | any `io.Writer` | the same as for tar |
 
-A tar member can be larger than memory, a zip member cannot: it is packed and checked as a whole. Zip has its list of members at the end, so reading it needs a source that can seek. An error of the source or sink is `archive.Stream`. Without `finish!` an archive is cut short.
+A member can be larger than memory. Zip packs one of `begin!` in pieces, puts its sizes behind the data and takes 64 bits for them when it is large; the read that reaches the end of a member checks its sum. Zip has its list of members at the end, so reading it needs a source that can seek. An error of the source or sink is `archive.Stream`. Without `finish!` an archive is cut short.
 
 A compressed tar is `compress.unpack` and then `tar.read`, see [encoding](encoding.md).

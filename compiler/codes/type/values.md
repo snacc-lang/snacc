@@ -123,3 +123,11 @@ A value has a `str` that a string cannot use.
 Dot := (x: int) { str := (&self) -> int { self.x } }
 f := () -> str { "{Dot(1)}" }
 ```
+
+## `type.function.made`
+The name of the type of a function makes no value. A function or a closure is one.
+
+```
+Step := (int) -> int
+f := () { _ = Step(1) }
+```

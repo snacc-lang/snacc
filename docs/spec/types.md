@@ -11,6 +11,12 @@ s := Circle(radius = 2)
 
 A type with its own tuple or variants is its own type: a `Point` is not the tuple `(x: int, y: int)`. `Name := Other` only gives a type a second name, which works everywhere the first does. If `Other` has type parameters, `Name` has them too.
 
+The type of a function can have a name as well. It is that type and no new one, so any function or closure with these parameters fits, and it can have type parameters of its own, without bounds:
+```
+Step := (&mut int, int) -> bool
+Keep(T) := (&T) -> bool
+```
+
 A variant belongs to its type: `Shape.Circle`. The type can be left out while only one type of the file has a variant of that name, and nothing else is called so. From another file that is `shapes.Circle`, or `shapes.Shape.Circle`.
 
 A pattern knows the type it is matched against, so a variant needs only its name, whatever file it comes from and whatever other types share it: `value is { Null => .., String(s) => .. }` for a `json.Value`.

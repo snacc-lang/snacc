@@ -1,0 +1,121 @@
+pub(std)
+
+use std.compress.huffman
+use std.compress.inflate
+use std.compress.reader
+use std.lists
+use std.numbers
+
+// Inflate of what comes in pieces: it keeps where it stands between two of them, so that neither
+// the packed nor the unpacked bytes have to be held at once.
+
+// Where it is between two pieces.
+State :=
+    Between |
+    Stored(left: int, last: bool) |
+    Coded(symbols: huffman.Table, distances: huffman.Table, last: bool) |
+    Done
+
+// How far a match reaches back, about how much one step gives, and more than the header of a block
+// takes.
+reach := 32 * 1024
+step := 64 * 1024
+header := 1024
+
+// What is held between two pieces.
+pub Resumed := priv (
+    waits: List(u8)
+    held: int
+    count: int
+    window: List(u8)
+    state: State
+)
+Resumed {
+    // At the start of a stream.
+    pub new := () -> Resumed { Resumed([], 0, 0, [], Between) }
+    // Whether the last block has ended and nothing stands behind it.
+    pub done := (&self) -> bool { self.state is Done and self.waits.len() == 0 }
+    // Takes the next packed bytes and gives what they and those before them unpack to, about 64 KB
+    // at most: ask with nothing until nothing comes before giving more. `ended` says that no more
+    // will come.
+    pub push! := (&mut self, input: &List(u8), ended: bool) -> Result(List(u8), reader.Wrong) {
+        self.waits.extend!(input)
+        from := self.window.len()
+        mut into := inflate.Inflater(
+            reader.Reader(&self.waits, 0, self.held, self.count)
+            int.max()
+            replace(&mut self.window, [])
+            from + step
+            not ended
+        )
+        while into.out.len() < from + step and into.from.wrong is None {
+            there := self.waits.len() - into.from.at
+            next := self.state is {
+                Done => break
+                Between => {
+                    if not ended and there < header { break }
+                    block(&mut into)
+                }
+                Stored(left, last) => {
+                    some := numbers.min(left, there)
+                    if some == 0 and left > 0 {
+                        if ended { into.from.wrong = Some(reader.Ends) }
+                        break
+                    }
+                    into.out.extend_slice!(&self.waits, into.from.at, into.from.at + some)
+                    into.from.at += some
+                    some == left => after(last)
+                    Stored(left - some, last)
+                }
+                Coded(symbols, distances, last) => {
+                    if not into.items!(&symbols, &distances) {
+                        if into.out.len() < from + step { break }
+                        continue
+                    }
+                    after(last)
+                }
+            }
+            self.state = next
+        }
+        if into.from.wrong is Some(wrong) { return Err(wrong) }
+        // Whole bytes that are held but not taken are read again, so only bits of one stay.
+        taken := into.from.at - into.from.count / 8
+        self.count = into.from.count % 8
+        self.held = bits.and(into.from.held, bits.shl(1, self.count) - 1)
+        whole := replace(&mut into.out, [])
+        out := whole.slice(from, whole.len())
+        self.window = whole.slice(numbers.max(0, whole.len() - reach), whole.len())
+        self.waits = self.waits.slice(taken, self.waits.len())
+        Ok(out)
+    }
+}
+after := (last: bool) -> State { last => Done, Between }
+// Reads the header of a block; what is wrong with it stands in the reader.
+block := (into: &mut inflate.Inflater) -> State {
+    into.from.fill!()
+    last := into.from.take!(1) == 1
+    kind := into.from.take!(2)
+    if into.from.wrong is Some(_) { return Done }
+    kind is {
+        0 => {
+            into.from.align!()
+            into.from.fill!()
+            size := into.from.take!(16)
+            other := into.from.take!(16)
+            into.from.align!()
+            if into.from.wrong is None and size + other != 0xFFFF {
+                into.from.wrong = Some(reader.Broken)
+            }
+            Stored(size, last)
+        }
+        1 => Coded(inflate.fixed.symbols.copy(), inflate.fixed.distances.copy(), last)
+        2 => into.tables!() is {
+            Some((symbols, distances)) => Coded(symbols, distances, last)
+            None => Done
+        }
+        _ => {
+            into.from.wrong = Some(reader.Broken)
+            Done
+        }
+    }
+}

@@ -31,7 +31,7 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `bool` | `b.str()` |
 | `Option(T)`, `Result(T, E)` | [`or`, `map`, `map_err`, `context`, `ok`, `ok_or`, `expect`](errors.md#handling-one) |
 | `str` | `t.str()`, `t.len()` in bytes, `t.get(i) -> Option(u8)`, `t[i]`, `t.slice(from, to)`, `t.bytes() -> List(u8)`, `t < u` byte by byte, `t.control_len(i)`, how many bytes the character has that starts there if a terminal obeys it or text around it changes its direction, else 0, and on the type `str.from(&bytes)` |
-| `List(u8)` | `xs.push_str!(&t)` adds the bytes of a string, and `xs.push_int!(n)` the digits of an integer, without making one |
+| `List(u8)` | `xs.push_str!(&t)` adds the bytes of a string, `xs.push_slice!(&t, from, to)` those from `from` up to `to`, and `xs.push_int!(n)` the digits of an integer, without making one |
 | `Array(T, n)` | `n` items side by side, where the value itself stands: `key: Array(u8, 32) = Array.repeat(0)`, `Array.from(&list, at)`, and a literal `[1, 2, 3]` where one is wanted. `a.len()`, `a.get(i)`, `a[i]`, `a.swap!(one, other)`, `a.list()`. All of it takes a megabyte at most |
 | `Simd(T, n)` | `n` numbers that are worked on at once, a power of two: see [lanes](lanes.md) |
 | `List(T)` | `List.repeat(0, 9)`, each item a copy of the first, `xs.len()`, `xs.get(i)`, `xs[i]`, `xs.push!(item)`, `xs.pop!() -> Option(T)`, `xs.truncate!(len)`, `xs.swap!(one, other)`, `xs.pushed(item) -> List(T)`, which takes the list and gives it back one longer |

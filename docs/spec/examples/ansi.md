@@ -59,4 +59,7 @@ test "text from somewhere else" {
     ansi.sanitize("a\nb", one_line = True) == "a␊b"
     ansi.strip("a\x1B[31mb") == "ab"
 }
+test "gray" {
+    ansi.Colors(True).gray("a") == "\x1B[90ma\x1B[39m"
+}
 ```

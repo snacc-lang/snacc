@@ -149,4 +149,7 @@ test "the elements that only hold others" {
     ]
     all.len() == 73
 }
+test "text for markup that is put together by hand" {
+    html.escape("<a href='x'>\"&") == "&lt;a href=&apos;x&apos;&gt;&quot;&amp;"
+}
 ```

@@ -34,6 +34,7 @@ main := (sys: System) {
 | `dry_run: bool` | `--dry-run`, and `--no-dry-run` when it is `True` by default |
 | `out: str`, `jobs: u8` | `--out FILE`, `--out=FILE`. It is needed, unless it has a default or is an `Option` |
 | `only: List(str)` | `--only a --only b` |
+| `define: List((name: str, value: str))` | `--define NAME VALUE`: a tuple takes a word for each of its parts, and the help names them after the parts. Also `Option((int, int))` |
 | `form: Form`, whose variants have no fields | `--form plain`, one of their names |
 | a type that has `parse := (text: &str) -> Result(Self, str)` | one word, read by that function |
 | `cli.Positive`, `cli.Duration` | such types: a whole number from 1 on in `value`, and a time above 0 in `nanoseconds`, as `90` (seconds), `500ms` or `1m30s` |
@@ -75,3 +76,13 @@ COMPLETE=nushell tool | save tool.nu
 ```
 
 Offered are commands, options and the names of the variants. For other values the shell offers files. A program that has more to offer, such as names out of a file, calls `complete` and `script` itself.
+
+## Settings from a file
+
+`cli.args(&sys, settings = settings.load(&sys, "server.toml"))`, with `use std.cli.settings`, fills what neither the command line nor the environment gives from a TOML file. The order is: command line, environment, file, default.
+
+A key is the long name of an option (`dry-run` for the field `dry_run`, `no-color` for a `bool` that is on by default), and the options of a command stand in a table of its name. A list option takes an array, or one text that its delimiter splits. Arguments that are given by their place cannot be set in a file.
+
+An error about a value names where it is from: `port in server.toml:1:8`, or `PORT in the environment`. A key that no option has is an error, and so is a file that is no TOML. A file that is not there gives nothing; one that cannot be read ends the program.
+
+Only a program that uses `std.cli.settings` carries the reader of TOML. Another format is a module of its own that gives a `List(cli.Setting)`; `cli.parse` takes the same list.

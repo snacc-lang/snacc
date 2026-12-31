@@ -1,0 +1,330 @@
+pub(std.archive)
+
+use std.archive
+use std.archive.zip.records
+use std.compress
+use std.compress.resumed
+use std.encoding.binary
+use std.hash.crc32
+use std.io
+use std.lists
+use std.numbers
+use std.strings
+
+// A zip archive member by member.
+
+// Writes an archive member by member to what takes it. Only the list of names stays in memory, so
+// the archive and each member can be larger than that.
+pub Writer(W: io.Writer) := priv (
+    to: W
+    packer: compress.Packer
+    table: List(u8)
+    count: int
+    at: int
+    open: Option(Pending)
+)
+// A member whose bytes are still coming.
+Pending := (
+    fields: records.Fields
+    mode: int
+    offset: int
+    wide: bool
+    left: int
+    head: int
+    encoder: compress.Encoder
+    held: List(u8)
+)
+Writer(W: io.Writer) {
+    // Nothing is written yet.
+    pub new := (to: W) -> Writer(W) {
+        Writer(to, compress.Packer.new(compress.Deflate), [], 0, 0, None)
+    }
+    // What it writes to.
+    pub sink := (&self) -> &W { &self.to }
+    // Packs and writes a whole member; what panics in `zip.write` panics here.
+    pub push! := (&mut self, entry: &archive.Entry) -> Result((), archive.Error) {
+        self.idle()
+        out := records.packed(entry, self.at, &self.packer, &mut self.table)
+        self.to.write(&out).map_err(archive.Stream)?
+        self.at += out.len()
+        self.count += 1
+        Ok(())
+    }
+    // A file whose `size` bytes come by `write!`; its `bytes` are not looked at.
+    pub begin! := (&mut self, entry: &archive.Entry, size: int) -> Result((), archive.Error) {
+        self.idle()
+        if size < 0 or (size > 0 and entry.kind != archive.File) {
+            panic("{entry.name} cannot have {size} bytes")
+        }
+        if size == 0 {
+            mut none := entry.copy()
+            none.bytes = []
+            return self.push!(&none)
+        }
+        // With sizes of 64 bits well before 32 run out, since packing can add a little.
+        wide := size >= records.full - records.full / 8
+        (day, clock) := records.stamp(entry.modified)
+        // The sizes and the sum stand behind the data, as the flag says.
+        fields := records.Fields(entry.name.copy(), 0x0808, 8, clock, day, 0, 0, size)
+        mut out: List(u8) = []
+        binary.push(&mut out, records.local)
+        binary.push(&mut out, u16({ wide => 45, 20 }))
+        binary.push(&mut out, u16(0x0808))
+        binary.push(&mut out, u16(8))
+        binary.push(&mut out, clock)
+        binary.push(&mut out, day)
+        binary.push(&mut out, u32(0))
+        for _ in 0..2 { binary.push(&mut out, u32.truncate({ wide => records.full, 0 })) }
+        binary.push(&mut out, u16.truncate(entry.name.len()))
+        binary.push(&mut out, u16({ wide => 20, 0 }))
+        out.push_str!(&entry.name)
+        if wide {
+            binary.push(&mut out, u16(1))
+            binary.push(&mut out, u16(16))
+            for _ in 0..2 { binary.push(&mut out, u64(0)) }
+        }
+        self.to.write(&out).map_err(archive.Stream)?
+        self.open = Some(Pending(
+            fields
+            0x8000 + entry.permissions()
+            self.at
+            wide
+            size
+            out.len()
+            compress.Encoder.new(compress.Deflate)
+            []
+        ))
+        Ok(())
+    }
+    // The next bytes of the member that `begin!` named; more than it said panic.
+    pub write! := (&mut self, bytes: &List(u8)) -> Result((), archive.Error) {
+        bytes.len() == 0 => Ok(())
+        mut ends := False
+        mut out: List(u8) = []
+        if &mut self.open is Some(member) {
+            out = member.take!(bytes)
+            ends = member.left == 0
+        } else {
+            panic("no member takes bytes")
+        }
+        self.to.write(&out).map_err(archive.Stream)?
+        ends => self.close!()
+        Ok(())
+    }
+    // The list of members, without which there is no archive.
+    pub finish! := (&mut self) -> Result((), archive.Error) {
+        self.idle()
+        mut out: List(u8) = []
+        records.ending(&mut out, self.count, self.table.len(), self.at)
+        self.to.write(&self.table).map_err(archive.Stream)?
+        self.to.write(&out).map_err(archive.Stream)
+    }
+    idle := (&self) {
+        if self.open is Some(member) {
+            panic("{member.left} bytes of {member.fields.name} are missing")
+        }
+    }
+    // What follows the data: the sum and the sizes.
+    close! := (&mut self) -> Result((), archive.Error) {
+        Some(member) := replace(&mut self.open, None) else => Ok(())
+        mut out: List(u8) = []
+        binary.push(&mut out, u32(0x0807_4B50))
+        binary.push(&mut out, u32.truncate(member.fields.sum))
+        for size in [member.fields.packed, member.fields.size] {
+            if member.wide {
+                binary.push(&mut out, u64.truncate(size))
+            } else {
+                binary.push(&mut out, u32.truncate(size))
+            }
+        }
+        self.to.write(&out).map_err(archive.Stream)?
+        records.listing(&mut self.table, &member.fields, member.mode, member.offset)
+        self.at += member.head + member.fields.packed + out.len()
+        self.count += 1
+        Ok(())
+    }
+}
+Pending {
+    // Counts the bytes and gives what can be written of them.
+    take! := (&mut self, bytes: &List(u8)) -> List(u8) {
+        if bytes.len() > self.left { panic("more bytes than the member has") }
+        self.left -= bytes.len()
+        self.fields.sum = int(crc32.of(bytes, u32.truncate(self.fields.sum)))
+        self.held.extend!(bytes)
+        ends := self.left == 0
+        // Small pieces are gathered, since each call of the packer ends a block.
+        if self.held.len() < gathered and not ends { return [] }
+        mut out := self.encoder.push!(&self.held)
+        self.held = []
+        if ends { out.extend!(&self.encoder.finish!()) }
+        self.fields.packed += out.len()
+        out
+    }
+}
+// How much of a member is gathered before it is packed.
+gathered := 64 * 1024
+// Reads an archive member by member from what can seek, as an `fs.File`: neither the archive nor
+// a member need fit in memory.
+pub Reader(S: archive.Source) := priv (
+    from: S
+    table: List(u8)
+    at: int
+    rest: int
+    most: int
+    open: Option(Member)
+)
+// A member whose bytes are being read.
+Member := (
+    name: str
+    // Where its next packed bytes are, and how many there still are.
+    data: int
+    packed: int
+    // Unpacked: how many there are in all, how many came out, and their sum.
+    size: int
+    came: int
+    sum: int
+    crc: u32
+    // `None` for one that is stored as it is.
+    inflate: Option(resumed.Resumed)
+    ready: List(u8)
+    taken: int
+    done: bool
+)
+Reader(S: archive.Source) {
+    // Reads the list of members, which stands at the end. A member that says it is larger than
+    // `most` is refused.
+    pub new := (from: S, most: int = int.max()) -> Result(Reader(S), archive.Error) {
+        len := from.len().map_err(archive.Stream)?
+        // The end records and a comment of the largest size fit in it.
+        start := numbers.max(len - 0xFFFF - 98, 0)
+        tail := piece(&from, start, len - start)?
+        (count, at, size) := records.directory(&tail, start)?
+        if at < 0 or size < 0 or at > len - size { return Err(archive.Truncated) }
+        table := piece(&from, at, size)?
+        Ok(Reader(from, table, 0, count, most, None))
+    }
+    // The next member, `None` behind the last one. Its `bytes` are empty: `read!` gives them.
+    pub next! := (&mut self) -> Result(Option(archive.Entry), archive.Error) {
+        self.open = None
+        self.rest <= 0 => Ok(None)
+        it := records.listed(&self.table, &mut self.at, self.most)?
+        head := piece(&self.from, it.offset, 30)?
+        if records.double(&head, 0)? != int(records.local) {
+            return Err(archive.Corrupt("a lost file header"))
+        }
+        inflate := it.method is {
+            0 => None
+            8 => Some(resumed.Resumed.new())
+            _ => return Err(archive.Unsupported("compression method {it.method}"))
+        }
+        if it.method == 0 and it.packed != it.size { return Err(mismatch(&it.name)) }
+        data := it.offset + 30 + records.word(&head, 26)? + records.word(&head, 28)?
+        self.open = Some(Member(
+            it.name.copy()
+            data
+            it.packed
+            it.size
+            0
+            it.sum
+            0
+            inflate
+            []
+            0
+            False
+        ))
+        self.rest -= 1
+        mut entry := records.described(&it)?
+        // An empty one is checked here, since nobody has to read it.
+        if it.size == 0 or entry.kind != archive.File {
+            mut all: List(u8) = []
+            if it.size > link_most { return Err(archive.TooLarge(link_most)) }
+            while {
+                got := self.read!(link_most)?
+                if got.len() == 0 { break }
+                all.extend!(&got)
+            }
+            if entry.kind == archive.Symlink { entry.target = str.from(&all) }
+        }
+        Ok(Some(entry))
+    }
+    // How many bytes of this member are still to be read.
+    pub left := (&self) -> int {
+        self.open is {
+            Some(member) => member.size - member.came + member.ready.len() - member.taken
+            None => 0
+        }
+    }
+    // Up to `most` bytes of the member that `next!` gave, empty at its end. The read that reaches
+    // the end checks the sum.
+    pub read! := (&mut self, most: int) -> Result(List(u8), archive.Error) {
+        if &mut self.open is Some(member) { return member.give!(&self.from, most) }
+        Ok([])
+    }
+}
+Member {
+    give!(S: archive.Source) := (
+        &mut self
+        from: &S
+        most: int
+    ) -> Result(List(u8), archive.Error) {
+        while self.taken == self.ready.len() and not self.done {
+            self.ready = []
+            self.taken = 0
+            self.more!(from)?
+            self.came += self.ready.len()
+            self.crc = crc32.of(&self.ready, self.crc)
+            if self.came > self.size
+                    or (self.done and (self.came != self.size or int(self.crc) != self.sum)) {
+                return Err(mismatch(&self.name))
+            }
+        }
+        to := self.taken + numbers.clamp(most, 0, self.ready.len() - self.taken)
+        out := self.ready.slice(self.taken, to)
+        self.taken = to
+        Ok(out)
+    }
+    // Unpacks what comes next into `ready`.
+    more!(S: archive.Source) := (&mut self, from: &S) -> Result((), archive.Error) {
+        want := numbers.min(self.packed, gathered)
+        name := self.name.copy()
+        if &mut self.inflate is Some(inflate) {
+            // What it holds already may give more.
+            mut out := inflate.push!(&[], self.packed == 0).map_err((_) { mismatch(&name) })?
+            if out.len() == 0 and want > 0 {
+                raw := piece(from, self.data, want)?
+                self.data += want
+                self.packed -= want
+                out = inflate.push!(&raw, self.packed == 0).map_err((_) { mismatch(&name) })?
+            }
+            self.done = self.packed == 0 and inflate.done()
+            // Nothing came, nothing is left to give, and the end was not reached.
+            if out.len() == 0 and want == 0 and not self.done { return Err(mismatch(&name)) }
+            self.ready = out
+            return Ok(())
+        }
+        self.ready = piece(from, self.data, want)?
+        self.data += want
+        self.packed -= want
+        self.done = self.packed == 0
+        Ok(())
+    }
+}
+// The longest target of a link.
+link_most := 64 * 1024
+mismatch := (name: &str) -> archive.Error {
+    archive.Corrupt("`{name}` does not match its checksum or size")
+}
+// `count` bytes from `at` on.
+piece(S: archive.Source) := (from: &S, at: int, count: int) -> Result(List(u8), archive.Error) {
+    if at < 0 or count < 0 { return Err(archive.Truncated) }
+    // A count out of a broken archive must not ask for more room than there is.
+    if at > from.len().map_err(archive.Stream)? - count { return Err(archive.Truncated) }
+    from.seek(at).map_err(archive.Stream)?
+    mut out: List(u8) = []
+    while out.len() < count {
+        got := from.read(count - out.len()).map_err(archive.Stream)?
+        if got.len() == 0 { return Err(archive.Truncated) }
+        out.extend!(&got)
+    }
+    Ok(out)
+}
