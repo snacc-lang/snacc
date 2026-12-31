@@ -22,6 +22,8 @@ test "a signature with PSS" {
     not public.verifies(&message, &signature, rsa.Hash.Sha384)
     not public.verifies_pkcs1(&message, &signature, rsa.Hash.Sha256)
     key.str() == "PrivateKey"
+    old := key.sign_pkcs1(&message, rsa.Hash.Sha256)
+    public.verifies_pkcs1(&message, &old, rsa.Hash.Sha256)
 }
 test "what is no key" {
     rsa.PublicKey.from_der(&[0x30, 0]) is None

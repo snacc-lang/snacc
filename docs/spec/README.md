@@ -57,6 +57,7 @@
 | [site](site.md) | Files, ranges, caching, packing, events, logins, rates, and a client with cookies, retries and a proxy |
 | [tls](tls.md) | Streams that nobody in between can read or change |
 | [x509](x509.md) | Certificates and PEM |
+| [formats](formats.md) | How a format of your own reads types and says errors |
 | [rsa](rsa.md) | Signatures of RSA |
 | [ristretto255](ristretto255.md) | A group of a prime order, to build protocols on |
 | [hpke](hpke.md) | Messages for the holder of a public key |

@@ -1,6 +1,6 @@
 # Bytes in other forms
 
-Integers in bytes, checksums, compression, and bytes as text. For JSON see [json](json.md), for hashes [crypto](crypto.md).
+Integers in bytes, checksums, compression, and bytes as text. For JSON see [json](json.md), for [a format of your own](formats.md) `std.encoding.record`, for hashes [crypto](crypto.md).
 
 ## std.encoding.binary
 Integers in bytes, of any type of [integers](values.md#integers): the width is that of the type.

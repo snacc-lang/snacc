@@ -153,4 +153,4 @@ What runs, and where it reads and writes, does not depend on a key, a secret or 
 That holds for the functions here, on Linux, on x86-64 and ARM, for the secrets that were tried. The programs for macOS and Windows are made by the same compiler and are not looked at. **Nobody looks at your program**: a secret that it compares with `==` as a list, branches on or uses as an index shows in its time.
 
 ## What is not here
-MD5 and SHA-1, which are broken. A format that still asks for SHA-1, as websockets do, needs a package. P-256 and its like are in [curves](curves.md), RSA is in [rsa](rsa.md), and TLS is in [tls](tls.md).
+MD5, which is broken. SHA-1 is broken too and only there for [old protocols](hashes.md#hashes). P-256 and its like are in [curves](curves.md), RSA is in [rsa](rsa.md), and TLS is in [tls](tls.md).

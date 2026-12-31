@@ -15,6 +15,7 @@ Hashes, codes with a key and keys out of a secret. For the rest of `std.crypto` 
 - The types have `new()`, `push!(&bytes)` and `finish()`, which gives the digest of all that came so far. A SHAKE has `bytes(count)` instead.
 - `wipe!()` writes zeros over what one of them holds, for when that was a secret. HMAC and all that is built on it here do that by themselves. Nothing wipes itself when it is dropped, and what was wiped gives nothing of use any more: begin a new one.
 - More bytes of a SHAKE begin with the same ones, so two uses of one input need different inputs, and not different lengths.
+- `sha1.sha1(&bytes)` and `sha1.Sha1` give a `Digest(20)`. **SHA-1 is broken**: it is there for what others still ask for, such as WebSocket and one-time codes, and for nothing new.
 - `blake2.Blake2b.keyed(&key)` takes a key of 1 to 64 bytes and then gives a code, as HMAC does. The size is a part of the hash: a digest of 32 bytes is not the beginning of one of 64.
 - `blake3.Hasher.keyed(&key)` takes a `Key(32)` and gives a code. `hasher.bytes(count)` gives as many bytes as are asked for, as a SHAKE does, and `finish()` the first 32.
 - `key: keys.Key(32) = blake3.derive(&secret, "example.org 2026-12-30 sessions")` makes a key for one use out of a secret that is a good key already. For any other secret take `hkdf`. The text says which use, and has to be written in the program and not come from outside.
@@ -22,7 +23,7 @@ Hashes, codes with a key and keys out of a secret. For the rest of `std.crypto` 
 - None of these is for passwords: all of them are fast, for an attacker too. For those there is [Argon2id](#passwords).
 
 ## HMAC
-`hmac.of(sha2.Sha256.new, &key, &bytes)` is the `Digest` that only who has the key can make. The first argument says which hash. `hmac.Hasher.new(sha2.Sha256.new, &key)` is the same for pieces. Any type that fits `hmac.Hash` can be given. Its `block()` is how many bytes it takes at once. `hasher.again()` is one more with the same key and all that came so far.
+`hmac.of(sha2.Sha256.new, &key, &bytes)` is the `Digest` that only who has the key can make. The first argument says which hash. `hmac.Hasher.new(sha2.Sha256.new, &key)` is the same for pieces. Any type that fits `hmac.Hash` can be given, here and in `hkdf`, also a hash of your own: its `block()` is how many bytes it takes at once, and its `finish()` gives `hmac.Digest.of(bytes)`, from an `Array(u8, size)`. `hasher.again()` is one more with the same key and all that came so far.
 
 Compare two of them as digests, with `==`. Two strings or lists stop at the first difference, and that tells an attacker how far a guess was right.
 
