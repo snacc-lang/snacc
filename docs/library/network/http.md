@@ -82,12 +82,16 @@ The limits are always on.
 | `head` | the time for a whole head | 10 seconds |
 | `body` | the time for each 16 KB of a body, both ways | 30 seconds |
 | `grace` | the wait for the next [event](site.md#events) once nobody comes in anymore | 5 seconds |
+| `unfinished` | bytes of incomplete [WebSocket](web.md#websocket) messages on the whole server | 64 MiB |
 
-- **A silent connection holds no task** and takes 1 to 2 KB, about 5 KB with TLS. When all places are taken, or the system has no room, the one silent the longest is closed.
-- A worker is a connection with a request or a WebSocket, not one whose handshake, head or frame is incomplete. Each has a task, which starts when all others are busy.
+- **A silent connection holds no task** and takes 1 to 2 KB, about 5 KB with TLS. When all places are taken, or the system has no room, the one silent the longest is closed, but never a WebSocket.
+- A worker is a connection with a request or a WebSocket of `request.socket`, not one whose handshake, head or frame is incomplete. Each has a task, which starts when all others are busy.
 - An incomplete head holds up to `size` bytes.
 - The client is told about `streams`, and more are refused. Each can hold `size` bytes of headers, so all together take at most `workers` x `streams` x `size`, 400 MB by default.
 - The first request has at least `head` to arrive, even with a shorter `idle`. A ping does not count as a request.
+- A client whose message goes over `unfinished` is closed with 1013.
+
+`talk = Some((socket, said) { .. })` hears of the [WebSockets](web.md#websocket) of `request.upgrade`.
 
 `served = Some((one: &http.Served) { .. })` hears of each sent answer, for a log: `peer`, `method`, `target`, `status`, `size` (body bytes sent), `time` in nanoseconds, and `is_whole`. That includes answers no handler saw, such as a 400.
 

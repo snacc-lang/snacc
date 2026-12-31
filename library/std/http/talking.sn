@@ -1,0 +1,102 @@
+pub(std.http)
+
+use std.http.hall
+use std.http.sockets
+use std.http.websocket
+use std.io
+use std.numbers
+use std.os
+use std.tasks
+use std.tasks.idling
+use std.tasks.places
+
+// The WebSockets of a server that wait for their next message without a task.
+
+// What a server says about a socket: that it is there, what came, and that it is over, with what
+// the other side said to that.
+pub Talk := Opened | Said(websocket.Message) | Ended(Option(sockets.Closing))
+// What answers it. A copy of the socket can be kept, to send something at any time.
+pub Answer := (&Rc(sockets.Socket), Talk) -> ()
+
+// Goes on with a socket as long as something is there. Messages without their end can take `most`
+// bytes for all sockets of the hall.
+pub turn := (
+    socket: Rc(sockets.Socket)
+    given: &Option(Answer)
+    busy: &tasks.Shared(hall.Hall)
+    most: int
+) -> hall.Left {
+    Some(by) := given else => panic(needed)
+    one := socket.value()
+    if one.opens() { by(&socket, Opened) }
+    began := os.clock(True)
+    while {
+        one.poll() is {
+            // After its goodbye the server hears nothing more.
+            Ok(sockets.Said(message)) => if one.over() is None { by(&socket, Said(message)) }
+            Ok(sockets.More) => return hall.More(hall.Talks(socket))
+            Ok(sockets.Waits(until)) => {
+                growth := one.growth()
+                (is_closing, is_much) := busy.change((all) {
+                    all.unfinished += growth
+                    (all.is_closed.copy(), growth > 0 and all.unfinished > most)
+                })
+                if one.over() is Some(_) { return hall.Holds(socket, until) }
+                if is_much {
+                    one.close(websocket.later)
+                    continue
+                }
+                goodbye := one.since() + places.grace
+                if not is_closing { return hall.Holds(socket, until) }
+                if os.clock(True) < goodbye {
+                    return hall.Holds(socket, numbers.min(until, goodbye))
+                }
+                one.close(websocket.away)
+            }
+            Ok(sockets.Over) => break
+            Err(_) => {
+                one.cut()
+                break
+            }
+        }
+        // Whoever talks and talks does not keep the others waiting.
+        if os.clock(True) - began > sockets.slice { return hall.More(hall.Talks(socket)) }
+    }
+    told := one.told()
+    busy.change((all) { all.unfinished -= told })
+    end(&socket, by)
+    hall.Gone
+}
+// Lets it wait. When the system refuses that it is over.
+pub hold := (
+    all: &idling.Idle(hall.Way)
+    key: int
+    socket: Rc(sockets.Socket)
+    until: int
+    given: &Option(Answer)
+) -> Result(Option(hall.Way), io.Kind) {
+    out := all.hold(key, hall.Talks(socket.copy()), until)
+    if out is Err(_) and given is Some(by) { end(&socket, by) }
+    out
+}
+// Ends those that still wait when the server does.
+pub drain := (all: &idling.Idle(hall.Way), given: &Option(Answer)) {
+    for way in all.left() {
+        if way is hall.Talks(socket) and given is Some(by) { end(socket, by) }
+    }
+}
+end := (socket: &Rc(sockets.Socket), by: &Answer) {
+    by(socket, Ended(socket.value().closing()))
+    socket.value().cut()
+    // Somebody can still have a copy.
+    _ = socket.value().under().shutdown()
+}
+// The same in the task of the caller, for a connection that has one.
+pub whole := (socket: Rc(sockets.Socket), given: &Option(Answer)) {
+    Some(by) := given else => panic(needed)
+    by(&socket, Opened)
+    while socket.value().read() is Ok(Some(message)) { by(&socket, Said(message)) }
+    by(&socket, Ended(socket.value().closing()))
+    socket.value().close()
+}
+needed := "a request became a WebSocket, and the server has no `talk`"

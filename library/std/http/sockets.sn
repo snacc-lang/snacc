@@ -7,21 +7,36 @@ use std.http.websocket
 use std.http.wire
 use std.io
 use std.lists
+use std.numbers
 use std.numbers.integers
 use std.os
 use std.strings
 use std.tasks
 use std.tasks.monitor
+use std.time
 use std.urls
 
 // A WebSocket over a stream, for both sides.
 
 // Why a socket ended. `code` is None when the other side gave none.
 pub Closing := (code: Option(int), reason: str)
-// `pace` is that of a message that began.
-Hearing := (reader: websocket.Reader, pace: wire.Pace, has_asked: bool)
-// `seed` and `count` make the masks of a client.
-Saying := (is_over: bool, seed: List(u8), count: int) {
+// `pace` is that of a message that began, and `since` when something came for the last time.
+Hearing := (
+    reader: websocket.Reader
+    pace: wire.Pace
+    has_asked: bool
+    since: int
+    is_new: bool
+    // Whether what comes is only thrown away, since something of it was wrong.
+    is_deaf: bool
+    // How much of a message without its end the server knows of.
+    told: int
+)
+// What `poll` found: a message, nothing until somebody has to look again, more than fits in one
+// turn, or the end.
+pub Found := Said(websocket.Message) | Waits(int) | More | Over
+// `seed` and `count` make the masks of a client. `over` is when this side said its last word.
+Saying := (over: Option(int), seed: List(u8), count: int) {
     key! := (&mut self) -> Option(List(u8)) {
         self.seed.len() == 0 => None
         mut one := self.seed.copy()
@@ -35,9 +50,10 @@ pub Socket := (
     // The one that both sides chose.
     protocol: Option(str)
     priv stream: Rc(wire.Stream)
+    priv idle: int
     priv hearing: tasks.Shared(Hearing)
     priv saying: tasks.Shared(Saying)
-    priv over: tasks.Shared(Option(Closing))
+    priv ended: tasks.Shared(Option(Closing))
 ) {
     // `seed` is that of a client. Each wait has at most `idle` nanoseconds.
     pub new := (
@@ -52,10 +68,17 @@ pub Socket := (
         Ok(Socket(
             protocol
             conn.stream.copy()
-            monitor.new(
-                Hearing(reader, wire.Pace(Some(integers.saturating_add(idle, idle))), False)
-            )
-            monitor.new(Saying(False, seed, 0))
+            idle
+            monitor.new(Hearing(
+                reader
+                wire.Pace(Some(integers.saturating_add(idle, idle)))
+                False
+                os.clock(True)
+                True
+                False
+                0
+            ))
+            monitor.new(Saying(None, seed, 0))
             monitor.new(None)
         ))
     }
@@ -66,34 +89,118 @@ pub Socket := (
     pub read := (&self) -> Result(Option(websocket.Message), io.Error) {
         self.hearing.change((it) -> Result(Option(websocket.Message), io.Error) {
             while self.closing() is None {
-                it.reader.next!() is {
-                    Err(code) => {
-                        self.end(Closing(Some(code), ""))
-                        self.close(code)
-                        return Err(
-                            io.Error("websocket", { code == 1009 => io.TooLong, io.Corrupt })
-                        )
-                    }
-                    Ok(Some(websocket.Said(message))) => {
-                        it.pace = wire.Pace(it.pace.most.copy())
-                        return Ok(Some(message))
-                    }
-                    Ok(Some(websocket.Ping(bytes))) => self.put(websocket.pong, &bytes)?
-                    Ok(Some(websocket.Pong)) => { }
-                    Ok(Some(websocket.Closed(code, reason))) => {
-                        self.end(Closing(code, reason))
-                        self.close(code.or(websocket.normal))
-                    }
-                    Ok(None) => self.more(it)?
-                }
+                if self.said(it)? is Some(message) { return Ok(Some(message)) }
+                if self.closing() is None { self.more(it)? }
             }
             Ok(None)
+        })
+    }
+    // The next message of what is there.
+    said := (&self, it: &mut Hearing) -> Result(Option(websocket.Message), io.Error) {
+        while self.closing() is None {
+            it.reader.next!() is {
+                Err(code) => {
+                    self.end(Closing(Some(code), ""))
+                    self.close(code)
+                    return Err(io.Error("websocket", { code == 1009 => io.TooLong, io.Corrupt }))
+                }
+                Ok(Some(websocket.Said(message))) => {
+                    it.pace = wire.Pace(it.pace.most.copy())
+                    return Ok(Some(message))
+                }
+                Ok(Some(websocket.Ping(bytes))) => {
+                    // After a goodbye of this side what comes can still be read.
+                    out := self.put(websocket.pong, &bytes)
+                    if out is Err(why) and why.kind != io.Closed { return Err(why) }
+                }
+                Ok(Some(websocket.Pong)) => { }
+                Ok(Some(websocket.Closed(code, reason))) => {
+                    self.end(Closing(code, reason))
+                    self.close(code.or(websocket.normal))
+                }
+                Ok(None) => return Ok(None)
+            }
+        }
+        Ok(None)
+    }
+    // `read` without a wait. After `idle` nanoseconds of silence it asks the other side, and after
+    // as many again without an answer the error is `io.TimedOut`, and so it is when it says no
+    // goodbye within a second of the one of this side.
+    pub(std.http) poll := (&self) -> Result(Found, io.Error) {
+        self.hearing.change((it) -> Result(Found, io.Error) {
+            began := os.clock(True)
+            while {
+                if not it.is_deaf {
+                    self.said(it) is {
+                        Ok(Some(message)) => return Ok(Said(message))
+                        Ok(None) => if self.closing() is Some(_) { return Ok(Over) }
+                        Err(why) => {
+                            if not (why.kind is io.Corrupt | io.TooLong) { return Err(why) }
+                            // It is still sending, and would else not hear what was wrong.
+                            self.stream.value().shutdown()?
+                            it.is_deaf = True
+                            it.reader.clear!()
+                        }
+                    }
+                }
+                // Pings without an end are no message, and others wait too.
+                if os.clock(True) - began > slice { return Ok(More) }
+                is_open := it.reader.is_open()
+                if self.stream.value().read_within(piece, 0)? is Some(bytes) {
+                    if bytes.len() == 0 { return Err(io.Error("websocket", io.Closed)) }
+                    if it.is_deaf { continue }
+                    if is_open and not it.pace.keeps!(it.since, bytes.len()) { break }
+                    it.has_asked = False
+                    it.since = os.clock(True)
+                    it.reader.held.push!(&bytes)
+                    continue
+                }
+                asks := integers.saturating_add(it.since, self.idle)
+                ends := integers.saturating_add(asks, self.idle)
+                now := os.clock(True)
+                if self.over() is Some(at) {
+                    // Only the goodbye of the other side is still to come.
+                    if now >= at + time.second { break }
+                    return Ok(Waits(at + time.second))
+                }
+                if now >= ends { break }
+                if now < asks { return Ok(Waits(asks)) }
+                if not it.has_asked { self.put(websocket.ping, &[])? }
+                it.has_asked = True
+                return Ok(Waits(ends))
+            }
+            Err(io.Error("websocket", io.TimedOut))
+        })
+    }
+    // How much more of a message without its end is here than the last time.
+    pub(std.http) growth := (&self) -> int {
+        self.hearing.change((it) {
+            count := it.reader.held.len() + it.reader.bytes.len()
+            count - replace(&mut it.told, count)
+        })
+    }
+    // How much of it the server was told of.
+    pub(std.http) told := (&self) -> int { self.hearing.change((it) { it.told.copy() }) }
+    // What it runs over.
+    pub(std.http) under := (&self) -> &wire.Stream { self.stream.value() }
+    // When something came for the last time.
+    pub(std.http) since := (&self) -> int { self.hearing.change((it) { it.since.copy() }) }
+    // Whether this is the first time that somebody asks.
+    pub(std.http) opens := (&self) -> bool {
+        self.hearing.change((it) { replace(&mut it.is_new, False) })
+    }
+    // When this side said its last word.
+    pub(std.http) over := (&self) -> Option(int) { self.saying.change((it) { it.over.copy() }) }
+    // Says no more, and no goodbye, to somebody who does not answer.
+    pub(std.http) cut := (&self) {
+        self.saying.change((it) {
+            if it.over is None { it.over = Some(os.clock(True)) }
         })
     }
     more := (&self, it: &mut Hearing) -> Result((), io.Error) {
         is_open := it.reader.is_open()
         began := os.clock(True)
-        got := self.stream.value().read(16_384)
+        got := self.stream.value().read(piece)
         count := { &got is Ok(bytes) => bytes.len(), 0 }
         // Else a byte now and then would hold the connection for ever.
         is_open and not it.pace.keeps!(began, count) => Err(io.Error("websocket", io.TimedOut))
@@ -119,11 +226,30 @@ pub Socket := (
         self.saying.change((it) { self.write(it, &websocket.frame(kind, body, &it.key!())) })
     }
     write := (&self, it: &mut Saying, bytes: &List(u8)) -> Result((), io.Error) {
-        it.is_over => Err(io.Error("websocket", io.Closed))
-        out := self.stream.value().write(bytes)
+        it.over is Some(_) => Err(io.Error("websocket", io.Closed))
+        out := self.pour(bytes)
         // Half a frame may have gone out, and nothing can follow that.
-        if out is Err(_) { it.is_over = True }
+        if out is Err(_) { it.over = Some(os.clock(True)) }
         out
+    }
+    // Each piece has its time, or else somebody who takes a byte now and then holds this task.
+    pour := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        mut pace := wire.Pace(Some(self.idle))
+        mut from := 0
+        while from < bytes.len() {
+            to := numbers.min(from + piece, bytes.len())
+            began := os.clock(True)
+            if to - from == bytes.len() {
+                self.stream.value().write(bytes)?
+            } else {
+                self.stream.value().write(&bytes.slice(from, to))?
+            }
+            if not pace.keeps!(began, to - from) {
+                return Err(io.Error("websocket", io.TimedOut))
+            }
+            from = to
+        }
+        Ok(())
     }
     // Says goodbye. What the other side sent before it heard that can still be read. Panics for a
     // `code` that cannot be sent, and for a reason of more than 123 bytes.
@@ -135,16 +261,20 @@ pub Socket := (
         frames.put(&mut body, code, 2)
         body.extend!(&reason.bytes())
         self.saying.change((it) {
-            if it.is_over { return }
+            if it.over is Some(_) { return }
             _ = self.write(it, &websocket.frame(websocket.close, &body, &it.key!()))
-            it.is_over = True
+            it.over = Some(os.clock(True))
         })
     }
-    // Why the other side ended it, once `read` gave None or an error.
-    pub closing := (&self) -> Option(Closing) { self.over.change((it) { it.copy() }) }
-    end := (&self, why: Closing) { self.over.change((it) { it = Some(why.copy()) }) }
+    // Why the other side ended it, or the code with which this one refused what it said, once
+    // `read` gave None or an error.
+    pub closing := (&self) -> Option(Closing) { self.ended.change((it) { it.copy() }) }
+    end := (&self, why: Closing) { self.ended.change((it) { it = Some(why.copy()) }) }
 }
 
+piece := 16_384
+// So long one of them keeps a worker when others may wait.
+pub slice := 10 * time.millisecond
 // Whether a page of this origin is at the host that was asked for.
 pub is_own := (origin: &str, asked: &urls.Url) -> bool {
     Ok(it) := urls.parse(origin) else => return False

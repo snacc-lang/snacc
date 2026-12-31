@@ -112,6 +112,7 @@ answer := (request: &http.ServerRequest) -> http.Response {
 | Function | Does |
 |---|---|
 | `request.socket(work, ..)` | turns the connection into a socket, runs `work` with it and closes it. Returns the handler's answer, also when nobody asked for a socket |
+| `request.upgrade(..)` | turns it into a socket that the server looks after. **It holds no task while it is silent**, so thousands can be open |
 | `client.socket(url, headers, ..)` | opens one to a `ws://` or `wss://` URL |
 
 | Option | Is |
@@ -128,13 +129,31 @@ answer := (request: &http.ServerRequest) -> http.Response {
 | `read()` | `Result(Option(Message), io.Error)`: `http.Text(str)` or `http.Binary(bytes)`, and `None` after the other side closed |
 | `send(&message)` | `Result((), io.Error)`. Several tasks can send while one reads |
 | `close(code = 1000, reason = "")` | closes it, as do the end of the function and dropping the value |
-| `closing()` | `Option(Closing)` with the `code` and `reason` of the other side |
+| `closing()` | `Option(Closing)` with the `code` and `reason` of the other side, or the code this side refused a message with |
 | `protocol` | the protocol both chose |
 
-- Each 16 KB of a started message has to arrive within twice `idle`.
-- `read` answers pings, so a side that never reads is dropped after a while.
-- Each open socket takes one of the server's `workers`.
+- Each 16 KB of a started message has to arrive within twice `idle`. `read` answers pings, so a side that never reads is dropped after a while.
+- Each open socket of `request.socket` takes one of the server's `workers`.
 - It works over HTTP/1.1, which browsers ask for by themselves.
+
+The server's `talk` hears what happens on the sockets of `request.upgrade`, one thing after the other for each:
+
+```
+use std.http
+
+answer := (socket: &Rc(http.Socket), said: http.Talk) {
+    if said is http.Said(message) { _ = socket.value().send(&message) }
+}
+serve := (sys: &System) -> Result(()) {
+    server := http.Server(&sys.tasks, &sys.clock, talk = Some(answer))
+    server.run(sys.net.listen(8080)?, (request) { request.upgrade() })?
+    Ok(())
+}
+```
+
+- `Opened` comes first and once, `Ended` last and once, with what `closing()` says. Keep a copy of the `Rc` to send at any time, and drop it on `Ended`: until then the connection stays open.
+- `send` waits while the client reads too slowly, up to `idle` for each 16 KB. In `talk` that holds a worker.
+- When the door gives nobody anymore, a socket that is silent for a second is closed with 1001. One that goes on talking is served.
 
 ## Example
 

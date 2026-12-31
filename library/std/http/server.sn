@@ -10,6 +10,7 @@ use std.http.messages
 use std.http.one
 use std.http.requests
 use std.http.session
+use std.http.talking
 use std.http.targets
 use std.http.two
 use std.http.wire
@@ -35,10 +36,11 @@ slice := 10 * time.millisecond
 // Answers requests. `connections` can be open, of which `workers` are worked on at once: those with
 // a request. The others hold no task. A head has at most `size` bytes with `headers` headers. The
 // waits are in nanoseconds: `idle` for the next request, `head` for all of a head once it began,
-// `body` for each 16 KB of a body. `streams` requests can be open on one connection of HTTP/2, of
-// which `parallel` are worked on. `served` hears of each answer once it is
-// sent. `grace` is how long an answer of events has for its next one once the door gives nobody any
-// more.
+// `body` for each 16 KB of a body. `talk` hears of the requests that `upgrade` made a WebSocket,
+// and of those `unfinished` bytes can be here of messages without their end. `streams` requests can
+// be open on one connection of HTTP/2, of which `parallel` are worked on. `served` hears of each
+// answer once it is sent. `grace` is how long an answer of events has for its next one once the
+// door gives nobody any more.
 pub Server(C: time.Clock) := (
     tasks: &tasks.Tasks
     clock: &C
@@ -53,6 +55,8 @@ pub Server(C: time.Clock) := (
     parallel: int = 16
     grace: int = 5 * time.second
     served: Option((&hall.Served) -> ()) = None
+    talk: Option(talking.Answer) = None
+    unfinished: int = 67_108_864
 ) {
     // Answers whoever comes through the door, such as a `net.Listener`. It ends with an error when
     // the door has a timeout, the task is stopped, or nobody could be let in for some time. Once
@@ -114,6 +118,9 @@ pub Server(C: time.Clock) := (
             lines := conn.change((all) { all.head!(self.clock, &waits, &limits) })
             if not self.once(&conn, lines, "http", &None, &busy, by) { break }
         }
+        if conn.change((all) { replace(&mut all.socket, None) }) is Some(socket) {
+            talking.whole(socket, &self.talk)
+        }
         conn.change((all) { all.close() })
     }
     // `start` goes on with one that has not begun to ask yet.
@@ -130,12 +137,15 @@ pub Server(C: time.Clock) := (
             hall.Door(door, &all, self.clock, &busy, self.early())
             (_none: ()) { }
         )?
+        mut out: Result((), io.Error) = Ok(())
         for done in self.tasks.crew(self.workers, (_number) {
-            out := self.attend(&all, &busy, start, by)
+            done := self.attend(&all, &busy, start, by)
             // The others do not hear of it by themselves.
-            if out is Err(_) { all.stop() }
-            out
-        }) { done? }
+            if done is Err(_) { all.stop() }
+            done
+        }) { if done is Err(_) and out is Ok(_) { out = done } }
+        talking.drain(&all, &self.talk)
+        out?
         busy.change((it) { replace(&mut it.failed, None) }) is Some(why) => Err(why)
         self.tasks.stopped() => Err(io.Error("http", io.Stopped))
         Ok(())
@@ -152,11 +162,12 @@ pub Server(C: time.Clock) := (
         while {
             { io.about("http", all.next(is_new))? } is {
                 None => return Ok(())
-                Some((key, places.Late(way))) => {
+                Some((key, places.Late(way))) and not (&way is hall.Talks(_)) => {
                     way.part()
                     all.leave(key)
                 }
-                Some((key, places.Ready(way))) => self.go(all, busy, key, way, start, by)
+                Some((key, places.Late(way) | places.Ready(way))) =>
+                    self.go(all, busy, key, way, start, by)
             }
             is_new = False
         }
@@ -175,22 +186,15 @@ pub Server(C: time.Clock) := (
         while {
             left := replace(&mut next, None) is {
                 Some(hall.Asks(one)) => self.serve(one, busy, by)
-                Some(hall.Shares(two)) => {
-                    (link, peer) := (&two.value().link, &two.value().peer)
-                    is_open := self.share(link, peer, busy, () { all.is_full() }, by)
-                    (middle, quiet) := (link.middle(), link.quiet())
-                    {
-                        not is_open => hall.Gone
-                        middle is Some(since) => hall.Begun(hall.Shares(two), since, self.head)
-                        hall.Rests(hall.Shares(two), quiet)
-                    }
-                }
+                Some(hall.Shares(two)) => self.share(two, busy, () { all.is_full() }, by)
+                Some(hall.Talks(it)) => talking.turn(it, &self.talk, busy, self.unfinished)
                 Some(it) => start(it)
                 None => hall.Gone
             }
             kept := { left } is {
                 hall.Rests(it, since) => all.rest(key, it, since)
                 hall.Begun(it, since, most) => all.expect(key, it, since, most)
+                hall.Holds(it, until) => talking.hold(all, key, it, until, &self.talk)
                 hall.Goes(it) => Ok(Some(it))
                 hall.More(it) => {
                     all.yield(key, it)
@@ -257,18 +261,20 @@ pub Server(C: time.Clock) := (
             // Whoever asks and asks does not keep the others waiting.
             if now - began > slice { return hall.More(hall.Asks(kept)) }
         }
+        conn.change((all) { replace(&mut all.socket, None) }) is Some(socket) =>
+            hall.Goes(hall.Talks(socket))
         conn.change((all) { all.close() })
         hall.Gone
     }
     // Answers what is there on a connection of HTTP/2. False once it is over.
     share := (
         &self
-        link: &session.Session
-        peer: &Option(net.Addr)
+        two: Rc(hall.Two)
         busy: &tasks.Shared(hall.Hall)
         is_full: () -> bool
         by: (&requests.ServerRequest) -> messages.Response
-    ) -> bool {
+    ) -> hall.Left {
+        (link, peer) := (&two.value().link, &two.value().peer)
         waits := wire.Waits(self.head, self.body)
         asks := incoming.Requests.new(link, waits, self.idle, is_full)
         self.tasks.within(asks, self.parallel, (job) {
@@ -277,9 +283,13 @@ pub Server(C: time.Clock) := (
             if not link.is_gone(id) { self.work(link, id, &asked, peer, busy, by) }
             link.release(id)
         })
-        not link.is_over() => True
-        link.end()
-        False
+        if link.is_over() {
+            link.end()
+            return hall.Gone
+        }
+        quiet := link.quiet()
+        link.middle() is Some(since) => hall.Begun(hall.Shares(two), since, self.head)
+        hall.Rests(hall.Shares(two), quiet)
     }
     // Answers one request of HTTP/2.
     work := (
@@ -316,7 +326,7 @@ pub Server(C: time.Clock) := (
         )
         response := requests.answered(by(&request))
         if feed.is_feed(&response) {
-            _ = self.stream(busy, &response, say)
+            _ = self.feeds(busy, &response, say)
         } else {
             _ = say(response)
         }
@@ -415,7 +425,7 @@ pub Server(C: time.Clock) := (
         response := requests.answered(given)
         // It has no end that a next request could stand behind.
         if feed.is_feed(&response) {
-            _ = self.stream(busy, &response, (it) {
+            _ = self.feeds(busy, &response, (it) {
                 self.send(conn, peer, &asked, began, it, False)
             })
             return False
@@ -463,28 +473,15 @@ pub Server(C: time.Clock) := (
         self.tell(peer, asked, response.status, size, began, is_whole)
         is_whole
     }
-    // An answer of events goes on beside a wait for the end of the server.
-    stream := (
+    feeds := (
         &self
         busy: &tasks.Shared(hall.Hall)
         response: &messages.Response
         send: (messages.Response) -> bool
     ) -> bool {
         // One task stays free for other requests, when there is more than one.
-        is_room := busy.change((all) { all.claims!(numbers.max(self.workers - 1, 1)) })
-        not is_room => send(requests.short(503))
-        out := feed.until_closed(
-            self.tasks
-            self.clock
-            self.grace
-            () {
-                _ = busy.when((all) { all.is_closed }, (_all) { })
-            }
-            response
-            send
-        )
-        busy.change((all) { all.feeds -= 1 })
-        { out is Ok(done) => done, send(requests.short(503)) }
+        most := numbers.max(self.workers - 1, 1)
+        feed.beside(self.tasks, self.clock, self.grace, most, busy, response, send)
     }
     refuse := (
         &self

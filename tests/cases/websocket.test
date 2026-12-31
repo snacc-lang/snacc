@@ -1,0 +1,367 @@
+=== twenty WebSockets need one worker, hear what any of them said, and end in four ways
+use std.crypto.x509
+use std.http
+use std.io
+use std.lists
+use std.net
+use std.strings
+use std.time
+
+Door := (of: &net.Listener, left: int) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.of.accept())
+    }
+}
+Here := (open: List(Rc(http.Socket)), ends: List(str))
+talk := (sys: &System, port: int) -> Result(str) {
+    roots := x509.Roots.system(&sys.fs)?
+    client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
+    mut all: List(http.Socket) = []
+    mut out: List(str) = []
+    for _ in 0..20 { all.push!(client.socket("ws://127.0.0.1:{port}/")?) }
+    // One worker, and all of them are open.
+    mut right := 0
+    for (i, one) in all.enumerate() {
+        one.send(&http.Text(i.str()))?
+        if one.read()? == Some(http.Text(i.str())) { right += 1 }
+    }
+    out.push!("{right} {client.get("http://127.0.0.1:{port}/plain")?.status}")
+    // One says it, and all hear it.
+    all[3].send(&http.Text("all"))?
+    mut heard := 0
+    for one in all { if one.read()? == Some(http.Text("to all")) { heard += 1 } }
+    out.push!(heard.str())
+    all[4].send(&http.Text("end"))?
+    out.push!("{all[4].read()?} {all[4].closing()}")
+    all[5].close(4001, "enough")
+    out.push!("{all[5].read()?} {all[5].closing()}")
+    // Nobody comes any more, and the server says so to who is silent.
+    out.push!("{all[0].read()?} {all[0].closing()}")
+    Ok(out.join("\n"))
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    port := door.port()?
+    door.set_timeout(Some(20 * time.second))?
+    here := sys.tasks.shared(Here([], []))
+    for said in sys.tasks.over(&[True, False], 2, (side) -> Result(str) {
+        not side => talk(&sys, port)
+        server := http.Server(&sys.tasks, &sys.clock, workers = 1, connections = 30, talk = Some((socket, said) {
+            { said } is {
+                http.Opened => here.change((all) { all.open.push!(socket.copy()) })
+                http.Said(http.Text("end")) => socket.value().close(4000, "as you wish")
+                http.Said(http.Text("all")) => {
+                    for one in here.change((all) { all.open.copy() }) { _ = one.value().send(&http.Text("to all")) }
+                }
+                http.Said(message) => _ = socket.value().send(&message)
+                http.Ended(why) => here.change((all) {
+                    all.ends.push!("{why.map((it) { it.code })}")
+                })
+            }
+        }))
+        server.run(Door(&door, 21), (request) {
+            request.url.path() is { "/" => request.upgrade(), _ => http.Response.plain("here") }
+        })?
+        Ok("")
+    }) {
+        text := said?
+        if text != "" { sys.stdout.print(text) }
+    }
+    ends := here.change((all) { all.ends.copy() })
+    counts := ["4000", "4001", "1001"].map((code) { ends.count((one) { one.has(code) }) })
+    sys.stdout.print("{ends.len()} {counts}")
+    Ok(())
+}
+prints
+20 200
+20
+None Some(Closing(code = Some(4000), reason = "as you wish"))
+None Some(Closing(code = Some(4001), reason = ""))
+None Some(Closing(code = Some(1001), reason = ""))
+20 [1, 1, 1]
+
+=== a WebSocket without a task still asks who is silent, and leaves who answers nothing
+use std.http
+use std.io
+use std.net
+use std.strings
+use std.time
+
+Door := (of: &net.Listener, left: int) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.of.accept())
+    }
+}
+open := (sys: &System, port: int) -> Result(net.Stream, io.Error) {
+    stream := sys.net.host("127.0.0.1", port).connect()?
+    stream.set_timeout(Some(10 * time.second), None)?
+    head := ["GET / HTTP/1.1", "host: a", "upgrade: websocket", "connection: Upgrade", "sec-websocket-version: 13", "sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ=="]
+    stream.write(&"{head.join("\r\n")}\r\n\r\n".bytes())?
+    mut answer := ""
+    // One byte at a time, to leave the first frame there.
+    while not answer.has("\r\n\r\n") { answer = "{answer}{str.from(&stream.read(1)?)}" }
+    Ok(stream)
+}
+// All that comes until the end.
+rest := (stream: &net.Stream) -> Result(List(u8), io.Error) {
+    mut out: List(u8) = []
+    while {
+        bytes := stream.read(1000)?
+        if bytes.len() == 0 { return Ok(out) }
+        out.extend!(&bytes)
+    }
+}
+talk := (sys: &System, port: int) -> Result(str) {
+    mut out: List(str) = []
+    began := sys.clock.steady()
+    // It says nothing: a ping, and the end.
+    silent := open(sys, port)?
+    out.push!("{rest(&silent)?} {sys.clock.steady() - began >= 600 * time.millisecond}")
+    // A message that began, and does not go on.
+    half := open(sys, port)?
+    half.write(&[0x82, 0xE4, 0, 0, 0, 0, 1])?
+    out.push!("{rest(&half)?}")
+    // A frame without a mask.
+    wrong := open(sys, port)?
+    wrong.write(&[0x81, 0x01, 0x61])?
+    out.push!("{rest(&wrong)?}")
+    // The server says goodbye, and hears no answer. A ping after that is nothing wrong.
+    stays := open(sys, port)?
+    stays.write(&[0x81, 0x83, 0, 0, 0, 0, 0x65, 0x6E, 0x64, 0x89, 0x80, 0, 0, 0, 0])?
+    out.push!("{rest(&stays)?}")
+    out.push!("{sys.clock.steady() - began < 5 * time.second}")
+    Ok(out.join("\n"))
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    port := door.port()?
+    door.set_timeout(Some(20 * time.second))?
+    none: List(str) = []
+    ends := sys.tasks.shared(none)
+    for said in sys.tasks.over(&[True, False], 2, (side) -> Result(str) {
+        not side => talk(&sys, port)
+        server := http.Server(&sys.tasks, &sys.clock, workers = 1, talk = Some((socket, said) {
+            { said } is {
+                http.Said(_) => socket.value().close(4000, "")
+                http.Ended(why) => ends.change((all) { all.push!("{why.map((it) { it.code })}") })
+                http.Opened => ()
+            }
+        }))
+        server.run(Door(&door, 4), (request) { request.upgrade(idle = 300 * time.millisecond) })?
+        Ok("")
+    }) {
+        text := said?
+        if text != "" { sys.stdout.print(text) }
+    }
+    Ok(sys.stdout.print(ends.change((all) { all.join(" ") })))
+}
+prints
+[137, 0] True
+[137, 0]
+[136, 2, 3, 234]
+[136, 2, 15, 160]
+True
+None None Some(Some(1002)) None
+
+=== a WebSocket over TLS waits without a task and hears all that came at once
+use std.crypto.tls
+use std.crypto.x509
+use std.http
+use std.io
+use std.net
+use std.strings
+use std.time
+
+// Made for this test, for 127.0.0.1.
+chain := "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+key := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
+Door := (of: &net.Listener, left: int) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.of.accept())
+    }
+}
+talk := (sys: &System, port: int) -> Result(str) {
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
+    mut all: List(http.Socket) = []
+    for _ in 0..3 { all.push!(client.socket("wss://127.0.0.1:{port}/")?) }
+    // More than one record, and then many messages in one go.
+    large := http.Text("a".repeat(100_000))
+    for one in all {
+        one.send(&large)?
+        for i in 0..50 { one.send(&http.Text(i.str()))? }
+    }
+    mut right := 0
+    for one in all {
+        if one.read()? == Some(large.copy()) { right += 1 }
+        for i in 0..50 { if one.read()? == Some(http.Text(i.str())) { right += 1 } }
+    }
+    Ok(right.str())
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    port := door.port()?
+    door.set_timeout(Some(20 * time.second))?
+    for said in sys.tasks.over(&[True, False], 2, (side) -> Result(str) {
+        not side => talk(&sys, port)
+        identity := tls.Identity.load(&chain, &key).expect("a certificate and its key")
+        secure := tls.Server(&identity, &sys.random, &sys.clock)
+        server := http.Server(&sys.tasks, &sys.clock, workers = 1, talk = Some((socket, said) {
+            if said is http.Said(message) { _ = socket.value().send(&message) }
+        }))
+        server.run_tls(Door(&door, 3), &secure, (request) { request.upgrade() })?
+        Ok("")
+    }) {
+        text := said?
+        if text != "" { sys.stdout.print(text) }
+    }
+    Ok(())
+}
+prints
+153
+
+=== pings without an end do not keep the only worker from a request
+use std.http
+use std.io
+use std.net
+use std.strings
+use std.time
+
+Door := (of: &net.Listener, left: int) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.of.accept())
+    }
+}
+open := (sys: &System, port: int) -> Result(net.Stream, io.Error) {
+    stream := sys.net.host("127.0.0.1", port).connect()?
+    stream.set_timeout(Some(10 * time.second), None)?
+    head := ["GET / HTTP/1.1", "host: a", "upgrade: websocket", "connection: Upgrade", "sec-websocket-version: 13", "sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ=="]
+    stream.write(&"{head.join("\r\n")}\r\n\r\n".bytes())?
+    mut answer := ""
+    // One byte at a time, to leave the first frame there.
+    while not answer.has("\r\n\r\n") { answer = "{answer}{str.from(&stream.read(1)?)}" }
+    Ok(stream)
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    port := door.port()?
+    door.set_timeout(Some(20 * time.second))?
+    is_done := sys.tasks.shared(False)
+    for said in sys.tasks.over(&[0, 1, 2], 3, (side) -> Result(str) {
+        side is {
+            0 => {
+                server := http.Server(&sys.tasks, &sys.clock, workers = 1, talk = Some((_socket, _said) { }))
+                server.run(Door(&door, 2), (request) {
+                    request.url.path() is { "/" => request.upgrade(), _ => http.Response.plain("here") }
+                })?
+                Ok("")
+            }
+            // Pings without an end, whose answers it reads.
+            1 => {
+                stream := open(&sys, port)?
+                mut some: List(u8) = []
+                for _ in 0..5000 { some.extend!(&[0x89, 0x80, 0, 0, 0, 0]) }
+                for _ in sys.tasks.together(&[True, False], (writes) {
+                    while not is_done.change((it) { it.copy() }) {
+                        if writes {
+                            if stream.write(&some) is Err(_) { return }
+                        } else if stream.read(60_000) is Err(_) { return }
+                    }
+                })? { }
+                Ok("")
+            }
+            _ => {
+                sys.clock.sleep(200 * time.millisecond)?
+                began := sys.clock.steady()
+                stream := sys.net.host("127.0.0.1", port).connect()?
+                stream.set_timeout(Some(5 * time.second), None)?
+                stream.write(&"GET /plain HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n".bytes())?
+                got := stream.read(12)
+                is_done.change((it) { it = True })
+                Ok("{str.from(&got?)} {sys.clock.steady() - began < 2 * time.second}")
+            }
+        }
+    }) {
+        text := said?
+        if text != "" { sys.stdout.print(text) }
+    }
+    Ok(())
+}
+threads
+prints
+HTTP/1.1 200 True
+
+=== what WebSockets have of messages without an end has a limit together, and all hear that the server is over
+use std.http
+use std.io
+use std.net
+use std.sort
+use std.strings
+use std.time
+
+Door := (of: &net.Listener, left: int) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.of.accept())
+    }
+}
+open := (sys: &System, port: int) -> Result(net.Stream, io.Error) {
+    stream := sys.net.host("127.0.0.1", port).connect()?
+    stream.set_timeout(Some(10 * time.second), None)?
+    head := ["GET / HTTP/1.1", "host: a", "upgrade: websocket", "connection: Upgrade", "sec-websocket-version: 13", "sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ=="]
+    stream.write(&"{head.join("\r\n")}\r\n\r\n".bytes())?
+    mut answer := ""
+    // One byte at a time, to leave the first frame there.
+    while not answer.has("\r\n\r\n") { answer = "{answer}{str.from(&stream.read(1)?)}" }
+    Ok(stream)
+}
+// All that comes until the end.
+rest := (stream: &net.Stream) -> Result(List(u8), io.Error) {
+    mut out: List(u8) = []
+    while {
+        bytes := stream.read(1000)?
+        if bytes.len() == 0 { return Ok(out) }
+        out.extend!(&bytes)
+    }
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    port := door.port()?
+    door.set_timeout(Some(time.second))?
+    ends := sys.tasks.shared(0)
+    mut out: List(str) = []
+    for said in sys.tasks.over(&[True, False], 2, (side) -> Result(str) {
+        if side {
+            server := http.Server(&sys.tasks, &sys.clock, unfinished = 100_000, talk = Some((_socket, said) {
+                if said is http.Ended(_) { ends.change((count) { count += 1 }) }
+            }))
+            done := server.run(Door(&door, 9), (request) { request.upgrade() })
+            return Ok("{done is Err(_)} {ends.change((count) { count.copy() })}")
+        }
+        // Each is less than a message can have, and both are more than the server takes.
+        some: List(u8) = [0x82, 0xFE, 0xFF, 0xFF, 0, 0, 0, 0]
+        first := open(&sys, port)?
+        first.write(&some)?
+        first.write(&List.repeat(0, 60_000))?
+        sys.clock.sleep(200 * time.millisecond)?
+        second := open(&sys, port)?
+        second.write(&some)?
+        second.write(&List.repeat(0, 60_000))?
+        Ok("{second.read(4)?} {rest(&first)? == []}")
+    }) { out.push!(said?) }
+    // Both end at the same time.
+    out.sort!()
+    Ok(sys.stdout.print(out.join("\n")))
+}
+prints
+True 2
+[136, 2, 3, 245] True
