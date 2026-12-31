@@ -34,6 +34,11 @@ main := (sys: System) -> Result((), io.Error) {
     sys.stdout.print("{child.poll!()?}")
     child.signal(process.Terminate)?
     sys.stdout.print("{child.wait!()?.code}")
+    // One that writes where this program does, and is ended with all that it started.
+    mut heard := sh.spawn(&["-c", "echo spawned"])?
+    sys.stdout.print("{heard.status!()?}")
+    mut both := sh.spawn(&["-c", "sleep 20 & wait"])?
+    sys.stdout.print("{both.end!(time.second)? != 0}")
     // The bytes of one that writes much, without a copy as text.
     mut much := sh.start(&["-c", "echo many"])?
     sys.stdout.print("{much.status!()?}, {much.output()?.len()}")
@@ -96,6 +101,9 @@ main := (sys: System) -> Result((), io.Error) {
 this True
 None
 143
+spawned
+0
+True
 0, 5
 True
 line

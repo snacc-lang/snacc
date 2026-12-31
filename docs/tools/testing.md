@@ -37,6 +37,7 @@ A test also fails when it panics or ends the process itself. [What a failed test
 | `--accept` | writes the [expected texts](#expected-texts-in-files) |
 | `--timeout 5` | stops a test after that many seconds, 60 by default |
 | `--jobs 1` | how many run at once |
+| `--fuzz 1m` | searches that long for [values that fail](fuzzing.md) |
 | `--secrets` | shows that no [secret](secrets.md) of a test changes what runs |
 | `--guard` | checks what they do with [memory](../language/raw.md#--guard), and that each gives back what it took |
 
@@ -133,5 +134,7 @@ fails, since an empty list comes back as `[""]`, and its run says
 - Values have the parameter type: numbers (including the minimum and maximum), `f64` with infinity and NaN, `bool`, `str`, lists, `Rc`, tuples, records and variants of these. Several values come as a tuple, `(it: &(int, str))`.
 - Build a type with private fields in the function, from its parts.
 - `tries = 200` says how many values, and `seed = 0` which. The same seed gives the same values, so a test does not fail only on some days.
-- A panic ends the test, and first says for which value: `counterexample: the program ended while trying 45`. That value is as drawn, not simplified.
+- `cases = [[""], ["a", ","]]` are tried before those by chance.
+- [`snacc test --fuzz 1m`](fuzzing.md) searches for longer, guided by which code each value reaches.
+- A panic ends the test, and first says for which value: `counterexample: the program ended while trying 37`. That value is as drawn, not simplified.
 

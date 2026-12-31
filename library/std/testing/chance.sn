@@ -1,39 +1,94 @@
 use std.lists
 use std.numbers
+use std.os
 use std.random
 use std.strings
+use std.testing.drawn
+use std.testing.fuzzed
+use std.testing.search
 use std.testing.tried
 
 // Values by chance. A value is made of small choices that are kept, as Hypothesis does it: fewer
 // and smaller choices make a simpler value, whatever its type is, so nothing has to know how a
 // type gets smaller.
 
-// The choices that made one value, drawn by chance or replayed from `given`.
-pub Choices := priv (given: List(int), taken: List(int), from: random.Rng, is_replay: bool) {
+// What the choices `from..to` made. An `Item` has the choice in front of it that the list goes on,
+// and `End` is the one that it does not. `of` is where the first choice of the list stands.
+pub(std.testing) Part := (from: int, to: int, made: Made)
+pub(std.testing) Made :=
+    Value(str) |
+    Number(least: int, most: int) |
+    Item(of: int, one: Unit) |
+    End(of: int, one: Unit)
+// What an item is: some can be made of a text.
+pub(std.testing) Unit := Byte | Rune | Other(str)
+
+// The choices that made one value: first those that are `given`, then by chance, or 0 in a replay.
+// Only one that `tells` keeps the parts.
+pub Choices := priv (
+    given: List(int)
+    taken: List(int)
+    from: random.Rng
+    is_replay: bool
+    tells: bool = False
+    parts: List(Part) = []
+) {
+    pub(std.testing) guided := (given: List(int), seed: u64) -> Choices {
+        Choices(given, [], random.Rng.new(seed), False)
+    }
+    pub(std.testing) told := (given: List(int)) -> Choices {
+        Choices(given, [], random.Rng.new(0), True, True)
+    }
+    pub(std.testing) choices := (&self) -> &List(int) { &self.taken }
+    pub(std.testing) told_parts := (self) -> List(Part) {
+        Choices(_, _, _, _, _, parts) := self
+        parts
+    }
+    tell! := (&mut self, from: int, made: Made) {
+        if self.tells { self.parts.push!(Part(from, self.taken.len(), made)) }
+    }
     // From 0 up to the limit and without it. 0 is what a simpler value has.
     pick! := (&mut self, limit: int) -> int {
         at := self.taken.len()
         one := {
-            self.is_replay => numbers.min(self.given.get(at).or(&0), limit - 1)
-            at >= most => 0
+            at < self.given.len() => numbers.min(self.given[at], limit - 1)
+            self.is_replay or at >= most => 0
             self.from.below!(limit)
         }
         self.taken.push!(one)
         one
     }
-    made!(T) := (&mut self) -> T {
+    pub(std.testing) made!(T) := (&mut self) -> T {
         self.taken.len() > endless =>
             panic("{T.name} has no end: its first variant contains itself")
+        from := self.taken.len()
+        out: T = self.drawn!()
+        self.tell!(from, Value(T.name))
+        out
+    }
+    drawn!(T) := (&mut self) -> T {
         T is {
             bool => return self.pick!(2) == 1
+            // A byte is one choice, since there are lists of thousands.
+            u8 => return u8.truncate(self.small!(0, 255))
+            i8 => {
+                n := self.small!(-128, 127)
+                return i8.truncate({ n % 2 == 1 => (n + 1) / 2, -(n / 2) })
+            }
             f64 => return self.real!()
             f32 => return f32(self.real!())
             str => return self.letters!()
             Integer => return self.whole!()
             List(I) => {
                 mut out: List(I) = []
-                while self.goes_on!() { out.push!(self.made!()) }
-                return out
+                of := self.taken.len()
+                one := { I is u8 => Byte, Other(I.name) }
+                while {
+                    from := self.taken.len()
+                    if not self.goes_on!() { self.tell!(from, End(of, one)), return out }
+                    out.push!(self.made!())
+                    self.tell!(from, Item(of, one))
+                }
             }
             Rc(I) => return Rc(self.made!())
             Array(I, n) => {
@@ -53,22 +108,29 @@ pub Choices := priv (given: List(int), taken: List(int), from: random.Rng, is_re
         }
         panic("no value of the type {T.name} can be made")
     }
+    small! := (&mut self, least: int, last: int) -> int {
+        from := self.taken.len()
+        n := self.pick!(256)
+        self.tell!(from, Number(least, last))
+        n
+    }
     // Whether a list has one more. It has 7 on average.
     goes_on! := (&mut self) -> bool { self.pick!(8) > 0 }
     // As many bits as chance says, so small numbers come as often as large ones, and now and then
     // the first or the last that there is.
     whole!(T: Integer) := (&mut self) -> T {
         // All of them take as many choices, so none looks simpler than it is.
+        from := self.taken.len()
         size := self.pick!(66)
         limit := { size > 62 => int.max(), bits.shl(1, size) }
         far := self.pick!(limit)
         is_negative := self.pick!(2) == 1
+        self.tell!(from, Number(int(T.min()), int.from(T.max()).or(int.max())))
         size > 63 => { is_negative => T.min(), T.max() }
         n := { is_negative => -far, far }
-        T.from(n) is { Some(it) => it, None => T.truncate(far) }
+        T.from(n) is { Some(it) => it, None => T.truncate({ size == 63 => n, far }) }
     }
     real! := (&mut self) -> f64 {
-        odd := [0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0, -0.0, 5.0e-324, 1.7976931348623157e308]
         kind := self.pick!(16)
         kind >= 16 - odd.len() => odd[kind - (16 - odd.len())]
         n: int = self.whole!()
@@ -77,7 +139,10 @@ pub Choices := priv (given: List(int), taken: List(int), from: random.Rng, is_re
     }
     letters! := (&mut self) -> str {
         mut out: List(str) = []
-        while self.goes_on!() {
+        of := self.taken.len()
+        while {
+            from := self.taken.len()
+            if not self.goes_on!() { self.tell!(from, End(of, Rune)), break }
             kind := self.pick!(8)
             code := {
                 // Letters first, since they are the easiest to read.
@@ -86,33 +151,99 @@ pub Choices := priv (given: List(int), taken: List(int), from: random.Rng, is_re
                 0x80 + self.pick!(0x10_FF80)
             }
             out.push!(str.from_rune(code).or("a"))
+            self.tell!(from, Item(of, Rune))
         }
         out.join("")
     }
 }
+// The floats that go wrong most.
+pub(std.testing) odd := [
+    0.0 / 0.0
+    1.0 / 0.0
+    -1.0 / 0.0
+    -0.0
+    5.0e-324
+    1.7976931348623157e308
+]
 // A value is made of no more choices than that.
 most := 4096
 // A type without an end goes on after the last choice.
 endless := 4 * most
 
 // A value for which `holds` does not, the simplest that was found, or None when it held for so many
-// values. The same seed gives the same values.
+// values. The `cases` are tried before those by chance. The same seed gives the same values.
 pub counterexample(T) := (
     holds: (&T) -> bool
     tries: int = 200
     seed: u64 = 0
+    cases: List(T) = []
 ) -> Option(T) {
+    fails := (choices: List(int)) -> Option(List(int)) {
+        (value, taken) := replayed(choices)
+        one: T = value
+        { tried.tried(holds, &one) => None, Some(taken) }
+    }
+    if fuzzed.next() is Some(task) {
+        begun := cases.map((one) { drawn.of(one).or([]) })
+        (value, taken) := replayed(task.first())
+        one: T = value
+        // In a list, so that a text has its quotes: as `cases` takes it.
+        task.tries(&taken, [one.copy()].str())
+        task.goal is {
+            fuzzed.Search => search.run(
+                &task
+                begun
+                (from, steps) {
+                    it: T = from.made!()
+                    steps.begin!(from.choices())
+                    out := holds(&it)
+                    steps.end()
+                    out
+                }
+                (from) { it: T = from.made!(), _ = it }
+            )
+            fuzzed.Shrink | fuzzed.Apart => {
+                began := os.clock(True)
+                task.ends(fuzzed.Differs, &[shrunk(taken, (some) {
+                    os.clock(True) - began > task.time => None
+                    task.goal == fuzzed.Apart => task.apart(some)
+                    fails(some)
+                })])
+            }
+            fuzzed.Try => exit({ tried.tried(holds, &one) => 0, 1 })
+            fuzzed.Count | fuzzed.Once => ()
+        }
+        if task.goal == fuzzed.Once { return { tried.tried(holds, &one) => None, Some(one) } }
+    }
+    for one in &cases {
+        if tried.tried(holds, one) { continue }
+        // Not every value is one that chance could give.
+        Some(choices) := drawn.of(one) else => return Some(one.copy())
+        fails(choices.copy()) is None => return Some(one.copy())
+        return Some(valued(shrunk(choices, fails)))
+    }
     mut rng := random.Rng.new(seed)
     for _ in 0..tries {
         mut from := Choices([], [], random.Rng.new(rng.next!()), False)
         value: T = from.made!()
-        if not tried.tried(holds, &value) { return Some(simplest(value, from.taken.copy(), holds)) }
+        if not tried.tried(holds, &value) {
+            return Some(valued(shrunk(from.taken.copy(), fails)))
+        }
     }
     None
 }
-// Takes choices away and makes others smaller for as long as it still fails.
-simplest(T) := (first: T, choices: List(int), holds: (&T) -> bool) -> T {
-    mut best := first
+valued(T) := (choices: List(int)) -> T {
+    (value, _) := replayed(choices)
+    value
+}
+replayed(T) := (choices: List(int)) -> (T, List(int)) {
+    mut from := Choices(choices, [], random.Rng.new(0), True)
+    value: T = from.made!()
+    (value, from.taken.copy())
+}
+// Takes choices away and makes others smaller for as long as it still fails. `fails` gives those
+// that a value was made of when it does.
+shrunk := (choices: List(int), fails: (List(int)) -> Option(List(int))) -> List(int) {
     mut now := choices
     mut left := rounds
     mut goes_on := True
@@ -126,8 +257,7 @@ simplest(T) := (first: T, choices: List(int), holds: (&T) -> bool) -> T {
                 mut less := now.slice(0, at)
                 less.extend!(&now.slice(at + wide, now.len()))
                 left -= 1
-                if fails(less, holds) is Some((value, taken)) and simpler(&taken, &now) {
-                    best = value
+                if fails(less) is Some(taken) and simpler(&taken, &now) {
                     now = taken
                     goes_on = True
                 }
@@ -148,8 +278,7 @@ simplest(T) := (first: T, choices: List(int), holds: (&T) -> bool) -> T {
                     less[at] = middle
                     if next is Some(largest) and at + 1 < less.len() { less[at + 1] = largest }
                     left -= 1
-                    if fails(less, holds) is Some((value, taken)) and simpler(&taken, &now) {
-                        best = value
+                    if fails(less) is Some(taken) and simpler(&taken, &now) {
                         now = taken
                         goes_on = True
                     } else {
@@ -164,8 +293,7 @@ simplest(T) := (first: T, choices: List(int), holds: (&T) -> bool) -> T {
                 less.push!(now[at] - 1)
                 less.extend!(&now.slice(at + 1 + size, now.len()))
                 left -= 1
-                if fails(less, holds) is Some((value, taken)) and simpler(&taken, &now) {
-                    best = value
+                if fails(less) is Some(taken) and simpler(&taken, &now) {
                     now = taken
                     goes_on = True
                     break
@@ -174,16 +302,10 @@ simplest(T) := (first: T, choices: List(int), holds: (&T) -> bool) -> T {
             at += 1
         }
     }
-    best
+    now
 }
 // How often a value is made simpler, at most.
 rounds := 5000
-fails(T) := (choices: List(int), holds: (&T) -> bool) -> Option((T, List(int))) {
-    mut from := Choices(choices, [], random.Rng.new(0), True)
-    value: T = from.made!()
-    tried.tried(holds, &value) => None
-    Some((value, from.taken.copy()))
-}
 simpler := (one: &List(int), other: &List(int)) -> bool {
     one.len() != other.len() => one.len() < other.len()
     for i in 0..one.len() { if one[i] != other[i] { return one[i] < other[i] } }
@@ -222,4 +344,18 @@ test "the same seed gives the same values" {
     }
     first(1) == first(1)
     first(1) != first(2)
+}
+test "a case comes before chance, and gets simpler" {
+    holds := (xs: &List(int)) -> bool { not xs.any((x) { x > 1_000_000_000_000 and x % 7 == 3 }) }
+    counterexample(holds, tries = 10) == None
+    counterexample(holds, tries = 0, cases = [[1], [5, 7_000_000_000_003]]) is Some(it)
+        and it.len() == 1
+        and it[0] < 7_000_000_000_003
+    // Chance never makes this one, so it stays as it is.
+    counterexample((s: &str) { s.is_utf8() }, cases = ["a", "\xFF"]) == Some("\xFF")
+}
+test "every number can come" {
+    counterexample((n: &u64) { n <= u64.max() / 2 or n == u64.max() }, tries = 5000) is Some(_)
+    counterexample((n: &u8) { n != 255 }, tries = 5000) == Some(255)
+    counterexample((n: &i8) { n != -128 }, tries = 5000) == Some(-128)
 }

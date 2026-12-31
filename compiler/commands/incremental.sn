@@ -2,8 +2,12 @@ use check.check
 use check.definitions.start
 use check.names.modules
 use check.parallel.changed
+use commands.built
+use commands.make
+use commands.runner
 use commands.view.screen
 use compile
+use events
 use packages.gather
 use packages.gather.given
 use packages.packages
@@ -14,6 +18,63 @@ use std.paths
 use std.process
 use std.strings
 use syntax.source
+
+// What becomes of a program that is right: nothing, for whoever only asks what is refused, or it
+// is written as `build` writes it, or left in a directory for `--watch` to start.
+pub Then :=
+    Answered(way: gather.Way) |
+    Written(out: Option(str), order: compile.Order) |
+    Kept(dir: str, order: compile.Order)
+
+Then {
+    // Reads and checks the program as the command does.
+    checked := (
+        &self
+        sys: &System
+        from: &gather.Asked
+        open: &List(source.Held)
+    ) -> Result(check.Checker, str) {
+        self is {
+            Answered(way) => {
+                mut around := way.copy()
+                around.added = open.copy()
+                compile.sound(sys, from, around)
+            }
+            Written(_, order) | Kept(_, order) => {
+                mut around := order.copy()
+                around.way.added = open.copy()
+                compile.unwritten(sys, from, &around)
+            }
+        }
+    }
+    // Writes the program that was checked. It takes the checker, so only a copy can do it.
+    finish := (
+        &self
+        sys: &System
+        from: &gather.Asked
+        c: check.Checker
+        on: &screen.Screen
+    ) -> Result(int, str) {
+        record := events.Record(None, [], [])
+        self is {
+            Answered(_) => Ok(0)
+            Written(out, order) => {
+                make.supported(&order)?
+                made := compile.generated(c, order.placed(sys)?, record, &sys.process)
+                make.save(sys, from, out, order.target, &made.code.image, on)
+            }
+            Kept(dir, order) => {
+                made := compile.generated(c, order.placed(sys)?, record, &sys.process)
+                make.put(sys, &built.program(&dir), &made.code.image)?
+                if order.goal == compile.Tests {
+                    unused := runner.unused(sys, &from.path, &made.c.tree.source)?
+                    built.keep(sys, &dir, &built.Tested(made.covered.points.copy(), unused))?
+                }
+                Ok(0)
+            }
+        }
+    }
+}
 
 // A checked program that stays in memory and answers for other texts of its files. Each answer is
 // worked out in a copy of the process, which has all that is known, takes the new texts and ends.
@@ -122,56 +183,77 @@ Base := (
         Some(out)
     }
     // Says what is wrong with these texts. Each mistake ends the copy that found it, and the next
-    // one goes on behind it, as `compile.again` does in a check from the start.
+    // one goes on behind it, as `compile.again` does in a check from the start. A copy comes back
+    // from it too, to do what it was made for.
     answer := (
         &self
-        c: &mut check.Checker
+        c: &check.Checker
         sys: &System
+        then: &Then
         on: &screen.Screen
         open: &List(source.Held)
-    ) -> Result(int, str) {
-        Some(changes) := self.changes(c, sys, open) else => return Ok(int(source.unsure))
-        changes.len() == 0 => Ok(0)
-        mut from := 0
+    ) -> Result(Answer, str) {
+        Some(changes) := self.changes(c, sys, open) else =>
+            return Ok(Answer.Said(int(source.unsure)))
+        changes.len() == 0 and then is Answered(_) => Ok(Answer.Said(0))
+        json := c.tree.source.look.json
+        mut turn := 0
         mut places: List(int) = []
         mut said := ""
         while {
             child := sys.process.fork().map_err(gather.io_text)?
-            if child is None { self.go_on(c, &changes, from, places) }
+            if child is None { return Ok(Answer.Copy(changes, turn, places)) }
             mut running := child.expect("the copy has ended")
             got := running.wait!().map_err(gather.io_text)?
-            text := { c.tree.source.look.json => got.stdout, got.stderr }
+            text := { json => got.stdout, got.stderr }
             if got.code == source.split {
                 (before, last) := text.trim().cut_last("\n").or(("", text.trim()))
-                (turn, at) := last.cut(" ").expect("a turn and a place")
+                (next, at) := last.cut(" ").expect("a turn and a place")
                 said = "{said}{before}\n"
-                from = int.parse(turn).expect("a turn")
+                turn = int.parse(next).expect("a turn")
                 places.push!(int.parse(at).expect("a place"))
                 continue
             }
-            // One that broke off says that when it is checked from the start.
-            if got.code != 0 and got.code != 1 { return Ok(int(source.unsure)) }
+            // One that broke off says that when it is checked from the start. Without a change this
+            // was from the start.
+            if got.code != 0 and got.code != 1 and changes.len() > 0 {
+                return Ok(Answer.Said(int(source.unsure)))
+            }
             on.raw("{said}{text}")
-            return Ok({ places.len() > 0 => 1, got.code })
+            return Ok(Answer.Said({ places.len() > 0 => 1, got.code }))
         }
     }
-    // What the copy does, behind the turns up to `from`.
+    // What the copy does, behind the turns up to `turn`.
     go_on := (
         &self
-        c: &mut check.Checker
+        checker: check.Checker
         changes: &List(changed.Change)
-        from: int
+        turn: int
         places: List(int)
+        sys: &System
+        from: &gather.Asked
+        then: &Then
+        on: &screen.Screen
     ) -> Never {
-        c.tree.source.rest.more = True
-        c.tree.source.rest.from = from
-        c.tree.source.rest.said = places
-        changed.again(c, &self.late, changes)
-        start.right(c)
-        start.wanted(c)
-        exit(0)
+        mut c := checker
+        if changes.len() > 0 {
+            c.tree.source.rest.more = True
+            c.tree.source.rest.from = turn
+            c.tree.source.rest.said = places
+            changed.again(&mut c, &self.late, changes)
+            start.right(&mut c)
+            // A `main` is asked for by whoever writes a program.
+            if then is Answered(_) { start.wanted(&mut c) }
+        }
+        then.finish(sys, from, c, on) is {
+            Ok(code) => exit(u8(code))
+            Err(why) => { on.error(&why), exit(1) }
+        }
     }
 }
+
+// How a question ended, or that this is the copy that has to work it out.
+Answer := Said(code: int) | Copy(changes: List(changed.Change), turn: int, places: List(int))
 
 // The next line of the input. `came` is what stands behind the last one.
 line := (sys: &System, came: &mut str) -> Result(Option(str), io.Error) {
@@ -188,24 +270,30 @@ line := (sys: &System, came: &mut str) -> Result(Option(str), io.Error) {
 pub serve := (
     sys: &System
     from: &gather.Asked
-    way: gather.Way
+    then: &Then
     on: &screen.Screen
 ) -> Result(int, str) {
     mut came := ""
     Some(text) := line(sys, &mut came).map_err(gather.io_text)? else => Ok(0)
     open := given.opened(&text)?
-    mut around := way
-    around.added = open.copy()
-    mut checker := compile.sound(sys, from, around)?
-    mut base := Base(changed.late(&checker), open, [])
+    mut checker := then.checked(sys, from, &open)?
+    mut base := Base(changed.late(&checker), open.copy(), [])
     base.look!(&checker, sys)
-    done(on, 0)
-    checker.widen!(room)
     // A copy of a process is what Windows does not have, so there each check is from the start.
-    process.system == "windows" => Ok(0)
-    while line(sys, &mut came).map_err(gather.io_text)? is Some(next) {
-        now := given.opened(&next)?
-        done(on, base.answer(&mut checker, sys, on, &now)?)
+    if process.system == "windows" {
+        done(on, then.finish(sys, from, checker, on)?)
+        return Ok(0)
+    }
+    checker.widen!(room)
+    mut now := open
+    while {
+        base.answer(&checker, sys, then, on, &now)? is {
+            Said(code) => done(on, code)
+            Copy(changes, turn, places) =>
+                base.go_on(checker, &changes, turn, places, sys, from, then, on)
+        }
+        Some(next) := line(sys, &mut came).map_err(gather.io_text)? else => break
+        now = given.opened(&next)?
     }
     Ok(0)
 }

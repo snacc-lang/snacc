@@ -1,0 +1,138 @@
+pub(std.testing)
+
+use std.lists
+use std.os
+use std.random
+use std.sort
+use std.testing.chance
+use std.testing.changes
+use std.testing.fuzzed
+use std.testing.trail
+
+// The search of `snacc test --fuzz` for a value that fails: what came to a new place is kept and
+// changed further. A feature is a place with how often it ran, as one of 8 steps, and belongs to
+// the fewest choices that came to it.
+
+// What a property calls around each try.
+pub Steps := (trail: trail.Trail, watch: fuzzed.Watch) {
+    // In front of the try of these choices.
+    pub begin! := (&mut self, taken: &List(int)) { self.watch.begin!(taken), self.trail.begin!() }
+    // Behind it.
+    pub end := (&self) { self.trail.end(), self.watch.end() }
+}
+Owner := (entry: int, size: int)
+// `slots` has for each place where its 8 owners stand, from 1 on, or 0. `known` are the owners that
+// there are.
+Search := (
+    dice: random.Rng
+    entries: List(changes.Entry)
+    slots: List(int)
+    owners: List(Owner)
+    known: List(int)
+) {
+    // Whether the last try came to something new, or with fewer choices than any before.
+    is_better := (&self, ran: &trail.Trail, size: int) -> bool {
+        size > longest => False
+        for i in 0..ran.len() {
+            place := trail.place(ran.record(i))
+            slot := self.slots[place]
+            slot == 0 => return True
+            owner := &self.owners[(slot - 1) * 8 + ran.step(place)]
+            owner.entry < 0 or size < owner.size => return True
+        }
+        False
+    }
+    keep! := (&mut self, ran: &trail.Trail, choices: List(int), parts: List(chance.Part)) {
+        entry := self.entries.len()
+        mut owns := 0
+        mut hints: List(int) = []
+        for i in 0..ran.len() {
+            record := ran.record(i)
+            place := trail.place(record)
+            if trail.count(record) > 0 { hints.push!(record) }
+            if self.slots[place] == 0 {
+                self.slots[place] = self.owners.len() / 8 + 1
+                for _ in 0..8 { self.owners.push!(Owner(-1, 0)) }
+            }
+            at := (self.slots[place] - 1) * 8 + ran.step(place)
+            before := self.owners[at]
+            if before.entry >= 0 and before.size <= choices.len() { continue }
+            if before.entry < 0 { self.known.push!(at) } else { self.leave!(before.entry) }
+            self.owners[at] = Owner(entry, choices.len())
+            owns += 1
+        }
+        if owns > 0 { self.entries.push!(changes.Entry(choices, parts, hints, 0, owns)) }
+    }
+    // One that owns nothing any more is no longer asked for, and needs no memory.
+    leave! := (&mut self, entry: int) {
+        self.entries[entry].owns -= 1
+        if self.entries[entry].owns == 0 {
+            self.entries[entry] = changes.Entry([], [], [], 0, 0)
+        }
+    }
+    some! := (&mut self) -> int {
+        self.owners[self.known[self.dice.below!(self.known.len())]].entry
+    }
+    // The choices to try next. Those behind them come by chance.
+    next! := (&mut self) -> List(int) {
+        self.known.len() == 0 or self.dice.below!(chance_every) == 0 => []
+        (one, other) := (self.some!(), self.some!())
+        of := { self.entries[other].cost() < self.entries[one].cost() => other, one }
+        self.entries[of].tried += 1
+        by := self.some!()
+        out := changes.changed(&mut self.dice, &self.entries[of], &self.entries[by])
+        { out.len() > longest => out.slice(0, longest), out }
+    }
+}
+// One of so many tries is chance alone, so that a wrong guide leaves nothing out.
+chance_every := 16
+// A value of more choices takes the time of many small ones, and says little more.
+longest := 4096
+
+// Tries for as long as the task says. `run` tries the value of some choices, and `draws` only makes
+// it.
+pub run := (
+    task: &fuzzed.Task
+    cases: List(List(int))
+    tries: (&mut chance.Choices, &mut Steps) -> bool
+    draws: (&mut chance.Choices) -> ()
+) -> Never {
+    began := os.clock(True)
+    mut steps := Steps(trail.Trail.new(), fuzzed.Watch.new(task))
+    mut dice := random.Rng.new(u64.truncate(task.seed))
+    mut search := Search(
+        random.Rng.new(dice.next!())
+        []
+        List.repeat(0, steps.trail.places)
+        []
+        []
+    )
+    // The shortest first, so that no longer one is kept beside it.
+    mut waiting := cases
+    waiting.extend!(&task.all)
+    waiting.sort_by!((a, b) { a.len() > b.len() })
+    while {
+        given := waiting.pop!() is { Some(it) => it, None => search.next!() }
+        // Slices that are done again have to be the same, however long they take.
+        if waiting.len() == 0 and not task.careful and os.clock(True) - began > task.time { break }
+        mut from := chance.Choices.guided(given, dice.next!())
+        held := tries(&mut from, &mut steps)
+        taken := from.choices()
+        if not held {
+            task.ends(
+                fuzzed.Differs
+                &[taken.copy()]
+                steps.watch.tries
+                search.slots.count((n) { n > 0 })
+            )
+        }
+        if not search.is_better(&steps.trail, taken.len()) { continue }
+        choices := taken.copy()
+        mut again := chance.Choices.told(choices.copy())
+        draws(&mut again)
+        search.keep!(&steps.trail, choices, again.told_parts())
+    }
+    mut kept: List(List(int)) = []
+    for one in &search.entries { if one.owns > 0 { kept.push!(one.choices.copy()) } }
+    task.ends(fuzzed.Done, &kept, steps.watch.tries, search.slots.count((n) { n > 0 }))
+}

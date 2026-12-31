@@ -25,4 +25,6 @@ and the same with `aarch64`. That happens at most once for each release, since e
 ## Whether you can trust it
 A binary in a repository is a thing to be careful with. This one can be checked: the bytes that the compiler writes do not depend on the machine or the day. Go to the commit that brought the seed, run `./build` with a compiler you trust, and compare.
 
+You need no such compiler: [bootstrap](https://github.com/snacc-lang/bootstrap) is an interpreter for snacc in Rust, written apart from this one. It runs the compiler from its source, lets it build itself, and compares that with what `./build` makes, byte for byte. It takes a minute or two.
+
 The history alone is no way to build one. The first compiler was run by an interpreter in Python, and each one after it made the next, sometimes several within one commit.

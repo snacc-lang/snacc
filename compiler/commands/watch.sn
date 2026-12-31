@@ -1,4 +1,6 @@
+use commands.built
 use commands.incremental.session
+use commands.make
 use commands.options
 use commands.view.screen
 use packages.gather
@@ -9,81 +11,193 @@ use std.process
 use std.strings
 use std.time
 
-// `--watch`: a command that is run again each time the files of its program change. It is a process
-// of its own each time, since a refusal ends one.
+// `--watch`: what a command does, done again each time the files of its program change. A check
+// that stays answers first, and writes the program that `build`, `run` and `test` need from what it
+// knows, see `incremental.serve`. What is started is a process of its own.
 
-pub run := (sys: &System, again: &options.Watched, on: &screen.Screen) -> Result(int, str) {
+// Between a change and the look at it: an editor writes a file in several steps.
+settles := 10 * time.millisecond
+// How long somebody waits who was told to end a program, before it is killed.
+grace := time.second
+// How often it is looked whether a signal came or a program ended.
+round := 10 * time.millisecond
+
+// How a turn ended: with a code, by a change of the files, or because this command is to end.
+Ended := Done(code: int) | Changed | Quit(code: int)
+// What goes on from one turn to the next. `dir` is where the check leaves programs.
+Watching := (
+    sys: &System
+    again: &options.Watched
+    on: &screen.Screen
+    program: process.Program
+    caught: process.Caught
+    stays: session.Session
+    dir: str
+)
+
+pub run := (
+    sys: &System
+    again: &options.Watched
+    on: &screen.Screen
+    note: () -> ()
+) -> Result(int, str) {
     asked := &again.from
     asked.path == "-" => Err("--watch conflicts with -, which can be read once")
     program := sys.process.current().map_err(gather.io_text)?
-    mut args := ["--watched"]
-    args.extend!(&sys.args())
     mut roots := [{
         gather.is_source(sys, &asked.path) => paths.dir(&asked.path)
         asked.path.copy()
     }]
     if roots[0] == "" { roots[0] = "." }
     if &asked.library is Some(dir) { roots.push!(dir) }
-    mut stays := session.Session(sys.process.current().map_err(gather.io_text)?)
+    held := sys.fs.temp_dir(sys.env.temp()).map_err(gather.io_text)?
+    // Windows has no other two.
+    signals := {
+        process.system == "windows" => [process.Interrupt, process.Terminate]
+        [process.Interrupt, process.Terminate, process.Quit, process.Hangup]
+    }
+    mut watching := Watching(
+        sys
+        again
+        on
+        program
+        sys.signals.catch(&signals).map_err(gather.io_text)?
+        session.Session(sys.process.current().map_err(gather.io_text)?)
+        held.path()
+    )
+    mut files := Files(roots)
     while {
-        before := seen(sys, &roots).map_err(gather.io_text)?
+        // A directory that is new has to be watched too.
+        files.watch = None
+        before := seen(sys, &files.roots).map_err(gather.io_text)?
         on.clear()
+        note()
         began := sys.clock.steady()
-        refused := first(&mut stays, again, on).map_err(gather.io_text)?
-        ended := {
-            refused is Some(code) => Some(Ok(code))
-            once(sys, &program, &args, &roots, &before)
+        watching.turn!(&mut files, &before)? is {
+            Changed => continue
+            Quit(code) => return Ok(code)
+            Done(code) => on.waits(&asked.path, code, sys.clock.steady() - began)
         }
-        // The files changed under a program that still ran.
-        Some(result) := ended else => continue
-        on.waits(&asked.path, result?, sys.clock.steady() - began)
         // What the program wrote itself is no change.
-        after := seen(sys, &roots).map_err(gather.io_text)?
+        after := seen(sys, &files.roots).map_err(gather.io_text)?
         if after.sources != before.sources { continue }
-        changed(sys, &roots, &after, False).map_err(gather.io_text)?
+        while not files.differs!(sys, &after, False, round).map_err(gather.io_text)? {
+            if watching.signal(0)? is Some(signal) { return Ok(128 + number(&signal)) }
+        }
     }
 }
-// What is refused, which a check that stays knows sooner. None when that is nothing.
-first := (
-    it: &mut session.Session
-    again: &options.Watched
-    on: &screen.Screen
-) -> Result(Option(int), io.Error) {
-    Some(args) := &again.quick else => return Ok(None)
-    it.ask!(on.passed(args), "\{\}")?
-    while {
-        Some(got) := it.answer!(time.minute)? else => continue
-        if got.code == 0 { return Ok(None) }
-        if on.json { on.raw(&got.stdout) } else { on.beneath(&got.stdout) }
-        return Ok(Some(got.code))
-    }
-}
-Which := Command | Change
-// How it ended, or None if the files changed under it, which ends it.
-once := (
-    sys: &System
-    program: &process.Program
-    args: &List(str)
-    roots: &List(str)
-    before: &Seen
-) -> Option(Result(int, str)) {
-    all := [Command, Change]
-    started := sys.tasks.together(&all, (which) {
-        which is {
-            Command => Some(program.run(args).map_err(gather.io_text))
-            Change => changed(sys, roots, before, True) is {
-                Ok(_) => None
-                Err(why) => Some(Err(why.str()))
+
+Watching {
+    // Checks, and does the rest of the command when nothing is refused.
+    turn! := (&mut self, files: &mut Files, before: &Seen) -> Result(Ended, str) {
+        // Watched from here on, so that nothing is lost while the check works.
+        files.differs!(self.sys, before, True, 0).map_err(gather.io_text)? => Ok(Changed)
+        self.ask!()? is Some(ended) => Ok(ended)
+        files.differs!(self.sys, before, True, 0).map_err(gather.io_text)? => Ok(Changed)
+        again := self.again
+        { &again.then } is {
+            options.Again(_) => {
+                args := self.args(&["--watched"])
+                self.start(&self.program, &args, files, before)
+            }
+            options.Builds => Ok(Done(0))
+            options.Tests => {
+                args := self.args(&["--watched", "--made", self.dir.copy()])
+                self.start(&self.program, &args, files, before)
+            }
+            options.Starts(with) => {
+                path := built.program(&self.dir)
+                image := self.sys.fs.read(path).map_err(gather.io_text)?
+                made := self.sys.process.from_bytes(&again.from.path, &image).map_err(
+                    gather.io_text
+                )?
+                self.start(&made, &make.words(with), files, before)
             }
         }
-    })
-    { started } is {
-        Err(why) => Some(Err(why.str()))
-        // What is not done yet is stopped with the group.
-        Ok(running) => {
-            mut both := running
-            both.next!().expect("one of two")
+    }
+    // What this command was called with, behind `front`.
+    args := (&self, front: &List(str)) -> List(str) {
+        mut out := front.copy()
+        out.extend!(&self.sys.args())
+        out
+    }
+    // Has the check that stays say what is refused, and write what is to be written. None when
+    // nothing stands in the way.
+    ask! := (&mut self) -> Result(Option(Ended), str) {
+        asks := {
+            &self.again.then
+        } is {
+            options.Again(quick) => {
+                Some(args) := quick else => return Ok(None)
+                self.on.passed(args)
+            }
+            _ => {
+                mut front := ["--watched", "--into", self.dir.copy()]
+                if self.on.beside.on { front.push!("--painted") }
+                self.args(&front)
+            }
         }
+        self.stays.ask!(asks, "\{\}").map_err(gather.io_text)?
+        while {
+            if self.signal(0)? is Some(signal) {
+                return Ok(Some(Quit(128 + number(&signal))))
+            }
+            Some(got) := self.stays.answer!(round).map_err(gather.io_text)? else => continue
+            if self.on.json { self.on.raw(&got.stdout) } else { self.on.beneath(&got.stdout) }
+            return Ok({ got.code == 0 => None, Some(Done(got.code)) })
+        }
+    }
+    signal := (&self, within: int) -> Result(Option(process.Signal), str) {
+        self.caught.wait(Some(within)) is {
+            Ok(signal) => Ok(Some(signal))
+            Err(why) and why.kind == io.TimedOut => Ok(None)
+            Err(why) => Err(why.str())
+        }
+    }
+    // Runs a program at this terminal until it ends, the files change or this command is told to
+    // end. It and all that it started have ended when this comes back.
+    start := (
+        &self
+        program: &process.Program
+        args: &List(str)
+        files: &mut Files
+        before: &Seen
+    ) -> Result(Ended, str) {
+        mut child := program.spawn(args).map_err(gather.io_text)?
+        // The code to end with, when this command was asked to and the program took it.
+        mut told: Option(int) = None
+        while {
+            if self.signal(0)? is Some(signal) {
+                code := 128 + number(&signal)
+                asks := signal == process.Interrupt or signal == process.Quit
+                if not asks or told != None {
+                    if signal == process.Hangup {
+                        child.signal(signal).map_err(gather.io_text)?
+                    }
+                    _ = child.end!(grace).map_err(gather.io_text)?
+                    return Ok(Quit(code))
+                }
+                told = Some(code)
+                // A terminal sends those two to the program itself.
+                if not self.sys.stderr.is_tty() { child.signal(signal).map_err(gather.io_text)? }
+            }
+            if child.poll!().map_err(gather.io_text)? is Some(code) {
+                return Ok({ told == None => Done(code), Quit(code) })
+            }
+            if files.differs!(self.sys, before, True, round).map_err(gather.io_text)? {
+                _ = child.end!(grace).map_err(gather.io_text)?
+                return Ok(told is { Some(code) => Quit(code), None => Changed })
+            }
+        }
+    }
+}
+number := (signal: &process.Signal) -> int {
+    signal is {
+        Hangup => 1
+        Interrupt => 2
+        Quit => 3
+        Terminate => 15
+        _ => panic("a signal that nobody asked for")
     }
 }
 
@@ -94,7 +208,38 @@ Seen := (
     sources: List((str, List(u8)))
     others: List((path: str, size: int, modified: int))
 )
-
+// The directories of a program, and what waits for a change in them.
+Files := (roots: List(str), watch: Option(fs.Watch) = None) {
+    // Whether they are not as they were `before`. It waits so long for something to happen.
+    differs! := (
+        &mut self
+        sys: &System
+        before: &Seen
+        sources_only: bool
+        within: int
+    ) -> Result(bool, io.Error) {
+        if &self.watch is Some(watch) {
+            if not watch.changed(Some(within))? { return Ok(False) }
+            sys.clock.sleep(settles)?
+        }
+        self.watch = None
+        here := seen(sys, &self.roots)?
+        mut all := here.dirs.copy()
+        for (path, _) in &here.sources { all.push!(path.copy()) }
+        sys.fs.watch(&all) is {
+            Ok(watch) => self.watch = Some(watch)
+            // One went away since it was listed.
+            Err(why) and why.kind == io.NotFound => {
+                sys.clock.sleep(settles)?
+                return Ok(False)
+            }
+            Err(why) => return Err(why)
+        }
+        // Watched first, so nothing gets lost between the two.
+        now := seen(sys, &self.roots)?
+        Ok(now.sources != before.sources or (not sources_only and now.others != before.others))
+    }
+}
 seen := (sys: &System, roots: &List(str)) -> Result(Seen, io.Error) {
     mut out := Seen([], [], [])
     for root in roots { look(&sys.fs.dir(root)?, root, &mut out)? }
@@ -129,31 +274,3 @@ look := (dir: &fs.Dir, path: &str, out: &mut Seen) -> Result((), io.Error) {
     }
     Ok(())
 }
-// Comes back once they are not as they were `before`.
-changed := (
-    sys: &System
-    roots: &List(str)
-    before: &Seen
-    sources_only: bool
-) -> Result((), io.Error) {
-    while {
-        // Watched first, so nothing gets lost between the two.
-        here := seen(sys, roots)?
-        mut all := here.dirs.copy()
-        for (path, _) in &here.sources { all.push!(path.copy()) }
-        sys.fs.watch(&all) is {
-            Ok(watch) => {
-                now := seen(sys, roots)?
-                is_same := now.sources == before.sources
-                    and (sources_only or now.others == before.others)
-                if not is_same { return Ok(()) }
-                _ = watch.changed()?
-            }
-            Err(why) and why.kind == io.NotFound => ()
-            Err(why) => return Err(why)
-        }
-        // An editor writes a file in several steps.
-        sys.clock.sleep(settles)?
-    }
-}
-settles := 30 * time.millisecond

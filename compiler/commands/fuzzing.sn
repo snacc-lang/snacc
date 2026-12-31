@@ -1,0 +1,364 @@
+use commands.fuzzing.corpus
+use commands.fuzzing.task
+use commands.runner
+use commands.view.screen
+use compile
+use packages.gather
+use std.fs
+use std.io
+use std.lists
+use std.maps
+use std.numbers
+use std.paths
+use std.process
+use std.sort
+use std.strings
+use std.time
+
+// `snacc test --fuzz TIME`: every test runs once, and then each `counterexample` in them searches
+// for that long, guided by which places of the program ran. The searches run in slices, each in a
+// process of its own, so a panic ends one slice. Between two of them everybody gets what the others
+// kept.
+
+// A `counterexample` in a test, by its number from 1 on. `spent` is how long it was searched, in
+// slices of all processes, and `found` what the search goes on with.
+Property := (
+    owner: runner.Test
+    number: int
+    spent: int = 0
+    tries: int = 0
+    places: int = 0
+    found: List(List(int)) = []
+    // What the slices of now kept, which takes the place of what was found before.
+    next: maps.Set(List(int)) = maps.Set.new()
+    is_open: bool = True
+) {
+    // What a slice gave, and why the test fails when that is what it found.
+    takes! := (&mut self, work: &Work, gave: &Gave) -> Result(Option(str), str) {
+        gave is {
+            Kept(answer) => {
+                self.tries += answer.tries
+                self.places = numbers.max(self.places, answer.places)
+                for choices in &answer.all { _ = self.next.push!(choices.copy()) }
+                Ok(None)
+            }
+            Lost(why) => { self.is_open = False, Ok(Some(why)) }
+            Fails(answer, slow, said) => {
+                self.tries += answer.tries
+                self.places = numbers.max(self.places, answer.places)
+                less := work.shrunk(self, answer, "shrunk")
+                why := work.judged(self, less.copy(), slow, said, "judged")?
+                if slow and why == None { return Ok(None) }
+                self.is_open = False
+                if why is Some(_) { self.found.push!(less) }
+                Ok(why)
+            }
+        }
+    }
+    settle! := (&mut self) {
+        if self.is_open and self.next.len() > 0 { self.found = self.next.items().copy() }
+        self.next = maps.Set.new()
+    }
+}
+// What a slice gave: what it kept, or the choices that failed. One that is `slow` may only have
+// been that, on a machine with much to do.
+Gave := Kept(task.Answer) | Fails(answer: task.Answer, slow: bool, said: str) | Lost(str)
+Work := (
+    sys: &System
+    program: &process.Program
+    dir: &fs.Dir
+    path: str
+    limit: int
+) {
+    // Runs a test with this task, and gives what the process ended with. `name` keeps its files
+    // apart from those of others.
+    asks := (
+        &self
+        one: &Property
+        asked: &task.Task
+        name: str
+        most: int
+    ) -> Result(process.Captured, io.Error) {
+        asked.write(self.dir, name).map_err((why) { io.Error(why, io.Full) })?
+        _ = self.dir.remove("{name}.out")
+        // A system that sets no limit runs it without.
+        for memory in [Some(room), None] {
+            got := self.program.capture(
+                &self.args(one, name)
+                process.Options(timeout = Some(most), memory = memory)
+            )
+            if got is Err(why) and why.kind == io.Unsupported and memory is Some(_) { continue }
+            return got
+        }
+        panic("a program started in no way")
+    }
+    args := (&self, one: &Property, name: str) -> List(str) {
+        mut out := ["--exact", one.owner.file.copy(), one.owner.name.copy()]
+        out.extend!(&self.files(name))
+        out
+    }
+    files := (&self, name: str) -> List(str) {
+        [runner.told.fuzz, paths.join(self.path, name)]
+    }
+    answer := (&self, name: str) -> Option(task.Answer) { task.read(self.dir, "{name}.out") }
+
+    gave := (&self, got: &Result(process.Captured, io.Error), name: &str) -> Option(Gave) {
+        answer := self.answer(name)?
+        answer.state == task.Done => Some(Kept(answer))
+        answer.all.len() > 0 => Some(Fails(answer, is_late(got), said_of(got)))
+        None
+    }
+    slice := (&self, one: &Property, seed: int, long: int, name: str) -> Gave {
+        mut asked := task.Task(task.Search, one.number, seed, long, self.limit, room)
+        asked.all = one.found.copy()
+        got := self.asks(one, &asked, name, long + self.limit + start)
+        self.gave(&got, name) is Some(it) => it
+        // It ended without a word, or never. The same tries again, each written down before.
+        asked.careful = True
+        again := self.asks(one, &asked, name, 3 * long + self.limit + start)
+        self.gave(&again, name) is Some(it) => it
+        is_late(&again) => Kept(task.Answer(task.Done, 0, 0, []))
+        Lost(again is { Ok(it) => said(&it), Err(_) => said_of(&got) })
+    }
+    // The simplest choices that fail as well.
+    shrunk := (&self, one: &Property, from: &task.Answer, name: str) -> List(int) {
+        choices := from.all[0].copy()
+        for goal in [task.Shrink, task.Apart] {
+            // In one process as long as nothing ends it.
+            if goal == task.Shrink and from.state != task.Differs { continue }
+            mut asked := task.Task(
+                goal
+                one.number
+                time = shrinking
+                // One that never ends takes all of it each time, so here it has less.
+                limit = self.limit / 10
+                memory = room
+                all = [choices.copy()]
+            )
+            _ = self.asks(one, &asked, name, shrinking + 2 * self.limit + start)
+            Some(answer) := self.answer(name) else => continue
+            if answer.state != task.Differs { continue }
+            less := answer.all[0].copy()
+            if goal == task.Shrink or less == choices { return less }
+            asked.goal = task.Try
+            asked.limit = self.limit
+            asked.all = [less.copy()]
+            // It may only have been slow.
+            tried := self.asks(one, &asked, name, self.limit + start)
+            { tried is Ok(done) and done.code == 0 => return choices, return less }
+        }
+        choices
+    }
+    // Why the test fails with these choices, as it says it without a search too, or None when that
+    // is what it expects of the property.
+    judged := (
+        &self
+        one: &Property
+        choices: List(int)
+        slow: bool
+        before: &str
+        name: str
+    ) -> Result(Option(str), str) {
+        mut asked := task.Task(task.Once, one.number, limit = self.limit, all = [choices])
+        got := self.asks(one, &asked, name, self.limit + start)
+        value := self.answer(name).map((it) { it.text() }).or("")
+        why := &got is {
+            Ok(it) => runner.wrong(it).map((why) { why.said })
+            Err(_) and is_late(&got) => Some("no end after {time.brief(self.limit)}")
+            Err(error) => Some(error.str())
+        }
+        said := why is {
+            Some(it) => it
+            None => {
+                asked.goal = task.Try
+                // One that ends with 0 holds now, and did not before.
+                alone := self.asks(one, &asked, name, self.limit + start)
+                alone is Ok(done) and done.code == 0 and slow => return Ok(None)
+                alone is Ok(done) and done.code == 0 =>
+                    "it failed once with cases = {value}, and not when that was tried again\n{before}"
+                return Ok(None)
+            }
+        }
+        Ok(Some({
+            value == "" => said
+            value.len() > shown =>
+                "{said.trim_end()}\n  its value has {value.len()} bytes, and --corpus DIR keeps it"
+            "{said.trim_end()}\n  to try it in every run: cases = {value}"
+        }))
+    }
+    // Every test as in any run, which also says how many properties it has. One that fails is not
+    // searched.
+    once := (
+        &self
+        all: &List(runner.Test)
+        limits: &runner.Limits
+        jobs: int
+        on: &screen.Screen
+    ) -> Result((List(runner.Report), List(Property)), str) {
+        mut done: List((owner: runner.Test, why: Option(str), took: int, count: int)) = []
+        for got in self.sys.tasks.over(all, jobs, (one) {
+            // One that is not for this system.
+            one.skipped != None => (owner = one.copy(), why = None, took = 0, count = 0)
+            name := "test{one.number}"
+            began := self.sys.clock.steady()
+            why := task.Task(task.Count).write(self.dir, name) is {
+                Err(why) => Some(why)
+                Ok(_) => runner.failure(
+                    self.program
+                    one
+                    limits.timeout.nanoseconds
+                    &self.files(name)
+                ).map(
+                    (it) { it.said }
+                )
+            }
+            count := self.dir.read("{name}.out").map((it) { it.len() }).or(0)
+            (owner = one.copy(), why = why, took = self.sys.clock.steady() - began, count = count)
+        }) {
+            done.push!(got.copy())
+        }
+        done.sort_by!((a, b) { a.owner.number < b.owner.number })
+        mut reports: List(runner.Report) = []
+        mut properties: List(Property) = []
+        for one in &done {
+            failed := { one.why is Some(_) => 1, 0 }
+            report := runner.Report(
+                one.owner.file
+                one.owner.name
+                { one.owner.skipped is Some(_) => 0, 1 }
+                failed
+                one.took
+                one.why.copy()
+                one.owner.skipped.copy()
+            )
+            if &one.why is Some(why) {
+                if not on.json { on.failed(report.title(), why) }
+            } else {
+                for i in 0..one.count { properties.push!(Property(one.owner.copy(), i + 1)) }
+            }
+            reports.push!(report)
+        }
+        Ok((reports, properties))
+    }
+}
+said := (got: &process.Captured) -> str {
+    text := "{got.stdout}{got.stderr}"
+    { text == "" => "ended with exit code {got.code}, and not in a property", text }
+}
+is_late := (got: &Result(process.Captured, io.Error)) -> bool {
+    got is Err(why) and why.kind == io.TimedOut
+}
+said_of := (got: &Result(process.Captured, io.Error)) -> str {
+    got is { Ok(it) => said(it), Err(why) => why.str() }
+}
+// A process gets this much memory, and has this long to start.
+room := 1024 * 1024 * 1024
+start := 2 * time.second
+// One try has at most this long.
+slowest := 2 * time.second
+// How long a failure is made simpler.
+shrinking := 10 * time.second
+// A value is written down for the source when it is no longer than this.
+shown := 1000
+// A slice is long enough to pay for its start, and short enough for the others to hear of it.
+shortest := 100 * time.millisecond
+longest := 2 * time.second
+rounds := 4
+
+pub run := (
+    sys: &System
+    asked: &gather.Asked
+    limits: &runner.Limits
+    long: int
+    order: compile.Order
+    on: &screen.Screen
+) -> Result(int, str) {
+    limits.lcov is Some(_) => Err("--fuzz conflicts with --lcov")
+    limits.repeat.value > 1 => Err("--fuzz conflicts with --repeat")
+    runner.Built(program, _, unused) := runner.compiled(sys, asked, order, &None)?
+    all := runner.listed(&program, limits)?
+    limits.only is Some(part) and all.len() == 0 => Err("no test matches \"{part}\"")
+    temp := sys.fs.temp_dir(sys.env.temp()).map_err(gather.io_text)?
+    limit := numbers.min(limits.timeout.nanoseconds, slowest)
+    work := Work(sys, &program, temp.dir(), temp.path(), limit)
+    jobs := limits.jobs.map((it) { it.value }).or(sys.cores())
+
+    (first, open) := work.once(&all, limits, jobs, on)?
+    mut reports := first
+    mut properties := open
+    if limits.corpus is Some(dir) {
+        for one in &mut properties {
+            one.found = corpus.read(&sys.fs, &dir, &one.owner.file, &one.owner.name, one.number)?
+        }
+    }
+    began := sys.clock.steady()
+    mut searched := 0
+    slice := numbers.clamp(
+        long * jobs / (numbers.max(properties.len(), 1) * rounds)
+        shortest
+        longest
+    )
+    board := on.progress()
+    bar := board.bar("", long / time.second)
+    while {
+        left := long - (sys.clock.steady() - began)
+        turns := next(&properties, jobs)
+        if left <= 0 or turns.len() == 0 { break }
+        bar.set((long - left) / time.second)
+        for i in &turns { properties[i].spent += 1 }
+        // Each turn of a property has a seed of its own.
+        slots := List.generate(turns.len(), (n) {
+            (n, turns[n], properties[turns[n]].spent * jobs + n)
+        })
+        part := numbers.min(slice, numbers.max(left, shortest))
+        since := sys.clock.steady()
+        mut kept: List((of: int, gave: Gave)) = []
+        for got in sys.tasks.over(&slots, jobs, (slot) {
+            (n, i, seed) := slot.copy()
+            (of = i, gave = work.slice(&properties[i], seed, part, n.str()))
+        }) {
+            kept.push!(got.copy())
+        }
+        searched += sys.clock.steady() - since
+        for one in &kept {
+            i := one.of
+            if not properties[i].is_open { continue }
+            why := properties[i].takes!(&work, &one.gave)?
+            if why is Some(it) {
+                board.clear()
+                reports[properties[i].owner.number].fails!(&it)
+                if not on.json { on.failed(properties[i].owner.title(), &it) }
+            }
+        }
+        for i in 0..properties.len() { properties[i].settle!() }
+    }
+    board.clear()
+    if limits.corpus is Some(dir) {
+        for one in &properties {
+            if one.found.len() == 0 { continue }
+            corpus.write(&sys.fs, &dir, &one.owner.file, &one.owner.name, one.number, &one.found)?
+        }
+    }
+    if on.json { for one in &reports { on.object(one) } }
+    code := runner.finished(sys, asked, limits, on, &reports, &unused)?
+    on.json => Ok(code)
+    mut tries := 0
+    mut places := 0
+    for one in &properties { tries += one.tries, places += one.places }
+    what := { properties.len() == 1 => "property", "properties" }
+    speed := tries * time.second / numbers.max(searched, 1)
+    on.note(
+        "{properties.len()} {what}, {tries} values, {speed} per second, {places} places reached"
+    )
+    Ok(code)
+}
+// Which properties are searched now, those first that were searched least. One takes several turns
+// when there are fewer than processes.
+next := (all: &List(Property), jobs: int) -> List(int) {
+    mut open: List(int) = []
+    for i in 0..all.len() { if all[i].is_open { open.push!(i) } }
+    open.sort_by!((a, b) { all[a].spent != all[b].spent => all[a].spent < all[b].spent, a < b })
+    mut out: List(int) = []
+    while open.len() > 0 and out.len() < jobs { out.push!(open[out.len() % open.len()]) }
+    out
+}

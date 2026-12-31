@@ -1,0 +1,208 @@
+pub(std.testing)
+
+use std.encoding.binary
+use std.lists
+use std.os
+use std.os.children
+use std.os.files
+use std.pointers
+use std.process.environment
+use std.tasks.blocks
+use std.tasks.waits
+use std.testing.again
+use std.testing.trail
+
+// `snacc test --fuzz` runs a test with a file that says what to do with one of its properties, and
+// the test says in one beside it, `out`, what came of it. Both are numbers of 8 bytes, and lists
+// behind their length: compiler/commands/fuzzing/task.sn has the other side.
+
+fuzz := "--fuzz"
+beside := (path: &str) -> str { "{path}.out" }
+
+// Count tries as always, and says how many properties there are. Search looks for a failure, Shrink
+// makes one simpler, Apart does so with a process for each try, Once tries one value and goes on
+// with the test, and Try ends with whether it holds.
+pub Goal := Count | Search | Shrink | Apart | Once | Try
+// Ended: a panic, or whatever ends a process. Trying: it said so before the try, and nothing since.
+pub State := Done | Differs | Ended | Trying
+
+// `number` counts the properties of a test from 1. The times are nanoseconds, `limit` that of one
+// try. One that is `careful` writes down each value before it is tried.
+pub Task := (
+    goal: Goal
+    number: int
+    seed: int
+    time: int
+    limit: int
+    memory: int
+    careful: bool
+    all: List(List(int))
+    from: str
+) {
+    // The choices to try, of a task that has only those.
+    pub first := (&self) -> List(int) { self.all.get(0).map((it) { it.copy() }).or([]) }
+    // Where the test says what came of it.
+    pub out := (&self) -> os.Handle {
+        files.open(&None, beside(&self.from), files.writing).expect("a file for what is found")
+    }
+    // The choices of the value that comes now, and how it is written.
+    pub tries := (&self, taken: &List(int), text: str) {
+        if self.goal is Once | Try {
+            said := text.bytes().map((c) { int(c) })
+            put(&self.out(), Trying, 0, 0, &[taken.copy(), said])
+        }
+    }
+    // Says it, and ends the test.
+    pub ends := (
+        &self
+        state: State
+        all: &List(List(int))
+        tries: int = 0
+        places: int = 0
+    ) -> Never {
+        blocks.program().leaving = 0
+        put(&self.out(), state, tries, places, all)
+        exit(0)
+    }
+    // Whether these choices fail in a process of their own, as the first ones do.
+    pub apart := (&self, choices: List(int)) -> Option(List(int)) {
+        from := "{self.from}.try"
+        mut out: List(u8) = []
+        for n in [number(Try), self.number, 0, 0, self.limit, self.memory, 0, 1, choices.len()] {
+            binary.push(&mut out, n)
+        }
+        for n in &choices { binary.push(&mut out, n) }
+        file := files.open(&None, from, files.writing).expect("a file for a try")
+        os.write_bytes(file.number, &out).expect("room for a try")
+        quiet := files.output().expect("a file for what is said")
+        start := again.tests().start
+        mut args := [pointers.str_at(raw.word(start + 8))]
+        args.extend!(&again.words())
+        // The file is the last word that `snacc` gives.
+        args[args.len() - 1] = from.copy()
+        with := environment.Spawn(
+            args
+            start + raw.word(start) * 8 + 16
+            [0, quiet.number, quiet.number]
+            None
+            { self.memory > 0 => Some(self.memory), None }
+            False
+            None
+            []
+            []
+            False
+            True
+        )
+        child := children.spawn(files.itself().expect("a path of this program"), &with)
+            .expect("a process for a try")
+        ended := environment.wait_until(child, &Some(waits.after(self.limit)))
+        code := { ended == Ok(True) => os.wait(child), children.kill(child) }
+        code == Ok(0) => None
+        Some(taken(&beside(&from)))
+    }
+}
+put := (
+    file: &os.Handle
+    state: State
+    tries: int
+    places: int
+    all: &List(List(int))
+) {
+    mut out: List(u8) = []
+    for n in [number(state), tries, places, all.len()] { binary.push(&mut out, n) }
+    for one in all {
+        binary.push(&mut out, one.len())
+        for n in one { binary.push(&mut out, n) }
+    }
+    os.write_bytes(file.number, &out).expect("room for what is found")
+}
+// The number of a variant.
+number(T: Enum) := (of: T) -> int {
+    mut at := 0
+    for v in @T.variants { if v.has(&of) { return at }, at += 1 }
+    at
+}
+numbered(T: Enum) := (number: int) -> T {
+    mut at := 0
+    for v in @T.variants {
+        if at == number { return v.new(for _ in @v.fields { panic("one with fields") }) }
+        at += 1
+    }
+    panic("{T.name} has no number {number}")
+}
+read := (path: &str) -> List(int) {
+    file := files.open(&None, path, files.reading).expect("the file that says what to do")
+    mut bytes: List(u8) = []
+    os.read_all(&mut bytes, file.number).expect("what to do")
+    mut out: List(int) = []
+    for i in 0..bytes.len() / 8 { out.push!(binary.read(&bytes, i * 8)) }
+    out
+}
+// The choices that a process said it tries.
+taken := (path: &str) -> List(int) {
+    all := read(path)
+    all.slice(5, 5 + all[4])
+}
+
+// What to do with the property that comes now, or None when it is tried as in any other test.
+pub next := () -> Option(Task) {
+    Some(from) := again.value(&fuzz) else => return None
+    // What `testing.panics` runs is about that call.
+    again.value(&again.call) is Some(_) => None
+    property := trail.property()
+    said := read(&from)
+    goal: Goal = numbered(said[0])
+    if goal == Count { count(&beside(&from)), return None }
+    property != said[1] => None
+    mut all: List(List(int)) = []
+    mut at := 8
+    for _ in 0..said[7] {
+        all.push!(said.slice(at + 1, at + 1 + said[at]))
+        at += 1 + said[at]
+    }
+    Some(Task(
+        goal
+        said[1]
+        said[2]
+        said[3]
+        said[4]
+        said[5]
+        said[6] == 1
+        all
+        from
+    ))
+}
+// One byte for each property.
+count := (path: &str) {
+    file := files.open(&None, path, files.appending).expect("a file to count in")
+    os.write_str(file.number, "1").expect("room to count")
+}
+
+// What a try leaves behind when it ends the program: the choices, which it writes with no memory
+// asked for, since that may be what it ends for.
+pub Watch := (file: os.Handle, words: Array(int, 3), tries: int, careful: bool) {
+    // Before the first try.
+    pub new := (task: &Task) -> Watch { Watch(task.out(), Array.repeat(0), 0, task.careful) }
+    // Before the try of these, which stay where they are until it is over.
+    pub begin! := (&mut self, taken: &List(int)) {
+        self.tries += 1
+        self.words = [raw.address(&self.file), raw.address(taken), self.tries]
+        if self.careful { write(raw.address(&self.words), Trying) }
+        program := blocks.program()
+        program.trying = raw.address(&self.words)
+        act: () -> () = say_ended
+        program.leaving = raw.word(raw.address(&act))
+    }
+    // After it, so that a panic elsewhere is not blamed on it.
+    pub end := (&self) { blocks.program().leaving = 0 }
+}
+say_ended := () { write(blocks.program().trying, Ended) }
+write := (words: int, state: State) {
+    file: &os.Handle = raw.point(raw.word(words))
+    taken := raw.word(words + 8)
+    size := raw.word(taken + 8)
+    head: Array(int, 5) = [number(state), raw.word(words + 16), 0, 1, size]
+    _ = file.rewind()
+    _ = os.write(file.number, raw.address(&head), 5 * 8)
+    _ = os.write(file.number, raw.word(taken), size * 8)
+}

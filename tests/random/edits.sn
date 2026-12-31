@@ -16,6 +16,7 @@ use std.strings
 
 // Changes real programs at random, and asks after each change what is wrong: a check that stays,
 // which works out only what the change means, and one from the start. Both have to say the same.
+// What a check that stays writes of a right program has to do what one from the start does.
 
 // What the suite tries, from the first seed on.
 count := 48
@@ -23,6 +24,8 @@ count := 48
 size := 32
 // How many changes one seed makes at most.
 most := 24
+// How many seeds build and run what they change.
+built := 24
 
 // A program that is changed: where it stands, whether it is made with the library here, and its
 // files.
@@ -31,16 +34,26 @@ Program := (name: str, library: bool, files: List(cases.File))
 Judged := (steps: int, known: int, failure: Option(str), trace: shrink.Trace)
 
 pub right := (by: &judge.Judge) -> Result((), str) {
-    (steps, known) := tried(by, &small(by)?, 0, count)?
+    (steps, known) := tried(by, &small(by)?, 0, count, False)?
     // Many of the changes stay in a body, so a session that begins anew each time is wrong too.
     known * 4 < steps and process.system != "windows" =>
         Err("only {known} of {steps} answers came from what was known")
     Ok(())
 }
+// The same with programs that are written: those of the cases, which come to an end.
+pub written := (by: &judge.Judge) -> Result((), str) {
+    // Nothing is known there from one change to the next.
+    process.system == "windows" => Ok(())
+    all := small(by)?.filter((one) { not one.name.starts_with("examples/") })
+    _ = tried(by, &all, 0, built, True)?
+    Ok(())
+}
 pub searched := (by: &judge.Judge, seed: int, seconds: int) -> Result(str, str) {
     mut all := small(by)?
     all.push!(whole(by, "compiler", True)?)
-    done := search.until(&by.sys, seed, seconds, size, (from) { tried(by, &all, from, size) })?
+    done := search.until(&by.sys, seed, seconds, size, (from) {
+        tried(by, &all, from, size, False)
+    })?
     mut steps := 0
     mut known := 0
     for (a, b) in &done.all { steps += a, known += b }
@@ -61,8 +74,9 @@ pub noticed := (by: &judge.Judge) -> Result((), str) {
     snacc := by.sys.process.from_bytes("snacc", &image).map_err(describe)?
     blind := judge.Judge(by.sys, snacc, by.path, by.time, by.memory)
     program := Program("pair", False, [cases.File("main.sn", pair)])
-    _ = tried(by, &[program.copy()], 0, count)?
-    tried(&blind, &[program], 0, count) is Ok(_) => Err("nobody notices that a rule is left out")
+    _ = tried(by, &[program.copy()], 0, count, False)?
+    tried(&blind, &[program], 0, count, False) is Ok(_) =>
+        Err("nobody notices that a rule is left out")
     Ok(())
 }
 // `add!` is right as long as `first` borrows nothing but `one`.
@@ -116,17 +130,18 @@ tried := (
     programs: &List(Program)
     from: int
     many: int
+    builds: bool
 ) -> Result((int, int), str) {
     all := search.beside(&by.sys, many, (i) {
-        judged(by, programs, choices.Choices.new(from + i))
+        judged(by, programs, choices.Choices.new(from + i), builds)
     })
     mut steps := 0
     mut known := 0
     for i in 0..many {
         one := all[i].copy().map_err((why) { "seed {from + i}: {why}" })?
         if one.failure is Some(_) {
-            small := one.trace.copy().shrunk((some) { same(by, programs, some) })?
-            last := judged(by, programs, choices.Choices.replay(small.taken.copy()))?
+            small := one.trace.copy().shrunk((some) { same(by, programs, some, builds) })?
+            last := judged(by, programs, choices.Choices.replay(small.taken.copy()), builds)?
             return Err("seed {from + i}: {last.failure.or("it comes and goes")}")
         }
         steps += one.steps
@@ -138,9 +153,10 @@ same := (
     by: &judge.Judge
     programs: &List(Program)
     all: &List(List(int))
+    builds: bool
 ) -> Result(Option((at: int, made: shrink.Trace)), str) {
     done := search.beside(&by.sys, all.len(), (i) {
-        judged(by, programs, choices.Choices.replay(all[i].copy()))
+        judged(by, programs, choices.Choices.replay(all[i].copy()), builds)
     })
     for at in 0..done.len() {
         one := done[at].copy()?
@@ -152,11 +168,12 @@ judged := (
     by: &judge.Judge
     programs: &List(Program)
     given: choices.Choices
+    builds: bool
 ) -> Result(Judged, str) {
     mut dice := given
     program := &programs[dice.below!(programs.len())]
     // The texts come from an editor, or somebody saved them.
-    is_open := dice.below!(2) == 1
+    is_open := dice.below!(2) == 1 and not builds
     kept := by.sys.fs.temp_dir("bin").map_err(describe)?
     top := paths.join(kept.path(), "p")
     mut now := program.files.copy()
@@ -168,7 +185,9 @@ judged := (
         sources.write(&by.sys.fs, &sources.packages(&by.sys.fs).map_err(describe)?, kept.path())
             .map_err(describe)?
     }
-    mut asked := Asked(by, top, { program.library => Some(shelf), None }, None)
+    out := { builds => Some(paths.join(kept.path(), "out")), None }
+    if out is Some(dir) { by.sys.fs.make_dir(dir).map_err(describe)? }
+    mut asked := Asked(by, top, { program.library => Some(shelf), None }, out, None)
     mut good := now.copy()
     mut done: List(str) = []
     mut known := 0
@@ -183,11 +202,21 @@ judged := (
         done.push!(what)
         if not is_open { save(by, top, &now)? }
         input := open(&now, is_open)
-        (mine, is_known) := asked.stays!(&input)?
+        (said, is_known) := asked.stays!(&input)?
+        mut mine := said
         if is_known { known += 1 }
-        theirs := asked.anew(&input)?
+        mut theirs := asked.anew(&input)?
         if theirs.code == 0 { good = now.copy() }
-        if mine.code != theirs.code or mine.stdout != theirs.stdout {
+        // What is run says more than how the two said what is wrong.
+        differs := {
+            builds => {
+                mine = asked.ran(mine)?
+                theirs = asked.ran_anew(theirs)?
+                mine.code != theirs.code or mine.stdout != theirs.stdout
+            }
+            mine.code != theirs.code or mine.stdout != theirs.stdout
+        }
+        if differs {
             failure = Some(
                 "{program.name}: {done.join(", ")}\n=== it says with {mine.code}\n{mine.stdout}=== and from the start with {theirs.code}\n{theirs.stdout}"
             )
@@ -220,16 +249,38 @@ save := (by: &judge.Judge, top: str, files: &List(cases.File)) -> Result((), str
 }
 
 // Asks both ways about the program in a directory.
-Asked := (by: &judge.Judge, top: str, library: Option(str), held: Option(process.Stream)) {
+Asked := (
+    by: &judge.Judge
+    top: str
+    library: Option(str)
+    // Where the check that stays leaves what it writes, when programs are written.
+    into: Option(str)
+    held: Option(process.Stream)
+) {
     args := (&self, more: List(str)) -> List(str) {
-        mut out := ["check", self.top.copy(), "--errors", "--json"]
+        mut out := {
+            &self.into is Some(dir) => ["--into", dir, "run"]
+            ["check", self.top.copy(), "--errors", "--json"]
+        }
         out.extend!(&more)
         if &self.library is Some(dir) { out.extend!(&["--library", dir]) }
+        // What stands behind the path of `run` is for the program.
+        if self.into is Some(_) { out.push!(self.top.copy()) }
         out
     }
     anew := (&self, input: &str) -> Result(process.Captured, str) {
+        // A program that is written is only asked whether it is one.
+        more := { self.into is Some(_) => [], ["--open"] }
+        args := {
+            self.into is Some(_) => {
+                mut out := ["check", self.top.copy(), "--errors"]
+                if &self.library is Some(dir) { out.extend!(&["--library", dir]) }
+                out
+            }
+            self.args(more)
+        }
         self.by.snacc.capture(
-            &self.args(["--open"])
+            &args
             process.Options(
                 stdin = input.copy()
                 merged = True
@@ -251,17 +302,44 @@ Asked := (by: &judge.Judge, top: str, library: Option(str), held: Option(process
             }
         }
         mut fresh := self.by.snacc.stream(
-            &self.args(["--stay"])
+            &self.args({ self.into is Some(_) => [], ["--stay"] })
             process.Options(merged = True)
         ).map_err(describe)?
         got := answer(&fresh, input, self.by.time)?
-        if got.code == 0 {
+        // One that writes goes on behind what only the code finds out.
+        if got.code == 0 or (self.into is Some(_) and got.code > 0) {
             // On Windows none goes on after its first answer.
             if process.system != "windows" { self.held = Some(fresh) }
             return Ok((got, False))
         }
         // One that is wrong ends, with that code.
         Ok((process.Captured(fresh.status!().map_err(describe)?, got.stdout, ""), False))
+    }
+}
+Asked {
+    // What the program that the check that stays wrote does, when it wrote one.
+    ran := (&self, said: process.Captured) -> Result(process.Captured, str) {
+        Some(dir) := &self.into else => return Ok(said)
+        said.code != 0 => Ok(process.Captured(1, "", ""))
+        image := self.by.sys.fs.read(paths.join(dir, "program")).map_err(describe)?
+        program := self.by.sys.process.from_bytes(&self.top, &image).map_err(describe)?
+        program.capture(&[], self.how()).map_err(describe)
+    }
+    // The same of one that is written from the start, when it can be.
+    ran_anew := (&self, said: process.Captured) -> Result(process.Captured, str) {
+        Some(dir) := &self.into else => return Ok(said)
+        out := paths.join(dir, "anew")
+        mut args := ["build", self.top.copy(), "--out", out.copy()]
+        if &self.library is Some(library) { args.extend!(&["--library", library]) }
+        built := said.code == 0
+            and self.by.snacc.capture(&args, self.how()).map_err(describe)?.code == 0
+        not built => Ok(process.Captured(1, "", ""))
+        image := self.by.sys.fs.read(out).map_err(describe)?
+        program := self.by.sys.process.from_bytes(&self.top, &image).map_err(describe)?
+        program.capture(&[], self.how()).map_err(describe)
+    }
+    how := (&self) -> process.Options {
+        process.Options(merged = True, timeout = Some(self.by.time))
     }
 }
 // What comes back up to the line that ends an answer, or up to the end with -1. It may say nothing

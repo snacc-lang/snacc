@@ -1,3 +1,4 @@
+use commands.built
 use commands.make
 use commands.runner.accepted
 use commands.runner.chosen
@@ -41,6 +42,12 @@ pub Limits := (
     @cli.Value("FILE") @cli.Help("write a JUnit report") junit: Option(str)
     @cli.OneOf("what") @cli.Help("show the lines and arms that ran") coverage: bool
     @cli.Value("FILE") @cli.Help("write the coverage as LCOV") lcov: Option(str)
+    @cli.Value("TIME") @cli.OneOf("what")
+    @cli.Help("search so long for values that fail, guided by what runs")
+    fuzz: Option(cli.Duration)
+    @cli.Value("DIR") @cli.Requires("fuzz")
+    @cli.Help("go on with the values in DIR, and keep them there")
+    corpus: Option(str)
     @cli.OneOf("what") @cli.Help("check that no secret changes what runs, with valgrind")
     secrets: bool
     @cli.Value("COUNT") @cli.Requires("secrets") @cli.Help("so many secrets for each (default all)")
@@ -50,11 +57,19 @@ pub Limits := (
     record: Option(str)
 )
 // `skipped` says why it does not run on this system, if so.
-pub Test := (number: int, file: str, name: str, skipped: Option(str))
+pub Test := (number: int, file: str, name: str, skipped: Option(str)) {
+    pub title := (&self) -> str { "{self.file}: {self.name}" }
+}
 // What a test that failed said, and with which code its process ended.
 pub Failure := (said: str, code: int)
 // The words that a test takes behind its name, as std/testing/again.sn has them.
-pub told := (ran = "--ran", accept = "--accept", secret = "--secret", number = "--number")
+pub told := (
+    ran = "--ran"
+    accept = "--accept"
+    secret = "--secret"
+    number = "--number"
+    fuzz = "--fuzz"
+)
 // The code of one whose text is not that of the file: core/tests.sn.
 differs := 2
 // One run of a test, why it failed, the words of the coverage that it wrote, and the texts that it
@@ -86,7 +101,8 @@ pub Report := (
     is_done := (&self, limits: &Limits) -> bool {
         self.skipped != None or self.runs == limits.repeat.value
     }
-    title := (&self) -> str { "{self.file}: {self.name}" }
+    pub title := (&self) -> str { "{self.file}: {self.name}" }
+    pub fails! := (&mut self, why: &str) { self.failed = 1, self.failure = Some(why) }
     add! := (&mut self, one: Outcome) {
         self.runs += 1
         self.time = numbers.max(self.time, one.time)
@@ -116,8 +132,8 @@ Listed := (file: str, name: str, skipped: Option(str)) {
     }
 }
 // The tests of a program, with what stands beside it and no test uses.
-Built := (program: process.Program, points: List(coverage.Point), unused: Unused)
-Unused := (sources: List(str), texts: List(str))
+pub Built := (program: process.Program, points: List(coverage.Point), unused: Unused)
+pub Unused := (sources: List(str), texts: List(str))
 
 pub list := (
     sys: &System
@@ -126,25 +142,33 @@ pub list := (
     order: compile.Order
     on: &screen.Screen
 ) -> Result(int, str) {
-    made := built(sys, asked, order)?
+    made := compiled(sys, asked, order, &None)?
     all := listed(&made.program, limits)?
     on.table(&all.map((one) { Listed(one.file.copy(), one.name.copy(), one.skipped.copy()) }))
     left_out(on, &made.unused)
     Ok(0)
 }
-built := (
+// The program of the tests, or the one that a check left in `made`.
+pub compiled := (
     sys: &System
     asked: &gather.Asked
     order: compile.Order
+    made: &Option(str)
 ) -> Result(Built, str) {
-    made := compile.written(sys, asked, order)?
-    program := sys.process.from_bytes(asked.path, &made.code.image).map_err(gather.io_text)?
-    beside := unused(sys, &asked.path, &made.c.tree.source)?
-    Ok(Built(program, made.covered.points.copy(), beside))
+    if made is Some(dir) {
+        image := sys.fs.read(built.program(&dir)).map_err(gather.io_text)?
+        known := built.tested(sys, &dir)?
+        program := sys.process.from_bytes(asked.path, &image).map_err(gather.io_text)?
+        return Ok(Built(program, known.points.copy(), known.unused.copy()))
+    }
+    out := compile.written(sys, asked, order)?
+    program := sys.process.from_bytes(asked.path, &out.code.image).map_err(gather.io_text)?
+    beside := unused(sys, &asked.path, &out.c.tree.source)?
+    Ok(Built(program, out.covered.points.copy(), beside))
 }
 // The files of a directory that no `use` leads to, so none of their tests ran, and the texts that
 // no test expects any more. A directory with an entry file of its own is another program.
-unused := (sys: &System, path: &str, files: &source.Source) -> Result(Unused, str) {
+pub unused := (sys: &System, path: &str, files: &source.Source) -> Result(Unused, str) {
     path == "-" or gather.is_source(sys, path) => Ok(Unused([], []))
     held := files.held.filter((one) { one.package == "" }).map((one) { one.path.copy() })
     // Also those of a library that stands in this directory, as that of the compiler does.
@@ -192,10 +216,13 @@ pub run := (
     limits: &Limits
     order: compile.Order
     on: &screen.Screen
+    made: &Option(str)
 ) -> Result(int, str) {
     covers := order.cover
-    Built(program, points, unused) := built(sys, asked, order)?
-    all := listed(&program, limits)?
+    Built(program, points, unused) := compiled(sys, asked, order, made)?
+    // Under `--watch` those that failed last time run first.
+    mut broken := made is { Some(dir) => built.failed(sys, &dir)?, None => [] }
+    all := first(&listed(&program, limits)?, &broken)
     mut reports := all.map((one) {
         Report(one.file.copy(), one.name.copy(), 0, 0, 0, None, one.skipped.copy())
     })
@@ -248,6 +275,12 @@ pub run := (
         while shown < all.len() and reports[shown].is_done(limits) {
             if reports[shown].failed > 0 { failed += 1, board.clear() }
             one := &reports[shown]
+            if made is Some(dir) and broken.has(&one.title()) != (one.failed > 0) {
+                title := one.title()
+                broken = broken.filter((it) { it != title })
+                if one.failed > 0 { broken.push!(title) }
+                built.fail(sys, &dir, &broken)?
+            }
             tell(on, one, { one.runs > 1 => "{one.failed} of {one.runs} runs", "" })
             shown += 1
         }
@@ -281,6 +314,13 @@ pub run := (
     }
     Ok(code)
 }
+// Those with one of these titles before the others, numbered anew.
+first := (all: &List(Test), titles: &List(str)) -> List(Test) {
+    mut out := all.filter((one) { titles.has(&one.title()) })
+    out.extend!(&all.filter((one) { not titles.has(&one.title()) }))
+    for i in 0..out.len() { out[i].number = i }
+    out
+}
 // What went wrong in tests that ran already, and how many did. A failure is told once, so `run`
 // says it as soon as it can be.
 pub ended := (
@@ -301,7 +341,7 @@ tell := (on: &screen.Screen, one: &Report, often: str = "") {
     }
 }
 // What stands below the failures.
-finished := (
+pub finished := (
     sys: &System
     asked: &gather.Asked
     limits: &Limits
@@ -359,6 +399,10 @@ pub failure := (
             return Some(Failure("no end after {time.brief(most)}", -1))
         Err(error) => return Some(Failure(error.str(), -1))
     }
+    wrong(&got)
+}
+// The same for one that ended.
+pub wrong := (got: &process.Captured) -> Option(Failure) {
     // A test that ends the process itself does not say so.
     got.code == 0 and got.stderr.ends_with("\x00") => None
     said := "{got.stdout}{got.stderr}"

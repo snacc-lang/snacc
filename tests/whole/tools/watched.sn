@@ -1,0 +1,183 @@
+use harness.judge
+use std.fs
+use std.io
+use std.paths
+use std.process
+use std.strings
+use std.time
+use whole.tools.commands
+
+// `build`, `run` and `test` with `--watch`, over files that change while they run. Nothing waits
+// for a time: each step waits for what the one before says.
+
+top := "bin/watched"
+words := (e: io.Error) -> str { e.str() }
+how := (dir: str = top) -> process.Options {
+    process.Options(dir = dir, merged = True, timeout = Some(20 * time.second))
+}
+// A program that says `word`, starts one that starts another, says its number and stays.
+stays := (word: str) -> str {
+    "use std.io\nuse std.process\nuse std.strings\nuse std.time\nmain := (sys: System) -> Result((), io.Error) \{\n    sh := sys.process.program(\"sh\")?\n    child := sh.stream(&[\"-c\", \"sleep 30 & echo $!; wait\"])?\n    number := str.from(&child.read(100)?).trim()\n    sys.stdout.print(\"{word} [\{number\}]\")\n    _ = sys.clock.sleep(30 * time.second)\n    Ok(())\n\}\n"
+}
+says := (word: str) -> str { "main := (sys: System) \{ sys.stdout.print(\"{word}\") \}\n" }
+
+pub all := (by: &judge.Judge) -> Result((), str) {
+    // Nothing here has `fork` or a `sh`.
+    process.system == "windows" => Ok(())
+    by.sys.fs.remove_all(top).map_err(words)?
+    by.sys.fs.make_dir(top).map_err(words)?
+    by.each(&[0, 1, 2, 3, 4, 5], (part) {
+        part is {
+            0 => replaced(by)
+            1 => signalled(by)
+            2 => typed(by)
+            3 => tested(by)
+            4 => moved(by)
+            _ => built(by)
+        }
+    })?
+    by.sys.fs.remove_all(top).map_err(words)
+}
+put := (by: &judge.Judge, name: str, text: str) -> Result((), str) {
+    path := paths.join(top, name)
+    _ = fs.make_dirs(&by.sys.fs, &paths.dir(&path))
+    fs.write_str(&by.sys.fs, path, text).map_err(words)
+}
+// Whether a process with this number runs.
+lives := (by: &judge.Judge, number: &str) -> Result(bool, str) {
+    ps := by.sys.process.program("ps").map_err(words)?
+    state := ps.capture(&["-o", "state=", "-p", number.copy()]).map_err(words)?.stdout
+    Ok(state.trim() != "" and not state.trim().starts_with("Z"))
+}
+// What stands between `[` and `]` behind `word`.
+numbered := (from: &process.Stream, said: &mut List(u8), word: str) -> Result(str, str) {
+    commands.came(from, said, "{word} [")?
+    mut out := ""
+    while {
+        text := str.from(&said)
+        if text.cut("]") is Some((number, rest)) {
+            out = number
+            said = rest.bytes()
+            return Ok(out)
+        }
+        said.extend!(&from.read(100).map_err(words)?)
+    }
+}
+// The old program and all that it started have ended when the new one speaks.
+replaced := (by: &judge.Judge) -> Result((), str) {
+    put(by, "run/main.sn", stays("one"))?
+    run := by.snacc.stream(&["run", "--watch", "run"], how()).map_err(words)?
+    mut said: List(u8) = []
+    old := numbered(&run, &mut said, "one")?
+    not lives(by, &old)? => Err("{old} does not run")
+    put(by, "run/main.sn", stays("two"))?
+    new := numbered(&run, &mut said, "two")?
+    lives(by, &old)? => Err("{old}, which the old program started, still runs")
+    put(by, "run/main.sn", "main := () \{ x: int = \"a\" \}\n")?
+    commands.came(&run, &mut said, "type.value.mismatch")?
+    lives(by, &new)? => Err("{new} still runs beside a mistake")
+    // A head that is others now, so it is checked from the start.
+    put(by, "run/main.sn", "word := () -> str \{ \"three\" \}\n{says("\{word()\}")}")?
+    commands.came(&run, &mut said, "three")?
+    // What only the code finds out, and nothing runs.
+    put(
+        by
+        "run/main.sn"
+        "word := () -> str \{ \"three\" \}\nat := () -> int \{ xs := [1], xs[2] \}\nn := at()\n{says("\{n\}")}"
+    )?
+    commands.came(&run, &mut said, "exit code 1")?
+    put(by, "run/main.sn", "word := () -> str \{ \"four\" \}\n{says("\{word()\}")}")?
+    commands.came(&run, &mut said, "four")
+}
+// What was not checked again still stands where it is now.
+moved := (by: &judge.Judge) -> Result((), str) {
+    at := "at := (xs: &List(int)) -> int \{ xs[5] \}\n"
+    main := "main := () \{ _ = at(&[1]) \}\n"
+    put(by, "moved/main.sn", "{at}{main}")?
+    run := by.snacc.stream(&["run", "--watch", "moved"], how()).map_err(words)?
+    mut said: List(u8) = []
+    commands.came(&run, &mut said, "main.sn:2:")?
+    put(by, "moved/main.sn", "{at}// One.\n// Two.\n{main}")?
+    commands.came(&run, &mut said, "main.sn:4:")
+}
+// Who is told to end tells the program first, and ends with it.
+signalled := (by: &judge.Judge) -> Result((), str) {
+    main :=
+        "use std.io\nuse std.process\nuse std.strings\nmain := (sys: System) -> Result((), io.Error) \{\n    caught := sys.signals.catch(&[process.Interrupt])?\n    sh := sys.process.program(\"sh\")?\n    above := sh.capture(&[\"-c\", \"ps -o ppid= -p $PPID\"])?.stdout.trim()\n    sys.stdout.print(\"ready [\{above\}]\")\n    _ = caught.wait()?\n    sys.stdout.print(\"asked to end\")\n    Ok(())\n\}\n"
+    put(by, "signal/main.sn", main)?
+    mut run := by.snacc.stream(&["run", "--watch", "signal"], how()).map_err(words)?
+    mut said: List(u8) = []
+    watcher := numbered(&run, &mut said, "ready")?
+    // To the watcher alone, which has no terminal that would tell the program.
+    kill := by.sys.process.program("kill").map_err(words)?
+    _ = kill.capture(&["-INT", watcher]).map_err(words)?
+    commands.came(&run, &mut said, "asked to end")?
+    code := run.status!().map_err(words)?
+    // The program took it and ended well, and the watching ends as it did.
+    code == 0 => Ok(())
+    Err("after an interrupt it ends with {code}")
+}
+// The program reads the terminal, and Ctrl-C reaches it once.
+typed := (by: &judge.Judge) -> Result((), str) {
+    main :=
+        "use std.io\nuse std.process\nuse std.strings\nmain := (sys: System) -> Result((), io.Error) \{\n    caught := sys.signals.catch(&[process.Interrupt])?\n    sys.stdout.print(\"ready\")\n    mut lines := io.lines(&sys.stdin)\n    if lines.next!() is Some(line) \{ sys.stdout.print(\"read \{line?\}\") \}\n    _ = caught.wait()?\n    sys.stdout.print(\"asked\")\n    caught.wait(Some(0)) is Ok(_) => Ok(sys.stdout.print(\"twice\"))\n    Ok(())\n\}\n"
+    put(by, "terminal/main.sn", main)?
+    mut run := by.snacc.terminal(&["run", "--watch", "terminal"], (80, 24), how()).map_err(words)?
+    mut said: List(u8) = []
+    commands.came(&run, &mut said, "ready")?
+    run.write(&"abc\r".bytes()).map_err(words)?
+    commands.came(&run, &mut said, "read abc")?
+    run.write(&[3]).map_err(words)?
+    commands.came(&run, &mut said, "asked")?
+    rest := commands.read_all(&run).map_err(words)?
+    code := run.status!().map_err(words)?
+    code != 0 or "{str.from(&said)}{rest}".has("twice") =>
+        Err("after Ctrl-C: code {code}, {str.from(&said)}{rest}")
+    Ok(())
+}
+// Those that failed last time run first.
+tested := (by: &judge.Judge) -> Result((), str) {
+    main := (n: int) -> str {
+        "value := () -> int \{ {n} \}\ntest \"holds\" \{ 1 == 1 \}\ntest \"breaks\" \{ value() == 2 \}\n"
+    }
+    put(by, "test/main.sn", main(1))?
+    run := by.snacc.stream(&["test", "--watch", "--json", "--coverage", "test"], how()).map_err(
+        words
+    )?
+    mut said: List(u8) = []
+    commands.came(&run, &mut said, "\"name\":\"holds\"")?
+    commands.came(&run, &mut said, "\"name\":\"breaks\"")?
+    put(by, "test/main.sn", main(3))?
+    commands.came(&run, &mut said, "\"name\":\"breaks\"")?
+    commands.came(&run, &mut said, "\"name\":\"holds\"")?
+    put(by, "test/main.sn", main(2))?
+    commands.came(&run, &mut said, "\"name\":\"breaks\"")?
+    commands.came(&run, &mut said, "\"failed\":0")?
+    commands.came(&run, &mut said, "\"name\":\"holds\"")?
+    // Nothing failed, so they are in order again.
+    put(by, "test/main.sn", main(4))?
+    commands.came(&run, &mut said, "\"name\":\"holds\"")?
+    commands.came(&run, &mut said, "\"name\":\"breaks\"")
+}
+built := (by: &judge.Judge) -> Result((), str) {
+    put(by, "build/main.sn", says("one"))?
+    run := by.snacc.stream(&["build", "--watch", "build", "--out", "out"], how()).map_err(words)?
+    mut said: List(u8) = []
+    out := () -> Result(str, str) {
+        program := by.sys.process.program("{top}/out").map_err(words)?
+        Ok(program.capture(&[]).map_err(words)?.stdout.trim())
+    }
+    commands.came(&run, &mut said, "watching build")?
+    out()? != "one" => Err("the first build says {out()?}")
+    put(by, "build/main.sn", says("two"))?
+    commands.came(&run, &mut said, "watching build")?
+    out()? != "two" => Err("after a change it says {out()?}")
+    put(by, "build/main.sn", "main := () \{ x: int = \"a\" \}\n")?
+    commands.came(&run, &mut said, "type.value.mismatch")?
+    commands.came(&run, &mut said, "exit code 1")?
+    out()? != "two" => Err("a program with a mistake was built")
+    put(by, "build/main.sn", says("three"))?
+    commands.came(&run, &mut said, "watching build")?
+    out()? == "three" => Ok(())
+    Err("after the mistake it says {out()?}")
+}

@@ -15,11 +15,12 @@ The first version. It is an alpha: a program that works today may need changes f
 
 ### Commands
 - One executable with the compiler, the library and all tools. It compiles itself from its own sources.
-- `run`, `build`, `test`, `check`, `format`, `repl`, `eval`, `explain` and `doc`, and `--watch` for some of them: [commands](docs/tools/commands.md).
+- `run`, `build`, `test`, `check`, `format`, `repl`, `eval`, `explain` and `doc`, and `--watch` for some of them, which checks only what changed: [commands](docs/tools/commands.md).
 - `package` creates and checks packages, and adds and updates those of others by address, version and hash. A release is a tag, and what breaks is never taken by itself: [packages](docs/tools/packages.md).
 - A refusal of what other languages write, or of a name spelled almost right, says what to write instead.
 - `check` finds more than errors, in seven layers with a level each, takes checks of your own, and writes most fixes with `--fix`: [checks](docs/tools/checks.md).
 - `test` has coverage, filters, shards, repeats, expected texts in files that `--accept` writes, tests for some systems, and reports as JSON and JUnit. A failure says where two large values differ, and which round of a loop it is: [testing](docs/tools/testing.md).
+- `test --fuzz TIME` searches for values that a `testing.counterexample` does not hold for, guided by which code they reach: [fuzzing](docs/tools/fuzzing.md).
 - `profile` shows time, memory and size, with flame graphs and a timeline. `bench` compares with the last run: [bench](docs/tools/bench.md).
 - `build --debug` for `gdb`, `lldb` and `perf`, which find the sources from any directory, and `--guard`, which finds memory that `raw` or C uses wrongly: [raw](docs/language/raw.md#--guard).
 - `lsp` gives editors errors, completion, renames, hovers and fixes. After a change it checks only the bodies that changed, except on Windows: [editors](docs/tools/editors.md).

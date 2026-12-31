@@ -1,0 +1,141 @@
+use check.check
+use generate.constants.known
+use generate.generate
+use generate.parallel.jobs
+use generate.parallel.ready
+use ir.step
+use packages.library
+use std.encoding.binary
+use std.numbers
+use std.strings
+use syntax.sign
+use syntax.source
+use syntax.tree
+
+// What steers `snacc test --fuzz`. A point is a line of a block, one side of a choice, or the right
+// side of `and` and `or`, in the program and in the library alike. Each has a word that counts how
+// often it ran in the try that runs now. The words stand behind a head, which `reached` of
+// core/tests.sn and std/testing/trail.sn know, and in between is what stands at each point that the
+// try came to.
+
+// `at` is where the head stands, and `reached` the function that a point calls when a try comes
+// there first.
+pub(generate) Steers := (at: int, count: int, reached: int)
+// Two points a multiple of this apart share a word, so that a large program needs no more room.
+most := 262_144
+head := 4
+// So many constants of a line are told, and none that is longer.
+known_most := 32
+long := 64
+
+pub(compile) begin := (g: &mut generate.Generator) {
+    files := &g.c.tree.source.files
+    count := numbers.min(files[files.len() - 1].to() + 1, most)
+    id := g.c.tree.names.id!("reached")
+    Some(check.Defines(reached)) := g.c.entry(0, id) else => panic("core has no `reached`")
+    g.covered.steers = Some(Steers(g.code.room!(head + 2 * count), count, reached))
+}
+pub(generate) probe := (g: &mut generate.Generator, all: &Steers, e: int) {
+    // Its first line says it.
+    if g.kind(e) is tree.Block(_) or not counts(g, e) { return }
+    place := g.c.tree.node(e).span.from % all.count
+    word := all.at + (head + all.count + place) * step.word
+    met := g.label!()
+    g.emit!(step.Load, word)
+    g.push!()
+    g.emit!(step.Load, all.at)
+    g.emit!(step.Move, 0)
+    g.pop!()
+    g.emit!(step.Less, 0)
+    g.emit!(step.JumpZero, met)
+    g.code.static!(all.at)
+    g.push!()
+    record := known.write_text(g, record(g, place, e))
+    g.code.static!(record)
+    g.push!()
+    ready.value(g, all.reached)
+    none := tree.Span(0, 0)
+    g.send!(jobs.wants(g, generate.Body(g.c.values[all.reached].body), none, none), 2, True)
+    g.put_label!(met)
+    g.emit!(step.Load, word)
+    g.emit!(step.Plus, 1)
+    g.emit!(step.Store, word)
+}
+// Core is ready before a program is, and what draws the values has only to be fast.
+counts := (g: &generate.Generator, e: int) -> bool {
+    files := &g.c.tree.source
+    file := &files.files[files.file_at(g.c.tree.node(e).span.from)]
+    not (file.origin == source.Library and file.home == 0)
+        and file.name != library.testing
+        and not file.name.starts_with("{library.testing}/")
+}
+
+// The place, how many constants there are, and each behind its length, or -1 for a number.
+record := (g: &generate.Generator, place: int, e: int) -> str {
+    all := constants(g, e)
+    mut out: List(u8) = []
+    binary.push(&mut out, place)
+    binary.push(&mut out, all.len())
+    for one in &all {
+        one is {
+            Number(n) => { binary.push(&mut out, -1), binary.push(&mut out, n) }
+            Text(text) => { binary.push(&mut out, text.len()), out.push_str!(text) }
+        }
+    }
+    str.from(&out)
+}
+Constant := Number(int) | Text(str)
+// What is written in this line, but not in a block that is in it: those lines say their own. The
+// parser numbers the parts of a node right before it.
+constants := (g: &generate.Generator, e: int) -> List(Constant) {
+    span := g.c.tree.node(e).span
+    mut out: List(Constant) = []
+    mut inner := span.to
+    mut i := e
+    while i > 0 and out.len() < known_most {
+        node := g.c.tree.node(i)
+        if node.span.from < span.from or node.span.to > span.to { break }
+        if node.span.from < inner {
+            if i != e and node.kind is tree.Block(_) {
+                inner = node.span.from
+            } else if constant(g, i) is Some(one) and not out.has(&one) {
+                out.push!(one)
+            }
+        }
+        i -= 1
+    }
+    out
+}
+constant := (g: &generate.Generator, e: int) -> Option(Constant) {
+    written(g, e) is Some(it) => Some(it)
+    // A name for one.
+    g.kind(e) is tree.Name(_) | tree.Field(_, _) and g.c.fact(e) is check.IsValue(v, _) =>
+        written(g, g.c.values[v].body)
+    None
+}
+written := (g: &generate.Generator, e: int) -> Option(Constant) {
+    g.kind(e) is {
+        tree.Literal(sign.Str, i) => text(g.c.tree.text(i))
+        // Chance finds those by itself.
+        tree.Number(n) | tree.Huge(n) | tree.Character(n) | tree.Literal(_, n) and not n is 0 | 1 =>
+            Some(Number(n))
+        tree.Str(parts) and parts.len() == 1 => written(g, g.link(parts.from))
+        tree.StrPart(i) => text(g.c.tree.text(i))
+        tree.Items(all) => {
+            mut bytes: List(u8) = []
+            for i in all.from..all.to {
+                n := g.kind(g.link(i)) is {
+                    tree.Number(it) | tree.Character(it) => it
+                    _ => return None
+                }
+                bytes.push!(u8.from(n)?)
+            }
+            text(str.from(&bytes))
+        }
+        _ => None
+    }
+}
+text := (it: str) -> Option(Constant) {
+    it.len() == 0 or it.len() > long => None
+    Some(Text(it))
+}

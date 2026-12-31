@@ -16,7 +16,7 @@ A test has no `System`. This module gives you in-memory stand-ins for files, str
 
 ## Values by chance
 
-`testing.counterexample(holds, tries = 200, seed = 0)` calls `holds` with values picked by chance. It returns the simplest one it found for which `holds` is false, or `None` when all passed. The same seed gives the same values.
+`testing.counterexample(holds, tries = 200, seed = 0, cases = [])` calls `holds` with the `cases`, then with values picked by chance. It returns the simplest one it found for which `holds` is false, or `None` when all passed. The same seed gives the same values. [`snacc test --fuzz`](../tools/fuzzing.md) searches for longer.
 
 ## Panics
 
@@ -107,7 +107,7 @@ test "a panic is a value" {
 test "for each system" { testing.Platform.Macos.str() == "macOS" }
 test "values by chance" {
     testing.counterexample((n: &int) { n < 1000 }) == Some(1000)
-    testing.counterexample((n: &u8) { n >= 0 }) == None
+    testing.counterexample((n: &int) { n != 123_456_789 }, cases = [123_456_789]) == Some(123_456_789)
 }
 test "tasks in many orders" {
     for seed in 0..20 {

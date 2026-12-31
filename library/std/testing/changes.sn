@@ -1,0 +1,220 @@
+pub(std.testing)
+
+use std.encoding.binary
+use std.lists
+use std.numbers
+use std.random
+use std.testing.chance
+use std.testing.drawn
+use std.testing.trail
+
+// How `search` changes choices that came far. It knows their parts, so a list stays a list, and an
+// item goes with all that it is made of.
+
+// Choices that own so many features. `hints` are the records of the places they came to that have
+// constants, and `tried` is how often they were changed.
+pub Entry := (
+    choices: List(int)
+    parts: List(chance.Part)
+    hints: List(int)
+    tried: int
+    owns: int
+) {
+    // The time that went into it, so that a long one does not get as many tries as a short one.
+    pub cost := (&self) -> int { self.tried * (self.choices.len() + 16) }
+}
+
+// Those of `of` with a change or a few, and parts of `by` in them.
+pub changed := (dice: &mut random.Rng, of: &Entry, by: &Entry) -> List(int) {
+    mut out := of.choices.copy()
+    out.len() == 0 => out
+    if dice.below!(5) == 0 {
+        poke(dice, &mut out)
+    } else if of.parts.len() > 0 {
+        out = parted(dice, of, by)
+    }
+    while dice.below!(4) == 0 and out.len() > 0 { poke(dice, &mut out) }
+    out
+}
+// Another number for one choice, whatever it is for.
+poke := (dice: &mut random.Rng, all: &mut List(int)) {
+    at := dice.below!(all.len())
+    now := all[at]
+    all[at] = {
+        kind := dice.below!(4)
+        kind == 0 => dice.below!(4)
+        kind == 1 => dice.below!(256)
+        kind == 2 => numbers.max(0, now +% dice.range!(-4, 5))
+        bits.shr(dice.below!(int.max()), dice.below!(63))
+    }
+}
+parted := (dice: &mut random.Rng, of: &Entry, by: &Entry) -> List(int) {
+    all := &of.choices
+    part := &of.parts[dice.below!(of.parts.len())]
+    &part.made is {
+        chance.Number(least, last) => {
+            n := number(dice, of, least, last)
+            with := drawn.number(n, least, last).or([])
+            { with.len() == part.to - part.from => put(all, part.from, part.to, &with), all.copy() }
+        }
+        chance.Item(list, one) | chance.End(list, one) => items(dice, of, by, part, list, one)
+        chance.Value(name) => {
+            // What stands behind it comes by chance, or another one of its type stands there.
+            dice.below!(8) == 0 => all.slice(0, part.from)
+            from := { dice.below!(4) == 0 => of, by }
+            Some(other) := picked(dice, from, (made) {
+                made is chance.Value(other) and other == name
+            }) else => return all.copy()
+            put(all, part.from, part.to, &from.choices.slice(other.from, other.to))
+        }
+    }
+}
+items := (
+    dice: &mut random.Rng
+    of: &Entry
+    by: &Entry
+    part: &chance.Part
+    list: int
+    one: &chance.Unit
+) -> List(int) {
+    all := &of.choices
+    is_item := part.made is chance.Item(_, _)
+    end := { is_item => part.to, part.from }
+    kind := dice.below!(6)
+    // Up to some item behind it, or only this one.
+    far := {
+        dice.below!(2) == 0 => end
+        picked(dice, of, (made) { made is chance.Item(it, _) and it == list }) is {
+            Some(other) => numbers.max(other.to, end)
+            None => end
+        }
+    }
+    kind == 0 and is_item => put(all, part.from, far, &[])
+    kind == 1 and is_item => {
+        some := all.slice(part.from, far)
+        mut with: List(int) = []
+        for _ in 0..bits.shl(1, dice.below!(4)) { with.extend!(&some) }
+        put(all, part.from, part.from, &with)
+    }
+    kind == 2 => {
+        other := picked(dice, by, (made) { made is chance.Item(_, unit) and unit == one })
+        with := other.map((it) { by.choices.slice(it.from, it.to) }).or([])
+        put(all, part.from, part.from, &with)
+    }
+    // A constant goes in between, or in place of as many items.
+    coded := { hint(dice, of) is { Some(it) => coded(dice, &it, one), None => [] } }
+    coded.len() == 0 => put(all, part.from, part.from, &fresh(dice, one))
+    mut to := part.from
+    if dice.below!(2) == 0 {
+        mut left := coded.len()
+        for other in &of.parts {
+            if left > 0 and other.made is chance.Item(it, _) and it == list and other.from >= to {
+                to = other.to
+                left -= 1
+            }
+        }
+    }
+    mut with: List(int) = []
+    for unit in &coded { with.push!(1), with.extend!(unit) }
+    put(all, part.from, to, &with)
+}
+// One item by chance, or nothing where that takes more than a few choices.
+fresh := (dice: &mut random.Rng, one: &chance.Unit) -> List(int) {
+    one is {
+        chance.Byte => [1, dice.below!(256)]
+        chance.Rune => [1, dice.below!(8), dice.below!(128)]
+        chance.Other(_) => []
+    }
+}
+// The items that make a constant, each as its choices.
+coded := (
+    dice: &mut random.Rng
+    of: &trail.Constant
+    one: &chance.Unit
+) -> List(List(int)) {
+    bytes := of is {
+        trail.Text(text) => text.bytes()
+        trail.Number(n) => {
+            kind := dice.below!(8)
+            order := { kind % 2 == 0 => binary.Little, binary.Big }
+            mut out: List(u8) = []
+            if kind == 0 {
+                out = n.str().bytes()
+            } else if one == chance.Rune {
+                n < 0 or n > 0x10_FFFF => return []
+                return [drawn.rune(n)]
+            } else if n >= -128 and n < 256 and kind < 4 {
+                out.push!(u8.truncate(n))
+            } else if n >= -32_768 and n < 65_536 and kind < 6 {
+                binary.push(&mut out, u16.truncate(n), order)
+            } else if n >= -0x8000_0000 and n < 0x1_0000_0000 {
+                binary.push(&mut out, u32.truncate(n), order)
+            } else {
+                binary.push(&mut out, n, order)
+            }
+            out
+        }
+    }
+    one is {
+        chance.Byte => bytes.map((c) { [int(c)] })
+        chance.Rune => bytes.map((c) { drawn.rune(int(c)) })
+        chance.Other(_) => []
+    }
+}
+// A number that is worth a try for a type with this range.
+number := (dice: &mut random.Rng, of: &Entry, least: int, last: int) -> int {
+    kind := dice.below!(4)
+    kind == 0 => [0, 1, -1, least, last, last - 1][dice.below!(6)]
+    kind == 1 => bits.shl(1, dice.below!(62)) + dice.below!(3) - 1
+    n := hint(dice, of) is { Some(trail.Number(it)) => it, _ => return dice.below!(256) }
+    { kind == 2 => n, n +% dice.range!(-2, 3) }
+}
+// A constant from one of the lines that ran.
+hint := (dice: &mut random.Rng, of: &Entry) -> Option(trail.Constant) {
+    of.hints.len() == 0 => None
+    record := of.hints[dice.below!(of.hints.len())]
+    Some(trail.constant(record, dice.below!(trail.count(record))))
+}
+// A part that fits, from a place by chance on.
+picked := (
+    dice: &mut random.Rng
+    of: &Entry
+    fits: (&chance.Made) -> bool
+) -> Option(chance.Part) {
+    size := of.parts.len()
+    size == 0 => None
+    start := dice.below!(size)
+    for i in 0..numbers.min(size, 64) {
+        one := &of.parts[(start + i) % size]
+        if fits(&one.made) { return Some(one.copy()) }
+    }
+    None
+}
+put := (all: &List(int), from: int, to: int, with: &List(int)) -> List(int) {
+    mut out := all.slice(0, from)
+    out.extend!(with)
+    out.extend_slice!(all, to, all.len())
+    out
+}
+
+test "a change leaves the rest as it is" {
+    drawn_again := (choices: List(int)) -> Entry {
+        mut from := chance.Choices.told(choices.copy())
+        it: List(List(u8)) = from.made!()
+        _ = it
+        Entry(choices, from.told_parts(), [], 0, 1)
+    }
+    Some(choices) := drawn.of(&[[u8(1), 2], [3], []]) else => panic("bytes have choices")
+    entry := drawn_again(choices)
+    mut dice := random.Rng.new(1)
+    mut seen := 0
+    for _ in 0..2000 {
+        out := parted(&mut dice, &entry, &entry)
+        // Nothing is left over, and nothing is missing.
+        mut from := chance.Choices.told(out.copy())
+        it: List(List(u8)) = from.made!()
+        _ = it
+        if from.choices() == &out { seen += 1 }
+    }
+    seen > 1500
+}

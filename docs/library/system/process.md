@@ -10,6 +10,7 @@ Run other programs, read environment variables and handle signals. `sys.process`
 | `sys.process.current()` | the same, for this program itself |
 | `sys.process.from_bytes(name, image: &List(u8))` | the same, for a program without a file |
 | `one.run(args: &List(str), how = Options())` | `Result(int, io.Error)`, the exit code, or 128 plus the signal that ended it |
+| `one.spawn(args, how = Options())` | `Result(Child, io.Error)`, which shares your input and output |
 | `one.capture(args, how = Options())` | `Result(Captured, io.Error)` with `code`, `stdout` and `stderr` |
 | `one.start(args, how = Options())` | `Result(Child, io.Error)`, which runs beside yours |
 | `one.stream(args, how = Options())` | `Result(Stream, io.Error)`, with pipes for input and output |
@@ -50,6 +51,7 @@ A `Program` is the right to start that one. A `Child` or `Stream` that is droppe
 | `output()` | `Result(List(u8), io.Error)`, what it wrote to stdout so far |
 | `poll!()` | `Result(Option(int), io.Error)`, the exit code, or `None` while it runs |
 | `signal(which)` | `Result((), io.Error)` |
+| `end!(grace)` | `Result(int, io.Error)`, once it and [all that it started](#ending-all-of-it) have ended |
 
 `which` is `Terminate` (asks it to end), `Kill` (does not ask), `Hangup`, `Interrupt`, `Quit`, `User1` or `User2`. Signaling a child that has ended does nothing and is no error. On Windows `Terminate` and `Kill` both end it at once, and the others are `io.Unsupported`.
 
@@ -85,7 +87,7 @@ answers := (one: &process.Program, questions: &List(str)) -> Result(List(str), i
 
 - Memory is shared until one of the two writes to it, so a copy starts in about a millisecond, however much there is. Neither sees what the other changes, and a panic in the copy ends only the copy.
 - **The copy has to end with `exit`**, since both run what comes after `fork`.
-- Only the thread that called `fork` goes on in the copy, and its stdin is empty.
+- Only the thread that called `fork` goes on in the copy, which starts others of its own when it needs them. Its stdin is empty.
 - Open files and connections belong to both.
 - On Windows `fork` is `io.Unsupported`.
 
@@ -99,6 +101,10 @@ A child that is not in the foreground leads its own process group (on Windows a 
 - The same holds when your program is killed, except on Windows, where the job ends as a whole. On macOS the child itself also goes on.
 
 Nothing watches the clock by itself. A child past its `timeout` is ended when `wait!` or `poll!` finds it so, or a `Stream` waits for it, and those give `io.TimedOut`. Reading and writing a `Stream` give `io.TimedOut` then too, but do not end it. A child that ended by itself, however long it took, gives its code later.
+
+## Ending all of it
+
+`end!(grace)` asks a child and every process below it with `Terminate`, and after `grace` nanoseconds kills what still runs. It finds those below also when they lead groups of their own. One whose parent had ended before is not found, and on macOS this is untried.
 
 ## Environment
 
