@@ -54,7 +54,7 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 |---|---|
 | `open(both = True)` | returns a new `Stream`, two-way or only from here. Waits when the other side allows no more. The other side hears of it with the first bytes |
 | `accept()` | returns the next `Stream` the other side opened |
-| `close(code, reason)` | ends it at once with all its streams. The other side gets both as `Closed` |
+| `close(code, reason)` | ends it at once with all its streams. The other side gets both as `Closed`, after what came before |
 | `protocol()`, `peer()` | what both speak; the other side's certificates, its own first |
 | `remote()` | the other side's address |
 
@@ -69,7 +69,7 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 
 - A connection can be used by several tasks, and one task can read a stream while another writes.
 - A `Stream` dropped without `finish` is reset with code 0, and the rest is not read.
-- A dropped connection ends once the other side has all that was written, as long as some task still waits. Before your program ends, call `flush()`.
+- A dropped connection ends once the other side has all that was written, as long as some task still waits. When its socket is dropped before that, it ends at once and nothing is sent again, so call `flush()` first.
 
 ## Somebody has to wait
 

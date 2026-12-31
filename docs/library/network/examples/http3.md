@@ -8,6 +8,7 @@ use std.crypto.x509
 use std.http
 use std.io
 use std.quic
+use std.sort
 
 // Made for this page. Nobody else may trust it, since everybody has the key.
 chain :=
@@ -44,9 +45,12 @@ main := (sys: System) -> Result(()) {
     udp := sys.net.udp()?
     port := udp.port()?
     socket := quic.Socket.new(udp)?
+    mut all: List(str) = []
     for said in sys.tasks.over(&[True, False], 2, (side) {
         { side => serve(&sys, &socket), ask(&sys, port) }
-    }) { sys.stdout.print(said?) }
+    }) { all.push!(said?) }
+    // Either can be done first.
+    for said in all.sorted() { sys.stdout.print(said) }
     Ok(())
 }
 ```
