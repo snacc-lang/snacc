@@ -99,10 +99,10 @@ There is one version of each package in a program. `add` stops when two packages
 - A line that you added is never replaced by one that a package brings along.
 - Packages that others bring come by `https` only, and only as a release. You can also add by `ssh` or from a path. Mirrors work through the setting `url.<base>.insteadOf` of `git`.
 - The owners `snacc` and `snacc-lang` are only accepted from `https://github.com/snacc-lang/`.
-- A release stays what it was. When its tag is at another commit now, `add` and `update` say so and keep your files.
+- A release stays what it was. When its tag is at another commit now or gone, `add` and `update` say so and keep your files.
 - A package holds plain files with names that every system can have. Links, submodules, more than 10000 files and directories and more than 64 MB are refused before a file of it is written.
 - The download has a limit of its own, since `git` gets the whole repository and not only your package: 128 MB. A server that says nothing for 120 seconds is given up, or after the seconds of `http.lowSpeedTime` in your settings of `git`.
-- A URL has only letters, digits and `-._~:/@%+`.
+- A URL has only letters, digits and `-._~:/@%+`, and no password.
 - When the package at a URL calls itself something else, `update` stops.
 - `git` never obeys the settings of the directory you stand in, only yours.
 - `add` never writes `raw = True`, but says when a package uses it. An existing `raw` stays only for the same files.

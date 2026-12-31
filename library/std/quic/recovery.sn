@@ -4,13 +4,17 @@ use std.lists
 use std.numbers
 use std.quic.codes
 use std.quic.frames
+use std.sort
 use std.time
 
 // Which packets got lost, and how much may be on its way, RFC 9002. Times are in nanoseconds, of a
 // clock that only goes forward.
 
 // A packet that is on its way. `is_asking`: it is answered. `counts`: it fills the way.
-pub Sent(T) := (number: int, moment: int, size: int, is_asking: bool, counts: bool, what: T)
+pub Sent(T) := (number: int, moment: int, size: int, is_asking: bool, counts: bool, what: T) {
+    // Whether nobody answers it, and nobody misses it.
+    is_silent := (&self) -> bool { not self.is_asking and not self.counts }
+}
 // The packets of one level, 12.3 of RFC 9000.
 pub Space(T) := (
     next: int
@@ -22,12 +26,39 @@ pub Space(T) := (
     // When the first one is lost that others overtook.
     loss: Option(int)
     full: int
+    // How many of `sent` nobody answers, and the last one that is answered.
+    silent: int = 0
+    last: int = -1
+    // The next number that is left out, and the last one that was.
+    gap: int = -1
+    hole: int = -1
 ) {
     // Before the first packet.
     pub new := () -> Space(T) { Space(0, [], -1, 0, None, 0) }
     // Whether an answer has to come.
     pub waits := (&self) -> bool { self.sent.find((it) { it.is_asking }) is Some(_) }
+    // Whether it is time to ask for an answer: until one comes, this side has to remember what it
+    // said, 13.2.4 of RFC 9000.
+    pub is_quiet := (&self) -> bool { self.next - self.last > quiet }
+    // Whether anything of an acknowledgement is news.
+    has := (&self, ack: &frames.Ack) -> bool {
+        ack.ranges.any((range) {
+            (first, last) := range
+            at := self.sent.partition_point((it) { it.number < first })
+            at < self.sent.len() and self.sent[at].number <= last
+        })
+    }
+    keep! := (&mut self, all: List(Sent(T))) {
+        self.silent = 0
+        for one in &all { if one.is_silent() { self.silent += 1 } }
+        self.sent = all
+    }
 }
+// So many packets go out without a question.
+quiet := 32
+// So many of them are remembered when no answer comes to any. What the oldest of them said was
+// said again since.
+silent := 4 * quiet
 // What came of an acknowledgement: what arrived, and what has to be sent again.
 pub News(T) := (acked: List(Sent(T)), lost: List(Sent(T)))
 // All three levels, and the way below them.
@@ -57,6 +88,8 @@ pub Recovery(T) := (
     // How many bytes can go out at once, and since when that is so.
     credit: int
     filled: int
+    // What decides which numbers are left out, 0 for none.
+    dice: u64 = 0
 ) {
     // For a new way of which nothing is known.
     pub new := (datagram: int, now: int) -> Recovery(T) {
@@ -84,17 +117,46 @@ pub Recovery(T) := (
     pub patience := (&self, is_data: bool) -> int {
         self.smoothed + numbers.max(4 * self.varies, grain) + { is_data => self.delay, 0 }
     }
+    // From here on some numbers of data are left out, and nobody but this side knows which. Whoever
+    // says that it has one of them says so of what never came, to be sent more than the way can
+    // take, 21.4 of RFC 9000.
+    pub hide! := (&mut self, dice: u64) {
+        self.dice = bits.or(dice, 1)
+        self.spaces[2].gap = self.spaces[2].next + self.throw!()
+    }
+    throw! := (&mut self) -> int {
+        mut n := self.dice
+        n = bits.xor(n, bits.shl(n, 13))
+        n = bits.xor(n, bits.shr(n, 7))
+        n = bits.xor(n, bits.shl(n, 17))
+        self.dice = n
+        quiet + int.truncate(bits.shr(n, 56))
+    }
     // Notes a packet that goes out.
     pub send! := (&mut self, level: frames.Level, packet: Sent(T)) {
-        space := &mut self.spaces[index(level)]
+        place := index(level)
+        space := &mut self.spaces[place]
         space.next = packet.number + 1
-        if packet.is_asking { space.asked = packet.moment }
+        if packet.is_asking { space.asked = packet.moment, space.last = packet.number }
+        if packet.is_silent() {
+            space.silent += 1
+            if space.silent > silent and space.sent.find((it) { it.is_silent() }) is Some(i) {
+                _ = space.sent.remove!(i)
+                space.silent -= 1
+            }
+        }
         if packet.counts {
             self.refill!(packet.moment)
             self.credit -= packet.size
             self.flying += packet.size
         }
         space.sent.push!(packet)
+        if space.next == space.gap {
+            space.hole = space.gap
+            space.next += 1
+            next := space.next
+            self.spaces[place].gap = next + self.throw!()
+        }
     }
     // How long to wait before `size` more bytes can go out, and `None` until something came back.
     // Bytes are spread over the time of a round, 7.7.
@@ -134,8 +196,12 @@ pub Recovery(T) := (
         (_, highest) := ack.ranges[0]
         // Nobody can have what was never sent.
         highest >= self.spaces[at].next => Err(codes.Protocol)
+        hole := self.spaces[at].hole
+        hole >= 0 and ack.ranges.any((it) { holds(it.copy(), hole) }) => Err(codes.Protocol)
         space := &mut self.spaces[at]
         space.acked = numbers.max(space.acked, highest)
+        // It costs little to say the same many times, and so it does to hear it.
+        not space.has(ack) => Ok(News([], []))
         mut found: List(Sent(T)) = []
         mut rest: List(Sent(T)) = []
         mut range := ack.ranges.len() - 1
@@ -147,8 +213,7 @@ pub Recovery(T) := (
                 rest.push!(packet)
             }
         }
-        space.sent = rest
-        found.len() == 0 => Ok(News([], []))
+        space.keep!(rest)
         last := &found[found.len() - 1]
         if last.number == highest and found.find((it) { it.is_asking }) is Some(_) {
             self.measured!(now - last.moment, delay, is_done, now)
@@ -208,13 +273,14 @@ pub Recovery(T) := (
                 rest.push!(packet)
             }
         }
-        space.sent = rest
+        space.keep!(rest)
+        hole := space.hole
         mut last := None
         for packet in &out {
             if packet.counts { self.flying -= packet.size, last = Some(packet.moment) }
         }
         if last is Some(moment) { self.shrink!(moment, now) }
-        if self.is_stuck(&out) {
+        if self.is_stuck(&out, hole) {
             self.window = 2 * self.datagram
             self.recovered = -1
         }
@@ -228,14 +294,16 @@ pub Recovery(T) := (
         self.threshold = self.window
     }
     // Whether nothing got through for three times as long as the other side can take, 7.6.
-    is_stuck := (&self, lost: &List(Sent(T))) -> bool {
+    is_stuck := (&self, lost: &List(Sent(T)), hole: int) -> bool {
         Some(known) := self.known else => return False
         longest := 3 * self.patience(True)
         mut first: Option(int) = None
         mut before := -1
         for packet in lost {
             // One in between that is not lost did get through.
-            if packet.number != before + 1 { first = None }
+            is_next := packet.number == before + 1
+                or (hole == before + 1 and packet.number == before + 2)
+            if not is_next { first = None }
             before = packet.number
             if not packet.is_asking or packet.moment <= known { continue }
             if first is Some(moment) and packet.moment - moment > longest { return True }
@@ -276,7 +344,7 @@ pub Recovery(T) := (
     pub forget! := (&mut self, level: frames.Level) {
         space := &mut self.spaces[index(level)]
         for packet in &space.sent { if packet.counts { self.flying -= packet.size } }
-        space.sent = []
+        space.keep!([])
         space.loss = None
         self.tries = 0
     }
@@ -394,4 +462,37 @@ test "short waits add up" {
     mut now := 0
     while all.wait!(1200, now) is Some(left) and left > 0 { now += left / 3 + 1 }
     all.credit == 1200 and now < 100 * time.microsecond
+}
+test "who never answers is asked, and costs no more than a few packets" {
+    mut all := begun()
+    all.send!(frames.Data, packet(0, 0))
+    not all.spaces[2].is_quiet()
+    for i in 1..10_000 {
+        all.send!(frames.Data, Sent(i, i, 40, False, False, i))
+        all.spaces[2].is_quiet() == (i >= quiet)
+    }
+    all.spaces[2].sent.len() == silent + 1 and all.flying == 1200
+    // The one that it asks with is still there, and so are the last ones.
+    said(&all.spaces[2].sent).slice(0, 2) == [0, 10_000 - silent]
+    // An answer that says nothing new changes nothing, and one that does clears all of it.
+    _ = all.acked!(frames.Data, &ack([(5, 9)]), 0, True, ms)?
+    all.spaces[2].sent.len() == silent + 1
+    _ = all.acked!(frames.Data, &ack([(9999, 9999)]), 0, True, 500 * ms)?
+    all.spaces[2].sent.len() == 0 and all.spaces[2].silent == 0 and all.flying == 0
+}
+test "who says that it has what never went out is found out" {
+    mut all := begun()
+    all.hide!(7)
+    mut holes: List(int) = []
+    for _ in 0..1000 {
+        number := all.spaces[2].next
+        all.send!(frames.Data, packet(number, 0))
+        if all.spaces[2].next != number + 1 { holes.push!(number + 1) }
+    }
+    holes.len() >= 3 and holes.len() <= 1000 / quiet
+    last := holes[holes.len() - 1]
+    all.acked!(frames.Data, &ack([(last - 3, last)]), 0, True, ms) == Err(codes.Protocol)
+    all.acked!(frames.Data, &ack([(last + 1, last + 1), (last - 3, last - 1)]), 0, True, ms) is Ok(
+        _
+    )
 }
