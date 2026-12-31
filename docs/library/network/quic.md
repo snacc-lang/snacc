@@ -1,6 +1,6 @@
 # std.quic
 
-**This module is new and not settled. Do not use it yet for a server that strangers reach**: it has not been tried enough against those who mean harm. It works and is tested, but its functions can change or move out of `std` before version 1.
+**This module is new and not settled.** It is tested against another implementation and against peers that mean harm, but it has not been in use for long. Its functions can change or move out of `std` before version 1.
 
 QUIC version 1 (RFC 9000 to 9002): many streams in one connection over UDP. [HTTP/3](http3.md) runs on it. Use it when a lost datagram should only delay its own streams. TLS 1.3 is always on, and a handshake takes one round trip less than TLS over TCP.
 
@@ -52,24 +52,24 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 
 | On a `Connection` | Does |
 |---|---|
-| `open(both = True)` | returns a new `Stream`, two-way or only from here. Waits when the other side allows no more. The other side hears of it with the first bytes |
-| `accept()` | returns the next `Stream` the other side opened |
+| `open(both = True, ..)` | returns a new `Stream`, two-way or only from here. Waits when the other side allows no more. The other side hears of it with the first bytes |
+| `accept(..)` | returns the next `Stream` the other side opened |
 | `close(code, reason)` | ends it at once with all its streams. The other side gets both as `Closed`, after what came before |
 | `protocol()`, `peer()` | what both speak; the other side's certificates, its own first |
 | `remote()` | the other side's address |
 
 | On a `Stream` | Does |
 |---|---|
-| `read(most)` | returns `Result(List(u8), Error)`, empty at the end |
-| `write(&bytes)` | writes all of them. They may still be on their way afterwards |
+| `read(most, ..)` | returns `Result(List(u8), Error)`, empty at the end |
+| `write(&bytes, ..)` | writes all of them. They may still be on their way afterwards |
 | `finish()` | says nothing follows. The other side can still write. No error if it wants no more |
-| `flush()` | waits until the other side has all that was written, and the end after `finish()` |
+| `flush(..)` | waits until the other side has all that was written, and the end after `finish()` |
 | `reset(code)`, `stop(code)` | gives up sending, or stops receiving. The other side gets the code as `Reset` or `Stopped` |
 | `is_both()`, `number()` | whether it is two-way; its number |
 
-- A connection can be used by several tasks, and one task can read a stream while another writes.
+- A connection can be used by several tasks, and one task can read a stream while another writes. **Waits have no end by themselves**, since the other side can stay and say nothing. `open`, `accept`, `read`, `write` and `flush` take a `timeout` in nanoseconds, such as `timeout = Some(5 * time.second)`. After that the error is `Io` with `io.TimedOut`, and the stream can still be used.
 - A `Stream` dropped without `finish` is reset with code 0, and the rest is not read.
-- A dropped connection ends once the other side has all that was written, as long as some task still waits. When its socket is dropped before that, it ends at once and nothing is sent again, so call `flush()` first.
+- A dropped connection ends once the other side has all that was written, or takes nothing of it for `idle`, as long as some task still waits. When its socket is dropped before that, it ends at once and nothing is sent again, so call `flush()` first.
 
 ## Somebody has to wait
 

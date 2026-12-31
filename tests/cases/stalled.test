@@ -92,6 +92,188 @@ True
 True
 True
 
+=== one address never has every connection, however few there are
+use std.http
+use std.io
+use std.lists
+use std.net
+use std.strings
+use std.time
+
+Door := (of: &net.Listener, left: int) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.of.accept())
+    }
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    host := sys.net.host("127.0.0.1", door.port()?)
+    sides := [()]
+    works := sys.tasks.over(&sides, 1, (_side) {
+        server := http.Server(&sys.tasks, &sys.clock, connections = 4, workers = 2)
+        server.run(Door(&door, 5), (request) {
+            request.url.path() is {
+                "/slow" => http.Response.plain("{request.body(9) is Ok(_)}.")
+                _ => http.Response.plain("here.")
+            }
+        })
+    })
+    mut all: List(net.Stream) = []
+    for _ in 0..4 {
+        one := host.connect()?
+        one.write(&"POST /slow HTTP/1.1\r\nhost: a\r\ncontent-length: 1\r\n\r\n".bytes())?
+        all.push!(one)
+    }
+    other := host.connect()?
+    other.set_timeout(Some(10 * time.second), None)?
+    other.write(&"GET / HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n".bytes())?
+    mut out: List(u8) = []
+    while not str.from(&out).ends_with("here.") {
+        more := other.read(1000)?
+        if more.len() == 0 { break }
+        out.extend!(&more)
+    }
+    sys.stdout.print("{str.from(&out).ends_with("here.")}")
+    all.clear!()
+    _ = other.shutdown()
+    for done in works { done? }
+    Ok(())
+}
+threads
+prints
+True
+
+=== WebSocket: one address never has every connection, and hears when it is one too many
+use std.http
+use std.io
+use std.lists
+use std.net
+use std.numbers
+use std.strings
+use std.time
+
+Door := (of: &net.Listener, left: int) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.of.accept())
+    }
+}
+// Whether the last two bytes are the code 1013.
+is_told := (out: &List(u8)) -> bool {
+    out.slice(numbers.max(out.len() - 2, 0), out.len()) == [3, 0xF5]
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    host := sys.net.host("127.0.0.1", door.port()?)
+    sides := [()]
+    works := sys.tasks.over(&sides, 1, (_side) {
+        server := http.Server(
+            &sys.tasks
+            &sys.clock
+            connections = 4
+            grace = 0
+            talk = Some((_socket, _said) { })
+        )
+        server.run(Door(&door, 5), (request) {
+            request.url.path() is { "/" => request.upgrade(), _ => http.Response.plain("here.") }
+        })
+    })
+    head := ["GET / HTTP/1.1", "host: a", "upgrade: websocket", "connection: Upgrade", "sec-websocket-version: 13", "sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ=="]
+    mut all: List(net.Stream) = []
+    for at in 0..4 {
+        one := host.connect()?
+        one.set_timeout(Some(10 * time.second), None)?
+        one.write(&"{head.join("\r\n")}\r\n\r\n".bytes())?
+        mut out: List(u8) = []
+        // The last two are told 1013.
+        while not str.from(&out).has("\r\n\r\n") or (at >= 2 and not is_told(&out)) {
+            more := one.read(1000)?
+            if more.len() == 0 { break }
+            out.extend!(&more)
+        }
+        sys.stdout.print("{str.from(&out.slice(0, 12))} {is_told(&out)}")
+        all.push!(one)
+    }
+    other := host.connect()?
+    other.set_timeout(Some(10 * time.second), None)?
+    other.write(&"GET /plain HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n".bytes())?
+    sys.stdout.print(str.from(&other.read(12)?))
+    all.clear!()
+    _ = other.shutdown()
+    for done in works { done? }
+    Ok(())
+}
+threads
+prints
+HTTP/1.1 101 False
+HTTP/1.1 101 False
+HTTP/1.1 101 True
+HTTP/1.1 101 True
+HTTP/1.1 200
+
+=== an answer that takes long to make does not hold the only worker
+use std.http
+use std.io
+use std.lists
+use std.net
+use std.strings
+use std.tasks
+use std.time
+
+Door := (of: &net.Listener, left: int) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.of.accept())
+    }
+}
+// The same letter until somebody else was answered.
+Letters := (is_over: Rc(tasks.Shared(bool))) {
+    read := (&self, most: int) -> Result(List(u8), io.Error) {
+        self.is_over.value().get() => Ok([])
+        Ok(List.repeat('a', most))
+    }
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    host := sys.net.host("127.0.0.1", door.port()?)
+    is_over := Rc(sys.tasks.shared(False))
+    sides := [()]
+    works := sys.tasks.over(&sides, 1, (_side) {
+        server := http.Server(&sys.tasks, &sys.clock, workers = 1)
+        server.run(Door(&door, 2), (request) {
+            request.url.path() is {
+                "/long" => {
+                    body := http.Body.from(Letters(is_over.copy()))
+                    mut out := http.Response(200, body = body)
+                    _ = out.headers.push!("content-type", "text/plain")
+                    http.packed(request, out)
+                }
+                _ => http.Response.plain("here")
+            }
+        })
+    })
+    one := host.connect()?
+    one.write(&"GET /long HTTP/1.1\r\nhost: a\r\naccept-encoding: gzip\r\n\r\n".bytes())?
+    sys.stdout.print(str.from(&one.read(12)?))
+    other := host.connect()?
+    other.set_timeout(Some(5 * time.second), None)?
+    other.write(&"GET / HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n".bytes())?
+    sys.stdout.print({ other.read(12) is Ok(some) => str.from(&some), "nothing in time" })
+    is_over.value().change((it) { it = True })
+    _ = one.shutdown()
+    _ = other.shutdown()
+    for done in works { done? }
+    Ok(())
+}
+threads
+prints
+HTTP/1.1 200
+HTTP/1.1 200
+
 === who does not close a connection that is over holds no worker, nor does a body that nobody wants
 use std.http
 use std.io

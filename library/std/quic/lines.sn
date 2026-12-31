@@ -1,5 +1,7 @@
 pub(std)
 
+use std.crypto.hmac
+use std.crypto.sha2
 use std.lists
 use std.maps
 use std.net
@@ -43,6 +45,9 @@ pub Line := (
     is_stranger: bool
     // The program has done with it: it goes away once all that was written has arrived.
     is_left: bool
+    drain: timers.Drain
+    // The token that the table knows of it.
+    reset: Option(List(u8))
     // The table knows of nothing that is due later than this.
     told: Option(int)
     // Whether one who waits here reads for all, and whether one is to do so.
@@ -53,7 +58,8 @@ pub Line := (
 ) {
     // One that this side begins, or that came.
     pub new := (all: Option(connection.Connection), first: List(u8), from: List(u8)) -> Line {
-        Line(all, [], first, from, None, False, False, None, False, False, None)
+        drain := timers.Drain()
+        Line(all, [], first, from, None, False, False, drain, None, None, False, False, None)
     }
     // Takes a datagram for it.
     pub take! := (&mut self, datagram: List(u8), now: int) {
@@ -76,12 +82,19 @@ pub Line := (
     }
     // Does what is due and gives what goes out for it.
     pub work! := (&mut self, now: int) -> Work {
-        mut out := Work([], None, False, False, False, False)
+        mut out := Work([], None, False, False, False, False, None)
         if &mut self.all is Some(all) {
             was_open := all.state is connection.Open
             all.late!(now)
-            if self.is_left and all.state is connection.Open and all.streams.is_idle() {
-                all.close!(frames.End(0, None, []), now)
+            mut gives_up: Option(int) = None
+            if self.is_left and all.state is connection.Open {
+                gives_up = self.drain.until!(all, now)
+                is_over := all.streams.is_idle() or (gives_up is Some(at) and at <= now)
+                if is_over { all.close!(frames.End(0, None, []), now) }
+            }
+            if all.names.token != self.reset {
+                self.reset = all.names.token.copy()
+                out.token = all.names.token.copy()
             }
             while out.all.len() < burst and writing.next(all, now) is Some(some) {
                 out.all.push!(some)
@@ -91,6 +104,7 @@ pub Line := (
             out.wakes = self.is_leading and was_open and not is_open
             out.is_over = self.is_left and all.state is connection.Over
             mut due := all.alarm()
+            if gives_up is Some(at) and at > now { due = earlier(&due, at) }
             if self.watch is Some(watch) {
                 if watch.fits(all, now) {
                     self.watch = None
@@ -109,7 +123,7 @@ pub Line := (
 }
 // What comes of `work!`: datagrams, a new time for the table, whether the one who reads has to look
 // again, whether nothing is left to do, whether the program has something to hear, and whether it
-// is known since now where the other side is.
+// is known since now where the other side is, and the token by which it says that it forgot.
 pub Work := (
     all: List(List(u8))
     due: Option(int)
@@ -117,6 +131,7 @@ pub Work := (
     is_over: bool
     is_news: bool
     is_met: bool
+    token: Option(List(u8))
 )
 // How many datagrams of one connection go out before others get their turn.
 pub burst := 64
@@ -129,6 +144,7 @@ pub Entry := (
     line: Rc(monitor.Shared(Line))
     due: Option(int)
     is_stranger: bool
+    reset: Option(List(u8)) = None
 )
 // Where somebody waits: for a client, or for something of a connection.
 pub Spot := Door | At(Rc(monitor.Shared(Line)))
@@ -139,8 +155,8 @@ pub Found := (id: int, to: net.Addr, line: Rc(monitor.Shared(Line)))
 // What a datagram is.
 pub Route :=
     One(Found) |
-    // Perhaps one of these says that the other side forgot it, which bears no name.
-    Any(List(Found)) |
+    // Its other side may say that it forgot it, which bears no name, RFC 9000, 10.3.
+    Forgot(Found) |
     // Of a client that is new, if a client made it.
     New(heads.Long) |
     Answer(List(u8)) |
@@ -151,8 +167,10 @@ pub Table := (
     all: List(Entry)
     // Which one a datagram with this name is for.
     names: maps.Map(List(u8), int)
-    // Those with each address.
-    places: maps.Map(str, List(int))
+    // Which one ends with these last bytes: one look, however many are here. They stand here as
+    // what `secret` makes of them, so that how long a look takes says nothing of a token, 10.3.1.
+    resets: maps.Map(List(u8), int)
+    secret: List(u8)
     next: int
     // Those that clients began and nobody took yet, if they are wanted at all.
     fresh: List(int)
@@ -176,12 +194,13 @@ pub Table := (
     crowd: int
     tokens: Option(Rc(callers.Tokens))
 ) {
-    // Before the first one.
-    pub new := () -> Table {
+    // Before the first one. `secret` is one that nobody outside knows.
+    pub new := (secret: List(u8)) -> Table {
         Table(
             []
             maps.Map.new()
             maps.Map.new()
+            secret
             0
             []
             False
@@ -233,9 +252,6 @@ pub Table := (
         id := self.next
         self.next += 1
         self.names.set!(name.copy(), id)
-        mut there := self.places.remove!(&to.str()).or([])
-        there.push!(id)
-        self.places.set!(to.str(), there)
         if due is Some(at) { self.soonest = earlier(&self.soonest, at) }
         self.all.push!(Entry(id, to, [name], line, due, False))
         self.found(self.all.len() - 1)
@@ -254,8 +270,7 @@ pub Table := (
         Some(at) := self.place(id) else => return
         self.meet!(id)
         gone := self.all.remove!(at)
-        there := self.places.remove!(&gone.to.str()).or([]).filter((it) { it != id })
-        if there.len() > 0 { self.places.set!(gone.to.str(), there) }
+        if &gone.reset is Some(mark) { self.forget!(mark, id) }
         for name in gone.names {
             if self.names.get(&name) is Some(other) and other == id {
                 _ = self.names.remove!(&name)
@@ -263,6 +278,20 @@ pub Table := (
         }
         self.fresh = self.fresh.filter((it) { it != id })
         self.news = self.news.filter((it) { it != id })
+    }
+    // A datagram that ends with `token` is for this one.
+    pub know! := (&mut self, id: int, token: &List(u8)) {
+        Some(at) := self.place(id) else => return
+        mark := self.mark(token)
+        if &self.all[at].reset is Some(old) { self.forget!(old, id) }
+        self.resets.set!(mark.copy(), id)
+        self.all[at].reset = Some(mark)
+    }
+    forget! := (&mut self, mark: &List(u8), id: int) {
+        if self.resets.get(mark) is Some(other) and other == id { _ = self.resets.remove!(mark) }
+    }
+    mark := (&self, token: &List(u8)) -> List(u8) {
+        hmac.of(sha2.Sha256.new, &self.secret, token).bytes()
     }
     // It is no stranger any more, or gone.
     pub meet! := (&mut self, id: int) {
@@ -369,11 +398,11 @@ pub Table := (
             New(long.copy())
         }
         begins and other is Some(called) => Answer(heads.versions(&called, &to))
-        mut out: List(Found) = []
-        if hello is None and self.places.get(&from.str()) is Some(there) {
-            for id in there { if self.get(id) is Some(one) { out.push!(one) } }
-        }
-        Any(out)
+        hello is Some(_) or datagram.len() < frames.token => Nothing
+        last := datagram.slice(datagram.len() - frames.token, datagram.len())
+        Some(id) := self.resets.get(&self.mark(&last)) else => return Nothing
+        Some(at) := self.place(id) else => return Nothing
+        { &self.all[at].to == from => Forgot(self.found(at)), Nothing }
     }
     // Whether a client with this name gets a place.
     comes! := (&mut self, name: List(u8), now: int) -> bool {
@@ -406,8 +435,8 @@ hello := (name: List(u8), number: int) -> List(u8) {
     out
 }
 test "clients that nobody accepts make room for others" {
-    mut all := Table.new()
-    all.route(&hello(List.repeat(1, 8), 1), &here) is Nothing | Any(_)
+    mut all := Table.new([])
+    all.route(&hello(List.repeat(1, 8), 1), &here) is Nothing
     all.is_open = True
     for i in 0..300 {
         name: List(u8) = [1, 2, 3, 4, 5, 6, u8(i / 256), u8.truncate(i)]
@@ -433,16 +462,16 @@ test "clients that nobody accepts make room for others" {
     all.strangers == 0
 }
 test "a client of another version hears which one is here" {
-    mut all := Table.new()
+    mut all := Table.new([])
     all.is_open = True
     Answer(said) := all.route(&hello([1, 2, 3, 4, 5, 6, 7, 8], 9), &here) else => panic("none")
     heads.read(&said, 0, size)? == heads.Versions([7, 7], [1, 2, 3, 4, 5, 6, 7, 8], [1])
     // Nobody gets more for less.
-    all.route(&hello([1, 2, 3, 4, 5, 6, 7, 8], 9).slice(0, 900), &here) is Any(_)
+    all.route(&hello([1, 2, 3, 4, 5, 6, 7, 8], 9).slice(0, 900), &here) is Nothing
     all.all.len() == 0
 }
 test "one reads, and the next one that waits follows" {
-    mut all := Table.new()
+    mut all := Table.new([])
     line := Rc(monitor.new(Line.new(None, [], [])))
     all.enter!(Door) is None
     all.enter!(At(line.copy())) == Some(1)
@@ -456,25 +485,8 @@ test "one reads, and the next one that waits follows" {
     not all.tell!(id, 60) and all.tell!(id, 40)
     all.alarm() == Some(40)
 }
-test "what nobody knows is for those with the same address" {
-    mut all := Table.new()
-    line := Rc(monitor.new(Line.new(None, [], [])))
-    there := net.Addr("127.0.0.2", 9)
-    first := all.push!(there.copy(), [1], line.copy(), None).id
-    second := all.push!(there.copy(), [2], line.copy(), None).id
-    _ = all.push!(here.copy(), [3], line, None)
-    strange: List(u8) = List.repeat(0x41, 40)
-    asked := (of: &Table) -> List(int) {
-        of.route(&strange, &there) is { Any(some) => some.map((one) { one.id.copy() }), _ => [] }
-    }
-    asked(&all) == [first, second]
-    all.remove!(first)
-    asked(&all) == [second]
-    all.remove!(second)
-    asked(&all) == [] and all.places.len() == 1
-}
 test "an end on this side wakes the one who reads here" {
-    all := connection.Connection.new(True, parameters.Parameters.usual([1]), [2], [2], 0)
+    all := connection.Connection.new(True, parameters.Parameters.usual([1]), [2], [2], 0, 7)
     mut line := Line.new(Some(all), [], [])
     line.is_leading = True
     not line.work!(0).wakes

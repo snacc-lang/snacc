@@ -5,23 +5,62 @@ use std.lists
 use std.maps
 use std.net
 use std.net.ip
+use std.os
 use std.tasks
 use std.tasks.monitor
 use std.tasks.watching
+use std.time
 
 // Which tasks of a server work, and which only wait for a client.
 
-State := (working: int, waiting: int, places: maps.Map(ip.Network, int))
+// Those who have something of which there is only so much, by where they are.
+Crowd := (count: int = 0, places: maps.Map(ip.Network, int) = maps.Map.new()) {
+    // Counts one more from there. False: nobody has more than are left of `most`, so that one place
+    // never takes them all, and many places leave some to the next one.
+    enter! := (&mut self, from: &Option(ip.Network), most: int) -> bool {
+        own := from is { Some(place) => self.places.get(place).or(0), None => 0 }
+        own >= most - self.count => False
+        self.count += 1
+        if from is Some(place) { self.places.set!(place.copy(), own + 1) }
+        True
+    }
+    leave! := (&mut self, from: &Option(ip.Network)) {
+        self.count -= 1
+        Some(place) := from else => return
+        left := self.places.get(place).or(0) - 1
+        if left > 0 { self.places.set!(place.copy(), left) } else { _ = self.places.remove!(place) }
+    }
+}
+// `asking`: how many wait for a seat. `talking`: those with a WebSocket.
+State := (
+    working: int = 0
+    asking: int = 0
+    waiting: Crowd = Crowd()
+    talking: Crowd = Crowd()
+)
+// So long one of them keeps a seat when others may wait.
+pub slice := 10 * time.millisecond
 // At most `workers` tasks have a seat. Whoever waits for a client gives its seat to another task
-// for that long, and `most` can wait at once.
-pub Seats := (state: tasks.Shared(State), workers: int, most: int) {
+// for that long, and `most` can wait at once. There is room for so many WebSockets as `talks`.
+pub Seats := (state: tasks.Shared(State), workers: int, most: int, talks: int) {
     // All seats are free.
-    pub new := (workers: int, most: int) -> Seats {
-        Seats(monitor.new(State(0, 0, maps.Map.new())), workers, most)
+    pub new := (workers: int, most: int, talks: int = int.max()) -> Seats {
+        Seats(monitor.new(State()), workers, most, talks)
     }
     // Waits for a seat.
     pub take := (&self) -> Result((), io.Error) {
-        self.state.when((it) { it.working < self.workers }, (it) { it.working += 1 })
+        is_free := self.state.change((it) {
+            is_free := it.working < self.workers
+            if is_free { it.working += 1 } else { it.asking += 1 }
+            is_free
+        })
+        is_free => Ok(())
+        done := self.state.when((it) { it.working < self.workers }, (it) {
+            it.working += 1
+            it.asking -= 1
+        })
+        if done is Err(_) { self.state.change((it) { it.asking -= 1 }) }
+        done
     }
     // Is gone from it.
     pub give := (&self) { self.state.change((it) { it.working -= 1 }) }
@@ -36,24 +75,12 @@ pub Seats := (state: tasks.Shared(State), workers: int, most: int) {
         is_over => self.take()
         Ok(())
     }
-    // Counts one more that waits for a client from there. False: nobody has more than are left, so
-    // that one place never takes them all, and many places leave some to the next one.
+    // Counts one more that waits for a client from there, if there is room.
     enter := (&self, from: &Option(ip.Network)) -> bool {
-        self.state.change((it) {
-            own := from is { Some(place) => it.places.get(place).or(0), None => 0 }
-            own >= self.most - it.waiting => False
-            it.waiting += 1
-            if from is Some(place) { it.places.set!(place.copy(), own + 1) }
-            True
-        })
+        self.state.change((it) { it.waiting.enter!(from, self.most) })
     }
     leave := (&self, from: &Option(ip.Network)) {
-        self.state.change((it) {
-            it.waiting -= 1
-            Some(place) := from else => return
-            left := it.places.get(place).or(0) - 1
-            if left > 0 { it.places.set!(place.copy(), left) } else { _ = it.places.remove!(place) }
-        })
+        self.state.change((it) { it.waiting.leave!(from) })
     }
 }
 // The seat of one connection, which it has while one of its `busy` tasks does not wait. `from` is
@@ -87,6 +114,28 @@ pub Seat := (all: Rc(Seats), from: Option(ip.Network), busy: tasks.Shared(int)) 
         self.join()
         all.leave(&self.from)
         out
+    }
+    // For one that has worked since that moment without a wait: after a `slice` it lets those who
+    // wait for a seat go first. Since when it works on.
+    pub turn := (&self, since: int) -> int {
+        now := os.clock(True)
+        now - since < slice => since
+        all := &self.all.value().state
+        if all.change((it) { it.asking > 0 }) {
+            _ = self.waits(() {
+                all.when((it) { it.asking == 0 }, (_it) { }, timeout = Some(slice))
+            })
+        }
+        os.clock(True)
+    }
+    // Counts one more WebSocket from there, if there is room.
+    pub talks := (&self) -> bool {
+        all := self.all.value()
+        all.state.change((it) { it.talking.enter!(&self.from, all.talks) })
+    }
+    // One less.
+    pub hushes := (&self) {
+        self.all.value().state.change((it) { it.talking.leave!(&self.from) })
     }
 }
 // The address, or for IPv6 the network that one customer gets.
@@ -182,4 +231,25 @@ test "a connection has its seat while one of its tasks works" {
     seat.part()
     all.value().renew()?
     working() == 1
+}
+test "whoever works for long lets one go first who asks for a seat" {
+    all := Rc(Seats.new(1, 8))
+    all.value().take()?
+    seat := Seat.new(all.copy(), None)
+    // Nobody asks, or it is not long yet.
+    began := os.clock(True)
+    seat.turn(began) == began or os.clock(True) - began >= slice
+    seat.turn(began - slice) >= began
+    all.value().state.change((it) { it.asking += 1 })
+    seat.turn(os.clock(True) - slice) >= began + slice
+    all.value().state.change((it) { it.working.copy() }) == 1
+}
+test "one address has at most half of the WebSockets" {
+    all := Rc(Seats.new(1, 8, talks = 8))
+    seat := (host: str) -> Seat { Seat.new(all.copy(), place(&net.Addr(host, 1))) }
+    (one, other) := (seat("10.0.0.1"), seat("10.0.0.2"))
+    for _ in 0..4 { one.talks() }
+    not one.talks() and other.talks()
+    one.hushes()
+    one.talks()
 }
