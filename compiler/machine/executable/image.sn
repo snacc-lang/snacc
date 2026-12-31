@@ -1,73 +1,42 @@
 use ir.step
 use machine.body
 use machine.calls
-use machine.executable.elf
-use machine.executable.elf.linked
-use machine.executable.macho
-use machine.executable.pe
+use machine.executable.file
+use machine.executable.linked
 use machine.executable.pieces
 use machine.levels
 use machine.machine
 use machine.target
 use machine.waves
+use object
 use std.encoding.binary
 use std.lists
 use std.maps
 use std.numbers
 
-// The finished program: a header, the strings, the code. How the file of a system looks is in `elf`
-// and `pe`.
+// The finished program: room for the headers, the strings, the code. Its file is made in `file`.
 
 // Pages can be larger. This is the least that every system takes.
 pub page := 4096
-// The address of the first byte of the file, and the size of its headers.
-pub(machine) layout := (of: target.Target) -> (int, int) {
-    of.system() is {
-        target.Linux => (elf.base, elf.head)
-        target.Windows => (pe.base, pe.head)
-        target.Macos => (macho.base, macho.head(of))
-    }
-}
-header := (code: &mut machine.Code) {
-    if code.bare { for _ in 0..code.head { code.image.push!(0) }, return }
-    code.system is {
-        target.Linux => elf.header(&mut code.image, code.machine.number, code.space)
-        target.Windows => pe.header(&mut code.image, code.stack)
-        target.Macos => for _ in 0..code.head { code.image.push!(0) }
-    }
-}
-// Nothing comes behind it.
-pub close := (code: &mut machine.Code) {
-    code.system is {
-        target.Linux => if code.linked { linked.close(code) }
-        target.Windows => pe.close(&mut code.image)
-        target.Macos => macho.close(code)
-    }
-}
-enter := (code: &mut machine.Code, label: int) {
-    at := code.address(label)
-    if code.bare { code.start = at, return }
-    code.system is {
-        target.Linux => { elf.enter(&mut code.image, at), code.start = at }
-        target.Windows => pe.enter(code, at)
-        target.Macos => code.start = at
-    }
+// Makes the file of it, of which `debug` is what tools read. Nothing comes behind it.
+pub close := (code: &mut machine.Code, debug: Option(object.Debug)) {
+    file.write(code, code.linked, debug)
 }
 
 // Pages have at most so many bytes on any system.
 largest := 64 * 1024
 // Nothing of a program stands below, so that no address of it is a small number.
-pub least := elf.base
+pub least := 0x400000
 // Where the addresses of the program end that are none of its globals. What it asks for at run time
 // stands behind.
 pub limit := (of: target.System) -> int {
-    of == target.Windows => pe.base + machine.free - least
+    of == target.Windows => file.windows + machine.free - least
     machine.free
 }
 // Whether a program with so many bytes in its file has room for them and for its globals.
 pub clears := (code: &machine.Code, size: int) -> bool {
     code.base + numbers.round_up(size, largest) <= code.limit()
-        and (code.layout != target.Windows or pe.begins(code) >= least)
+        and (code.layout != target.Windows or file.begins(code) >= least)
 }
 
 pub(machine) read := (from: &List(u8), at: int) -> int { binary.read(from, at) }
@@ -79,10 +48,6 @@ pub little := (out: &mut List(u8), value: int, count: int) {
         out.push!(u8.truncate(left))
         left = bits.shr(left, 8)
     }
-}
-// Each of these in so many bytes.
-pub(machine.executable) words := (out: &mut List(u8), size: int, all: List(int)) {
-    for one in all { little(out, one, size) }
 }
 pub patch := (out: &mut List(u8), at: int, value: int, count: int) {
     if count == 8 { binary.put(out, at, value), return }
@@ -168,7 +133,7 @@ pub apart := (
     mut labels := [code.numbers[label], code.numbers[stop]]
     for (_, new) in instead { labels.push!(code.numbers[new]) }
     _ = put(code, &labels, &skipped, True)
-    enter(code, label)
+    code.start = code.address(label)
     mut whole := True
     for (old, new) in instead {
         code.marks[old] = code.marks[new]
@@ -181,8 +146,7 @@ pub apart := (
     settle(code)
     if not clears(code, code.image.len()) { whole = False }
     // Nobody calls C while compiling, so the loader has nothing to do.
-    if code.system != target.Linux { close(code) }
-    if code.bare { code.image = elf.wrapped(code) }
+    if code.bare { code.image = file.wrapped(code) } else { file.write(code, False) }
     // As if nobody had been here.
     for number in &code.order { code.calls[number].back = 0 }
     code.calls.truncate!(calls)
@@ -223,9 +187,9 @@ put := (
         code.marks[table.label] = code.head + code.texts.len()
         for _ in 0..table.entries.len() * step.word { code.texts.push!(0) }
     }
-    aligned := { code.target.moves() => macho.page(code.target), code.machine.aligned }
+    aligned := file.aligned(code.target)
     while code.texts.len() % aligned != 0 { code.texts.push!(0) }
-    header(code)
+    for _ in 0..code.head { code.image.push!(0) }
     code.image.extend!(&code.texts)
     mut begun := skipped.copy()
     for i in firsts { function(code, i, &mut begun, keeps) }
@@ -243,13 +207,7 @@ put := (
     for fix in &code.fixes { _ = asked.push!(fix.label) }
     if starter is Some(label) { _ = asked.push!(label) }
     code.imports = code.imports.filter((one) { asked.has(&one.label) })
-    code.system is {
-        target.Windows => pe.imports(code)
-        // A word at the end of the memory for each, which whoever loads the program fills.
-        target.Linux | target.Macos => {
-            for one in code.imports.copy() { code.marks[one.label] = code.room!(1) - code.base }
-        }
-    }
+    file.import(code)
     for one in code.passes {
         code.marks[one.label] = code.image.len()
         code.cpu.pass_on(&mut code.image, one.offset)
@@ -280,18 +238,11 @@ starts := (f: &step.Function) -> bool {
     }
     False
 }
-// The last address of what is loaded is known when nothing more comes.
 pub settle := (code: &mut machine.Code) {
     for fix in code.fixes {
         code.cpu.mend(&mut code.image, code.base, fix, code.marks[fix.label])
     }
     code.fixes = []
-    if code.bare { return }
-    code.system is {
-        target.Linux => elf.settle(&mut code.image)
-        target.Windows => pe.settle(code)
-        target.Macos => ()
-    }
 }
 // Writes a function behind all that it calls.
 function := (code: &mut machine.Code, i: int, begun: &mut List(bool), keeps: bool) {
@@ -311,7 +262,7 @@ function := (code: &mut machine.Code, i: int, begun: &mut List(bool), keeps: boo
     made.body.ready!()
     code.cpu.idle(&mut code.image, body.filling(code.image.len(), made.body.aligned))
     code.marks[label] = code.image.len()
-    if code.functions[i].first { enter(code, label) }
+    if code.functions[i].first { code.start = code.address(label) }
     made.body.write!(code)
     if keeps { code.made[i] = Some(made) }
 }

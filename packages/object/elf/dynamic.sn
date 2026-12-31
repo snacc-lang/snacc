@@ -1,0 +1,130 @@
+use bytes
+use elf
+use errors.Error
+use imports
+use program
+use std.lists
+use std.numbers
+
+// What the loader of Linux reads in a program with imports: which libraries it brings, and which
+// functions it looks up in them. All of it stands at the end of the file.
+
+word := 8
+symbol := 24
+move := 24
+
+// Gives the entries that go in front of those of the segments. The segment that all of it stands in
+// has grown by then.
+pub write := (of: &mut program.Program) -> Result(List(elf.Entry), Error) {
+    i := last(of)
+    shift := of.segments[i].address - of.segments[i].offset
+    place := (kind: elf.Kind, at: int, size: int) -> elf.Entry {
+        elf.Entry(kind, 4, program.Segment(.Read, shift + at, size, at, size, word))
+    }
+    mut out: List(elf.Entry) = []
+    if of.loader.copy() is Some(path) {
+        mut name: List(u8) = []
+        bytes.terminated(&mut name, &path)
+        out.push!(place(elf.Kind.Loader, put(&mut of.bytes, &name), name.len()))
+        table := linked(of, shift)
+        out.push!(place(elf.Dynamic, put(&mut of.bytes, &table), table.len()))
+    }
+    if of.local > 0 {
+        out.push!(elf.Entry(elf.Local, 4, program.Segment(.Read, 0, of.local, align = word)))
+    }
+    // The table itself comes last, with an entry of its own and one for the stack.
+    bytes.align(&mut of.bytes, word)
+    at := of.bytes.len()
+    size := (out.len() + of.segments.len() + 2) * elf.row
+    out.insert!(0, place(elf.Table, at, size))
+    of.segments[i].stored = at + size - of.segments[i].offset
+    of.segments[i].size = of.segments[i].stored
+    for one in &of.segments {
+        if one.address > of.segments[i].address
+                and one.address < numbers.round_up(of.segments[i].end(), one.align) {
+            return Err(Overlap(one.address))
+        }
+    }
+    Ok(out)
+}
+// The segment whose bytes come last in the file, or a new one when that has zeros behind them.
+last := (of: &mut program.Program) -> int {
+    mut out := 0
+    mut end := 0
+    mut highest := 0
+    for (i, one) in of.segments.enumerate() {
+        highest = numbers.max(highest, one.end())
+        if one.stored > 0 and one.offset + one.stored > end {
+            out = i
+            end = one.offset + one.stored
+        }
+    }
+    of.segments[out].size == of.segments[out].stored => out
+    unit := program.page(of.cpu, of.system)
+    bytes.align(&mut of.bytes, unit)
+    of.segments.push!(program.Segment(
+        .Read
+        numbers.round_up(highest, unit)
+        0
+        of.bytes.len()
+        0
+        unit
+    ))
+    of.segments.len() - 1
+}
+// Gives the table that leads to all others. An address is `shift` more than the place in the file.
+linked := (of: &mut program.Program, shift: int) -> List(u8) {
+    // The names, one behind the other. A number says where one begins.
+    mut names: List(u8) = [0]
+    mut table: List(u8) = []
+    // DT_NEEDED.
+    for library in &imports.libraries(&of.imports) {
+        bytes.words(&mut table, 8, [1, names.len()])
+        bytes.terminated(&mut names, library)
+    }
+    // The first symbol says nothing.
+    mut symbols: List(u8) = List.repeat(0, symbol)
+    mut moves: List(u8) = []
+    for (i, one) in of.imports.enumerate() {
+        // An undefined function that everybody sees.
+        bytes.words(&mut symbols, 4, [names.len(), 0x12])
+        bytes.words(&mut symbols, 8, [0, 0])
+        bytes.terminated(&mut names, &one.name)
+        // R_X86_64_GLOB_DAT and R_AARCH64_GLOB_DAT make the word the address of the function.
+        bytes.words(&mut moves, 8, [one.address])
+        bytes.words(&mut moves, 4, [of.cpu is { X86 => 6, Arm => 1025 }, i + 1])
+        bytes.words(&mut moves, 8, [0])
+    }
+    // Nobody finds a function in here: one list, which is empty.
+    mut found: List(u8) = []
+    bytes.words(&mut found, 4, [1, of.imports.len() + 1, 0])
+    bytes.zeros(&mut found, (of.imports.len() + 1) * 4)
+
+    names_at := put(&mut of.bytes, &names)
+    symbols_at := put(&mut of.bytes, &symbols)
+    found_at := put(&mut of.bytes, &found)
+    moves_at := put(&mut of.bytes, &moves)
+    for (tag, value) in [
+        // DT_HASH, DT_STRTAB, DT_SYMTAB, DT_STRSZ, DT_SYMENT.
+        (4, shift + found_at)
+        (5, shift + names_at)
+        (6, shift + symbols_at)
+        (10, names.len())
+        (11, symbol)
+        // DT_RELA, DT_RELASZ, DT_RELAENT and DT_NULL.
+        (7, shift + moves_at)
+        (8, moves.len())
+        (9, move)
+        (0, 0)
+    ] {
+        bytes.words(&mut table, 8, [tag, value])
+    }
+    table
+}
+// Where in the file it stands.
+put := (out: &mut List(u8), content: &List(u8)) -> int {
+    bytes.align(out, word)
+    at := out.len()
+    out.extend!(content)
+    at
+}

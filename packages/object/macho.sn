@@ -1,0 +1,210 @@
+use bytes
+use checks
+use errors.Error
+use imports
+use macho.linking
+use macho.signature
+use program
+use std.crypto.sha2
+use std.lists
+use std.numbers
+
+// The file of a program for macOS, as `mach-o/loader.h` writes it down. On x86-64 it stands at
+// fixed addresses. On ARM the system moves it, and wants a signature.
+
+// Room behind the commands lets `codesign` add its own. On ARM what follows begins on a page.
+pub head := (cpu: program.Cpu) -> int { cpu is { X86 => 2048, Arm => 16 * 1024 } }
+// Every program has this library.
+library := "/usr/lib/libSystem.B.dylib"
+linker := "/usr/lib/dyld"
+// 11.0, in the bytes of a version.
+oldest := 0xB0000
+// What it takes to name `codesign` as well.
+spare := 32
+
+// A segment as the file has it. The bytes of its section begin `inner` bytes in.
+Command := (
+    name: str
+    of: program.Segment
+    flags: int = 0
+    section: Option(str) = None
+    inner: int = 0
+    kind: int = 0
+) {
+    // LC_SEGMENT_64.
+    write := (&self, out: &mut List(u8)) {
+        one := &self.of
+        // Those of the system have no section.
+        count := { self.section is Some(_) => 1, 0 }
+        // What only `dyld` writes says so by a flag.
+        may := one.rights is {
+            Execute => 5
+            Write => 3
+            Read => { count == 0 => { one.stored > 0 => 1, 0 }, 3 }
+        }
+        bytes.words(out, 4, [25, 72 + count * 80])
+        bytes.padded(out, &self.name, 16)
+        bytes.words(out, 8, [one.address, one.size, one.offset, one.stored])
+        bytes.words(out, 4, [may, may, count, self.flags])
+        Some(section) := &self.section else => return
+        bytes.padded(out, section, 16)
+        bytes.padded(out, &self.name, 16)
+        // One without bytes is room, S_ZEROFILL.
+        (size, kind) := { one.stored == 0 => (one.size, 1), (one.stored - self.inner, self.kind) }
+        bytes.words(out, 8, [one.address + self.inner, size])
+        bytes.words(out, 4, [
+            { one.stored == 0 => 0, one.offset + self.inner }
+            0
+            0
+            0
+            kind
+            0
+            0
+            0
+        ])
+    }
+}
+// Instructions and nothing else, as far as tools want to know.
+instructions := 0x8000_0400
+
+// The whole file, signed.
+pub write := (of: program.Program) -> Result(List(u8), Error) {
+    mut whole := of
+    arm := whole.cpu == program.Arm
+    unit := program.page(whole.cpu, whole.system)
+    (all, highest) := commands(&whole, unit)?
+    header := &all[1].of
+    Some(start) := checks.offset(&whole.segments, whole.start, 1) else =>
+        return Err(Address(whole.start))
+    libraries := brought(&whole.imports)
+
+    bytes.align(&mut whole.bytes, unit)
+    out := &mut whole.bytes
+    begin := out.len()
+    if arm { linking.moved(out, &whole.segments, &whole.moves)? }
+    bound := out.len()
+    linking.bound(out, &whole.segments, &whole.imports, &libraries)
+    symbols := out.len()
+    strings := linking.symbols(out, &whole.imports, &libraries)
+    end := out.len()
+    if arm { bytes.align(out, 16) }
+    signed := out.len()
+    sign := { arm => signature.len(signed, &whole.name), 0 }
+    size := signed - begin + sign
+
+    mut list: List(u8) = []
+    for one in &all { one.write(&mut list) }
+    Command(
+        "__LINKEDIT"
+        program.Segment(.Read, highest, numbers.round_up(size, unit), begin, size)
+    ).write(&mut list)
+    // LC_DYLD_INFO_ONLY: what moves, and what comes from others.
+    bytes.words(&mut list, 4, [
+        0x8000_0022
+        48
+        { arm => begin, 0 }
+        bound - begin
+        bound
+        symbols - bound
+        0
+        0
+        0
+        0
+        0
+        0
+    ])
+    // LC_SYMTAB, and LC_DYSYMTAB: no local ones and none for others, so all are asked for.
+    count := whole.imports.len()
+    bytes.words(&mut list, 4, [
+        2, 24, symbols, count, strings, end - strings, 11, 80, 0, 0, 0, 0, 0, count
+    ])
+    bytes.zeros(&mut list, 48)
+    // LC_MAIN.
+    bytes.words(&mut list, 4, [0x8000_0028, 24])
+    bytes.words(&mut list, 8, [start, 0])
+    // LC_UUID.
+    bytes.words(&mut list, 4, [27, 24])
+    named := 32 + list.len()
+    bytes.zeros(&mut list, 16)
+    // LC_BUILD_VERSION: macOS, and no tools. LC_LOAD_DYLINKER.
+    bytes.words(&mut list, 4, [50, 24, 1, oldest, oldest, 0, 14, 32, 12])
+    bytes.padded(&mut list, &linker, 20)
+    for name in &libraries {
+        // LC_LOAD_DYLIB: no time, and any version. A multiple of eight, with a zero at the end.
+        room := name.len() / 8 * 8 + 8
+        bytes.words(&mut list, 4, [12, 24 + room, 24, 2, 0x1_0000, 0x1_0000])
+        bytes.padded(&mut list, name, room)
+    }
+    // LC_CODE_SIGNATURE.
+    if arm { bytes.words(&mut list, 4, [29, 16, signed, sign]) }
+
+    mut top: List(u8) = []
+    // The processor, a program, and its flags: without undefined symbols, for `dyld`, each symbol
+    // is looked for in its own library, and that the system may move it.
+    (cpu, kind, flags) := { arm => (0x0100_000C, 0, 0x20_0085), (0x0100_0007, 3, 0x85) }
+    count_all := all.len() + 1 + libraries.len() + { arm => 8, 7 }
+    bytes.words(&mut top, 4, [0xFEED_FACF, cpu, kind, 2, count_all, list.len(), flags, 0])
+    top.extend!(&list)
+    // The section of the header begins behind it.
+    room := head(whole.cpu)
+    top.len() + spare > room => Err(Head(top.len() + spare))
+    bytes.put(out, 0, &top)
+    // The same program has the same name.
+    bytes.put(out, named, &sha2.sha256(out).bytes().slice(0, 16))
+    if arm { signature.sign(out, header.size, &whole.name) }
+    Ok(replace(&mut whole.bytes, []))
+}
+
+// The segments of the file up to the last one of the program, the one with the headers second, and
+// the address where the next one can begin.
+commands := (of: &program.Program, unit: int) -> Result((List(Command), int), Error) {
+    mut front := of.bytes.len()
+    for one in &of.segments {
+        if one.address % unit != 0 or one.offset % unit != 0 { return Err(Align(one.address)) }
+        if one.stored > 0 { front = numbers.min(front, one.offset) }
+    }
+    // Where no segment has the headers, they get one in front of all.
+    first := of.segments[0].address - front
+    // On ARM the first 4 GB are nobody's.
+    lowest := of.cpu is { X86 => unit, Arm => 0x1_0000_0000 }
+    first < lowest => Err(Address(of.segments[0].address))
+    // The first one that has them is the code, with some behind them.
+    lead := &of.segments[0]
+    front == 0
+        and (lead.offset > 0 or lead.stored < head(of.cpu) or lead.rights != program.Execute) =>
+            Err(Address(lead.address))
+    mut out := [Command("__PAGEZERO", program.Segment(.Read, 0, first))]
+    if front > 0 {
+        // An empty section, since tools count only segments that have one.
+        whole := program.Segment(.Execute, first, front, 0, front)
+        out.push!(Command("__TEXT", whole, section = Some("__header"), inner = front))
+    }
+    mut highest := 0
+    for part in &of.segments {
+        highest = numbers.round_up(part.end(), unit)
+        mut one := part.copy()
+        one.size = highest - one.address
+        out.push!(one.rights is {
+            Execute => {
+                it := (name: str, inner: int) -> Command {
+                    Command(name, one.copy(), 0, Some("__text"), inner, instructions)
+                }
+                {
+                    one.offset == 0 and one.stored > 0 => it("__TEXT", head(of.cpu))
+                    it("__TEXT_EXEC", 0)
+                }
+            }
+            // SG_READ_ONLY: only `dyld` writes there.
+            Read => Command("__DATA_CONST", one.copy(), 0x10, Some("__const"))
+            Write =>
+                Command("__DATA", one.copy(), 0, Some({ one.stored == 0 => "__bss", "__data" }))
+        })
+    }
+    Ok((out, highest))
+}
+// What `dyld` brings, that of the system first.
+brought := (all: &List(imports.Import)) -> List(str) {
+    mut out := [library]
+    for one in imports.libraries(all) { if one != library { out.push!(one) } }
+    out
+}

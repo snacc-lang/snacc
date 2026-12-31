@@ -1,0 +1,190 @@
+pub(machine)
+
+use interpreter.interpreter
+use interpreter.memory
+use ir.step
+use machine.executable.image
+use machine.machine
+use machine.target
+use object
+use std.lists
+use std.numbers
+use std.sort
+
+// Where the parts of a program stand, in memory and in its file, which `object` then writes.
+
+kind_of := (cpu: target.Cpu) -> object.Cpu { cpu is { X86 => object.X86, Arm => object.Arm } }
+format := (of: target.System) -> object.System {
+    of is { Linux => object.Linux, Windows => object.Windows, Macos => object.Macos }
+}
+// The least that an image of Windows can be moved by, so the headers have it for themselves.
+section := 0x1_0000
+first := machine.free + section
+// The address of the first byte of a file for Windows. All that is taken from it is one section,
+// which begins behind the headers.
+pub windows := first - object.head(object.X86, object.Windows)
+// How far behind its address in here a program for macOS on ARM stands: the system leaves the
+// first 4 GB to nobody.
+slide := 0x1_0000_0000 - image.least
+
+// The address of the first byte of the file, and the size of its headers.
+pub layout := (of: target.Target) -> (int, int) {
+    room := object.head(kind_of(of.cpu()), format(of.system()))
+    ({ of.system() == target.Windows => windows, image.least }, room)
+}
+// What the strings of a program stand on a multiple of.
+pub aligned := (of: target.Target) -> int {
+    // The system lists what it may write there, so they have a segment of their own.
+    of.moves() => object.page(kind_of(of.cpu()), format(of.system()))
+    of.described().aligned
+}
+// Where the image of a program for Windows begins: the headers, and then the globals, which end
+// with the block.
+pub begins := (code: &machine.Code) -> int {
+    (at, _) := code.globals()
+    at / section * section - section
+}
+// Gives each function that is asked for a word, which whoever loads the program fills.
+pub import := (code: &mut machine.Code) {
+    mut all := code.imports.map((one) { object.Import(one.library.copy(), one.name.copy()) })
+    size := object.place(&mut all, format(code.system), 0)
+    from := {
+        code.system == target.Windows => {
+            while code.image.len() % step.word != 0 { code.image.push!(0) }
+            at := code.image.len()
+            for _ in 0..size { code.image.push!(0) }
+            at
+        }
+        code.room!(all.len()) - code.base
+    }
+    for (one, placed) in code.imports.zip(&all) { code.marks[one.label] = from + placed.address }
+}
+
+// Makes the file of what is in the image. With `linked` the loader brings C libraries.
+pub write := (code: &mut machine.Code, linked: bool, debug: Option(object.Debug) = None) {
+    shift := { code.target.moves() => slide, 0 }
+    moves := { code.target.moves() => moved(code), [] }
+    segments := segments(code, shift)
+    loader := { linked and code.system == target.Linux => Some(code.target.loader()), None }
+    imports := {
+        code.system == target.Linux and not linked => []
+        code.imports.map((one) {
+            object.Import(one.library.copy(), one.name.copy(), code.address(one.label) + shift)
+        })
+    }
+    code.image = written(object.Program(
+        kind_of(code.cpu)
+        format(code.system)
+        replace(&mut code.image, [])
+        segments
+        code.start + shift
+        imports
+        loader
+        // Where the address of the block of a thread stands.
+        { loader == None => 0, step.word }
+        code.stack
+        moves
+        "snacc"
+        debug
+    ))
+    // The first table of a linked program, which nobody reads, never counted the words of imports.
+    if linked and code.system == target.Linux {
+        image.patch(&mut code.image, 160, code.space - code.imports.len() * step.word, step.word)
+    }
+}
+written := (of: object.Program) -> List(u8) {
+    of.write() is { Ok(bytes) => bytes, Err(why) => panic("no file for this program: {why}") }
+}
+segments := (code: &mut machine.Code, shift: int) -> List(object.Segment) {
+    size := code.image.len()
+    (globals, space) := code.globals()
+    code.system is {
+        // All of the file, and room without content.
+        Linux => [
+            object.Segment(.Execute, code.base, size, 0, size)
+            object.Segment(.Write, globals, space)
+        ]
+        // The two have to touch, and Windows takes memory for whatever would stand between them.
+        // It gives nothing behind the size of the globals, and a short string is read together with
+        // the bytes in front of it, so they reach up to the content.
+        Windows => {
+            from := begins(code) + section
+            room := size - code.head
+            [
+                object.Segment(.Write, from, first - from, align = section)
+                object.Segment(.Execute, first, room, code.head, room, section)
+            ]
+        }
+        Macos => {
+            unit := object.page(kind_of(code.cpu), object.Macos)
+            end := numbers.round_up(size, unit)
+            room := numbers.round_up(space, unit)
+            while code.image.len() < end + room { code.image.push!(0) }
+            (texts, entry) := (code.head, code.entry())
+            mut out: List(object.Segment) = []
+            part := (rights: object.Rights, from: int, to: int) -> object.Segment {
+                object.Segment(rights, code.base + shift + from, to - from, from, to - from)
+            }
+            if code.target.moves() {
+                if entry > texts { out.push!(part(.Read, texts, entry)) }
+                out.push!(part(.Execute, entry, end))
+            } else {
+                out.push!(part(.Execute, 0, end))
+            }
+            out.push!(object.Segment(.Write, globals + shift, room, end, room))
+            out
+        }
+    }
+}
+// Makes the words that are addresses those that the system would give them if it moved nothing, and
+// gives where they stand.
+moved := (code: &mut machine.Code) -> List(int) {
+    mut all := code.places.items().copy()
+    for one in &code.pointers { all.push!(one.at) }
+    for table in &code.tables {
+        for i in 0..table.entries.len() { all.push!(code.address(table.label) + i * step.word) }
+    }
+    all.sort!()
+    mut out: List(int) = []
+    mut next := 0
+    for at in all {
+        if at < next { continue }
+        word := image.read(&code.image, at - code.base)
+        if word == 0 { continue }
+        image.patch(&mut code.image, at - code.base, word + slide, step.word)
+        out.push!(at + slide)
+        next = at + step.word
+    }
+    out
+}
+
+// The largest page that a Linux has.
+widest := 64 * 1024
+// A file that the compiler runs for an image which has the addresses of any system, also one that
+// does not begin a page. Its globals say which machine that is, and it begins on a stack below
+// `memory.stack`.
+pub wrapped := (code: &machine.Code) -> List(u8) {
+    (globals, space) := code.globals()
+    lowest := globals / widest * widest
+    // Up to the word that says the machine, the globals come from the file.
+    said := machine.runner + step.word - lowest
+    from := numbers.round_up(widest + said, widest) + code.base % widest
+    size := code.image.len()
+    mut bytes: List(u8) = List.repeat(0, widest + said - step.word)
+    image.little(&mut bytes, code.machine.number, step.word)
+    while bytes.len() < from { bytes.push!(0) }
+    bytes.extend!(&code.image)
+    // As deep as the evaluator goes: what would go deeper crashes, and the evaluator says why.
+    deep := interpreter.most_stack
+    written(object.Program(
+        kind_of(code.cpu)
+        object.Linux
+        bytes
+        [
+            object.Segment(.Execute, code.base, size, from, size, widest)
+            object.Segment(.Write, lowest, globals + space - lowest, widest, said, widest)
+            object.Segment(.Write, memory.stack - deep, deep, align = widest)
+        ]
+        code.start
+    ))
+}

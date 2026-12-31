@@ -1,0 +1,117 @@
+use bytes
+use errors.Error
+use pe.table
+use program
+use std.lists
+use std.numbers
+
+// The file of a program for Windows, as Microsoft writes it down in "PE Format". It cannot be
+// moved, runs on a console, and wants Windows 8.
+
+dos := 64
+optional := 240
+optional_at := dos + 24
+row := 40
+// The file and what each section has of it are a multiple of this.
+unit := 512
+// What the address of an image is a multiple of.
+grain := 64 * 1024
+// How far an address of an image is from its begin at most.
+reach := 0x7FFF_FFFF
+
+// The bytes in front of the first segment.
+pub head := (segments: int) -> int {
+    numbers.round_up(optional_at + optional + segments * row, unit)
+}
+raw := (one: &program.Segment) -> int { numbers.round_up(one.stored, unit) }
+is_room := (one: &program.Segment) -> bool { one.stored == 0 }
+
+// The whole file.
+pub write := (of: program.Program) -> Result(List(u8), Error) {
+    mut whole := of
+    all := &whole.segments
+    page := all.map((one) { one.align }).fold(0, (a, b) { numbers.max(a, b) })
+    headers := head(all.len())
+    // The headers stand in memory too, in front of the first section.
+    front := numbers.round_up(headers, page)
+    base := all[0].address - front
+    base < 0 or base % grain != 0 => Err(Align(all[0].address))
+    mut end := all[0].address
+    for one in all {
+        if one.address % page != 0 or one.offset % unit != 0 { return Err(Align(one.address)) }
+        if one.address != end { return Err(Gap(one.address)) }
+        if one.stored > 0 and one.offset < headers { return Err(Head(headers)) }
+        end = numbers.round_up(one.end(), page)
+        if end - base > reach { return Err(Address(one.address)) }
+    }
+    asked := table.write(&mut whole.bytes, all, &whole.imports, base)?
+    // The code, what has bytes, and what is only room.
+    sum := (fits: (&program.Segment) -> bool, size: (&program.Segment) -> int) -> int {
+        all.filter(fits).map(size).sum()
+    }
+    code := (one: &program.Segment) -> bool { one.rights == program.Execute }
+    Some(first) := all.find(code) else => return Err(Address(whole.start))
+
+    mut out: List(u8) = []
+    bytes.words(&mut out, 2, [0x5A4D])
+    bytes.zeros(&mut out, dos - 4 - out.len())
+    bytes.words(&mut out, 4, [dos])
+    // PE, x86-64. The flags: cannot be moved, can be run, can use all addresses.
+    bytes.words(&mut out, 4, [0x4550])
+    bytes.words(&mut out, 2, [0x8664, all.len()])
+    bytes.words(&mut out, 4, [0, 0, 0])
+    bytes.words(&mut out, 2, [optional, 0x23])
+    // PE32+.
+    bytes.words(&mut out, 4, [
+        0x20B
+        sum(code, raw)
+        sum((one) { not code(one) }, raw)
+        sum(is_room, (one) { one.size })
+        whole.start - base
+        all[first].address - base
+    ])
+    bytes.words(&mut out, 8, [base])
+    bytes.words(&mut out, 4, [page, unit])
+    bytes.words(&mut out, 2, [6, 2, 0, 0, 6, 2])
+    bytes.words(&mut out, 4, [0, end - base, headers, 0])
+    // A console, and no data that runs.
+    bytes.words(&mut out, 2, [3, 0x8100])
+    bytes.words(&mut out, 8, [whole.stack, 0x1_0000, 0x10_0000, 0x1000])
+    bytes.words(&mut out, 4, [0, 16])
+    // Of the sixteen directories two are used: the table of the libraries, and their words.
+    directories := out.len()
+    bytes.zeros(&mut out, 16 * 8)
+    if asked is Some(it) {
+        mut one: List(u8) = []
+        bytes.words(&mut one, 4, [it.table - base, it.rows])
+        bytes.put(&mut out, directories + 8, &one)
+        mut other: List(u8) = []
+        bytes.words(&mut other, 4, [it.words - base, it.table - it.words])
+        bytes.put(&mut out, directories + 12 * 8, &other)
+    }
+    for one in all {
+        (name, flags) := titled(one)
+        bytes.padded(&mut out, &name, 8)
+        bytes.words(&mut out, 4, [
+            one.size
+            one.address - base
+            raw(one)
+            { is_room(one) => 0, one.offset }
+            0
+            0
+            0
+            flags
+        ])
+    }
+    bytes.put(&mut whole.bytes, 0, &out)
+    bytes.align(&mut whole.bytes, unit)
+    Ok(replace(&mut whole.bytes, []))
+}
+// What a section is called, and what is in it and may be done there.
+titled := (one: &program.Segment) -> (str, int) {
+    one.rights is {
+        Execute => (".text", 0x6000_0020)
+        Read => (".rdata", 0x4000_0040)
+        Write => { is_room(one) => (".bss", 0xC000_0080), (".data", 0xC000_0040) }
+    }
+}
