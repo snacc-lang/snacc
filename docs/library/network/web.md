@@ -11,8 +11,8 @@ answer := (request: &http.ServerRequest, router: &http.Router) -> http.Response 
 routes := () -> http.Router {
     http.Router.new([
         http.Route(http.Get, "/", (_request, _params) { http.Response.plain("hello") })
-        http.Route(http.Get, "/users/:id", (_request, params) { http.Response.plain(&params.get("id")) })
-        http.Route(http.Get, "/files/*path", (_request, params) { http.Response.plain(&params.get("path")) })
+        http.Route(http.Get, "/users/:id", (_request, params) { http.Response.plain(&params.get("id").or("")) })
+        http.Route(http.Get, "/files/*path", (_request, params) { http.Response.plain(&params.get("path").or("")) })
     ])
 }
 ```
@@ -22,14 +22,14 @@ routes := () -> http.Router {
 | `http.Router.new(routes)` | a router. It panics for a path it cannot read, or two routes that mean the same |
 | `router.answer(&request)` | the handler's answer. 404 without a matching path, 405 with `allow` for another method |
 | `router.find(&request)` | the same, with `None` instead of 404 |
-| `params.get(name)` | the value in place of a name, unescaped. It panics when the route has no such name |
+| `params.get(name)` | `Option(str)`, the value in place of a name, unescaped. `None` when the route has no such name |
 
 - `:id` matches one non-empty part between slashes. `*path` at the end matches all that is left. `/files/*path` matches `/files/` with an empty value, but not `/files`.
 - **A word wins over a `:name`, and that over a `*name`, from left to right.** The order of the list does not matter.
 - `/a` and `/a/` are different paths. A GET route answers HEAD too, unless the path has its own HEAD route.
 - A path with `.` or `..` has no route, and `*path` does not match a part with an escaped slash.
 - **Open a path value below a `Dir`**, as with `sys.fs.dir("public")?.read(&path)`. A link, or on Windows a `\` or a drive, could leave a path you build yourself.
-- `http.ServerRequest.of(http.Request(..))` makes a request without a network, to test a handler.
+- `http.ServerRequest.from(http.Request(..))` makes a request without a network, to test a handler.
 
 ## Forms
 
@@ -49,7 +49,7 @@ use std.fs
 use std.http
 
 keep := (request: &http.ServerRequest, to: &fs.File) -> Result((), http.FormError) {
-    mut parts := http.Parts.of(request)?
+    mut parts := http.Parts.from(request)?
     while parts.next!()? is Some(part) {
         if part.file is None { continue }
         while {
@@ -64,7 +64,7 @@ keep := (request: &http.ServerRequest, to: &fs.File) -> Result((), http.FormErro
 
 | Function | Returns |
 |---|---|
-| `http.Parts.of(&request, most = 1000)` | `Result(Parts, FormError)`. More than `most` parts are an error |
+| `http.Parts.from(&request, most = 1000)` | `Result(Parts, FormError)`. More than `most` parts are an error |
 | `parts.next!()` | `Result(Option(Part), FormError)` with `name`, `file` and `headers`, `None` at the end |
 | `parts.read!(most)`, `parts.body!(most)` | a piece of this part, empty at its end; all that is left of it |
 | `http.multipart(url, sections, &random)` | `Option(Request)` that sends each `http.Section(name, body, file, kind)`. With a `file` name it is a file |
@@ -86,7 +86,7 @@ keep := (request: &http.ServerRequest, to: &fs.File) -> Result((), http.FormErro
 | `age` | how long the browser keeps it, in nanoseconds, rounded up to seconds. Unset, until the browser closes |
 | `path`, `domain` | where it is sent. By default `/` and only this host |
 | `is_secure` | only sent over TLS, `True` by default. Browsers make an exception for `localhost` |
-| `is_hidden` | hidden from scripts (`HttpOnly`), `True` by default |
+| `is_http_only` | hidden from scripts (`HttpOnly`), `True` by default |
 | `site` | which requests from other sites carry it: `http.Strict` none, `http.Lax` links that lead here, `http.Any` all |
 
 A value takes letters, digits and signs, but no blank, `"`, `,`, `;` or `\\`. A name starting with `__Host-` is refused unless it is for this host only. **Whoever has the browser can read and change a cookie**, so store a random number in it, not a name.

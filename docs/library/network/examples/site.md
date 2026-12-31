@@ -11,8 +11,8 @@ use std.strings
 use std.testing
 
 asked := (url: &str, name: &str, value: &str) -> http.ServerRequest {
-    given := http.Headers.of(&[(name.copy(), value.copy())]).expect("headers")
-    http.ServerRequest.of(http.Request(http.Get, "https://a{url}", given)).ok().expect("a request")
+    given := http.Headers.from(&[(name.copy(), value.copy())]).expect("headers")
+    http.ServerRequest.from(http.Request(http.Get, "https://a{url}", given)).ok().expect("a request")
 }
 body := (response: &http.Response) -> int {
     response.body is { http.Bytes(bytes) => bytes.len(), _ => -1 }
@@ -92,7 +92,7 @@ ask := (sys: &System, port: int, dir: &fs.Dir) -> Result(()) {
     timed := plain.timed(http.Timeouts(connect = 5 * time.second))
     client := timed.keeping(&jar)
     base := "http://127.0.0.1:{port}"
-    ticks := client.retried(&http.Request(http.Get, "{base}/ticks"), http.Retry(attempts = 2))?
+    ticks := client.send(&http.Request(http.Get, "{base}/ticks"), retry = Some(http.Retry(attempts = 2)))?
     sys.stdout.print(str.from(&ticks.body(100)?).replace("\n", " ").trim())
     saved := client.get("{base}/a.txt")?.download(dir, "copy")?
     into := dir.open("again", fs.Write)?

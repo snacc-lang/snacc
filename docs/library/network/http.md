@@ -124,7 +124,7 @@ A body is `http.Bytes(bytes)`, or `http.Body.from(reader, len = ..)`, which is r
 
 ## Headers
 
-`http.Headers.of(&[("accept", "text/html")])` makes headers, and `Headers.new()` none. `of` returns `None` when a name is no token or a value could end its line.
+`http.Headers.from(&[("accept", "text/html")])` makes headers, and `Headers.new()` none. `of` returns `None` when a name is no token or a value could end its line.
 
 | On `Headers` | |
 |---|---|

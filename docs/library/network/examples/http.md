@@ -38,7 +38,7 @@ ask := (sys: &System, port: int) -> Result(str) {
     base := "http://127.0.0.1:{port}"
     page := client.get("{base}/old")?
     mut out := "{page.status} {page.url.path()} {str.from(&page.body(1000)?)}"
-    headers := http.Headers.of(&[("accept", "application/json")]).expect("headers")
+    headers := http.Headers.from(&[("accept", "application/json")]).expect("headers")
     for body in [http.Bytes("abc".bytes()), http.Body.from(testing.input("x".repeat(2000)))] {
         got := client.send(&http.Request(http.Post, "{base}/count", headers.copy(), body))?
         out = "{out}\n{got.status} {str.from(&got.body(1000)?)}"
@@ -81,7 +81,7 @@ test "headers" {
     not all.push!("x-two", "a\r\nx-three: b")
     all.remove!("accept")
     not all.has("accept") and all.pairs() == [("x-one", "3")]
-    http.Headers.of(&[("a name", "")]) is None
+    http.Headers.from(&[("a name", "")]) is None
     _ = all.set!("authorization", "Bearer 1234")
     all.str() == "x-one: 3\nauthorization: (hidden)"
 }

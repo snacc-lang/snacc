@@ -18,7 +18,7 @@ site := () -> http.Router {
             }
         })
         http.Route(http.Post, "/photos/:year", (request, params) {
-            http.Response.plain("{params.get("year")}: {names(request).or("no form")}")
+            http.Response.plain("{params.get("year").or("")}: {names(request).or("no form")}")
         })
     ])
 }
@@ -35,14 +35,14 @@ sign_in := (request: &http.ServerRequest) -> http.Response {
 }
 names := (request: &http.ServerRequest) -> Result(str, http.FormError) {
     mut out := ""
-    mut parts := http.Parts.of(request)?
+    mut parts := http.Parts.from(request)?
     while parts.next!()? is Some(part) {
         if part.file is Some(file) { out = "{out}{file} {parts.body!(1_000_000)?.len()};" }
     }
     Ok(out)
 }
 asked := (request: http.Request) -> http.Response {
-    site().answer(&http.ServerRequest.of(request).ok().expect("a request"))
+    site().answer(&http.ServerRequest.from(request).ok().expect("a request"))
 }
 said := (answer: &http.Response) -> str {
     { answer.body is http.Bytes(bytes) => str.from(&bytes), "" }
@@ -56,7 +56,7 @@ test "signing in" {
     asked(http.Request(http.Get, "{base}/")).status == 404
     done := asked(http.Request.form("{base}/in", &[("word", "open sesame")]))
     done.headers.get("set-cookie") == Some("__Host-id=a1b2; Path=/; Max-Age=86400; Secure; HttpOnly; SameSite=Lax")
-    headers := http.Headers.of(&[("cookie", "a=b; __Host-id=a1b2")]).expect("headers")
+    headers := http.Headers.from(&[("cookie", "a=b; __Host-id=a1b2")]).expect("headers")
     headers.cookies().len() == 2
     said(&asked(http.Request(http.Get, "{base}/me", headers))) == "a1b2"
 }

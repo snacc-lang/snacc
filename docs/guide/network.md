@@ -47,7 +47,7 @@ site := () -> http.Router {
     http.Router.new([
         http.Route(http.Get, "/", (_request, _params) { http.Response.html("<h1>Hello</h1>") })
         http.Route(http.Get, "/hello/:name", (_request, params) {
-            http.Response.plain("hello {params.get("name")}")
+            http.Response.plain("hello {params.get("name").or("")}")
         })
     ])
 }
@@ -70,12 +70,12 @@ use std.http
 site := () -> http.Router {
     http.Router.new([
         http.Route(http.Get, "/hello/:name", (_request, params) {
-            http.Response.plain("hello {params.get("name")}")
+            http.Response.plain("hello {params.get("name").or("")}")
         })
     ])
 }
 asked := (url: str) -> int {
-    request := http.ServerRequest.of(http.Request(http.Get, url)).ok().expect("a request")
+    request := http.ServerRequest.from(http.Request(http.Get, url)).ok().expect("a request")
     site().answer(&request).status
 }
 test "routes" {

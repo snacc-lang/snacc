@@ -81,7 +81,7 @@ Each of these returns a client like the one it is called on:
 | `timed(http.Timeouts(connect, head, body))` | a timeout for each part, 30 seconds where unset |
 | `via("http://name:password@host:3128")` | goes through a proxy. TLS goes through a tunnel (CONNECT), which the proxy cannot read |
 | `keeping(&jar)` | keeps cookies in an `http.Jar.new()` and sends them back, also along redirects |
-| `retried(&request, http.Retry(attempts = 3, wait = .., most = ..))` | sends again after a lost connection, 429, 502, 503 and 504, waiting twice as long each time, or as `retry-after` says. Only for what can be sent twice |
+| `send(&request, retry = Some(http.Retry(attempts = 3, wait = .., most = ..)))` | sends again after a lost connection, 429, 502, 503 and 504, waiting twice as long each time, or as `retry-after` says. Only for what can be sent twice |
 
 The jar follows RFC 6265bis: an answer without TLS changes no `Secure` cookie, `__Host-` and `__Secure-` rules hold, cookies last 400 days at most, 50 per domain and 3000 in all, of which those sent without TLS go first. **It has no public suffix list**: a `domain` of one label or an address only holds for that host, but others such as `co.uk` are accepted.
 
