@@ -1,0 +1,284 @@
+pub(form)
+
+use form
+use form.hoist
+use form.insert
+use form.rounds
+use form.sound
+use form.ways
+use form.widen
+use lanes
+use std.lists
+use step
+
+// An innermost loop that counts over items side by side first runs as one that takes 16 bytes a
+// round, and the loop as it was does what is left. A test in front sends all to the old one when
+// what the new one takes for granted does not hold.
+
+pub(form) vectorize := (f: &mut form.Form) {
+    if f.loops.len() == 0 { return }
+    mut outer := List.repeat(False, f.loops.len())
+    for one in &f.loops { if one.around >= 0 { outer[one.around] = True } }
+    home := hoist.homes(f)
+    mut uses := List.repeat(0, f.ops.len())
+    for b in &f.order {
+        for phi in &f.blocks[b].phis { f.count(phi, &mut uses) }
+        for v in f.blocks[b].from..f.blocks[b].to + 1 {
+            if f.ops[v].what != form.Phi { f.count(v, &mut uses) }
+        }
+    }
+    first := f.ops.len()
+    mut made: List((at: int, ops: List(int))) = []
+    mut phis: List(int) = []
+    for l in 0..outer.len() {
+        if outer[l] { continue }
+        Some(shape) := rounds.shape(f, &home, l) else => continue
+        (ops, links) := (f.ops.len(), f.links.len())
+        mut w := widen.Wide.new(f, &shape)
+        if w.build!(f, &home, &uses) is Some((carried, count))
+                and finish(&mut w, f, &carried, count) is Some(all) {
+            made.push!((at = f.blocks[shape.head].from, ops = all))
+            wire(&w, f)
+            phis.extend!(&w.phis)
+        } else {
+            f.ops.truncate!(ops)
+            f.links.truncate!(links)
+        }
+    }
+    if made.len() == 0 { return }
+    mut order: List(int) = []
+    order.reserve!(f.ops.len())
+    for v in 0..first {
+        for one in &made { if one.at == v { order.extend!(&one.ops) } }
+        if f.ops[v].what != form.Nothing { order.push!(v) }
+    }
+    order.extend!(&phis)
+    insert.placed(f, &order)
+}
+
+// The counts, the end of each block, and what the old loop begins with.
+finish := (
+    w: &mut widen.Wide
+    f: &mut form.Form
+    carried: &List(widen.Kept)
+    count: int
+) -> Option(List(int)) {
+    shape := w.shape.copy()
+    least := w.number!(f, count)
+    enough := w.in_guard!(f, form.AtLeast, shape.bound, least, 0, 0)
+    w.must!(f, enough)
+    // Items that a round stores must not be ones that it loads for another index.
+    if w.stored.len() > 0 {
+        if w.offset { return None }
+        for to in &w.stored.copy() {
+            for from in &w.bases.copy() {
+                if to == from { continue }
+                apart := w.in_guard!(f, form.Subtract, to, from, 0, 0)
+                moved := w.in_guard!(f, form.Item, apart, -1, 0, widen.wide - 1)
+                far := w.number!(f, widen.wide * 2 - 2)
+                above := w.in_guard!(f, form.Above, moved, far, 0, 0)
+                zero := w.number!(f, 0)
+                same := w.in_guard!(f, form.Same, apart, zero, 0, 0)
+                fine := w.in_guard!(f, form.Either, above, same, 0, 0)
+                w.must!(f, fine)
+            }
+        }
+    }
+    end := w.in_guard!(f, form.Item, shape.bound, -1, 0, -count)
+    ask := widen.Wide.add(f, form.AtMost, w.at, end, 0, 0)
+    next := w.in_body!(f, form.Item, w.at, -1, 0, count)
+    begin := w.number!(f, f.number(shape.begin)?)
+    w.give!(f, w.at, begin, next)
+    meet := w.phi!(f, 6, 0)
+    w.give!(f, meet, begin, w.at)
+    mut ends: List((int, int)) = [(shape.counter, meet)]
+    for widen.Kept(one, here, first) in carried {
+        after := {
+            one.by == form.AddChecked => {
+                // No round adds more than one to it, so it stays if the last one fits.
+                most := w.number!(f, int.max())
+                room := w.in_guard!(f, form.Subtract, most, shape.bound, 0, 0)
+                fits := w.in_guard!(f, form.AtMost, one.first, room, 0, 0)
+                w.must!(f, fits)
+                sum := counted(w, f, &one, here)?
+                w.give!(f, here, one.first, sum)
+                here
+            }
+            {
+                made := w.lane.get(&one.next)?
+                w.give!(f, here, first, made)
+                together(w, f, &one, here)?
+            }
+        }
+        there := w.phi!(f, 6, 0)
+        w.give!(f, there, one.first, after)
+        ends.push!((one.phi, there))
+    }
+    branch := widen.Wide.add(f, form.Branch, w.holds, w.ids[2], w.ids[1], 0)
+    w.blocks[widen.part.guard].push!(branch)
+    jumps := [(1, 6), (2, 3), (4, 3), (5, 6), (6, shape.head)]
+    for (from, to) in jumps {
+        jump := widen.Wide.add(f, form.Jump, 0, 0, 0, { from == 6 => to, w.ids[to] })
+        w.blocks[from].push!(jump)
+    }
+    turn := widen.Wide.add(f, form.Branch, ask, w.ids[4], w.ids[5], 0)
+    w.blocks[widen.part.top].push!(ask)
+    w.blocks[widen.part.top].push!(turn)
+    // The old loop goes on from here.
+    into := ways.place(f, shape.head, shape.entry)
+    for (phi, there) in &ends {
+        links := f.links.len()
+        for k in 0..2 { v := f.taken(phi, k), f.links.push!(v) }
+        f.links[links + into] = there
+        f.ops[phi].a = links
+    }
+    mut all: List(int) = []
+    for i in 0..7 { all.extend!(&w.blocks[i].copy()) }
+    Some(all)
+}
+// Where the comparison holds, a lane has every bit set. The lowest one of each, summed by the
+// product with a one in each lane, is how many there are.
+counted := (w: &mut widen.Wide, f: &mut form.Form, one: &rounds.Carry, here: int) -> Option(int) {
+    mut when := w.mask.get(&w.shape.asked)?
+    if one.turned { when = w.not!(f, when) }
+    ones := w.in_front!(f, form.Number, 0, 0, 0, lanes.ones(w.size))
+    low := w.in_body!(f, form.Low, when, 0, step.word, 0)
+    high := w.in_body!(f, form.Upper, when, 0, step.word, 0)
+    first := w.in_body!(f, form.Both, low, ones, 0, 0)
+    second := w.in_body!(f, form.Both, high, ones, 0, 0)
+    both := w.in_body!(f, form.Item, first, second, 1, 0)
+    mut how := both
+    if w.size != step.word {
+        times := w.in_body!(f, form.Multiply, both, ones, 0, 0)
+        far := w.in_front!(f, form.Number, 0, 0, 0, 64 - w.size * 8)
+        how = w.in_body!(f, form.ShiftRight, times, far, 0, 0)
+    }
+    Some(w.in_body!(f, form.Item, here, how, 1, 0))
+}
+// The lanes, one after the other, with what was there before the loop.
+together := (w: &mut widen.Wide, f: &mut form.Form, one: &rounds.Carry, here: int) -> Option(int) {
+    low := w.in_out!(f, form.Low, here, 0, step.word, 0)
+    high := w.in_out!(f, form.Upper, here, 0, step.word, 0)
+    // A choice reads its lanes as the lanes of the loop were read.
+    kind := {
+        one.by != form.Branch => w.size
+        {
+            had := bits.and(w.bits.get(&one.next).or(0), w.bits.get(&one.phi).or(0))
+            bits.and(had, widen.signs) != 0 => -w.size
+            bits.and(had, widen.zeros) != 0 => w.size
+            return None
+        }
+    }
+    asked := { one.by == form.Branch => Some(f.ops[w.shape.asked].copy()), None }
+    mut out := one.first
+    for k in 0..widen.wide / w.size {
+        half := { k * w.size < step.word => low, high }
+        mut lane := half
+        if w.size < step.word {
+            far := w.in_out!(f, form.Number, 0, 0, 0, ((k * w.size) % step.word) * 8)
+            down := w.in_out!(f, form.ShiftRight, half, far, 0, 0)
+            lane = w.in_out!(f, form.Extend, down, 0, 0, kind)
+        }
+        out = {
+            asked is Some(ask) => {
+                a := { ask.a == one.phi => out, lane }
+                b := { ask.b == one.phi => out, lane }
+                when := w.in_out!(f, ask.what, a, b, 0, 0)
+                // The new value is taken where the comparison said so, or else where it did not.
+                (yes, no) := { one.turned => (out, lane), (lane, out) }
+                zero := w.in_out!(f, form.Number, 0, 0, 0, 0)
+                every := w.in_out!(f, form.Subtract, zero, when, 0, 0)
+                both := w.in_out!(f, form.Differ, yes, no, 0, 0)
+                some := w.in_out!(f, form.Both, both, every, 0, 0)
+                w.in_out!(f, form.Differ, no, some, 0, 0)
+            }
+            one.by == form.Item => w.in_out!(f, form.Item, out, lane, 1, 0)
+            w.in_out!(f, one.by, out, lane, 0, 0)
+        }
+    }
+    if one.bits != 0 { out = w.in_out!(f, form.Extend, out, 0, 0, one.bits) }
+    Some(out)
+}
+// The new blocks take their place in front of the old loop.
+wire := (w: &widen.Wide, f: &mut form.Form) {
+    shape := w.shape.copy()
+    around := f.loops[shape.loop].around
+    own := f.loops.len()
+    (guard, fail, front) := (w.ids[0], w.ids[1], w.ids[2])
+    (head, body, out, meet) := (w.ids[3], w.ids[4], w.ids[5], w.ids[6])
+    ways_of := [[shape.entry], [guard], [guard], [front, body], [head], [head], [fail, out]]
+    for i in 0..7 {
+        list := w.blocks[i].copy()
+        mut mine: List(int) = []
+        for phi in &w.phis { if f.ops[phi].n == w.ids[i] { mine.push!(phi) } }
+        loop := { i == 3 or i == 4 => own, around }
+        f.blocks.push!(
+            form.Block(list[0], list[list.len() - 1], ways_of[i].copy(), mine, loop)
+        )
+    }
+    f.loops.push!(
+        form.Loop(head, f.blocks[head].from, f.blocks[body].to, around)
+    )
+    ways.turn(f, shape.entry, shape.head, guard)
+    at := ways.place(f, shape.head, shape.entry)
+    f.blocks[shape.head].ways[at] = meet
+    mut order: List(int) = []
+    for b in &f.order {
+        if b == shape.head { for i in 0..7 { order.push!(w.ids[i]) } }
+        order.push!(b)
+    }
+    f.order = order
+}
+
+// A loop that goes over `n` given items of 4 bytes at the second given address, and adds them to
+// what it carries, or with `writes` stores what it loads one item further on in the third one.
+sample := (writes: bool, checked: bool) -> form.Form {
+    op := (what: form.What, a: int, b: int, c: int, n: int) -> form.Op { form.Op(what, a, b, c, n) }
+    ops := [
+        op(form.Start, 0, 0, 0, 0)
+        op(form.Given, 0, 0, 0, 0)
+        op(form.Given, 0, 0, 0, 1)
+        op(form.Given, 0, 0, 0, 2)
+        op(form.Number, 0, 0, 0, 0)
+        op(form.Jump, 0, 0, 0, 1)
+        op(form.Phi, 0, 2, 0, 1)
+        op(form.Phi, 2, 2, 0, 1)
+        op(form.Start, 0, 0, 0, 1)
+        op(form.Less, 6, 1, 0, 0)
+        op(form.Branch, 9, 2, 3, 0)
+        op(form.Start, 0, 0, 0, 2)
+        op(form.Item, 2, 6, 4, 0)
+        op(form.Load, 12, 0, 4, 0)
+        { checked => op(form.AddChecked, 7, 13, 0, 8), op(form.Item, 7, 13, 1, 0) }
+        op(form.Extend, 14, 0, 0, 4)
+        op(form.Item, 3, 6, 4, 0)
+        {
+            writes => op(form.Store, 16, 13, 4, 4)
+            op(form.Nothing, 0, 0, 0, 0)
+        }
+        op(form.Item, 6, -1, 0, 1)
+        op(form.Jump, 0, 0, 0, 1)
+        op(form.Start, 0, 0, 0, 3)
+        op(form.Leave, 4, 1, 0, 0)
+    ]
+    blocks := [
+        form.Block(0, 5, [], [], -1)
+        form.Block(8, 10, [0, 2], [6, 7], 0)
+        form.Block(11, 19, [1], [], 0)
+        form.Block(20, 21, [1], [], -1)
+    ]
+    links := [4, 18, 4, { checked => 14, 15 }, 7]
+    form.Form(ops, links, blocks, [0, 1, 2, 3], [form.Loop(1, 8, 19, -1)], [], 0, 3, [])
+}
+// How many times the form loads 16 bytes, after that.
+loaded := (writes: bool, checked: bool) -> int {
+    mut f := sample(writes, checked)
+    vectorize(&mut f)
+    if sound.wrong(&f) is Some(what) { panic("{what}\n{f}") }
+    f.ops.count((op) { op.what == form.LoadLanes })
+}
+test "a sum of items that wraps is taken 16 bytes a round" { loaded(False, False) == 1 }
+test "but not one that stops when it overflows, or a store one item further on" {
+    loaded(False, True) == 0
+    loaded(True, False) == 0
+}

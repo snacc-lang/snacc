@@ -3,6 +3,7 @@
 ## 0.1.0-alpha.1, not released yet
 The first version.
 
+- `repeat` of a short string is twice as fast on x86_64, and sorting records faster. `snacc run bench` times the programs against Rust too: [why](decisions/rust.md).
 - A WebSocket server panicked on a huge length, and QUIC let answers pile up without end. Both close the connection now. No text shows the bytes of a secret.
 - Every program with `cli.args` completes in Bash, Zsh, fish and Nushell with `COMPLETE=SHELL`. `std.cli` also has `Delimiter`, `Requires`, `cli.Size`, and help that fits a narrow terminal: [cli](spec/cli.md). `snacc test` names the files that no `use` leads to. A line of an error that is wider than the terminal is cut around its marks.
 - `==`, `hash`, `<` and `str` of a type that others see need `pub`: [modules](spec/modules.md).
@@ -13,6 +14,7 @@ The first version.
 - A number behind a `&mut` is read where a `T` or a part of a tuple is wanted, a `!` method runs on what a call lends by `&mut`, `&[]` can be a parameter's default, a panic names a number that is known while compiling, a refusal inside a generic function names every caller up to the one that chose the types, and every type that can be written can be shown.
 - `snacc lsp` folds, selects by syntax, shows who calls a function and the parameter in front of a value, runs a test from a line above it, and takes changes in parts. Completion offers a file that may use `raw` the modules that are kept for those: [editors](editors.md).
 
+- A function gives back up to six words in registers, so most `Result`s no longer go through memory, and `any` and `all` of a mask are faster.
 - Patterns take ranges, `0..10` and `'a'..='z'`, and `..` for the parts that do not matter: `Point(y = b, ..)`. `..=` works in `for` as well: [control](spec/control.md).
 - `--guard` for `run`, `build` and `test` finds memory that `raw` or C uses wrongly, and says where it was allocated and freed: [raw](spec/raw.md#--guard).
 - One executable of about 6 MB with the compiler, the library, the formatter, the test runner, the package commands and the language server in it. It compiles itself from its own sources.
@@ -20,11 +22,12 @@ The first version.
 - A choice between two values is taken without a jump (`cmov`, `csel`), and showing a number in a string no longer keeps its variable in memory: loops of either kind run up to 4 times as fast.
 - A function with a name, or kept in a name, that is given to `map`, `count` and their kin is written out there like one written at the call, and `count` no longer jumps on what it is told.
 - Short functions that call themselves are written out in themselves once, and answers that need no frame leave before there is one: recursion takes about two thirds of the time.
+- A loop that only reads a list through a reference checks it once and not in every round, and a loop over items side by side takes 16 bytes a round where it sums with `+%`, counts, or finds the least or the most.
 - `sort!` of integers goes by their bytes, about ten times as fast on random ones, and memory that one size of piece gave back serves another.
 - A thread that waits gives an empty span of wide pieces back: 66 KB instead of 131 for one that had used one.
 - A copy of more than 16 words onto a place that overlaps it lost a word, on ARM and with `--level v3`.
 - `parallel.extend` panics on a count below 0, which overwrote memory. A program out of memory no longer hangs when a thread had a lock of the allocator, and `--guard` watches a large piece that grew.
-- `std`: `sort!` of floats goes by their bytes too, eleven times as fast; reading numbers and records of JSON, `replace` of one byte, `find` of one byte, `count_chars`, `Set.extend!` and `Map.new` are faster. New are `text.lanes(at)`, `swap_remove!` of a list, and `symmetric_difference` and `is_disjoint` of a set. `bench/std` measures these, beside the same work in C++.
+- `std`: `sort!` of floats goes by their bytes too, eleven times as fast; reading numbers and records of JSON, `replace` of one byte, `find` of one byte, `count_chars`, `Set.extend!`, `Map.new`, CSV rows, `split` at one byte, `lines` and `has` of integers are faster. New are `text.lanes(at)`, `swap_remove!` of a list, and `symmetric_difference` and `is_disjoint` of a set. `bench/std` measures these, beside the same work in C++.
 - `snacc nutshell` runs one expression after the other, on `std.terminal.line`, an editor for prompts.
 - Sums stand in types, `Array(int, w * h)`, and constants of a file that are worked out, `size := 4 * 1024`: [generics](spec/generics.md#sums).
 - Small fields share words: three `u8` take 4 bytes, and a variant without parts one.

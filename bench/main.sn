@@ -1,58 +1,140 @@
 use std.cli
+use std.process
 use std.sort
 use std.strings
 use std.time
 
-// Times the programs next to this file against the same ones in C: `snacc run bench` from the root
-// of the repository.
+// Times the programs next to this file against the same ones in C and in Rust: `snacc run bench`
+// from the root of the repository. A program without a twin in one of them has a `-` there. Every
+// one gets the same input, three sequences of DNA in FASTA, and has to say the same.
 
-@cli.Name("bench") @cli.Help("The programs here against the same ones in C, in milliseconds.")
+@cli.Name("bench") @cli.Help("The programs here against C and Rust, in milliseconds.")
 Config := (
     @cli.Value("FILE") @cli.Help("the compiler that is measured") snacc: str = "bin/snacc"
     @cli.Value("N") @cli.Help("how often each program runs, and the best counts") rounds: int = 5
     @cli.Value("LEVEL")
-    @cli.Help("what both are made for, as snacc build has it: v2 or v3 on x86_64")
+    @cli.Help("what all are made for, as snacc build has it: v2 or v3 on x86_64")
     level: Option(str)
+    @cli.Value("NAME") @cli.Help("only the programs whose name holds this") only: Option(str)
 )
 here := "bench"
 out := "bin/bench"
+// Outside of `out`, so that the crates are compiled once.
+crates := "bin/rust"
 wide := 10
 levels := ["-O0", "-O1", "-O2"]
+// Both with `-C opt-level=3`, link-time optimization and one unit. The second one also checks
+// overflow, as snacc always does.
+profiles := ["release", "checked"]
 
 main := (sys: System) -> Result {
     config: Config = cli.args(&sys)
     // One that stopped halfway leaves its programs.
     sys.fs.remove_all(out)?
     sys.fs.make_dir(out)?
-    mut head := "{" ".repeat(wide)}{"snacc".pad_start(wide)}"
+    with_rust := sys.process.program("cargo") is Ok(_) and sys.process.program("rustc") is Ok(_)
+    if with_rust {
+        rust(&sys, &config)?
+    } else {
+        sys.stdout.print("no cargo and rustc here: the programs in Rust are skipped")
+    }
+    mut head := "{" ".repeat(wide + 2)}{"snacc".pad_start(wide)}"
     for level in levels { head = "{head}{"gcc {level}".pad_start(wide)}" }
+    head = "{head}{"rust".pad_start(wide)}{"+checks".pad_start(wide)}{"ratio".pad_start(wide)}"
     sys.stdout.print("{head}{"bytes".pad_start(wide)}")
     mut names: List(str) = []
     for file in sys.fs.list(here)? {
-        if file.name.strip_suffix(".c") is Some(name) { names.push!(name) }
+        if file.name == "main.sn" { continue }
+        if file.name.strip_suffix(".sn") is Some(name) {
+            if config.only is Some(part) and not name.has(&part) { continue }
+            names.push!(name)
+        }
     }
+    input := dna()
     for name in names.sorted() {
         made := "{out}/{name}"
         mut asked := ["build", "{here}/{name}.sn", "--out", made.copy()]
         if config.level is Some(it) { asked.extend!(&["--level", it]) }
         worked(&sys, &config.snacc, asked)?
-        (ours, said) := best(&sys, made, config.rounds)?
-        mut line := "{name.pad_end(wide)}{(ours / time.millisecond).str().pad_start(wide)}"
+        (ours, said) := best(&sys, made, &input, config.rounds)?
+        mut line := "{name.pad_end(wide + 2)}{shown(ours)}"
         for level in levels {
+            source := "{here}/{name}.c"
+            if not sys.fs.has(source) {
+                line = "{line}{"-".pad_start(wide)}"
+                continue
+            }
             other := "{made}-c"
-            mut wanted := [level.str(), "{here}/{name}.c", "-o", other.copy()]
+            mut wanted := [level.str(), source, "-o", other.copy(), "-lm"]
             if config.level is Some(it) {
                 wanted.push!("-march=x86-64{ it == "v1" => "", "-{it}" }")
             }
             worked(&sys, &"gcc", wanted)?
-            (theirs, says) := best(&sys, other, config.rounds)?
+            (theirs, says) := best(&sys, other, &input, config.rounds)?
             if says != said { panic("{name} says {said} and in C {says}") }
-            line = "{line}{(theirs / time.millisecond).str().pad_start(wide)}"
+            line = "{line}{shown(theirs)}"
         }
+        mut against: Option(int) = None
+        for profile in profiles {
+            if not with_rust or not sys.fs.has("{here}/rust/src/bin/{name}.rs") {
+                line = "{line}{"-".pad_start(wide)}"
+                continue
+            }
+            (theirs, says) := best(&sys, "{crates}/{profile}/{name}", &input, config.rounds)?
+            if says != said { panic("{name} says {said} and in Rust {says}") }
+            line = "{line}{shown(theirs)}"
+            against = Some(theirs)
+        }
+        // To the Rust that checks what snacc checks.
+        ratio := { against is Some(theirs) => hundredths(ours * 100 / theirs), "-" }
+        line = "{line}{ratio.pad_start(wide)}"
         sys.stdout.print("{line}{sys.fs.read(made)?.len().str().pad_start(wide)}")
     }
     sys.fs.remove_all(out)?
     Ok(())
+}
+shown := (took: int) -> str { (took / time.millisecond).str().pad_start(wide) }
+hundredths := (n: int) -> str { "{n / 100}.{(n % 100).str().pad_start(2, "0")}" }
+// Every program in Rust, in both profiles.
+rust := (sys: &System, config: &Config) -> Result {
+    mut env := process.Patch()
+    if config.level is Some(it) and it != "v1" {
+        env.set.push!(("RUSTFLAGS", "-C target-cpu=x86-64-{it}"))
+    }
+    cargo := sys.process.program("cargo")?
+    for profile in profiles {
+        got := cargo.capture(
+            &[
+                "build"
+                "--quiet"
+                "--profile"
+                profile.copy()
+                "--manifest-path"
+                "{here}/rust/Cargo.toml"
+                "--target-dir"
+                crates.copy()
+            ]
+            process.Options(env = env.copy())
+        )?
+        if got.code != 0 { panic("cargo: {got.stderr}") }
+    }
+    Ok(())
+}
+// What every program reads: three sequences, the same on every machine.
+dna := () -> str {
+    mut seed := 42
+    mut all: List(u8) = []
+    for (title, size) in [(">ONE", 2_000_000), (">TWO", 2_000_000), (">THREE", 1_000_000)] {
+        for c in title { all.push!(c) }
+        all.push!('\n')
+        for i in 0..size {
+            seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+            all.push!("acgtacgtaaggttat"[(seed / 65_536) % 16])
+            if i % 60 == 59 { all.push!('\n') }
+        }
+        all.push!('\n')
+    }
+    str.from(&all)
 }
 worked := (sys: &System, name: &str, args: List(str)) -> Result {
     got := sys.process.program(name.str())?.capture(&args)?
@@ -60,13 +142,14 @@ worked := (sys: &System, name: &str, args: List(str)) -> Result {
     Ok(())
 }
 // The shortest time that it took, and what it says.
-best := (sys: &System, program: str, rounds: int) -> Result((int, str)) {
+best := (sys: &System, program: str, input: &str, rounds: int) -> Result((int, str)) {
     one := sys.process.program(program)?
     mut least := int.max()
     mut said := ""
     for _ in 0..rounds {
+        how := process.Options(stdin = input.copy())
         began := sys.clock.steady()
-        got := one.capture(&[])?
+        got := one.capture(&[], how)?
         took := sys.clock.steady() - began
         if got.code != 0 { panic("{program} ends with {got.code}: {got.stderr}") }
         if took < least { least = took }
