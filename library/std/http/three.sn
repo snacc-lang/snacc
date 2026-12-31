@@ -1,0 +1,474 @@
+pub(std.http)
+
+use std.http.coded
+use std.http.fields
+use std.http.one
+use std.http.qpack
+use std.lists
+use std.numbers
+use std.quic.wire
+use std.strings
+
+// HTTP/3 on bytes, RFC 9114, for both sides: what stands on the streams of a connection. It knows
+// no sockets and no clock.
+
+// The codes, RFC 9114, 8.1, and RFC 9204, 6.
+pub no_error := 0x0100
+pub internal := 0x0102
+pub creation := 0x0103
+pub critical := 0x0104
+pub unexpected := 0x0105
+pub framing := 0x0106
+pub load := 0x0107
+pub number := 0x0108
+pub settings := 0x0109
+pub missing := 0x010A
+pub rejected := 0x010B
+pub cancelled := 0x010C
+pub incomplete := 0x010D
+pub message := 0x010E
+pub packing := 0x0200
+pub encoder := 0x0201
+pub decoder := 0x0202
+// The frames, 7.2. Old: one of HTTP/2 that has no place here, 7.2.8. Extra: one of an extension.
+Frame := Body | Head | Cancel | Options | Promise | Away | Pushes | Old | Extra
+named := (kind: int) -> Frame {
+    kind is {
+        0x00 => Body
+        0x01 => Head
+        0x03 => Cancel
+        0x04 => Options
+        0x05 => Promise
+        0x07 => Away
+        0x0D => Pushes
+        0x02 | 0x06 | 0x08 | 0x09 => Old
+        _ => Extra
+    }
+}
+// The setting for how much the fields of a message can count, 7.2.4.1.
+fields_most := 0x06
+
+// What went wrong: the whole connection ends with that code, or only the stream.
+pub Fault := Connection(int) | Stream(int)
+// What came of a message. Large: its head counts for more than this side takes.
+pub Event := Asked(one.Request) | Answered(one.Response) | Large | Data(List(u8))
+// Where a message is.
+Place := Fresh | Going | Closed
+
+// The message that comes on one stream. `left` is what is still to come of a DATA frame, and `skip`
+// of one that nobody needs. `size` is what the body still has to have.
+pub Message := (
+    held: one.Held
+    is_client: bool
+    // How much the fields can count.
+    most: int
+    // Whether the answer has no body, whatever it says.
+    is_empty: bool
+    place: Place
+    left: int
+    skip: int
+    size: Option(int)
+) {
+    // One that a client reads, or a server.
+    pub new := (is_client: bool, most: int, is_empty: bool = False) -> Message {
+        Message(one.Held.new(), is_client, most, is_empty, Fresh, 0, 0, None)
+    }
+    // Whether its head is there.
+    pub is_begun := (&self) -> bool { not (self.place is Fresh) }
+    // The next event. None: more has to come first.
+    pub next! := (&mut self) -> Result(Option(Event), Fault) {
+        while {
+            if self.skip > 0 {
+                count := numbers.min(self.skip, self.held.len())
+                _ = self.held.take!(count)
+                self.skip -= count
+                if self.skip > 0 { return Ok(None) }
+            }
+            if self.left > 0 {
+                count := numbers.min(self.left, self.held.len())
+                if count == 0 { return Ok(None) }
+                self.left -= count
+                return Ok(Some(Data(self.held.take!(count))))
+            }
+            Some((kind, len, size)) := front(&self.held) else => return Ok(None)
+            kind is {
+                Body => {
+                    if not (self.place is Going) { return Err(Connection(unexpected)) }
+                    if self.size is Some(left) {
+                        if len > left { return Err(Stream(message)) }
+                        self.size = Some(left - len)
+                    }
+                    _ = self.held.take!(size)
+                    self.left = len
+                }
+                Head => {
+                    if self.place is Closed { return Err(Connection(unexpected)) }
+                    // A field takes more room here than in the count.
+                    is_large := len > self.most
+                    if not is_large and self.held.len() < size + len { return Ok(None) }
+                    _ = self.held.take!(size)
+                    if is_large {
+                        self.skip = len
+                        if self.place is Fresh { return Ok(Some(Large)) }
+                        return Err(Stream(load))
+                    }
+                    section := self.held.take!(len)
+                    if self.whole!(&section)? is Some(event) { return Ok(Some(event)) }
+                }
+                // Nobody here allows a server to push.
+                Promise and self.is_client => return Err(Connection(number))
+                Extra => {
+                    _ = self.held.take!(size)
+                    self.skip = len
+                }
+                _ => return Err(Connection(unexpected))
+            }
+        }
+    }
+    whole! := (&mut self, section: &List(u8)) -> Result(Option(Event), Fault) {
+        all := qpack.read(section, self.most) is {
+            Ok(all) => all
+            Err(coded.Broken) => return Err(Connection(packing))
+            Err(coded.TooLong) => {
+                self.place is Fresh => return Ok(Some(Large))
+                return Err(Stream(load))
+            }
+        }
+        if self.place is Going {
+            self.place = Closed
+            return { fields.trailers(&all) is Some(_) => Ok(None), Err(Stream(message)) }
+        }
+        if not self.is_client {
+            asked := fields.request(&all).ok_or(Stream(message))?
+            self.size = fields.extent(&asked.headers).ok_or(Stream(message))?
+            self.place = Going
+            return Ok(Some(Asked(asked)))
+        }
+        answer := fields.response(&all).ok_or(Stream(message))?
+        size := fields.extent(&answer.headers).ok_or(Stream(message))?
+        // Something like 103 comes before the answer.
+        answer.status < 200 => Ok(None)
+        self.size = { self.is_empty or answer.status is 204 | 304 => Some(0), size }
+        self.place = Going
+        Ok(Some(Answered(answer)))
+    }
+    // The other side finished the stream, and `next!` gave all that there was.
+    pub end := (&self) -> Result((), Fault) {
+        self.left > 0 or self.skip > 0 or self.held.len() > 0 => Err(Connection(framing))
+        self.place is Fresh => Err(Stream({ self.is_client => message, incomplete }))
+        self.size.or(0) > 0 => Err(Stream(message))
+        Ok(())
+    }
+}
+// The kind of the next frame, the length of what is in it, and how long that head is.
+front := (held: &one.Held) -> Option((Frame, int, int)) {
+    (kind, first) := leading(held, 0)?
+    (len, second) := leading(held, first)?
+    Some((named(kind), len, first + second))
+}
+// The number at `at`, and how many bytes it takes.
+leading := (held: &one.Held, at: int) -> Option((int, int)) {
+    held.len() <= at => None
+    width := bits.shl(1, int(held.peek(at + 1)[at]) / 64)
+    held.len() < at + width => None
+    bytes := held.peek(at + width)
+    mut from := wire.Reader(&bytes, at)
+    Some((from.number!().ok()?, width))
+}
+// What an own stream of a connection is for, 6.2.
+pub Kind := Control | Encoder | Decoder | Other
+// The streams on which the other side says something about the connection. `most` is how much the
+// fields of a message to it can count, and `away` the first request that it does not look at.
+pub Peer := (
+    is_client: bool
+    control: one.Held
+    skip: int
+    is_set: bool
+    seen: List(Kind)
+    is_long: bool
+    most: Option(int)
+    away: Option(int)
+    pushes: int
+) {
+    // Before anything came.
+    pub new := (is_client: bool) -> Peer {
+        Peer(is_client, one.Held.new(), 0, False, [], False, None, None, 0)
+    }
+    // What a stream of this type is for. An error is the code to end with.
+    pub meet! := (&mut self, type: int) -> Result(Kind, int) {
+        kind := type is {
+            0x00 => Control
+            // Nobody asked a server for that, and a client cannot.
+            0x01 => return Err({ self.is_client => number, creation })
+            0x02 => Encoder
+            0x03 => Decoder
+            _ => return Ok(Other)
+        }
+        self.seen.has(&kind) => Err(creation)
+        self.seen.push!(kind.copy())
+        Ok(kind)
+    }
+    // Takes what came on one of them.
+    pub take! := (&mut self, kind: &Kind, bytes: &List(u8)) -> Result((), int) {
+        kind is {
+            Control => {
+                self.control.push!(bytes)
+                self.told!()
+            }
+            Encoder => {
+                // The only word about a table of size 0 is that it has size 0.
+                bytes.any((it) { it != 0x20 }) => Err(encoder)
+                Ok(())
+            }
+            Decoder => {
+                // It gives up streams, 4.4.2, and nothing waits for that. All else is about a
+                // table.
+                for one in bytes {
+                    if self.is_long {
+                        self.is_long = one >= 0x80
+                    } else {
+                        if bits.and(int(one), 0xC0) != 0x40 { return Err(decoder) }
+                        self.is_long = bits.and(int(one), 0x3F) == 0x3F
+                    }
+                }
+                Ok(())
+            }
+            Other => Ok(())
+        }
+    }
+    told! := (&mut self) -> Result((), int) {
+        while {
+            count := numbers.min(self.skip, self.control.len())
+            _ = self.control.take!(count)
+            self.skip -= count
+            if self.skip > 0 { return Ok(()) }
+            Some((kind, len, size)) := front(&self.control) else => return Ok(())
+            if not self.is_set and not (kind is Options) { return Err(missing) }
+            if kind is Extra {
+                _ = self.control.take!(size)
+                self.skip = len
+                continue
+            }
+            if len > longest { return Err(load) }
+            if self.control.len() < size + len { return Ok(()) }
+            _ = self.control.take!(size)
+            body := self.control.take!(len)
+            kind is {
+                Options => {
+                    if replace(&mut self.is_set, True) { return Err(unexpected) }
+                    self.set!(&body)?
+                }
+                Away => {
+                    id := single(&body)?
+                    // To a client it names a request, and those are every fourth stream.
+                    if self.is_client and id % 4 != 0 { return Err(number) }
+                    if self.away is Some(old) and id > old { return Err(number) }
+                    self.away = Some(id)
+                }
+                Pushes and not self.is_client => {
+                    most := single(&body)?
+                    if most < self.pushes { return Err(number) }
+                    self.pushes = most
+                }
+                // Nothing was ever pushed or allowed to be.
+                Cancel => {
+                    _ = single(&body)?
+                    return Err(number)
+                }
+                _ => return Err(unexpected)
+            }
+        }
+    }
+    set! := (&mut self, body: &List(u8)) -> Result((), int) {
+        mut from := wire.Reader(body)
+        mut seen: List(int) = []
+        while not from.is_done() {
+            name := from.number!().map_err((_) { framing })?
+            value := from.number!().map_err((_) { framing })?
+            // Those of HTTP/2, 11.2.2.
+            if seen.has(&name) or name is 0x00 | 0x02 | 0x03 | 0x04 | 0x05 { return Err(settings) }
+            if name == fields_most { self.most = Some(value) }
+            seen.push!(name)
+        }
+        Ok(())
+    }
+}
+single := (body: &List(u8)) -> Result(int, int) {
+    mut from := wire.Reader(body)
+    out := from.number!().map_err((_) { framing })?
+    { from.is_done() => Ok(out), Err(framing) }
+}
+// How long a frame about the connection can be. Each has a few numbers.
+longest := 4096
+
+// A frame with the fields of a message.
+pub fields_frame := (all: &List((str, str))) -> List(u8) { frame(0x01, &qpack.write(all)) }
+// What stands in front of so many bytes of a body.
+pub data_head := (count: int) -> List(u8) {
+    mut out: List(u8) = []
+    wire.put(&mut out, 0x00)
+    wire.put(&mut out, count)
+    out
+}
+// The first bytes on the stream about the connection, 6.2.1.
+pub hello := (most: int) -> List(u8) {
+    mut body: List(u8) = []
+    wire.put(&mut body, fields_most)
+    wire.put(&mut body, most)
+    // One without a meaning, so that nobody forgets to allow for those, 7.2.4.1.
+    wire.put(&mut body, 0x21)
+    wire.put(&mut body, 0)
+    mut out: List(u8) = [0]
+    out.extend!(&frame(0x04, &body))
+    out
+}
+// Says that requests from this one on are not looked at.
+pub goodbye := (id: int) -> List(u8) {
+    mut body: List(u8) = []
+    wire.put(&mut body, id)
+    frame(0x07, &body)
+}
+frame := (kind: int, body: &List(u8)) -> List(u8) {
+    mut out: List(u8) = []
+    wire.put(&mut out, kind)
+    wire.block(&mut out, body)
+    out
+}
+
+asks := (more: List((str, str)) = []) -> List(u8) {
+    mut all := [(":method", "GET"), (":scheme", "https"), (":authority", "a.b"), (":path", "/")]
+    all.extend!(&more)
+    fields_frame(&all)
+}
+answers := (status: str, more: List((str, str)) = []) -> List(u8) {
+    mut all := [(":status", status)]
+    all.extend!(&more)
+    fields_frame(&all)
+}
+piece := (count: int) -> List(u8) {
+    mut out := data_head(count)
+    out.extend!(&List.repeat(0x61, count))
+    out
+}
+told := (why: &Fault) -> str {
+    why is { Connection(code) => "all {code - 256}", Stream(code) => "one {code - 256}" }
+}
+// What comes of these frames, in pieces of `step` bytes, and how it ends.
+read := (bytes: &List(u8), step: int, is_client: bool, is_empty: bool) -> str {
+    mut it := Message.new(is_client, 500, is_empty)
+    mut out: List(str) = []
+    mut body := 0
+    mut at := 0
+    while at < bytes.len() {
+        to := numbers.min(at + step, bytes.len())
+        it.held.push!(&bytes.slice(at, to))
+        at = to
+        while {
+            it.next!() is {
+                Ok(None) => break
+                Ok(Some(Data(some))) => body += some.len()
+                Ok(Some(Asked(asked))) => out.push!(asked.method.copy())
+                Ok(Some(Answered(answer))) => out.push!(answer.status.str())
+                Ok(Some(Large)) => out.push!("large")
+                Err(why) => {
+                    out.push!(told(&why))
+                    return out.join(" ")
+                }
+            }
+        }
+    }
+    out.push!(body.str())
+    out.push!({ it.end() is Err(why) => told(&why), "good" })
+    out.join(" ")
+}
+test "messages, in pieces of any size" {
+    sized := [("content-length", "5")]
+    extra: List(u8) = [0x21, 3, 1, 2, 3]
+    trailer := fields_frame(&[("sum", "1")])
+    for (all, is_client, is_empty, says) in [
+        ([asks(), piece(3), extra.copy(), piece(2)], False, False, "GET 5 good")
+        ([extra.copy(), asks(sized.copy()), piece(3), piece(2)], False, False, "GET 5 good")
+        ([asks(), piece(3), trailer.copy()], False, False, "GET 3 good")
+        ([asks(), trailer.copy(), piece(1)], False, False, "GET all 5")
+        ([asks(), trailer.copy(), trailer.copy()], False, False, "GET all 5")
+        ([asks(sized.copy()), piece(3)], False, False, "GET 3 one 14")
+        ([asks(sized.copy()), piece(6)], False, False, "GET one 14")
+        ([piece(3)], False, False, "all 5")
+        ([asks(), asks()], False, False, "GET one 14")
+        ([asks([("a", str.from(&piece(600)))]), piece(1)], False, False, "large all 5")
+        ([asks(), [0, 3, 1]], False, False, "GET 1 all 6")
+        ([asks(), [0]], False, False, "GET 0 all 6")
+        ([[1, 3, 0, 0, 0x80]], False, False, "all 256")
+        ([[4, 0]], False, False, "all 5")
+        ([[2, 0]], False, False, "all 5")
+        ([[5, 1, 0]], False, False, "all 5")
+        ([[5, 1, 0]], True, False, "all 8")
+        ([], False, False, "0 one 13")
+        ([answers("103"), answers("200"), piece(4)], True, False, "200 4 good")
+        ([answers("200", sized.copy())], True, True, "200 0 good")
+        ([answers("200", sized.copy())], True, False, "200 0 one 14")
+        ([answers("204"), piece(1)], True, False, "204 one 14")
+        ([answers("103")], True, False, "0 one 14")
+    ] {
+        mut bytes: List(u8) = []
+        for one in all { bytes.extend!(&one) }
+        for step in [1, 2, 7, 1000] {
+            got := read(&bytes, step, is_client, is_empty)
+            if got != says { panic("{got}, not {says}, by {step}") }
+        }
+    }
+}
+test "what the other side says about the connection" {
+    for (bytes, is_client, says) in [
+        (hello(500).slice(1, hello(500).len()), False, "500 None")
+        ([4, 0, 0x21, 1, 9, 13, 1, 4, 13, 1, 4], False, "None None")
+        ([4, 0, 7, 1, 8, 7, 1, 4], True, "None Some(4)")
+        ([4, 0, 7, 1, 4, 7, 1, 8], True, "8")
+        ([4, 0, 7, 1, 5], True, "8")
+        ([4, 0, 7, 2, 5, 5], False, "6")
+        ([4, 0, 13, 1, 4, 13, 1, 3], False, "8")
+        ([4, 0, 13, 1, 4], True, "5")
+        ([4, 0, 3, 1, 4], False, "8")
+        ([4, 0, 4, 0], False, "5")
+        ([4, 0, 0, 0], False, "5")
+        ([4, 0, 6, 0], False, "5")
+        ([7, 1, 4], False, "10")
+        ([0x21, 0], False, "10")
+        ([4, 2, 2, 0], False, "9")
+        ([4, 4, 6, 1, 6, 1], False, "9")
+        ([4, 1, 6], False, "6")
+        ([4, 0x60, 0, 0], False, "7")
+    ] {
+        some: List(u8) = bytes
+        for step in [1, 100] {
+            mut it := Peer.new(is_client)
+            it.meet!(0)? is Control
+            mut got: Result((), int) = Ok(())
+            for at in 0..(some.len() + step - 1) / step {
+                part := some.slice(at * step, numbers.min(some.len(), (at + 1) * step))
+                if got is Ok(_) { got = it.take!(&Control, &part) }
+            }
+            said := {
+                got is Err(code) => (code - 256).str()
+                "{it.most.map((n) { n.str() }).or("None")} {it.away}"
+            }
+            if said != says { panic("{said}, not {says}") }
+        }
+    }
+}
+test "the streams about the connection come once, and the table stays empty" {
+    mut it := Peer.new(False)
+    it.meet!(2)? is Encoder
+    it.meet!(3)? is Decoder
+    it.meet!(0x21)? is Other
+    it.meet!(0x21)? is Other
+    it.meet!(2) == Err(creation) and it.meet!(1) == Err(creation)
+    mut other := Peer.new(True)
+    other.meet!(1) == Err(number)
+    it.take!(&Encoder, &[0x20]) == Ok(())
+    it.take!(&Encoder, &[0x3F, 0xE1]) == Err(encoder)
+    it.take!(&Decoder, &[0x44, 0x7F]) == Ok(())
+    it.take!(&Decoder, &[0x80, 0x01, 0x41]) == Ok(())
+    it.take!(&Decoder, &[0x80]) == Err(decoder)
+    it.take!(&Decoder, &[0x01]) == Err(decoder)
+}
