@@ -2,12 +2,20 @@ pub(std)
 
 use std.lists
 use std.numbers
+use std.os
 use std.quic.codes
+use std.testing
+use std.time
 
+// Bytes that came, and where the first one belongs.
+pub Piece := (at: int, bytes: List(u8)) {
+    // Where the next byte belongs.
+    end := (&self) -> int { self.at + self.bytes.len() }
+}
 // The bytes of a stream, which come in pieces and in any order, RFC 9000, 2.2.
 pub Pieces := (
-    // Those that nobody took yet, in order. None touches the next one, or goes over it.
-    held: List((int, List(u8)))
+    // Those that nobody took yet, in order. None goes over the next one, but it can touch it.
+    held: List(Piece)
     // How many were taken, and where the furthest one ends that came.
     taken: int
     highest: int
@@ -20,11 +28,17 @@ pub Pieces := (
     pub is_done := (&self) -> bool { self.size == Some(self.taken) }
     // Whether all came, up to the end.
     pub is_whole := (&self) -> bool {
-        self.size is Some(size) and size == self.taken + self.ready()
+        Some(size) := &self.size else => return False
+        mut at := self.taken
+        for one in &self.held {
+            if one.at != at { return False }
+            at = one.end()
+        }
+        at == size
     }
-    // How many bytes can be taken now.
+    // How many bytes can be taken at once. More may touch them.
     pub ready := (&self) -> int {
-        self.held.first() is Some((at, bytes)) and at == self.taken => bytes.len()
+        self.held.first() is Some(one) and one.at == self.taken => one.bytes.len()
         0
     }
     // Says where the stream ends, 4.5.
@@ -40,53 +54,77 @@ pub Pieces := (
         self.size is Some(size) and end > size => Err(codes.FinalSize)
         self.highest = numbers.max(self.highest, end)
         mut from := numbers.max(at, self.taken)
-        from >= end => Ok(())
-        // What comes in order needs no search.
-        if self.held.len() == 0 {
-            self.held.push!((from, bytes.slice(from - at, bytes.len())))
-            return Ok(())
-        }
-        // Between those that are held, only what is missing.
-        mut out: List((int, List(u8))) = []
-        for (begin, old) in replace(&mut self.held, []) {
-            if from < end and from < begin {
-                to := numbers.min(end, begin)
-                joined(&mut out, from, bytes.slice(from - at, to - at))
+        // Only what is missing goes in, before each of those that are held and behind the last one.
+        mut i := self.place(from)
+        while from < end {
+            next := { self.held.get(i) is Some(one) => one.at, end }
+            if from < next {
+                to := numbers.min(end, next)
+                i = self.fill!(i, from, bytes.slice(from - at, to - at))
                 from = to
             }
-            from = numbers.max(from, numbers.min(end, begin + old.len()))
-            joined(&mut out, begin, old)
+            if self.held.get(i) is Some(one) {
+                from = numbers.max(from, one.end())
+                i += 1
+            }
         }
-        if from < end { joined(&mut out, from, bytes.slice(from - at, end - at)) }
         // Whoever leaves so many gaps wants to keep this side busy.
-        out.len() > most => Err(codes.Internal)
-        self.held = out
+        self.held.len() > most => Err(codes.Internal)
         Ok(())
+    }
+    // The first of those that end behind this byte.
+    place := (&self, from: int) -> int {
+        mut low := 0
+        mut high := self.held.len()
+        while low < high {
+            middle := (low + high) / 2
+            if self.held[middle].end() <= from { low = middle + 1 } else { high = middle }
+        }
+        low
+    }
+    // Puts bytes in front of the piece at `i`, where none are, and gives its new place.
+    fill! := (&mut self, i: int, from: int, bytes: List(u8)) -> int {
+        mut next := i
+        if i > 0 and self.held[i - 1].end() == from {
+            self.held[i - 1].bytes.extend!(&bytes)
+        } else {
+            self.held.insert!(i, Piece(from, bytes))
+            next += 1
+        }
+        // A byte only moves into a piece that is twice as long as its own, so not often, whatever
+        // the order is.
+        joins := self.held.get(next) is Some(one)
+            and one.at == self.held[next - 1].end()
+            and one.bytes.len() <= self.held[next - 1].bytes.len()
+        if joins {
+            Piece(_, more) := self.held.remove!(next)
+            self.held[next - 1].bytes.extend!(&more)
+            // It holds what comes next as well, so the search goes on from there.
+            next -= 1
+        }
+        next
     }
     // The next bytes, `most` at most, and none when they did not come yet.
     pub take! := (&mut self, most: int) -> List(u8) {
-        count := numbers.min(most, self.ready())
-        count <= 0 => []
-        (_, bytes) := self.held.remove!(0)
-        self.taken += count
-        count == bytes.len() => bytes
-        self.held.insert!(0, (self.taken, bytes.slice(count, bytes.len())))
-        bytes.slice(0, count)
+        mut out: List(u8) = []
+        while out.len() < most and self.ready() > 0 {
+            count := numbers.min(most - out.len(), self.ready())
+            Piece(at, bytes) := self.held.remove!(0)
+            self.taken += count
+            if count < bytes.len() {
+                self.held.insert!(0, Piece(at + count, bytes.slice(count, bytes.len())))
+                out.extend!(&bytes.slice(0, count))
+            } else if out.len() == 0 {
+                out = bytes
+            } else {
+                out.extend!(&bytes)
+            }
+        }
+        out
     }
 }
-// How many pieces with gaps between them are held.
+// How many pieces are held.
 most := 1000
-// Adds a piece behind the last one, and to it when nothing is between them.
-joined := (out: &mut List((int, List(u8))), at: int, bytes: List(u8)) {
-    if out.last() is Some((begin, before)) and begin + before.len() == at {
-        (first, last) := out.pop!().expect("a piece")
-        mut whole := last
-        whole.extend!(&bytes)
-        out.push!((first, whole))
-        return
-    }
-    out.push!((at, bytes))
-}
 
 test "pieces in every order" {
     whole: List(u8) = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
@@ -133,4 +171,44 @@ test "gaps without an end" {
     mut all := Pieces.new()
     for i in 0..most { all.push!(i * 2 + 1, &[1])? }
     all.push!(most * 2 + 1, &[1]) == Err(codes.Internal)
+}
+test "whatever comes in whatever order, each byte is there once and stays what it was" {
+    testing.counterexample(
+        (steps: &List((u8, u8, u8))) {
+            mut all := Pieces.new()
+            // The same with a place for each byte.
+            mut known: List(Option(u8)) = List.repeat(None, 600)
+            mut taken := 0
+            for (from, count, byte) in steps {
+                if byte % 4 == 0 {
+                    got := all.take!(int(count))
+                    for one in &got {
+                        if known[taken] != Some(one) { return False }
+                        taken += 1
+                    }
+                    if got.len() < int(count) and known[taken] is Some(_) { return False }
+                    continue
+                }
+                if all.push!(int(from), &List.repeat(byte, int(count))) is Err(_) {
+                    return False
+                }
+                for at in int(from)..int(from) + int(count) {
+                    if at >= taken and known[at] is None { known[at] = Some(byte) }
+                }
+            }
+            for i in 1..all.held.len() {
+                if all.held[i - 1].end() > all.held[i].at { return False }
+            }
+            True
+        }
+        tries = 3000
+    ) == None
+}
+test "what is there already costs nothing, however many gaps there are" {
+    mut all := Pieces.new()
+    for i in 1..most { all.push!(i * 2, &[1])? }
+    began := os.clock(True)
+    // A look at every gap for each of them takes ten times as long as that.
+    for _ in 0..1_000_000 { all.push!(most, &[1])? }
+    os.clock(True) - began < 2 * time.second
 }
