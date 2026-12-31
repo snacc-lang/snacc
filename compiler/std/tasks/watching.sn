@@ -1,0 +1,121 @@
+pub(std)
+
+use std.io
+use std.lists
+use std.net.blocking
+use std.os
+use std.os.pollers
+use std.os.sockets
+use std.sort
+use std.tasks.monitor
+use std.tasks.waits
+use std.time
+
+// Many sockets that one task waits for. Whoever adds one goes on at once, on any thread.
+
+// The sockets, and a bell for whoever waits.
+pub Watch := priv (of: pollers.Poller, bell: os.Handle, is_rung: monitor.Shared(bool)) {
+    // Waits for nothing yet.
+    pub new := () -> Result(Watch, io.Kind) {
+        Ok(Watch(pollers.Poller.new()?, os.Handle(os.bell(False)?), monitor.new(False)))
+    }
+    // `wait` gives `key` once, as soon as this one can be read or has ended. One that is closed
+    // before that may be given or not, so no key should come again.
+    pub add := (&self, file: &os.Handle, key: int) -> Result((), io.Kind) {
+        self.of.watch(file, key)
+    }
+    // Wakes the task that waits, or the next one that does.
+    pub ring := (&self) {
+        self.is_rung.change((rung) {
+            if not rung {
+                rung = True
+                os.ring(self.bell.number)
+            }
+        })
+    }
+    // The keys of those that are ready. None at all: the moment has come, somebody rang, or it was
+    // for nothing. One task at a time waits.
+    pub wait := (&self, until: &Option(int)) -> Result(List(int), io.Kind) {
+        files := [self.of.number(), self.bell.number]
+        not waits.any_ready(&files, os.to_read, until, late = True)? => Ok([])
+        // First, so that whoever rings from here on is heard the next time.
+        self.is_rung.change((rung) {
+            if rung {
+                rung = False
+                os.hush(self.bell.number)
+            }
+        })
+        self.of.take()
+    }
+}
+
+// Connections to this program itself, both ends of each.
+pairs := (count: int) -> Result(List((os.Handle, os.Handle)), io.Kind) {
+    free := sockets.sockaddr(&[127, 0, 0, 1], 0)
+    door := sockets.open_socket(&free, True)?
+    blocking.bind(&door, &free)?
+    to := sockets.sockaddr(&[127, 0, 0, 1], sockets.port_of(&door)?)
+    mut out: List((os.Handle, os.Handle)) = []
+    for _ in 0..count {
+        one := sockets.open_socket(&to, True)?
+        blocking.connect(&one, &to, waits.after(time.minute))?
+        out.push!((one, blocking.accept(&door)?))
+    }
+    Ok(out)
+}
+// What comes until there are so many, and what else is there then.
+come := (of: &Watch, count: int) -> Result(List(int), io.Kind) {
+    mut out: List(int) = []
+    late := waits.after(time.minute)
+    while {
+        some := of.wait(&Some({ out.len() < count => late, 0 }))?
+        if some.len() == 0 { break }
+        out.extend!(&some)
+    }
+    Ok(out.sorted())
+}
+test "each of many sockets is given once when something came, and again when it is added again" {
+    all := Watch.new()?
+    // More than one wait of Windows takes, and than epoll gives at a time.
+    ends := pairs(100)?
+    for i in 0..ends.len() {
+        (_, near) := &ends[i]
+        all.add(near, i)?
+    }
+    come(&all, 0)? == []
+    for i in [3, 97] {
+        (far, _) := &ends[i]
+        blocking.send(far, &[1])?
+    }
+    come(&all, 2)? == [3, 97]
+    // Nobody read it, and nobody asked again.
+    come(&all, 0)? == []
+    (_, near) := &ends[3]
+    all.add(near, 203)?
+    come(&all, 1)? == [203]
+    mut rest: List(int) = []
+    for i in 0..ends.len() { if i != 3 and i != 97 { rest.push!(i) } }
+    for (far, _) in &ends { blocking.send(far, &[1])? }
+    come(&all, rest.len())? == rest
+}
+test "the end of the other side is given too" {
+    all := Watch.new()?
+    mut ends := pairs(1)?
+    (far, near) := ends.remove!(0)
+    all.add(&near, 7)?
+    come(&all, 0)? == []
+    sockets.finish(&far)?
+    come(&all, 1)? == [7]
+}
+test "a bell ends one wait, before it or in it, and one that waits for more can go" {
+    all := Watch.new()?
+    ends := pairs(1)?
+    (_, near) := &ends[0]
+    all.add(near, 1)?
+    all.ring()
+    all.ring()
+    long := waits.after(time.minute)
+    all.wait(&Some(long))? == []
+    os.clock(True) < long
+    all.wait(&Some(waits.after(time.millisecond)))? == []
+}
