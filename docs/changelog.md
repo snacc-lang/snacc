@@ -5,6 +5,8 @@ The first version.
 
 - Chains like `filter(..).map(..).count(..)` are one loop without the lists in between, when nothing shows the difference: [lists](spec/lists.md#chains).
 - `use std.cli.settings` reads a TOML file under the environment and the command line: [cli](spec/cli.md#settings-from-a-file).
+- `std.terminal.progress` draws bars and spinners, and `std.terminal.ask` asks yes or no, one of several, a text or a password: [terminal](spec/terminal.md).
+- `Program.terminal` starts a program on a terminal of its own, on Linux and macOS. `tasks.Semaphore` bounds how many are at work at once, `http.Rate` has `wait`, and `http.sniff` guesses a media type from the first bytes.
 - `words` and short pieces of a string are faster, and a piece that is all of its string takes no memory: [why](decisions/pieces.md).
 - Lists above 1 MiB that come and go cost no page faults anew: their memory stays for the next one, at most 32 MiB and a quarter of what such lists hold. `bench/closures.sn` takes less than half the time on x86_64.
 - `repeat` of a short string is twice as fast on x86_64, and sorting records faster. `snacc run bench` times the programs against Rust too: [why](decisions/rust.md).
@@ -22,6 +24,7 @@ The first version.
 - `std.encoding.json.stream` reads documents that stand one after the other, from a stream or a string: [json](spec/json.md).
 - `check` says where a copy of what a pattern lends is needless, since `{ v } is` takes the value apart (`cost.copy`).
 - `Out := (int) -> int` names the type of a function, and `Keep(T) := (T) -> bool` one with type parameters.
+- An HTTP/2 body could stop for good while another task was writing, and a loop that got no thread never got one later.
 - `x is Some(n) else => ..` is refused with the definition to write instead.
 - `programs/nibble` reads, filters and prints JSON with most of the language of jq.
 - `regex.Regex` has `name(number)`, the name of a group.
@@ -31,12 +34,9 @@ The first version.
 
 - Writing into the items of a list no longer loads the list and checks the index anew each time, and a function that mostly returns early saves no registers on that way.
 - A plain build ignored `@Inline` and `@PerLevel` marks of the library in the functions that the compiler holds ready, such as those of strings.
-- Writing into the items of a list no longer loads the list and checks the index anew each time, and a function that mostly returns early saves no registers on that way.
-- A function gives back up to six words in registers, so most `Result`s no longer go through memory, and `any`, `all` and `first` of a mask are faster.
+- A function gives back up to six words in registers, so most `Result`s no longer go through memory, and `any`, `all`, `bits`, `first` and `last` of a mask are faster.
+- A `for` over `split`, `lines`, `words` or `chars` makes no list, and `@Steps` gives any method the same: [control](spec/control.md#for-and-while-repeat).
 - Patterns take ranges, `0..10` and `'a'..='z'`, and `..` for the parts that do not matter: `Point(y = b, ..)`. `..=` works in `for` as well: [control](spec/control.md).
-- `x is Some(n) else => ..` is refused with the definition to write instead.
-- `programs/nibble` reads, filters and prints JSON with most of the language of jq.
-- `regex.Regex` has `name(number)`, the name of a group.
 - `--guard` for `run`, `build` and `test` finds memory that `raw` or C uses wrongly, and says where it was allocated and freed: [raw](spec/raw.md#--guard).
 - One executable of about 6 MB with the compiler, the library, the formatter, the test runner, the package commands and the language server in it. It compiles itself from its own sources.
 - Runs on and writes programs for `x86_64-linux` and `aarch64-linux`. CI runs the suite on real machines for `x86_64-windows`, `aarch64-macos` and, with Rosetta, `x86_64-macos`.
@@ -51,7 +51,8 @@ The first version.
 - `parallel.extend` panics on a count below 0, which overwrote memory. A program out of memory no longer hangs when a thread had a lock of the allocator, and `--guard` watches a large piece that grew.
 - `std`: `sort!` of floats goes by their bytes too, eleven times as fast; reading numbers and records of JSON, `replace` of one byte, `find` of one byte, `count_chars`, `Set.extend!`, `Map.new`, CSV rows, `split` at one byte, `lines`, `join`, `has` of integers, looking up in maps, `==` of strings and printing integers, JSON and CSV and reading floats are faster. New are `text.lanes(at)`, `swap_remove!` of a list, and `symmetric_difference` and `is_disjoint` of a set. `bench/std` measures these, beside the same work in C++ and in Rust.
 - `std`: `sort!` of floats goes by their bytes too, eleven times as fast; reading numbers and records of JSON, `replace` of one byte, `find` of one byte, `count_chars`, `Set.extend!`, `Map.new`, CSV rows, `split` at one byte, `lines` and `has` of integers are faster. New are `text.lanes(at)`, `swap_remove!` of a list, and `symmetric_difference` and `is_disjoint` of a set. `bench/std` measures these, beside the same work in C++.
-- `snacc nutshell` runs one expression after the other, on `std.terminal.line`, an editor for prompts.
+- What is done daily is one word of `snacc`, the rest stands in `package`, `profile`, `query`, `debug` and `util`: [commands](commands.md).
+- `snacc repl` runs one expression after the other, on `std.terminal.line`, an editor for prompts.
 - Sums stand in types, `Array(int, w * h)`, and constants of a file that are worked out, `size := 4 * 1024`: [generics](spec/generics.md#sums).
 - Small fields share words: three `u8` take 4 bytes, and a variant without parts one.
 - The language is in [spec](spec/README.md), and the [tour](tour.md) is the short way in.
@@ -63,22 +64,22 @@ The first version.
 - JSON, hex, Base64 and binary stand together in `std.encoding`. `std.encoding.binary` reads and writes integers in bytes, in either order; `get` gives `None` for what is cut off.
 - `std.compress` for gzip, zlib, deflate and Zstandard, with dictionaries and `compress.Packer` for many small texts, and `std.hash` with CRC-32, CRC-32C, CRC-64, Adler-32, XXH64 and XXH3: [encoding](spec/encoding.md).
 - Reading hex and Base64 is 7 to 30 times as fast and writing them 2 to 8 times, Adler-32 2 to 4 times, AES-GCM takes half the time and ChaCha20-Poly1305 a third less, BLAKE3 of 16 KiB a third of the time, signing with P-256 a quarter less, and a short CRC-32 no longer asks the CPU each time.
+- SHA-256 uses the instructions of the CPU where it has them, on x86_64 and aarch64, and is about 10 times as fast there. HMAC, HKDF and TLS go with it.
 - `std.encoding.toml` reads and writes TOML 1.0 as JSON is, and `std.encoding.csv` reads rows and records from any reader: [TOML](spec/toml.md), [CSV](spec/csv.md).
-- `snacc test --coverage` says which lines and arms the tests ran, and `--lcov FILE` writes that for tools: [tests](spec/testing.md#coverage). `snacc debug profile --flame FILE` draws a [flame graph](commands.md#flame-graphs).
+- `snacc test --coverage` says which lines and arms the tests ran, and `--lcov FILE` writes that for tools: [tests](spec/testing.md#coverage). `snacc profile cpu --flame FILE` draws a [flame graph](commands.md#flame-graphs).
 - `--set debug.variables=1` with `build --debug` lets `gdb` and `lldb` show [parameters and locals](commands.md#variables) by name.
-- `gdb` and `perf` show the functions that are written out where they are called, as frames of their own. `debug profile` marks them `(inlined)`, and `--stack` keeps more of deep recursions.
+- `gdb` and `perf` show the functions that are written out where they are called, as frames of their own. `profile cpu` marks them `(inlined)`, and `--stack` keeps more of deep recursions.
 - A panic inside `testing.counterexample` says for which value.
 - `gdb` shows where the way back of a thread ends, and no longer a corrupt stack.
-- `snacc debug profile --timeline FILE` writes what each thread did when, for [ui.perfetto.dev](commands.md#timeline).
+- `snacc profile cpu --timeline FILE` writes what each thread did when, for [ui.perfetto.dev](commands.md#timeline).
 - `snacc bench PATH` measures and says what really changed since the last run: [measuring](spec/bench.md).
-- `debug size` and the symbols call a constant by its name, not by the place of its value.
-- `snacc debug memory PATH` shows which calls hold the memory [when a program holds the most](commands.md#memory).
+- `profile size` and the symbols call a constant by its name, not by the place of its value.
+- `snacc profile memory PATH` shows which calls hold the memory [when a program holds the most](commands.md#memory).
 - `std.uuid` has versions 4 and 7, and `std.version` semantic versions and requirements like `>=1.2, <2`.
 - `std.heap`, `std.deque`, `std.btree` (a map and a set in order), `std.bitset` and `std.lru`: [collections](spec/collections.md). `std.stats` has mean, spread, quantiles, correlation and line fits: [statistics](spec/stats.md).
 - `date.plus(years, months, days)` steps through the calendar, and `days_until` counts the days between two dates.
 - `tar.Reader`, `tar.Writer`, `zip.Reader` and `zip.Writer` go member by member, so an archive and each member can be larger than memory: [archives](spec/archive.md#member-by-member).
 - `use std.fs.lock` locks files, shared or exclusive: [system](spec/system.md#stdfs).
-- `tar.Reader`, `tar.Writer`, `zip.Reader` and `zip.Writer` go member by member, so an archive can be larger than memory: [archives](spec/archive.md#member-by-member).
 - `std.big` has integers, exact decimals and fractions of any size. `std.archive.tar` and `std.archive.zip` read and write archives, `std.net.ip` addresses and CIDR networks, and `std.encoding.dotenv` `.env` files.
 - `std.paths.glob` and `std.paths.ignore` match globs and `.gitignore` rules in linear time: [globs](spec/globs.md). They take the place of `paths.matches`.
 - `use std.(fs, maps.Map)` takes several modules, `old := use other.reader` gives one another name, and a type can be used alone: [modules](spec/modules.md).
@@ -100,7 +101,7 @@ The first version.
 - What the commands print is one design: errors as a frame with the source in color and places that can be clicked, tables as wide as the terminal, sizes and times with three digits, one line for what was done, and `-q` for results and problems only. `std.layout` has the tables for every program: [terminal](spec/terminal.md).
 - A function that a file adds to a type counts for interfaces, and the items of a list can differ where an `any` is wanted: [interfaces](spec/interfaces.md).
 - `snacc build --debug` writes what `gdb`, `lldb` and `perf` need to show lines, names and the way back to `main`, and `snacc debug assembly` shows machine code beside its source: [commands](commands.md).
-- `snacc debug size --why NAME` says who needs a function and what would go with it.
+- `snacc profile size --why NAME` says who needs a function and what would go with it.
 - `snacc doc --html DIR` writes the documentation of the library or a package as a website, and `--guide FILE` adds your own pages of Markdown.
 - `std.html` makes pages out of values, and refuses what a browser would read as another page: [html](spec/html.md).
 - `std.markdown` reads CommonMark 0.31.2 with the tables and strikethrough of GitHub: [markdown](spec/markdown.md).
@@ -113,25 +114,25 @@ The first version.
 - `std.crypto.noise` has the patterns NK, XX and IK of the Noise protocol: [noise](spec/noise.md).
 - `std.bench` measures functions and compares with an earlier run: [bench](spec/bench.md).
 - `testing.counterexample` tries a function with values by chance and gives the simplest one for which it fails: [tests](spec/testing.md).
-- A package is an acorn: a directory with an `acorn.sn`. `snacc acorn` adds, updates and fetches them into the burrow: [packages](spec/packages.md).
-- `snacc util info` and `snacc acorn update --check`.
+- A package is a directory with a `package.sn`. `snacc package` adds, updates and fetches them into the package cache: [packages](spec/packages.md).
+- `snacc util info` and `snacc package update --check`.
 - `snacc eval '6 * 7'` prints the value of an expression.
 - `snacc test` repeats tests, lists them, shows the slowest and writes JSON or a JUnit report.
 - `--watch` runs `run`, `check` or `test` again when a file changes, and `fs.Dir.watch` waits for one in a program: [commands](commands.md).
 - A match that is not complete names the arms that are missing, and `check --fix` writes them. A name that is only spelled almost so is offered and never written: `guess` in the JSON of a refusal.
-- `snacc check` finds much more than errors: checks in seven layers, each with a level that `acorn.sn` chooses, and most with a fix: [checks](spec/checks.md).
+- `snacc check` finds much more than errors: checks in seven layers, each with a level that `package.sn` chooses, and most with a fix: [checks](spec/checks.md).
 - `std.log` writes log lines with fields, `std.urls` takes URLs apart, and `std.terminal` reads keys and draws on the whole screen.
 - `std.c` calls functions of C libraries, with callbacks and records by value: [C](spec/c.md).
 - `@c.Variadic` declares a function of C that takes any number of values, such as `printf`: [C](spec/c.md#any-number-of-values).
 - `snacc util bindings` writes the declarations for a C header: [C](spec/c.md#from-a-header).
 - A shift of lanes by a known number is one instruction.
-- `snacc format` keeps lines at 100 characters, or what `acorn.sn` says: [format](spec/format.md).
+- `snacc format` keeps lines at 100 characters, or what `package.sn` says: [format](spec/format.md).
 - Editors get errors, completion, renames and hovers from `snacc lsp`: [editors](editors.md).
 - The license is the Boost Software License 1.0, which asks nothing of compiled programs. Some modules of `std` come from others and keep their terms: [THIRD-PARTY](../THIRD-PARTY).
 
 - `snacc check --fix` writes only what the line already means: never a `return`, a `panic`, a lossy conversion or a discarded result. An unused value that does nothing is removed whole.
 - `std.cli` has `cli.Positive` and `cli.Duration`, and `snacc test --timeout` takes a time such as `500ms`: [cli](spec/cli.md).
-- `snacc check` asks a `main.sn` for its `main`, and a project without `acorn.sn` has no packages rather than a missing file.
+- `snacc check` asks a `main.sn` for its `main`, and a project without `package.sn` has no packages rather than a missing file.
 
 Known gaps:
 - A `.0` version: programs that work today may need changes for the next one. Pin the version you use.

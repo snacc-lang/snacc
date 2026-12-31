@@ -12,19 +12,19 @@ app/shapes/circle.sn  pub area := (r: f64) -> f64 { 3.14 * r * r }
 `snacc run app` prints `12.56`.
 
 ## Make a package
-A package is a directory with an `acorn.sn`, which names what others see. A program lists its packages in an `acorn.sn` of its own, next to `main.sn`.
+A package is a directory with a `package.sn`, which names what others see. A program lists its packages in a `package.sn` of its own, next to `main.sn`.
 
 ```sh
-app/acorn.sn            use std.acorn
-                        uses := [acorn.Dir("shapes", "shapes")]
+app/package.sn            use std.package
+                        uses := [package.Dir("shapes", "shapes")]
 app/main.sn             use shapes
                         main := (sys: System) { sys.stdout.print("{shapes.area(2.0)}") }
-app/shapes/acorn.sn     use circle
+app/shapes/package.sn     use circle
                         pub area := circle.area
 app/shapes/circle.sn    pub area := (r: f64) -> f64 { 3.14 * r * r }
 ```
 
-`snacc run app` prints `12.56`, and `snacc test app/shapes` runs the tests of the package. A package from a git address is added with `snacc acorn add NAME URL`: [packages](../spec/packages.md).
+`snacc run app` prints `12.56`, and `snacc test app/shapes` runs the tests of the package. A package from a git address is added with `snacc package add NAME URL`: [packages](../spec/packages.md).
 
 ## Test without the real world
 A function that takes `&fs.Reader`, `&time.Clock` or `&process.Env` instead of `sys` gets a stand-in from `std.testing` in a test. `snacc test FILE` runs the tests.
@@ -52,13 +52,13 @@ Every line of a test that is a `bool` has to be `True`, and a failed one shows t
 C can do whatever the process can, so it is only allowed in a package that the program has marked `raw = True`, in a file that begins with `pub(..)`. A program that calls C is loaded by the system like any other, the rest of snacc stays static.
 
 ```sh
-app/acorn.sn          use std.acorn
-                      uses := [acorn.Dir("libc", "libc", raw = True)]
+app/package.sn          use std.package
+                      uses := [package.Dir("libc", "libc", raw = True)]
 app/main.sn           use libc
                       main := (sys: System) { sys.stdout.print("{libc.absolute(-5)}") }
-app/libc/acorn.sn     use calls
+app/libc/package.sn     use calls
                       pub absolute := calls.absolute
-app/libc/calls.sn     pub(acorn)
+app/libc/calls.sn     pub(package)
 
                       use std.c
 

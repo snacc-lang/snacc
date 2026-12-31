@@ -3,6 +3,27 @@
 ```test
 use std.strings
 
+// A method whose list a `for` does not need.
+Words := (text: str)
+Words {
+    @Steps(counted)
+    pub all := (&self) -> List(str) { self.text.words() }
+}
+counted := (words: &Words) -> Count { Count(words.text.words()) }
+Count := (all: List(str), at: int = 0)
+Count {
+    pub next! := (&mut self) -> Option(str) {
+        self.at == self.all.len() => None
+        self.at += 1
+        Some(self.all[self.at - 1])
+    }
+}
+
+test "one after the other" {
+    mut seen: List(str) = []
+    for word in Words("a b").all() { seen.push!(word) }
+    seen == Words("a b").all()
+}
 test "search" {
     "main.sn".starts_with("main")
     "main.sn".starts_with("sn", at = 5)

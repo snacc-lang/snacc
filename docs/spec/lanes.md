@@ -46,7 +46,9 @@ dot := (a: &List(f32), b: &List(f32)) -> f32 {
 |---|---|
 | `a.truncate()` | integers. Another integer keeps the low bits. A float loses what is behind the point, and what no lane can have becomes the nearest end, a NaN 0 |
 | `a.float()` | the nearest floats |
-| `a.bits()` | the same bits as lanes of another type of that size. All NaNs are one, as for `x.bits()` |
+| `a.bits()` | the same bits as other lanes of the same size in all, and no work. All NaNs are one, as for `x.bits()` |
+
+The bytes of lanes are in the order in which they stand in memory: lane 0 first, and in each lane the lowest byte first, on every target. So `Simd([u32(0x04030201)]).bits()` as `Simd(u8, 4)` is `1, 2, 3, 4`.
 
 ```
 // How many bytes of each block of 16 are digits.

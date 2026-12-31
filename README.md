@@ -32,7 +32,7 @@ On Windows it's `install.ps1`, from the same place. By hand: take `snacc-VERSION
 ## Try it
 
 ```sh
-snacc new hello  # a directory with a program and a test
+snacc package new hello  # a directory with a program and a test
 snacc run hello  # compiles it and runs it
 ```
 
@@ -42,7 +42,7 @@ There are Windows and macOS targets too (`--target x86_64-windows`, `x86_64-maco
 
 It's one file. The standard library is in there too (as source), so there's nothing else to install.
 
-`snacc acorn add NAME URL` gets a package with git and writes its commit and hash into your `acorn.sn`. There's no registry, and only `snacc acorn` ever touches the network. More in [packages](docs/spec/packages.md).
+`snacc package add NAME URL` gets a package with git and writes its commit and hash into your `package.sn`. There's no registry, and only `snacc package` ever touches the network. More in [packages](docs/spec/packages.md).
 
 ## The language
 

@@ -6,11 +6,10 @@ Programs use the `core` and `std` built into `snacc`. `--library DIR` takes them
 
 | Command | |
 |---|---|
-| `snacc new PATH` | create a package |
 | `snacc run PATH [ARGUMENT...]` | compile and run. What follows the path is for the program, without the first `--` |
 | `snacc bench PATH [ARGUMENT...]` | measure a program that calls [`std.bench`](spec/bench.md), and say what changed since its last run |
 | `snacc eval EXPRESSION` | run an expression and print its value. The usual modules of `std` are there, and `--use MODULE` adds one. `sys` is the system |
-| `snacc nutshell` | run one expression after the other, with colors, completion and a history: [below](#nutshell) |
+| `snacc repl` | run one expression after the other, with colors, completion and a history: [below](#repl) |
 | `snacc check PATH` | report errors, and what the [checks](spec/checks.md) find: `--list` has them all, `--only` picks some, `--fix` applies unambiguous suggestions, `--strict` fails on notes too, `--errors` says only what is refused, which is sooner, and `--target` checks for another system |
 | `snacc test PATH` | run tests. `--only NAME` filters, `--list` runs none, `--timeout TIME` limits each, `--repeat TIMES` finds those that fail by chance, `--coverage` says [what they ran](spec/testing.md#coverage) and `--lcov FILE` writes that for tools, `--slowest COUNT` shows where the time goes, and `--junit FILE` writes a report for CI |
 | `snacc build PATH` | compile. `--out FILE`, `--target TARGET`, `--level LEVEL`, `--tests` for the test binary, `--debug` with the lines, names and frames that `gdb`, `lldb` and `perf` read |
@@ -22,7 +21,7 @@ Programs use the `core` and `std` built into `snacc`. `--library DIR` takes them
 
 `-w` or `--watch` on `run`, `check` and `test` runs the command again when a file of the package changes, and ends a program that still runs. For `run` it stands before the path, `snacc run --watch .`, since what follows the path is for the program. A change of a source always counts, and one of any other file once the command is done, since the program can have written it.
 
-## Nutshell
+## REPL
 ```
 > xs := [3, 1, 2]
 > xs.sorted()
@@ -37,15 +36,17 @@ Each entry is a program of its own with `sys` in it, so a refusal or a panic end
 A name that comes again takes the place of the first one, and all that uses it sees the new one. When the input is no terminal, it is run up to the first mistake.
 
 ## Packages
-See [packages](spec/packages.md) for `acorn.sn`.
+See [packages](spec/packages.md) for `package.sn`.
 
 | Command | |
 |---|---|
-| `snacc acorn add NAME URL` | add a dependency or change its version |
-| `snacc acorn remove NAME` | remove a dependency |
-| `snacc acorn update` | update dependencies. `--check` lists those with something newer and writes nothing |
-| `snacc acorn list` | list dependencies, where they are from and what they use |
-| `snacc acorn fetch` | download dependencies |
+| `snacc package new PATH` | create a package |
+| `snacc package add NAME URL` | add a dependency or change its version |
+| `snacc package remove NAME` | remove a dependency |
+| `snacc package update` | update dependencies. `--check` lists those with something newer and writes nothing |
+| `snacc package tree` | the dependencies, each with what it uses below it, where it is from and at which commit. At the top is what no other uses, and `(*)` marks one whose uses stand further up. `--json` gives one object for each, with its `uses` |
+| `snacc package fetch` | download dependencies |
+| `snacc package settings PATH` | [settings](spec/packages.md#settings) of the build, and where each comes from |
 
 ## Queries
 The [editors](editors.md) use these. All take `--json`.
@@ -57,17 +58,22 @@ The [editors](editors.md) use these. All take `--json`.
 | `snacc query call PATH --at FILE:LINE:COLUMN` | signature of the enclosing call |
 | `snacc query modules PATH` | list modules, sizes and imports |
 
-## Debugging
-`--set inline=0` turns inlining off, for these and for `build`, `run` and `test`.
+## Profiling
+What a program costs. All take `--json`.
 
 | Command | |
 |---|---|
-| `snacc debug settings PATH` | [settings](spec/packages.md#settings) of the build, and where each comes from |
+| `snacc profile cpu PATH` | where the time goes, with `perf`: the 20 functions with the most, `--all` shows every one. `--flame FILE` writes a [flame graph](#flame-graphs) |
+| `snacc profile memory PATH` | which calls hold the memory [when the program holds the most](#memory) |
+| `snacc profile size PATH` | code size. `--why NAME` says who needs a function |
+
+## Debugging
+A look into the compiler. `--set inline=0` turns inlining off, for these and for `build`, `run` and `test`.
+
+| Command | |
+|---|---|
 | `snacc debug why PATH` | inlining and register allocation |
-| `snacc debug size PATH` | code size |
 | `snacc debug assembly PATH` | machine code beside its source. `--function NAME` for one. It needs `objdump` |
-| `snacc debug profile PATH` | profile with `perf`: the 20 functions with the most, `--all` shows every one. `--flame FILE` writes a [flame graph](#flame-graphs) |
-| `snacc debug memory PATH` | which calls hold the memory [when the program holds the most](#memory) |
 | `snacc debug time PATH` | time of each compiler stage. With `--json`, `beside` says how many functions were written on several cores, and how many of them twice |
 | `snacc debug constants PATH` | how each constant was worked out: by a program, or by the slower evaluator and why |
 | `snacc debug passes PATH` | size and time of each pass |
@@ -75,7 +81,7 @@ The [editors](editors.md) use these. All take `--json`.
 | `snacc debug steps PATH`, `snacc debug form PATH` | stack code, SSA form |
 
 ### Flame graphs
-`snacc debug profile --flame flame.svg PATH` writes one SVG file that any browser shows, in light or dark. Each frame is a function, as wide as its share of the cycles, on the one that called it. The pointer over it says its name and shares, and the search of the browser finds names. It has no script, so nothing zooms. What follows the path is for the program, so the option stands before it.
+`snacc profile cpu --flame flame.svg PATH` writes one SVG file that any browser shows, in light or dark. Each frame is a function, as wide as its share of the cycles, on the one that called it. The pointer over it says its name and shares, and the search of the browser finds names. It has no script, so nothing zooms. What follows the path is for the program, so the option stands before it.
 
 `perf` follows the calls by the DWARF that `--debug` writes, so a function that is written out where it is called has a frame of its own, and the table calls it `(inlined)`. Of each sample 8 KB of the stack are kept, `--stack` sets up to 64. A sample that had more stands under a frame `(cut)`, and the command says how much that is. Where `perf` may not look at a program, its own message says what to change.
 
@@ -83,10 +89,10 @@ The [editors](editors.md) use these. All take `--json`.
 `--debug` alone changes no code, so a debugger has no values to show: `info args` and `info locals` may say nothing. `--set debug.variables=1` with `--debug` keeps each parameter and named local in its own place of the frame, and `gdb` and `lldb` show them by name, with their parts: `print point.x`, `print *shape` for a reference. A variable is seen from its line to the end of its block. What has moved out still shows the bytes that it had. Not shown are what a closure captured and constants. Text shows its `bytes` and `len`, a list its `items`, `len` and `room`, a variant its `tag` and the fields of that variant. `lldb` does not read the last part of that: there the bytes of text are at `*(char**)&word`, the items of a list of `int` at `*(long**)&numbers`, and the fields of a `Circle` in `*(Circle*)&shape`. The program is slower, so this is for finding a mistake, not for measuring.
 
 ### Timeline
-`snacc debug profile --timeline tasks.json PATH` writes what each thread did when, which [Perfetto](https://ui.perfetto.dev) opens: a track for each thread, with the functions on top of each other as they called. It is made of the samples of a flame graph, so a thread that waits or sleeps leaves a gap, and what took less than the time between two samples may not show. `--rate` takes more.
+`snacc profile cpu --timeline tasks.json PATH` writes what each thread did when, which [Perfetto](https://ui.perfetto.dev) opens: a track for each thread, with the functions on top of each other as they called. It is made of the samples of a flame graph, so a thread that waits or sleeps leaves a gap, and what took less than the time between two samples may not show. `--rate` takes more.
 
 ### Memory
-`snacc debug memory PATH -- ARGS` runs the program and shows what it held at the moment when it held the most: for each call that asked for memory the bytes, their share, how many pieces they are, and the functions around it. A call in the library counts for the one in your program that led there. `--all` shows every row, and `--json` gives them as lines.
+`snacc profile memory PATH -- ARGS` runs the program and shows what it held at the moment when it held the most: for each call that asked for memory the bytes, their share, how many pieces they are, and the functions around it. A call in the library counts for the one in your program that led there. `--all` shows every row, and `--json` gives them as lines.
 
 The program counts exactly, not by samples. A piece counts with the bytes that it takes, which can be more than was asked for. Not in it are stacks, constants in the program, and freed memory that the allocator keeps, so the system shows more. The last 16 calls are known of each piece. Counting takes time, most of it with many threads. A program that a signal ends says nothing. No other program has any of this in it.
 

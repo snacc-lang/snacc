@@ -4,7 +4,7 @@ vim.filetype.add({ extension = { sn = 'snacc' } })
 vim.lsp.config('snacc', {
   cmd = { 'snacc', 'lsp' },
   filetypes = { 'snacc' },
-  root_markers = { 'main.sn', 'acorn.sn' },
+  root_markers = { 'main.sn', 'package.sn' },
 })
 vim.lsp.enable('snacc')
 

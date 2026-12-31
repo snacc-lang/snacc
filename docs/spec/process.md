@@ -12,6 +12,7 @@
 | `one.capture(args, how = Options())` | `Result(Captured, io.Error)` with `code`, `stdout` and `stderr` |
 | `one.start(args, how = Options())` | `Result(Child, io.Error)`, while it goes on; `wait!()` on that gives what `capture` does |
 | `one.stream(args, how = Options())` | `Result(Stream, io.Error)`, with pipes for its input and output. Its stderr is inherited, unless `how` has `merged` |
+| `one.terminal(args, size = (80, 24), how = Options())` | a `Stream` to a program that finds a terminal of this size, `(width, height)`, as its input, output and error. `how.stdin` is typed into it, Ctrl-C (byte 3) interrupts it and Ctrl-D ends its input. `io.Unsupported` on Windows |
 | `sys.env.get(name)` | `Option(str)`. A function that only needs this takes a `&process.Env` |
 | `sys.env.temp()` | `str`, the directory for files that nobody keeps, for [`fs.temp_dir`](system.md) |
 | `sys.env.names()` | `List(str)`, of all that are set |

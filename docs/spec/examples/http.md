@@ -136,3 +136,12 @@ test "answering over a stream" {
 }
 test "why it was refused" { http.TooLarge.status() == 431 }
 ```
+
+```test
+use std.http
+
+test "a type by the first bytes, and a rate that waits" {
+    http.sniff(&"%PDF-1.7".bytes()) == Some("application/pdf")
+    http.sniff(&[0, 1, 2]) == None
+}
+```

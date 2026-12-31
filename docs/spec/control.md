@@ -91,6 +91,37 @@ count := (n: int) -> int {
 
 `for x in y` goes through a list, a string, a range, or any value with `next: (&mut self) -> Option(T)`. Its left side is like that of `:=`, so `for (a, b) in pairs` takes each item apart. The pattern has to fit every item: a loop skips nothing. `break` ends the innermost loop and `continue` starts its next round. A loop has no value.
 
+A `for` over a call of `split`, `lines`, `words` or `chars` of `std.strings` takes one piece after the other, so no list is made. What it does is the same as with the list: each piece is a `str` of its own, and the body can give the text's name another one.
+
+`@Steps(each)` in front of a method does the same for a method of yours. A `for` directly over a call of it calls the function `each` instead, with what the method is called on and then its arguments. A call anywhere else gives the list. The method takes `&self` and gives a `List(T)`, `each` takes a `&` of the same type and the same arguments and gives what has `next!` with `T`, and what it gives has to be the items of the list, in their order. A type with parameters, or a method with its own, cannot have one.
+
+```
+Count := (left: int)
+Count {
+    pub next! := (&mut self) -> Option(int) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.left)
+    }
+}
+Below := (end: int)
+Below {
+    @Steps(counted)
+    pub down := (&self) -> List(int) {
+        mut out: List(int) = []
+        for one in counted(self) { out.push!(one) }
+        out
+    }
+}
+counted := (below: &Below) -> Count { Count(below.end) }
+
+total := (below: &Below) -> int {
+    mut sum := 0
+    for one in below.down() { sum += one }
+    sum
+}
+```
+
 ## Leaving
 `return value`, `break` and `continue` can stand wherever a whole value can, because nothing is ever done with it. They are no side of an operator. A line after one of them in the same block is refused. A `while` without a condition and without a `break` never ends either, so it can close a function that returns from inside it.
 

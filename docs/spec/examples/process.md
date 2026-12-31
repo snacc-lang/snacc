@@ -48,6 +48,13 @@ main := (sys: System) -> Result((), io.Error) {
     _ = asked.read(100)?
     asked.signal(process.Terminate)?
     said := str.from(&asked.read(100)?).trim()
+    // One that finds a terminal and reads it, which Windows cannot give yet.
+    mut drawn := True
+    if process.system != "windows" {
+        mut tty := sh.terminal(&["-c", "test -t 0 && test -t 1 && stty size"], (100, 30))?
+        drawn = str.from(&tty.read(100)?).trim() == "30 100" and tty.wait!()? == 0
+    }
+    sys.stdout.print("{drawn}")
     wanted := { process.system == "windows" => ("", 143), ("Terminate", 0) }
     sys.stdout.print("{(said, asked.wait!()?) == wanted}")
     Ok(())
@@ -65,5 +72,6 @@ line
 0
 True
 True True True
+True
 True
 ```

@@ -25,21 +25,21 @@ Each check has a layer and a name, and the layer says how much it matters:
 A check of `rules` says itself how much it matters. With a `warn`, `snacc check` ends with 1. With only a `note` it ends with 0, unless `--strict` is there. What is `off` says nothing.
 
 ## Choosing
-A package says in its `acorn.sn` what it wants. `all` is the level of a layer, and a check that has none of its own follows it:
+A package says in its `package.sn` what it wants. `all` is the level of a layer, and a check that has none of its own follows it:
 
 ```parts
-use std.acorn
+use std.package
 
-checks := acorn.Checks(
-    cost = acorn.Cost(all = acorn.Warn, text = acorn.Off)
-    risk = acorn.Risk(panic = acorn.Note)
-    limits = acorn.Limits(file = 500, parameters = 8)
+checks := package.Checks(
+    cost = package.Cost(all = package.Warn, text = package.Off)
+    risk = package.Risk(panic = package.Note)
+    limits = package.Limits(file = 500, parameters = 8)
 )
 ```
 
 | Command | Does |
 |---|---|
-| `snacc check --list` | lists all checks with their levels, as `acorn.sn` has them |
+| `snacc check --list` | lists all checks with their levels, as `package.sn` has them |
 | `snacc check --only cost` | says only what this layer finds, or one check: `--only cost.copy`. One that is off says notes then |
 | `snacc check --set cost.copy=off` | changes one for this time |
 | `snacc check --fix` | writes what the findings suggest, where that is certain. With `--only` just for those |
@@ -77,6 +77,6 @@ pub todo := (m: &check.Module) -> List(check.Finding) {
 }
 ```
 
-Its findings are `rules.todo`, and everything above holds for them: `--only`, `--set rules.todo=off`, `--list`, `--fix` for a suggestion that is no guess, and `check.Allow`. The third thing that `Rule` takes is its level, `acorn.Warn` when left out, and `rules = acorn.Rules(all = acorn.Off)` in `acorn.sn` goes before it.
+Its findings are `rules.todo`, and everything above holds for them: `--only`, `--set rules.todo=off`, `--list`, `--fix` for a suggestion that is no guess, and `check.Allow`. The third thing that `Rule` takes is its level, `package.Warn` when left out, and `rules = package.Rules(all = package.Off)` in `package.sn` goes before it.
 
 They run [while compiling](compile.md), so they can read, open and start nothing, and one that does not end is refused. A panic in one is an error of the check.

@@ -114,4 +114,4 @@ A command line read into a type, with the help and the completion of shells made
 | `print(n, base: int)`, `parse(src: &str, base: int)` | `str` and `Option(T)` with the digits of a base from 2 to 36. In base 10 they are `n.str()` and `int.parse` |
 
 ## Pages of their own
-[std.encoding.toml](toml.md), [std.encoding.csv](csv.md), [std.uuid](uuid.md), [std.version](version.md), [std.date.zones](time.md#stddatezones), [std.heap, deque, btree, bitset and lru](collections.md), [std.stats](stats.md), [std.archive](archive.md), [std.net.ip](ip.md), [std.encoding.dotenv](dotenv.md), [std.big](big.md), and `std.acorn`, which `acorn.sn` is written with, in [packages](packages.md) and [format](format.md).
+[std.encoding.toml](toml.md), [std.encoding.csv](csv.md), [std.uuid](uuid.md), [std.version](version.md), [std.date.zones](time.md#stddatezones), [std.heap, deque, btree, bitset and lru](collections.md), [std.stats](stats.md), [std.archive](archive.md), [std.net.ip](ip.md), [std.encoding.dotenv](dotenv.md), [std.big](big.md), and `std.package`, which `package.sn` is written with, in [packages](packages.md) and [format](format.md).

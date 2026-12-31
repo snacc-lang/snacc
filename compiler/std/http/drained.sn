@@ -1,0 +1,71 @@
+pub(std.http)
+
+use std.http.fields
+use std.http.frames
+use std.http.headers
+use std.http.session
+use std.http.two
+use std.http.wire
+use std.io
+use std.lists
+use std.tasks
+use std.tasks.monitor
+use std.testing
+use std.time
+
+// A body that has to wait until another task has written what is in front of it.
+
+// What comes from the other side, and how many writes are let through.
+Pipe := (said: Rc(tasks.Shared(List(List(u8)))), open: Rc(tasks.Shared(int))) {
+    read := (&self, _most: int) -> Result(List(u8), io.Error) {
+        self.said.value()
+            .when((all) { all.len() > 0 }, (all) { all.remove!(0) }, timeout = Some(time.second))
+    }
+    write := (&self, _bytes: &List(u8)) -> Result((), io.Error) {
+        self.open.value().when((left) { left > 0 }, (left) { left -= 1 })
+    }
+    shutdown := (&self) -> Result((), io.Error) { Ok(()) }
+    set_timeout := (&self, _read: Option(int), _write: Option(int)) -> Result((), io.Error) {
+        Ok(())
+    }
+    timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { Ok((None, None)) }
+}
+test "a body goes on once another task wrote what was in front of it" {
+    schedule := testing.tasks(1)
+    mut client := two.Link.new(True, two.Limits(2000, 3))
+    mut head := headers.Headers.new()
+    _ = head.push!("host", "a.b")
+    _ = client.ask!(&fields.asked("GET", "https", "/", &head), True, False)
+    said := Rc(monitor.new([client.sent!()]))
+    open := Rc(monitor.new(1000))
+    link := session.Session.of(
+        wire.Stream.from(Pipe(said.copy(), open.copy()))
+        False
+        two.Limits(2000, 3)
+    )
+    asks := session.Requests.new(&link, wire.Waits(time.minute, time.minute), time.minute, () {
+        False
+    })
+    mut requests := asks
+    requests.next!() is Some((1, _))
+    link.say(1, &[(":status", "200")], False) is Ok(_)
+    open.value().change((left) { left = 0 })
+    body := List.repeat(u8('a'), 3 * 0x1_0000)
+    mut whole := False
+    for sent in schedule.tasks.over(&[0, 1, 2], 3, (part) -> bool {
+        part is {
+            // Writes, and stays in the write.
+            0 => link.say(1, &[("a", "b")], False) is Ok(_)
+            1 => {
+                schedule.clock.sleep(time.millisecond) is Ok(_)
+                    and link.send(time.minute, 1, &body, True) == Ok(True)
+            }
+            _ => {
+                _ = schedule.clock.sleep(2 * time.millisecond)
+                open.value().change((left) { left = 1000 })
+                True
+            }
+        }
+    }) { if not sent { whole = True } }
+    not whole
+}

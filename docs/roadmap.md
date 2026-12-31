@@ -26,17 +26,18 @@ Has to be in it:
 | C: variadic functions and bindings for a header ([c](decisions/c.md)) | done |
 | `--guard`, and the rules of [`raw`](spec/raw.md) in one page | done |
 | HTTP/1.1 and HTTP/2, client and server, with routes, forms, multipart, cookies and WebSocket | done |
-| `snacc nutshell`, a prompt that runs one expression after the other ([nutshell](decisions/nutshell.md)) | done |
+| `snacc repl`, a prompt that runs one expression after the other ([the REPL](decisions/repl.md)) | done |
 | Regular expressions, with the classes of Unicode | done |
 | `std.encoding` with JSON, hex, Base64, binary, TOML and CSV | done |
 | `Secret(T)` for passwords, tokens and keys | done |
 | Small fields of a record share words, so three `u8` take 4 bytes and not 24 ([layout](decisions/layout.md)) | done |
 | Sums in types ([sums](decisions/sums.md)) | done |
 | `@Inline(Always)` and `@Inline(Never)` | done |
-| `test --coverage`, `debug profile --flame`, `debug memory` | done |
+| `test --coverage`, `profile cpu --flame`, `profile memory` | done |
 | Every public name of `core` and `std` has a sentence, and `docs.missing` keeps it so | done |
 | `release.yml` and the installers take `-alpha.N` and `-rc.N` | done |
 | Installing on a machine that never saw snacc, on each system | tested in the suite, not yet by hand |
+| The editor and `--watch` work out only what changed, in memory | open |
 | Real programs: `forage`, `pantry`, `cheeks` and `nibble` | written, and the alpha asks that nothing they ran into is open |
 
 QUIC is done. HTTP/3 comes if it is ready by then, and does not hold the version up.

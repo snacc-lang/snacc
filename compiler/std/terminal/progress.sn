@@ -1,0 +1,297 @@
+use std.ansi
+use std.io
+use std.layout
+use std.lists
+use std.numbers
+use std.strings
+use std.tasks.monitor
+use std.time
+
+// Bars and spinners for what takes a while, several at once, below the lines that stay.
+
+// What progress is drawn on, such as `sys.stderr`. Without `dimensions` it is no terminal.
+pub Screen := interface {
+    write: (&self, bytes: &List(u8)) -> Result((), io.Error)
+    dimensions: (&self) -> Option((width: int, height: int))
+}
+// On `sys.stderr`, with the colors that it takes. With `quiet` nothing is ever drawn.
+pub open := (sys: &System, quiet: bool = False) -> Progress(io.Output, time.SystemClock) {
+    dumb := sys.env.get("TERM") is Some("dumb")
+    colors := ansi.detect(&sys.env, sys.stderr.is_tty())
+    new(&sys.stderr, &sys.clock, colors, quiet, plain = dumb)
+}
+// With `plain`, or where `to` is no terminal, a bar says a line now and then and one at its end.
+pub new(W: Screen, C: time.Clock) := (
+    to: &W
+    clock: &C
+    colors: ansi.Colors = ansi.Colors(False)
+    quiet: bool = False
+    plain: bool = False
+) -> Progress(W, C) {
+    Progress(to, clock, colors, quiet, plain, monitor.new(State([], 0, 0, 0)))
+}
+// All bars of a program. It can be used from all tasks at once. The cursor is never hidden and
+// stands below the bars, so a panic and Ctrl-C leave nothing to put back.
+pub Progress(W: Screen, C: time.Clock) := priv (
+    to: &W
+    clock: &C
+    colors: ansi.Colors
+    quiet: bool
+    plain: bool
+    state: monitor.Shared(State)
+) {
+    // A bar towards `total`. With `bytes` its numbers are sizes.
+    pub bar := (&self, name: str, total: int, bytes: bool = False) -> Bar(W, C) {
+        self.begin(name, Some(total), bytes)
+    }
+    // For what has no known end. It moves with each `add`, `set`, `note` and `tick`.
+    pub spinner := (&self, name: str) -> Bar(W, C) { self.begin(name, None, False) }
+    // A line that stays, above the bars. It is the program's own, so `quiet` does not drop it.
+    pub print := (&self, text: str) {
+        now := self.clock.steady()
+        self.state.change((state) { self.paint(state, "{text}\n", True, now) })
+    }
+    // Takes the bars away until the next change, for whoever prints to the terminal by itself.
+    pub clear := (&self) {
+        self.state.change((state) {
+            if state.drawn > 0 { self.send("{up(state.drawn)}\x1B[J") }
+            state.drawn = 0
+        })
+    }
+    begin := (&self, name: str, total: Option(int), bytes: bool) -> Bar(W, C) {
+        now := self.clock.steady()
+        id := self.state.change((state) {
+            state.next += 1
+            state.rows.push!(Row(state.next, name.copy(), total.copy(), 0, "", bytes, now, now))
+            self.paint(state, "", True, now)
+            state.next
+        })
+        Bar(self, id)
+    }
+    // Draws the bars again, with `above` over them. Without `due` only after a while.
+    paint := (&self, state: &mut State, above: &str, due: bool, now: int) {
+        if state.drawn == 0 and state.rows.len() == 0 and above == "" { return }
+        // Before the terminal is asked anything, since `add` comes here each time.
+        if not due and now - state.last < pace { return }
+        state.last = now
+        size := { self.plain or self.quiet => None, self.to.dimensions() }
+        Some(room) := size else => {
+            if above != "" { self.send(above) }
+            return
+        }
+        mut out := "{up(state.drawn)}\x1B[J{above}"
+        // The cursor cannot go above the screen, so no more lines than it has.
+        shown := numbers.min(state.rows.len(), numbers.max(room.height - 1, 1))
+        for i in 0..shown {
+            line := self.line(&state.rows[i], room.width, now)
+            out = "{out}\x1B[?7l{line}\x1B[?7h\n"
+        }
+        state.drawn = shown
+        self.send(&out)
+    }
+    send := (&self, text: &str) {
+        // A terminal that is gone has nobody to tell, and the work goes on.
+        _ = self.to.write(&text.bytes())
+    }
+    line := (&self, row: &Row, width: int, now: int) -> str {
+        name := layout.shorten(&ansi.sanitize(row.name, one_line = True), numbers.max(width / 3, 8))
+        took := now - row.began
+        mut parts: List(str) = []
+        if &row.total is Some(total) {
+            if name != "" { parts.push!(name) }
+            room := numbers.min(numbers.max(width / 4, 8), 30)
+            parts.push!(layout.bar(row.done, total, room, Some(&self.colors), self.colors.ascii))
+            parts.push!(counts(row))
+            parts.extend!(&pace_of(row, total, took))
+        } else {
+            frames := { self.colors.ascii => "|/-\\", "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏" }.chars()
+            frame := frames[(took / pace) % frames.len()]
+            parts.push!(self.colors.cyan(frame))
+            if name != "" { parts.push!(name) }
+            if row.done > 0 { parts.push!(counts(row)) }
+            if took >= time.second { parts.push!(self.colors.dim(layout.duration(took))) }
+        }
+        if row.note != "" { parts.push!(ansi.sanitize(row.note, one_line = True)) }
+        parts.join("  ")
+    }
+    // The line that stays of a bar that is done.
+    last := (&self, row: &Row, now: int) -> str {
+        mut parts := [self.colors.green(self.colors.sign("✓", "ok"))]
+        if row.name != "" { parts.push!(ansi.sanitize(row.name, one_line = True)) }
+        if row.total is Some(_) or row.done > 0 { parts.push!(counts(row)) }
+        parts.push!(self.colors.dim(layout.duration(now - row.began)))
+        if row.note != "" { parts.push!(ansi.sanitize(row.note, one_line = True)) }
+        parts.join("  ")
+    }
+    // What happens to the bar `id`, and the picture after it.
+    change := (&self, id: int, by: (&mut Row) -> (), due: bool) {
+        // The clock is a call to the system, so it is asked once and not under the lock.
+        now := self.clock.steady()
+        self.state.change((state) {
+            Some(i) := found(&state.rows, id) else => return
+            by(&mut state.rows[i])
+            self.paint(state, "", due, now)
+            self.tell(state, i, now)
+        })
+    }
+    // Where there is no terminal, a line after each while of work.
+    tell := (&self, state: &mut State, i: int, now: int) {
+        row := &mut state.rows[i]
+        if self.quiet or now - row.said < while_plain { return }
+        if not self.plain and self.to.dimensions() is Some(_) { return }
+        row.said = now
+        mut parts: List(str) = []
+        if row.name != "" { parts.push!(ansi.sanitize(row.name, one_line = True)) }
+        parts.push!(counts(row))
+        if row.note != "" { parts.push!(ansi.sanitize(row.note, one_line = True)) }
+        self.send("{parts.join("  ")}\n")
+    }
+    end := (&self, id: int, is_done: bool) {
+        now := self.clock.steady()
+        self.state.change((state) {
+            Some(i) := found(&state.rows, id) else => return
+            row := state.rows.remove!(i)
+            left := { is_done and not self.quiet => "{self.last(&row, now)}\n", "" }
+            self.paint(state, &left, True, now)
+        })
+    }
+}
+// One of the bars, from `bar` or `spinner`; dropping it takes its line away without a word.
+pub Bar(W: Screen, C: time.Clock) := priv (from: &Progress(W, C), id: int) {
+    pub drop! := (&mut self) { self.from.end(self.id, False) }
+    // So much more is done.
+    pub add := (&self, more: int = 1) {
+        self.from.change(self.id, (row) { row.done += more }, False)
+    }
+    // So much is done in all.
+    pub set := (&self, done: int) { self.from.change(self.id, (row) { row.done = done }, False) }
+    // What stands behind the bar, such as the file that is read.
+    pub note := (&self, text: str) {
+        self.from.change(self.id, (row) { row.note = text.copy() }, False)
+    }
+    // Draws again though nothing changed, so that a spinner is seen to move.
+    pub tick := (&self) { self.from.change(self.id, (_) { }, False) }
+    // Takes the bar away and leaves a line that says it is done.
+    pub done := (&self) { self.from.end(self.id, True) }
+}
+State := (rows: List(Row), drawn: int, last: int, next: int)
+Row := (
+    id: int
+    name: str
+    total: Option(int)
+    done: int
+    note: str
+    bytes: bool
+    began: int
+    said: int
+)
+// Between two pictures, and between two frames of a spinner.
+pace := 80 * time.millisecond
+// Between two lines where there is no terminal.
+while_plain := 10 * time.second
+
+found := (rows: &List(Row), id: int) -> Option(int) {
+    for (i, row) in rows.enumerate() { if row.id == id { return Some(i) } }
+    None
+}
+up := (rows: int) -> str { { rows > 0 => "\x1B[{rows}A\r", "\r" } }
+amount := (n: int, is_bytes: bool) -> str { { is_bytes => layout.bytes(n), n.str() } }
+counts := (row: &Row) -> str {
+    done := amount(row.done, row.bytes)
+    &row.total is {
+        Some(total) => "{done}/{amount(total, row.bytes)}"
+        None => done
+    }
+}
+// How fast it goes and how long it still takes, once a second has shown it.
+pace_of := (row: &Row, total: int, took: int) -> List(str) {
+    ms := took / time.millisecond
+    ms < 1000 or row.done <= 0 => []
+    each := row.done * 1000 / ms
+    rate := {
+        each > 0 => "{amount(each, row.bytes)}/s"
+        "{amount(row.done * 60_000 / ms, row.bytes)}/min"
+    }
+    row.done >= total => [rate]
+    left := ms * (total - row.done) / row.done * time.millisecond
+    [rate, "{layout.duration(left)} left"]
+}
+
+// A screen that keeps what it is given, and a clock that stands where it is put.
+Kept := (held: monitor.Shared(List(u8)), width: Option(int)) {
+    write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        self.held.change((held) { held.extend!(bytes) })
+        Ok(())
+    }
+    dimensions := (&self) -> Option((width: int, height: int)) {
+        self.width.map((width) { (width, 24) })
+    }
+    // What was written since the last call, without the marks that nobody sees.
+    said := (&self) -> str {
+        self.held.change((held) {
+            out := str.from(held)
+            held.clear!()
+            out.replace("\x1B[?7l", "").replace("\x1B[?7h", "").replace("\x1B[J", "")
+        })
+    }
+}
+Set := (at: monitor.Shared(int)) {
+    now := (&self) -> int { self.at.get() }
+    steady := (&self) -> int { self.at.get() }
+    sleep := (&self, nanoseconds: int) -> Result((), io.Error) {
+        self.at.change((at) { at += nanoseconds })
+        Ok(())
+    }
+}
+kept := (width: Option(int)) -> Kept { Kept(monitor.new([]), width) }
+
+test "a bar is drawn over, and lines go above it" {
+    screen := kept(Some(40))
+    clock := Set(monitor.new(0))
+    board := new(&screen, &clock, ansi.Colors(False, ascii = True))
+    bar := board.bar("copy", 4)
+    screen.said() == "\rcopy  ----------  0/4\n"
+    _ = clock.sleep(2 * time.second)
+    bar.add()
+    screen.said() == "\x1B[1A\rcopy  ==--------  1/4  30/min  6.00 s left\n"
+    board.print("one file")
+    screen.said().starts_with("\x1B[1A\rone file\ncopy")
+    bar.set(4)
+    _ = screen.said()
+    bar.done()
+    screen.said() == "\x1B[1A\rok  copy  4/4  2.00 s\n"
+}
+test "several bars, and one that is dropped leaves nothing" {
+    screen := kept(Some(60))
+    clock := Set(monitor.new(0))
+    board := new(&screen, &clock)
+    one := board.spinner("look")
+    if True {
+        _two := board.bar("bytes", 2_000_000, bytes = True)
+        said := screen.said()
+        said.has("look") and said.has("0 B/2.00 MB")
+    }
+    screen.said().starts_with("\x1B[2A\r⠋  look\n")
+    _ = one
+}
+test "without a terminal there are plain lines, and with `quiet` none" {
+    screen := kept(None)
+    clock := Set(monitor.new(0))
+    board := new(&screen, &clock)
+    bar := board.bar("copy", 3)
+    bar.add()
+    screen.said() == ""
+    _ = clock.sleep(11 * time.second)
+    bar.add()
+    screen.said() == "copy  2/3\n"
+    board.print("found")
+    bar.add()
+    bar.done()
+    screen.said() == "found\n✓  copy  3/3  11.0 s\n"
+    still := new(&screen, &clock, quiet = True)
+    other := still.bar("copy", 3)
+    _ = clock.sleep(11 * time.second)
+    other.add(3)
+    other.done()
+    screen.said() == ""
+}

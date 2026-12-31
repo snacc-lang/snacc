@@ -1,0 +1,221 @@
+use std.ansi
+use std.io
+use std.layout
+use std.lists
+use std.numbers
+use std.secret
+use std.secret.wiping
+use std.strings
+use std.terminal
+use std.terminal.line
+
+// Questions for whoever sits at the terminal: yes or no, one of several, a text, a password.
+
+// Why there is no answer. `Unattended` has the option that says it without a terminal.
+pub Error := Unattended(str) | Cancelled | Failed(io.Error) {
+    // For people.
+    pub str := (&self) -> str {
+        self is {
+            Unattended(option) => "no terminal to ask on: give `{option}` instead"
+            Cancelled => "cancelled"
+            Failed(why) => why.str()
+        }
+    }
+}
+// Every question is asked on `from` and `to`, which are `sys.stdin` and `sys.stderr` so that
+// the output of the program stays free. `option` is what somebody without a terminal gives instead.
+// Ctrl-C and Ctrl-D give `Cancelled`, and Escape too where no text is typed.
+
+// `y` or `n`, and Enter for `default`.
+pub confirm := (
+    from: &io.Input
+    to: &io.Output
+    question: &str
+    option: str
+    default: bool = False
+) -> Result(bool, Error) {
+    mut keys := opened(from, to, option)?
+    hint := { default => "Y/n", "y/N" }
+    say(to, "{question} [{hint}] ")?
+    while {
+        press := pressed(&mut keys)?
+        if is_cancel(&press) { say(to, "\n")?, return Err(Cancelled) }
+        answer := press.key is {
+            terminal.Enter => Some(default)
+            terminal.Char(c) and c == "y" or c == "Y" => Some(True)
+            terminal.Char(c) and c == "n" or c == "N" => Some(False)
+            _ => None
+        }
+        if answer is Some(yes) {
+            say(to, "{ yes => "yes", "no" }\n")?
+            return Ok(yes)
+        }
+    }
+}
+// The place of one of `choices`, which the arrows move to and Enter takes. `default` is where it
+// begins. Panics without choices.
+pub choose := (
+    from: &io.Input
+    to: &io.Output
+    question: &str
+    choices: &List(str)
+    option: str
+    default: int = 0
+) -> Result(int, Error) {
+    if choices.len() == 0 { panic("nothing to choose from") }
+    mut keys := opened(from, to, option)?
+    mut at := numbers.min(numbers.max(default, 0), choices.len() - 1)
+    mut top := 0
+    mut drawn := 0
+    while {
+        size := to.dimensions().or((80, 24))
+        rows := numbers.min(choices.len(), numbers.max(numbers.min(size.height - 2, 10), 1))
+        top = numbers.max(numbers.min(top, at), at - rows + 1)
+        // One row, however long, so that the way up is known.
+        mut out := "{up(drawn)}\x1B[J\x1B[?7l{question}\x1B[?7h\n"
+        for i in top..top + rows {
+            one := layout.shorten(&ansi.sanitize(choices[i], one_line = True), size.width - 3)
+            out = "{out}{ i == at => ">", " " } {one}\n"
+        }
+        drawn = rows + 1
+        say(to, &out)?
+        press := pressed(&mut keys)?
+        if is_cancel(&press) { return Err(Cancelled) }
+        press.key is {
+            terminal.Up => at = numbers.max(at - 1, 0)
+            terminal.Down => at = numbers.min(at + 1, choices.len() - 1)
+            terminal.Char(c) and c == "k" => at = numbers.max(at - 1, 0)
+            terminal.Char(c) and c == "j" => at = numbers.min(at + 1, choices.len() - 1)
+            terminal.PageUp => at = numbers.max(at - rows, 0)
+            terminal.PageDown => at = numbers.min(at + rows, choices.len() - 1)
+            terminal.Home => at = 0
+            terminal.End => at = choices.len() - 1
+            terminal.Enter => {
+                picked := ansi.sanitize(choices[at], one_line = True)
+                say(to, &"{up(drawn)}\x1B[J{question} {picked}\n")?
+                return Ok(at)
+            }
+            _ => ()
+        }
+    }
+}
+// A text, `default` for an empty one. `check` says what is wrong with one, and it is asked again.
+pub input := (
+    from: &io.Input
+    to: &io.Output
+    question: &str
+    option: str
+    default: str = ""
+    check: (&str) -> Option(str) = fine
+) -> Result(str, Error) {
+    // The terminal is looked at before anything is written.
+    _ = opened(from, to, option)?
+    mut editor := line.Editor(quits = True)
+    prompt := { default == "" => "{question} ", "{question} [{default}] " }
+    while {
+        given := editor.read!(from, to, &prompt, "  ").map_err((why) { Failed(why) })?
+        Some(typed) := given else => return Err(Cancelled)
+        out := { typed == "" => default.copy(), typed.copy() }
+        Some(wrong) := check(&out) else => return Ok(out)
+        say(to, &"{wrong}\n")?
+    }
+}
+fine := (_: &str) -> Option(str) { None }
+// The most bytes of a password; more are dropped.
+most := 1024
+// Nothing that is typed is shown. The bytes are wiped when the `Secret` goes.
+pub password := (
+    from: &io.Input
+    to: &io.Output
+    question: &str
+    option: str
+) -> Result(secret.Secret(List(u8)), Error) {
+    mut keys := opened(from, to, option)?
+    say(to, "{question} ")?
+    // All its room at once, so that no copy is left behind while it grows.
+    mut kept := Typed(List.repeat(0, most), 0, 0)
+    mut read: List(u8) = []
+    mut end := None
+    while end is None {
+        read.clear!()
+        keys.typed!(&mut read).map_err((why) { Failed(why) })?
+        for byte in &read { if end is None { end = kept.take!(byte.copy()) } }
+        wiping.all(&mut read)
+    }
+    out := kept.bytes.slice(0, kept.len)
+    wiping.all(&mut kept.bytes)
+    say(to, "\n")?
+    if end != Some(True) { return Err(Cancelled) }
+    Ok(secret.Secret.of(out))
+}
+// What is typed of a password. `escape` is 1 behind an escape and 2 within a sequence, such as the
+// marks around a paste.
+Typed := (bytes: List(u8), len: int, escape: int) {
+    // True at its end, False when it is cancelled.
+    take! := (&mut self, byte: u8) -> Option(bool) {
+        if self.escape == 1 { self.escape = { byte == '[' or byte == 'O' => 2, 0 }, return None }
+        if self.escape == 2 {
+            if byte >= 0x40 { self.escape = 0 }
+            return None
+        }
+        byte is {
+            '\r' | '\n' => return Some(True)
+            0x03 => return Some(False)
+            0x04 => { if self.len == 0 { return Some(False) } }
+            0x1B => { self.escape = 1 }
+            0x15 => { self.len = 0 }
+            0x7F | 0x08 => {
+                // A whole character, not its last byte.
+                while self.len > 0 {
+                    self.len -= 1
+                    if bits.and(self.bytes[self.len], 0xC0) != 0x80 { break }
+                }
+            }
+            _ => {
+                if byte >= ' ' and self.len < self.bytes.len() {
+                    self.bytes[self.len] = byte.copy()
+                    self.len += 1
+                }
+            }
+        }
+        None
+    }
+}
+opened := (from: &io.Input, to: &io.Output, option: str) -> Result(terminal.Terminal, Error) {
+    terminal.open(from, to).map_err((why) {
+        why.kind == io.Unsupported => Unattended(option)
+        Failed(why)
+    })
+}
+say := (to: &io.Output, text: &str) -> Result((), Error) {
+    to.write(&text.bytes()).map_err((why) { Failed(why) })
+}
+pressed := (keys: &mut terminal.Terminal) -> Result(terminal.Press, Error) {
+    press := keys.key!().map_err((why) { Failed(why) })?
+    Some(found) := press else => return Err(Cancelled)
+    Ok(found)
+}
+is_cancel := (press: &terminal.Press) -> bool {
+    press.key is {
+        terminal.Escape => True
+        terminal.Char(c) => press.ctrl and (c == "c" or c == "d")
+        _ => False
+    }
+}
+up := (rows: int) -> str { { rows > 0 => "\x1B[{rows}A\r", "" } }
+
+test "what a password takes" {
+    mut typed := Typed(List.repeat(0, 8), 0, 0)
+    for byte in &"ax\x7F\xC3\xA9\x08\x1B[200~b\x1B[201~\x04\t".bytes() {
+        typed.take!(byte.copy()) == None
+    }
+    typed.bytes.slice(0, typed.len) == "ab".bytes()
+    typed.take!('\r') == Some(True)
+    typed.take!(0x15) == None
+    typed.take!(0x04) == Some(False)
+    for byte in &"123456789".bytes() { _ = typed.take!(byte.copy()) }
+    typed.len == 8
+}
+test "without a terminal the option is named" {
+    Unattended("--yes").str() == "no terminal to ask on: give `--yes` instead"
+}

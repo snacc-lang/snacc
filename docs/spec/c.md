@@ -3,7 +3,7 @@
 A function without a body is one of a C library. The attribute in front says which:
 
 ```parts
-pub(acorn)
+pub(package)
 
 use std.c
 
@@ -136,7 +136,7 @@ pub compress_bound: (source_len: ULong) -> ULong
 - The preprocessor is that of a C compiler, `cc` or `--cc PROGRAM`, and what follows the library goes to it, as in `-I include`. Without one, give the output of `cc -E -dD` as `FILE.i`. Building a program needs neither.
 - The output is for the system where it was made. A type can differ elsewhere: `off_t` is a `long` on Linux and not on Windows.
 - Where C may be given no function at all, declare it once more in a file of your own, with a `c.Pointer(u8)` in that place, and hand over `c.Pointer.null()`. The library is there for such lines: `@zlib.libz.named("inflateBack")`.
-- `pub(acorn)` in the first line says who may use the file. Add the others: `pub(acorn, reader)`.
+- `pub(package)` in the first line says who may use the file. Add the others: `pub(package, reader)`.
 
 ## Who may
 C can do whatever the process can. So only a file that begins with `pub(..)` calls it, in a [package](packages.md#rights) whose line says `raw = True`. It is not called while compiling.

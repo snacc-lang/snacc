@@ -81,6 +81,16 @@ leave := (room: &tasks.Shared(int)) { room.change((inside) { inside -= 1 }) }
 - Inside of a change there is no loop over tasks, no end of one and no `when` of another value: all panic, since others may need what is held.
 - Nobody notices when a `when` waits for something that never happens.
 
+## tasks.Semaphore
+At most `most` tasks at once at a part of their work, also over several loops. `for` over `sys.tasks.over(items, n, ..)` bounds one loop by itself and needs none.
+
+| Method | Gives |
+|---|---|
+| `tasks.Semaphore.new(most)` | a `Semaphore`. `most` below 1 panics |
+| `acquire(timeout = None)` | `Result(Permit, io.Error)`: waits for a free one, which comes back when the `Permit` is dropped. The error is `io.TimedOut` or `io.Stopped` |
+
+So many in each second, with a burst, is [`http.Rate`](site.md): `rate.wait()` waits for its turn.
+
 ## tasks.Queue
 Things on their way from some tasks to others, in the order in which they came. It holds `most` at most, so whoever makes them faster than they are taken has to wait. `most` below 1 panics.
 

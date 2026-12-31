@@ -13,7 +13,7 @@ cp bin/snacc ~/.local/bin/
 
 ## First program
 ```sh
-snacc new hello    # hello/main.sn and a .gitignore
+snacc package new hello    # hello/main.sn and a .gitignore
 snacc run hello    # hello world
 snacc test hello   # 1 passed
 snacc build hello  # the executable hello/hello, about 15 kB

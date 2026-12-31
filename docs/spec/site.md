@@ -22,7 +22,7 @@ handler := (request: &http.ServerRequest, files: &http.Files(fs.Dir)) -> http.Re
 
 A link that leads out of `dir` is refused by `dir`. `send` gives:
 
-- `content-type` by the name, as `http.media_type(path)` says it, and `x-content-type-options: nosniff`.
+- `content-type` by the name, as `http.media_type(path)` says it (`http.sniff(&bytes)` guesses one from the first bytes, for what has no name, and `Files` never does), and `x-content-type-options: nosniff`.
 - `etag` and `last-modified`, and 304 or 412 when a precondition says so (RFC 9110, 13.2.2).
 - `range` for GET (14.2): 206 with one part, or `multipart/byteranges` with several, 416 when there is none of it, and all of it for a header that cannot be read, asks for more than 16 parts or for more bytes than there are.
 - Text of 1400 bytes or more packed with `zstd` or `gzip` as `accept-encoding` says, while it is read, so of any size.
@@ -46,7 +46,7 @@ Brotli is not offered, since std has none.
 | `http.Login.basic(realm, "name:password")`, `.bearer(realm, token)` | RFC 7617 and 6750, compared as hashes in constant time |
 | `login.answer(&request, by)` | what `by` answers, else 401 with `www-authenticate`. Also `lets_in(&headers)` and `refusal()` |
 | `http.Cors(origins, methods, headers, exposed, credentials, age)` | `cors.answer(&request, by)` answers preflights and says who may read. It keeps nobody out |
-| `http.Rate.new(&clock, count, per = time.second, burst = .., keys = 10_000)` | `rate.take(key)` gives None, or how long to wait. `rate.answer(&request, by)` counts by the address and says 429 with `retry-after` |
+| `http.Rate.new(&clock, count, per = time.second, burst = .., keys = 10_000)` | `rate.take(key)` gives None, or how long to wait. `rate.wait(key = "")` waits that long, also for what is no request: so many calls in a second. `rate.answer(&request, by)` counts by the address and says 429 with `retry-after` |
 
 ## A log
 `http.log(&logger, served)` writes what [`served`](http.md#the-server) of a server says as one line of [`std.log`](log.md).

@@ -53,6 +53,57 @@ ask := (sys: &System) -> Result((), io.Error) {
 
 Up goes to the last text that begins like the one that is there. Ctrl and the arrows go by words, and Ctrl-A, E, B, F, P, N, U, K, W, Y and L do what they do in a shell.
 
+## std.terminal.progress
+Bars and spinners below the lines that stay, on `sys.stderr`.
+
+```parts
+use std.terminal.progress
+
+copy := (sys: &System, files: &List(str)) {
+    board := progress.open(sys)
+    bar := board.bar("copy", files.len())
+    for file in files {
+        bar.note(file)
+        bar.add()
+    }
+    bar.done()
+}
+```
+
+| Function | Gives |
+|---|---|
+| `progress.open(sys, quiet = False)` | a `Progress` on `sys.stderr`. With `quiet` nothing is drawn |
+| `progress.new(&to, &clock, colors, quiet, plain)` | the same on anything with `write` and `dimensions` |
+| `bar(name, total, bytes = False)` | a `Bar` with the share done, the rate and the time left. With `bytes` the numbers are sizes |
+| `spinner(name)` | a `Bar` without a total |
+| `print(text)` | writes a line that stays, above the bars |
+| `clear()` | takes the bars away until their next change, before printing by other means |
+| `bar.add(more = 1)`, `bar.set(done)`, `bar.note(text)` | move it, and say something behind it |
+| `bar.tick()` | draws again, so that a spinner moves. No thread does it |
+| `bar.done()` | leaves a line with what was done and how long it took. A `Bar` that is dropped leaves none |
+
+It can be used from all tasks at once. Where there is no terminal, or `TERM` is `dumb`, each bar says a plain line every 10 s and one when it is done. The cursor is never hidden and stands below the bars, so a panic or Ctrl-C leaves them as they are and the shell goes on below. `sys.stdout.print` tears the picture when it goes to the same terminal: use `print`, or `clear` before it.
+
+## std.terminal.ask
+Questions on a terminal. Ask on `sys.stderr`, so that the output stays free.
+
+```parts
+use std.terminal.ask
+
+remove := (sys: &System) -> Result(bool, ask.Error) {
+    ask.confirm(&sys.stdin, &sys.stderr, "Delete it?", option = "--yes")
+}
+```
+
+| Function, each also takes `&input, &output, question` first and `option` | Gives |
+|---|---|
+| `ask.confirm(.., option, default = False)` | `bool`: `y`, `n`, or Enter for `default` |
+| `ask.choose(input, output, question, &choices, option, default = 0)` | the place of one, moved to with the arrows |
+| `ask.input(.., option, default = "", check)` | `str`, asked again while `check` says what is wrong |
+| `ask.password(.., option)` | [`Secret(List(u8))`](secret.md). Nothing is shown, at most 1024 bytes |
+
+Every error is an `ask.Error`: `Unattended(option)` where there is no terminal, which says to give the option instead, `Cancelled` at Ctrl-C or Ctrl-D, and `Failed(why)`.
+
 ## std.layout
 Tables, sizes and times for people, as wide as there is room.
 

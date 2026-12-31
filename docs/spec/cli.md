@@ -63,7 +63,7 @@ The help calls the value `NUMBER`, `TIME` or `SIZE` for these, also behind `Opti
 | `Seen.Hidden` | it works, and nothing speaks of it |
 | `More(text)`, `Examples([(line = "tool run", about = "start it")])` | what the help says above and below |
 
-A type with several variants is a choice of commands, `Tool := Run(...) | NewFile(...)` for `run` and `new-file`. Commands can have commands, and an option of an outer one can stand anywhere behind it, so the help calls it global. `tool help run` is `tool run --help`. An option of the type `ansi.When` also decides whether the help and the mistakes have colors. After `--` nothing is an option. A type that no word can stand for is refused while compiling, and so are two options with one name.
+A type with several variants is a choice of commands, `Tool := Run(...) | NewFile(...)` for `run` and `new-file`. Commands can have commands, and an option of an outer one can stand anywhere behind it, so the help calls it global. `tool help run` is `tool run --help`. A command that is typed without the one around it says where it stands, as ``error: `add` is in `package`: snacc package add x``. An option of the type `ansi.When` also decides whether the help and the mistakes have colors. After `--` nothing is an option. A type that no word can stand for is refused while compiling, and so are two options with one name.
 
 ## Completion
 Every program that calls `args` completes in Bash, Zsh, fish and Nushell (0.108 or later). With `COMPLETE` set to the name of a shell it prints the script for it, and the script asks the program what fits:

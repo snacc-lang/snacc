@@ -18,7 +18,7 @@ The first word of a `List` or a `str` says where its items are, the second how m
 An address is good for the piece of memory that it was made from, from its first byte to its last. Behind a list with five numbers something else stands, or nothing:
 
 ```parts
-pub(acorn)
+pub(package)
 
 sixth := () -> int {
     xs := [1, 2, 3, 4, 5]
@@ -32,7 +32,7 @@ A name in a function has a place of its own as well. The next name need not stan
 An address keeps nothing. The piece is there until its owner is dropped, or moves its items because it grows:
 
 ```parts
-pub(acorn)
+pub(package)
 
 old := () -> int {
     mut xs := [1, 2]
@@ -48,7 +48,7 @@ So take an address where it is used, and give the owner a name that lasts until 
 Each piece is given back once, with the size that was asked for. What owns something and was read with `raw` has two owners, and both give it back:
 
 ```parts
-pub(acorn)
+pub(package)
 
 twice := () {
     xs := [[1, 2]]
@@ -64,7 +64,7 @@ twice := () {
 New memory holds anything. What is read as a value has to be one of its type: a `bool` is 0 or 1, and a variant has a number that the type has.
 
 ```parts
-pub(acorn)
+pub(package)
 
 unwritten := () -> int {
     mut xs: List(int) = []
@@ -80,7 +80,7 @@ There is no more than this:
 - **Memory changes by this thread, unless a step says otherwise.** A loop that only reads a word may read it once, so it never sees what another thread writes. `raw.fetch_add`, `raw.compare_swap` and calls of the system and of C are such steps:
 
 ```parts
-pub(acorn)
+pub(package)
 
 wait := (at: int) { while raw.word(at) == 0 { } }
 wait_right := (at: int) { while raw.fetch_add(at, 0) == 0 { } }
