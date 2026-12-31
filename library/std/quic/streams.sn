@@ -15,23 +15,6 @@ use std.quic.sending
 
 // `is_queued`: it stands among those that have something to send.
 Stream := (id: int, from: Option(halves.Receiving), to: Option(halves.Writing), is_queued: bool)
-// Why a stream gives or takes nothing any more.
-pub Broken :=
-        // The other side gave up, with a code of its program.
-        Reset(int) |
-        // The other side wants no more, with a code of its program.
-        Stopped(int) |
-        // There is none with this number, or it is over, or goes only the other way.
-        Closed {
-    // The reason in words.
-    pub str := (&self) -> str {
-        self is {
-            Reset(code) => "the other side gave the stream up, code {code}"
-            Stopped(code) => "the other side wants no more of the stream, code {code}"
-            Closed => "the stream is over"
-        }
-    }
-}
 // How many bytes of a stream may wait to be sent.
 most := 262_144
 // How many streams of one kind there are. `most`: how many there may be.
@@ -136,12 +119,14 @@ pub Streams := (
         room := { not both => self.own.single, is_ours => self.own.local, self.own.remote }
         most := { not both => other.single, is_ours => other.remote, other.local }
         from := {
-            both or not is_ours =>
-                Some(halves.Receiving(pieces.Pieces.new(), room, room, None, False, False, False))
+            both or not is_ours => Some(
+                halves.Receiving(pieces.Pieces.new(), room, room, None, False, False, False)
+            )
             None
         }
         to := {
-            both or is_ours => Some(halves.Writing(sending.Sending.new(most), None, False, False))
+            both or is_ours =>
+                Some(halves.Writing(sending.Sending.new(most), None, False, 0, False, False))
             None
         }
         self.places.set!(id, self.all.len())
@@ -300,14 +285,14 @@ pub Streams := (
         True
     }
     // The next bytes, `most` at most. None is for the end, and nothing for what did not come yet.
-    pub read! := (&mut self, id: int, most: int) -> Result(Option(List(u8)), Broken) {
+    pub read! := (&mut self, id: int, most: int) -> Result(Option(List(u8)), halves.Broken) {
         mut out: List(u8) = []
         mut end := None
         if self.find(id) is Some(at) and &mut self.all[at].from is Some(it) {
-            if it.is_over or it.is_stopped { return Err(Closed) }
+            if it.is_over or it.is_stopped { return Err(halves.Closed) }
             if it.broken is Some(code) {
                 it.is_over = True
-                end = Some(Reset(code))
+                end = Some(halves.Reset(code))
             } else {
                 out = it.pieces.take!(most)
                 it.is_wanted = False
@@ -325,7 +310,7 @@ pub Streams := (
                 }
             }
         } else {
-            return Err(Closed)
+            return Err(halves.Closed)
         }
         self.grant!()
         self.sweep!(id)
@@ -347,6 +332,18 @@ pub Streams := (
         self.find(id) is Some(at) and &self.all[at].to is Some(it) => it.bytes.waiting()
         0
     }
+    // What the other side does not have yet: bytes, and one more for the end if that was said. The
+    // error: it never will.
+    pub missing := (&self, id: int) -> Result(int, halves.Broken) {
+        self.find(id) is Some(at) and &self.all[at].to is Some(it) => {
+            it.broken is Some(_) and not it.is_asked => Err(halves.Closed)
+            it.broken is Some(code) and it.missing > 0 => Err(halves.Stopped(code))
+            it.broken is Some(_) or it.bytes.is_known or not it.bytes.is_finished =>
+                Ok(it.bytes.waiting())
+            Ok(it.bytes.waiting() + 1)
+        }
+        Ok(0)
+    }
     // The same of all streams.
     pub held := (&self) -> int {
         mut sum := 0
@@ -362,16 +359,16 @@ pub Streams := (
         self.is_free(id) or (self.waiting(id) < most and self.out.takes!(self.held()))
     }
     // Why nothing can be written, if nothing can.
-    pub refusal := (&self, id: int) -> Option(Broken) {
-        Some(at) := self.find(id) else => return Some(Closed)
-        Some(it) := &self.all[at].to else => return Some(Closed)
-        it.broken is Some(code) and it.is_asked => Some(Stopped(code))
-        it.broken is Some(_) => Some(Closed)
-        it.bytes.is_finished => Some(Closed)
+    pub refusal := (&self, id: int) -> Option(halves.Broken) {
+        Some(at) := self.find(id) else => return Some(halves.Closed)
+        Some(it) := &self.all[at].to else => return Some(halves.Closed)
+        it.broken is Some(code) and it.is_asked => Some(halves.Stopped(code))
+        it.broken is Some(_) => Some(halves.Closed)
+        it.bytes.is_finished => Some(halves.Closed)
         None
     }
     // Sends these after all that was written before.
-    pub write! := (&mut self, id: int, bytes: &List(u8)) -> Result((), Broken) {
+    pub write! := (&mut self, id: int, bytes: &List(u8)) -> Result((), halves.Broken) {
         self.refusal(id) is Some(why) => Err(why)
         if self.find(id) is Some(at) and &mut self.all[at].to is Some(it) {
             it.bytes.push!(bytes)
@@ -380,11 +377,11 @@ pub Streams := (
         Ok(())
     }
     // Nothing follows. No error when the other side wants no more anyway.
-    pub finish! := (&mut self, id: int) -> Result((), Broken) {
+    pub finish! := (&mut self, id: int) -> Result((), halves.Broken) {
         self.refusal(id) is {
             None => ()
             // Neither side wants more of it, so both are content.
-            Some(Stopped(_)) => return Ok(())
+            Some(halves.Stopped(_)) => return Ok(())
             Some(why) => return Err(why)
         }
         if self.find(id) is Some(at) and &mut self.all[at].to is Some(it) {
@@ -395,11 +392,19 @@ pub Streams := (
     }
     // Gives up sending, whatever is on its way.
     pub reset! := (&mut self, id: int, code: int) { self.leave!(id, code, False) }
+    // The program has done with it. The other side would take what was not finished for whole.
+    pub release! := (&mut self, id: int) {
+        if self.refusal(id) is None { self.reset!(id, 0) }
+        if self.find(id) is Some(at) and &mut self.all[at].to is Some(it) { it.is_dropped = True }
+        self.stop!(id, 0)
+        self.sweep!(id)
+    }
     leave! := (&mut self, id: int, code: int, is_asked: bool) {
         if self.find(id) is Some(at) and &mut self.all[at].to is Some(it) {
             if it.broken is Some(_) or it.bytes.is_done() { return }
             it.broken = Some(code)
             it.is_asked = is_asked
+            it.missing = it.bytes.waiting()
             it.bytes.held = []
             self.frames.push!(frames.Reset(id, code, it.bytes.next))
         }
@@ -473,7 +478,8 @@ pub Streams := (
         Some(at) := self.find(id) else => return
         read := &self.all[at].from is { Some(it) => it.is_over, None => True }
         written := &self.all[at].to is {
-            Some(it) => it.is_known or it.bytes.is_done()
+            // A program that did not drop it can still ask why nothing arrives.
+            Some(it) => (it.is_known and (it.is_dropped or not it.is_asked)) or it.bytes.is_done()
             None => True
         }
         if not read or not written { return }

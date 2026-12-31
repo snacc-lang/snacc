@@ -651,3 +651,108 @@ main := (sys: System) -> Result(()) {
 threads
 prints
 True it is over
+
+=== a client of HTTP/3 hears which requests nobody looked at, and has to listen to that
+use std.crypto.tls
+use std.crypto.x509
+use std.http
+use std.io
+use std.lists
+use std.net
+use std.quic
+use std.time
+
+// Made for this test, for 127.0.0.1.
+chain :=
+    "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+key :=
+    "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
+// So many clients.
+Quick := (of: quic.Arrivals, left: int) {
+    next! := (&mut self) -> Option(Result(quic.Arrival, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        self.of.next!()
+    }
+}
+// GET https://a/ and nothing after it.
+get := () -> List(u8) { [1, 8, 0, 0, 0xD1, 0xD7, 0x50, 1, 97, 0xC1] }
+// Reads what the server says of itself until this comes.
+until := (from: &quic.Stream, end: &List(u8)) -> Result((), quic.Error) {
+    mut got: List(u8) = []
+    while got.len() < end.len() or got.slice(got.len() - end.len(), got.len()) != end {
+        some := from.read(100)?
+        if some.len() == 0 { return Err(quic.Over) }
+        got.extend!(&some)
+    }
+    Ok(())
+}
+reach := (sys: &System, socket: &quic.Socket, port: int) -> Result(quic.Connection, quic.Error) {
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    client := quic.Client(&roots, &sys.random, &sys.clock, ["h3"])
+    client.connect(socket, net.Addr("127.0.0.1", port), "127.0.0.1")
+}
+ask := (link: &quic.Connection) -> Result(quic.Stream, quic.Error) {
+    stream := link.open()?
+    stream.write(&get())?
+    stream.finish()?
+    Ok(stream)
+}
+// Asks once more after a server that takes nobody else said which requests it does not look at.
+late := (sys: &System, port: int) -> Result(str, quic.Error) {
+    socket := quic.Socket.new(sys.net.udp().map_err(quic.Io)?).map_err(quic.Io)?
+    link := reach(sys, &socket, port)?
+    first := ask(&link)?
+    while first.read(100)?.len() > 0 { }
+    // The head of this one never ends, so the connection is still in use.
+    slow := link.open()?
+    slow.write(&[1])?
+    about := link.accept()?
+    // GOAWAY: at first none is refused, and then all after those that came.
+    until(&about, &[7, 8, 255, 255, 255, 255, 255, 255, 255, 252])?
+    until(&about, &[7, 1, 8])?
+    ask(&link)?.read(100) is {
+        Ok(_) => Ok("an answer")
+        Err(why) => Ok("{why}")
+    }
+}
+// Wants to hear nothing of what the server says of the connection.
+deaf := (sys: &System, port: int) -> Result(str, quic.Error) {
+    socket := quic.Socket.new(sys.net.udp().map_err(quic.Io)?).map_err(quic.Io)?
+    link := reach(sys, &socket, port)?
+    link.accept()?.stop(0)?
+    ask(&link)?.read(100) is {
+        Ok(_) => Ok("an answer")
+        Err(why) => Ok("{why}")
+    }
+}
+main := (sys: System) -> Result(()) {
+    identity := tls.Identity.load(&chain, &key).expect("a certificate and its key")
+    wire := sys.net.udp()?
+    port := wire.port()?
+    socket := quic.Socket.new(wire)?
+    for said in sys.tasks.over(&[True, False], 2, (serves) -> Result(str) {
+        if serves {
+            secure := quic.Server(&identity, &sys.random, &sys.clock, ["h3"])
+            server := http.Server(
+                &sys.tasks
+                &sys.clock
+                idle = 400 * time.millisecond
+            )
+            server.run_quic(Quick(socket.arrivals(), 2), &socket, &secure, (_request) {
+                http.Response.plain("x")
+            })?
+            return Ok("")
+        }
+        wrong := (why: quic.Error) -> io.Error { io.Error(why.str(), io.Closed) }
+        Ok("{deaf(&sys, port).map_err(wrong)?}\n{late(&sys, port).map_err(wrong)?}")
+    }) {
+        text := said?
+        if text != "" { sys.stdout.print(text) }
+    }
+    Ok(())
+}
+threads
+prints
+the connection was closed, code 260: 
+the other side gave the stream up, code 267

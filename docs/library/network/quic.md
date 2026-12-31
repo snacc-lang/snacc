@@ -63,7 +63,7 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 | `read(most)` | returns `Result(List(u8), Error)`, empty at the end |
 | `write(&bytes)` | writes all of them. They may still be on their way afterwards |
 | `finish()` | says nothing follows. The other side can still write. No error if it wants no more |
-| `flush()` | waits until the other side has all that was written |
+| `flush()` | waits until the other side has all that was written, and the end after `finish()` |
 | `reset(code)`, `stop(code)` | gives up sending, or stops receiving. The other side gets the code as `Reset` or `Stopped` |
 | `is_both()`, `number()` | whether it is two-way; its number |
 
