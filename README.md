@@ -76,6 +76,12 @@ From here, the [tour](docs/tour.md) shows the language in ten short examples, an
 
 snacc is an alpha, so your program from today may need a small fix tomorrow. If something breaks or reads badly, [open an issue](https://github.com/snacc-lang/snacc/issues), we'd love to hear it. [Contributing](https://github.com/snacc-lang/.github/blob/main/CONTRIBUTING.md) has the rest.
 
+## How it's made
+
+snacc is made with care, for the fun of it, and we're picky about how it feels. We use AI tools along the way, and everything has to pass the same checks whoever or whatever typed it: more than 10,000 test programs, random ones that look for mistakes nobody thought of, and [bootstrap](https://github.com/snacc-lang/bootstrap), which builds the compiler a second way and compares the two byte for byte. For your own changes there are [a few rules](https://github.com/snacc-lang/.github/blob/main/CONTRIBUTING.md#using-ai).
+
+**Nobody from outside has audited the crypto yet.** It passes the test vectors of NIST and Wycheproof, and we look for secrets that leak through timing, but that doesn't replace someone who does this for a living. Until then, don't protect anything important with it. If you are that someone, [we'd love to hear from you](https://github.com/snacc-lang/snacc/security).
+
 ## License
 
 [Boost Software License 1.0](LICENSE). What you make with snacc is yours, and you don't have to mention us. A few parts of the library come from other people and keep their own terms, see [THIRD-PARTY](THIRD-PARTY).
