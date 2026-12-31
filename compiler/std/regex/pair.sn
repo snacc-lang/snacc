@@ -1,0 +1,214 @@
+pub(std.regex)
+
+use std.lists
+use std.numbers
+use std.strings
+
+// Looks for one of several strings by two of their places, where few bytes stand in each: the
+// ways to write a word in capitals or not, or a digit behind a sign. Unlike a table, this is a few
+// instructions on every machine.
+
+// The bytes at one place of the strings: with `fold` set they are `low` or up to `span` more.
+pub Place := (at: int, fold: u8, low: u8, span: u8)
+pub Pair := (one: Place, two: Place)
+
+// The most pairs that are looked for at once.
+most := 4
+
+// One pair for all of the strings, or one for each of a few that differ in more than capitals, or
+// none where a table does better.
+pub of := (all: &List(List(u8)), frequency: (u8) -> int) -> List(Pair) {
+    rarest(all, frequency) is Some(one) => [one]
+    mut alike: List((small: List(u8), all: List(List(u8)))) = []
+    for one in all {
+        mut small: List(u8) = []
+        for byte in one { small.push!(bits.or(byte, 0x20)) }
+        mut known := False
+        for other in &mut alike {
+            if other.small == small { other.all.push!(one.copy()), known = True, break }
+        }
+        if not known { alike.push!((small = small, all = [one.copy()])) }
+        if alike.len() > most { return [] }
+    }
+    mut out: List(Pair) = []
+    for some in &alike {
+        Some(one) := rarest(&some.all, frequency) else => return []
+        out.push!(one)
+    }
+    out
+}
+
+// The places that are the rarest, or `None` where they would let too much through. `frequency`
+// says how often a byte is to be expected, about 200 for the most frequent.
+rarest := (all: &List(List(u8)), frequency: (u8) -> int) -> Option(Pair) {
+    mut size := int.max()
+    for one in all { size = numbers.min(size, one.len()) }
+    if all.len() == 0 or size == 0 { return None }
+    mut often: List(int) = []
+    for byte in 0..256 { often.push!(frequency(u8(byte))) }
+    mut best: Option(Place) = None
+    mut second: Option(Place) = None
+    mut least := int.max()
+    mut next := int.max()
+    for at in 0..size {
+        for fold in [u8(0), 0x20] {
+            mut low := 255
+            mut high := 0
+            for one in all {
+                byte := int(bits.or(one[at], fold))
+                low = numbers.min(low, byte)
+                high = numbers.max(high, byte)
+            }
+            here := Place(at, fold, u8(low), u8(high - low))
+            mut cost := 0
+            for byte in 0..256 { if here.takes(u8(byte)) { cost += often[byte] } }
+            is_same := best is Some(it) and it.at == at
+            if cost < least {
+                if not is_same { second = best, next = least }
+                best = Some(here)
+                least = cost
+            } else if cost < next and not is_same {
+                second = Some(here)
+                next = cost
+            }
+        }
+    }
+    one := best?
+    // One place is all there is of strings of one byte.
+    cost := least + { second is None => least, next }
+    { cost <= 1000 => Some(Pair(one, second.or(one))), None }
+}
+
+Place {
+    takes := (&self, byte: u8) -> bool {
+        folded := bits.or(byte, self.fold)
+        folded >= self.low and folded -% self.low <= self.span
+    }
+}
+// Which lanes have a byte that a place takes.
+@Inline(Always)
+taken := (
+    lanes: Simd(u8, 16)
+    fold: Simd(u8, 16)
+    low: Simd(u8, 16)
+    span: Simd(u8, 16)
+) -> Mask(u8, 16) {
+    (lanes.or(fold) -% low).saturating_sub(span).eq(Simd.splat(0))
+}
+
+Pair {
+    // The first place from `from` on where both bytes are taken and stand in front of `to`.
+    pub next := (&self, src: &List(u8), from: int, to: int) -> Option(int) {
+        (one, two) := (&self.one, &self.two)
+        far := numbers.max(one.at, two.at)
+        (fold1, low1, span1) := (Simd.splat(one.fold), Simd.splat(one.low), Simd.splat(one.span))
+        (fold2, low2, span2) := (Simd.splat(two.fold), Simd.splat(two.low), Simd.splat(two.span))
+        // A list begins with the address of its items. The last block has both of its loads in it.
+        base := raw.word(raw.address(src))
+        (front, back) := (base + one.at, base + two.at)
+        end := to - far - 16
+        mut at := from
+        while at <= end {
+            places := taken(Simd(raw.read(raw.point(front + at))), fold1, low1, span1).and(
+                taken(Simd(raw.read(raw.point(back + at))), fold2, low2, span2)
+            ).bits()
+            if places != 0 { return Some(at + numbers.trailing_zeros(places)) }
+            at += 16
+            while at + 48 <= end {
+                a := taken(Simd(raw.read(raw.point(front + at))), fold1, low1, span1).and(
+                    taken(Simd(raw.read(raw.point(back + at))), fold2, low2, span2)
+                )
+                b := taken(Simd(raw.read(raw.point(front + at + 16))), fold1, low1, span1).and(
+                    taken(Simd(raw.read(raw.point(back + at + 16))), fold2, low2, span2)
+                )
+                c := taken(Simd(raw.read(raw.point(front + at + 32))), fold1, low1, span1).and(
+                    taken(Simd(raw.read(raw.point(back + at + 32))), fold2, low2, span2)
+                )
+                d := taken(Simd(raw.read(raw.point(front + at + 48))), fold1, low1, span1).and(
+                    taken(Simd(raw.read(raw.point(back + at + 48))), fold2, low2, span2)
+                )
+                if a.or(b).or(c.or(d)).any() { break }
+                at += 64
+            }
+        }
+        while at + far < to {
+            if one.takes(src[at + one.at]) and two.takes(src[at + two.at]) { return Some(at) }
+            at += 1
+        }
+        None
+    }
+}
+
+// The first place from `from` on where one of the pairs stands in front of `to`. Each looks through
+// the same part before the next part, and parts grow, so that one that is rare does not go through
+// the whole text again after every hit of another.
+pub next := (all: &List(Pair), src: &List(u8), from: int, to: int) -> Option(int) {
+    all.len() == 1 => all[0].next(src, from, to)
+    mut at := from
+    mut width := 256
+    while at < to {
+        mut edge := numbers.min(to, at + width)
+        mut found := False
+        for one in all {
+            far := numbers.max(one.one.at, one.two.at)
+            if one.next(src, at, numbers.min(to, edge + far)) is Some(place) {
+                edge = place
+                found = True
+            }
+        }
+        if found { return Some(edge) }
+        at = edge
+        width = numbers.min(width * 2, 0x10000)
+    }
+    None
+}
+
+test "two places find what trying every place finds" {
+    strings: List(List(u8)) = [
+        "ab_1".bytes()
+        "aB_2".bytes()
+        "Ab_3".bytes()
+        "AB_9".bytes()
+    ]
+    pair := rarest(&strings, (byte) { { byte == '_' => 20, 60 } }).expect("few bytes")
+    pair.one.at == 2 and pair.two.at < 2
+    mut wrong := 0
+    for size in [4, 5, 17, 18, 19, 20, 35, 66, 67, 83, 84, 130] {
+        for place in 0..size - 3 {
+            mut text: List(u8) = List.repeat('a', size)
+            for i in 0..4 { text[place + i] = strings[place % 4][i] }
+            for from in 0..5 {
+                want := { from <= place => Some(place), None }
+                if pair.next(&text, from, size) != want { wrong += 1 }
+                if pair.next(&text, from, place + 2) != None { wrong += 1 }
+            }
+        }
+    }
+    wrong == 0
+}
+
+test "a pair for each of a few strings" {
+    even := (byte: u8) -> int { { byte.is_letter() => 200, 60 } }
+    pairs := of(&["xa7".bytes(), "q;bbbb".bytes(), "Q;bbbb".bytes(), "--".bytes()], even)
+    pairs.len() == 3
+    mut wrong := 0
+    for size in [6, 7, 21, 22, 23, 37, 38, 70, 85, 86, 87, 150] {
+        for place in 0..size - 5 {
+            for what in ["xa7", "Q;bbbb", "--"] {
+                mut text: List(u8) = List.repeat('a', size)
+                for i in 0..what.len() { text[place + i] = what[i] }
+                for from in 0..3 {
+                    want := { from <= place => Some(place), None }
+                    if next(&pairs, &text, from, size) != want { wrong += 1 }
+                    if next(&pairs, &text, from, place + 1) != None { wrong += 1 }
+                }
+            }
+        }
+    }
+    wrong == 0
+}
+
+test "strings that differ too much are left to a table" {
+    many := "the one zig cat dog".split(" ").map((one) { one.bytes() })
+    of(&many, (_) { 200 }).len() == 0
+}

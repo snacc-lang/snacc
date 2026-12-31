@@ -68,3 +68,6 @@ The first version.
 Known gaps:
 - A `.0` version: programs that work today may need changes for the next one. Pin the version you use.
 - Building and checking for another target takes about as long as for the host where the compiler runs on Linux. A constant that is a NaN has the same bits whoever worked it out.
+- `sys.stdin.is_piped()` says whether somebody gives a program something there, and `Captures.expand("$2 $1")` of `std.regex` what a replacement gives for one match: [system](spec/system.md), [regex](spec/regex.md).
+- A search of `std.regex` for a word in any case, for one of up to four words, or for a sign with a digit behind it, is about ten times as fast on x86-64 without `--level`.
+- `\b{start-half}` and `\b{end-half}` do not match beside a byte that is part of no character, as in Rust, `[a&&b]` is allowed with `linewise`, and `@cli.Short('0')` works.

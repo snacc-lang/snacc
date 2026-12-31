@@ -127,7 +127,7 @@ main := (sys: System) {
 | Attribute | Does |
 |---|---|
 | `Help(text)` | what the help says of a field, a command or the program |
-| `Short(letter)` | `-l` for `--loud`. `-lt 3` and `-lt3` work |
+| `Short(letter)` | `-l` for `--loud`. `-lt 3` and `-lt3` work. With a digit, `-0` is this option and no longer a number |
 | `Name(name)`, `Value(name)` | another name, and what the help calls the value. The program itself is called what it was started as |
 | `Arg`, `Rest` | the next word that is no option, and everything behind the last one, options too |
 | `Flat` | the fields of this record are options here |

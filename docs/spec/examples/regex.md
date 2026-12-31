@@ -39,6 +39,7 @@ test "splitting and replacing" {
     regex.new("\\s*,\\s*").split("a , b,c") == ["a", "b", "c"]
     pair.replace("a=1, b=2", "$value:$\{key\}") == "1:a, 2:b"
     pair.replace("a=1, b=2", "$$", limit = 1) == "$, b=2"
+    pair.captures("a=1").map((found) { found.expand("$2=$key") }) == Some("1=a")
     pair.replace_by("a=1", (found) { found.get(0).or("").upper() }) == "A=1"
 }
 

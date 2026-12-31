@@ -1,0 +1,129 @@
+use filter
+use job
+use std.fs
+use std.io
+use std.tasks
+use std.time
+use worker
+
+// Goes through directories and searches their files, on several threads that share the work.
+
+// A directory to go into, or files to search.
+pub Work :=
+    Dir(path: str, depth: int, level: Option(Rc(filter.Level))) |
+    Files(List(worker.File))
+// `busy` threads work on something, which can lead to more.
+Queue := (work: List(Work), busy: int)
+// How many files one thread takes at once: few, as each of them can be a large one that nobody else
+// helps with, and many when only their names are asked for.
+batch := (what: &job.Job) -> int { { what.show is Files => 256, 4 } }
+
+// Does all of the work, and what it leads to. With `finds` the files are not searched but given
+// back.
+pub all(D: fs.Reader, C: time.Clock, W: io.Writer, E: io.Writer) := (
+    what: &job.Job
+    group: &tasks.Tasks
+    dir: &D
+    clock: &C
+    door: &worker.Door(W, E)
+    work: List(Work)
+    finds: bool = False
+) -> (job.Outcome, List(worker.File)) {
+    queue := group.shared(Queue(work, 0))
+    mut outcome := job.Outcome()
+    mut found: List(worker.File) = []
+    // Leaving the loop ends the others.
+    for (one, files) in group.over(&List.repeat(0, what.threads), what.threads, (_) {
+        run(what, dir, clock, door, &queue, finds)
+    }) {
+        outcome.add!(&one)
+        found.extend!(&files)
+        if what.show is Quiet and outcome.matched { break }
+    }
+    (outcome, found)
+}
+run(D: fs.Reader, C: time.Clock, W: io.Writer, E: io.Writer) := (
+    what: &job.Job
+    dir: &D
+    clock: &C
+    door: &worker.Door(W, E)
+    queue: &tasks.Shared(Queue)
+    finds: bool
+) -> (job.Outcome, List(worker.File)) {
+    mut one := worker.new(what, clock)
+    mut found: List(worker.File) = []
+    mut mine: Option(Work) = None
+    while not one.is_over() {
+        if mine is None { mine = next(queue) }
+        Some(work) := replace(&mut mine, None) else => break
+        work is {
+            Dir(path, depth, level) => {
+                mut more := opened(what, dir, &path, depth, &level, &mut one, door)
+                // The first of it is for this thread, and the others get the rest.
+                mine = more.pop!()
+                queue.change_with(more, (all, new) {
+                    for it in new { all.work.push!(it.copy()) }
+                })
+                if mine is Some(_) { continue }
+            }
+            Files(files) => {
+                if finds {
+                    found.extend!(&files)
+                } else {
+                    for file in &files {
+                        one.file!(dir, file, door)
+                        if one.is_over() { break }
+                    }
+                    door.print(&one.taken!())
+                }
+            }
+        }
+        queue.change((all) { all.busy -= 1 })
+    }
+    (one.outcome, found)
+}
+// Work for a thread that has none, or `None` when nobody can have more.
+next := (queue: &tasks.Shared(Queue)) -> Option(Work) {
+    taken := queue.when((all) { all.work.len() > 0 or all.busy == 0 }, (all) {
+        work := all.work.pop!()
+        if work is Some(_) { all.busy += 1 }
+        work
+    })
+    // It is stopped once somebody has the answer.
+    taken.or(None)
+}
+// What stands in a directory and is wanted.
+opened(D: fs.Reader, C: time.Clock, W: io.Writer, E: io.Writer) := (
+    what: &job.Job
+    dir: &D
+    path: &str
+    depth: int
+    above: &Option(Rc(filter.Level))
+    one: &mut worker.Worker(C)
+    door: &worker.Door(W, E)
+) -> List(Work) {
+    depth >= what.depth => []
+    entries := dir.list({ path == "" => ".", path.copy() }) is {
+        Ok(it) => it
+        Err(why) => { one.failed!(&why, door), return [] }
+    }
+    level := what.filter.level(dir, path, &entries, above)
+    front := filter.prefix(path)
+    mut out: List(Work) = []
+    mut files: List(worker.File) = []
+    most := batch(what)
+    for entry in &entries {
+        // A link is only followed when somebody names it.
+        if entry.is_link { continue }
+        inner := "{front}{entry.name}"
+        if not what.filter.keeps(&inner, entry, &level) { continue }
+        if entry.is_dir {
+            out.push!(Dir(inner, depth + 1, level.copy()))
+        } else {
+            files.push!(worker.File(inner))
+            if files.len() == most { out.push!(Files(replace(&mut files, []))) }
+        }
+    }
+    if files.len() > 0 { out.push!(Files(files)) }
+    out
+}

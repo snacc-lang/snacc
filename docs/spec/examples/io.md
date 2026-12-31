@@ -44,11 +44,11 @@ use std.time
 
 main := (sys: System) -> Result((), io.Error) {
     if sys.stdin.ready(time.second)? { sys.stdout.print("{sys.stdin.read(100)?.len()} bytes") }
-    sys.stdout.print("terminal: {sys.stdout.is_tty()}, columns: {sys.stdout.dimensions() is Some(_)}")
+    sys.stdout.print("terminal: {sys.stdout.is_tty()}, columns: {sys.stdout.dimensions() is Some(_)}, piped: {sys.stdin.is_piped()}")
     Ok(())
 }
 ```
 ```output
 0 bytes
-terminal: False, columns: False
+terminal: False, columns: False, piped: True
 ```

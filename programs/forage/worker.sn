@@ -1,0 +1,266 @@
+use events
+use job
+use print
+use search
+use std.fs
+use std.io
+use std.regex
+use std.tasks
+use std.time
+use text
+
+// Searches one file after the other and keeps what there is to print, for one thread.
+
+// Where all of them print. What one of them wrote is never cut by another.
+pub Door(W: io.Writer, E: io.Writer) := (
+    out: &W
+    err: &E
+    // Whether something was printed.
+    began: &tasks.Shared(bool)
+    between: &str
+) {
+    pub print := (&self, page: &List(u8), goes_on: bool = False) {
+        if page.len() == 0 { return }
+        done := self.began.change((began) -> Result((), io.Error) {
+            if began and not goes_on and self.between != "" {
+                io.write_str(self.out, self.between)?
+            }
+            began = True
+            self.out.write(page)
+        })
+        // Nobody reads any more, which is no mistake of ours.
+        if done is Err(why) { exit({ why.kind == io.Closed => 0, 2 }) }
+    }
+    pub fail := (&self, what: &str) {
+        // What cannot even be said is lost.
+        _ = self.began.change((_began) { _ = io.write_str(self.err, &"forage: {what}\n") })
+    }
+}
+
+pub File := (path: str, given: bool = False)
+// The path that stands for the standard input.
+pub stdin := "<stdin>"
+
+pub Worker(C: time.Clock) := (
+    job: &job.Job
+    clock: &C
+    finder: regex.Searcher
+    page: List(u8)
+    outcome: job.Outcome
+)
+
+pub new(C: time.Clock) := (what: &job.Job, clock: &C) -> Worker(C) {
+    Worker(what, clock, what.regex.searcher(), [], job.Outcome())
+}
+
+Worker(C: time.Clock) {
+    // Whether nothing that follows can change how this ends.
+    pub is_over := (&self) -> bool { self.job.show is Quiet and self.outcome.matched }
+    // What there is to print, which leaves room for more.
+    pub taken! := (&mut self) -> List(u8) { replace(&mut self.page, []) }
+
+    pub file!(D: fs.Reader, W: io.Writer, E: io.Writer) := (
+        &mut self
+        dir: &D
+        one: &File
+        door: &Door(W, E)
+    ) {
+        if self.job.show is Files {
+            self.job.style.path(&mut self.page, one.path, '\n')
+            self.outcome.matched = True
+            return
+        }
+        self.outcome.files += 1
+        dir.read(one.path) is {
+            Ok(src) => self.whole!(one, &text.decoded(src))
+            // A pipe that somebody names is read to its end.
+            Err(why) and why.kind == io.NotFile => {
+                if one.given {
+                    dir.reader(one.path) is {
+                        Ok(source) => self.stream!(&source, one.path, door)
+                        Err(other) => self.failed!(&other, door)
+                    }
+                }
+            }
+            Err(why) => self.failed!(&why, door)
+        }
+    }
+    pub failed!(W: io.Writer, E: io.Writer) := (&mut self, why: &io.Error, door: &Door(W, E)) {
+        self.outcome.failed = True
+        if self.job.messages { door.fail(why.str()) }
+    }
+
+    named := (&self, one: &File) -> bool { one.given or self.job.named }
+    // A file as a whole.
+    whole! := (&mut self, one: &File, src: &List(u8)) {
+        what := self.job
+        // Most files have no match, and what else there is to know about them does not matter then.
+        asks := what.show is Events | Paths(False) or what.how.invert
+        if not asks and not self.finder.is_match!(src) { return }
+        if not self.job.binary and text.is_binary(src) and not self.named(one) {
+            self.skipped!(src)
+            return
+        }
+        what.show is {
+            Lines => self.lines!(one, src)
+            Events => self.events!(one, src)
+            Paths(matching) => {
+                found := self.counted!(one, src, matching, False).lines > 0
+                if found == matching and (matching or self.named(one) or not self.is_cut(src)) {
+                    what.style.path(&mut self.page, one.path, '\n')
+                    self.outcome.matched = True
+                }
+            }
+            Quiet => if self.counted!(one, src, True, False).lines > 0 {
+                self.outcome.matched = True
+            }
+            Counts(each) => {
+                found := self.counted!(one, src, False, each)
+                if found.lines > 0 and (self.named(one) or not self.is_cut(src)) {
+                    self.outcome.matched = True
+                    self.count!(one.path, { each => found.matches, found.lines })
+                }
+            }
+            Files => ()
+        }
+    }
+    // What a binary file counts as for `--json`: a search without a match.
+    skipped! := (&mut self, src: &List(u8)) {
+        if self.job.show is Events {
+            size := text.extent(src).end
+            self.outcome.stats.add!(&events.Stats(searches = 1, searched = size))
+        }
+    }
+    is_cut := (&self, src: &List(u8)) -> bool {
+        not self.job.binary and text.has_zero(src, 0, src.len())
+    }
+    // The text of a file that nobody named: what stands in front of a zero byte.
+    extent := (&self, one: &File, src: &List(u8)) -> text.Extent {
+        self.job.binary or self.named(one) => text.Extent(src.len(), None)
+        text.extent(src)
+    }
+    count! := (&mut self, path: &str, count: int) {
+        if self.job.style.names { self.job.style.path(&mut self.page, path, ':') }
+        self.page.push_int!(count)
+        self.page.push!('\n')
+    }
+    counted! := (&mut self, one: &File, src: &List(u8), first: bool, each: bool) -> print.Count {
+        mut sink := print.Count(first, each)
+        mut place := search.Place()
+        end := self.extent(one, src).end
+        place.search!(src, end, &self.job.how, &mut self.finder, &mut sink)
+        sink
+    }
+    lines! := (&mut self, one: &File, src: &List(u8)) {
+        guard := self.named(one) and not self.job.binary
+        mut sink := print.Lines(
+            &self.job.style
+            one.path
+            []
+            guard
+            guard and text.is_binary(src)
+            // A file that was only found is read in blocks, and is binary from one with a zero on.
+            limit = { guard and not one.given => text.extent(src).end, int.max() }
+        )
+        mut place := search.Place()
+        extent := self.extent(one, src)
+        place.search!(src, extent.end, &self.job.how, &mut self.finder, &mut sink)
+        if sink.began and not (place.done and place.left == 0) and extent.zero is Some(zero) {
+            self.stopped!(
+                &mut sink.out
+                one.path
+                zero
+                "WARNING: stopped searching binary file after match"
+            )
+        }
+        if sink.hidden {
+            self.stopped!(&mut sink.out, one.path, text.zero(src), "binary file matches")
+        }
+        self.keep!(replace(&mut sink.out, []))
+    }
+    stopped! := (&mut self, out: &mut List(u8), path: &str, zero: int, what: &str) {
+        if self.job.style.names {
+            self.job.style.path(out, path, ':', False)
+            out.push!(' ')
+        }
+        out.push_str!("{what} (found \"\\0\" byte around offset {zero})\n")
+    }
+    // Puts what one file gave behind what is there.
+    keep! := (&mut self, out: List(u8)) {
+        if out.len() == 0 { return }
+        self.outcome.matched = True
+        if self.page.len() == 0 { self.page = out, return }
+        self.page.push_str!(self.job.between)
+        self.page.extend!(&out)
+    }
+    events! := (&mut self, one: &File, src: &List(u8)) {
+        began := self.clock.steady()
+        extent := self.extent(one, src)
+        style := self.job.style
+        mut sink := events.Events(one.path, [], self.job.how.invert, style.replace.copy())
+        mut place := search.Place()
+        place.search!(src, extent.end, &self.job.how, &mut self.finder, &mut sink)
+        is_whole := not (place.done and place.left == 0)
+        is_binary := one.given and not self.job.binary and text.is_binary(src)
+        zero := { is_binary => Some(text.zero(src)), is_whole => extent.zero, None }
+        size := {
+            is_binary => text.zero(src)
+            place.done => place.told
+            extent.end
+        }
+        stats := sink.end!(zero, self.clock.steady() - began, size)
+        self.outcome.stats.add!(&stats)
+        self.keep!(replace(&mut sink.out, []))
+    }
+
+    // What comes piece by piece. What it gives is printed at once, so nobody waits for the end.
+    pub stream!(R: io.Reader, W: io.Writer, E: io.Writer) := (
+        &mut self
+        source: &R
+        path: &str
+        door: &Door(W, E)
+    ) {
+        if self.job.show != job.Lines {
+            io.read_all(source) is {
+                Ok(src) => self.whole!(&File(path.copy(), True), &text.decoded(src))
+                Err(why) => self.failed!(&why, door)
+            }
+            return
+        }
+        door.print(&self.taken!())
+        mut sink := print.Lines(&self.job.style, path.copy(), [], not self.job.binary)
+        mut place := search.Place()
+        mut held: List(u8) = []
+        mut first := True
+        mut printed := False
+        while not place.done or place.left > 0 {
+            piece := source.read(64 * 1024) is {
+                Ok(bytes) => bytes
+                Err(why) => { self.failed!(&why, door), break }
+            }
+            is_last := piece.len() == 0
+            held.extend!(&piece)
+            if first { held = text.decoded(held), first = False }
+            end := { is_last => held.len(), text.lines_end(&held) }
+            place.search!(&held, end, &self.job.how, &mut self.finder, &mut sink)
+            if sink.out.len() > 0 {
+                self.outcome.matched = True
+                // Pieces of one file have nothing between them.
+                door.print(&replace(&mut sink.out, []), goes_on = printed)
+                printed = True
+            }
+            if is_last or sink.hidden { break }
+            gone := place.spare(&held, end, &self.job.how)
+            place.shift!(&held, gone, &self.job.how)
+            sink.base += gone
+            mut rest: List(u8) = []
+            rest.extend_slice!(&held, gone, held.len())
+            held = rest
+        }
+        if sink.hidden {
+            self.outcome.matched = True
+            self.stopped!(&mut sink.out, path, sink.base + text.zero(&held), "binary file matches")
+            door.print(&sink.out, goes_on = printed)
+        }
+    }
+}
