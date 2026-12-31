@@ -1,6 +1,6 @@
 # std.secret
 
-A `Secret(T)` keeps a password, a token or a key out of the places where it does not belong. It is an ordinary type of `std.secret`.
+Put a password, token or key in a `Secret(T)` to keep it out of logs, messages and conditions, and to wipe it when dropped.
 
 ```
 use std.secret.Secret
@@ -10,26 +10,29 @@ token := Secret.of("4f1c-9a20".bytes())
 shown := "{token}"
 ```
 
-`shown` is `Secret`, in a log and in the text of a panic too. No `if` takes the value, no index and no `<`, and it does not become JSON.
+`shown` is `Secret`, also in a log and in a panic message. You cannot use the value in an `if`, as an index or with `<`, and it does not become JSON.
 
 | Function | Does |
 |---|---|
-| `Secret.of(value)` | takes the value itself |
-| `secret.reveal()` | lends the value. **It is the only way out**, so one search finds each of them |
-| `one == other` | compares in constant time: integers, `bool`, and lists and arrays of those. Only the length shows |
+| `Secret.of(value)` | takes the value |
+| `secret.reveal()` | lends the value. **It is the only way out**, so one search finds every use |
+| `one == other` | compares integers, `bool`, and lists and arrays of those in constant time. Only the length shows |
 
-- **It is wiped when nobody has it any more**, with all that stands in it: numbers, lists, arrays, records and variants. So it cannot be copied.
-- A `str` cannot be wiped, since others can have the same one. Keep `text.bytes()`.
-- What was there before is not wiped: the text that the bytes came from, the old memory of a list that grew, registers and the stack.
-- A type with private fields and a `drop!` of its own looks after itself, as a `Key`, another `Secret` or a file does: it is left alone. One without a `drop!` does not fit in.
-- A type with public fields and a `drop!` does not fit in either, since its `drop!` would see the zeros.
+## Wiping
+
+- **It is wiped when dropped**, with everything in it: numbers, lists, arrays, records and variants. So it cannot be copied.
+- A `str` cannot be wiped, since others can share it. Keep `text.bytes()` instead.
+- Earlier copies are not wiped: the text the bytes came from, the old memory of a list that grew, registers and the stack.
+- A type with private fields and its own `drop!`, such as a `Key`, a `Secret` or a file, takes care of itself and is left alone. One with private fields and no `drop!` cannot go in.
+- A type with public fields and a `drop!` cannot go in either, since its `drop!` would see the zeros.
 
 ## Numbers
-Integers can be worked with while they are secret:
 
-| Function | Gives |
+You can compute with secret integers:
+
+| Function | Returns |
 |---|---|
-| `a +% b`, `a -% b`, `a *% b` | another `Secret`. They wrap around, since a panic would show something |
+| `a +% b`, `a -% b`, `a *% b` | another `Secret`. They wrap around, since a panic would reveal something |
 | `a.and(&b)`, `a.or(&b)`, `a.xor(&b)`, `a.not()` | the same, bit by bit |
 | `a.shl(n)`, `a.shr(n)` | the same, `n` places further. `n` is no secret |
 | `a.equals(&b)`, `a.less(&b)` | a [`Choice`](constant.md), which no `if` takes either |

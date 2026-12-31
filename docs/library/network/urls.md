@@ -1,6 +1,6 @@
 # std.urls
 
-URLs and references to them, as RFC 3986 has them. What its grammar does not allow is an error, so a URL that was read is one for every other program too.
+Parse, join and build URLs as RFC 3986 has them. Anything its grammar does not allow is an error, so a URL you could read is valid for other programs too.
 
 ```parts
 use std.urls
@@ -12,20 +12,33 @@ link := (page: &str, to: &str) -> Result(str, urls.Error) {
 
 `link("https://example.org/docs/a.html", "../b.html")` is `https://example.org/b.html`.
 
-| Function | Gives |
+## Reading
+
+| Function | Returns |
 |---|---|
 | `urls.parse(text)` | `Result(Url, Error)`. The `Error` has `at`, the byte where it goes wrong, and a `problem` |
-| `scheme()`, `host()`, `port()` | `str` and `Option(str)` in lower case, the host without escapes and brackets; `Option(int)`, only when it is written |
-| `user()`, `path()`, `query()`, `fragment()` | the part as it is written, with its escapes. All but the path are an `Option(str)` |
-| `segments()`, `pairs()` | `List(str)`, what stands between the slashes, and `List((str, str))`, the query as a form writes it. Both without escapes |
+| `scheme()`, `host()`, `port()` | `str`, `Option(str)`, `Option(int)` |
+| `user()`, `path()`, `query()`, `fragment()` | the part as written, with its escapes. All but the path are an `Option(str)` |
+| `segments()` | `List(str)`, the parts between the slashes, unescaped |
+| `pairs()` | `List((str, str))`, the query as a form writes it, unescaped |
 | `str()` | the URL as it was written |
-| `join(&reference)` | the `Url` that a link means on this page |
-| `normal()` | the `Url` in the one way to write it, for comparing: small letters, no escape that is not needed, no `.` or `..` |
-| `with_segments(&parts)`, `with_pairs(&pairs)` | the `Url` with another path or query. The parts are escaped, so they can come from outside. A part that is `.` or `..` gives `None` |
-| `without_user()` | the `Url` without name and password, for a log |
-| `urls.escape(text)`, `urls.unescape(text)` | `str` that can stand anywhere in a URL; `Option(str)`, `None` when a `%` has no two hex digits |
 
-A segment can hold a `/` or be `..` once its escapes are gone, so `segments()` is no path for a file. A host outside of ASCII is written in its `xn--` form, which this does not make; escapes in a host have to give UTF-8.
+- `scheme()` and `host()` are in lower case, and the host has no escapes or brackets. `port()` is only there when written.
+- **A segment can contain `/` or be `..` once unescaped, so do not use `segments()` as a file path.**
+- A host outside ASCII has to be in its `xn--` form, which this does not make. Escapes in a host have to give UTF-8.
+
+## Building
+
+| Function | Returns |
+|---|---|
+| `join(&reference)` | the `Url` that a link on this page means |
+| `normal()` | the `Url` in one canonical form, for comparing: lower case, no needless escapes, no `.` or `..` |
+| `with_segments(&parts)`, `with_pairs(&pairs)` | the `Url` with another path or query |
+| `without_user()` | the `Url` without name and password, for a log |
+| `urls.escape(text)` | `str` that can go anywhere in a URL |
+| `urls.unescape(text)` | `Option(str)`, `None` when a `%` has no two hex digits |
+
+`with_segments` and `with_pairs` escape the parts, so they can come from outside. A part that is `.` or `..` gives `None`.
 
 ## Example
 

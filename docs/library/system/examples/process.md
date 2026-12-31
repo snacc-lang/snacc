@@ -1,5 +1,7 @@
 # std.process
 
+A program that uses most of [std.process](../process.md): it runs, captures, streams and signals other programs.
+
 ```
 use std.io
 use std.process

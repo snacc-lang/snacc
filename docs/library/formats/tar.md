@@ -1,5 +1,9 @@
 # std.archive.tar
 
+Reads ustar, pax and GNU tar archives and writes ustar, with pax records for long names and times before 1970. Members, errors and limits are in [std.archive](archive.md). For a `.tar.gz`, unpack with [std.compress](compress.md) first.
+
+`tar.read` and `tar.write` work on a whole archive in memory:
+
 ```test
 use std.archive
 use std.archive.tar
@@ -15,7 +19,7 @@ test "there and back" {
 }
 ```
 
-A member at a time, for what need not fit in memory: `from` and `to` can be an `fs.File` or a connection.
+`tar.Reader` and `tar.Writer` go one member at a time, for an archive that may not fit in memory. They work on any reader or writer, such as an `fs.File` or a connection.
 
 ```test
 use std.archive

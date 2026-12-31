@@ -1,9 +1,8 @@
 # std.lists
 
-What `std` adds to `List(T)`. What every list has is in the [library](../core.md).
+Adds `map`, `filter`, `sum` and more to `List(T)`. What every list has without `use` is in [core](../core.md). For anything without a function here, write a `for`.
 
-## std.lists
-What it has no function for is a `for`.
+## Functions
 
 | Function | Needs | Gives |
 |---|---|---|
@@ -35,17 +34,25 @@ What it has no function for is a `for`.
 | `dedup!()` | `T: Eq` | nothing. Drops every item that is equal to the one before it |
 
 ## Chains
-`all.map(..).filter(..).sum()` is written as one loop, without the lists in between, when nothing shows the difference. A step is any function that walks `self` in one `for` and pushes to the new list that it gives, like `map` and `filter`. An end is one that walks `self` in one `for` and uses it for nothing else, like `sum`, `count`, `any`, `all`, `fold`, or a step itself. Yours count like those of `std`. A chain keeps a list:
+`all.map(..).filter(..).sum()` compiles to one loop with no lists in between, when you couldn't tell the difference.
 
-- between two steps that can each show something: by output, by a panic (`+` can overflow, `/` and an index can fail), or by a call that is not the function written there. An `int` that is added up at the end, as `sum` does, does not count: when it overflows, the steps run over the rest of the items first, as they would have, and then it is told;
-- in front of a step that can show something when the end may stop early;
-- where the items own memory and are not strings, as lists and maps do, or have a `drop!`;
-- where the end changes what it is given by `&mut`;
-- where a function is kept in a name instead of written at the call.
+- A **step** is a function that walks `self` in one `for` and pushes to the new list that it returns, like `map` and `filter`.
+- An **end** is one that walks `self` in one `for` and uses it for nothing else, like `sum`, `count`, `any`, `all`, `fold`, or a step.
 
-When every step gives an item for each item, as `map` does, the list at the end gets its room at once. `snacc profile memory` shows the lists that are left.
+Your own functions count the same as those of `std`. A chain still builds a list:
 
-`Packed(T)` is a list that is kept or stored in a fraction of its memory, for plain records: integers, variants, and tuples and records of them. Anything else panics, and so does a list of a smaller integer than `int`, which is small already. It is read as a whole.
+- between two steps that can each be observed: they write output, can panic (`+` can overflow, `/` and indexing can fail), or call something other than the function written there;
+- before a step that can be observed, when the end may stop early;
+- when the items own memory and are not strings, as lists and maps do, or have a `drop!`;
+- when the end changes what it gets through `&mut`;
+- when a function is stored in a name instead of written at the call.
+
+An `int` that the end adds up, as `sum` does, doesn't count as observable: if it overflows, the steps still run over the remaining items first, and then you get the panic.
+
+When every step returns one item per item, as `map` does, the final list is allocated at full size once. `snacc profile memory` shows the lists that remain.
+
+## Packed lists
+`lists.Packed(T)` keeps or stores a list in a fraction of the memory. It works for plain data: integers, variants, and tuples and records of them. Anything else panics, and so does a list of an integer type smaller than `int`, which is compact already. You read it back as a whole list.
 
 | | |
 |---|---|

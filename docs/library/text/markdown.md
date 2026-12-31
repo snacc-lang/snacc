@@ -1,6 +1,6 @@
 # std.markdown
 
-`std.markdown` reads [CommonMark 0.31.2](https://spec.commonmark.org/0.31.2/), with the tables and strikethrough of GitHub and ids on headings. Every text is a document, so reading one cannot fail.
+`std.markdown` parses [CommonMark 0.31.2](https://spec.commonmark.org/0.31.2/), with GitHub's tables and strikethrough and with ids on headings, into a tree that you can walk or turn into HTML. Every string is a valid document, so parsing cannot fail.
 
 ```
 use std.html
@@ -18,7 +18,7 @@ main := (sys: System) -> Result((), html.Error) {
 ```
 
 ## The tree
-`markdown.parse` gives a `List(markdown.Block)`. A list and not a type around it, so that it is walked, cut and joined with what lists have, and a list of blocks is what a quote and a list item hold too. Link definitions are not in it: their links have the address already.
+`markdown.parse` returns a plain `List(markdown.Block)`, so you walk, slice and join it with the list functions. Quotes and list items hold lists of blocks too. Link definitions are not in the tree, since each link already has its address.
 
 | `Block` | Holds |
 |---|---|
@@ -39,7 +39,7 @@ main := (sys: System) -> Result((), html.Error) {
 | `Html(markup)` | raw HTML as it was written |
 | `Soft`, `Hard` | a line end, and one that breaks the line |
 
-A table of contents is a walk over the headings:
+To build a table of contents, walk over the headings:
 
 ```test
 use std.lists
@@ -59,17 +59,19 @@ test "headings" {
 }
 ```
 
-The id is the one that GitHub gives: the text in lower case, without punctuation, with `-` for each space, and with a number when it is taken. Images are not part of it. It is empty when nothing is left, and then the heading has none in the page.
+## Heading ids
 
-## Pages
-A block is an `html.Part`, and so is a list of them. `blocks.html` gives the same parts with choices:
+An id is made the way GitHub does it: the text in lowercase, without punctuation, with `-` for each space, and with a number added when it is taken. Images are not part of it. When nothing is left the id is empty, and the heading gets none in the page.
+
+## Writing HTML
+A block is an `html.Part`, and so is a list of them. `blocks.html` returns the same parts and lets you change how they are written:
 
 | Parameter | Is |
 |---|---|
-| `trust` | whether raw HTML is written as it is. Without it, it shows as text |
-| `code` | what writes a `Code`. `code.element()` is what is done otherwise |
-| `link` | what writes a `Link`, given its `inner` as parts. `link.element(inner)` is what is done otherwise |
-| `word` | what writes the code within a line, but for that in a link |
+| `trust` | whether raw HTML is written as it is. By default it shows as text |
+| `code` | a function that writes a `Code`. The default is `code.element()` |
+| `link` | a function that writes a `Link`, given its `inner` as parts. The default is `link.element(inner)` |
+| `word` | a function that writes inline code, except inside a link |
 
 ```test
 use std.html
@@ -85,14 +87,19 @@ test "code of our own" {
 }
 ```
 
-Text is escaped by `std.html`. A link or image whose scheme a page refuses is written as its text, unless a `link` of your own makes something else of it. A link to `#name` that no heading or element has is still an error of a whole `html.html`. `link.href()` is the address as a page writes it, with `%` for what a URL cannot hold. A page has no link inside of a link, so of an inner one only the text is written.
+**Trusted raw HTML is not checked at all. Only trust text that you wrote yourself.**
 
-Raw HTML that is trusted is not looked at. Trust only what you wrote yourself.
+Text is escaped by [`std.html`](html.md). About links:
+
+- A link or image with a scheme that `std.html` refuses is written as its text, unless your own `link` does something else with it.
+- A link to a `#name` that no heading or element has is still an error in a whole `html.html`.
+- `link.href()` is the address as the page writes it, with `%` escapes for what a URL cannot hold.
+- HTML allows no link inside a link, so only the text of an inner one is written.
 
 ## Limits
-`markdown.parse` takes time in proportion to the text, whatever it holds. `depth`, 64 unless it is given, is how many quotes and list items can stand in each other, and how many spans. The markers of deeper ones stay in the text.
-
-A row of a table that is short gets empty cells. A document gets as many of those as it has bytes, and a table ends at the row that would need more.
+- `markdown.parse` takes time in proportion to the length of the text, whatever is in it.
+- `depth`, 64 by default, limits how deeply quotes and list items can nest, and spans too. Deeper markers stay in the text.
+- A short table row is filled with empty cells. A document gets at most as many of those as it has bytes, and a table ends at the row that would need more.
 
 ## Example
 

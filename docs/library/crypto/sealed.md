@@ -1,29 +1,23 @@
 # Sealed messages
 
+Encrypt a message so that others can neither read it nor change it. **Take `chacha` with a random `XNonce` unless a protocol asks for something else.**
+
 | | With `chacha.Nonce` | With `chacha.XNonce` |
 |---|---|---|
 | Algorithm | ChaCha20-Poly1305 | XChaCha20-Poly1305 |
-| Nonce | 12 bytes, which have to be counted | 24 bytes, which can be random |
-| For | protocols that ask for it, and connections that count their messages | everything else |
-
-`chacha.seal(&key, &nonce, &message, &associated)` gives the message, encrypted with a `Key(32)`, and 16 bytes behind it. `chacha.open(&key, &nonce, &sealed, &associated)` gives the message again, or `Err(chacha.Unauthentic)` for anything that was changed or made with something else, and then none of its bytes. What is shorter than 16 bytes is `Err(chacha.TooShort)`. `associated` is what both sides know anyway, such as a number or a name. It is not encrypted, but it has to be the same.
-
-- **Two messages with one key and one nonce give away both.** `chacha.Nonce.number(n)` is for whoever counts, and `chacha.XNonce.random(&sys.random)` for whoever does not. `nonce.bytes()` goes along with the message and is no secret.
-- **Whoever counts needs a key for each direction, and a new one after each start**, or the same number comes twice. `hkdf` makes them, with the direction in its context.
-- Use a key with one of the two nonces, not with both.
-
-## With AES
-`gcm.seal` and `gcm.open`, `gcmsiv.seal` and `gcmsiv.open` are used in the same way, with the errors `gcm.Error` and `gcmsiv.Error`, which are the one of `chacha`. The key is a `Key(16)` or a `Key(32)`, and another size does not compile. The nonce has 12 bytes and the tag 16.
-
-- **`gcm` is for protocols that ask for it.** Its `Nonce.number(n)` has to be counted: with one that comes twice others can make messages of their own, for as long as the key is used.
-- `cipher := gcm.Cipher.new(&key)` is for many messages with one key. `cipher.seal(&nonce, ..)` and `cipher.open(&nonce, ..)` do the same, and what AES makes of the key is made once. `gcmsiv.Cipher` is used in the same way.
-- `gcmsiv` has `Nonce.random(&sys.random)`, and `number(n)` too. When one comes twice, it shows whether both messages were the same, and nothing else. It goes over each message twice.
-- A message has at most 2^36 - 32 bytes. A longer one panics, and `open` finds it `Unauthentic`.
-- How long it takes tells nothing of the key. The program asks the CPU it runs on for its AES instructions, whatever `--level` it was built for, and with them both are about twice as fast as `chacha`. Without them they are some six times slower, and `chacha` is the one to take when nobody asks for AES.
-
-AES alone is not offered, nor keys of 24 bytes, nonces of other lengths and shorter tags. ChaCha20 alone is not offered either: without the tag a message can be changed bit by bit, and nobody notices.
+| Nonce | 12 bytes, which you have to count | 24 bytes, which can be random |
+| For | protocols that ask for it, and connections that count messages | everything else |
 
 ## std.crypto.chacha
+
+`chacha.seal(&key, &nonce, &message, &associated)` encrypts with a `Key(32)` and returns the message with 16 bytes after it. `chacha.open(&key, &nonce, &sealed, &associated)` returns the message.
+
+- `open` returns `Err(chacha.Unauthentic)`, and no bytes, for anything changed or made with another input. Shorter than 16 bytes is `Err(chacha.TooShort)`.
+- `associated` is data both sides already know, such as a number or a name. It is not encrypted, but has to match.
+- **Two messages with one key and one nonce give away both.** Count with `chacha.Nonce.number(n)`, or use `chacha.XNonce.random(&sys.random)`. `nonce.bytes()` travels with the message and is no secret.
+- **If you count, use one key per direction and a new one after each start**, or a number repeats. `hkdf` makes them, with the direction in its context.
+- Use a key with one of the two nonces, not both.
+- ChaCha20 alone is not offered: without the tag a message can be changed bit by bit unnoticed.
 
 ```test
 use std.crypto.chacha
@@ -57,6 +51,15 @@ test "sealed with a number" {
 ```
 
 ## std.crypto.gcm
+
+AES-GCM, **for protocols that ask for AES**. `gcm.seal` and `gcm.open` are used like those of `chacha`, with the errors `gcm.Error`, which are the one of `chacha`.
+
+- The key is a `Key(16)` or `Key(32)`; other sizes do not compile. The nonce is 12 bytes and the tag 16.
+- You have to count `gcm.Nonce.number(n)`. **A repeated nonce lets others forge messages** for as long as the key is used.
+- For many messages with one key, make `cipher := gcm.Cipher.new(&key)` once and call `cipher.seal(&nonce, ..)` and `cipher.open(&nonce, ..)`.
+- A message has at most 2^36 - 32 bytes. A longer one panics, and `open` finds it `Unauthentic`.
+- Timing tells nothing about the key. The program asks the CPU for its AES instructions at run time, whatever `--level` it was built for. With them AES is about twice as fast as `chacha`, without them about six times slower.
+- AES alone is not offered, nor 24-byte keys, other nonce lengths or shorter tags.
 
 ```test
 use std.crypto.gcm
@@ -94,6 +97,12 @@ test "many messages with one key" {
 ```
 
 ## std.crypto.gcmsiv
+
+AES-GCM-SIV survives a repeated nonce. `gcmsiv` is used like [`gcm`](#stdcryptogcm), with the same key and tag sizes and limits, its errors `gcmsiv.Error` and a `gcmsiv.Cipher`.
+
+- A random nonce from `gcmsiv.Nonce.random(&sys.random)` works, and `number(n)` too.
+- A repeated nonce only shows whether both messages were the same.
+- It goes over each message twice.
 
 ```test
 use std.crypto.gcmsiv

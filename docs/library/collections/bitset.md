@@ -1,6 +1,14 @@
 # std.bitset
 
-`bitset.BitSet` holds numbers from 0 on, in as many bits as the largest one needs. It has the names of `maps.Set`: `new()`, `from(&items)`, `len()`, `has(n)`, `push!(n)`, `remove!(n)`, `clear!()`, `union`, `intersection`, `difference`, `is_subset`. `items()` goes through it, the least first, `list()` gives that as a list, and `next(from)` the least one from `from` on.
+`bitset.BitSet` is a set of non-negative integers, stored as bits. It takes as many bits as the largest number needs, so use it when your numbers are small.
+
+It has the same methods as [`maps.Set`](maps.md): `new()`, `from(&items)`, `len()`, `has(n)`, `push!(n)`, `remove!(n)`, `clear!()`, `union`, `intersection`, `difference` and `is_subset`.
+
+| Method | Gives |
+|---|---|
+| `items()` | the numbers one by one, smallest first |
+| `list()` | the same as a list |
+| `next(from)` | the smallest number from `from` on |
 
 ## Example
 

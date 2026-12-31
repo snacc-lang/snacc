@@ -1,6 +1,6 @@
 # std.terminal.line
 
-A prompt whose text can be changed with the keys of a shell, over several lines, with a history.
+A prompt where you can edit the text with shell keys, over several lines, with a history.
 
 ```parts
 use std.io
@@ -16,15 +16,25 @@ ask := (sys: &System) -> Result((), io.Error) {
 }
 ```
 
-`read!(&input, &output, prompt, more)` gives `None` at Ctrl-D, and `io.Unsupported` where nobody types. `more` stands in front of the lines after the first. Ctrl-C drops what is typed. `past` is the history, for keeping it in a file.
+## Reading
+
+`read!(&input, &output, prompt, more)` returns the text, or `None` at Ctrl-D. It is `io.Unsupported` where nobody types.
+
+- `more` is shown before the lines after the first.
+- Ctrl-C drops what is typed.
+- `editor.past` is the history, so you can keep it in a file.
+
+## The guide
 
 | `Guide` has | |
 |---|---|
 | `paint(text)` | the text with [colors](ansi.md) |
-| `is_whole(text)` | whether Enter ends it, or begins another line. Alt-Enter always begins one |
+| `is_whole(text)` | whether Enter ends the text or starts another line. Alt-Enter always starts one |
 | `complete(text, at)` | what Tab offers, as `Choices(from, all)`: what can stand from there up to the cursor |
 
-Up goes to the last text that begins like the one that is there. Ctrl and the arrows go by words, and Ctrl-A, E, B, F, P, N, U, K, W, Y and L do what they do in a shell.
+## Keys
+
+Up goes to the last text in the history that starts like the current one. Ctrl with the arrows moves by words, and Ctrl-A, E, B, F, P, N, U, K, W, Y and L do what they do in a shell.
 
 ## Example
 

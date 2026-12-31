@@ -1,18 +1,20 @@
 # Signatures
 
-`key.sign(&message)` with an `ed25519.PrivateKey` gives a `Signature`, and `public.verifies(&message, &signature)` says whether that key signed exactly this message. The same message gives the same signature, and nothing random is asked for.
-
-What counts as right is told by few libraries in the same way, so here it is in full:
-
-- S has to be below the order of the base point, or one signature would have several forms.
-- A public key has to be a point in its only form. `PublicKey.from` gives `None` for others, and for one of low order, which would fit nearly every message.
-- `S B - k A` has to give the bytes of R, without the factor of 8 that RFC 8032 allows as well. An R of low order is refused.
-
-These are the rules of libsodium. Signatures of an honest key hold by those of every library.
-
-`PrivateKey.from(&bytes)` takes the 32 bytes that RFC 8032 calls the private key. Some programs keep 64: these and the public key behind them.
+Sign a message with a private key, and check it with the public key. **Take `ed25519` unless you need something else**: ML-DSA resists quantum computers, and SLH-DSA is for signatures that have to hold for decades.
 
 ## std.crypto.ed25519
+
+`key.sign(&message)` with an `ed25519.PrivateKey` returns a `Signature`. `public.verifies(&message, &signature)` says whether that key signed exactly this message. One message always gives the same signature, and nothing random is needed.
+
+`PrivateKey.from(&bytes)` takes the 32 bytes that RFC 8032 calls the private key. Some programs keep 64: these and the public key after them.
+
+Libraries differ on what counts as a valid signature, so here are the rules, which are those of libsodium:
+
+- S has to be below the order of the base point, or one signature would have several forms.
+- A public key has to be a point in its only encoding. `PublicKey.from` returns `None` for others, and for a key of low order, which would fit nearly every message.
+- `S B - k A` has to give the bytes of R, without the factor of 8 that RFC 8032 also allows. An R of low order is refused.
+
+Signatures made with an honest key are valid under the rules of every library.
 
 ```test
 use std.crypto.ed25519
@@ -40,9 +42,9 @@ test "kept and sent" {
 }
 ```
 
-## Signatures that a quantum computer does not forge
+## std.crypto.mldsa
 
-ML-DSA is used like Ed25519, with larger keys and signatures:
+ML-DSA signatures resist quantum computers. You use it like Ed25519, with larger keys and signatures:
 
 | Types | Public key | Signature |
 |---|---|---|
@@ -50,27 +52,10 @@ ML-DSA is used like Ed25519, with larger keys and signatures:
 | `mldsa.PrivateKey65`, `PublicKey65`, `Signature65` | 1952 | 3309 |
 | `mldsa.PrivateKey87`, `PublicKey87`, `Signature87` | 2592 | 4627 |
 
-- `key.sign(&message, &sys.random)` gives another signature each time. `key.sign_deterministic(&message)` asks for nothing random. Prefer the first: a fault in the computer while it signs can give the key away with the second.
-- Both, and `verifies`, take a `context` of at most 255 bytes at the end. A signature for one context is none for another, so one key can serve several uses. A longer one panics when signing, and `verifies` says no.
-- `reveal()` of a private key gives the 32 bytes to keep. `from` also takes the long form that other programs keep, and looks whether it fits itself.
-- How long signing takes differs from message to message, since most attempts are thrown away. The standard has it that way: how many there are is as likely for every key. With `sign_deterministic` the same message takes as long each time.
-
-SLH-DSA rests on its hash alone, so it is the one to take for what has to hold for decades, such as the root of an update. Its keys are small and its signatures large. A `slhdsa.Kind` says which of the twelve it is:
-
-| Kinds | Public key | Signature |
-|---|---|---|
-| `Sha128s`, `Shake128s` | 32 bytes | 7856 bytes |
-| `Sha128f`, `Shake128f` | 32 | 17088 |
-| `Sha192s`, `Shake192s` | 48 | 16224 |
-| `Sha192f`, `Shake192f` | 48 | 35664 |
-| `Sha256s`, `Shake256s` | 64 | 29792 |
-| `Sha256f`, `Shake256f` | 64 | 49856 |
-
-- Those with `f` sign some ten times faster, in about a tenth of a second. Those with `s` take about a second or more, and have the smaller signatures. Verifying is fast with all of them.
-- `slhdsa.PrivateKey.random(kind, &sys.random)`, and `from(kind, &bytes)` for each of the three types. The bytes do not say of which kind they are, so keep it beside them.
-- `sign`, `sign_deterministic` and `verifies` are those of ML-DSA.
-
-## std.crypto.mldsa
+- `key.sign(&message, &sys.random)` gives another signature each time. `key.sign_deterministic(&message)` needs nothing random. **Prefer `sign`**: a hardware fault while signing can leak the key with `sign_deterministic`.
+- Both, and `verifies`, take a `context` of at most 255 bytes as the last argument. A signature for one context is not valid for another, so one key can serve several uses. A longer context panics when signing, and `verifies` returns false.
+- `reveal()` of a private key gives the 32 bytes to keep. `from` also takes the long form that other programs keep, and checks that it is consistent.
+- Signing time differs between messages, since most attempts are thrown away. The standard has it that way: the number of attempts is as likely for every key. With `sign_deterministic` one message always takes as long.
 
 ```test
 use std.crypto.mldsa
@@ -107,6 +92,21 @@ test "kept and sent" {
 ```
 
 ## std.crypto.slhdsa
+
+SLH-DSA rests on its hash alone, so take it for what has to hold for decades, such as the root of an update. Its keys are small and its signatures large. A `slhdsa.Kind` picks one of the twelve:
+
+| Kinds | Public key | Signature |
+|---|---|---|
+| `Sha128s`, `Shake128s` | 32 bytes | 7856 bytes |
+| `Sha128f`, `Shake128f` | 32 | 17088 |
+| `Sha192s`, `Shake192s` | 48 | 16224 |
+| `Sha192f`, `Shake192f` | 48 | 35664 |
+| `Sha256s`, `Shake256s` | 64 | 29792 |
+| `Sha256f`, `Shake256f` | 64 | 49856 |
+
+- Those with `f` sign some ten times faster, in about a tenth of a second. Those with `s` take about a second or more, and have the smaller signatures. Verifying is fast with all of them.
+- `slhdsa.PrivateKey.random(kind, &sys.random)`, and `from(kind, &bytes)` for each of the three types. The bytes do not say of which kind they are, so keep it beside them.
+- `sign`, `sign_deterministic` and `verifies` are those of ML-DSA.
 
 ```test
 use std.crypto.slhdsa

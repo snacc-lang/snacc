@@ -1,14 +1,14 @@
 # std.sort
 
-Items that are equal keep their order.
+Sorting and binary search on lists. The sort is stable: equal items keep their order.
 
 | Function | Needs | Gives |
 |---|---|---|
 | `sort!()`, `sorted()` | `T: Ord` | nothing; a sorted copy |
 | `search(item: &T)` | `T: Ord`, a sorted list | `Ok(place)`, or `Err(place)` where it would go |
-| `partition_point(fits: (&T) -> bool)` | those that fit stand in front | `int`, the first place whose item does not |
+| `partition_point(fits: (&T) -> bool)` | the items that fit come first | `int`, the position of the first that doesn't |
 | `sort_by!(before: (&T, &T) -> bool)`, `sorted_by(before)` | nothing | nothing; a sorted copy |
-| `sort_on!(key: (&T) -> K)`, `sorted_on(key)` | `K: Ord` | the same by a key, which is asked for once for each item |
+| `sort_on!(key: (&T) -> K)`, `sorted_on(key)` | `K: Ord` | the same, by a key that is computed once per item |
 | `min_on(key)`, `max_on(key)` | `K: Ord` | `Option(&T)`, the first of them when there are several |
 | `is_sorted()` | `T: Ord` | `bool` |
 

@@ -1,6 +1,13 @@
 # std.encoding.base64
 
-`base64.print(&bytes)` and `base64.parse(&text)` do the same with four characters for three bytes. With `url = True` they write and read what addresses and file names want: `-` and `_` instead of `+` and `/`, and no `=` at the end. Only what `print` writes is read.
+Turns bytes into base64 text and back, four characters for every three bytes.
+
+| Function | Gives |
+|---|---|
+| `base64.print(&bytes, url = False)` | `str` |
+| `base64.parse(&text, url = False)` | `Option(List(u8))`. It accepts only what `print` would write |
+
+With `url = True` both use the URL and file name safe form: `-` and `_` instead of `+` and `/`, and no `=` padding.
 
 ## Example
 

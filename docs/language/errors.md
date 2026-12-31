@@ -1,6 +1,6 @@
 # Errors
 
-A **panic** is a mistake in the program: an index outside a list, an overflow. It ends the program and cannot be caught. An **error** happens to a program that is right, and is a value.
+An error is something that goes wrong in a correct program, like a missing file. It is a value, which you handle or pass on. A panic is a mistake in the program, like an index outside a list or an overflow. It ends the program and [can't be caught](../design/errors.md).
 
 ## A function that can fail
 ```
@@ -20,9 +20,9 @@ greeting := (name: str) -> Result(str) {
 }
 ```
 
-A library gives an enum, so that whoever calls it can match every variant. A program that only reports gives `Result(str)`: what is left out is `any Error`. `Result` alone is for a function that gives nothing when it works.
+A library returns its own variant type, so that the caller can match every case. A program that only reports errors uses `Result(str)`: the error type you leave out is `any Error`. A bare `Result` is for a function that returns nothing when it works.
 
-`Error` is an interface with `str: (&self) -> str`. Every type that has it is an error, a `str` and an `int` too.
+`Error` is an interface with `str: (&self) -> str`. Every type that has it is an error, also `str` and `int`.
 
 ## `?` passes an error on
 `checked(name)?` means exactly
@@ -31,10 +31,15 @@ A library gives an enum, so that whoever calls it can match every variant. A pro
 checked(name) is { Ok(v) => v, Err(e) => return Err(e) }
 ```
 
-and on an `Option`, `Some(v) => v, None => return None`. It works for these two types, in a function that gives the same one. It converts nothing by itself. An error goes into an `any Error` like any value does, and so does the error of a whole `Result`: where a `Result(str)` is wanted, a `Result(str, Broken)` can stand. One enum does not become another: `checked(name).map_err(Name)?` does that, where `Name` is a variant that holds a `Broken`.
+On an `Option` it is `Some(v) => v, None => return None`.
 
-## Saying more
-`context` says what was being done. The outer one is printed first:
+- `?` works on these two types only, in a function that returns the same one.
+- It converts nothing by itself.
+- An error goes into an `any Error` like any value does, and so does the error of a whole `Result`: a `Result(str, Broken)` can stand where a `Result(str)` is expected.
+- To turn one error type into another, write `checked(name).map_err(Name)?`, where `Name` is a variant that holds a `Broken`.
+
+## Adding context
+`context` says what was being done. The outer context is printed first:
 
 ```grammar
 greet someone far away
@@ -55,7 +60,7 @@ greet someone far away
 A `Result` that nobody looks at is refused. `_ = f()` drops it on purpose.
 
 ## `main`
-`main` gives nothing, a `Result` without a value, or an `int` from 0 to 255 as the exit code. Any other `int` panics. When that is an error, it is written to the standard error output after `error: `, and the exit code is 1.
+`main` returns nothing, a `Result` without a value, or an `int` from 0 to 255 as the exit code. Any other `int` panics. An error is written to standard error after `error: `, and the exit code is 1.
 
 ```
 load := () -> Result(str, str) { Err("no such file") }

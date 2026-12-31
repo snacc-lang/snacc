@@ -1,13 +1,15 @@
 # std.bytes
 
-Searches a `List(u8)` as `std.strings` does a `str`: `bytes.find(&list, "\n")`. The last two arguments, `from` and `to`, ask only for what stands in that part. `from` outside of the list panics, and `to` stops at its end.
+Searches a `List(u8)` the way `std.strings` searches a `str`, so you don't have to make a string first: `bytes.find(&list, "\n")`.
 
 | Function | Gives |
 |---|---|
-| `find(src, what: &str)`, `find_last(src, what: &str)` | `Option(int)`, the first place in the list, and the last |
-| `count(src, what: &str)` | `int`, how often it stands there, none of them in another |
+| `find(src, what: &str)`, `find_last(src, what: &str)` | `Option(int)`, the first and the last position in the list |
+| `count(src, what: &str)` | `int`, how often it occurs, without overlaps |
 
-One byte takes a step for 64 places, more take two rare bytes at 16 places each. No text makes it slow.
+The last two arguments, `from` and `to`, search only that part. `from` outside the list panics, and `to` stops at its end.
+
+Searching for one byte takes a step per 64 bytes of input. A longer `what` checks two of its rarer bytes, 16 positions at a time. No input makes it slow.
 
 ## Example
 

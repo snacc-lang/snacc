@@ -1,18 +1,6 @@
 # std.net
 
-| Function | Gives |
-|---|---|
-| `sys.net.host(name, port)` | `Host`, the right to connect to this port of this machine and to nothing else |
-| `host.connect(timeout = 30 * time.second)` | `Result(Stream, io.Error)`; asks for the address of the name and tries each one, old and new. All of that takes `timeout` at most, and so may the other side say nothing later |
-| `sys.net.listen(port, address = "127.0.0.1")` | `Result(Listener, io.Error)`; port 0 is any that is free. Others only reach it at an address that they know, and `"0.0.0.0"` is all of them |
-| `listener.close()`, `listener.incoming()` | `close` ends every wait for a connection, also in other tasks, which give `Stopped` from then on. `incoming` goes through the connections until then, and leaves the listener to its owner |
-| `sys.net.resolve(name, timeout = 30 * time.second)` | `Result(List(str), io.Error)`, the addresses of a host name |
-| `door.accept()`, `door.port()` | `Result(Stream, io.Error)`, the next one that connects; `Result(int, io.Error)` |
-| `for stream in door` | everyone who connects, for ever or until the [task](../concurrency/tasks.md) is stopped, each a `Result(Stream, io.Error)`, since one that goes wrong is no reason to stop |
-| `door.set_timeout(Some(nanoseconds))` | `Result((), io.Error)`; nobody who comes in time is `io.TimedOut`. `None` waits for ever |
-| `sys.net.udp(port = 0, address = "127.0.0.1")`, `host.datagrams()`, `sys.net.unix(path)` | [UDP and Unix sockets](sockets.md) |
-
-A `Stream` is a `io.Reader` and a `io.Writer`. `shutdown()` says that nothing more will come from here, and `peer_addr()` gives a `Result(Addr, io.Error)` with `host` and `port`. `set_timeout(read = Some(nanoseconds), write = Some(nanoseconds))` sets the timeouts, after which reading and writing are `io.TimedOut`. One that is left out is removed, and `timeouts()` gives both as they are. An accepted stream has none. It is closed when nobody has it any more. What goes through it is not encrypted, which [`std.crypto.tls`](tls.md) does.
+TCP connections: connect to a server, or listen for clients. For UDP and Unix sockets see [sockets](sockets.md), and for encryption [`std.crypto.tls`](tls.md). **What goes through a plain stream is not encrypted.**
 
 ```parts
 use std.io
@@ -25,3 +13,47 @@ ask := (host: &net.Host, what: str) -> Result(str) {
     Ok(io.read_str(&stream)?)
 }
 ```
+
+## Connecting
+
+| Function | Returns |
+|---|---|
+| `sys.net.host(name, port)` | a `Host`, the right to connect to this port of this machine only |
+| `host.connect(timeout = 30 * time.second)` | `Result(Stream, io.Error)` |
+| `sys.net.resolve(name, timeout = 30 * time.second)` | `Result(List(str), io.Error)`, the addresses of a host name |
+
+`connect` looks up the address of the name and tries each one, IPv4 and IPv6. All of that takes `timeout` at most, and the other side may stay silent that long later too.
+
+## Listening
+
+| Function | Returns |
+|---|---|
+| `sys.net.listen(port, address = "127.0.0.1")` | `Result(Listener, io.Error)`. Port 0 picks any free one |
+| `door.accept()` | `Result(Stream, io.Error)`, the next connection |
+| `door.port()` | `Result(int, io.Error)` |
+| `for stream in door` | every connection, each a `Result(Stream, io.Error)` |
+| `door.incoming()` | the same, without taking the listener from its owner |
+| `door.set_timeout(Some(nanoseconds))` | `Result((), io.Error)`. `None` waits forever |
+| `door.close()` | ends every wait for a connection, also in other tasks |
+
+- Other machines only reach the listener at an address they know. Listen on `"0.0.0.0"` for all of them.
+- The loop runs forever, or until its [task](../concurrency/tasks.md) is stopped. An item is a `Result`, since one failed connection is no reason to stop.
+- When nobody connects within the timeout, `accept` is `io.TimedOut`.
+- After `close`, waits return `Stopped`.
+
+## Streams
+
+A `Stream` is an `io.Reader` and an `io.Writer`, and it closes when it is dropped.
+
+| On a `Stream` | Does |
+|---|---|
+| `shutdown()` | says that nothing more will be sent from here |
+| `peer_addr()` | returns a `Result(Addr, io.Error)` with `host` and `port` |
+| `set_timeout(read = Some(nanoseconds), write = Some(nanoseconds))` | sets the timeouts, after which reading and writing are `io.TimedOut`. A side you leave out gets none |
+| `timeouts()` | returns both timeouts |
+
+An accepted stream has no timeouts.
+
+## Example
+
+A server and a client in one program, datagrams and Unix sockets are in [examples/net.md](examples/net.md).

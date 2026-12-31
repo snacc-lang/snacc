@@ -1,17 +1,34 @@
 # std.compress
 
-`compress.pack(&bytes)` gives a gzip file, and `compress.unpack(&bytes)` a `Result(List(u8), Error)`. The second argument is another `Format`: `Zlib`, `Deflate` for the data alone, as in a zip file, or `Zstd`, Zstandard, which is smaller and unpacks faster.
+Compresses and decompresses bytes with DEFLATE, zlib, gzip and Zstandard. `compress.pack(&bytes)` makes gzip data, and `compress.unpack(&bytes)` returns a `Result(List(u8), Error)`.
 
-Many small texts that are like each other get much smaller with a `dictionary`: bytes that both sides have, with the likeliest at the end. It can be any text, as with `zstd -D`. `compress.Packer.new(compress.Zstd, dictionary = &shared)` prepares it once, and `packer.pack(&bytes)` packs each. `compress.unpack(&packed, compress.Zstd, dictionary = &shared)` needs the same one: without it zlib says `WrongDictionary`, and a Zstandard frame is `Invalid` or has the wrong checksum. Gzip has none.
+The second argument picks another `Format`:
 
-What comes in pieces is packed by `compress.Encoder.new(compress.Gzip, tries = 8)`: `push!(&bytes)` gives bytes with which all that came so far can be unpacked, and `finish!()` the end of the stream.
+| Format | Is |
+|---|---|
+| `Gzip` | the default |
+| `Zlib` | DEFLATE in a zlib wrapper |
+| `Deflate` | the raw data, as inside a zip file |
+| `Zstd` | Zstandard, which compresses smaller and unpacks faster |
 
-- `pack(&bytes, tries = 64)` looks at so many earlier places for each match. More takes longer and gets smaller.
-- `unpack(&bytes, most = 1024 * 1024 * 1024)` refuses what gets larger, since a few bytes can stand for gigabytes.
-- An `Error` is `Truncated`, `Invalid`, `WrongFormat(format)`, `WrongChecksum` or `WrongDictionary` or `TooLarge(most)`.
-- Gzip members and Zstandard frames that follow one another are unpacked into one, and skippable frames of Zstandard give nothing.
-- A packed Zstandard frame says its size and has a checksum.
-- Something else behind a whole file is `Invalid`.
+## Packing and unpacking
+
+- `pack(&bytes, tries = 64)` searches that many earlier positions for each match. More is slower and smaller.
+- `unpack(&bytes, most = 1024 * 1024 * 1024)` refuses output larger than `most`, since a few bytes can expand to gigabytes.
+- Gzip members and Zstandard frames that follow one another unpack into one result. Skippable Zstandard frames add nothing.
+- Other data after a complete file is `Invalid`.
+- A packed Zstandard frame records its size and has a checksum.
+- An `Error` is `Truncated`, `Invalid`, `WrongFormat(format)`, `WrongChecksum`, `WrongDictionary` or `TooLarge(most)`.
+
+## Streaming
+
+For data that arrives in pieces, use `compress.Encoder.new(compress.Gzip, tries = 8)`. `push!(&bytes)` returns output from which everything pushed so far can be unpacked, and `finish!()` returns the end of the stream.
+
+## Dictionaries
+
+Many small, similar inputs compress much better with a `dictionary`: bytes that both sides have, with the most likely content at the end. Any text works, as with `zstd -D`. Gzip has no dictionaries, so name another format; a dictionary with the default panics.
+
+`compress.Packer.new(compress.Zstd, dictionary = &shared)` prepares it once, and `packer.pack(&bytes)` packs each input. `compress.unpack(&packed, compress.Zstd, dictionary = &shared)` needs the same dictionary. Without it, zlib reports `WrongDictionary`, and a Zstandard frame is `Invalid` or fails its checksum.
 
 ## Example
 

@@ -1,18 +1,65 @@
 # std.io
 
+Streams of bytes, the program's standard streams, and the error type that files, processes and the network share.
+
+## Streams
+
 | Name | Is |
 |---|---|
-| `Reader` | interface: `read(most: int) -> Result(List(u8), Error)`, at most so many bytes and nothing at the end |
+| `Reader` | interface: `read(most: int) -> Result(List(u8), Error)` |
 | `Writer` | interface: `write(bytes: &List(u8)) -> Result((), Error)` |
-| `Input` | `sys.stdin`, a `Reader` with `ready(within: int) -> Result(bool, Error)`: whether `read` would not wait, now or within so many nanoseconds. The end counts too. `is_piped()` says whether a pipe, a file or a socket is there, and no terminal or `/dev/null` |
-| `Output` | `sys.stdout` and `sys.stderr`, a `Writer` with `print(text: str, end: str = "\n")` for people, which writes a line and panics when it cannot write and ends the program with 141, without a word, when the reader is gone, `is_tty()`, whether a person is likely to, and `dimensions()`, an `Option` of the `width` and `height` of the terminal in cells |
-| `read_all(from: &Reader)`, `read_str(from)` | everything that comes, as `Result(List(u8), Error)`, or as a `str` |
+
+`read` returns at most `most` bytes, and nothing at the end.
+
+## Standard streams
+
+| Name | Is |
+|---|---|
+| `Input` | `sys.stdin`, a `Reader` |
+| `Output` | `sys.stdout` and `sys.stderr`, a `Writer` |
+
+`Input` also has:
+
+- `ready(within: int) -> Result(bool, Error)`: whether `read` would not wait, now or within that many nanoseconds. The end counts too.
+- `is_piped()`: whether it is a pipe, a file or a socket, and not a terminal or `/dev/null`.
+
+`Output` also has:
+
+- `print(text: str, end: str = "\n")`: writes a line of text for people. It panics when it cannot write. When the reader is gone, the program ends quietly with exit code 141.
+- `is_tty()`: whether a person is likely to read it.
+- `dimensions()`: an `Option` of the `width` and `height` of the terminal in cells.
+
+## Functions
+
+| Function | Returns |
+|---|---|
+| `read_all(from: &Reader)` | all that comes, as `Result(List(u8), Error)` |
+| `read_str(from)` | the same as a `str` |
 | `write_str(to: &Writer, text: &str)` | `Result((), Error)` |
-| `copy(from: &Reader, to: &Writer)` | `Result(int, Error)`: everything goes from one to the other, piece by piece |
-| `lines(from: &Reader, max: int = int.max())` | goes through the lines, each a `Result(str, Error)`: `for line in io.lines(&sys.stdin) { sys.stdout.print("{line?}") }` in a function that gives a `Result`. It reads ahead, so whoever stops in the middle asks the same one for the rest: `next!()`, `exact!(count)` for so many bytes, `rest!()` for all of them. A line with more than `max` bytes, not counting its end, is `TooLong`, for what strangers send, and the next one is the line behind it |
-| `buffered(to: &Writer)` | a buffered `Writer`, which tasks can share: what is written first leaves first. `flush()` writes the rest, and so does dropping it, which panics on an error |
-| `Error` | `what`, the path or name it was about, and `kind`. Written out it says both, so nobody has to add the path |
-| `Kind` | `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotFile`, `NotEmpty`, `NotExec`, `NotLink`, `BadPath`, `Outside`, `CrossDevice`, `Busy`, `Full`, `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `BadAddress`, `TooLong`, `TooManyOpen`, `Closed`, `Stopped`, which is what a wait in a [task](../concurrency/tasks.md) gives once its loop was left, `Corrupt`, for bytes that were changed or cut on the way, as only an encrypted stream can tell, `Alert(why)`, when the other side of such a stream said why it ends it, `Unsupported`, for what the system cannot do, or `Other(number)` |
+| `copy(from: &Reader, to: &Writer)` | `Result(int, Error)`. Copies everything, piece by piece |
+| `lines(from: &Reader, max: int = int.max())` | the lines, each a `Result(str, Error)` |
+| `buffered(to: &Writer)` | a buffered `Writer` |
+
+Loop over lines in a function that returns a `Result`: `for line in io.lines(&sys.stdin) { sys.stdout.print("{line?}") }`.
+
+- `lines` reads ahead. If you stop in the middle, ask the same value for the rest: `next!()`, `exact!(count)` for that many bytes, or `rest!()` for all of them.
+- A line with more than `max` bytes, not counting its end, is `TooLong`, and the next one is the line after it. Set `max` for what strangers send.
+- Tasks can share a buffered writer, and what is written first leaves first. `flush()` writes the rest. So does dropping it, which panics on an error.
+
+## Errors
+
+An `Error` has `what`, the path or name it was about, and `kind`. Printed, it shows both, so you do not have to add the path.
+
+| `Kind` | When |
+|---|---|
+| `NotFound`, `Denied`, `Exists`, `NotDir`, `IsDir`, `NotFile`, `NotEmpty`, `NotExec`, `NotLink`, `BadPath`, `Outside`, `CrossDevice`, `Busy`, `Full` | files and processes |
+| `TimedOut`, `Refused`, `Unreachable`, `UnknownHost`, `BadAddress`, `Closed` | the network |
+| `TooLong`, `TooManyOpen` | a limit |
+| `Stopped` | a wait in a [task](../concurrency/tasks.md) once its loop was left |
+| `Corrupt` | bytes were changed or cut on the way, which only an encrypted stream can tell |
+| `Alert(why)` | the other side of such a stream said why it ends it |
+| `Unsupported` | the system cannot do it |
+| `Other(number)` | anything else |
 
 ## Example
 
@@ -52,7 +99,7 @@ test "what went wrong" {
 }
 ```
 
-The streams of a program:
+The standard streams of a program:
 
 ```
 use std.io

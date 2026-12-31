@@ -1,19 +1,23 @@
 # std.hash
 
-`hash.of(&x)` gives one `int` for any value that `==` can compare, the same for two that are equal: [equality](../../language/values.md#equality). It is for tables in memory, and another release may give another number. What is kept or sent takes one of the sums below.
+Hashes for tables in memory, and checksums for data that you store or send.
 
-Sums that find accidents, not forgeries: for those there is [std.crypto](../crypto/hashes.md). Each is a module of its own, and `of(&bytes)` gives the sum of a `List(u8)`.
+`hash.of(&x)` returns an `int` for any value that `==` can compare, the same for [equal values](../../language/values.md#equality). Use it only in memory: another release may return another number.
+
+## Checksums
+
+Checksums catch accidental damage, not tampering. For that use [std.crypto](../crypto/hashes.md). Each one is a module of its own, and `of(&bytes)` gives the checksum of a `List(u8)`.
 
 | Module | Is | Gives | Also |
 |---|---|---|---|
-| `std.hash.crc32` | CRC-32 of gzip, zip and png | `u32` | `before`: that of the bytes in front. `of_slice(&bytes, from, to)` is that of a part |
-| `std.hash.crc32c` | CRC-32C of Castagnoli, as iSCSI and ext4 have it | `u32` | the same as `crc32` |
-| `std.hash.crc64` | CRC-64 of xz | `u64` | the same as `crc32` |
-| `std.hash.adler32` | Adler-32 of zlib | `u32` | `before`, 1 at the start |
-| `std.hash.xxh64` | XXH64, the checksum of Zstandard | `u64` | `seed`, and a `Hasher` |
-| `std.hash.xxh3` | XXH3, the fastest and best mixed of them | `u64` from `of`, and `Wide(high, low)` from `of128` | `seed` |
+| `std.hash.crc32` | CRC-32, as in gzip, zip and png | `u32` | `before`, the checksum of the preceding bytes. `of_slice(&bytes, from, to)` for a part |
+| `std.hash.crc32c` | CRC-32C (Castagnoli), as in iSCSI and ext4 | `u32` | the same as `crc32` |
+| `std.hash.crc64` | CRC-64, as in xz | `u64` | the same as `crc32` |
+| `std.hash.adler32` | Adler-32, as in zlib | `u32` | the same as `crc32`, with `before` 1 at the start |
+| `std.hash.xxh64` | XXH64, used by Zstandard | `u64` | `seed`, and a `Hasher` |
+| `std.hash.xxh3` | XXH3, the fastest and best mixed of these | `u64` from `of`, and `Wide(high, low)` from `of128` | `seed` |
 
-What comes in pieces goes to `xxh64.Hasher.new(seed = 0)`: `push!(&bytes)`, or `push_slice!(&bytes, from, to)` for a part of a list, and `finish()`, which gives the sum of all that came so far.
+For data in pieces, `xxh64.Hasher.new(seed = 0)` takes `push!(&bytes)`, or `push_slice!(&bytes, from, to)` for a part of a list. `finish()` returns the checksum of everything so far.
 
 ## Example
 

@@ -1,6 +1,6 @@
 # std.terminal.progress
 
-Bars and spinners below the lines that stay, on `sys.stderr`.
+Progress bars and spinners on `sys.stderr`, below the lines that stay.
 
 ```parts
 use std.terminal.progress
@@ -16,19 +16,22 @@ copy := (sys: &System, files: &List(str)) {
 }
 ```
 
-| Function | Gives |
+| Function | Does |
 |---|---|
-| `progress.open(sys, quiet = False)` | a `Progress` on `sys.stderr`. With `quiet` nothing is drawn |
+| `progress.open(sys, quiet = False)` | returns a `Progress` on `sys.stderr`. With `quiet` nothing is drawn |
 | `progress.new(&to, &clock, colors, quiet, plain)` | the same on anything with `write` and `dimensions` |
-| `bar(name, total, bytes = False)` | a `Bar` with the share done, the rate and the time left. With `bytes` the numbers are sizes |
-| `spinner(name)` | a `Bar` without a total |
+| `bar(name, total, bytes = False)` | returns a `Bar` with share done, rate and time left. With `bytes` the numbers are sizes |
+| `spinner(name)` | returns a `Bar` without a total |
 | `print(text)` | writes a line that stays, above the bars |
-| `clear()` | takes the bars away until their next change, before printing by other means |
-| `bar.add(more = 1)`, `bar.set(done)`, `bar.note(text)` | move it, and say something behind it |
-| `bar.tick()` | draws again, so that a spinner moves. No thread does it |
-| `bar.done()` | leaves a line with what was done and how long it took. A `Bar` that is dropped leaves none |
+| `clear()` | removes the bars until their next change, before you print by other means |
+| `bar.add(more = 1)`, `bar.set(done)`, `bar.note(text)` | advance the bar, or show text behind it |
+| `bar.tick()` | redraws, so a spinner moves. No thread does it for you |
+| `bar.done()` | leaves a line with what was done and how long it took. A dropped `Bar` leaves none |
 
-It can be used from all tasks at once. Where there is no terminal, or `TERM` is `dumb`, each bar says a plain line every 10 s and one when it is done. The cursor is never hidden and stands below the bars, so a panic or Ctrl-C leaves them as they are and the shell goes on below. `sys.stdout.print` tears the picture when it goes to the same terminal: use `print`, or `clear` before it.
+- All tasks can use it at once.
+- Without a terminal, or when `TERM` is `dumb`, each bar prints a plain line every 10 s and one when done.
+- The cursor is never hidden and sits below the bars, so after a panic or Ctrl-C the bars stay and the shell continues below.
+- **`sys.stdout.print` to the same terminal breaks the picture.** Use `print`, or `clear` first.
 
 ## Example
 
@@ -70,7 +73,7 @@ Still := (none: ()) {
 }
 ```
 
-Several tasks move one bar. Where `sys.stderr` is no terminal, its lines are all that is said.
+Several tasks can move one bar. Without a terminal, its plain lines are all it prints.
 
 ```
 use std.io

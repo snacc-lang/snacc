@@ -1,6 +1,6 @@
 # std.encoding.dotenv
 
-`std.encoding.dotenv.parse(&text)` gives a `Result(maps.Map(str, str), dotenv.Error)` with the settings in their order; the later of two with one name counts.
+Reads `.env` files. `std.encoding.dotenv.parse(&text)` returns a `Result(maps.Map(str, str), dotenv.Error)` that keeps the order of the file. When a name appears twice, the later value wins.
 
 ```parts
 use std.encoding.dotenv
@@ -14,11 +14,11 @@ setting := (sys: &System, text: &str, name: str) -> Result(Option(str)) {
 
 | Line | Value |
 |---|---|
-| `NAME=value`, `export NAME=value` | `value`, without blanks around it and without what stands behind ` #` |
-| `NAME='$x \n'` | taken as it stands |
-| `NAME="a\nb"` | `\n`, `\r`, `\t`, `\\`, `\"` and `\$` are read; no other escape is taken |
+| `NAME=value`, `export NAME=value` | `value`, trimmed, and without anything after ` #` |
+| `NAME='$x \n'` | taken literally |
+| `NAME="a\nb"` | the escapes `\n`, `\r`, `\t`, `\\`, `\"` and `\$` are read, and no others |
 
-A quoted value may run over several lines. Nothing is put in for `$NAME`.
+A quoted value can span several lines. `$NAME` is not expanded.
 
 ## Example
 

@@ -1,25 +1,33 @@
 # Syntax
 
-## Names
-- A **capitalized** name is a type, a variant or an interface: `Token`, `TokenList`, `None`.
-- A **lower case** name, with `_` between words, is a value, a variable, a function, a field or a file: `token_count`. Constants are no exception. The scalars and strings are lower case too: `int`, `u8`, `bool`, `str`.
-- A name ending in **`!`** is a method that changes the thing left of its dot. The `!` is part of the name.
-- `_` means "not needed".
-- Two names in one function cannot be the same, and neither can two of one file. A name in a function can be the same as one outside of all functions, which it then hides.
+How names, lines, symbols and operators are written, and the full grammar at the end.
 
-Casing is checked by the compiler.
+## Names
+| Name | Is |
+|---|---|
+| `Token`, `TokenList`, `None` | capitalized: a type, a variant or an interface |
+| `token_count`, `int`, `str` | lower case with `_`: a value, variable, function, field or file. Constants and the built-in scalars and strings too |
+| `push!` | ending in `!`: a [method that changes](types.md#methods) what's left of its dot. The `!` is part of the name |
+| `_` | not needed |
+
+The compiler checks the casing. Two names in one function can't be the same, and neither can two in one file. A name in a function [can hide](functions.md#surrounding-names) one outside all functions.
 
 ## Lines
-- **A new line or a comma separates items**, in a file and in `{ }`, `( )` and `[ ]` alike. Empty lines and a separator before a closing bracket mean nothing.
-- **A line goes on when it cannot end there, or the next cannot start.** A line cannot end with `:=` `=` `->` `=>` `|` `.` `:` `,`, an opening bracket, an operator, or a keyword that needs something after it. The next one cannot begin with one of these either, nor with `else`. `.method` goes on with the line in front of it, while `.Variant` begins an item.
-- Spaces and indentation have no meaning.
-- `//` starts a comment. A comment directly above a definition documents it.
+**A new line or a comma separates items**, in a file and in `{ }`, `( )` and `[ ]` alike. Empty lines and a separator before a closing bracket mean nothing. Spaces and indentation have no meaning.
+
+`//` starts a comment. A comment directly above a definition documents it.
+
+A line continues on the next one when it can't end there, or the next one can't start:
+
+- A line can't end with `:=` `=` `->` `=>` `|` `.` `:` `,`, an opening bracket, an operator, or a keyword that needs something after it.
+- The next line can't begin with one of these either, nor with `else`.
+- `.method` continues the line before it, while `.Variant` begins an item.
 
 ## Brackets
-| | |
+| Brackets | Hold |
 |---|---|
 | `{ }` | a block: lines run in order |
-| `( )` | a tuple: things that belong together, with or without names |
+| `( )` | a tuple: values that belong together, with or without names |
 | `[ ]` | a list `[1, 2, 3]`, or one item of it, `xs[0]` |
 
 ## Symbols
@@ -39,7 +47,7 @@ Casing is checked by the compiler.
 ## Keywords
 `mut` `if` `else` `for` `while` `break` `continue` `return` `is` `in` `and` `or` `not` `use` `interface` `any` `test` `pub` `priv` `self`
 
-`self` is one as well: the first parameter of a function of a type, and nothing else can be called so. That makes 20.
+That makes 20. `self` is the first parameter of a function of a type, and nothing else can be called that.
 
 ## Operators
 From tightest to loosest:
@@ -54,15 +62,31 @@ From tightest to loosest:
 | 6 | `not` |
 | 7 | `and` `or` |
 
-- Levels 1 to 3 are school arithmetic, read left to right.
-- What people get wrong needs parentheses: mixing `and` with `or`, mixing `%` with `*`, `/` or another `%`, and comparing twice (`a < b < c`).
-- Everything is worked out left to right: operands, arguments as written, fields of tuples. In `place = value` the value comes first. `and` and `or` skip the right side when the left side decides.
-- Bit operations are functions with names: `bits.and(a, b)`.
+Levels 1 to 3 are ordinary arithmetic, read left to right. Mixes that are easy to get wrong need parentheses:
+
+- `and` with `or`
+- `%` with `*`, `/` or another `%`
+- two comparisons in a row (`a < b < c`)
+
+Everything is evaluated left to right: operands, arguments as written, fields of tuples. In `place = value` the value comes first. `and` and `or` skip the right side when the left side decides.
+
+Bit operations are functions with names: `bits.and(a, b)`.
+
+## Depth
+You can nest at most 256 levels, and more is refused as `grammar.depth.limit`. A level is added by:
+
+- each value, type or pattern inside another
+- each block of a line (one that is a value counts as that value)
+- each sign in front, such as `not` or `&`
+- each step of a chain such as `a.b()[0]`, which puts everything left of it one level down
+- a string in a `{ }` of a string
+
+What is written side by side doesn't count: the lines of a block, the items of a list, the operands of `a + b + c`, the branches of `else if`.
 
 ## Grammar
-`word` is any of the keywords. A separator is one or more new lines, or a comma with any new lines around it. `x,*` is any number of `x` with separators between them; one more is allowed at the end.
+`word` is any of the keywords. A separator is one or more new lines, or a comma with any new lines around it. `x,*` is any number of `x` with separators between them, and one more is allowed at the end.
 
-A line is read as an expression first. If `:`, `:=`, `=` or `=>` follows, that expression becomes the pattern, the place or the condition. So the reader never has to look ahead for them.
+A line is read as an expression first. If `:`, `:=`, `=` or `=>` follows, that expression becomes the pattern, the place or the condition.
 
 ```grammar
 file        = pub? (attribute* (use | test | adds | pub? (typedef | named))),*
@@ -125,6 +149,3 @@ variant     = Name types?
 - A `(` opens a function when a name with a `:` comes first, or a `self` that ends there or goes on with such a name. `()` and `(self)` open one when `->` or `{` follows.
 - A `sum` where a type stands is a [value of a type](generics.md#values). It begins with a number, a `-`, or a small name with an operator behind it, and has only numbers, names, parentheses and `+ - * / %` in it.
 - A tuple with one unnamed field is that field: `(a + b)` is `a + b`.
-
-## Depth
-At most 256 levels stand inside each other, and more is refused as `grammar.depth.limit`. A level is added by each value, type or pattern inside another, each block of a line (one that is a value counts as that value), each sign in front such as `not` or `&`, and each step of a chain such as `a.b()[0]`. A step puts everything left of it one level down. A string in a `{ }` of a string is one too. What is written side by side does not count: the lines of a block, the items of a list, the operands of `a + b + c`, the ways of `else if`.

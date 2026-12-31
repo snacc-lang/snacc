@@ -1,7 +1,22 @@
 # Contributing
 
-- [building](building.md): the compiler from its seed
-- [conventions](conventions.md): the rules for code, messages and pages
-- [the suite](../../tests/README.md): what has to pass before a change lands
-- [releases](releases.md): what one consists of, and how it is checked
-- [roadmap](roadmap.md): what goes into which version
+Thanks for looking in here. A bug report with a small program is worth a lot, and so is "I didn't understand this page". Both go to the [issues](https://github.com/snacc-lang/snacc/issues).
+
+To change something, build the compiler, make the change with a case that shows it, and run the suite:
+
+```sh
+./build                                                     # bin/snacc from the seed
+bin/snacc build compiler --library compiler --out bin/next  # one from your sources
+bin/snacc run tests --snacc bin/next                        # about 10,000 programs, a minute on many cores
+```
+
+For a larger change, open an issue first, so nobody works for nothing.
+
+| Page | For |
+|---|---|
+| [compiler](compiler.md) | how it works, and where to look |
+| [building](building.md) | the seed, and how to check it |
+| [conventions](conventions.md) | the rules for code, messages and pages |
+| [the suite](../../tests/README.md) | what it judges, and how to write a case |
+| [releases](releases.md) | what one consists of, and how a file is checked |
+| [roadmap](roadmap.md) | what comes in which version |

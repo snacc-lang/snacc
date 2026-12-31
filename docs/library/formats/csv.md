@@ -1,6 +1,6 @@
 # std.encoding.csv
 
-CSV as RFC 4180 has it: rows from any reader, one at a time, and records by the names in the header.
+CSV as in RFC 4180. Read rows one at a time from any reader, or decode each row into your own type by the names in the header.
 
 ```parts
 use std.encoding.csv
@@ -18,31 +18,38 @@ count := (file: &fs.File) -> Result(int) {
 
 | Function | Gives |
 |---|---|
-| `rows(from: &R)` | `csv.Rows(R)`: each row is a `Result(List(str), csv.Error)` |
-| `records(from: &R)` | `csv.Records(T, R)`: each row behind the header as a `Result(T, csv.Error)` |
-| `parse(src: str)` | `Result(List(T), csv.Error)`. A `List(List(str))` is every line, the header among them |
-| `print(records: &List(T))` | `str` with a header, or for `List(List(str))` the lines alone |
+| `rows(from: &R)` | `csv.Rows(R)`, where each row is a `Result(List(str), csv.Error)` |
+| `records(from: &R)` | `csv.Records(T, R)`, where each row after the header is a `Result(T, csv.Error)` |
+| `parse(src: str)` | `Result(List(T), csv.Error)`. A `List(List(str))` gets every line, the header included |
+| `print(records: &List(T))` | `str` with a header. For `List(List(str))`, just the lines |
 
-All take `separator: u8 = ','` and `quote: u8 = '"'`. `rows` and `records` take `most: int` too, the bytes that one row may have, 16 MB unless said.
+All take `separator: u8 = ','` and `quote: u8 = '"'`. `rows` and `records` also take `most: int`, the largest row in bytes, 16 MB by default.
 
-- A line ends with CRLF or LF. What is printed ends with CRLF.
-- A field that begins with the quote goes to the next single one, with line ends and separators in it, and two quotes are one. A quote anywhere else is an error, and so is something behind the closing one.
-- Every row has as many fields as the first. One that has not is an error with its line, and the next one is read. After any other error nothing follows.
-- An empty line is a row of one empty field. A byte order mark at the start is passed over.
-- `rows.line()` is the line on which the last row began, and `rows.stop!()` ends it early.
+`rows.line()` is the line on which the last row began, and `rows.stop!()` ends the reading early.
+
+## Syntax
+
+- A line ends with CRLF or LF. Printed lines end with CRLF.
+- A quoted field can contain separators and line ends, and two quotes in it mean one. A quote anywhere else is an error, and so is text after the closing quote.
+- An empty line is a row with one empty field.
+- A byte order mark at the start is skipped.
+- Every row has as many fields as the first. A row that doesn't is an error with its line number, and reading goes on with the next. Any other error ends the reading.
 
 ## Records
-A column belongs to the field of the same name, or of `@csv.Key`, the attribute that JSON and TOML have. A column that no field has is an error, unless the type is `@csv.Ignored`. A column that is not there gives the field its default, or `None`, and a field with neither is an error at the header.
+A column goes to the field with the same name, or with that name in `@csv.Key`, the same attribute that JSON and TOML use.
+
+- A column with no field is an error, unless the type is `@csv.Ignored`.
+- A missing column gives the field its default, or `None`. A field with neither is an error at the header.
 
 | Field | Cell |
 |---|---|
-| `str` | as it stands |
-| integers, floats, `date.Date` | as `parse` of the type reads it |
+| `str` | the text as it is |
+| integers, floats, `date.Date` | what the type's `parse` reads |
 | `bool` | `true` or `false` |
 | variants without fields | the name of one |
 | `Option` | empty for `None`, so `Some("")` comes back as `None` |
 
-An error says the line, the name of the column and what was expected: `3:1: count: expected an integer of type int, found `x``. The column of an error in a record is 1.
+An error gives the line, the column name and what was expected: `3:1: count: expected an integer of type int, found `x``. In a record the column number is always 1.
 
 ## Example
 

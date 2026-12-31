@@ -1,6 +1,6 @@
 # The other curves
 
-**Take [`ed25519` and `x25519`](README.md) when the choice is yours.** They are faster, and less can go wrong with them. These are for what others ask for: certificates, TLS, hardware keys, Bitcoin.
+Curves that others ask for: certificates, TLS, hardware keys, Bitcoin. **When the choice is yours, take [`ed25519`](signatures.md) and [`x25519`](agreement.md).** They are faster, and less can go wrong with them.
 
 | Module | What it is |
 |---|---|
@@ -12,28 +12,18 @@
 
 The types of `ecdh` and `ecdsa` carry the size of the curve, as `ecdsa.PrivateKey256`, `ecdh.PublicKey384` or `ecdsa.Signature521`. A key or a signature of one curve does not fit another, and a key for `ecdh` does not sign.
 
-## Keys of the others
-`random(&sys.random)`, `from(&bytes)`, `reveal()` and `public()` are those of the other keys. A private key is a number with its high byte first, of 32, 48 or 66 bytes, and `from` gives `None` for 0 and for one that is too large. Those of `ecdh`, `ecdsa` and `secp256k1` also come [from files](keys.md#keys-in-files).
+## Keys
 
-`PublicKey256.from` takes both forms of SEC 1: x and y behind a 4, or x alone behind a 2 or a 3. It gives `None` for what is no point of the curve. `bytes()` gives the long form and `short()` the other. A key of `schnorr` is x alone, 32 bytes.
+These keys have `random(&sys.random)`, `from(&bytes)`, `reveal()` and `public()`, like the others.
 
-## Agreement
-`key.shared(&public)` gives the x of the common point as a `Key` of 32, 48 or 66 bytes. As with X25519 it is no key yet, so give it to `hkdf`, and it does not say who the other side is. There is no `None`: every point that `from` lets through is a good one.
-
-## Signatures
-| | |
-|---|---|
-| `key.sign(&message, &sys.random)` | another signature each time |
-| `key.sign_deterministic(&message)` | the same one each time, by RFC 6979. Prefer the first: a fault in the computer while it signs can give the key away with this one |
-| `public.verifies(&message, &signature)` | whether that key signed exactly this message |
-| `signature.der()`, `Signature256.from_der(&bytes)` | the form of certificates and TLS. `None` for what is written in any other way than the shortest |
-| `signature.bytes()`, `Signature256.from(&bytes)` | the plain form, both numbers one behind the other, as JWT has it |
-
-- **The random bytes are a help and no need.** The number that must never come twice is made of the key, the message and these bytes. With a bad source it is as good as `sign_deterministic`.
-- **Whoever has a signature of `ecdsa` can make a second one** for the same message, without the key. So do not use a signature as the name of something. With `secp256k1` and `schnorr` there is only one form.
-- The message is hashed here. There is no function for a hash that is already there, such as Ethereum's Keccak.
+- A private key is a big-endian number of 32, 48 or 66 bytes. `from` returns `None` for 0 and for one that is too large.
+- `ecdh`, `ecdsa` and `secp256k1` keys can also be read [from files](keys.md#keys-in-files).
+- `PublicKey256.from` takes both SEC 1 forms: x and y after a 4, or x alone after a 2 or 3. It returns `None` for what is not on the curve. `bytes()` gives the long form, `short()` the short one.
+- A `schnorr` key is x alone, 32 bytes.
 
 ## std.crypto.ecdh
+
+`key.shared(&public)` gives the x of the common point as a `Key` of 32, 48 or 66 bytes. As with X25519 it is not a key yet, so give it to `hkdf`, and it does not say who the other side is. It never returns `None`: every point that `from` accepts is good.
 
 ```test
 use std.encoding.base64
@@ -63,6 +53,20 @@ test "keys in files" {
 ```
 
 ## std.crypto.ecdsa
+
+These functions are also those of `secp256k1` and `schnorr`.
+
+| Function | Does |
+|---|---|
+| `key.sign(&message, &sys.random)` | gives another signature each time |
+| `key.sign_deterministic(&message)` | gives the same one each time, by RFC 6979 |
+| `public.verifies(&message, &signature)` | whether that key signed exactly this message |
+| `signature.der()`, `Signature256.from_der(&bytes)` | the form of certificates and TLS. `None` for anything but the shortest encoding |
+| `signature.bytes()`, `Signature256.from(&bytes)` | the plain form, both numbers one after the other, as in JWT |
+
+- **Prefer `sign`**: a hardware fault during `sign_deterministic` can leak the key. The random bytes only help. The secret number is made of the key, the message and these bytes, so a bad source is as good as `sign_deterministic`.
+- **Anyone with an `ecdsa` signature can make a second one** for the same message, without the key. So do not use a signature as an identifier. `secp256k1` and `schnorr` signatures have only one form.
+- The message is hashed for you. There is no function for a hash you already have, such as Ethereum's Keccak.
 
 ```test
 use std.crypto.ecdsa

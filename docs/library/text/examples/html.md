@@ -1,5 +1,7 @@
 # std.html
 
+Tested programs for [std.html](../html.md): escaping, mixed content, attributes, a whole page and the errors.
+
 ```test
 use std.html
 use std.lists

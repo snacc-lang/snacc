@@ -1,6 +1,12 @@
 # std.parallel
 
-Work on all cores. The result is that of one core.
+Spreads computation over all cores, with the same result as on one. For work that mostly waits, such as network or file I/O, use [std.tasks](tasks.md).
+
+```
+use std.parallel
+
+sizes := (texts: &List(str)) -> List(int) { parallel.map(texts, (text) { text.len() }) }
+```
 
 | Function | Gives |
 |---|---|
@@ -10,16 +16,12 @@ Work on all cores. The result is that of one core.
 | `each(&mut items, (item) { .. })` | nothing. The function gets a `&mut` of each item |
 | `both(() { .. }, () { .. })` | `(A, B)`, the results of two functions |
 
-- The functions and the items may hold nothing that has a `drop!`, no `any` and no function that is only known when the program runs. So no order of the calls can be seen, and no capability is needed.
-- When several items panic, the first one is told, with the calls that led to it.
-- It needs more memory than one core does, and how deep calls can go differs a little from item to item.
+## Rules and costs
+
+- The functions and items may hold nothing with a `drop!`, no `any` and no function that is only known at run time. So the order of the calls can't be observed, and you need no capability.
+- When several items panic, you get the report of the first one, with its call stack.
+- It uses more memory than one core, and the maximum call depth varies a little between items.
 - A call costs up to 30 microseconds, so less work than that is faster on one core.
-
-```
-use std.parallel
-
-sizes := (texts: &List(str)) -> List(int) { parallel.map(texts, (text) { text.len() }) }
-```
 
 ## Example
 

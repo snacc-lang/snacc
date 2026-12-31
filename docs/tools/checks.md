@@ -1,16 +1,16 @@
 # Checks
 
-`snacc check` refuses what is wrong, and then says what is right and still worth a look. There is no second tool for it, and `run`, `build` and `test` never speak of it, so a half-written program runs.
+`snacc check` reports errors, and then findings in code that compiles but deserves a look. `run`, `build` and `test` never show findings, so a half-written program still runs.
 
 ```refused
 main.sn:3:5: `sum` is written twice [plain.assign]
-  3 |     sum = sum + n // here
+  3 |     sum = sum + n
     |     ^^^^^^^^^^^^^
   try: use `+=`
-    3 |     sum += n // here
+    3 |     sum += n
 ```
 
-Each check has a layer and a name, and the layer says how much it matters:
+Each check has a layer and a name, such as `plain.assign`, and the layer sets how much it matters:
 
 | Layer | Finds | Level |
 |---|---|---|
@@ -23,10 +23,13 @@ Each check has a layer and a name, and the layer says how much it matters:
 | [`limits`](checks/all.md#limits) | what is larger than it should be | warn |
 | [`rules`](checks/all.md#rules) | what the package checks itself | |
 
-A check of `rules` says itself how much it matters. With a `warn`, `snacc check` ends with 1. With only a `note` it ends with 0, unless `--strict` is there. What is `off` says nothing.
+A check of `rules` sets its own level. With a `warn`, `snacc check` exits with 1. With only notes it exits with 0, unless you pass `--strict`. What is `off` is not reported.
+
+[All checks](checks/all.md) lists each one.
 
 ## Choosing
-A package says in its `package.sn` what it wants. `all` is the level of a layer, and a check that has none of its own follows it:
+
+A package says in its `package.sn` what it wants. `all` sets the level of a layer, which each of its checks without a level of its own follows:
 
 ```parts
 use std.package
@@ -41,13 +44,14 @@ checks := package.Checks(
 | Command | Does |
 |---|---|
 | `snacc check --list` | lists all checks with their levels, as `package.sn` has them |
-| `snacc check --only cost` | says only what this layer finds, or one check: `--only cost.copy`. One that is off says notes then |
-| `snacc check --set cost.copy=off` | changes one for this time |
-| `snacc check --fix` | writes what the findings suggest, where that is certain. With `--only` just for those |
-| `snacc check --strict` | ends with 1 for a note too, for CI |
+| `snacc check --only cost` | only this layer, or one check: `--only cost.copy`. One that is off then reports notes |
+| `snacc check --set cost.copy=off` | changes one for this run |
+| `snacc check --fix` | applies suggestions that are certain. With `--only`, just for those |
+| `snacc check --strict` | also exits with 1 for a note, for CI |
 
 ## Exceptions
-When a finding is meant, the definition around it says so, and why:
+
+When a finding is intended, say so on the definition around it, with the reason:
 
 ```parts
 use std.check
@@ -56,12 +60,11 @@ use std.check
 offsets := [base + 0, base + 1, base + 2]
 ```
 
-It goes on a function, a method, a value, a type or a test, and counts for all that is inside. An exception that no longer silences anything is a finding itself, `unused.allow`, so none of them outlives its reason.
-
-[All checks](checks/all.md) has each of them.
+It goes on a function, method, value, type or test, and covers everything inside. An exception that no longer silences anything is a finding itself, `unused.allow`.
 
 ## Checks of your own
-A package brings checks of its own: public functions behind `@check.Rule`, with a name and what they find. Each gets a file as a [`check.Module`](../library/testing.md#stdcheck), its text and every written node with its kind, name and type, and gives what it found. They stand in `checks.sn` at the root of the package, which `check` always takes, or in a file that the program uses.
+
+A package can add checks: public functions marked `@check.Rule`, with a name and what they find. Each gets a file as a [`check.Module`](../library/testing.md#stdcheck), with its text and every written node with its kind, name and type, and returns what it found. Put them in `checks.sn` at the root of the package, which `check` always includes, or in a file your program uses.
 
 ```parts
 use std.check
@@ -78,6 +81,6 @@ pub todo := (m: &check.Module) -> List(check.Finding) {
 }
 ```
 
-Its findings are `rules.todo`, and everything above holds for them: `--only`, `--set rules.todo=off`, `--list`, `--fix` for a suggestion that is no guess, and `check.Allow`. The third thing that `Rule` takes is its level, `package.Warn` when left out, and `rules = package.Rules(all = package.Off)` in `package.sn` goes before it.
+Its findings are `rules.todo`, and all of the above works for them: `--only`, `--set rules.todo=off`, `--list`, `--fix` for a certain suggestion, and `check.Allow`. The third argument of `Rule` is its level, `package.Warn` by default. `rules = package.Rules(all = package.Off)` in `package.sn` overrides it.
 
-They run [while compiling](../language/compile.md), so they can read, open and start nothing, and one that does not end is refused. A panic in one is an error of the check.
+Rules run [while compiling](../language/compile.md), so they cannot read, open or start anything, and one that does not finish is refused. A panic in one is an error of the check.

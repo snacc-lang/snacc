@@ -1,6 +1,6 @@
 # Tour
 
-The language in ten examples. [Install and first program](start.md) come before this, the [cookbook](guide/README.md) after, and the [spec](language/README.md) has the details.
+The language in ten short examples, each a program that you can run. If snacc isn't installed yet, [start](start.md) comes first. Every detail is in the [language](language/README.md) pages, and the [guide](guide/README.md) has more to copy from.
 
 ## 1. A program
 ```

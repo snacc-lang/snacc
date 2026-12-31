@@ -1,5 +1,11 @@
 # std.crypto.blake2 and std.crypto.blake3
 
+BLAKE2b and BLAKE3 hash data, with or without a key. BLAKE3 is fast for much data, but it is not a NIST standard. The types work like the other [hashes](hashes.md).
+
+- `blake2.blake2b(&bytes)` gives a `Digest(64)`. `blake2.Blake2b(n)`, for `n` from 1 to 64, gives a `Digest(n)`.
+- `blake2.Blake2b.keyed(&key)` takes a key of 1 to 64 bytes and then gives a code, as HMAC does.
+- The size is part of the hash: a 32-byte digest is not the start of a 64-byte one.
+
 ```test
 use std.crypto.blake2
 use std.strings
@@ -24,7 +30,12 @@ test "of who has the key" {
 }
 ```
 
-## Example
+## std.crypto.blake3
+
+- `blake3.of(&bytes)` and `blake3.Hasher` give a `Digest(32)`.
+- `blake3.Hasher.keyed(&key)` takes a `Key(32)` and gives a code.
+- `hasher.bytes(count)` gives as many bytes as you ask for, like a SHAKE, and `finish()` the first 32.
+- `key: keys.Key(32) = blake3.derive(&secret, "example.org 2026-12-30 sessions")` derives a key for one use from a secret that is already a good key. For other secrets use `hkdf`. The string names the use, and has to be written in the program, not come from outside.
 
 ```test
 use std.crypto.blake3

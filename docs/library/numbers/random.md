@@ -1,14 +1,18 @@
 # std.random
 
-`Source` has `bytes(count) -> List(u8)`, good enough for keys, and `seed() -> u64`. A `Rng` gives the same numbers for the same seed, for games and tests: `mut dice := random.Rng.new(sys.random.seed())`, then:
+Random numbers from the system, and repeatable ones from a seed.
+
+`sys.random` is a `Source`. It has `bytes(count) -> List(u8)`, good enough for keys, and `seed() -> u64`. A negative `count` panics, and so does an empty range in the table below.
+
+A `Rng` gives the same numbers for the same seed, for games and tests. It is not for keys. Make one with `mut dice := random.Rng.new(sys.random.seed())`:
 
 | Function | Gives |
 |---|---|
-| `next!()`, `bytes!(count)` | a `u64` of any bits, and so many bytes |
-| `below!(limit)`, `range!(from, to)` | an `int` up to, not including, the last |
-| `float!()`, `chance!(part)` | an `f64` from 0.0 up to 1.0, and `True` in that part of all cases |
+| `next!()`, `bytes!(count)` | a random `u64`; `count` bytes |
+| `below!(limit)`, `range!(from, to)` | an `int` below `limit`, from 0; an `int` from `from` up to, not including, `to` |
+| `float!()`, `chance!(part)` | an `f64` in `[0.0, 1.0)`; `True` with probability `part` |
 | `choose!(&list)` | `Option(T)`, a copy of one item |
-| `sample!(&list, count)` | `List(T)`, copies of so many different items |
+| `sample!(&list, count)` | `List(T)`, copies of `count` different items, or all of them if there are fewer |
 | `shuffle!(&mut list)` | nothing |
 
 ## Example

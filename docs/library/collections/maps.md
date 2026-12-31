@@ -1,5 +1,7 @@
 # std.maps
 
+`Map(K, V)` and `Set(T)` are hash tables that keep insertion order.
+
 ```parts
 use std.maps
 
@@ -10,24 +12,42 @@ ages := () -> maps.Map(str, int) {
 }
 ```
 
-A key can be of any type that `==` compares, and so can an item of a `Set`. Going through one is in the order in which they came, except that the last takes the place of one that is removed.
+A key, or an item of a `Set`, can be any type that `==` compares. You iterate in insertion order, except that **removing an entry moves the last one into its place**.
+
+## Map
 
 | Function of `Map(K, V)` | Gives |
 |---|---|
 | `new()`, `from(pairs: &List((K, V)))`, `len()` | an empty map; one with these; `int` |
 | `has(key: &K)`, `get(key: &K)` | `bool`; `Option(&V)` |
-| `set!(key: K, value: V)`, `extend!(other: &Map(K, V))` | nothing. The later value counts |
-| `entry!(key: K, start: V)` | `&mut V`, the value where it stands. A key that is not there gets `start` first: `counts.entry!(word, 0) += 1` |
-| `remove!(key: &K)` | `Option(V)`, what stood there |
-| `retain!(fits: (&K, &V) -> bool)`, `clear!()` | nothing. Drops what does not fit, or everything |
+| `set!(key: K, value: V)`, `extend!(other: &Map(K, V))` | nothing. The later value wins |
+| `entry!(key: K, start: V)` | `&mut V` of the value in the map, inserting `start` first if the key is missing: `counts.entry!(word, 0) += 1` |
+| `remove!(key: &K)` | `Option(V)`, the removed value |
+| `retain!(fits: (&K, &V) -> bool)`, `clear!()` | nothing. Drops what doesn't fit, or everything |
 | `map(to: (&K, &V) -> W)` | `Map(K, W)` with the same keys |
 | `keys()`, `values()` | `&List(K)` and `&List(V)`, in the same order |
-| `pairs()` | both together, in that order: `for (key, value) in ages.pairs()` |
-| `entries()` | `List((K, V))`, copies of both, in the order they came. With `use std.sort`, `counts.entries().sorted_on((one) { (word, n) := one, (-n, word) })` sorts by count, then by word |
+| `pairs()` | keys with values, in order: `for (key, value) in ages.pairs()` |
+| `entries()` | `List((K, V))`, copies of both, in order |
 
-`Set(T)` has `new()`, `from(&items)`, `len()`, `has(item)`, `items()`, `push!(item)` (says whether it was new), `intern!(item)` (adds it if new and says where it stands in `items()`), and `remove!(item)` (says whether it was there). `union(&other)`, `intersection(&other)` and `difference(&other)` give a new one, `symmetric_difference(&other)` has what only one of them has, and `is_subset(&other)` and `is_disjoint(&other)` compare. Two maps, or two sets, are equal when they have the same in them, in whatever order it came. `extend!`, `retain!` and `clear!` are those of a map.
+To sort by count, then by word, `use std.sort` and write `counts.entries().sorted_on((one) { (word, n) := one, (-n, word) })`.
 
-`maps.group(&items, key)` gives a `Map(K, List(T))`: the items under what `key` gives for each.
+## Set
+
+| Function of `Set(T)` | Gives |
+|---|---|
+| `new()`, `from(&items)`, `len()`, `has(item)`, `items()` | as for a map |
+| `push!(item)` | whether it was new |
+| `intern!(item)` | adds it if new, and returns its position in `items()` |
+| `remove!(item)` | whether it was there |
+| `union(&other)`, `intersection(&other)`, `difference(&other)` | a new set |
+| `symmetric_difference(&other)` | a new set of what only one of the two has |
+| `is_subset(&other)`, `is_disjoint(&other)` | `bool` |
+| `extend!`, `retain!`, `clear!` | as for a map |
+
+Two maps, or two sets, are equal when they have the same content, in any order.
+
+## Grouping
+`maps.group(&items, key)` returns a `Map(K, List(T))`, with each item listed under what `key` returns for it.
 
 ## Example
 

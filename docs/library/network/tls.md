@@ -1,6 +1,6 @@
 # std.crypto.tls
 
-TLS 1.3, RFC 9846: a stream that nobody in between can read or change, and whose other side is who it says it is.
+TLS 1.3 (RFC 9846): a stream that nobody in between can read or change, and whose other end is who it says it is. Use it to wrap a TCP or Unix stream.
 
 ```
 use std.crypto.tls
@@ -16,83 +16,88 @@ page := (sys: &System) -> Result(str) {
 }
 ```
 
-| | |
+| Function | Returns |
 |---|---|
-| `Client(&roots, &random, &clock, ..)` | makes connections to servers that `roots` stand behind |
-| `client.connect(stream, name)` | a `Stream` over this one, after the whole handshake. The certificate has to be for `name`, a domain or an address |
-| `client.connect(stream, name, ticket = ..)` | the same, going on from an earlier connection to that server |
+| `Client(&roots, &random, &clock, ..)` | a client that connects to servers `roots` vouch for |
+| `client.connect(stream, name)` | a `Stream` over this one, after the handshake. The certificate has to be for `name`, a domain or address |
+| `client.connect(stream, name, ticket = ..)` | the same, [resuming](#resumption) an earlier connection |
 | `client.connect(stream, name, ech = ..)` | the same, with the name [hidden](#hiding-the-name) |
-| `Identity.load(&chain, &key)` | a certificate with those behind it, and its key, both in PEM. `None` when one cannot be read, or they do not belong together |
-| `Server(&identity, &random, &clock, ..)` | takes connections, and shows this certificate |
-| `server.accept(stream)` | a `Stream` over this one, after the whole handshake |
+| `Identity.load(&chain, &key)` | a certificate chain and its key, both PEM. `None` when one cannot be read or they do not match |
+| `Server(&identity, &random, &clock, ..)` | a server that shows this certificate |
+| `server.accept(stream)` | a `Stream` over this one, after the handshake |
 
-| Can be left out | |
+`connect` and `accept` take any `Transport`: anything with the `read`, `write`, `set_timeout` and `timeouts` of a `net.Stream`. The options:
+
+| Option | Is |
 |---|---|
-| `protocols` | what is spoken inside (ALPN), such as `["h2", "http/1.1"]`. The first of the server that the client has as well is taken. When both name some and have none in common there is no connection. A side that names none is no reason to refuse, and `protocol()` says so |
-| `identity` | of a client, for a server that asks who it is |
-| `oldest` | of a client: `tls.V12` for servers that have [nothing newer](#servers-with-only-tls-12). `tls.V13` |
-| `clients` | of a server: whom clients have to be signed by. Those without a certificate are refused then |
-| `ech` | of a server: its `EchKey`s, to read hidden names |
+| `protocols` | what you speak inside (ALPN), such as `["h2", "http/1.1"]` |
+| `identity` | client: for a server that asks who you are |
+| `oldest` | client: `tls.V12` for servers with [nothing newer](#servers-with-only-tls-12). `tls.V13` |
+| `clients` | server: who has to have signed client certificates. Clients without one are refused |
+| `ech` | server: its `EchKey`s, to read hidden names |
 | `timeout` | for a whole handshake, in nanoseconds. 10 seconds |
 
-| On a `Stream` | |
+The first protocol of the server that the client also has is taken. If both name some with none in common, there is no connection. A side that names none is accepted, and `protocol()` says so.
+
+| On a `Stream` | Does |
 |---|---|
-| `read(most)`, `write(&bytes)` | as on any stream, so all of [`std.io`](../system/io.md) works with it. One task can read while another one writes |
-| `shutdown()` | says that nothing more comes. **Without it the other side has to take the end for a cut.** It can still be read from |
-| `set_timeout(read, write)`, `timeouts()` | of the stream below. They are after a handshake what they were before |
-| `protocol()` | what both agreed on, `None` when one of them named no `protocols` |
-| `peer()` | the certificates of the other side, its own first. Empty for a client that was not asked |
-| `ticket()` | an `Option(Ticket)` for the next connection to this server. It comes with what is read, and is given once |
-| `version()` | `tls.V13`, or `tls.V12` for a client that allows it |
-| `is_resumed()` | whether it went on from a ticket |
-| `is_hidden()` | whether the name was hidden |
-
-`connect` and `accept` take any `Transport`: whatever has the `read`, `write`, `set_timeout` and `timeouts` of a `net.Stream`.
-
-## Going on
-With a `Ticket` neither side signs or sends certificates again, though both still agree on a new key. A ticket is moved into `connect` and so is used once: whoever sees one twice knows that it is the same client. **One that does not fit is no error**: a whole handshake follows.
-- It holds for a day after certificates were shown, however often a connection went on since.
-- It is for the same name, and for a client with the same `identity` or without one as before.
-- The client looks at the certificates of back then again: for this name, at this time, with these `roots`. The server does so with those of a client.
-- Only the `Server` value that made a ticket can read it. Keep one for all connections.
-
-## Hiding the name
-Everybody on the way can read which name a client asks for. With Encrypted Client Hello, RFC 9849, they only see a public name that many servers share. The client needs the key of the server for that, which DNS has as `ech` in the record HTTPS of a name. Those bytes go into `connect`.
-- **When the server has other keys by now**, `connect` gives `EchRefused(bytes)` with the new ones, for one new connection. Do not try a third time. They are empty when it has none any more. Only a server with a certificate for the public name can say so, and it never learns the name.
-- Bytes with no key that we can use lead to a connection with the name in the open, as the RFC has it. `is_hidden()` tells. Bytes of another form are an error, and empty ones are as good as none.
-- A server makes `EchKey.new(private, "public.example")` from a key of `x25519`, and tells DNS its `config()`. `id` tells several keys apart, and `longest` is the longest name to hide: all look as long as that one. Keep old keys in the list for as long as DNS may still give them out.
-- The `Identity` of the server needs a certificate for the public name too, or nobody with an old key gets in again.
-- A client without a key sends something that looks the same, so that those with one do not stand out.
-
-## Servers with only TLS 1.2
-`Client(.., oldest = tls.V12)` also takes these. A server that has TLS 1.3 still speaks that, and nobody in between can talk them down to 1.2. `Server` never offers it.
-- Only what [RFC 9325](https://www.rfc-editor.org/rfc/rfc9325) still recommends: a new key for each connection (ECDHE), AES-GCM or ChaCha20-Poly1305, the extended master secret of RFC 7627, and the answer of RFC 5746 about renegotiation. A server without these gives an error.
-- The certificates can be read by everybody on the way, those of the client as well.
-- Such a connection gives no ticket and takes none, and a name with `ech` is only asked for in TLS 1.3.
-- A certificate with a key of P-521 mostly does not work there: servers show it only to clients that have a key exchange with that curve too, and we have none.
-- An `identity` with a key of RSA signs with PSS only.
+| `read(most)`, `write(&bytes)` | like any stream, so [`std.io`](../system/io.md) works. One task can read while another writes |
+| `shutdown()` | says nothing more comes; you can still read. **Without it the other side has to treat the end as a cut** |
+| `set_timeout(read, write)`, `timeouts()` | of the stream below. A handshake leaves them as they were |
+| `protocol()` | the agreed protocol, `None` when one side named none |
+| `peer()` | the other side's certificates, its own first. Empty for a client that was not asked |
+| `ticket()` | `Option(Ticket)` for the next connection. It arrives with data you read, and is given once |
+| `version()` | `tls.V13`, or `tls.V12` if allowed |
+| `is_resumed()`, `is_hidden()` | whether it resumed from a ticket; whether the name was hidden |
 
 ## Errors
+
 | `Error` of a handshake | |
 |---|---|
-| `Io(error)` | the stream below failed, was silent for too long, or was cut |
-| `Certificate(why)` | an [`x509.Refusal`](x509.md): the other side is not who it has to be |
-| `Alert(why)` | the other side did not want to go on |
-| `Protocol(why)` | it sent what it may not, and was told so |
-| `EchRefused(bytes)` | the server has other keys to hide the name, see above |
+| `Io(error)` | the stream below failed, was silent too long, or was cut |
+| `Certificate(why)` | an [`x509.Refusal`](x509.md): the other side is not who it should be |
+| `Alert(why)` | the other side refused to go on |
+| `Protocol(why)` | it sent something it may not, and was told so |
+| `EchRefused(bytes)` | the server has other keys to hide the name, see below |
 
-After the handshake all errors are an `io.Error`. **An end that nobody announced is `io.Corrupt` and never an end**, or somebody in between could cut a message short. So is a record that was changed. **What the other side did not like is `io.Alert(why)`** on the next read: in TLS 1.3 a client without a certificate that the server asks for hears of it there. After one of these nothing more can be read.
+After the handshake all errors are an `io.Error`. **An unannounced end is `io.Corrupt`, never an end**, or somebody in between could cut a message short. A changed record is `io.Corrupt` too. **What the other side disliked is `io.Alert(why)`** on the next read. In TLS 1.3 a client without a requested certificate learns it there. After one of these you cannot read more.
+
+## Resumption
+
+With a `Ticket` neither side signs or sends certificates again, though both still agree on a new key. A ticket is moved into `connect`, so it is used once: whoever sees it twice knows it is the same client. **A ticket that does not fit is no error**: a full handshake follows.
+
+- It lasts a day after certificates were shown, however often a connection resumed since, and only for the same name and the same `identity` or none.
+- The client checks the old certificates again, for this name, time and `roots`. The server does so for a client's.
+- Only the `Server` value that made a ticket can read it, so keep one for all connections.
+
+## Hiding the name
+
+Everybody on the way can read which name a client asks for. With Encrypted Client Hello (RFC 9849) they only see a public name that many servers share. The client needs the server's key, which DNS has as `ech` in the HTTPS record. Pass those bytes to `connect`.
+
+- **If the server has new keys**, `connect` returns `EchRefused(bytes)` with them, for one new connection. Do not try a third time. They are empty when it has none anymore. Only a server with a certificate for the public name can say so, and it never learns the name.
+- Bytes with no usable key lead to a connection with the name visible, as the RFC says; `is_hidden()` tells. Other bytes are an error, and empty ones count as none.
+- A server makes `EchKey.new(private, "public.example")` from an `x25519` key and publishes its `config()` in DNS. `id` tells keys apart. `longest` is the longest name to hide, and all look that long.
+- Keep old keys in the list while DNS may still hand them out.
+- The server's `Identity` needs a certificate for the public name too, or nobody with an old key gets in again.
+- A client without a key sends something that looks the same, so those with one do not stand out.
+
+## Servers with only TLS 1.2
+
+`Client(.., oldest = tls.V12)` also accepts these. A server with TLS 1.3 still uses it, and nobody in between can downgrade it. `Server` never offers 1.2.
+
+- Only what [RFC 9325](https://www.rfc-editor.org/rfc/rfc9325) still recommends: a new key per connection (ECDHE), AES-GCM or ChaCha20-Poly1305, the extended master secret (RFC 7627) and renegotiation info (RFC 5746). Other servers give an error.
+- Everybody on the way can read the certificates, the client's too.
+- There are no tickets, and `ech` only works with TLS 1.3. An RSA `identity` signs with PSS only.
+- A P-521 certificate mostly does not work: servers show it only to clients with a key exchange on that curve, and std has none.
 
 ## What is used
-- **Keys**: X25519 together with ML-KEM-768, which a quantum computer does not break either. For those that do not have it, X25519, P-256 and P-384. Each connection has keys of its own, so whoever steals the key of a certificate cannot read what was said before.
-- **Records**: AES-GCM first where the CPU has instructions for it, else ChaCha20-Poly1305. A server goes by its own order.
-- **Signatures**: Ed25519, Ed448, ECDSA over P-256, P-384 and P-521, and RSA with PSS, with keys of `rsaEncryption` and of `rsassaPss`.
-- **Nothing here turns a check off.** A test gives `Roots.from` with a certificate of its own.
 
-Whether a certificate was revoked [is not asked](x509.md).
+- **Keys**: X25519 with ML-KEM-768, which a quantum computer does not break either; otherwise X25519, P-256 or P-384. Each connection has its own keys, so a stolen certificate key does not reveal old traffic.
+- **Records**: AES-GCM first if the CPU has instructions for it, else ChaCha20-Poly1305. A server uses its own order.
+- **Signatures**: Ed25519, Ed448, ECDSA over P-256, P-384 and P-521, and RSA with PSS, with `rsaEncryption` or `rsassaPss` keys.
+- **Nothing turns a check off.** A test uses `Roots.from` with its own certificate.
 
-## What is not here
-TLS 1.2 for servers, anything older, a second handshake on the same connection, data before the handshake is over (0-RTT, which somebody can send again), and compression.
+Not supported: [certificate revocation](x509.md), TLS 1.2 for servers, anything older, a second handshake on one connection, 0-RTT data (which can be replayed), and compression.
 
 ## Example
 

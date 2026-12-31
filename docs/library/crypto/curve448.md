@@ -1,8 +1,13 @@
 # X448 and Ed448
 
-They have the functions of [`x25519` and `ed25519`](README.md) and the same rules. `shared` gives `None` for a public key of low order, `ed448.PublicKey.from` refuses one, and signatures for the same message are always the same. Keys of X448 have 56 bytes, those of Ed448 have 57, and a signature has 114. It is the one without a context, and `Ed448ph` is not here.
+Use these when a protocol asks for them. They have the functions and rules of [`x25519`](agreement.md) and [`ed25519`](signatures.md).
 
-They stand for 224 bits of strength, where the others have 128. **That is no reason to take them**: nobody breaks 128 bits, and a quantum computer breaks both.
+- `shared` returns `None` for a public key of low order, and `ed448.PublicKey.from` refuses one.
+- Signing one message twice gives the same signature.
+- X448 keys are 56 bytes, Ed448 keys 57, and a signature 114.
+- Ed448 is the form without a context. `Ed448ph` is not here.
+
+They have 224 bits of strength, the others 128. **That is no reason to take them**: nobody breaks 128 bits, and a quantum computer breaks both.
 
 ## std.crypto.x448
 

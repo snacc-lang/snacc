@@ -1,6 +1,6 @@
 # std.log
 
-A line for each thing that happened, with a level and fields:
+Log what happens, one line per event, with a level and fields.
 
 ```parts
 use std.log
@@ -13,18 +13,21 @@ main := (sys: System) {
 }
 ```
 
-That is `2026-12-30T12:00:00Z info listening port=8080 host=::` and then `2026-12-30T12:00:01Z warn slow request=7`.
+This writes `2026-12-30T12:00:00Z info listening port=8080 host=::` and then `2026-12-30T12:00:01Z warn slow request=7`.
 
-| Function | Gives |
+| Function | Returns |
 |---|---|
-| `log.new(&to, &clock, level = log.Info, format = log.Text)` | a `Logger`, which writes the lines from `level` on. `log.Json` writes an object on each line |
-| `debug`, `info`, `warn` and `error(message, fields = ())` | nothing. `fields` is a record, and its values are anything that has a [JSON](../formats/json.md) form |
-| `write(level, message, fields = ())` | the same, for a level that is only known when running |
-| `with(fields)` | a `Logger` that adds these to each line. A field of the line itself goes before |
-| `has(level)` | `bool`, whether such lines are written, for fields that cost much |
+| `log.new(&to, &clock, level = log.Info, format = log.Text)` | a `Logger`, which writes lines from `level` on. `log.Json` writes one object per line |
+| `debug`, `info`, `warn`, `error(message, fields = ())` | nothing |
+| `write(level, message, fields = ())` | the same, for a level known only at run time |
+| `with(fields)` | a `Logger` that adds these fields to every line. A field of the line itself wins |
+| `has(level)` | `bool`, whether such lines are written, to skip fields that cost much |
 | `log.Level.parse(text)` | `Option(Level)`: `debug`, `info`, `warn` or `error` |
 
-`time`, `level`, `message` and `lost` are no names for a field. Text from outside cannot begin a new line, add a field or command a terminal. A line that cannot be written is no error: the next one that can has `lost`, how many there were.
+- `fields` is a record, and its values can be anything with a [JSON](../formats/json.md) form.
+- `time`, `level`, `message` and `lost` cannot be field names.
+- Text from outside cannot start a new line, add a field or send commands to a terminal.
+- A line that cannot be written is no error. The next line that can has `lost`, the number of lines missed.
 
 ## Example
 

@@ -1,8 +1,7 @@
 # Generics
 
-What stands in brackets behind a name is known while compiling. It is a type or a value.
+Parameters in brackets after a name are known at compile time. Each is a type or a value.
 
-## Types
 ```
 Pair(T) := (first: T, second: T)
 Tree(T) := Leaf | Node(Tree(T), T, Tree(T))
@@ -13,16 +12,18 @@ swap(T) := (pair: Pair(T)) -> Pair(T) {
 }
 ```
 
-They are never passed: a call works them out from its values and from what is expected of it.
+## Type parameters
+You never pass them. A call works them out from its arguments and from what is expected of its result.
 
-Every match of types gets its own copy, so nothing may use itself with ever larger types, even if nothing calls it that way: `grow(T)` cannot call `grow([x])`, and `Nest(T) := End | More(Nest(List(T)))` is refused. Passing `T` on, swapping two parameters and a fixed type like `List(int)` are all fine.
+`T: Ord` asks more of a type, see [bounds](interfaces.md#bounds). Code can also [ask which type](reflection.md) it was given.
 
-The rule behind it: a parameter leads to every parameter that is given a type with it inside, and that step grows when the type is larger than the parameter alone. No way that leads back to where it began may have a step that grows. In a type only what a value holds counts, not what a function type or an `any` names.
+## Recursion with growing types
+Every combination of types gets its own copy of the code. So nothing may use itself with ever larger types, even if nothing calls it that way: `grow(T)` can't call `grow([x])`, and `Nest(T) := End | More(Nest(List(T)))` is refused. Passing `T` on, swapping two parameters and a fixed type like `List(int)` are all fine.
 
-`T: Ord` asks for more of a type, see [bounds](interfaces.md). What a type is can also be [asked](reflection.md).
+The exact rule: a parameter leads to every parameter that is given a type with it inside, and that step grows when the type is larger than the parameter alone. No path that leads back to where it began may have a growing step. In a type only what a value holds counts, not what a function type or an `any` names.
 
 ## Values
-A lower case name with a type is a value:
+A lower case name with a type is a value parameter:
 
 ```
 Mod(p: int) := (n: int) {
@@ -39,13 +40,14 @@ pow(p: int) := (x: Mod(p), n: int) -> Mod(p) {
 hour: Mod(24) = Mod.new(30)
 ```
 
-- `Mod(7)` and `Mod(24)` are two types, so nobody adds one to the other. `pow` finds out `p` like it would a type, and uses it like any name.
-- It is an integer or a variant of a type without fields. Between types it is written as a number, as a variant, as a constant of a file, or as a [sum](#sums) of those.
+- `Mod(7)` and `Mod(24)` are two types, so you can't add one to the other.
+- `pow` works out `p` like a type, and uses it like any name.
+- A value is an integer or a variant of a type without fields. Between types you write it as a number, a variant, a constant of a file, or a [sum](#sums) of those.
 - Its type can be a parameter before it: `Ranged(T: Integer, least: T, most: T)` for `Ranged(u16, 1, 1024)`.
-- It takes no memory, and `if @(p > 100)` decides with it what is written.
+- It takes no memory, and `if @(p > 100)` decides with it which code is compiled.
 
 ## Sums
-Between types, integers are worked out with `+ - * / %`:
+Between types, you can calculate with integers using `+ - * / %`:
 
 ```test
 Grid(w: int, h: int) := (cells: Array(int, w * h)) {
@@ -62,17 +64,17 @@ test "turned" {
 }
 ```
 
-- In generic code two of them are one type when they are written the same: `w * h` is not `h * w`, and `n * 2` is not `n + n`. Once the numbers are known only they count: `Array(int, 2 * 3)` is `Array(int, 6)`.
-- A sum says nothing about its names. `f(n: int) := (a: Array(int, n * 2))` needs `n` from somewhere else: alone in another parameter, or in the type of the result that is expected.
-- Whoever gives something else hears both numbers: "`n * 2` is 6 here, not 8".
-- A result that its type does not have, like `n - 1` for a `u8` of 0, and a division by 0 are refused where the numbers are known.
-- A constant of a file counts by its number, whatever type it has: `size := 4 * 1024`. One that a call gives cannot stand there, since types are checked before any code runs.
-- `f(n)` cannot use `f(n - 1)`, as nothing may use itself with ever larger types.
+- In generic code two sums are one type when they are written the same: `w * h` is not `h * w`, and `n * 2` is not `n + n`. Once the numbers are known only they count: `Array(int, 2 * 3)` is `Array(int, 6)`.
+- A sum tells nothing about its names. `f(n: int) := (a: Array(int, n * 2))` needs `n` from somewhere else: alone in another parameter, or in the expected result type.
+- If you pass something else, the refusal shows both numbers: "`n * 2` is 6 here, not 8".
+- A result that doesn't fit its type, like `n - 1` for a `u8` of 0, and a division by 0 are refused where the numbers are known.
+- A constant of a file counts by its number, whatever its type: `size := 4 * 1024`. One that comes from a call can't be used, since types are checked before any code runs.
+- `f(n)` can't use `f(n - 1)`, as nothing may use itself with ever larger types.
 
 ## Defaults
-In a type the last parameters can have one: `Result(T = (), E = any Error)`, `Buffer(size: int = 4096)`. A function has none, since a call finds all of them out.
+The last parameters of a type or an interface can have defaults: `Result(T = (), E = any Error)`, `Buffer(size: int = 4096)`. A function has none, since a call works all of them out.
 
-A parameter that a call leaves out counts as if its [default](functions.md#calls) were given, so a type parameter follows from it too:
+When a call leaves out an argument, its [default value](functions.md#default-values) counts as if you had passed it, so a type parameter can follow from it:
 
 ```
 Log := (lines: List(str)) {
@@ -80,4 +82,8 @@ Log := (lines: List(str)) {
 }
 ```
 
-`log.write!("up")` makes `F` a `str`. A default has the type it has on its own. So `[]` and `None` say too little for an `F`, and `b: T = 3` is refused next to `a: T` when `T` is another type. A default that fits every `T`, like `[]` for a `List(T)`, leaves `T` to the other arguments. The fields of a type work the same way.
+- `log.write!("up")` makes `F` a `str`.
+- A default has the type it has on its own. So `[]` and `None` say too little for an `F`.
+- `b: T = 3` is refused next to `a: T` when `T` is another type.
+- A default that fits every `T`, like `[]` for a `List(T)`, leaves `T` to the other arguments.
+- The fields of a type work the same way.

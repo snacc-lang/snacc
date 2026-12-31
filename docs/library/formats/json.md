@@ -1,6 +1,6 @@
 # std.encoding.json
 
-Reads JSON into the types of a program, and writes them. There is nothing to declare.
+Reads JSON straight into your types and writes them back. You don't declare anything extra.
 
 ```parts
 use std.encoding.json
@@ -16,36 +16,45 @@ done := (src: str) -> Result(str) {
 
 | Function | Gives |
 |---|---|
-| `parse(src: str, depth: int = 128)` | `Result(T, json.Error)`, where `T` is what is expected. `depth` is how far lists and objects may stand in each other |
-| `print(value: &T, indent: int = 0)` | `Result(str, json.PrintError)`, without an indent on one line and without spaces. A NaN, an infinity and a string that is not UTF-8 are an error with the way to them, `[0].title: invalid UTF-8` |
+| `parse(src: str, depth: int = 128)` | `Result(T, json.Error)`, where `T` is the type you expect. `depth` limits how deeply lists and objects nest |
+| `print(value: &T, indent: int = 0)` | `Result(str, json.PrintError)`. With no indent it is one line without spaces. A NaN, an infinity or a string that is not UTF-8 is an error with the path to it, `[0].title: invalid UTF-8` |
 | `value(of: &T)` | `Result(json.Value, json.PrintError)`, what `print` would write, as a value |
-| `from(value: &json.Value)` | `Result(T, json.Error)`, for a value whose type only shows on the way: `kind` first, then the rest |
+| `from(value: &json.Value)` | `Result(T, json.Error)`. Use it when you only learn the type while reading, such as from a `kind` member |
+
+## How types map to JSON
 
 | Type | JSON |
 |---|---|
-| a record, a tuple with names | an object. Members come in any order, and one that is left out gets its default |
+| a record, a tuple with names | an object. Members come in any order, and a missing one gets its default |
 | a tuple without names, `List` | a list |
-| `Option` | the value or `null`, and it can be left out. An `Option` in an `Option` is refused, since there is only one `null` |
+| `Option` | the value or `null`, or left out. An `Option` in an `Option` is refused, since there is only one `null` |
 | a variant without fields | its name, `"Up"` |
 | a variant with fields | an object with one member: `{"Move": {"x": 1}}`, `{"Left": 3}` for one field without a name, `{"Both": [1, 2]}` for several |
 | `maps.Map(str, V)` | an object |
-| `date.Date` | its text of RFC 3339, `"2026-01-02T00:00:00Z"`; a day alone is read too |
-| `json.Value` | anything: `Null`, `Bool`, `Number` with the digits as they are, `String`, `Array`, `Object` |
+| `date.Date` | an RFC 3339 string, `"2026-01-02T00:00:00Z"`. A day without a time is read too |
+| `json.Value` | anything: `Null`, `Bool`, `Number` with its digits as written, `String`, `Array`, `Object` |
+| `json.Raw` | any JSON kept as written. `read()` parses it later into the type you ask for, and `str()` returns the text |
 
-`@json.Key("user-id")` in front of a field or a variant is its name in JSON, and in [TOML](toml.md) and [CSV](csv.md), which have the same attribute, and so has [a format of your own](custom.md). Two with one name are refused while compiling. A member that no field has is an error, as is one that is given twice. `@json.Ignored` in front of a type leaves the unknown ones out.
+A type with a function, an `any`, or private fields of another file is a compile error.
 
-An `Option` that is `None` is written as `null`. `@json.Omitted` in front of the field leaves it out, and in front of a type each such field of it. A field that is no `Option` is refused there.
+## Names, unknown members and None
 
-A byte order mark at the start is passed over. The error says the line, the column and the way through the value: `3:14: [0].title: expected a string, found a number`. A name in it that is more than letters, digits, `_` and `-` stands in quotes with escapes, `["a b"]` on the way, so an error never sends a terminal what the source holds. A type with a function, an `any`, or fields that only its own file sees is refused while compiling.
+- `@json.Key("user-id")` on a field or variant sets its JSON name. [TOML](toml.md), [CSV](csv.md) and [your own formats](custom.md) use the same attribute. Two with one name are a compile error.
+- A member that no field has is an error, and so is one that appears twice. `@json.Ignored` on a type skips unknown members.
+- `None` is written as `null`. `@json.Omitted` on an `Option` field leaves it out, and on a type it does so for each of its `Option` fields. On any other field it is refused.
 
-## Any JSON
-A `json.Value` is looked into with these. Each is `None` when nothing stands there, or when the value is no object or no list.
+## Errors
+
+An error gives the line, the column and the path to the value: `3:14: [0].title: expected a string, found a number`. A name with more than letters, digits, `_` and `-` is quoted and escaped in the path, as in `["a b"]`, so an error never sends raw input to your terminal. A byte order mark at the start is skipped.
+
+## Values of any shape
+These look inside a `json.Value`. Each returns `None` when there is nothing there, or when the value is not an object or a list.
 
 | Function | Gives |
 |---|---|
 | `get(name: &str)` | `Option(&Value)`, a member of an object |
 | `at(place: int)` | `Option(&Value)`, an item of a list |
-| `pointer(way: &str)` | `Option(&Value)`, what stands at the end of a way like `"/tasks/0/title"`, as RFC 6901 has it |
+| `pointer(way: &str)` | `Option(&Value)` at a JSON Pointer (RFC 6901) like `"/tasks/0/title"` |
 
 ```parts
 use std.encoding.json

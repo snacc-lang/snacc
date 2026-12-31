@@ -1,10 +1,12 @@
 # Refusals and panics
 
-A refused program does not run. The codes never change meaning. A refusal says what is wrong and where, then why, one step further in for each reason behind a reason, and then how the line can be written instead:
+A refusal is a compile error: the program doesn't run. A panic stops a running program. Both have a code that never changes its meaning.
+
+A refusal says what is wrong and where, then why (one step further in for each reason behind a reason), and then how you can write the line instead:
 
 ```refused
 main.sn:3:8: cannot borrow `xs` while it is borrowed [borrow.value.busy]
-  3 |     xs.push!(3) // here
+  3 |     xs.push!(3)
     |        ^^^^^
   borrowed here
     2 |     r := &xs[0]
@@ -15,12 +17,20 @@ main.sn:3:8: cannot borrow `xs` while it is borrowed [borrow.value.busy]
       |       ^^^^
 ```
 
-A reason on a line that is already shown is one more mark below it. The compiler then ends with 1.
+A reason on a line that is already shown is one more mark below it. The compiler then exits with 1.
 
-After a mistake the compiler goes on: with the next file when it cannot read one, and with the next function or test when it can read all of them. So one function gives one refusal, and a name that is defined twice gives one too. A mistake in a type ends it, and it stops at ten.
+After a mistake the compiler goes on: with the next file when it can't read one, and with the next function or test when it can read all of them. So one function gives one refusal, and so does a name that is defined twice. A mistake in a type ends the run, and it stops at ten.
 
 ## Codes
-A code goes from the subject to the problem, `area.subject.problem`, and stays what it is. `snacc explain` lists all of them, `snacc explain borrow` those of one area, and `snacc explain borrow.value.busy` shows a program that gives it. The texts stand here:
+A code goes from the subject to the problem: `area.subject.problem`.
+
+| Command | Shows |
+|---|---|
+| `snacc explain` | all codes |
+| `snacc explain borrow` | those of one area |
+| `snacc explain borrow.value.busy` | a program that gives this one |
+
+The texts are also here:
 
 | Page | About |
 |---|---|
@@ -45,4 +55,4 @@ A code goes from the subject to the problem, `area.subject.problem`, and stays w
 | [type/values](../../compiler/codes/type/values.md) | Types of values |
 
 ## Panics
-A running program can panic. It never carries on with a wrong answer, says the code and the calls that led there, and ends with 101: [panics](../../compiler/codes/panic.md).
+A panic is for a mistake that shows only at run time. It prints the code and the calls that led there, and exits with 101. [core](../library/core.md#when-a-program-panics) shows what that looks like, and [panics](../../compiler/codes/panic.md) lists the codes.

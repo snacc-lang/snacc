@@ -1,6 +1,6 @@
 # std.net.ip
 
-`std.net.ip` works on addresses as bytes, four of IPv4 or sixteen of IPv6. It reaches nothing: connections are in [system](../../language/system.md).
+Parse, print and classify IP addresses. An address is bytes, 4 for IPv4 or 16 for IPv6. Nothing here connects anywhere: for that see [std.net](net.md).
 
 ```parts
 use std.net.ip
@@ -13,14 +13,17 @@ public := (text: &str) -> bool {
 }
 ```
 
-| Function | Gives |
+| Function | Returns |
 |---|---|
-| `ip.parse(&text)` | `Option(List(u8))`. A part of IPv4 with a zero in front is refused, since some read it as base 8 |
-| `ip.print(&address)` | `str` as RFC 5952 has it |
-| `ip.is_loopback`, `is_private`, `is_linklocal`, `is_multicast`, `is_unspecified` | `bool`. A mapped address of IPv4 counts as that one |
+| `ip.parse(&text)` | `Option(List(u8))` |
+| `ip.print(&address)` | `str`, in the form of RFC 5952 |
+| `ip.is_loopback`, `is_private`, `is_linklocal`, `is_multicast`, `is_unspecified` | `bool` |
+
+`parse` refuses an IPv4 part with a leading zero, since some read it as octal. An IPv4-mapped address counts as its IPv4 address.
 
 ## Networks
-`ip.Network.parse("10.0.0.0/8")` and `ip.Network.new(&address, bits)` give an `Option(ip.Network)`. The bits behind the length are dropped. It has `has(&address)`, `first()`, `last()`, `bits()` and `str`, and compares with `==`.
+
+`ip.Network.parse("10.0.0.0/8")` and `ip.Network.new(&address, bits)` return an `Option(ip.Network)`. The bits after the prefix are dropped. A network has `has(&address)`, `first()`, `last()`, `bits()` and `str`, and compares with `==`.
 
 ## Example
 

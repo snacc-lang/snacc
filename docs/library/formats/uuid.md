@@ -1,6 +1,6 @@
 # std.uuid
 
-UUIDs of [RFC 9562](https://www.rfc-editor.org/rfc/rfc9562). Chance and the time are what the caller hands in.
+UUIDs as in [RFC 9562](https://www.rfc-editor.org/rfc/rfc9562): version 4 is random, and version 7 starts with the time, so later ones sort later. You pass in the random source and the clock.
 
 ```parts
 use std.uuid
@@ -10,15 +10,17 @@ fresh := (sys: &System) -> str { uuid.v7(&sys.random, &sys.clock).str() }
 
 | Function | Gives |
 |---|---|
-| `v4(random: &R)` | a `uuid.Uuid` of chance. `R` is a `random.Source` |
-| `v7(random: &R, clock: &C)` | one that begins with the time, so that later ones go behind |
+| `v4(random: &R)` | a random `uuid.Uuid`. `R` is a `random.Source` |
+| `v7(random: &R, clock: &C)` | a version 7 one |
 | `parse(text: &str)` | `Result(uuid.Uuid, uuid.Error)`, from 8-4-4-4-12 hex digits |
 | `from(bytes: &List(u8))` | `Option(uuid.Uuid)`, from 16 bytes |
 | `uuid.nil`, `uuid.max` | all zeros, all ones |
 
-A `Uuid` has `str()` in small letters, `bytes()`, `version()` and `time()`, the nanoseconds since 1970 of a version 7, to the millisecond. They compare as their bytes do.
+A `Uuid` has `str()` in lowercase, `bytes()`, `version()` and `time()`, which is the time of a version 7 in nanoseconds since 1970, to the millisecond. UUIDs compare by their bytes.
 
-A version 7 holds the fraction of the millisecond in its next 12 bits (method 3 of section 6.2), so two that are a quarter of a microsecond apart are in order. Those that are closer are in the order of chance, and a clock that goes back takes the order with it.
+## Ordering of version 7
+
+The 12 bits after the time hold the fraction of the millisecond (method 3 of section 6.2), so two made a quarter of a microsecond apart sort in order. Closer ones sort randomly, and if the clock goes back, so does the order.
 
 ## Example
 

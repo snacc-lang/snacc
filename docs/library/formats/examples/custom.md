@@ -1,6 +1,6 @@
 # std.encoding.record
 
-A record as lines of `name: value`, with the names and marks that JSON has.
+A complete format of your own, built as [custom formats](../custom.md) describes: a record written as `name: value` lines, with the same names and attributes as JSON.
 
 ```test
 use std.encoding.json

@@ -1,6 +1,6 @@
 # A site, and a client that stays
 
-What stands around the connections of [`std.http`](http.md), in the same module. Each is a function around a handler, or a value that a handler asks. [Examples](examples/site.md).
+Serve files, compress and protect answers, send events, and keep cookies or retry in a client. All of it is part of [`std.http`](http.md). Each is a function around a handler, or a value a handler asks.
 
 ```
 use std.fs
@@ -12,66 +12,89 @@ handler := (request: &http.ServerRequest, files: &http.Files(fs.Dir)) -> http.Re
 ```
 
 ## Files
-`http.Files(dir, hidden = False, index = "index.html", cache = "no-cache")` serves what is below `dir`, a `fs.Reader`.
 
-| | |
+`http.Files(dir, hidden = False, index = "index.html", cache = "no-cache")` serves what is below `dir`, an `fs.Reader`.
+
+| Function | Does |
 |---|---|
-| `answer(&request)` | GET and HEAD of a file, a directory by its `index`, and one without a slash by a 301. 404 for what is not there, 405 for another method |
-| `path(&url)` | the path below `dir`, `"."` for `dir`, and None for what is never served: `..`, a `/` or `\` in a part, a name with a dot in front unless `hidden` |
-| `send(&request, path, &stat)` | one file, for a program that decides itself what a directory is |
-| `http.refused(&error)` | 403, 503 or 404 for what a file system refused |
+| `answer(&request)` | answers GET and HEAD with a file |
+| `path(&url)` | the path below `dir`, `"."` for `dir` itself, and None for what is never served |
+| `send(&request, path, &stat)` | sends one file, if you decide yourself what a directory is |
+| `http.refused(&error)` | 403, 503 or 404 for what the file system refused |
 
-A link that leads out of `dir` is refused by `dir`. `send` gives:
+`answer` serves a directory by its `index`, redirects one without a trailing slash with 301, returns 404 for what is missing and 405 for other methods. Never served are `..`, a `/` or `\` in a part, and names starting with a dot unless `hidden`. `dir` refuses a link that leads out.
 
-- `content-type` by the name, as `http.media_type(path)` says it (`http.sniff(&bytes)` guesses one from the first bytes, for what has no name, and `Files` never does), and `x-content-type-options: nosniff`.
-- `etag` and `last-modified`, and 304 or 412 when a precondition says so (RFC 9110, 13.2.2).
-- `range` for GET (14.2): 206 with one part, or `multipart/byteranges` with several, 416 when there is none of it, and all of it for a header that cannot be read, asks for more than 16 parts or for more bytes than there are.
-- Text of 1400 bytes or more packed with `zstd` or `gzip` as `accept-encoding` says, while it is read, so of any size.
+`send` sets or handles:
+
+- `content-type` by name, as `http.media_type(path)` says, and `x-content-type-options: nosniff`. `http.sniff(&bytes)` guesses a type from the first bytes, for what has no name; `Files` never does.
+- `etag` and `last-modified`, with 304 or 412 when a precondition says so (RFC 9110, 13.2.2).
+- `range` for GET (14.2): 206 with one part, or `multipart/byteranges` for several, and 416 when none exists. A header that cannot be read, asks for more than 16 parts or for more bytes than there are, gets the whole file.
+- Text of 1400 bytes or more, compressed with `zstd` or `gzip` as `accept-encoding` says. It is compressed while read, so any size works.
 
 ## Answers
-| | |
+
+| Function | Does |
 |---|---|
-| `http.packed(&request, response)` | the answer with its body packed as the client takes it, when `http.is_packable(kind)` holds for its `content-type`. A reader is packed while it is sent. An `etag` gets the name of the coding |
-| `http.fresh(&request, response)` | 304 for a GET that the client has already, by `etag` and `last-modified`. A body of bytes without an `etag` gets `http.tag_of(bytes)`. **After `packed`** |
-| `http.precondition(&request, tag = .., modified = ..)` | before something is changed: what to answer when `if-match` and the others do not hold, else None |
-| `http.secured(&request, response)` | adds `x-content-type-options`, `x-frame-options`, `referrer-policy`, `cross-origin-opener-policy`, a `content-security-policy` without frames and plugins, and over TLS `strict-transport-security`. What the answer says itself stays |
+| `http.packed(&request, response)` | compresses the body as the client accepts it, when `http.is_packable(kind)` holds for its `content-type`. A reader is compressed while sent. An `etag` gets the name of the coding |
+| `http.fresh(&request, response)` | 304 for a GET the client already has, by `etag` and `last-modified`. A byte body without an `etag` gets `http.tag_of(bytes)`. **Call it after `packed`** |
+| `http.precondition(&request, tag = .., modified = ..)` | before you change something: the answer to give when `if-match` and the others fail, else None |
+| `http.secured(&request, response)` | adds security headers. Headers the answer already has stay |
+
+`secured` adds `x-content-type-options`, `x-frame-options`, `referrer-policy`, `cross-origin-opener-policy`, a `content-security-policy` without frames and plugins, and over TLS `strict-transport-security`.
 
 Brotli is not offered, since std has none.
 
 ## Events
-`http.events(source)` answers with server-sent events for as long as `source.next()`, an `http.EventSource`, gives an `http.Event(data, name = "", id = "", retry = None)`. `next` can wait for one. An event with nothing in it is a comment, which keeps the connection busy. **The answer takes one of the server's connections for as long as it lasts**, and holds no borrow, since it outlives the handler. A server has at most `count - 1` of them at once, so that one place is left to hear that it shall end, and says 503 to the next one. Once its door gives nobody any more, such an answer ends with its next event, and one that has none within `grace`, 5 seconds, is stopped: a wait in `next` then fails, as in any [task](../concurrency/tasks.md) that is stopped.
+
+`http.events(source)` answers with server-sent events for as long as `source.next()`, an `http.EventSource`, returns an `http.Event(data, name = "", id = "", retry = None)`.
+
+- `next` can wait for an event. An empty event is a comment, which keeps the connection busy.
+- **The answer takes one of the server's connections while it lasts.** A server has at most `count - 1` of them at once, so one place is left to hear a shutdown, and says 503 to the next.
+- It holds no borrow, since it outlives the handler.
+- Once the door gives nobody anymore, it ends with its next event. One with no event within `grace` (5 seconds) is stopped: a wait in `next` fails, as in any stopped [task](../concurrency/tasks.md).
 
 ## Who and how often
-| | |
+
+| Function | Does |
 |---|---|
-| `http.Login.basic(realm, "name:password")`, `.bearer(realm, token)` | RFC 7617 and 6750, compared as hashes in constant time |
+| `http.Login.basic(realm, "name:password")`, `.bearer(realm, token)` | a login (RFC 7617 and 6750), compared as hashes in constant time |
 | `login.answer(&request, by)` | what `by` answers, else 401 with `www-authenticate`. Also `lets_in(&headers)` and `refusal()` |
 | `http.Cors(origins, methods, headers, exposed, credentials, age)` | `cors.answer(&request, by)` answers preflights and says who may read. It keeps nobody out |
-| `http.Rate.new(&clock, count, per = time.second, burst = .., keys = 10_000)` | `rate.take(key)` gives None, or how long to wait. `rate.wait(key = "")` waits that long, also for what is no request: so many calls in a second. `rate.answer(&request, by)` counts by the address and says 429 with `retry-after` |
+| `http.Rate.new(&clock, count, per = time.second, burst = .., keys = 10_000)` | a rate limit |
+
+On a `Rate`:
+
+- `rate.take(key)` returns None, or how long to wait.
+- `rate.wait(key = "")` waits that long, also for what is no request, such as so many calls a second.
+- `rate.answer(&request, by)` counts by address and says 429 with `retry-after`.
 
 ## A log
-`http.log(&logger, served)` writes what [`served`](http.md#the-server) of a server says as one line of [`std.log`](../terminal/log.md).
+
+`http.log(&logger, served)` writes what [`served`](http.md#limits) says as one line of [`std.log`](../terminal/log.md).
 
 ## A client that stays
-Each of these gives a client like the one it is asked of:
+
+Each of these returns a client like the one it is called on:
 
 | On a `Client` | |
 |---|---|
-| `timed(http.Timeouts(connect, head, body))` | a wait of its own for each part, 30 seconds where nothing is said |
-| `via("http://name:password@host:3128")` | asks through a proxy. TLS goes through a tunnel (CONNECT), which the proxy cannot read |
-| `keeping(&jar)` | keeps cookies in an `http.Jar.new()` and sends them back, also along redirects. As RFC 6265bis says: an answer without TLS changes no `Secure` cookie, `__Host-` and `__Secure-` are held to their word, 400 days at most, 50 of a domain and 3000 in all, of which those that go without TLS go first. **There is no list of public suffixes**: a `domain` of one label or of an address holds for that host alone, and others like `co.uk` are taken |
-| `retried(&request, http.Retry(attempts = 3, wait = .., most = ..))` | `send` again after a lost connection, 429, 502, 503 and 504, with pauses that double, or what `retry-after` says. Only what can be sent twice |
+| `timed(http.Timeouts(connect, head, body))` | a timeout for each part, 30 seconds where unset |
+| `via("http://name:password@host:3128")` | goes through a proxy. TLS goes through a tunnel (CONNECT), which the proxy cannot read |
+| `keeping(&jar)` | keeps cookies in an `http.Jar.new()` and sends them back, also along redirects |
+| `retried(&request, http.Retry(attempts = 3, wait = .., most = ..))` | sends again after a lost connection, 429, 502, 503 and 504, waiting twice as long each time, or as `retry-after` says. Only for what can be sent twice |
+
+The jar follows RFC 6265bis: an answer without TLS changes no `Secure` cookie, `__Host-` and `__Secure-` rules hold, cookies last 400 days at most, 50 per domain and 3000 in all, of which those sent without TLS go first. **It has no public suffix list**: a `domain` of one label or an address only holds for that host, but others such as `co.uk` are accepted.
 
 | On an answer | |
 |---|---|
-| `copy(&to, most = .., progress = ..)` | the body into a writer while it comes. `progress` hears how much is there and how much there will be |
-| `download(&dir, path, most = .., progress = ..)` | the body of a 200 as a file, which appears once it is whole. Else `http.Status` |
+| `copy(&to, most = .., progress = ..)` | writes the body into a writer as it arrives. `progress` hears how much has come and how much there will be |
+| `download(&dir, path, most = .., progress = ..)` | saves the body of a 200 as a file, which appears once complete. Else `http.Status` |
 
-A form with files goes out with [`http.multipart`](web.md#forms).
+To send a form with files, use [`http.multipart`](web.md#file-uploads).
 
 ## std.http: a server that ends well
 
-A line for each request, and an end that lets the answers under way finish. Once the door is closed it gives nobody any more:
+This logs each request and lets the answers under way finish. Once the door is closed, it gives nobody anymore:
 
 ```
 use std.crypto.x509
@@ -120,3 +143,7 @@ main := (sys: System) -> Result(()) {
 ```output
 127.0.0.1 GET /a 200 10 True
 ```
+
+## Example
+
+Tests for files, answers and logins, and a server with a client that keeps cookies, are in [examples/site.md](examples/site.md).

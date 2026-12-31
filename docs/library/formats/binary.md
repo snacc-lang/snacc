@@ -1,15 +1,15 @@
 # std.encoding.binary
 
-Integers in bytes, of any type of [integers](../../language/values.md#integers): the width is that of the type.
+Reads and writes integers in a list of bytes, for file formats and protocols. It works with any [integer type](../../language/values.md#integers), and the type sets the width.
 
 | Function | Does |
 |---|---|
-| `read(&bytes, at)` | gives the integer that begins there |
-| `get(&bytes, at)` | the same as an `Option`, `None` where not all of it is there |
-| `put(&mut bytes, at, value)` | puts one where others stood |
-| `push(&mut bytes, value)` | adds one at the end |
+| `read(&bytes, at)` | returns the integer that starts at `at`. Panics if not all of its bytes are there |
+| `get(&bytes, at)` | the same, as an `Option` that is `None` instead |
+| `put(&mut bytes, at, value)` | overwrites the bytes at `at` |
+| `push(&mut bytes, value)` | appends at the end |
 
-The low byte comes first. With `binary.Big` as the last argument the high byte does, as in most protocols. A place where not all of its bytes are there panics.
+The byte order is little-endian. Pass `binary.Big` as the last argument for big-endian, which most network protocols use.
 
 ## Example
 

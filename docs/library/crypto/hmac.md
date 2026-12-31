@@ -1,10 +1,14 @@
 # HMAC and HKDF
 
-`hmac.of(sha2.Sha256.new, &key, &bytes)` is the `Digest` that only who has the key can make. The first argument says which hash. `hmac.Hasher.new(sha2.Sha256.new, &key)` is the same for pieces. Any type that fits `hmac.Hash` can be given, here and in `hkdf`, also a hash of your own: its `block()` is how many bytes it takes at once, and its `finish()` gives `hmac.Digest.of(bytes)`, from an `Array(u8, size)`. `hasher.again()` is one more with the same key and all that came so far.
-
-Compare two of them as digests, with `==`. Two strings or lists stop at the first difference, and that tells an attacker how far a guess was right.
+Use HMAC to check that a message comes from somebody who has the key, and HKDF to make keys from a secret.
 
 ## std.crypto.hmac
+
+`hmac.of(sha2.Sha256.new, &key, &bytes)` returns a `Digest` that only a holder of the key can make. The first argument picks the hash.
+
+- For data in pieces use `hmac.Hasher.new(sha2.Sha256.new, &key)`. `hasher.again()` copies it, with the key and all so far.
+- **Compare two codes as digests, with `==`.** Comparing strings or lists stops at the first difference, which tells an attacker how far a guess was right.
+- Any type that fits `hmac.Hash` works, here and in `hkdf`, also your own hash: `block()` is how many bytes it takes at once, and `finish()` returns `hmac.Digest.of(bytes)` from an `Array(u8, size)`.
 
 ```test
 use std.crypto.hmac
@@ -49,13 +53,14 @@ test "in pieces" {
 }
 ```
 
-## HKDF
-
-`key: keys.Key(32) = hkdf.of(sha2.Sha512.new, &secret, &salt, &context)` makes a key out of what is secret and no good key, such as what two sides agreed on. The type says how long it is, 255 digests at most. Another `context` gives one that says nothing of the first, so one secret is enough for many keys. `salt` can be known to everybody, and empty.
-
-`extract(hash, &secret, &salt)` and `expand(hash, &key, &context)` are its halves, for protocols that keep what is between them.
-
 ## std.crypto.hkdf
+
+`key: keys.Key(32) = hkdf.of(sha2.Sha512.new, &secret, &salt, &context)` turns a secret that is not yet a good key, such as what two sides agreed on, into one.
+
+- The type sets the length, 255 digests at most.
+- Another `context` gives an unrelated key, so one secret is enough for many keys.
+- `salt` does not have to be secret, and can be empty.
+- `extract(hash, &secret, &salt)` and `expand(hash, &key, &context)` are the two halves, for protocols that keep what is between them.
 
 ```test
 use std.crypto.hkdf

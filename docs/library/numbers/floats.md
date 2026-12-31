@@ -1,6 +1,6 @@
 # std.floats
 
-What an `f64` and an `f32` can do beyond [the library](../core.md): powers, logarithms and angles. `use std.floats` puts it on the number.
+Powers, logarithms and trigonometry for `f64` and `f32`. After `use std.floats` you call them on the number. The basic methods are in [core](../core.md).
 
 ```
 use std.floats
@@ -13,20 +13,22 @@ turned := (p: Point, by: f64) -> Point { Point(p.x * by.cos() - p.y * by.sin(), 
 | Function | Gives |
 |---|---|
 | `floats.pi`, `floats.e` | the closest `f64` |
-| `x.exp()`, `x.ln()`, `x.log(base)` | `e` to the power of `x`, and the way back for `e` and for any base |
-| `x.pow(y)`, `x.cbrt()` | `x` to the power of `y`, and the cube root. The square root is `x.sqrt()`, which needs no `use` |
-| `x.sin()`, `x.cos()`, `x.tan()` | of an angle, where a whole turn is `2.0 * floats.pi` |
-| `x.asin()`, `x.acos()`, `x.atan()` | the angle back |
-| `y.atan2(x)` | the angle of the point `(x, y)`, in all four quarters |
-| `x.sinh()`, `x.cosh()`, `x.tanh()` | the same for the hyperbola |
-| `x.hypot(y)` | the long side of a right triangle, also where a square would be too large |
-| `x.rem(by)` | what is left of `x / by`, exact and with the sign of `x` |
+| `x.exp()`, `x.ln()`, `x.log(base)` | `e` to the power `x`; the logarithm to base `e`, and to any base |
+| `x.pow(y)`, `x.cbrt()` | `x` to the power `y`; the cube root. `x.sqrt()` needs no `use` |
+| `x.sin()`, `x.cos()`, `x.tan()` | of an angle in radians: a full turn is `2.0 * floats.pi` |
+| `x.asin()`, `x.acos()`, `x.atan()` | the inverses |
+| `y.atan2(x)` | the angle of the point `(x, y)`, in all four quadrants |
+| `x.sinh()`, `x.cosh()`, `x.tanh()` | the hyperbolic functions |
+| `x.hypot(y)` | the hypotenuse, without overflowing when a square would |
+| `x.rem(by)` | the remainder of `x / by`, exact, with the sign of `x` |
 
-**Every machine gives the same bits**, and `@` gives them too. Nothing here asks the system or the processor for more than `+ - * /` and a root.
+A result that doesn't exist is NaN, never a panic, as with the operators: `(-1.0).ln()`, `2.0.asin()`.
 
-An `f64` is at most 0.9 units in the last place away from the exact value, and at most 1.7 for `sinh`, `cosh` and `tanh`. An `f32` is worked out as an `f64`, so it is the nearest one or next to a tie.
+## Precision
 
-What has no answer is a NaN and never a panic, as for the operators: `(-1.0).ln()`, `2.0.asin()`.
+**Every machine gives the same bits**, at compile time with `@` too, because only `+ - * /` and square root are used from the processor.
+
+An `f64` result is within 0.9 units in the last place of the exact value, and within 1.7 for `sinh`, `cosh` and `tanh`. An `f32` is computed as an `f64`, so you get the nearest `f32`, or its neighbor when the value is close to halfway.
 
 ## Example
 

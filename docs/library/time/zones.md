@@ -1,6 +1,6 @@
 # std.date.zones
 
-What clocks show in a zone of the IANA database. A `Date` is UTC everywhere else; to `resolve` and from `date()` it holds the fields that the clocks of the zone show.
+Converts between moments and local time in zones of the IANA database. A [`Date`](time.md#stddate) is UTC everywhere else. Only what you pass to `resolve` and get from `date()` is local time in the zone.
 
 ```parts
 use std.date
@@ -20,28 +20,37 @@ meeting := (sys: System) -> Result {
 }
 ```
 
+## Getting a zone
+
 | Function | Gives |
 |---|---|
-| `zones.open(&sys.fs, &sys.env)` | the directory of zones: what `TZDIR` names, or `/usr/share/zoneinfo`. `io.Unsupported` on Windows without `TZDIR` |
-| `zones.load(&dir, name)` | `Result(Zone, io.Error)` from any `fs.Reader` with TZif files. `io.Corrupt` for a file that is none |
-| `zones.tzif(name, &bytes)` | `Option(Zone)` of the bytes of one |
-| `zones.system(&sys.fs, &sys.env)` | the zone of the system: of `TZ`, which can be a name, a path or a rule, else of `/etc/localtime`. Nothing falls back to UTC |
-| `zones.system_name(&sys.fs, &sys.env)` | `Result(str, io.Error)`, its name alone |
+| `zones.open(&sys.fs, &sys.env)` | the zone directory: `TZDIR`, or `/usr/share/zoneinfo`. `io.Unsupported` on Windows without `TZDIR` |
+| `zones.load(&dir, name)` | `Result(Zone, io.Error)` from any `fs.Reader` with TZif files. `io.Corrupt` for a file that isn't one |
+| `zones.tzif(name, &bytes)` | `Option(Zone)` from the bytes of a TZif file |
+| `zones.system(&sys.fs, &sys.env)` | the system's zone: from `TZ` (a name, a path or a rule), else `/etc/localtime`. It never falls back to UTC |
+| `zones.system_name(&sys.fs, &sys.env)` | `Result(str, io.Error)`, only its name |
 | `zones.utc()` | the zone `UTC` |
-| `zone.name()`, `zone.at(moment)` | the name, and the `Time` at nanoseconds since 1970 |
+
+## Using a zone
+
+| Call | Gives |
+|---|---|
+| `zone.name()`, `zone.at(moment)` | the name; the `Time` at that many nanoseconds since 1970 |
 | `zone.resolve(&day)` | `Option` of a `Local`: `One(Time)`, `Gap(Time, Time)` or `Overlap(Time, Time)`. `None` more than 292 years from 1970 |
-| `local.single()`, `.earlier()`, `.later()` | the `Option(Time)` when there is one, the first and the last that can be meant. In a gap these are what the clocks show before and after they jump by as much |
-| `at.date()`, `.offset()`, `.abbr()`, `.is_dst()`, `.unix()` | the fields on the clock, nanoseconds ahead of UTC, `CET`, daylight saving as the database has it, and the moment |
-| `"{at}"` | `2026-03-29T03:30:00+02:00`, `Z` where nothing is ahead. Old local mean time has seconds, as in `-00:25:21` |
-| `zones.parse(text)` | `Option(Time)` that keeps the distance of the text, with no abbreviation. `date.parse` gives UTC instead. Neither reads `[Europe/Zurich]` behind it |
+| `local.single()`, `.earlier()`, `.later()` | `single` is an `Option(Time)`, set when there is exactly one; the others give the earlier and later candidate |
+| `at.date()`, `.offset()`, `.abbr()`, `.is_dst()`, `.unix()` | the local date and time, nanoseconds ahead of UTC, an abbreviation like `CET`, daylight saving as the database has it, and the moment |
+| `"{at}"` | `2026-03-29T03:30:00+02:00`, or `Z` at offset zero. Old local mean time has seconds in its offset, as in `-00:25:21` |
+| `zones.parse(text)` | `Option(Time)` that keeps the offset of the text, with no abbreviation. `date.parse` converts to UTC instead. Neither reads a trailing `[Europe/Zurich]` |
 
-Two `Time`s are equal, and one is before the other, by the moment alone. For the same time tomorrow, resolve the next day, not 24 hours later: `at.date().plus(days = 1)`.
+- In a gap, where the clocks jump forward, `earlier` and `later` are the requested time shifted back and forward by the size of the jump.
+- Two `Time`s compare by the moment alone.
+- For the same time tomorrow, resolve the next day, `at.date().plus(days = 1)`, instead of adding 24 hours.
 
-The rules change several times a year, so none are built in, and a program is as right as the files that it reads.
+## Where the data comes from
 
-**Windows** has no such files. `system_name` asks its ICU for the IANA name, from Windows 10 1903 on, and is `io.Unsupported` before that and where there is none, as in Wine. The data is for the program to bring: a directory for `load`, or the one that `TZDIR` names, or the bytes for `tzif`. `system` works with `TZDIR` or a rule in `TZ`.
+No zone rules are built in, since they change several times a year. Your program is as correct as the files it reads. Files that count leap seconds, such as those under `right/`, are `io.Corrupt`.
 
-Files that count leap seconds, as those below `right/`, are `io.Corrupt`.
+**Windows has no zone files**, so your program has to bring them: a directory for `load` or `TZDIR`, or the bytes for `tzif`. `system` works with `TZDIR` or a rule in `TZ`. `system_name` asks the ICU of Windows for the IANA name, from Windows 10 1903 on, and is `io.Unsupported` on older versions and where there is no ICU, as in Wine.
 
 ## Example
 
@@ -104,7 +113,7 @@ test "a text with a distance" {
 }
 ```
 
-`TZ` says which zone the system is set to, and can be a rule of its own. Without it, `/etc/localtime` does:
+`zones.system` reads `TZ`, which can also be a rule:
 
 ```
 use std.date.zones

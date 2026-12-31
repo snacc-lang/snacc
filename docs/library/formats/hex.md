@@ -1,6 +1,11 @@
 # std.encoding.hex
 
-`hex.print(&bytes)` gives two hex digits for each byte, and `hex.parse(&text)` an `Option(List(u8))`.
+Turns bytes into hex text and back.
+
+| Function | Gives |
+|---|---|
+| `hex.print(&bytes)` | `str`, two lowercase digits for each byte |
+| `hex.parse(&text)` | `Option(List(u8))`, `None` for invalid input. Both cases of digits are read |
 
 ## Example
 

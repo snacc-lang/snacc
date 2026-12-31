@@ -1,10 +1,10 @@
 # std.crypto.constant
 
-How long a program takes tells others about its secrets, when a branch or a place in memory depends on one. `std.crypto.constant` has what is needed instead, for those who write such code themselves. Numbers that should not even get into a condition by accident stand in a [`Secret`](secret.md).
+For writing your own code that handles secrets. A branch or a memory address that depends on a secret leaks it through timing, and these functions avoid both. To keep a number out of conditions by accident, use a [`Secret`](secret.md).
 
-A `Choice` is a yes or no that no `if` takes. It is made by comparing, and only `reveal()` turns it into a `bool`. Whoever branches on that shows it, so it is for what is public anyway, such as whether a message was genuine.
+A `Choice` is a yes or no that `if` does not accept. Comparing makes one, and only `reveal()` turns it into a `bool`. **Branching on that leaks it**, so use it only for what is public anyway, such as whether a message was genuine.
 
-| Function | Gives |
+| Function | Returns |
 |---|---|
 | `equal(a, b)`, `less(a, b)`, `zero(n)` | a `Choice`, for integers of one type |
 | `equal_bytes(&a, &b)`, `zero_bytes(&a)` | the same for a `List(u8)`. Two of different lengths are not equal, and that shows |
@@ -17,7 +17,9 @@ A `Choice` is a yes or no that no `if` takes. It is made by comparing, and only 
 | `select_item(&table, index)` | the item with a secret number. It reads the whole table, and gives 0 when there is none |
 | `wipe(&mut n)`, `wipe_bytes(&mut bytes)` | writes zeros that the compiler does not leave out |
 
-`wipe` reaches the value that it is given, and no copy. Registers, the stack, and the old memory of a list that grew keep theirs. What `std.crypto` makes of a secret in memory of its own is wiped before that is free again. The suite looks for it in all that a program has but its stack.
+## What wiping reaches
+
+`wipe` clears the value you give it, not copies. Registers, the stack and the old memory of a list that grew keep theirs. What `std.crypto` puts in its own memory about a secret is wiped before the memory is freed. The test suite looks for it in all memory of a program except the stack.
 
 ## Example
 

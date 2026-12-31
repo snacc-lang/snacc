@@ -1,5 +1,7 @@
 # std.crypto.secp256k1
 
+ECDSA and Schnorr signatures on the curve of Bitcoin. The functions and keys are described with [the other curves](curves.md).
+
 ```test
 use std.crypto.secp256k1
 use std.strings

@@ -1,6 +1,6 @@
 # std.http: routes, forms and cookies
 
-A handler is a function, so it can be tried without a network:
+Tested programs for [routes, forms, cookies and WebSocket](../web.md). A handler is a function, so you can try it without a network:
 
 ```test
 use std.http

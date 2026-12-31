@@ -1,6 +1,6 @@
-# System
+# The outside world
 
-A function can touch what it is given, and nothing else. What it asks for in its parameters is therefore all that it can do:
+A function can only touch what it is given. So its parameters tell you everything it can do to the world outside, like reading files or using the network. [Why](../design/isolation.md).
 
 ```parts
 use std.fs
@@ -26,16 +26,16 @@ main := (sys: System) -> Result {
 }
 ```
 
-- **A right only gets smaller.** `sys.fs.dir("notes")?` reaches what is below `notes`. There is no way from it to what is above.
-- **An interface hides the rest.** Whoever gets a `&fs.Reader` can read, whatever stands behind it, and cannot reach more of it. All that shows is the name of its type, in a string like `"{reader}"`.
-- **What is lent comes back.** A `&dir` is gone when the call returns, since no reference outlives what it was lent to. Nothing here can be copied. Handing over `dir` itself gives it away for good.
-- **Nobody makes one.** The fields are private, and `raw`, which reaches the machine, is there in `core` and in the files of `std` that begin with `pub(...)` only.
+## Rights
+- **A right only gets smaller.** `sys.fs.dir("notes")?` reaches what is below `notes`, and there is no way from it to what is above.
+- **An interface hides the rest.** With a `&fs.Reader` you can read and nothing else, whatever is behind it. All that shows is the name of its type, in a string like `"{reader}"`.
+- **What is lent comes back.** A `&dir` is gone when the call returns. None of this can be copied, and if you hand over `dir` itself, you no longer have it.
+- **Nobody can make one.** The fields are private. `raw`, which reaches the machine, exists only in `core` and in the files of `std` that begin with `pub(...)`, and in [packages that the program allows](../tools/packages.md#rights).
 
-What this does not promise: a program that is started has every right of the user, and so nearly has `sys.fs`, since the settings of a shell are files too. A function can also run forever, panic or end the program with `exit`, even with success.
+**This doesn't limit the program as a whole.** A started program has every right of the user, and `sys.fs` comes close to that. A function can also run forever, panic, or end the program with `exit`, even reporting success.
 
-## System
-
-Only `main` gets the one `System`. Nobody can make or copy one. Everything outside of the program is a field of it:
+## What `System` holds
+Only `main` gets the one `System`, and nobody can make or copy it. Everything outside the program is a field of it:
 
 | Field | Is | See |
 |---|---|---|
@@ -46,4 +46,11 @@ Only `main` gets the one `System`. Nobody can make or copy one. Everything outsi
 | `process`, `env` | other programs, and the settings of the shell | [std.process](../library/system/process.md#stdprocess) |
 | `signals` | what asks this program to end, such as Ctrl-C | [std.process](../library/system/process.md#signals-to-this-program) |
 
-`sys.args()` is a `List(str)` with what follows the name of the program where it was started. `sys.name()` is that name without its directory. `sys.cwd()` is a `Result(str, io.Error)`: the directory where that was, from the root. `sys.cores()` is how many cores the program may use.
+It also has these functions:
+
+| Call | Gives |
+|---|---|
+| `sys.args()` | a `List(str)` of the arguments after the program name |
+| `sys.name()` | that name, without its directory |
+| `sys.cwd()` | a `Result(str, io.Error)`: the directory the program was started in, from the root |
+| `sys.cores()` | how many cores the program may use |

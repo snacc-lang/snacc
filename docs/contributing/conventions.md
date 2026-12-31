@@ -60,8 +60,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[gate]** An attribute stands above a definition, so that the line begins with the name. A field, a parameter or a variant can have it in front.
 - **[gate]** Every file has the layout that `snacc format` gives: at most 100 characters on a line, and one item on each when they do not fit. Only a string can be longer.
 - **[gate]** A right, which is a type of `std` with `drop!` or a handle, has no field that others see.
-- **[gate]** A public name of `core` and `std` has a comment in front of it that says what its name
-  and types do not. Definitions of one line that follow each other share one.
+- **[gate]** A public name of `core` and `std` has a comment in front of it that says what its name and types do not. Definitions of one line that follow each other share one.
 - **[gate]** A public file of `std` begins with what it is for, with an empty line behind it: `snacc doc` lists it with that.
 - **[gate]** Each public function of a module of `std` has an example below a heading with the name of that module, in a block marked `test`, or in a program with its `output` below.
 - **[gate]** Only `target.sn` and the directory of a machine use it. Everything else speaks in the steps of `step.sn`, and asks `target`.
@@ -72,7 +71,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 
 ## Changes
 - **[review]** A bug gets a case that shows it before it gets a fix. The fix goes where the cause is, on both sides.
-- **[review]** A change of the language changes the spec, the suite and the compiler together, and renews the [seed](building.md#a-new-seed) when the compiler before it cannot build it.
+- **[review]** A change of the language changes the pages about it, the suite and the compiler together, and renews the [seed](building.md#a-new-seed) when the compiler before it cannot build it.
 - **[review]** After something big an independent reader tries to break it, without being told what to expect.
 
 ## Refusals
@@ -88,16 +87,16 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[gate]** Every word of another language that `parser/habits.sn` knows has a case in `newcomers.test`.
 - **[gate]** Only `view/screen.sn` prints what a command says.
 - **[gate]** Every rule of the gate has a control that breaks it on purpose. They stand together in `tests/rules.sn`.
-- **[gate]** Every check of `spec/checks/all.md` has a case that it finds, and one that looks alike and that it leaves alone. The page has every check that `--list` has, with the same words.
-- **[gate]** Every code of `spec/refusals.md` has a case, and what each refusal says is recorded word for word in `tests/suite/said.txt`. `--accept` takes the new words, and the diff is read.
+- **[gate]** Every check in [the list of checks](../tools/checks/all.md) has a case that it finds, and one that looks alike and that it leaves alone. The page has every check that `--list` has, with the same words.
+- **[gate]** Every code of `compiler/codes/` has a case, and what each refusal says is recorded word for word in `tests/suite/said.txt`. `--accept` takes the new words, and the diff is read.
 - **[review]** The whole gate takes under a minute and little memory. What grows without a limit is a bug of the test.
 - **[gate]** No job of the suite takes longer than 100 builds of the compiler, made then and there, or 20 s where that is more: `tests/budget.sn`.
 
 ## Prose
 - **[gate]** No dash but the hyphen and no arrow, outside code.
 - **[review]** Plain sentences, the answer first. A comment says why, and only where the code cannot.
-
-- **[gate]** Pages are for people who use or change snacc. What only those who work on it now can understand, such as the names of their machines, stays out.
+- **[gate]** Names that were given up do not come back, and no page points to notes that are not in this repository.
+- **[review]** Pages are for people who use or change snacc. What only those who work on it now can understand stays out.
 
 ## Commits
 - **[review]** One line in the conventional form, such as `fix(http): close a stream that was refused`.

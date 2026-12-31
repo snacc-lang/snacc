@@ -1,6 +1,6 @@
 # std.terminal
 
-Keys one by one, and the whole screen: for an editor, a menu or a game.
+Read keys one by one and draw on the whole screen, for an editor, a menu or a game.
 
 ```parts
 use std.io
@@ -14,18 +14,29 @@ ask := (sys: &System) -> Result(bool, io.Error) {
 }
 ```
 
-| Function | Gives |
+| Function | Returns |
 |---|---|
-| `terminal.open(&input, &output, screen = False)` | `Result(Terminal, io.Error)`. With `screen` it takes all of it, and what was there comes back at the end. `io.Unsupported` when one of them is no terminal, `io.Busy` when it is open already |
-| `key!(within = None)` | `Result(Option(Press), io.Error)`, the next key, or `None` after so many nanoseconds. `io.Closed` when nobody can type any more |
-| `terminal.place(column, row)` | `str` to print to go on there, both from 0 |
-| `terminal.clear`, `terminal.hidden`, `terminal.shown` | `str` to print for an empty screen, and to hide or show the cursor |
+| `terminal.open(&input, &output, screen = False)` | `Result(Terminal, io.Error)`. With `screen` it takes the whole screen, and what was there comes back at the end |
+| `key!(within = None)` | `Result(Option(Press), io.Error)`, the next key, or `None` after that many nanoseconds |
+| `terminal.place(column, row)` | `str` to print, to move there. Both count from 0 |
+| `terminal.clear`, `terminal.hidden`, `terminal.shown` | `str` to print, to empty the screen, hide or show the cursor |
 
-`sys.stdout.dimensions()` says how much room there is. Ask again before each picture, since a window changes.
+- `open` is `io.Unsupported` when one of the streams is no terminal, and `io.Busy` when it is already open.
+- `key!` is `io.Closed` when nobody can type anymore.
+- `sys.stdout.dimensions()` says how much room there is. Ask again before each picture, since a window can change.
 
-A `Press` has a `key`, and `ctrl`, `alt` and `shift`. The keys are `Char(str)`, `Enter`, `Tab`, `Backspace`, `Escape`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `Delete`, `Function(int)` and `Paste(str)`, all that was pasted at once. `shift` is only said for keys that are no character.
+## Keys
 
-While it is open nothing that is typed is shown, and Ctrl-C is a key like any other. The terminal is as before when nobody has the `Terminal` any more, and also when the program ends by a panic, by `exit`, or by a signal that it does not [catch](../system/process.md). Only `kill -9` leaves it as it is: type `reset` then.
+A `Press` has `key`, `ctrl`, `alt` and `shift`. `shift` is only reported for keys that are no character. The keys are:
+
+- `Char(str)`, `Enter`, `Tab`, `Backspace`, `Escape`
+- `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`
+- `Insert`, `Delete`, `Function(int)`
+- `Paste(str)`, all that was pasted at once
+
+## Restoring the terminal
+
+While it is open, typed text is not shown, and Ctrl-C is a key like any other. The terminal is restored when the `Terminal` is dropped, and also when the program ends by a panic, `exit`, or a signal it does not [catch](../system/process.md). **Only `kill -9` leaves it as it is**: type `reset` then.
 
 ## Example
 

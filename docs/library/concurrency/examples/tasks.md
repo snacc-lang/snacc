@@ -1,6 +1,6 @@
 # std.tasks
 
-`sys.tasks` works on many items at once, for work that waits. A result comes as soon as it is there.
+A program that uses most of [std.tasks](../tasks.md): loops over items and over an endless source, a shared value, a queue and a pool.
 
 ```
 use std.io
@@ -64,6 +64,8 @@ True, stopped: False
 ```
 
 ## std.tasks.semaphore
+
+A [semaphore](../tasks.md#taskssemaphore) lets two of six tasks in at a time:
 
 ```
 use std.io

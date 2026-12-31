@@ -1,6 +1,6 @@
 # std.quic
 
-QUIC version 1, RFC 9000 to 9002: many streams in one connection over UDP. TLS 1.3 is always in it, one lost datagram holds up only the streams that it was for, and a handshake takes one round trip less than TLS over TCP.
+QUIC version 1 (RFC 9000 to 9002): many streams in one connection over UDP. Use it when a lost datagram should only delay its own streams. TLS 1.3 is always on, and a handshake takes one round trip less than TLS over TCP.
 
 ```parts
 use std.crypto.x509
@@ -19,46 +19,68 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 }
 ```
 
-| | |
-|---|---|
-| `Socket.new(udp)` | a `Result(Socket, io.Error)` over a socket of `sys.net.udp`, for any number of connections, those it begins and those that come |
-| `Client(&roots, &random, &clock, protocols, ..)` | makes connections to servers that `roots` stand behind |
-| `client.connect(&socket, addr, name)` | a `Connection` after the whole handshake. The certificate has to be for `name`. `sys.net.resolve` gives the address |
-| `Server(&identity, &random, &clock, protocols, ..)` | takes connections, and shows this certificate of [`tls`](tls.md) |
-| `socket.arrivals()` | the clients that come, for `sys.tasks.from`. `next!` waits for one |
-| `server.accept(&socket, arrival)` | a `Connection` after the whole handshake. Do this in the task of the client, since a slow one takes its time |
+## Connecting
 
-`protocols` is what is spoken inside, such as `["h3"]`. Both sides need one in common, or there is no connection.
-
-| Can be left out | |
+| Function | Returns |
 |---|---|
-| `limits` | `quic.Limits(data, stream, both, one, idle)`: how many bytes may wait here in all and in each stream, how many streams the other side may have open both ways and one way, and after how many nanoseconds of silence it is over. 1 MiB, 256 KiB, 100, 100 and 30 seconds |
-| `clients` | of a server: whom clients have to be signed by |
+| `Socket.new(udp)` | `Result(Socket, io.Error)` over a `sys.net.udp` socket, for any number of outgoing and incoming connections |
+| `Client(&roots, &random, &clock, protocols, ..)` | a client that connects to servers `roots` vouch for |
+| `client.connect(&socket, addr, name)` | a `Connection` after the handshake. The certificate has to be for `name`. `sys.net.resolve` gives the address |
+| `Server(&identity, &random, &clock, protocols, ..)` | a server that shows this certificate, see [`tls`](tls.md) |
+| `socket.arrivals()` | the incoming clients, for `sys.tasks.from`. `next!` waits for one |
+| `server.accept(&socket, arrival)` | a `Connection` after the handshake. Do it in the client's task, since a slow client takes its time |
+
+`protocols` names what you speak inside, such as `["h3"]`. Both sides need one in common, or there is no connection.
+
+| Option | Is |
+|---|---|
+| `limits` | `quic.Limits(data, stream, both, one, idle)` |
+| `clients` | server only: who has to have signed client certificates |
 | `timeout` | for a whole handshake, in nanoseconds. 10 seconds |
 
-| On a `Connection` | |
-|---|---|
-| `open(both = True)` | a new `Stream`, both ways or only from here. Waits while there are as many as the other side allows. The other side hears of it with the first bytes |
-| `accept()` | the next `Stream` that the other side began |
-| `close(code, reason)` | ends it at once, with all its streams. The other side gets both as `Closed` |
-| `protocol()`, `peer()` | what both speak; the certificates of the other side, its own first |
+| `Limits` | Limits | Default |
+|---|---|---|
+| `data`, `stream` | bytes that may wait here, in all and per stream | 1 MiB, 256 KiB |
+| `both`, `one` | streams the other side may have open, two-way and one-way | 100, 100 |
+| `idle` | nanoseconds of silence before the connection is over | 30 seconds |
 
-| On a `Stream` | |
+## Connections and streams
+
+| On a `Connection` | Does |
 |---|---|
-| `read(most)` | `Result(List(u8), Error)`, empty at the end |
-| `write(&bytes)` | all of them. They may still be on their way after it |
-| `finish()` | nothing follows. The other side can still write. No error when that side wants no more |
+| `open(both = True)` | returns a new `Stream`, two-way or only from here. Waits when the other side allows no more. The other side hears of it with the first bytes |
+| `accept()` | returns the next `Stream` the other side opened |
+| `close(code, reason)` | ends it at once with all its streams. The other side gets both as `Closed` |
+| `protocol()`, `peer()` | what both speak; the other side's certificates, its own first |
+
+| On a `Stream` | Does |
+|---|---|
+| `read(most)` | returns `Result(List(u8), Error)`, empty at the end |
+| `write(&bytes)` | writes all of them. They may still be on their way afterwards |
+| `finish()` | says nothing follows. The other side can still write. No error if it wants no more |
 | `flush()` | waits until the other side has all that was written |
-| `reset(code)`, `stop(code)` | gives up sending, or wants no more of what comes. The other side gets the code as `Reset` or `Stopped` |
-| `is_both()`, `number()` | whether bytes go both ways; its number |
+| `reset(code)`, `stop(code)` | gives up sending, or stops receiving. The other side gets the code as `Reset` or `Stopped` |
+| `is_both()`, `number()` | whether it is two-way; its number |
 
-- **Somebody has to wait.** The connections of a socket have no thread of their own: the task that waits for a stream, a client or a handshake also reads for all others of that socket, answers, and sends again what got lost. A server that waits for clients always does. While a program with nothing but a client computes for long, the other side hears nothing.
-- A connection that is dropped ends once the other side has all that was written, as long as somebody still waits. Before a program ends, `flush()` is for that.
-- A `Stream` that is dropped without `finish` is given up with code 0, and nobody reads the rest of it.
-- Several tasks can use one connection, and one can read a stream while another one writes.
-- `Error` is `Io` for the network, with `io.TimedOut` after silence, `Protocol` when one side broke the rules, `Closed`, `Reset` and `Stopped` with the codes of the program, and `Over` for a stream that is.
-- Before a client has shown that it is at its address, a server sends it no more than three times what came from there.
-- Not here: data in the first datagram (0-RTT), which others could send again, and a connection that moves to another address.
+- A connection can be used by several tasks, and one task can read a stream while another writes.
+- A `Stream` dropped without `finish` is reset with code 0, and the rest is not read.
+- A dropped connection ends once the other side has all that was written, as long as some task still waits. Before your program ends, call `flush()`.
+
+## Somebody has to wait
+
+**The connections of a socket have no thread of their own.** A task that waits for a stream, a client or a handshake also reads for all others on that socket, answers, and resends what got lost. A server that waits for clients always does. A program with only a client that computes for long stays silent to the other side.
+
+## Errors and limits
+
+| `Error` | When |
+|---|---|
+| `Io` | the network, with `io.TimedOut` after silence |
+| `Protocol` | a side broke the rules |
+| `Closed`, `Reset`, `Stopped` | with the codes of the program |
+| `Over` | the stream is over |
+
+- Before a client has proven its address, a server sends it at most three times what came from there.
+- There is no data in the first datagram (0-RTT), which others could replay, and a connection cannot move to another address.
 
 ## Example
 

@@ -1,6 +1,6 @@
 # std.paths.glob and std.paths.ignore
 
-Patterns over paths, prepared once and matched in one pass over the path, whatever the pattern is. They look at the string only.
+Match paths against globs such as `src/**/*.sn`, or against the rules of a `.gitignore`. A pattern is prepared once and matched in one pass over the path, whatever the pattern is. Both look only at the string.
 
 ```parts
 use std.paths.glob
@@ -13,32 +13,36 @@ wanted := (path: &str, rules: &ignore.Rules) -> Result(bool, glob.Error) {
 ```
 
 ## std.paths.glob
-`glob.Glob.parse(pattern)` gives a `Result(glob.Glob, glob.Error)`, and `matches(path)` says whether the whole path fits. With `caseless = True` the letters of ASCII fit in either case.
+
+`glob.Glob.parse(pattern)` returns a `Result(glob.Glob, glob.Error)`. `matches(path)` says whether the whole path fits. With `caseless = True`, ASCII letters match in either case.
 
 | In a pattern | Stands for |
 |---|---|
-| `*` | any row of characters of one part |
+| `*` | any run of characters in one part of the path |
 | `?` | one character of a part |
 | `[a-z]`, `[!a-z]`, `[[:digit:]]` | one character of these, or not of these |
-| `**` as a whole part | any number of parts: `a/**/b` also takes `a/b`, and `a/**` what is inside of `a`. In braces it is a whole part only where the braces are one |
-| `{a,b}` | either of them, which can have `/` and other patterns in them |
+| `**` as a whole part | any number of parts: `a/**/b` also matches `a/b`, and `a/**` what is inside of `a` |
+| `{a,b}` | either of them, which can contain `/` and other patterns |
 | `\x` | `x` itself |
 
-A pattern has at most 4096 bytes. On Windows `\` separates the parts of a path too, and in a pattern it is still the escape.
+In braces, `**` is a whole part only where the braces are one. A pattern has at most 4096 bytes. On Windows `\` also separates parts of a path, and in a pattern it is still the escape.
 
 ## std.paths.ignore
-`ignore.Rules.parse(text)` reads the text of a `.gitignore` as git does: `!`, comments, a `/` at the end for directories, a `/` at the start or in the middle for a place, `**`. Paths are seen from the directory of the file. There are no `{a,b}`, `?` is one byte, and of a range that goes backwards, like `[z-a]`, the first character counts.
 
-For patterns that are written like such rules but are none of git, `parse(text, braces = True)` has `{a,b}`, and `caseless = True` takes the letters of ASCII in either case.
+`ignore.Rules.parse(text)` reads the text of a `.gitignore` as git does: `!`, comments, a `/` at the end for directories, a `/` at the start or in the middle for a fixed place, `**`. Paths are relative to the directory of the file. There is no `{a,b}`, `?` matches one byte, and in a range that goes backwards, like `[z-a]`, the first character counts.
 
-| Function | Gives |
+For patterns written like such rules that are not for git, `parse(text, braces = True)` adds `{a,b}`, and `caseless = True` matches ASCII letters in either case.
+
+| Function | Returns |
 |---|---|
-| `find(path, is_dir)` | `Option(&ignore.Rule)`, the last rule that speaks of this entry itself. `negated` says that it brings it back |
-| `ignores(path, is_dir)` | `bool`: by itself, or by a directory on the way, below which nothing is brought back |
-| `len()` | `int`, how many lines are rules |
+| `find(path, is_dir)` | `Option(&ignore.Rule)`, the last rule that applies to this entry itself |
+| `ignores(path, is_dir)` | `bool`: the entry or a directory above it is ignored |
+| `len()` | `int`, the number of rules |
 | `skipped()` | the lines that are no pattern, each with its `line` and `error`. They ignore nothing |
 
-A walk over a tree does not go into what is ignored, so it asks `find` for each entry, the rules of the deepest directory first. A `Rule` has `line`, `text`, `negated`, `dirs`, `anchored`, and `matches(path, is_dir)`.
+- A `Rule` has `line`, `text`, `negated`, `dirs`, `anchored`, and `matches(path, is_dir)`. `negated` says that it brings the entry back.
+- Nothing below an ignored directory can be brought back.
+- A walk over a tree skips what is ignored. So it calls `find` for each entry, with the rules of the deepest directory first.
 
 ## Example
 

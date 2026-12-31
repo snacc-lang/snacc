@@ -1,8 +1,13 @@
 # std.diff
 
-`lines(&old, &new)` is a `List(Edit)` with the fewest lines to remove and add: `Same(line)`, `Removed(line)` and `Added(line)`. `print(&old, &new, colors, around = 3)` shows them behind `-` and `+`, with that many lines around each change and `...` for the rest.
+Compares two texts line by line, for when you want to show what changed.
 
-In bytes that a program writes itself, `begin(&mut out, &style)` starts a style and `reset(&mut out)` ends it, both nothing when the colors are off. An `ansi.Style` has a `color`, an `Option(ansi.Color)`, and `bold`, `dim`, `underline` and `reverse`, and takes the place of the one before it.
+| Function | Gives |
+|---|---|
+| `lines(&old, &new)` | `List(Edit)`, with the fewest lines removed and added. An `Edit` is `Same(line)`, `Removed(line)` or `Added(line)` |
+| `print(&old, &new, colors, around = 3)` | `str`, with `-` and `+` in front of changed lines, `around` lines of context, and `...` for what is left out |
+
+`colors` is an [`ansi.Colors`](../terminal/ansi.md) and is off by default.
 
 ## Example
 

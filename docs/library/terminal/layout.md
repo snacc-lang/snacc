@@ -1,20 +1,38 @@
 # std.layout
 
-Tables, sizes and times for people, as wide as there is room.
+Format tables, sizes and times for people, as wide as the room allows.
 
-`Table(columns)` has a `Column` for each heading: `Column("size", layout.Right)`. `push!(cells, depth = 0)` adds a `Row`, and one with a `depth` belongs to the row above it. A `Cell(text, role)` has a `Role` of [std.ansi](ansi.md), which says its color. `print(&colors, width, heading = True)` gives the text. To fit the `width` of `sys.stdout.dimensions()`, columns go in this order: first a column without text, then the column with the highest `rank`. A column with rank 0 never goes. Last, the widest text that may be cut is shortened. `cut` is `Whole`, the default, `Middle`, `End`, or `Wrap` for a last column that goes on below itself, and below its whole row when there is too little room beside the others.
+## Tables
 
-| Function | Gives |
+`Table(columns)` takes a `Column` for each heading, such as `Column("size", layout.Right)`.
+
+- `push!(cells, depth = 0)` adds a `Row`. A row with a `depth` belongs to the row above it.
+- A `Cell(text, role)` has a `Role` of [std.ansi](ansi.md), which sets its color.
+- `print(&colors, width, heading = True)` returns the text.
+
+To fit the `width` of `sys.stdout.dimensions()`, first columns without text go, then the column with the highest `rank`. A column of rank 0 never goes. After that, the widest text that may be cut is shortened.
+
+| `cut` of a column | |
+|---|---|
+| `Whole` | never cut, the default |
+| `Middle`, `End` | cut there |
+| `Wrap` | the last column continues below itself, or below the whole row when there is too little room beside the others |
+
+## Numbers and text
+
+| Function | Returns |
 |---|---|
 | `bytes(count)`, `duration(nanoseconds)`, `count(n)` | three digits, rounded, and a unit: `4.43 MB`, `84.2 ms`, `184k` |
 | `scaled(count, &units, by)` | the same in other units, each `by` times the one before |
-| `bar(part, whole, room, colors = None)` | a share as a bar, down to an eighth of a cell. With `Some(&colors)` it is how far something is: a line of `room` cells, green as far as it got |
-| `width(&text)` | how many cells a terminal needs for it: two for `語` and for emoji that are drawn as pictures, none for a mark on another letter |
-| `pad(&text, room, side = Left)` | the text with blanks up to so many cells, behind it or with `Right` in front |
-| `shorten(&text, room, cut = End, mark = "…")` | the text in so many cells, with the mark for what is missing |
-| `wrap(&text, room)` | its lines, broken between words, and in one that is longer than a line |
+| `bar(part, whole, room, colors = None)` | a share as a bar, to an eighth of a cell |
+| `width(&text)` | the cells it takes in a terminal |
+| `pad(&text, room, side = Left)` | the text padded with blanks to `room` cells, behind it, or in front with `Right` |
+| `shorten(&text, room, cut = End, mark = "…")` | the text in `room` cells, with the mark for what is missing |
+| `wrap(&text, room)` | its lines, broken between words, or inside a word longer than a line |
 
-With `colors.ascii`, which [`detect`](ansi.md) sets for a locale that is not UTF-8, tables cut with `...` and bars are made of `=`, `-` and `#`.
+With `Some(&colors)`, `bar` shows progress instead: a line of `room` cells, green as far as it got. `width` counts two for `語` and for emoji drawn as pictures, and none for a combining mark.
+
+With `colors.ascii`, which [`detect`](ansi.md) sets for a locale without UTF-8, tables cut with `...` and bars use `=`, `-` and `#`.
 
 ## Example
 

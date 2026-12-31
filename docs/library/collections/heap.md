@@ -1,16 +1,16 @@
 # std.heap
 
-`heap.Heap(T)` gives first the least by `<`: of numbers, strings, tuples, or a type with a `<` of its own.
+`heap.Heap(T)` is a priority queue: you always take out the smallest item by `<`. It works with numbers, strings, tuples, or a type with its own `<`.
 
 | Function | Gives |
 |---|---|
-| `new()`, `from(items)` | an empty one; one of a list, which it takes over, in linear time |
-| `len()`, `peek()` | `int`; `Option(&T)`, the first |
-| `push!(item)`, `pop!()` | nothing; `Option(T)`, the first, taken out |
-| `swap!(item)` | `T`: puts `item` in and takes the first out, in one step |
-| `drain!()`, `clear!()` | `List(T)`, all of them in order; nothing |
+| `new()`, `from(items)` | an empty heap; one that takes over a list, in linear time |
+| `len()`, `peek()` | `int`; `Option(&T)`, the smallest |
+| `push!(item)`, `pop!()` | nothing; `Option(T)`, the smallest, removed |
+| `swap!(item)` | `T`: adds `item` and removes the smallest, in one step |
+| `drain!()`, `clear!()` | `List(T)`, all items in order; nothing |
 
-For the greatest first, the items are `heap.Reverse(x)`, and `.item` is `x` again.
+To take out the largest first, wrap items in `heap.Reverse(x)`. `.item` gives you `x` back.
 
 ```parts
 use std.heap

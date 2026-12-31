@@ -1,6 +1,6 @@
 # std.http, a site and its client
 
-Without a network:
+Tested programs for [a site and a client that stays](../site.md). Without a network:
 
 ```test
 use std.compress

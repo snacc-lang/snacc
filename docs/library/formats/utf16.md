@@ -1,13 +1,13 @@
 # std.encoding.utf16
 
-UTF-16 in bytes, of the `Order` of `std.encoding.binary`, with the low byte first when nobody says otherwise. A byte order mark at the start of what is read goes before that, and is no part of the text.
+Converts between strings and UTF-16 bytes, for files and APIs that use it, as much of Windows does. The byte order is the `Order` of [`std.encoding.binary`](binary.md), little-endian by default. A byte order mark at the start of the input overrides it and is not part of the text.
 
 | Function | Gives |
 |---|---|
-| `parse(&bytes, order = Little)` | `Result(str, utf16.Error)`. The error has `at`, where half of a pair stands alone or a last byte is left over |
+| `parse(&bytes, order = Little)` | `Result(str, utf16.Error)`. The error's `at` is the byte of an unpaired surrogate or a leftover last byte |
 | `lossy(&bytes, order = Little)` | `str`, with U+FFFD for each of those |
-| `print(&text, order = Little, marked = False)` | `Result(List(u8), utf16.Error)`, with a byte order mark if `marked`. The error is where the text is no UTF-8 |
-| `order(&bytes)` | `Option(Order)`, what a byte order mark at the start says |
+| `print(&text, order = Little, marked = False)` | `Result(List(u8), utf16.Error)`, with a byte order mark if `marked`. It fails where the text is not UTF-8 |
+| `order(&bytes)` | `Option(Order)`, from a byte order mark at the start |
 
 ## Example
 

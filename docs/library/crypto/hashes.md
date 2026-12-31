@@ -1,9 +1,10 @@
 # Hashes
 
-Hashes, codes with a key and keys out of a secret. For the rest of `std.crypto` see [crypto](README.md), and for checksums [encoding](../README.md).
+SHA-2, SHA-3, BLAKE and SHA-1, for checking that data is unchanged and for building other things. Use SHA-256 where others have to read it, and BLAKE3 for large files of your own. **None of these is for passwords**: they are fast for an attacker too. Use [Argon2id](passwords.md) there. For codes with a key see [HMAC](hmac.md), for checksums the [library index](../README.md).
 
-## Hashes
-| Function | Type for what comes in pieces | Gives |
+## Functions
+
+| Function | For data in pieces | Returns |
 |---|---|---|
 | `sha2.sha256(&bytes)`, `sha384`, `sha512` | `sha2.Sha256`, `Sha384`, `Sha512` | a `Digest(32)`, `Digest(48)` or `Digest(64)` |
 | `sha3.sha256(&bytes)`, `sha512` | `sha3.Sha256`, `Sha512` | a `Digest(32)` or `Digest(64)` |
@@ -11,16 +12,17 @@ Hashes, codes with a key and keys out of a secret. For the rest of `std.crypto` 
 | `blake3.of(&bytes)` | `blake3.Hasher` | a `Digest(32)` |
 | `sha3.shake128(&bytes, count)`, `shake256` | `sha3.Shake128`, `Shake256` | `count` bytes, a `List(u8)` |
 
-- In `"{digest}"` stand its hex digits, `digest.bytes()` gives its bytes, `Digest.parse(&text)` reads the digits again, and `Digest.from(&bytes)` takes bytes that came from somewhere. Both give `None` for another length. `==` takes the same time however much of one is right.
-- The types have `new()`, `push!(&bytes)` and `finish()`, which gives the digest of all that came so far. A SHAKE has `bytes(count)` instead.
-- `wipe!()` writes zeros over what one of them holds, for when that was a secret. HMAC and all that is built on it here do that by themselves. Nothing wipes itself when it is dropped, and what was wiped gives nothing of use any more: begin a new one.
-- More bytes of a SHAKE begin with the same ones, so two uses of one input need different inputs, and not different lengths.
-- `sha1.sha1(&bytes)` and `sha1.Sha1` give a `Digest(20)`. **SHA-1 is broken**: it is there for what others still ask for, such as WebSocket and one-time codes, and for nothing new.
-- `blake2.Blake2b.keyed(&key)` takes a key of 1 to 64 bytes and then gives a code, as HMAC does. The size is a part of the hash: a digest of 32 bytes is not the beginning of one of 64.
-- `blake3.Hasher.keyed(&key)` takes a `Key(32)` and gives a code. `hasher.bytes(count)` gives as many bytes as are asked for, as a SHAKE does, and `finish()` the first 32.
-- `key: keys.Key(32) = blake3.derive(&secret, "example.org 2026-12-30 sessions")` makes a key for one use out of a secret that is a good key already. For any other secret take `hkdf`. The text says which use, and has to be written in the program and not come from outside.
-- Take SHA-256 where others have to read it, and BLAKE3 for large files of your own. BLAKE3 is not a standard of NIST.
-- None of these is for passwords: all of them are fast, for an attacker too. For those there is [Argon2id](passwords.md).
+## Digests and hashers
+
+- `"{digest}"` is its hex digits, and `digest.bytes()` its bytes.
+- `Digest.parse(&text)` reads the hex again, and `Digest.from(&bytes)` takes bytes from elsewhere. Both return `None` for another length.
+- `==` takes the same time however much of a digest matches.
+- A hasher has `new()`, `push!(&bytes)` and `finish()`, which gives the digest of all pushed so far. A SHAKE has `bytes(count)` instead.
+- `wipe!()` zeroes what a hasher holds, for when that was secret. HMAC and everything built on it here do this by themselves.
+- Nothing wipes itself when dropped. A wiped hasher is useless: make a new one.
+- Longer SHAKE output starts with the shorter output. So two uses of one input need different inputs, not just different lengths.
+
+The keyed and derive functions of [BLAKE2b and BLAKE3](blake.md) are on their own page.
 
 ## std.crypto.sha2
 
@@ -103,6 +105,8 @@ test "SHAKE256" {
 ```
 
 ## std.crypto.sha1
+
+`sha1.sha1(&bytes)` and `sha1.Sha1` give a `Digest(20)`. **SHA-1 is broken.** It is only here for what others still ask for, such as WebSocket and one-time codes. Use it for nothing new.
 
 ```test
 use std.crypto.sha1

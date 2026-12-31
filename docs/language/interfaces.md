@@ -1,6 +1,6 @@
 # Interfaces
 
-An interface names what a type can do. A type fits when it has those functions; nothing has to be declared. Functions that a file [adds](types.md) to a type count too, where that file is used. It is used in two ways: as a bound, `T: Area`, or as `any Area`. An interface can stand in another file, like every type: `T: shapes.Area`.
+An interface names what a type can do, so that one function can work with many types. You use it as a bound, `T: Area`, or as a value, `any Area`.
 
 ```
 Area := interface { area: (&self) -> int }
@@ -19,9 +19,37 @@ total := (shapes: &List(any Area)) -> int {
 }
 ```
 
-`any Area` holds a value of any fitting type. A value becomes one where an `any` is expected. Inside an interface, `Self` is the fitting type. An interface that speaks of `Self` can only be a bound: behind `any` nobody knows which type stands there.
+## Which types fit
+A type fits when it has the functions of the interface. You don't declare anything. Functions that a file [adds to a type](types.md#adding-functions-to-an-existing-type) count too, where that file is used.
 
-A function without `self` is asked of the type, not of a value. So a function can make a `T`, or read what is known of it before there is one:
+An interface can be defined in another file, like any type: `T: shapes.Area`. There is no inheritance. To reuse a type, hold one as a field.
+
+## `any`
+`any Area` holds a value of any type that fits. A value becomes one wherever an `any` is expected.
+
+The items of a list can be of different types where an `any Part` is expected, if a list of `any Part` is a `Part` itself:
+
+```
+Part := interface { put: (&self) -> str }
+str { put := (&self) -> str { self.copy() } }
+int { put := (&self) -> str { "{self}" } }
+List(T: Part) { put := (&self) -> str { mut out := "", for one in self { out = "{out}{one.put()}" }, out } }
+
+line := (what: any Part) -> str { what.put() }
+said := (n: int) -> str { line(["found ", n, [" of ", "all"]]) }
+```
+
+## As the type of a parameter
+An interface as the type of a parameter is a type parameter without a name. Any type that fits can be passed, and the function can use only what the interface has.
+
+```parts
+sum := (one: &Area, other: &Area) -> int { one.area() + other.area() }
+```
+
+## `Self` and functions without `self`
+Inside an interface, `Self` is the type that fits.
+
+A function without `self` is called on the type and not on a value. So a function can make a `T`, or ask something about it before there is one:
 
 ```
 Hash := interface { new: () -> Self, push!: (&mut self, u8) -> (), done: (&self) -> int, block: () -> int }
@@ -36,34 +64,24 @@ Mac(H: Hash) := (inner: H) {
 }
 ```
 
-Such an interface can only be a bound too.
+An interface with `Self` or with a function without `self` can only be a bound, since behind `any` the type isn't known.
 
-The items of a list can differ where an `any Part` is wanted, when a list of `any Part` is a `Part` itself:
-
-```
-Part := interface { put: (&self) -> str }
-str { put := (&self) -> str { self.copy() } }
-int { put := (&self) -> str { "{self}" } }
-List(T: Part) { put := (&self) -> str { mut out := "", for one in self { out = "{out}{one.put()}" }, out } }
-
-line := (what: any Part) -> str { what.put() }
-said := (n: int) -> str { line(["found ", n, [" of ", "all"]]) }
-```
-
-An interface can also be the type of a parameter. That is a type parameter without a name: any type that fits can be given, and the function can use what the interface has and nothing else.
-
-```parts
-sum := (one: &Area, other: &Area) -> int { one.area() + other.area() }
-```
-
-Without a bound a function can move, keep, copy and point at a `T`, and nothing more: `twice(T) := (x: &T) -> (T, T) { (x.copy(), x.copy()) }`. A bound says what else it can do, and `+` joins several:
+## Bounds
+Without a bound you can move, keep, copy and point at a `T`, and nothing more: `twice(T) := (x: &T) -> (T, T) { (x.copy(), x.copy()) }`. A bound says what else it can do. `+` joins several:
 
 ```
 Sized := interface { size: (&self) -> int }
 largest(T: Ord + Sized) := (a: T, b: T) -> int { a < b => b.size(), a.size() }
 ```
 
-What is bound by `Integer` has the operators of integers too, with literals up to 127:
+Two interfaces of one bound can name the same function. That is one function, since a type has each name once. If no function could be both, the bound is refused.
+
+### Numbers
+| Bound | Types | What `T` can do |
+|---|---|---|
+| `Integer` | the integers | the operators of integers, with literals up to 127 |
+| `Float` | `f32`, `f64` | the operators and literals of floats |
+| `Number` | both | what both have: `+ - * /`, comparing and literals |
 
 ```
 total(T: Integer) := (all: &List(T)) -> T {
@@ -73,9 +91,8 @@ total(T: Integer) := (all: &List(T)) -> T {
 }
 ```
 
-`Float` does the same for `f32` and `f64`, so also with their operators and literals only, and `Number` takes both, with what both have: `+ - * /`, comparing and literals.
-
-A type of yours is no `Number`, which promises literals. For work that numbers and your types share, ask for the [functions of the operators](machine.md#operators-are-functions). Every number has them:
+### Numbers and your own types
+A type of yours is never a `Number`, because `Number` promises literals. To write one function for numbers and your types, ask for the [functions of the operators](machine.md#operators-are-functions), which every number has:
 
 ```
 Add := interface { +: (self, Self) -> Self }
@@ -88,7 +105,8 @@ total(T: Add) := (first: T, rest: List(T)) -> T {
 sums := (total(1, [2, 3]), total(0.5, [1.0]), total(Vector(1, 2), [Vector(3, 4)]))
 ```
 
-An interface can have type parameters, and a bound fills them in: `Source(int)` gives numbers. A bound can also speak of the type parameters that stand before it. Then the call finds them out:
+## Interfaces with type parameters
+An interface can have type parameters, and a bound fills them in: `Source(int)` gives numbers. A bound can also use the type parameters before it, and then each call works them out:
 
 ```
 Source(T) := interface { next!: (&mut self) -> Option(T) }
@@ -101,8 +119,4 @@ collect(T, I: Source(T)) := (from: I) -> List(T) {
 }
 ```
 
-A type parameter of a type or an interface can have a default too: `Result(T = (), E = any Error)`. Those without one stand first. The type parameters of a function are inferred, so they have none.
-
-Two interfaces of one bound can name the same function. That is one function, since a type has every name once. Where no function could be both, the bound is refused.
-
-There is no inheritance. To reuse a type, hold one as a field.
+A type parameter of a type or an interface can have a [default](generics.md#defaults) too.

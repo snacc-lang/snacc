@@ -1,17 +1,23 @@
 # Passwords
 
-Who steals a list of passwords tries billions of guesses. With Argon2id each of them costs memory and time.
+Store passwords with Argon2id, which makes each guess cost an attacker memory and time. The `password` is a [`Secret`](secret.md), so no text or log shows it.
 
-- `password` is a [`Secret`](secret.md), so no text or log shows it.
-- `argon2.stored(&password, &sys.random)` gives the line to keep, `$argon2id$v=19$m=65536,t=3,p=4$..`, with a random salt in it. Other programs read it too.
-- `argon2.matches(&line, &password)` is `Ok(True)` when the line was made from this password. The error is an `argon2.Refusal`: `Unreadable` for what is no such line, and `TooCostly` for one that asks for more than 1 GiB, 16 passes or 64 lanes. Another `most = argon2.Cost(..)` allows more, or less.
-- `key: keys.Key(32) = argon2.of(&password, &salt)` makes a key, to encrypt a file with a password. `salt` has at least 8 bytes, better 16 random ones, and is kept beside the file. A `secret` that is kept elsewhere and `associated` bytes can go in as well.
+| Function | Returns |
+|---|---|
+| `argon2.stored(&password, &sys.random)` | the line to keep, `$argon2id$v=19$m=65536,t=3,p=4$..`, with a random salt. Other programs read it too |
+| `argon2.matches(&line, &password)` | `Ok(True)` when the line was made from this password |
+| `argon2.of(&password, &salt)` | a key, such as `keys.Key(32)`, to encrypt a file with a password |
 
-All take an `argon2.Cost(memory = 0x1_0000, passes = 3, lanes = 4)`, `memory` in KiB. The default is what RFC 9106 asks for where memory is short: 64 MiB, and on a laptop of 2020 about a tenth of a second or two. More memory is better than more passes. Whoever changes it can still read old lines, since each says what it cost.
+- `matches` returns an `argon2.Refusal`: `Unreadable` for what is no such line, `TooCostly` for one that asks for more than 1 GiB, 16 passes or 64 lanes. `most = argon2.Cost(..)` allows more or less.
+- The `salt` of `of` has at least 8 bytes, better 16 random ones, and is kept beside the file. You can also add a `secret` kept elsewhere and `associated` bytes.
 
-- `matches` takes as much memory and time as the line says, up to `most`. For lines that come from strangers set it to what you can spare.
-- A server that checks many passwords at once needs the memory for each of them.
-- All but the first half of the first pass reads places that depend on the password, as the standard has it. Someone who watches the caches of the same computer learns something of the password, but not from a distance.
+## Cost
+
+All take an `argon2.Cost(memory = 0x1_0000, passes = 3, lanes = 4)`, `memory` in KiB. The default is what RFC 9106 asks for where memory is short: 64 MiB, about one or two tenths of a second on a 2020 laptop. More memory is better than more passes. Old lines still work after you change it, since each records its cost.
+
+- `matches` uses as much memory and time as the line says, up to `most`. **For lines from strangers set it to what you can spare.**
+- A server that checks many passwords at once needs this memory for each.
+- All but the first half of the first pass reads memory at places that depend on the password, as the standard says. Someone watching the caches of the same machine learns something about it, but not from a distance.
 
 ## std.crypto.argon2
 

@@ -1,161 +1,48 @@
 # Changelog
 
 ## 0.1.0-alpha.1, not released yet
-The first version.
+The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
 
-- `std.encoding.record` and `std.encoding.problem` are public: [a format of your own](docs/library/formats/custom.md) honours the marks of JSON and has its errors. `str.from_slice`, `hmac.Digest.of` for a hash of your own, `std.encoding.base32`, `std.crypto.sha1`, and `sign_pkcs1` of `rsa`.
-- A method of a variant that is named by its type, `Shape.Dot.area()`, was refused.
-- `snacc lsp` and `check --watch` keep the program that was right last in memory and check only the bodies that changed: about 12 ms instead of 0.13 to 0.5 s in the compiler itself. Not on Windows.
-- `sys.process.fork()` gives a copy of the program with its memory, and a `Stream` says with `ready(within)` whether something came: [programs](docs/library/system/process.md#copies).
-- An interface that names a function twice is refused. It ended the compiler.
-- Chains like `filter(..).map(..).count(..)` are one loop without the lists in between, when nothing shows the difference: [lists](docs/library/collections/lists.md#chains).
-- `use std.cli.settings` reads a TOML file under the environment and the command line: [cli](docs/library/terminal/settings.md).
-- `std.terminal.progress` draws bars and spinners, and `std.terminal.ask` asks yes or no, one of several, a text or a password: [terminal](docs/library/terminal/terminal.md).
-- `Program.terminal` starts a program on a terminal of its own, on Linux and macOS. `tasks.Semaphore` bounds how many are at work at once, `http.Rate` has `wait`, and `http.sniff` guesses a media type from the first bytes.
-- `cli.Alias` takes several names, for options, letters and values too, hidden and deprecated ones apart, and `args` reads the aliases of a tool's users, also out of its settings file: [cli](docs/library/terminal/cli.md#aliases).
-- A `swizzle` of places that are known takes a few shifts where the CPU has no instruction for it, and a rotation of lanes by whole bytes (`x.shl(8).or(x.shr(24))`) is one instruction where it has. ChaCha20 is about 5% faster and BLAKE3 up to 5%.
-- GHASH turns its blocks by one `swizzle`, and takes a quarter less time.
-- `bits()` of lanes gives lanes of another width too, of the same size in all: `Simd(u64, 2)` as `Simd(u8, 16)`.
-- Lanes in a loop are no longer stored in the frame where nobody reads them, small numbers written out in an array are stored in words, and lane operations are written out however large the function is.
-- `for` over a list or an array no longer counts each `str` up and down, and neither do the names that a pattern takes from a name that stays as it is, such as a loop item. A `str` is counted where it is kept.
-- `words` and short pieces of a string are faster, and a piece that is all of its string takes no memory.
-- Lists above 1 MiB that come and go cost no page faults anew: their memory stays for the next one, at most 32 MiB and a quarter of what such lists hold. `bench/closures.sn` takes less than half the time on x86_64.
-- On x86_64 how fast a short loop runs no longer depends on where the program happens to put it, which made a third of it. The setting `align` of `package.Build` turns that off.
-- `repeat` of a short string is twice as fast on x86_64, and sorting records faster. `snacc run bench` times the programs against Rust too.
-- `std`: lane masks (`any`, `first`, `last`, `bits`), the bit functions of `std.numbers` and `std.encoding.binary` are two to four times as fast. New are `numbers.div_ceil` and `numbers.round_up`.
-- A WebSocket server panicked on a huge length, and QUIC let answers pile up without end. Both close the connection now. No text shows the bytes of a secret.
-- Every program with `cli.args` completes in Bash, Zsh, fish and Nushell with `COMPLETE=SHELL`. `std.cli` also has `Delimiter`, `Requires`, `cli.Size`, and help that fits a narrow terminal: [cli](docs/library/terminal/cli.md). `snacc test` names the files that no `use` leads to. A line of an error that is wider than the terminal is cut around its marks.
-- TLS takes RSA keys of `rsassaPss` with their limits, ignores the old version field of a hello and ECH when it has no keys for it, and a refusal by an alert is read with its name.
-- `==`, `hash`, `<` and `str` of a type that others see need `pub`: [modules](docs/language/modules.md).
-- `pub(..)` refuses a name that is no module.
-- A type without a value, and an arm of `T is` that is never taken, are refused.
-- `Ok(x) := r else => r` gives back `r` as it was. It gave memory that was freed when `r` holds a list.
-- `ansi.Color` has `Gray`, and `std.html` has `escape(text)`. `nibble` has `tostream`.
-- `push_slice!` adds a part of a string to bytes without slicing it.
-- An option of `std.cli` can take several words: a field that is a tuple, `List((str, str))` for `--define NAME VALUE`.
-- `std.encoding.json.stream` reads documents that stand one after the other, from a stream or a string: [json](docs/library/formats/json.md).
-- `check` says where a copy of what a pattern lends is needless, since `{ v } is` takes the value apart (`cost.copy`).
-- `Out := (int) -> int` names the type of a function, and `Keep(T) := (T) -> bool` one with type parameters.
-- An HTTP/2 body could stop for good while another task was writing, and a loop that got no thread never got one later.
-- `x is Some(n) else => ..` is refused with the definition to write instead.
-- `programs/nibble` reads, filters and prints JSON with most of the language of jq.
-- `regex.Regex` has `name(number)`, the name of a group.
-- `get` of a list of references gives an `Option` of one reference. It gave a reference to a reference, which no `or` could take.
-- A number behind a `&mut` is read where a `T` or a part of a tuple is wanted, a `!` method runs on what a call lends by `&mut`, `&[]` can be a parameter's default, a panic names a number that is known while compiling, a refusal inside a generic function names every caller up to the one that chose the types, and every type that can be written can be shown.
-- `snacc lsp` folds, selects by syntax, shows who calls a function and the parameter in front of a value, runs a test from a line above it, takes changes in parts, and says mistakes before the checks have run, which `check --errors` does alone. It answers ten times sooner for a small program, and completion deep in a file no longer takes seconds. Completion offers a file that may use `raw` the modules that are kept for those: [editors](docs/tools/editors.md).
+### Language
+- Values with one owner, `&` and `&mut` without lifetimes in signatures, and a borrow that ends where it is last needed: [references](docs/language/references.md).
+- `Option`, `Result` and `?`, and a panic for an overflow, a bad index and other mistakes: [errors](docs/language/errors.md).
+- Records, variants, and matches that have to cover every case, with ranges and `..` in patterns: [types](docs/language/types.md), [control](docs/language/control.md).
+- Generic functions and types with bounds, also over numbers, with sums such as `Array(int, w * h)`: [generics](docs/language/generics.md).
+- `@` runs ordinary code while compiling, and reflection goes through the fields of a type: [compile](docs/language/compile.md), [reflection](docs/language/reflection.md).
+- Only `main` gets the outside world, and passes parts of it on: [system](docs/language/system.md).
+- Definitions are private to their file. `pub` shows them, and `pub(parser)` shows them to one module: [modules](docs/language/modules.md).
+- `Simd(T, n)` for many numbers at once, and functions that are compiled for each level of the CPU: [lanes](docs/language/lanes.md).
 
-- Writing into the items of a list no longer loads the list and checks the index anew each time, and a function that mostly returns early saves no registers on that way.
-- A plain build ignored `@Inline` and `@PerLevel` marks of the library in the functions that the compiler holds ready, such as those of strings.
-- A function gives back up to six words in registers, so most `Result`s no longer go through memory, and `any`, `all`, `bits`, `first` and `last` of a mask are faster.
-- A `for` over `split`, `lines`, `words` or `chars` makes no list, and `@Steps` gives any method the same: [control](docs/language/control.md#for-and-while-repeat).
-- Patterns take ranges, `0..10` and `'a'..='z'`, and `..` for the parts that do not matter: `Point(y = b, ..)`. `..=` works in `for` as well: [control](docs/language/control.md).
-- `--guard` for `run`, `build` and `test` finds memory that `raw` or C uses wrongly, and says where it was allocated and freed: [raw](docs/language/raw.md#--guard).
-- One executable of about 6 MB with the compiler, the library, the formatter, the test runner, the package commands and the language server in it. It compiles itself from its own sources.
-- Runs on and writes programs for `x86_64-linux` and `aarch64-linux`. CI runs the suite on real machines for `x86_64-windows`, `aarch64-macos` and, with Rosetta, `x86_64-macos`.
-- A choice between two values is taken without a jump (`cmov`, `csel`), and showing a number in a string no longer keeps its variable in memory: loops of either kind run up to 4 times as fast.
-- A function with a name, or kept in a name, that is given to `map`, `count` and their kin is written out there like one written at the call, and `count` no longer jumps on what it is told.
-- `if c { n += 1 }` is a sum without a jump, `swap!` and short arithmetic in loops are written out, and a comparison of floats is followed by its jump at once.
-- Short functions that call themselves are written out in themselves once, and answers that need no frame leave before there is one: recursion takes about two thirds of the time.
-- A loop over a list behind a reference, also a `&mut` one, checks it once and not in every round, and a loop over items side by side takes 16 bytes a round where it maps them, sums them, counts, or finds the least or the most.
-- `sort!` of integers goes by their bytes, about ten times as fast on random ones, and memory that one size of piece gave back serves another.
-- A thread that waits gives an empty span of wide pieces back: 66 KB instead of 131 for one that had used one.
-- A copy of more than 16 words onto a place that overlaps it lost a word, on ARM and with `--level v3`.
-- `parallel.extend` panics on a count below 0, which overwrote memory. A program out of memory no longer hangs when a thread had a lock of the allocator, and `--guard` watches a large piece that grew.
-- `std`: `sort!` of floats goes by their bytes too, eleven times as fast; reading numbers and records of JSON, `replace` of one byte, `find` of one byte, `count_chars`, `Set.extend!`, `Map.new`, CSV rows, `split` at one byte, `lines`, `join`, `has` of integers, looking up in maps, `==` of strings and printing integers, JSON and CSV and reading floats are faster. New are `text.lanes(at)`, `swap_remove!` of a list, and `symmetric_difference` and `is_disjoint` of a set. `bench/std` measures these, beside the same work in C++ and in Rust.
-- `std`: `sort!` of floats goes by their bytes too, eleven times as fast; reading numbers and records of JSON, `replace` of one byte, `find` of one byte, `count_chars`, `Set.extend!`, `Map.new`, CSV rows, `split` at one byte, `lines` and `has` of integers are faster. New are `text.lanes(at)`, `swap_remove!` of a list, and `symmetric_difference` and `is_disjoint` of a set. `bench/std` measures these, beside the same work in C++.
-- What is done daily is one word of `snacc`, the rest stands in `package`, `profile`, `query`, `debug` and `util`: [commands](docs/tools/commands.md).
-- `snacc repl` runs one expression after the other, on `std.terminal.line`, an editor for prompts.
-- Sums stand in types, `Array(int, w * h)`, and constants of a file that are worked out, `size := 4 * 1024`: [generics](docs/language/generics.md#sums).
-- Small fields share words: three `u8` take 4 bytes, and a variant without parts one.
-- The language is in [spec](docs/language/README.md), and the [tour](docs/tour.md) is the short way in.
-- `std.quic` is QUIC version 1 with a client and a server, and `sys.net` has UDP and Unix sockets beside TCP: [QUIC](docs/library/network/quic.md), [sockets](docs/library/network/sockets.md).
-- `sys.tasks.queue` hands items from some tasks to others: [concurrency](docs/library/concurrency/tasks.md#tasksqueue).
-- Three programs written in snacc stand in `programs/`: `forage` searches as ripgrep does, `pantry` serves a directory over HTTP, `cheeks` shows what fills a disk.
-- `snacc doc --html` gives `std`, `std.crypto` and other directories of modules a page, finds a code by its code in the address, and says every link of a guide that leads nowhere at once.
-- `std.http` serves a directory with ranges, `etag` and packing, has events, logins, CORS, rate limits and a log line, and its client retries, keeps cookies, saves to files and goes through a proxy: [site](docs/library/network/site.md). `compress.Encoder` packs what comes in pieces, and a listener has `close`.
-- JSON, hex, Base64 and binary stand together in `std.encoding`. `std.encoding.binary` reads and writes integers in bytes, in either order; `get` gives `None` for what is cut off.
-- `std.compress` for gzip, zlib, deflate and Zstandard, with dictionaries and `compress.Packer` for many small texts, and `std.hash` with CRC-32, CRC-32C, CRC-64, Adler-32, XXH64 and XXH3: [encoding](docs/library/README.md).
-- Reading hex and Base64 is 7 to 30 times as fast and writing them 2 to 8 times, Adler-32 2 to 4 times, AES-GCM takes half the time and ChaCha20-Poly1305 a third less, BLAKE3 of 16 KiB a third of the time, signing with P-256 a quarter less, and a short CRC-32 no longer asks the CPU each time.
-- SHA-256 uses the instructions of the CPU where it has them, on x86_64 and aarch64, and is about 10 times as fast there. HMAC, HKDF and TLS go with it.
-- `std.encoding.toml` reads and writes TOML 1.0 as JSON is, and `std.encoding.csv` reads rows and records from any reader: [TOML](docs/library/formats/toml.md), [CSV](docs/library/formats/csv.md).
-- `snacc test --coverage` says which lines and arms the tests ran, and `--lcov FILE` writes that for tools: [tests](docs/tools/testing.md#coverage). `snacc profile cpu --flame FILE` draws a [flame graph](docs/tools/commands.md#flame-graphs).
-- `--set debug.variables=1` with `build --debug` lets `gdb` and `lldb` show [parameters and locals](docs/tools/commands.md#variables) by name.
-- `gdb` and `perf` show the functions that are written out where they are called, as frames of their own. `profile cpu` marks them `(inlined)`, and `--stack` keeps more of deep recursions.
-- A panic inside `testing.counterexample` says for which value.
-- `gdb` shows where the way back of a thread ends, and no longer a corrupt stack.
-- `snacc profile cpu --timeline FILE` writes what each thread did when, for [ui.perfetto.dev](docs/tools/commands.md#timeline).
-- `snacc bench PATH` measures and says what really changed since the last run: [measuring](docs/tools/bench.md).
-- `profile size` and the symbols call a constant by its name, not by the place of its value.
-- `snacc profile memory PATH` shows which calls hold the memory [when a program holds the most](docs/tools/commands.md#memory).
-- `std.uuid` has versions 4 and 7, and `std.version` semantic versions and requirements like `>=1.2, <2`.
-- `std.heap`, `std.deque`, `std.btree` (a map and a set in order), `std.bitset` and `std.lru`: [collections](docs/library/README.md). `std.stats` has mean, spread, quantiles, correlation and line fits: [statistics](docs/library/numbers/stats.md).
-- `date.plus(years, months, days)` steps through the calendar, and `days_until` counts the days between two dates.
-- `tar.Reader`, `tar.Writer`, `zip.Reader` and `zip.Writer` go member by member, so an archive and each member can be larger than memory: [archives](docs/library/formats/archive.md#member-by-member).
-- `use std.fs.lock` locks files, shared or exclusive: [system](docs/library/system/fs.md).
-- `std.big` has integers, exact decimals and fractions of any size. `std.archive.tar` and `std.archive.zip` read and write archives, `std.net.ip` addresses and CIDR networks, and `std.encoding.dotenv` `.env` files.
-- `std.paths.glob` and `std.paths.ignore` match globs and `.gitignore` rules in linear time: [globs](docs/library/system/glob.md). They take the place of `paths.matches`.
-- `use std.(fs, maps.Map)` takes several modules, `old := use other.reader` gives one another name, and a type can be used alone: [modules](docs/language/modules.md).
-- `sys.signals` waits for signals: [process](docs/library/system/process.md).
-- A program that is started, but for `run` without `stdin`, leads a process group that ends with it. `poll!` ends one that ran out of time, and `foreground` keeps one at the terminal.
-- `fs.Stat` has `allocated`, `links` and `id`, and `lstat` looks at a link itself. `ansi.sanitize(text, one_line = True)` is for names of files, and `layout.pad` for columns with letters that take two cells.
-- `json.print` of many small values takes about a seventh of the time.
-- A part of a tuple takes the value behind a reference, as a name and an item of a list do: `xs.map((x) { (x, 1) })`.
-- `Dir.symlink(to, link)` takes the target first. A `/` at the end of a path names a directory, and `io.TooManyOpen` is a kind of its own.
-- `@Inline(Always)` and `@Inline(Never)` in front of a function: [functions](docs/language/functions.md#written-out-or-called).
-- `@PerLevel` in front of a function compiles it for each level of the CPU, and the best one runs: [lanes](docs/language/lanes.md#for-each-level). `swizzle` of lanes, a search of `std.regex` for many words, BLAKE3 and ChaCha20 use it, so they need no `--level v3` to be fast.
-- `std.secret.Secret(T)` holds a password, a token or a number that no text shows, no condition takes and nobody finds in memory later. `reveal()` is the only way out, of keys as well: [secret](docs/library/crypto/secret.md).
-- `std.crypto`: SHA-2, SHA-3, SHAKE, BLAKE2b, BLAKE3, HMAC, HKDF, Argon2id, ChaCha20-Poly1305, XChaCha20-Poly1305, AES-GCM, AES-GCM-SIV, X25519, Ed25519, ECDH and ECDSA on P-256, P-384, P-521 and secp256k1, BIP 340, ristretto255, ML-KEM, X-Wing, ML-DSA and SLH-DSA: [hashes](docs/library/crypto/hashes.md) and [crypto](docs/library/crypto/README.md). `std.crypto.tls` is TLS 1.3 for clients and servers: [tls](docs/library/network/tls.md). Nobody outside has audited any of it.
-- `std.date.zones` reads the time zones of the system: local time of a moment and back, with what is skipped or shown twice said, the zone of the system, and times with their distance from UTC: [time](docs/library/time/zones.md).
-- `print` ends the line itself. `print(text, end = "")` does not.
-- Every error, panic and check has a code that goes from the subject to the problem, as in `call.argument.missing`, and `snacc explain CODE` shows a program that gives it: [refusals](docs/language/refusals.md).
-- What the commands print is one design: errors as a frame with the source in color and places that can be clicked, tables as wide as the terminal, sizes and times with three digits, one line for what was done, and `-q` for results and problems only. `std.layout` has the tables for every program: [terminal](docs/library/terminal/terminal.md).
-- A function that a file adds to a type counts for interfaces, and the items of a list can differ where an `any` is wanted: [interfaces](docs/language/interfaces.md).
-- `snacc build --debug` writes what `gdb`, `lldb` and `perf` need to show lines, names and the way back to `main`, and `snacc debug assembly` shows machine code beside its source: [commands](docs/tools/commands.md).
-- `snacc profile size --why NAME` says who needs a function and what would go with it.
-- `snacc doc --html DIR` writes the documentation of the library or a package as a website, and `--guide FILE` adds your own pages of Markdown.
-- `std.html` makes pages out of values, and refuses what a browser would read as another page: [html](docs/library/text/html.md).
-- `std.markdown` reads CommonMark 0.31.2 with the tables and strikethrough of GitHub: [markdown](docs/library/text/markdown.md).
-- `std.regex` has regular expressions with the syntax of RE2 and of the Rust crate `regex`, in linear time, and works out those of the source while building: [regex](docs/library/text/regex.md). `std.unicode` has the categories, scripts and case folding.
-- `std.http` has a client with a pool, redirects and one timeout for a head, and a server with limits for all that a stranger can send: [http](docs/library/network/http.md).
-- `http.Server` tells `served` of each answer, for a log, and ends well once its door gives nobody any more. A request has `peer()`, and `http.print_date` and `http.parse_date` are for the dates of headers: [http](docs/library/network/http.md).
-- What moves out of a match on a name is told to match in a block, `{ name } is`, and a type of a module in the place of a variant with its name to leave out the module. `suspect.once` passes over a loop such as `tasks.over`, where leaving stops the others.
-- A body with a length sends so many bytes of its reader, so a file that grows meanwhile no longer breaks the connection.
-- `std.http` speaks HTTP/2 with whoever agrees on it, and has routes, forms, multipart, cookies and WebSocket: [web](docs/library/network/web.md).
-- `std.crypto.noise` has the patterns NK, XX and IK of the Noise protocol: [noise](docs/library/crypto/noise.md).
-- `std.bench` measures functions and compares with an earlier run: [bench](docs/tools/bench.md).
-- `testing.counterexample` tries a function with values by chance and gives the simplest one for which it fails: [tests](docs/tools/testing.md).
-- A package is a directory with a `package.sn`. `snacc package` adds, updates and fetches them into the package cache: [packages](docs/tools/packages.md).
-- `snacc util info` and `snacc package update --check`.
-- `snacc eval '6 * 7'` prints the value of an expression.
-- `snacc test` repeats tests, lists them, shows the slowest and writes JSON or a JUnit report.
-- `--watch` runs `run`, `check` or `test` again when a file changes, and `fs.Dir.watch` waits for one in a program: [commands](docs/tools/commands.md).
-- A match that is not complete names the arms that are missing, and `check --fix` writes them. A name that is only spelled almost so is offered and never written: `guess` in the JSON of a refusal.
-- `snacc check` finds much more than errors: checks in seven layers, each with a level that `package.sn` chooses, and most with a fix: [checks](docs/tools/checks.md).
-- `std.log` writes log lines with fields, `std.urls` takes URLs apart, and `std.terminal` reads keys and draws on the whole screen.
-- `std.c` calls functions of C libraries, with callbacks and records by value: [C](docs/library/system/c.md).
-- `@c.Variadic` declares a function of C that takes any number of values, such as `printf`: [C](docs/library/system/c.md#any-number-of-values).
-- `snacc util bindings` writes the declarations for a C header: [C](docs/tools/bindings.md).
-- A shift of lanes by a known number is one instruction.
-- `snacc format` keeps lines at 100 characters, or what `package.sn` says: [format](docs/tools/format.md).
-- Editors get errors, completion, renames and hovers from `snacc lsp`: [editors](docs/tools/editors.md).
-- The license is the Boost Software License 1.0, which asks nothing of compiled programs. Some modules of `std` come from others and keep their terms: THIRD-PARTY.
+### Commands
+- One executable with the compiler, the library and all tools. It compiles itself from its own sources.
+- `run`, `build`, `test`, `check`, `format`, `repl`, `eval`, `explain` and `doc`, and `--watch` for some of them: [commands](docs/tools/commands.md).
+- `package` creates packages, and adds and updates those of others by address and hash: [packages](docs/tools/packages.md).
+- `check` finds more than errors, in seven layers with a level each, takes checks of your own, and writes most fixes with `--fix`: [checks](docs/tools/checks.md).
+- `test` has coverage, filters, repeats, and reports as JSON and JUnit: [testing](docs/tools/testing.md).
+- `profile` shows time, memory and size, with flame graphs and a timeline. `bench` compares with the last run: [bench](docs/tools/bench.md).
+- `build --debug` for `gdb`, `lldb` and `perf`, and `--guard`, which finds memory that `raw` or C uses wrongly: [raw](docs/language/raw.md#--guard).
+- `lsp` gives editors errors, completion, renames, hovers and fixes. After a change it checks only the bodies that changed, except on Windows: [editors](docs/tools/editors.md).
+- `util bindings` writes the declarations of a C header: [bindings](docs/tools/bindings.md).
+- `doc --html` makes a website of a package or the library, with a search.
 
-- `snacc check --fix` writes only what the line already means: never a `return`, a `panic`, a lossy conversion or a discarded result. An unused value that does nothing is removed whole.
-- `std.cli` has `cli.Positive` and `cli.Duration`, and `snacc test --timeout` takes a time such as `500ms`: [cli](docs/library/terminal/cli.md).
-- `snacc check` asks a `main.sn` for its `main`, and a project without `package.sn` has no packages rather than a missing file.
+### Library
+[The library](docs/library/README.md) lists every module. In short:
 
-Known gaps:
-- A `.0` version: programs that work today may need changes for the next one. Pin the version you use.
-- Building and checking for another target takes about as long as for the host where the compiler runs on Linux. A constant that is a NaN has the same bits whoever worked it out.
-- `sys.stdin.is_piped()` says whether somebody gives a program something there, and `Captures.expand("$2 $1")` of `std.regex` what a replacement gives for one match: [system](docs/language/system.md), [regex](docs/library/text/regex.md).
-- A search of `std.regex` for a word in any case, for one of up to four words, or for a sign with a digit behind it, is about ten times as fast on x86-64 without `--level`.
-- `\b{start-half}` and `\b{end-half}` do not match beside a byte that is part of no character, as in Rust, `[a&&b]` is allowed with `linewise`, and `@cli.Short('0')` works.
-- `std.bytes` searches a `List(u8)` in place, `std.encoding.utf16` reads and writes UTF-16, and `push_rune!` adds a character to bytes: [std](docs/library/text/bytes.md), [encoding](docs/library/formats/utf16.md).
-- `Dir.read_into` and `File.read_into` fill a list that is there. `fs.Entry` has a `kind` in the place of `is_link`, `fs.Stat` has `accessed` and `created`, and an `fs.Reader` can `canonicalize`: [files](docs/library/system/fs.md).
-- `json.print` writes no spaces without an indent, and `@json.Omitted` leaves out what is `None`: [json](docs/library/formats/json.md).
-- `@cli.LastOf(word)` lets the last option count, and `@cli.Dashed` takes a value that begins with `-`: [cli](docs/library/terminal/cli.md).
-- `sys.tasks.pool` shares work that leads to more work: [concurrency](docs/library/concurrency/tasks.md#taskspool).
-- `Searcher.find_all!`, `List.generate`, `ansi.Style` with `Colors.begin` for bytes, and `caseless` and `braces` for [globs](docs/library/system/glob.md).
-- A package brings checks of its own, `@check.Rule`, which `snacc check` runs while compiling: [checks](docs/tools/checks.md#checks-of-your-own).
-- `suspect.covered` and `suspect.shrink` are new, and `--fix` carries a `!` that was added or removed to the calls.
-- In a package without a `main.sn`, `snacc check` takes all of its files.
+- **Text**: strings, Unicode, regular expressions in linear time, HTML, Markdown.
+- **Data**: JSON, TOML, CSV, `.env`, binary, hex, Base32, Base64 and UTF-16, and what a format of your own needs. Gzip, zlib, deflate and Zstandard, tar and zip, checksums, UUIDs, versions.
+- **Collections**: maps and sets that keep their order, ordered maps, heaps, queues, bit sets, LRU caches, sorting.
+- **Numbers**: floats with the same bits everywhere, integers and decimals of any size, statistics.
+- **Files and processes**: directories that nothing leads out of, atomic writes, locks, watching, globs, other programs, copies of the running one, signals.
+- **Terminal**: command lines read into a type, with completion for shells, prompts, progress bars, tables, colors, logs.
+- **Concurrency**: `std.parallel` for all cores, `sys.tasks` for work that waits, with queues, pools and shared values.
+- **Network**: TCP, UDP and Unix sockets, HTTP/1.1 and HTTP/2 with routes, forms, cookies and WebSocket, TLS 1.3, QUIC.
+- **Cryptography**: SHA-2, SHA-3, BLAKE2b, BLAKE3, HMAC, HKDF, Argon2id, ChaCha20-Poly1305, AES-GCM and AES-GCM-SIV, X25519, Ed25519, their relatives on the curves of NIST, 448 and secp256k1, RSA, ML-KEM, X-Wing, ML-DSA, SLH-DSA, HPKE, Noise. Nobody outside of the project has audited it.
+- **C**: functions, callbacks and records of C libraries: [C](docs/library/system/c.md).
+
+### Systems
+- The compiler runs on Linux, Windows and macOS, on x86-64, and on 64-bit ARM for Linux and macOS. It makes programs for all of them from any of them.
+- Editor files for VS Code, Neovim, Helix, Zed and what reads TextMate or Chroma grammars.
+- `programs/` has a search tool, a file server, a viewer for what fills a disk, and most of `jq`.
+
+### Known gaps
+- An Intel Mac was never tried. The suite for it runs with Rosetta.

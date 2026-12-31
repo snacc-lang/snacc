@@ -1,6 +1,6 @@
 # std.deque
 
-`deque.Deque(T)` is a queue with two ends. `push!` and `pop!` work at the back as on a list.
+`deque.Deque(T)` is a double-ended queue, for when you add or take items at both ends. `push!` and `pop!` work at the back, as on a list.
 
 | Function | Gives |
 |---|---|
@@ -8,8 +8,8 @@
 | `push!(item)`, `push_front!(item)` | nothing |
 | `pop!()`, `pop_front!()` | `Option(T)`, taken from the back, or the front |
 | `get(at)`, `first()`, `last()` | `Option(&T)`, counted from the front |
-| `at!(at)` | `&mut T`, a place that is there |
-| `items()`, `list()` | the items from front to back, borrowed one by one, or copied into a list |
+| `at!(at)` | `&mut T` of an existing position |
+| `items()`, `list()` | the items front to back, borrowed one by one, or copied into a list |
 | `clear!()` | nothing |
 
 ## Example

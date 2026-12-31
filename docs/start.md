@@ -1,25 +1,27 @@
 # Start
 
+From nothing to a program that runs, and what to do when it doesn't. It takes about five minutes.
+
 ## Install
-snacc runs on Linux on x86-64 and 64-bit ARM, and makes programs for Linux, Windows and macOS. It is one file.
+You need Linux on x86-64 or 64-bit ARM, `sh` and `gzip`:
 
 ```sh
 git clone https://github.com/snacc-lang/snacc
-cd snacc && ./build     # makes bin/snacc
-cp bin/snacc ~/.local/bin/
+cd snacc && ./build
+cp bin/snacc ~/.local/bin/     # or anywhere on your PATH
 ```
 
-`./build` needs `sh` and `gzip`. It starts from a small compiler in `seed/` and compiles itself. From the first release on there is also a script that fetches a build: see the README.
+`./build` starts from a small compiler in `seed/` and lets it compile the current one ([how](contributing/building.md)). The result is one file with everything in it. Downloads for Linux, Windows and macOS come with the first release.
 
 ## First program
 ```sh
-snacc package new hello    # hello/main.sn and a .gitignore
+snacc package new hello    # makes hello/main.sn
 snacc run hello    # hello world
 snacc test hello   # 1 passed
 snacc build hello  # the executable hello/hello, about 15 kB
 ```
 
-`new` writes this:
+This is what `new` writes:
 
 ```test
 greeting := (name: str) -> str { "hello {name}" }
@@ -33,23 +35,25 @@ test "a greeting has the name in it" {
 }
 ```
 
-A program starts at `main`. `sys` is its access to the outside: output, files, network, clock. A function that is not given `sys`, or a part of it, cannot reach any of them.
+A program starts at `main`. `sys` is its access to the outside: output, files, network, clock. A function that doesn't get `sys`, or a part of it, can't reach any of them.
 
 A single file works too: `snacc run notes.sn`.
 
 ## When the compiler says no
-A refusal has the place, what is wrong, a code in brackets, why, and often the line as it can be written:
+It tells you where, what is wrong and why, and often what to write instead. Here a sum was meant to grow, but names stay as they are unless you say `mut`:
 
 ```refused
-main.sn:1:43: cannot change immutable `x` [change.name.immutable]
-  1 | f := () { mut xs := [1, 2], for x in xs { x = 2 }, _ = xs } // here
-    |                                           ^
-    |                                      ^^ loop items are read-only unless you loop over `&mut`
-  try: loop over `&mut`
-    1 | f := () { mut xs := [1, 2], for x in &mut xs { x = 2 }, _ = xs } // here
+main.sn:3:30: cannot change immutable `total` [change.name.immutable]
+  3 |     for price in [3, 4, 5] { total += price }
+    |                              ^^^^^
+  declared here
+    2 |     total := 0
+      |     ^^^^^
+  try: use `mut`
+    2 |     mut total := 0
 ```
 
-Read it from the top: `main.sn:1:43` is line 1, column 43. The marks under the line are the causes, one for each step back to what you wrote. `snacc explain change.name.immutable` shows a short program that gives the same refusal, and `snacc explain` lists all codes: [refusals](language/refusals.md).
+`main.sn:3:30` is line 3, column 30. The marks below the line point at the causes. The word in brackets is a code, and `snacc explain change.name.immutable` shows a short program with the same mistake. More about codes in [refusals](language/refusals.md).
 
 `snacc check .` reports errors and more without building. With an [editor](tools/editors.md) set up you see them while you type.
 
@@ -69,12 +73,8 @@ panic: index 3 out of bounds: length 3 [index.item.bounds]
   p.sn:4:26 in main
 ```
 
-Innermost first: line and column, then the function. Nothing carries on with a wrong value, and there are no exceptions to catch. What can fail for a normal reason gives a `Result` or an `Option` instead: [errors](language/errors.md).
+The first line is where it happened, and each line below called the one above. A panic is a mistake in the program, so you can't catch one. What can fail for a normal reason, like a missing file, gives you a `Result` or an `Option`: [errors](language/errors.md).
 
 ## Next
-| Page | For |
-|---|---|
-| [tour](tour.md) | the language in ten short examples |
-| [cookbook](guide/README.md) | files, command lines, JSON, HTTP, processes, tests, C |
-| [commands](tools/commands.md) | every command and option |
-| [spec](language/README.md) | the details |
+- The [tour](tour.md) is the language in ten short examples.
+- The [guide](guide/README.md) has the things that programs do all day: files, command lines, JSON, HTTP, tests.

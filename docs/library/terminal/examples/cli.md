@@ -1,5 +1,7 @@
 # std.cli
 
+Tested examples for [std.cli](../cli.md).
+
 ```test
 use std.ansi
 use std.cli

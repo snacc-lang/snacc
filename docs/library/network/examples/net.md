@@ -1,6 +1,6 @@
 # std.net
 
-A server and a client in one program:
+Tested programs for [std.net](../net.md) and [datagrams and Unix sockets](../sockets.md). First, a server and a client in one program:
 
 ```
 use std.io

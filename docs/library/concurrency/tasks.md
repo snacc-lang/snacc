@@ -1,17 +1,20 @@
 # std.tasks
 
+Runs many things at once that spend their time waiting, such as connections or downloads. For heavy computation, use [std.parallel](parallel.md). You get it as `sys.tasks`, part of `System`, because which task finishes first depends on the outside world.
+
+Complete programs are in [examples/tasks.md](examples/tasks.md).
+
 ## sys.tasks
-Work that waits for the world, many at once. It comes from `System`, since what is done first depends on the outside.
 
 | Function | Gives |
 |---|---|
-| `over(&items, count, (item) { .. })` | a loop over the results, each when it is there. The function gets a `&` of each item, `count` at once |
-| `from(source, count, (item) { .. })` | the same for anything with `next!`, like a `net.Listener`. The function gets the item itself, which holds no references |
-| `together(&items, (item) { .. })` | `Result` of such a loop, with one task for each item. None begins before all are there. For tasks that need each other |
-| `shared(value)` | a `Shared(T)`, for what several tasks change |
-| `queue(most)` | a `Queue(T)`, for what some tasks make and others take |
-| `pool(items)` | a `Pool(T)`, for work that leads to more work |
-| `stopped()` | `bool`, whether the loop around this task was left. For long work that never waits |
+| `over(&items, count, (item) { .. })` | a loop over the results, each as soon as it is ready. `count` items run at once, and the function gets a `&` of each |
+| `from(source, count, (item) { .. })` | the same for anything with `next!`, such as a `net.Listener`. The function gets the item by value, and it holds no references |
+| `together(&items, (item) { .. })` | a `Result` of such a loop, with one task per item. None starts before all exist, so tasks can depend on each other |
+| `shared(value)` | a [`Shared(T)`](#tasksshared), for data that several tasks change |
+| `queue(most)` | a [`Queue(T)`](#tasksqueue), for passing items from some tasks to others |
+| `pool(items)` | a [`Pool(T)`](#taskspool), for work that creates more work |
+| `stopped()` | `bool`, whether the loop around this task was left. Check it in long work that never waits |
 
 ```parts
 use std.io
@@ -28,23 +31,36 @@ serve := (all: &tasks.Tasks, door: net.Listener) -> Result((), io.Error) {
 }
 ```
 
-- The loop ends when all is done. **Leaving it early stops the rest and waits for it.**
-- In a task that is stopped, every wait gives the error `io.Stopped`, and so does each one after it: for a stream, a listener, a clock, a program, its pipes and stdin. A program that it ran is ended. Files, stdout and stderr are not cut off, since half of what is written would be worse.
-- A loop is stopped with the task that takes its results, and before the first one with the task that made it.
-- When as many results wait as there are tasks, no new item is taken until the loop takes one.
-- A panic in a task ends the program. Several tasks that write to one stream mix what they write.
-- `count` is a limit. When the system gives fewer threads, fewer items are worked on at once, and without any the loop does each item itself when its result is asked for. A thread that another loop leaves goes to one that lacks some. `together` needs all of its threads and gives an `io.Error` instead, which says why there was no more. Where memory is limited, the stacks of all threads take half of what that of `main` leaves. `count` below 1 panics.
+The loop ends when all tasks are done. **Leaving it early stops the other tasks and waits for them.**
+
+## Stopping
+
+- In a stopped task, every wait returns `io.Stopped`, this one and all later ones: on streams, listeners, clocks, programs, their pipes and stdin.
+- A program that the task ran is ended.
+- Files, stdout and stderr are not cut off, since a half-written output would be worse.
+- A loop is stopped together with the task that takes its results. Before the first result, it is stopped with the task that created it.
+
+## Limits and failures
+
+- When as many results are waiting as there are tasks, no new item starts until the loop takes one.
+- A panic in a task ends the program.
+- Tasks that write to the same stream interleave their output.
+- `count` is an upper limit, and below 1 it panics. If the system gives fewer threads, fewer items run at once. With none, the loop runs each item itself when you ask for its result. A thread freed by one loop goes to another that is short.
+- `together` needs all its threads, so it returns an `io.Error` that says why it couldn't get them.
+- Under a memory limit, thread stacks together use half of what `main`'s stack leaves.
 
 ## tasks.Shared
-A value that one task at a time can change. Tasks get a `&` of it, like of anything around them.
+A value that only one task at a time can change. Tasks capture a `&` of it, as of anything around them.
 
 | Method | Gives |
 |---|---|
-| `change((held) { .. })` | what the function gives, which gets a `&mut` of the value once nobody else has it |
-| `change_with(item, (held, item) { .. })` | the same, with something that moves in |
-| `when((held) { yes }, (held) { .. }, timeout = None)` | `Result(R, io.Error)`: waits until the first function says yes, then does what `change` does. The task that makes a change asks the first function, and wakes only those that can go on. The error is `io.TimedOut` or `io.Stopped` |
-| `when_with(item, (held) { yes }, (held, item) { .. }, timeout = None)` | the same, with something that moves in, and that is gone after an error |
+| `change((held) { .. })` | the function's result. It gets a `&mut` of the value once no other task holds it |
+| `change_with(item, (held, item) { .. })` | the same, moving `item` in |
+| `when((held) { yes }, (held) { .. }, timeout = None)` | `Result(R, io.Error)`: waits until the first function returns true, then works like `change`. The error is `io.TimedOut` or `io.Stopped` |
+| `when_with(item, (held) { yes }, (held, item) { .. }, timeout = None)` | the same, moving `item` in. After an error it is gone |
 | `get()` | a copy |
+
+The task that makes a change checks the conditions of the waiting `when` calls, and wakes only the tasks that can go on.
 
 ```parts
 use std.io
@@ -54,31 +70,31 @@ enter := (room: &tasks.Shared(int), most: int) -> Result((), io.Error) { room.wh
 leave := (room: &tasks.Shared(int)) { room.change((inside) { inside -= 1 }) }
 ```
 
-- Neither the value nor what a function gives may hold a reference.
-- A task that waits for its turn is not stopped: `change` is meant to be short.
-- Tasks that hold a value each and wait for that of the other panic, and the calls of all of them are shown. So does a change of a value inside of its own change.
-- Inside of a change there is no loop over tasks, no end of one and no `when` of another value: all panic, since others may need what is held.
-- Nobody notices when a `when` waits for something that never happens.
+- Neither the value nor a function's result may hold a reference.
+- A task waiting for its turn can't be stopped, so keep `change` short.
+- Tasks that each hold one value and wait for the other's panic, with the call stacks of all of them. So does changing a value inside its own change.
+- Inside a change, starting a loop over tasks, ending one, or calling `when` on another value panics, since other tasks may need what you hold.
+- Nothing detects a `when` whose condition never becomes true.
 
 ## tasks.Semaphore
-At most `most` tasks at once at a part of their work, also over several loops. `for` over `sys.tasks.over(items, n, ..)` bounds one loop by itself and needs none.
+Lets at most `most` tasks run a part of their work at once, even across several loops. For a single loop, the `count` of `over` already does that.
 
 | Method | Gives |
 |---|---|
 | `tasks.Semaphore.new(most)` | a `Semaphore`. `most` below 1 panics |
-| `acquire(timeout = None)` | `Result(Permit, io.Error)`: waits for a free one, which comes back when the `Permit` is dropped. The error is `io.TimedOut` or `io.Stopped` |
+| `acquire(timeout = None)` | `Result(Permit, io.Error)`: waits for a free permit, which is returned when the `Permit` is dropped. The error is `io.TimedOut` or `io.Stopped` |
 
-So many in each second, with a burst, is [`http.Rate`](../network/site.md): `rate.wait()` waits for its turn.
+For a rate per second with bursts, use [`http.Rate`](../network/site.md) and its `rate.wait()`.
 
 ## tasks.Queue
-Things on their way from some tasks to others, in the order in which they came. It holds `most` at most, so whoever makes them faster than they are taken has to wait. `most` below 1 panics.
+Passes items from producer tasks to consumer tasks, first in first out. It holds at most `most` items, so fast producers wait. `most` below 1 panics.
 
 | Method | Gives |
 |---|---|
-| `push(item, timeout = None)` | `Result((), io.Error)`; waits for room. The error is `io.Closed` after `close()`, `io.TimedOut` or `io.Stopped`, and `item` is gone then |
-| `pop(timeout = None)` | `Result(Option(T), io.Error)`; waits for the next one. `None` when it is closed and all are taken |
-| `close()` | nothing. No more are added, and those in it can still be taken |
-| `len()` | `int`, how many are in it now |
+| `push(item, timeout = None)` | `Result((), io.Error)`; waits for room. The error is `io.Closed` after `close()`, or `io.TimedOut` or `io.Stopped`, and `item` is gone |
+| `pop(timeout = None)` | `Result(Option(T), io.Error)`; waits for the next item. `None` when the queue is closed and empty |
+| `close()` | nothing. No more items can be added, and the ones inside can still be taken |
+| `len()` | `int`, the number of items inside |
 
 ```parts
 use std.io
@@ -91,20 +107,20 @@ work := (jobs: &tasks.Queue(str)) -> Result((), io.Error) {
 check := (_job: &str) -> Result((), io.Error) { Ok(()) }
 ```
 
-- With `timeout = Some(0)` nobody waits: a full queue is `io.TimedOut` at once.
-- An item holds no references.
-- Whoever waits for several queues has one instead, whose items say what they are.
-- Nobody notices when nobody closes it: whoever makes the last item does.
+- With `timeout = Some(0)` nothing waits: a full queue returns `io.TimedOut` at once.
+- Items hold no references.
+- You can't wait on several queues. Use one queue whose items say what they are.
+- Nothing detects a queue that is never closed, so the last producer has to close it.
 
 ## tasks.Pool
-Work that leads to more work, as the directories of a tree do. It is done when none is left and no task is busy with one that could add some, which nobody has to say.
+For work that creates more work, such as walking a directory tree. The pool knows it is done when nothing is left and no task is busy with an item that could add more, so you don't close it.
 
-Each task asks for `pool.worker()`, a hand of its own:
+Each task calls `pool.worker()` to get its own worker:
 
 | Method | Gives |
 |---|---|
-| `push!(item)` | nothing. Adds work, which is handed out with the next `next!` |
-| `next!()` | `Result(Option(T), io.Error)`; the next one, and says that the one before is done. Waits while others are busy. `None` when all is done. The error is `io.Stopped` |
+| `push!(item)` | nothing. Adds work, which is handed out from the next `next!` on |
+| `next!()` | `Result(Option(T), io.Error)`; the next item, and marks the previous one as done. Waits while others are busy. `None` when all is done. The error is `io.Stopped` |
 
 ```parts
 use std.io
@@ -126,12 +142,12 @@ halve := (pool: &tasks.Pool(int)) -> Result(int, io.Error) {
 }
 ```
 
-- A task goes on with the first that it added, and the others get the rest, the newest first. So a tree is walked down, and little waits at a time.
-- What a task did not take when its worker goes stays for the others.
+- A task continues with the first item that it added, and others take the rest, newest first. This walks a tree depth first and keeps the backlog small.
+- Items that a worker hasn't taken when it goes away stay for the others.
 
 ## In a test
-`testing.tasks(seed)` gives a `Schedule`: its `tasks` run one at a time, in an order that the seed picks, and its `clock` only moves when all of them wait. The same seed gives the same order each time, and a loop over seeds tries many.
+`testing.tasks(seed)` gives a `Schedule`. Its `tasks` run one at a time, in an order that the seed picks, and its `clock` only moves when all of them are waiting. The same seed gives the same order, so loop over seeds to try many orders.
 
-- Another task can go on where one starts, ends, waits, sleeps by this clock or changes a shared value, and nowhere else.
-- When every task waits and none can end that, it panics and shows the calls of all of them.
-- What waits for the system, like a socket or `sys.clock`, holds up the others.
+- Tasks switch only where one starts, ends, waits, sleeps on this clock or changes a shared value.
+- If all tasks are waiting and none can ever wake, it panics with the call stacks of all of them.
+- A task waiting on the system, such as a socket or `sys.clock`, holds up all the others.

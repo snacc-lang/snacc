@@ -1,6 +1,6 @@
 # Cookbook
 
-Twenty things that programs have to do, each as short as it goes. New to snacc? Read [start](../start.md) and the [tour](../tour.md) first. Every example is run or checked by the test suite.
+Twenty common tasks, each as short as it goes. New to snacc? Read [start](../start.md) and the [tour](../tour.md) first. Every example is run or checked by the test suite.
 
 | Page | Tasks |
 |---|---|
@@ -11,4 +11,4 @@ Twenty things that programs have to do, each as short as it goes. New to snacc? 
 | [network](network.md) | an HTTP request, a web server |
 | [projects](projects.md) | files and packages, tests without the real world, calling C |
 
-`snacc doc NAME` shows what a module or function has, as in `snacc doc strings`. All names that are there without `use` are in [library](../library/core.md), the modules in [std](../library/README.md), and longer examples in [examples](../library/README.md).
+`snacc doc NAME` shows what a module or function has, as in `snacc doc strings`. Names you can use without `use` are in [core](../library/core.md), and the modules, with longer examples, in the [standard library](../library/README.md).

@@ -1,6 +1,6 @@
 # std.fs
 
-A function that asks for a `&fs.Reader` or a `&fs.Writer` takes the files of `std.testing` too.
+Tested programs for [std.fs](../fs.md). The first runs on the files of `std.testing`.
 
 ```test
 use std.fs

@@ -1,14 +1,43 @@
 # std.cli.settings
 
-`cli.args(&sys, settings = settings.load(&sys, "server.toml"))`, with `use std.cli.settings`, fills what neither the command line nor the environment gives from a TOML file. The order is: command line, environment, file, default.
+Fill options of [std.cli](cli.md) from a TOML file, for those that neither the command line nor the environment gives.
 
-A key is the long name of an option (`dry-run` for the field `dry_run`, `no-color` for a `bool` that is on by default), and the options of a command stand in a table of its name. A list option takes an array, or one text that its delimiter splits. Arguments that are given by their place cannot be set in a file.
+`settings.load(&sys, path)` reads the file, and `cli.args` takes the result:
 
-A key, the table of a command and a value can each be an [alias](cli.md#aliases), and a deprecated one is noted. With `aliases = Some(cli.Aliases.new(file = True))` the table `aliases` holds those of the user, each an array of words, as `l = ["log", "--limit", "5"]`, and `args` reads it.
+```
+use std.cli
+use std.cli.settings
 
-An error about a value names where it is from: `port in server.toml:1:8`, or `PORT in the environment`. A key that no option has is an error, and so is a file that is no TOML. A file that is not there gives nothing; one that cannot be read ends the program.
+Config := (port: int = 8080)
 
-Only a program that uses `std.cli.settings` carries the reader of TOML. Another format is a module of its own that gives a `List(cli.Setting)`; `cli.parse` takes the same list.
+main := (sys: System) {
+    // One that is not there gives nothing.
+    config: Config = cli.args(&sys, settings = settings.load(&sys, "app.toml"))
+    sys.stdout.print("{config.port}")
+}
+```
+```output
+8080
+```
+
+The command line wins over the environment, the environment over the file, and the file over the default.
+
+## The file
+
+- A key is the long name of an option: `dry-run` for the field `dry_run`, `no-color` for a `bool` that is on by default.
+- The options of a command go in a table of its name.
+- A list option takes an array, or one string that its delimiter splits.
+- Positional arguments cannot be set in a file.
+- A key, a command's table and a value can each be an [alias](cli.md#aliases), and a deprecated one is noted.
+- With `aliases = Some(cli.Aliases.new(file = True))`, `args` reads the user's aliases from the table `aliases`, each an array of words, as `l = ["log", "--limit", "5"]`.
+
+## Errors
+
+An error about a value says where it came from: `port in server.toml:1:8`, or `PORT in the environment`. A key that no option has is an error, and so is a file that is not TOML. A missing file gives nothing. A file that cannot be read ends the program.
+
+## Other formats
+
+Only programs that use `std.cli.settings` include the TOML reader. Another format is a module of your own that returns a `List(cli.Setting)`, which `cli.parse` takes too.
 
 ## Example
 
@@ -59,22 +88,4 @@ test "settings for a command" {
     load(["compile"], "[compile]\njobs = [1]") is Err(c) and c.has("not an array")
     load(["compile"], "[complie]\njobs = 1") is Err(d) and d.has("did you mean compile?")
 }
-```
-
-`load` reads the file of a program.
-
-```
-use std.cli
-use std.cli.settings
-
-Config := (port: int = 8080)
-
-main := (sys: System) {
-    // One that is not there gives nothing.
-    config: Config = cli.args(&sys, settings = settings.load(&sys, "app.toml"))
-    sys.stdout.print("{config.port}")
-}
-```
-```output
-8080
 ```

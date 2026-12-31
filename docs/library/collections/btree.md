@@ -1,17 +1,17 @@
 # std.btree
 
-`btree.TreeMap(K, V)` and `btree.TreeSet(T)` keep their keys in order, by `<`. A `maps.Map` is faster and keeps the order in which keys came.
+`btree.TreeMap(K, V)` and `btree.TreeSet(T)` keep their keys sorted by `<`. Use them for range queries and nearest keys. Otherwise [`maps.Map`](maps.md) is faster, and it keeps insertion order.
 
 | Function of `TreeMap(K, V)` | Gives |
 |---|---|
 | `new()`, `from(&pairs)`, `len()` | as for `maps.Map` |
 | `has(key)`, `get(key)`, `set!(key, value)`, `entry!(key, start)`, `remove!(key)`, `clear!()` | as for `maps.Map` |
 | `first()`, `last()` | `Option((&K, &V))`, the least and the greatest |
-| `floor(key)`, `ceil(key)` | the pair with the greatest key up to `key`, and with the least from `key` on |
+| `floor(key)`, `ceil(key)` | the pair with the greatest key `<= key`, and with the smallest key `>= key` |
 | `pairs()`, `range(from, to)` | the pairs in order: all, or those with `from <= key < to` |
-| `keys()`, `values()` | copies, in the order of the keys |
+| `keys()`, `values()` | copies, in key order |
 
-`TreeSet(T)` has `new()`, `from(&items)`, `len()`, `has`, `push!` (whether it was new), `remove!`, `clear!`, `first()`, `last()`, `floor`, `ceil`, `items()`, `range(from, to)` and `list()`.
+`TreeSet(T)` has `new()`, `from(&items)`, `len()`, `has`, `push!` (returns whether it was new), `remove!`, `clear!`, `first()`, `last()`, `floor`, `ceil`, `items()`, `range(from, to)` and `list()`.
 
 ## Example
 

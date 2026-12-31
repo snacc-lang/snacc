@@ -1,6 +1,8 @@
 # std.testing
 
-What stands in for the world in a test, which has no `System`:
+A test has no `System`. This module gives you in-memory stand-ins for files, streams, the clock and more, and values picked by chance to test with. Pass a stand-in wherever a function takes that part of `sys`. [Tests](../tools/testing.md) says how to write and run them.
+
+## Stand-ins
 
 | Function | Fits |
 |---|---|
@@ -12,9 +14,11 @@ What stands in for the world in a test, which has no `System`:
 | `tasks(seed)`, with `tasks` and `clock` | `tasks.Tasks` and `time.Clock`: a [schedule](concurrency/tasks.md#in-a-test) |
 | `entropy(seed)` | `random.Source` |
 
-## Example
+## Values by chance
 
-What a function takes from `sys` can be one of these in a test.
+`testing.counterexample(holds, tries = 200, seed = 0)` calls `holds` with values picked by chance. It returns the simplest one it found for which `holds` is false, or `None` when all passed. The same seed gives the same values.
+
+## Example
 
 ```test
 use std.fs
@@ -85,6 +89,8 @@ test "tasks in many orders" {
 
 ## std.testing.chance
 
+This is where `testing.counterexample` comes from, as `chance.counterexample`.
+
 ```test
 use std.testing.chance
 
@@ -96,10 +102,18 @@ test "the simplest value that fails" {
 
 ## std.check
 
-What a [check of a package](../tools/checks.md#checks-of-your-own) sees and says, and `check.Allow`, which silences a finding.
+Use this to write a [check of your own](../tools/checks.md#checks-of-your-own) for a package: it has what a check sees and reports. `check.Allow` silences a finding.
 
 ### A file
-A `check.Module` has the `path`, the `text` and the `nodes` of a file. `source` is what is written at a node, `all` the nodes of a kind, `calls` those that call a name, `parts` what stands directly in one, and `found` a finding about one. `try` adds what to write instead.
+A `check.Module` has the `path`, `text` and `nodes` of a file, and these methods:
+
+| Method | Gives |
+|---|---|
+| `source` | the text of a node |
+| `all` | the nodes of a kind |
+| `calls` | the nodes that call a name |
+| `parts` | the direct children of a node |
+| `found` | a finding about a node. `try` on it adds what to write instead |
 
 ```test
 use std.check
@@ -120,7 +134,7 @@ test "a module" {
 ```
 
 ### Running one
-`judged` is what `snacc check` calls: it gives the files as JSON to the rules, and their findings back as JSON.
+`snacc check` calls `judged`: it passes the files to your rules as JSON and returns their findings as JSON.
 
 ```test
 use std.check

@@ -1,6 +1,6 @@
 # std.terminal.ask
 
-Questions on a terminal. Ask on `sys.stderr`, so that the output stays free.
+Ask the person at the terminal to confirm, choose or type something. Write the questions to `sys.stderr`, so your output stays clean.
 
 ```parts
 use std.terminal.ask
@@ -10,14 +10,20 @@ remove := (sys: &System) -> Result(bool, ask.Error) {
 }
 ```
 
-| Function, each also takes `&input, &output, question` first and `option` | Gives |
+Each function starts with `&input, &output, question` and takes an `option`, the command line option that answers the question.
+
+| Function | Returns |
 |---|---|
 | `ask.confirm(.., option, default = False)` | `bool`: `y`, `n`, or Enter for `default` |
-| `ask.choose(input, output, question, &choices, option, default = 0)` | the place of one, moved to with the arrows |
+| `ask.choose(.., &choices, option, default = 0)` | the index of the choice, picked with the arrows |
 | `ask.input(.., option, default = "", check)` | `str`, asked again while `check` says what is wrong |
-| `ask.password(.., option)` | [`Secret(List(u8))`](../crypto/secret.md). Nothing is shown, at most 1024 bytes |
+| `ask.password(.., option)` | [`Secret(List(u8))`](../crypto/secret.md), at most 1024 bytes. Nothing is shown |
 
-Every error is an `ask.Error`: `Unattended(option)` where there is no terminal, which says to give the option instead, `Cancelled` at Ctrl-C or Ctrl-D, and `Failed(why)`.
+The errors are an `ask.Error`:
+
+- `Unattended(option)`: there is no terminal. The message says to give the option instead.
+- `Cancelled`: Ctrl-C or Ctrl-D.
+- `Failed(why)`.
 
 ## Example
 

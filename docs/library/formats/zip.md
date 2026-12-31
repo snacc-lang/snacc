@@ -1,5 +1,9 @@
 # std.archive.zip
 
+Reads and writes zip archives with stored and deflated members, including zip64. `zip.write` deflates a file when that makes it smaller. Members, errors and limits are in [std.archive](archive.md).
+
+`zip.read` and `zip.write` work on a whole archive in memory:
+
 ```test
 use std.archive
 use std.archive.zip
@@ -12,7 +16,7 @@ test "there and back" {
 }
 ```
 
-A member at a time, when the archive need not fit in memory. A `zip.Reader` takes an `fs.File`, or whatever else can seek.
+`zip.Writer` and `zip.Reader` go one member at a time, for an archive that may not fit in memory. A `Reader` needs a source that can seek, such as an `fs.File`.
 
 ```test
 use std.archive
@@ -36,7 +40,7 @@ test "member by member" {
 }
 ```
 
-A member that does not fit in memory is written and read in pieces, as with tar.
+A large member can be written and read in pieces:
 
 ```test
 use std.archive

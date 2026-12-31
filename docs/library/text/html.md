@@ -1,6 +1,6 @@
 # std.html
 
-`std.html` makes pages out of values. An element is a function, and what stands in it is its first argument: a text, a number, an element, a list or an `Option` of these. The items of a list can differ.
+`std.html` builds HTML pages out of values, and escapes text for you. Each element is a function. Its first argument is the content: a string, a number, an element, or a list or `Option` of these. The items of a list can differ.
 
 ```
 use std.html
@@ -28,9 +28,24 @@ main := (sys: System) -> Result((), html.Error) {
 }
 ```
 
-What an element needs is a parameter of its function: `html.img("cat.webp", alt = "a cat")`. Everything else is a method. `.class("a b")` adds to the classes, `.id("top")` sets the id, `.set("title", "x")` any attribute, `.srcdoc(html.Trusted(page))` the document of an `iframe`, `.flag("hidden", is_old)` one without a value, and `.maybe("lang", found)` one that may be missing. `html.element("svg", inner)` makes one that has no function here. Names of elements and attributes are written in small letters, which a browser reads the same in SVG.
+## Attributes
 
-A component is a function that gives an `html.Element`. A type of yours can stand in a page when it is an `html.Part`:
+Attributes that an element requires are parameters of its function: `html.img("cat.webp", alt = "a cat")`. Everything else is a method:
+
+| Method | Does |
+|---|---|
+| `.class("a b")` | adds classes |
+| `.id("top")` | sets the id |
+| `.set("title", "x")` | sets any attribute |
+| `.flag("hidden", is_old)` | sets an attribute without a value |
+| `.maybe("lang", found)` | sets an attribute if there is a value |
+| `.srcdoc(html.Trusted(page))` | sets the document of an `iframe` |
+
+`html.element("svg", inner)` makes an element that has no function of its own. Element and attribute names are written in lowercase, which a browser reads the same in SVG.
+
+## Components
+
+A component is a function that returns an `html.Element`. Your own type can go into a page when it is an `html.Part`:
 
 ```
 use std.html
@@ -41,10 +56,17 @@ User := (name: str) {
 greeting := (user: User) -> html.Element { html.p(["Hello ", user]) }
 ```
 
-## What is refused
-`html.print` escapes text for where it stands. In `script`, `style`, `iframe`, `noembed`, `noframes` and `xmp` it is written as it is, so what a user wrote never belongs there. A mistake is an `html.Error`, with the path to it. A page that is a constant is printed while compiling, so there it is a mistake of the program.
+## Escaping
 
-For markup that is put together by hand, `html.escape(&text)` writes `&`, `<`, `>` and both quotes out, which is enough for text and for a value in quotes.
+`html.print` escapes text according to where it is. **In `script`, `style`, `iframe`, `noembed`, `noframes` and `xmp` text is written as it is, so never put user input there.**
+
+`html.Trusted("<b>x</b>")` is written as it is too. Use it for markup that your program made, never for what a user wrote.
+
+For markup that you put together by hand, `html.escape(&text)` escapes `&`, `<`, `>` and both quotes. That is enough for text and for a quoted attribute value.
+
+## Errors
+
+A mistake in a page is an `html.Error`, with the path to it. A page that is a constant is printed at compile time, so there the mistake stops the build.
 
 | Page | Error |
 |---|---|
@@ -58,6 +80,15 @@ For markup that is put together by hand, `html.escape(&text)` writes `&`, `<`, `
 | `.set("onclick", "f()")` | ``div: `onclick` cannot be a name here`` |
 | `html.style("</style>")` | ``style: the text would end `<style>` `` |
 
-An address has one of the schemes `http`, `https`, `mailto`, `tel`, `sms`, `ftp` and `blob`, none, or is an image as `data:`. Of the places where a browser moves an element, these are refused: a block in a `p`, a link, button or form in its own kind, `li`, `dt`, `dd` and headings in their own kind, and what is in or outside the parts of a table. There are others.
+A URL has the scheme `http`, `https`, `mailto`, `tel`, `sms`, `ftp` or `blob`, or none, or is an image as `data:`.
 
-`html.Trusted("<b>x</b>")` is written as it is. It is meant for markup that a program made, never for what a user wrote.
+A browser moves some elements elsewhere, so these are refused, among others:
+
+- a block in a `p`
+- a link, button or form inside another of its kind
+- `li`, `dt`, `dd` or a heading inside another of its kind
+- wrong content in or around the parts of a table
+
+## Example
+
+The tested programs are in [examples/html.md](examples/html.md).

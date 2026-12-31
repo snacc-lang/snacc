@@ -1,18 +1,18 @@
 # std.lru
 
-`lru.Cache(K, V)` holds at most `room` entries. When a new one needs room, the one that was used longest ago goes, and `set!` gives it back. Keys are anything that `==` compares.
+`lru.Cache(K, V)` is a cache that holds at most `room` entries. When it is full, a new entry evicts the least recently used one, and `set!` returns it. A key can be anything that `==` compares.
 
 | Function | Gives |
 |---|---|
-| `new(room)` | an empty one. A room below 1 panics |
-| `get!(key)` | `Option(&V)`, and the entry counts as used now |
-| `peek(key)`, `has(key)`, `len()` | without counting as a use |
-| `set!(key, value)` | `Option((K, V))`, what had to go |
-| `remove!(key)`, `evict!()` | `Option(V)` of that key; `Option((K, V))`, the oldest |
-| `order()` | `List(K)`, the most recently used first |
+| `new(room)` | an empty cache. `room` below 1 panics |
+| `get!(key)` | `Option(&V)`, and marks the entry as just used |
+| `peek(key)`, `has(key)`, `len()` | look without marking anything as used |
+| `set!(key, value)` | `Option((K, V))`, the evicted entry |
+| `remove!(key)`, `evict!()` | `Option(V)` of that key; `Option((K, V))`, the oldest entry |
+| `order()` | `List(K)`, most recently used first |
 | `clear!()` | nothing |
 
-It is not shared between threads by itself: put it behind a lock of [concurrency](../concurrency/tasks.md).
+A cache isn't shared between threads by itself. To share one, put it in a [`Shared`](../concurrency/tasks.md#tasksshared).
 
 ## Example
 

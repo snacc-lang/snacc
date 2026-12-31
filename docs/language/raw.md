@@ -1,21 +1,25 @@
 # raw
 
-`raw` reaches memory by its address. No check of the compiler stands between such a line and a wrong one, so the rules are here, and [`--guard`](#--guard) finds most of what breaks them. Only a file that [may](../library/system/c.md#who-may) use it can name it. Everything else needs none of this page: there an index is checked and a borrow cannot outlive its owner.
+`raw` reads and writes memory by its address. **The compiler checks nothing here**, so follow the rules below. [`--guard`](#--guard) finds most violations. Only a file that [may](../library/system/c.md#who-may) use it can name it. Ordinary code needs none of this.
 
+## Functions
 | Name | Does |
 |---|---|
 | `raw.address(&x)` | the address of `x`, an `int` |
 | `raw.word(at)`, `raw.byte(at)` | reads 8 bytes, or one |
-| `raw.put(at, n)`, `raw.write(at, value)` | writes 8 bytes, or a value of any type. What stood there is not dropped |
-| `raw.point(at)`, `raw.read(&x)` | a borrow of what stands there, for a name with a type, and the value itself without counting another owner |
-| `raw.copy(from, to, count)` | bytes that do not overlap |
-| `raw.fetch_add(at, n)`, `raw.compare_swap(at, old, new)` | one step for all threads. Both give what stood there before |
-| `raw.size_of(&xs)` | how far one item of a list stands behind the one before |
+| `raw.put(at, n)`, `raw.write(at, value)` | writes 8 bytes, or a value of any type. What was there is not dropped |
+| `raw.point(at)`, `raw.read(&x)` | a borrow of what is there, for a name with a type, and the value itself without counting another owner |
+| `raw.copy(from, to, count)` | copies bytes that don't overlap |
+| `raw.fetch_add(at, n)`, `raw.compare_swap(at, old, new)` | atomic for all threads. Both return what was there before |
+| `raw.size_of(&xs)` | the distance from one item of a list to the next |
 
-The first word of a `List` or a `str` says where its items are, the second how many, and that of a list how many there is room for in the third: `raw.word(raw.address(&xs))` is the address of the first item. `c.Pointer` and `c.Memory` of [`std.c`](../library/system/c.md#memory) follow the same rules.
+The first word of a `List` or a `str` says where its items are, the second how many. The third word of a list says how many there is room for. So `raw.word(raw.address(&xs))` is the address of the first item. `c.Pointer` and `c.Memory` of [`std.c`](../library/system/c.md#memory) follow the same rules as `raw`.
 
-## Inside of one piece
-An address is good for the piece of memory that it was made from, from its first byte to its last. Behind a list with five numbers something else stands, or nothing:
+An address can be any number for `raw.word` and `raw.put`. The atomic functions need a multiple of 8.
+
+## The rules
+### Stay inside one piece
+An address is good for the piece of memory it was made from, from its first byte to its last. After a list with five numbers there is something else, or nothing:
 
 ```parts
 pub(package)
@@ -26,10 +30,10 @@ sixth := () -> int {
 }
 ```
 
-A name in a function has a place of its own as well. The next name need not stand behind it, or anywhere at all: the compiler keeps in registers what nobody takes the address of.
+A name in a function has a place of its own too. The next name need not be right after it, or anywhere at all, since the compiler keeps in registers what nobody takes the address of.
 
-## As long as its owner
-An address keeps nothing. The piece is there until its owner is dropped, or moves its items because it grows:
+### Only while the owner lives
+An address keeps nothing alive. The memory is there until its owner is dropped, or moves its items because it grows:
 
 ```parts
 pub(package)
@@ -42,10 +46,10 @@ old := () -> int {
 }
 ```
 
-So take an address where it is used, and give the owner a name that lasts until C is done with it.
+So take an address where you use it, and give the owner a name that lasts until C is done with it.
 
-## One owner
-Each piece is given back once, with the size that was asked for. What owns something and was read with `raw` has two owners, and both give it back:
+### Keep one owner
+Each piece is freed once, with the size that was asked for. If you read something that owns memory with `raw`, it has two owners, and both free it:
 
 ```parts
 pub(package)
@@ -60,8 +64,8 @@ twice := () {
 
 `copy()` makes a second value. To move one out, write another in its place, as `replace` does.
 
-## Written before it is read
-New memory holds anything. What is read as a value has to be one of its type: a `bool` is 0 or 1, and a variant has a number that the type has.
+### Write before you read
+New memory holds anything. What you read as a value has to be a valid one of its type: a `bool` is 0 or 1, and a variant has a number that the type has.
 
 ```parts
 pub(package)
@@ -73,11 +77,11 @@ unwritten := () -> int {
 }
 ```
 
-## What the optimizer believes
-There is no more than this:
+## What the optimizer assumes
+It assumes these things and no more:
 
-- **Nobody reaches a name whose address was not taken**, or was only lent to something that cannot keep it. An address worked out from that of another name may read what is old, and what it writes may be lost.
-- **Memory changes by this thread, unless a step says otherwise.** A loop that only reads a word may read it once, so it never sees what another thread writes. `raw.fetch_add`, `raw.compare_swap` and calls of the system and of C are such steps:
+- **Nobody reaches a name whose address wasn't taken**, or was only lent to something that can't keep it. An address calculated from that of another name may read an old value, and what it writes may be lost.
+- **Only this thread changes memory, unless a step says otherwise.** A loop that only reads a word may read it once, and then never sees what another thread writes. `raw.fetch_add`, `raw.compare_swap` and calls of the system and of C are such steps:
 
 ```parts
 pub(package)
@@ -86,14 +90,12 @@ wait := (at: int) { while raw.word(at) == 0 { } }
 wait_right := (at: int) { while raw.fetch_add(at, 0) == 0 { } }
 ```
 
-- **What nobody reads need not be written.** To wipe a name before it goes, use `std.crypto.constant`.
+- **What nobody reads need not be written.** To wipe a value before it goes away, use `std.crypto.constant`.
 
-It does not believe that a `&mut` is the only way to a place: two that lead there give what is written, in order. Whoever has the borrows may believe it, though, so `raw.point` must not make a second one that others see.
-
-An address can be any number for `raw.word` and `raw.put`. The steps for all threads need a multiple of 8.
+It does not assume that a `&mut` is the only way to a place: two that lead there give what was written, in order. Whoever has the borrows may assume it, though, so `raw.point` must not make a second one that others see.
 
 ## --guard
-`snacc run --guard`, `build --guard` and `test --guard` make a program that checks each use of an address by `raw` before it happens, in the program, its packages, `core` and `std`. A wrong one is a [panic](../../compiler/codes/panic.md) that says which piece it is about, where that was allocated, and where it was freed:
+`snacc run --guard`, `build --guard` and `test --guard` make a program that checks each use of an address by `raw` before it happens: in your program, its packages, `core` and `std`. A wrong one is a [panic](../../compiler/codes/panic.md) that says which piece of memory it is about, where that was allocated, and where it was freed:
 
 ```sh
 $ snacc run --guard .
@@ -105,20 +107,23 @@ allocated
   main.sn:8:19 in main
 ```
 
-| Finds | When |
+A trace has the 12 innermost calls.
+
+| It finds | When |
 |---|---|
-| reading, writing or borrowing outside of a piece, or what is freed | at once |
-| freeing twice, with another size, or what is no piece | at once |
-| what C or a wrong borrow wrote into the 16 bytes behind a piece, or into one that is freed | when the piece is freed or used again, and at the end |
-| pieces that nobody freed | when `main` or a test ends by itself. Ordinary code cannot lose any |
+| reading, writing or borrowing outside a piece, or in freed memory | at once |
+| freeing twice, with another size, or something that is no piece | at once |
+| what C or a wrong borrow wrote into the 16 bytes after a piece, or into a freed one | when the piece is freed or used again, and at the end |
+| pieces that nobody freed | when `main` or a test ends by itself. Ordinary code can't leak any |
 
-What it cannot know:
+It can't find these:
 
-- **What C reads and writes itself**, but for the traces above, and memory that C allocated, stacks and constants. All of that is let through.
-- **An address that lands in another piece** which is in use: it is good there.
-- **What was never written.** To know it, every write of a program would have to be noted, not only those of `raw`. New memory is full of `0x5A` and freed memory of `0x5D`, so that such a value is far off and the same in each run.
-- **Room of a list that no item stands in yet.** It belongs to the piece. `c.Memory` has whole words, so up to 7 bytes behind a smaller one are let through.
+- **What C reads and writes itself**, except for the traces above, and memory that C allocated, stacks and constants. All of that is let through.
+- **An address that lands in another piece** that is in use.
+- **Reading what was never written**. New memory is filled with `0x5A` and freed memory with `0x5D`, so such a value stands out.
+- **Room of a list that holds no item yet.** It belongs to the piece. `c.Memory` has whole words, so up to 7 bytes after a smaller one are let through.
 - **What was freed long ago.** Freed memory waits before it is used again, up to 16 MB for each of 16 groups of threads.
-- A trace has the 12 innermost calls.
 
-How much longer a program takes depends on how much it allocates: sorting a list 1.2 times, the compiler 4 times, and one that does nothing but make and free tiny pieces 17 times. A piece takes at least 64 bytes. Without the option it is the same as ever, byte for byte. A value that is worked out while compiling needs no guard: an address that is no place of the program is [refused](compile.md) there.
+How much slower a program gets depends on how much it allocates: sorting a list takes 1.2 times as long, the compiler 4 times, and a program that only makes and frees tiny pieces 17 times. A piece takes at least 64 bytes. Without the option a program is the same as ever, byte for byte.
+
+A value evaluated while compiling needs no guard, since an address that is no place of the program is [refused](compile.md) there.

@@ -1,6 +1,6 @@
 # Compile time
 
-Values of a file, and values behind an `@`, are evaluated while compiling. The code is ordinary, and the program contains only the result.
+The compiler can run your code while it compiles, and the program then contains only the result. This happens for the values of a file and for everything behind an `@`.
 
 ```
 squares := (n: int) -> List(int) {
@@ -11,12 +11,13 @@ squares := (n: int) -> List(int) {
 table := squares(256)
 ```
 
-`@` stands like `&` and `-`: it takes everything up to the next operator, so `@squares(4)[1]` is one number, and `@(a + b)` needs the parentheses.
+## `@`
+A value of a file is always evaluated while compiling, so it needs no `@` and costs nothing at run time. Inside a function, `@` does the same for one value.
 
-A value of a file is always evaluated while compiling, so it has no `@` and costs nothing at run time. Inside a function an `@` does the same for one value.
+`@` binds like `&` and `-`: it takes everything up to the next operator. So `@squares(4)[1]` is one number, and `@(a + b)` needs the parentheses.
 
-## Deciding what is written
-An `@` in front of the whole condition of an `if` or of an arm decides it while compiling, and only what holds is written into the program:
+## Choosing which code is compiled
+An `@` in front of the whole condition of an `if` or of an arm decides it while compiling, and only the branch that holds goes into the program:
 
 ```
 printed(T) := (value: &T) -> str {
@@ -25,40 +26,36 @@ printed(T) := (value: &T) -> str {
 }
 ```
 
-Everything is still checked. What is left out is not worked out though, so `@panic("...")` in a place that is written refuses the program, and in one that is not does nothing.
+The code that is left out is still checked, but not evaluated. So `@panic("...")` refuses the program if it is in code that is compiled, and does nothing otherwise.
 
-## What it can see
-Everything that a file defines, and the type parameters around it. A name of the function around it is refused, since it is only known when the program runs.
+## What compile-time code can use
+It sees everything that a file defines, and the type parameters around it. A name of the surrounding function is refused.
 
-Nothing outside can be reached: there is no `System` while compiling. Building a program can therefore do nothing to the machine it is built on. That holds for a package with `raw` too: an address that is no place of the program and a call of the system are refused with `compile.value.failed`.
+Nothing outside is reachable: there is no `System` while compiling. This holds for a package with `raw` too: an address that is no place of the program, or a call of the system, is refused with `compile.value.failed`.
 
-## What can stay
-Numbers, `str`, functions, lists, tuples, records and variants, however deep. A map too: it is a record of lists. These cannot:
+## What can end up in the program
+Numbers, `str`, functions, lists, tuples, records and variants, however deeply nested. Maps too, since a map is a record of lists. These can't, though you can use them on the way:
 
 | Value | Why |
 |---|---|
-| an `any` | it holds what is only there while compiling |
+| an `any` | it holds what only exists while compiling |
 | a reference | what it points at is gone |
 | an `Rc` | it counts its owners, and nothing in the program itself changes |
-| a type with `drop!` | there is one of each, and it would go before the program runs |
+| a type with `drop!` | there is only one of each, and it would be dropped before the program runs |
 
-They can all be used on the way there.
-
-A program and its constants together have room for 252 MB. More is refused with `compile.value.kept`.
+A program and its constants together have room for 252 MB. More is refused with `compile.value.kept`. An unused value of a file isn't evaluated.
 
 ## When it fails
-A panic while compiling refuses the program, and says which calls led there. So a check that costs nothing at run time is a function that panics.
+A panic while compiling refuses the program with the code of the panic, and shows the calls that led there. So a check that costs nothing at run time is just a function that panics.
 
-Something that never ends is refused too, and so is what needs 256 MB of memory or 64 MB of calls. A panic keeps its own code. The first two limits are [settings](../tools/packages.md#settings).
+Code that never ends is refused too, and so is code that needs more than 256 MB of memory or 64 MB of calls. The step and memory limits are [settings](../tools/packages.md#settings).
 
-A value that takes long is worked out by the machine code of its functions, in a process that Linux lets do nothing but compute. It needs no more memory than the compiler allows, or gives no answer, and one that can come to a `raw` of the program is never worked out that way. The answer is the same either way.
+## How slow values are evaluated
+A value that takes long is computed by the compiled machine code of its functions, in a process that Linux allows to do nothing but compute. It gets no more memory than the compiler allows, or gives no answer. A value that can reach a `raw` of the program is never computed this way. The answer is the same either way.
 
-Only what the program needs is worked out: an unused value of a file is left out.
+Compile-time and run-time code come from the same intermediate form, so `+` means the same in both.
 
-## Both times agree
-The compiler turns every function into one middle form. The machine code is made of that, and so is what runs here. There is no second meaning of `+` that could differ.
+## Reproducible builds
+The same files built for the same target give the same bytes, on every machine, in every directory and on every day. Nothing about where or when a program was built goes into it.
 
-## The same each time
-The same files built for the same target give the same bytes, on every machine, in every directory and on every day. Nothing about where or when it was built goes into a program.
-
-A function that is given no clock, no random source and no files gives the same for the same values. Maps go through their keys in the order in which those came, `list` gives names in order, and floats have the same bits on every machine and behind an `@`. What differs from run to run comes from the [system](system.md), so it stands in a signature.
+A function that gets no clock, no random source and no files returns the same for the same arguments. Maps list their keys in the order they were added, `list` gives names in order, and floats have the same bits on every machine and behind an `@`. Whatever differs between runs comes from the [system](system.md), so it shows in a signature.

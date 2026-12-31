@@ -1,13 +1,13 @@
 # Tools
 
-They are all in the one file `snacc`.
+The compiler and all tools are in one program, `snacc`. Start with [commands](commands.md).
 
 | Page | For |
 |---|---|
 | [commands](commands.md) | every command and option |
 | [packages](packages.md) | `package.sn`, and code from others |
-| [format](format.md) | the layout that `snacc format` gives |
-| [checks](checks.md) | what `snacc check` says of a program that is right, and [all of them](checks/all.md) |
+| [format](format.md) | how `snacc format` lays out code |
+| [checks](checks.md) | what `snacc check` finds in a program that compiles, and [all checks](checks/all.md) |
 | [testing](testing.md) | `test`, assertions, coverage |
 | [bench](bench.md) | how long functions take, and whether a change made them faster |
 | [editors](editors.md) | Neovim, Helix, VS Code, Zed and others |

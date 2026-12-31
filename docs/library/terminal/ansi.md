@@ -1,10 +1,38 @@
 # std.ansi
 
-`Colors(on)` has `bold`, `dim`, `underline`, `reverse`, `red`, `green`, `yellow`, `blue`, `magenta` and `cyan`, each `(text: str) -> str`. When it is off, the string stays as it is. `detect(&sys.env, sys.stdout.is_tty(), when)` gives one for what somebody asks for with `when: ansi.When`: `Always`, `Never`, or `Auto`, the default, which is on when a person looks or `FORCE_COLOR` is set, and off where `NO_COLOR` is. It sets `ascii` where `LC_ALL`, `LC_CTYPE` or `LANG` names no UTF-8, and `sign("✓", "ok")` then gives the second. `Status.new(&sys.stderr)` is a line at the bottom of a terminal: `draw!(text)` draws it again, `clear!()` takes it away before other lines are printed, and so does its end.
+Colors, styles and links for terminal output, turned off where nobody would see them.
 
-`paint(text, role)` gives what somebody reads the color of its `Role`: `Plain`, `Strong`, `Quiet`, `Name`, `Place`, `Good`, `Warning`, `Wrong`, `Heading`, `Amount`, a number with its unit, or `Prose`, with code in backticks. With `Colors(True, ansi.links(&sys.env, sys.stdout.is_tty(), sys.cwd()?))` a `Place` like `main.sn:3:9` can be clicked, and `ansi.link(text, url)` makes any text a link. Tables of these are in [std.layout](layout.md).
+## Colors
 
-`sanitize(&text)` is for text from somewhere else: every control character but the ends of lines and tabs becomes one mark, like `␛`, so a terminal shows it and obeys nothing in it. With `one_line = True` the ends of lines and tabs become marks too, as in the name of a file, which can have both. `strip(&text)` takes the escape sequences out, such as colors and links, and leaves the words.
+`Colors(on)` has `bold`, `dim`, `underline`, `reverse`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan` and `gray`, each `(text: str) -> str`. When it is off, the string stays as it is.
+
+`detect(&sys.env, sys.stdout.is_tty(), when)` makes a `Colors` for what the user asks with `when: ansi.When`:
+
+| `When` | Colors are |
+|---|---|
+| `Always` | on |
+| `Never` | off |
+| `Auto`, the default | on when a person is looking or `FORCE_COLOR` is set, off where `NO_COLOR` is |
+
+`detect` also sets `ascii` when `LC_ALL`, `LC_CTYPE` or `LANG` names no UTF-8. `sign("✓", "ok")` then gives the second.
+
+## Roles and links
+
+`paint(text, role)` colors text by what it means. A `Role` is `Plain`, `Strong`, `Quiet`, `Name`, `Place`, `Good`, `Warning`, `Wrong`, `Heading`, `Amount` (a number with its unit) or `Prose` (with code in backticks). For tables of such cells see [std.layout](layout.md).
+
+`ansi.link(text, url)` makes any text a link. With `Colors(True, ansi.links(&sys.env, sys.stdout.is_tty(), sys.cwd()?))`, a `Place` like `main.sn:3:9` can be clicked.
+
+## Writing bytes
+
+In bytes that a program writes itself, `begin(&mut out, &style)` starts a style and `reset(&mut out)` ends it, both nothing when the colors are off. An `ansi.Style` has a `color`, an `Option(ansi.Color)`, and `bold`, `dim`, `underline` and `reverse`, and takes the place of the one before it.
+
+## Status line
+
+`Status.new(&sys.stderr)` is a line at the bottom of a terminal. `draw!(text)` redraws it. `clear!()` removes it before you print other lines, and so does dropping it.
+
+## Text from elsewhere
+
+`sanitize(&text)` makes untrusted text safe to show: every control character except line ends and tabs becomes a visible mark, like `␛`, so the terminal obeys nothing in it. With `one_line = True`, line ends and tabs become marks too, for file names, which can contain both. `strip(&text)` removes escape sequences such as colors and links and keeps the words.
 
 ## Example
 

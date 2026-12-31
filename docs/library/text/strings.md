@@ -1,30 +1,38 @@
 # std.strings
 
-Adds functions to `str`. A place and a length are counted in bytes, except where it says characters.
+`use std.strings` adds searching, splitting, trimming and joining to `str`. Positions and lengths count bytes unless the table says characters.
+
+## Functions on a string
 
 | Function | Gives |
 |---|---|
-| `starts_with(with: &str, at: int = 0)`, `ends_with(with: &str)`, `has(what: &str)` | `bool`. `at` is another place than the start |
-| `find(what: &str, from: int = 0)`, `find_last(what: &str)` | `Option(int)`, the first place from `from` on, and the last. `from` outside of the string panics |
-| `count(what: &str)` | `int`, how often it stands there, none of them in another |
-| `strip_prefix(start: &str)`, `strip_suffix(end: &str)` | `Option(str)`, the rest when it starts, or ends, with that |
-| `cut(at: &str)`, `cut_last(at: &str)` | `Option((str, str))`, what stands before and behind the first one, or the last |
-| `replace(what: &str, with: &str)` | `str` with every one of them replaced |
-| `split(between: &str)` | `List(str)`, one more than there are of `between` |
-| `words()`, `lines()` | `List(str)`, what stands between blanks, and between line ends |
+| `starts_with(with: &str, at: int = 0)`, `ends_with(with: &str)`, `has(what: &str)` | `bool`. `at` checks from that position instead of the start |
+| `find(what: &str, from: int = 0)`, `find_last(what: &str)` | `Option(int)`, the first position from `from` on, and the last. `from` outside the string panics |
+| `find_by(fits: (u8) -> bool, from: int = 0)` | `Option(int)`, the position of the first byte that fits |
+| `count(what: &str)` | `int`, how often it occurs, without overlaps |
+| `strip_prefix(start: &str)`, `strip_suffix(end: &str)` | `Option(str)`, the rest, if the string starts or ends with that |
+| `cut(at: &str)`, `cut_last(at: &str)` | `Option((str, str))`, the parts before and after the first or last occurrence |
+| `split(between: &str)` | `List(str)`, one more piece than there are separators |
+| `words()`, `lines()` | `List(str)`, split at whitespace, or at line ends |
+| `trim()`, `trim_start()`, `trim_end()` | `str` without spaces, tabs and line ends on both sides or one. `trim("-")` removes these bytes instead |
+| `replace(what: &str, with: &str)` | `str` with every occurrence replaced |
+| `pad_start(width: int, with: str = " ")`, `pad_end(width, with)` | `str` at least `width` characters wide. A longer `with` is cut to fit, and an empty one panics if there is something to fill |
+| `repeat(times: int)` | `str`, empty for 0 or less |
+| `lower()`, `upper()` | `str` with A to Z lowercased or uppercased |
 | `char(at: int)` | `Option(str)`, the character that starts there |
-| `rune(at: int)`, `str.from_rune(code: int)` | `Option(int)`, the number of the character that starts there; `Option(str)`, the character with that number |
-| `chars()`, `count_chars()` | `List(str)`, its characters, and how many; a byte that is not UTF-8 is one of its own |
-| `lower()`, `upper()` | `str` with the letters from A to Z as small ones, or large ones |
-| `trim()`, `trim_start()`, `trim_end()` | `str` without spaces, tabs and line ends around it, or on one side. `trim("-")` takes these bytes instead |
-| `find_by(fits: (u8) -> bool, from: int = 0)` | `Option(int)`, where the first byte that fits stands |
-| `pad_start(width: int, with: str = " ")`, `pad_end(width, with)` | `str` that is at least so many characters wide. A longer `with` is cut where it is wide enough, and an empty one panics when there is something to fill |
-| `repeat(times: int)` | `str`, an empty one for 0 or less |
-| `is_utf8()` | `bool`: a string can hold any bytes |
+| `rune(at: int)`, `str.from_rune(code: int)` | `Option(int)`, the code point of the character there; `Option(str)`, the character with that code point |
+| `chars()`, `count_chars()` | `List(str)` of the characters, and their number. A byte that is not UTF-8 counts as one |
+| `is_utf8()` | `bool`. A string can hold any bytes |
 | `distance(other: &str)` | `int`, how many characters have to change |
-| `nearest(of: &List(str))` | `Option(str)`, the one that was probably meant: at most one character in three differs, and the first of several that are as close |
+| `nearest(of: &List(str))` | `Option(str)`, the one that was probably meant: at most one character in three differs. Of equally close ones you get the first |
 
-`List(str)` has `join(between: &str) -> str`, which puts `between` between the items. A `u8` gets `is_digit()`, `is_letter()` and `is_space()`, which know ASCII only, `is_in(of: &str)` for whether it is one of these bytes: `c.is_in("+-.eE")`, and `digit(base = 10)` for its value as a digit, an `Option(u8)`, up to base 36. A `List(u8)` has `push_rune!(code: int)`, which adds the UTF-8 of a character, or gives `False` for a number that is none.
+## Lists and bytes
+
+- `List(str)` has `join(between: &str) -> str`.
+- A `u8` has `is_digit()`, `is_letter()` and `is_space()`, which know ASCII only.
+- `c.is_in("+-.eE")` says whether a byte is one of these.
+- `c.digit(base = 10)` is its value as a digit, an `Option(u8)`, up to base 36.
+- A `List(u8)` has `push_rune!(code: int)`, which appends the UTF-8 of a code point, or returns `False` if the number is not a character.
 
 ## Example
 

@@ -1,6 +1,6 @@
 # std.encoding.json.stream
 
-`std.encoding.json.stream` reads documents that stand one after the other, as in JSON Lines or as programs print them, parted by blanks or by nothing. Only the one that is read is held, so the stream may be larger than memory.
+Reads many JSON documents in a row, as in JSON Lines or the output of a program. Whitespace between them is optional. Only the current document is held in memory, so the stream can be larger than memory.
 
 ```parts
 use std.encoding.json
@@ -21,12 +21,12 @@ largest := (sys: &System) -> Result(int) {
 
 | Function | Gives |
 |---|---|
-| `stream.documents(from: &R, max = int.max())` | the documents of anything with `read`: standard input, a file, a connection. One of more than `max` bytes is an error |
-| `next!()` | `Option(Result(T, stream.Error))`, the next one as a `T`. The line of an error counts from the start of the stream |
-| `text!()` | `Option(Result(str, stream.Error))`, the next one as it is written, for who reads it another way |
-| `stream.parse_all(text)` | `Result(List(T), json.Error)`, every document of a string |
+| `stream.documents(from: &R, max = int.max())` | the documents from anything with `read`, such as stdin, a file or a connection. A document over `max` bytes is an error |
+| `next!()` | `Option(Result(T, stream.Error))`, the next document as a `T`. Line numbers in errors count from the start of the stream |
+| `text!()` | `Option(Result(str, stream.Error))`, the next document as written, if you want to read it some other way |
+| `stream.parse_all(text)` | `Result(List(T), json.Error)`, every document in a string |
 
-It ends behind the first error.
+The stream ends after the first error.
 
 ## Example
 

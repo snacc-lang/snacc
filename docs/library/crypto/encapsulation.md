@@ -1,22 +1,20 @@
 # Key encapsulation
 
-ML-KEM does what X25519 does, in one direction, and no quantum computer is known to break it. Whoever wants a secret with the holder of a key makes one with the public key, and sends the ciphertext:
-
-| | |
-|---|---|
-| `mlkem.DecapsulationKey768.random(&sys.random)` | the private key. `reveal()` gives the 64 bytes to keep |
-| `key.public()`, `EncapsulationKey768.from(&bytes)` | the public one. `None` when it is not one in the standard's form |
-| `public.encapsulate(&sys.random)` | an `Encapsulation`: `secret`, a `Key(32)`, and `ciphertext`, which is sent |
-| `key.decapsulate(&ciphertext)` | the same `secret`. `None` for another length |
-
-- There are three sizes, `512`, `768` and `1024`, and a key of one does not fit another. Take 768 when nobody asks for another one.
-- **A ciphertext that is wrong gives other bytes, and no error.** The standard wants that. The two sides notice when what they encrypt with it does not open.
-- `DecapsulationKey768.from` also takes the long form of 2400 bytes that other programs keep, and looks whether its public half is one and has the hash that stands behind it.
-- The `secret` can be a key as it is. It does not say who the other side is, as with X25519.
-
-ML-KEM is young. `std.crypto.xwing` joins ML-KEM-768 and X25519, and its secret is safe as long as one of the two is: **take it when both sides are yours**. It is used in the same way, with `xwing.DecapsulationKey`, whose `reveal()` gives 32, and `xwing.EncapsulationKey`. Its public key has 1216 bytes and its ciphertext 1120. It is a draft, and a later version of it could give other bytes.
+Quantum-safe key agreement in one direction: you make a secret with the public key of the other side and send them the ciphertext. No quantum computer is known to break ML-KEM. **ML-KEM is young, so take [X-Wing](#stdcryptoxwing) when both sides are yours.**
 
 ## std.crypto.mlkem
+
+| Function | Returns |
+|---|---|
+| `mlkem.DecapsulationKey768.random(&sys.random)` | the private key. `reveal()` gives the 64 bytes to keep |
+| `key.public()`, `EncapsulationKey768.from(&bytes)` | the public key. `None` when it is not in the standard's form |
+| `public.encapsulate(&sys.random)` | an `Encapsulation`: `secret`, a `Key(32)`, and `ciphertext`, which you send |
+| `key.decapsulate(&ciphertext)` | the same `secret`. `None` for another length |
+
+- The sizes are `512`, `768` and `1024`, and keys of one size do not fit another. Take 768 unless somebody asks for another.
+- **A wrong ciphertext gives other bytes, not an error.** The standard wants that. Both sides notice when what they encrypt does not open.
+- `DecapsulationKey768.from` also takes the 2400-byte long form that other programs keep, and checks its public half and hash.
+- The `secret` can be used as a key as it is. It does not say who the other side is, as with X25519.
 
 ```test
 use std.crypto.mlkem
@@ -47,6 +45,11 @@ test "kept, and a ciphertext that is wrong" {
 ```
 
 ## std.crypto.xwing
+
+X-Wing joins ML-KEM-768 and X25519, and its secret is safe as long as one of the two is. It is used in the same way, with `xwing.DecapsulationKey` and `xwing.EncapsulationKey`.
+
+- `reveal()` of the private key gives 32 bytes, the public key has 1216 and the ciphertext 1120.
+- It is a draft, and a later version could give other bytes.
 
 ```test
 use std.crypto.xwing

@@ -1,6 +1,8 @@
 # Core
 
-These names come from `core`, which every file can see. Nothing else is there before you write it.
+These names come from `core`, and every file sees them without `use`. For anything else you write `use`.
+
+## Types and functions
 
 | Name | Meaning |
 |---|---|
@@ -17,37 +19,39 @@ These names come from `core`, which every file can see. Nothing else is there be
 | `Float` | the same for `f32` and `f64` |
 | `Number` | the same for every integer and every float |
 | `Error` | interface: `str: (&self) -> str` |
-| `Never` | what a function gives that does not come back |
+| `Never` | the result type of a function that never returns |
 | `exit(code: u8) -> Never` | ends the program with this code |
-| `panic(message: str) -> Never` | ends it with 101 and a message, for what should not happen |
-| `replace(place: &mut T, new: T) -> T` | puts `new` in the place and gives what was there, so that a field can be taken out of what is only borrowed |
+| `panic(message: str) -> Never` | ends it with code 101 and a message, for what should not happen |
+| `replace(place: &mut T, new: T) -> T` | puts `new` in the place and returns the old value, so you can take a field out of something you only borrow |
+
+## Methods on built-in types
 
 | On | Functions |
 |---|---|
 | every type | `x.str()`, see [below](#every-value-as-a-string), and `x.copy()`, unless it has a [`drop!`](../language/types.md#owning-something) |
 | `Rc(T)` | `s.value()`, a `&T`, and `s.swap!(other) -> Option(T)` |
 | every integer | `n.str()`, and on the type `u16.parse(&t) -> Option(u16)`, `u16.from(n)`, `u16.truncate(n)`, `u16.min()`, `u16.max()` |
-| `f32`, `f64` | `x.str()`, `x.fixed(2)` with so many digits behind the point, `x.abs()`, `x.sqrt()`, `x.floor()`, `x.ceil()`, `x.trunc()`, `x.round()`, `x.is_nan()`, `x.is_finite()`, `x.total_cmp(&y)` for a [total order](../language/values.md#floats), `x.bits()`, and on the type `f64.parse(&t) -> Option(f64)`, which reads all that `str` gives, `inf` and `nan` too, `f64.from_bits(n)`, `f64.max()`, `f64.inf()`, `f64.nan()` |
+| `f32`, `f64` | `x.str()`, `x.fixed(2)` with so many digits behind the point, `x.abs()`, `x.sqrt()`, `x.floor()`, `x.ceil()`, `x.trunc()`, `x.round()`, `x.is_nan()`, `x.is_finite()`, `x.total_cmp(&y)` for a [total order](../language/values.md#floats), `x.bits()`, and on the type `f64.parse(&t) -> Option(f64)`, which reads anything `str` writes, `inf` and `nan` included, `f64.from_bits(n)`, `f64.max()`, `f64.inf()`, `f64.nan()` |
 | `bool` | `b.str()` |
 | `Option(T)`, `Result(T, E)` | [`or`, `map`, `map_err`, `context`, `ok`, `ok_or`, `expect`](../language/errors.md#handling-one) |
-| `str` | `t.str()`, `t.len()` in bytes, `t.get(i) -> Option(u8)`, `t[i]`, `t.slice(from, to)`, `t.bytes() -> List(u8)`, `t < u` byte by byte, `t.control_len(i)`, how many bytes the character has that starts there if a terminal obeys it or text around it changes its direction, else 0, and on the type `str.from(&bytes)` and `str.from_slice(&bytes, from, to)`, which takes a part of them |
+| `str` | `t.str()`, `t.len()` in bytes, `t.get(i) -> Option(u8)`, `t[i]`, `t.slice(from, to)`, `t.bytes() -> List(u8)`, `t < u` byte by byte, `t.control_len(i)` (the length in bytes of the character at `i` if it is a control that a terminal obeys or one that changes text direction, else 0), and on the type `str.from(&bytes)` and `str.from_slice(&bytes, from, to)`, which takes a part of them |
 | `List(u8)` | `xs.push_str!(&t)` adds the bytes of a string, `xs.push_slice!(&t, from, to)` those from `from` up to `to`, and `xs.push_int!(n)` the digits of an integer, without making one |
-| `Array(T, n)` | `n` items side by side, where the value itself stands: `key: Array(u8, 32) = Array.repeat(0)`, `Array.from(&list, at)`, and a literal `[1, 2, 3]` where one is wanted. `a.len()`, `a.get(i)`, `a[i]`, `a.swap!(one, other)`, `a.list()`. All of it takes a megabyte at most |
-| `Simd(T, n)` | `n` numbers that are worked on at once, a power of two: see [lanes](../language/lanes.md) |
+| `Array(T, n)` | `n` items stored inline in the value: `key: Array(u8, 32) = Array.repeat(0)`, `Array.from(&list, at)`, and a literal `[1, 2, 3]` where an array is expected. `a.len()`, `a.get(i)`, `a[i]`, `a.swap!(one, other)`, `a.list()`. It takes at most a megabyte |
+| `Simd(T, n)` | `n` numbers processed together, where `n` is a power of two: see [lanes](../language/lanes.md) |
 | `List(T)` | `List.repeat(0, 9)`, each item a copy of the first, `xs.len()`, `xs.get(i)`, `xs[i]`, `xs.push!(item)`, `xs.pop!() -> Option(T)`, `xs.truncate!(len)`, `xs.swap!(one, other)`, `xs.pushed(item) -> List(T)`, which takes the list and gives it back one longer |
 
 ## Every value as a string
-Every value has `str`, and can stand in a string: `"{config}"`. That only looks at it. A type says how it looks with a `str` of its own. Any other is shown as it would be written in a program, with all of its fields:
+Every value has `str` and can go inside a string: `"{config}"`. That only borrows it. A type chooses how it looks with a `str` of its own. Without one, it prints as you would write it in a program, with all of its fields:
 
 ```
 Task := (id: int, title: str, tags: List(str))
 line := (task: &Task) -> str { "{task}" }  // Task(id = 1, title = "tea", tags = ["home"])
 ```
 
-A string on its own has no quotes, and one inside of something else does. So any value can be the error of a `Result`, and `Error` is what all of them fit. Bytes are a list of numbers and look like one: `str.from(&bytes)` makes a string of them.
+A string on its own has no quotes, and one inside something else does. Because every value has `str`, every value fits `Error` and can be the error of a `Result`. Bytes are a list of numbers and print as one: `str.from(&bytes)` turns them into a string.
 
-## When it stops
-A program that panics says why, and then where, on the standard error output:
+## When a program panics
+It prints why, then where, to standard error:
 
 ```grammar
 panic: index 7 out of bounds: length 3 [index.item.bounds]
@@ -55,12 +59,17 @@ panic: index 7 out of bounds: length 3 [index.item.bounds]
   main.sn:30:5 in main
 ```
 
-The first place is the operation that panicked, then each call that led there, up to `main`. A call whose function is written out where it is called is still listed. What happens inside `core` is not: the first place is the one that called it. Of more than fifteen places the first ten and the last five are listed, with the number of the others between them.
+The first place is the operation that panicked, followed by each call that led there, up to `main`. Inlined calls are listed too. Places inside `core` are left out, so the first one is where you called into it. With more than fifteen places you see the first ten, the last five, and how many are in between.
 
-`xs.get(i)` is an `Option(&T)`, which is [read](../language/references.md#references) as an `Option(T)` when `T` is copied freely. `t.slice(from, to)` runs up to, not including, `to`, and panics outside the string. It copies its bytes, unless that is all of the string or none of it, so a small piece never keeps a large string in memory.
+## Lists and strings
 
-`bits` works on the bits of any integer, and gives the same type: `and`, `or`, `xor`, `not`, `shl` and `shr`, which fills with zeros. A shift below 0, or by as many bits as there are, panics.
+- `xs.get(i)` is an `Option(&T)`, which is [read](../language/references.md#references) as an `Option(T)` when `T` is copied freely.
+- `xs.has(&item)` says whether an equal item is in the list.
+- `xs.reserve!(more)` makes room for that many more items.
+- `xs.extend!(&other)` adds a copy of every item of `other`. `xs.extend_slice!(&other, from, to)` adds only those from `from` up to `to`, and panics when they aren't all there.
+- `t.slice(from, to)` runs up to, not including, `to`, and panics outside the string. It copies the bytes unless you take the whole string or nothing, so a small piece never keeps a large string in memory.
 
-`bits.tag(&x)` says which variant a value is, counted from 0 in the order of its type.
+## Bits
+`bits` has `and`, `or`, `xor`, `not`, `shl` and `shr` for any integer, and each returns the same type. `shr` fills with zeros. A shift below 0, or by the width of the type or more, panics.
 
-`xs.has(&item)` says whether an item that is equal stands in the list. `xs.reserve!(more)` makes room in a list for so many more items, and `xs.extend!(&other)` adds a copy of every item of another one. `xs.extend_slice!(&other, from, to)` adds only those from `from` up to `to`, and stops the program when they are not all there.
+`bits.tag(&x)` says which variant a value is, counted from 0 in the order of the type.

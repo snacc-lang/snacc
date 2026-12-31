@@ -1,17 +1,21 @@
 # std.paths
 
-| Function | Of `"a/b.sn"` |
+Split, join and compare paths as strings. Nothing here touches the disk, so use [`sys.fs`](fs.md) to see what is there, and [std.paths.glob and std.paths.ignore](glob.md) for patterns.
+
+| Function | For `"a/b.sn"` |
 |---|---|
 | `dir(path)`, `name(path)` | `"a"`, `"b.sn"` |
 | `ext(path)`, `stem(path)` | `"sn"`, `"b"` |
-| `without_ext(path)`, `with_ext(path, "c")` | `"a/b"`, `"a/b.c"`. What names no file, like `"a/"` and `".."`, stays. A separator in the new extension panics |
-| `parts(path)` | `["a", "b.sn"]`. An absolute one starts with `"/"` |
-| `join(base, path)` | the path seen from the directory `base` |
+| `without_ext(path)`, `with_ext(path, "c")` | `"a/b"`, `"a/b.c"` |
+| `parts(path)` | `["a", "b.sn"]`. An absolute path starts with `"/"` |
+| `join(base, path)` | `path` seen from the directory `base` |
 | `relative(from, to)` | `Option(str)`, the way from a directory to a path: `"../c"` from `"a/b"` to `"a/c"` |
-| `normalize(path)` | the same path without `.`, `..` and empty parts |
-| `is_absolute(path)`, `escapes(path)` | `bool`; whether it begins at a root, and whether it leaves the directory it starts in |
+| `normalize(path)` | the path without `.`, `..` and empty parts |
+| `is_absolute(path)`, `escapes(path)` | `bool`: whether it starts at a root, and whether it leaves the directory it starts in |
 
-On Windows a drive alone, as in `C:a`, is a prefix and no root: `name` gives `a`, `join("C:", "f")` is `C:f`, and it is not absolute, although it `escapes`. All of them only look at the string of a path. `sys.fs` knows what is there. Patterns over paths and the rules of `.gitignore`: [std.paths.glob and std.paths.ignore](glob.md).
+`without_ext` and `with_ext` keep a path that names no file, like `"a/"` or `".."`. A separator in the new extension panics.
+
+On Windows a drive alone, as in `C:a`, is a prefix and no root. So `name` gives `a`, `join("C:", "f")` is `C:f`, and it is not absolute, although it `escapes`.
 
 ## Example
 
