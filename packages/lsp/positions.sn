@@ -1,0 +1,149 @@
+use std.encoding.json
+use std.lists
+use std.numbers
+
+// Lines and characters, as the protocol counts them.
+
+// Both count from 0. A character is a unit of the encoding that both sides agreed on.
+@json.Ignored
+pub Position := (line: int, character: int) {
+    // The line counted from 1. An editor can send any number.
+    pub row := (&self) -> int { numbers.min(self.line, int.max() - 1) + 1 }
+    pub < := (&self, other: &Position) -> bool {
+        self.line < other.line or (self.line == other.line and self.character < other.character)
+    }
+}
+// From `start` up to `end`.
+@json.Ignored
+pub Range := (start: Position, end: Position) {
+    // Whether they have something in common, and be it the end of one.
+    pub meets := (&self, other: &Range) -> bool {
+        not (self.end < other.start) and not (other.end < self.start)
+    }
+}
+// A range in a document.
+@json.Ignored
+pub Location := (uri: str, range: Range)
+
+// What `character` counts: bytes, 16-bit units or code points.
+pub Encoding := Utf8 | Utf16 | Utf32 {
+    pub str := (&self) -> str {
+        self is { Utf8 => "utf-8", Utf16 => "utf-16", Utf32 => "utf-32" }
+    }
+    // How many units a text has.
+    pub width := (&self, text: &str) -> int {
+        mut out := 0
+        mut i := 0
+        while i < text.len() {
+            size := byte_count(text[i])
+            out += self.units(size)
+            i += size
+        }
+        out
+    }
+    // Where in `line`, in bytes, so many units end. The end of the line when it is shorter, and the
+    // end of the character when they end inside of one.
+    pub offset := (&self, line: &str, units: int) -> int {
+        mut i := 0
+        mut left := units
+        while i < line.len() and left > 0 {
+            size := byte_count(line[i])
+            left -= self.units(size)
+            i += size
+        }
+        numbers.min(i, line.len())
+    }
+    // What one character counts as that has so many bytes.
+    units := (&self, size: int) -> int {
+        self is {
+            Utf8 => size
+            Utf16 => { size == 4 => 2, 1 }
+            Utf32 => 1
+        }
+    }
+}
+// How many bytes a character has that begins with this one.
+byte_count := (c: u8) -> int { c < 0x80 => 1, c < 0xE0 => 2, c < 0xF0 => 3, 4 }
+// The first of those that an editor offers, which are in the order it likes them, else UTF-16,
+// which every editor knows.
+pub agreed := (offered: &List(str)) -> Encoding {
+    for name in offered {
+        for one in [Encoding.Utf8, Utf16, Utf32] { if one.str() == name { return one } }
+    }
+    Utf16
+}
+
+// A text and where its lines start. Lines count from 0, and a position that is outside of the text
+// gives the nearest one.
+pub Lines := priv (text: str, starts: List(int)) {
+    // The lines of a text.
+    pub of := (text: str) -> Lines {
+        mut starts := [0]
+        for i in 0..text.len() { if text[i] == '\n' { starts.push!(i + 1) } }
+        Lines(text, starts)
+    }
+    // Without its end, and empty outside of the text.
+    pub line := (&self, number: int) -> str {
+        number < 0 or number >= self.starts.len() => ""
+        self.text.slice(
+            self.starts[number]
+            { number + 1 < self.starts.len() => self.starts[number + 1] - 1, self.text.len() }
+        )
+    }
+    // The line of a byte offset.
+    pub row := (&self, offset: int) -> int {
+        mut low := 0
+        mut high := self.starts.len()
+        while high - low > 1 {
+            middle := (low + high) / 2
+            if self.starts[middle] > offset { high = middle } else { low = middle }
+        }
+        low
+    }
+    // The byte offset of a position.
+    pub offset := (&self, at: &Position, by: &Encoding) -> int {
+        at.line < 0 => 0
+        at.line >= self.starts.len() => self.text.len()
+        self.starts[at.line] + by.offset(&self.line(at.line), at.character)
+    }
+    // The position of a byte offset.
+    pub at := (&self, offset: int, by: &Encoding) -> Position {
+        row := self.row(offset)
+        line := self.line(row)
+        to := numbers.min(numbers.max(offset - self.starts[row], 0), line.len())
+        Position(row, by.width(&line.slice(0, to)))
+    }
+    // The text with another one in the place of a range, which is what a change of a document does.
+    pub changed := (&self, range: &Range, with: &str, by: &Encoding) -> str {
+        from := self.offset(&range.start, by)
+        to := numbers.max(from, self.offset(&range.end, by))
+        "{self.text.slice(0, from)}{with}{self.text.slice(to, self.text.len())}"
+    }
+}
+
+test "a character outside of the first plane is two units, four bytes and one point" {
+    Encoding.Utf16.width(&"é😀x") == 4
+    Encoding.Utf8.width(&"é😀x") == 7
+    Encoding.Utf32.width(&"é😀x") == 3
+    Encoding.Utf16.offset(&"é😀x", 3) == 6
+    Encoding.Utf8.offset(&"é😀x", 6) == 6
+    Encoding.Utf16.offset(&"ab", 9) == 2
+}
+test "the encoding that the editor likes most" {
+    agreed(&["utf-7", "utf-32", "utf-8"]) == Encoding.Utf32
+    agreed(&["utf-8", "utf-16"]) == Encoding.Utf8
+    agreed(&[]) == Encoding.Utf16
+}
+test "a change replaces its range, whatever an editor sends as one" {
+    lines := Lines.of("ab\né😀x\n")
+    range := (a: int, b: int, c: int, d: int) -> Range {
+        Range(Position(a, b), Position(c, d))
+    }
+    lines.changed(&range(1, 1, 1, 3), "-", Encoding.Utf16) == "ab\né-x\n"
+    lines.changed(&range(0, 1, 1, 1), "", Encoding.Utf16) == "a😀x\n"
+    lines.changed(&range(2, 0, 2, 0), "z", Encoding.Utf16) == "ab\né😀x\nz"
+    lines.changed(&range(9, 9, -1, -1), "z", Encoding.Utf16) == "ab\né😀x\nz"
+    lines.changed(&range(0, 99, 0, 99), "c", Encoding.Utf16) == "abc\né😀x\n"
+    at := lines.offset(&Position(1, 3), Encoding.Utf16)
+    lines.at(at, Encoding.Utf16) == Position(1, 3)
+}
