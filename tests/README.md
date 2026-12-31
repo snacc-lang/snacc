@@ -12,7 +12,7 @@
 | `snacc run tests --shard 2/4` | the second of four shards, for machines that divide a run |
 | `snacc run tests --level v3` | everything, with every program built for that CPU level |
 
-Programs run with [`--guard`](../docs/spec/raw.md#--guard). One that is written by hand is made twice, as always and with `--no-inline`. Of those that the suite makes itself, every other one is made with `--no-inline`. The compiler checks its own middle form while it does that (`--verify`). So a leak, a wrong free and a use after free are all found, in every case. Cases that only ask questions share a program with up to 40 others, one module each (`together.sn`). When something is wrong in it, each is made by itself, and says what. It judges as many at once as there are cores, or `--jobs N` (`jobs.sn`), and shows each failure when it is found (`report.sn`). A check that builds programs as large as the compiler takes more than one of these seats where there are many (`seats.sn`), so that the suite stays in little memory. A program gets 1 GB and 20 s, and a run gives up after 100 failures.
+Programs run with [`--guard`](../docs/language/raw.md#--guard). One that is written by hand is made twice, as always and with `--no-inline`. Of those that the suite makes itself, every other one is made with `--no-inline`. The compiler checks its own middle form while it does that (`--verify`). So a leak, a wrong free and a use after free are all found, in every case. Cases that only ask questions share a program with up to 40 others, one module each (`together.sn`). When something is wrong in it, each is made by itself, and says what. It judges as many at once as there are cores, or `--jobs N` (`jobs.sn`), and shows each failure when it is found (`report.sn`). A check that builds programs as large as the compiler takes more than one of these seats where there are many (`seats.sn`), so that the suite stays in little memory. A program gets 1 GB and 20 s, and a run gives up after 100 failures.
 
 `bin/run/times` keeps how long each job took, and the next run starts the longest first. A job that takes longer than 100 builds of the compiler on this machine, and longer than 20 s, is judged again alone and fails if it still does (`budget.sn`).
 
@@ -21,14 +21,14 @@ Programs run with [`--guard`](../docs/spec/raw.md#--guard). One that is written 
 - `families/` makes the cases that are too many to write. A family works out every answer itself and never asks the compiler that is judged.
 - `whole/` and `whole.sn` are checks that no single case shows, like the compiler compiling itself.
 - `smith/` writes whole programs at random, and `smith.sn` builds each in several ways that all have to say the same: while compiling and at run time, with `inline` 0, default and 500, with `--debug` and on x86-64 v3. Narrow numbers and plain records are also compared with what comes back from a list and from `lists.Packed`. The first one that differs, is refused or ends wrongly is printed as a case for `suite/`, made as small as it gets, with its seed. The suite builds the first 128 with `--verify` only, and `--smith SECONDS --seed N` goes on. A seed gives the same program on every system, and a run ends with a number made of all the answers, to compare two machines: with `--smith 0` it is one round.
-- `chance/` is what both share: the choices that a program is made of, how they are made smaller, and the rounds of a search: [why](../docs/decisions/random.md).
+- `chance/` is what both share: the choices that a program is made of, how they are made smaller, and the rounds of a search.
 - `vectors/` compares the library with what others say, NIST and Wycheproof among them. The suite runs every file there: [vectors](vectors/README.md).
 - `bogo/` drives `std.crypto.tls` with the tests of BoringSSL, by hand: [bogo](bogo/README.md).
 - `whole/secrets.sn` shows that no secret changes what a program runs or where it reads. It needs `valgrind`, on Linux. A program that was judged right is not run again: its hash is in `whole/secrets/<arch>.txt`, which `--accept` writes anew, and a change of its bytes, of its secrets or of the check runs it. What has to be noticed always runs.
 - `whole/grammar.sn` needs `tree-sitter` (`cargo binstall tree-sitter-cli`).
 - `levels.sn` builds the cases of `lanes.test` for every level that this CPU has, and runs programs on emulated CPUs that lack their level. It needs `qemu-x86_64`.
 - `spec.sn` tries every example of the spec and the tour, runs those marked `test`, and compares what a program prints with the `output` below it.
-- `rules.sn` has the rules of `docs/conventions.md` that a program can check, each with a page that breaks it.
+- `rules.sn` has the rules of `docs/contributing/conventions.md` that a program can check, each with a page that breaks it.
 - `suite/said.txt` holds what each refusal says, word for word.
 - Every code in `compiler/codes/` must have a case written by hand, or the suite fails.
 

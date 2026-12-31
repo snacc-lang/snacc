@@ -49,9 +49,9 @@ main.sn:1:43: cannot change immutable `x` [change.name.immutable]
     1 | f := () { mut xs := [1, 2], for x in &mut xs { x = 2 }, _ = xs } // here
 ```
 
-Read it from the top: `main.sn:1:43` is line 1, column 43. The marks under the line are the causes, one for each step back to what you wrote. `snacc explain change.name.immutable` shows a short program that gives the same refusal, and `snacc explain` lists all codes: [refusals](spec/refusals.md).
+Read it from the top: `main.sn:1:43` is line 1, column 43. The marks under the line are the causes, one for each step back to what you wrote. `snacc explain change.name.immutable` shows a short program that gives the same refusal, and `snacc explain` lists all codes: [refusals](language/refusals.md).
 
-`snacc check .` reports errors and more without building. With an [editor](editors.md) set up you see them while you type.
+`snacc check .` reports errors and more without building. With an [editor](tools/editors.md) set up you see them while you type.
 
 ## When a program panics
 An index out of range, an overflow or `panic` ends the program with code 101, the reason and the calls that led there:
@@ -69,12 +69,12 @@ panic: index 3 out of bounds: length 3 [index.item.bounds]
   p.sn:4:26 in main
 ```
 
-Innermost first: line and column, then the function. Nothing carries on with a wrong value, and there are no exceptions to catch. What can fail for a normal reason gives a `Result` or an `Option` instead: [errors](spec/errors.md).
+Innermost first: line and column, then the function. Nothing carries on with a wrong value, and there are no exceptions to catch. What can fail for a normal reason gives a `Result` or an `Option` instead: [errors](language/errors.md).
 
 ## Next
 | Page | For |
 |---|---|
 | [tour](tour.md) | the language in ten short examples |
-| [cookbook](cookbook/README.md) | files, command lines, JSON, HTTP, processes, tests, C |
-| [commands](commands.md) | every command and option |
-| [spec](spec/README.md) | the details |
+| [cookbook](guide/README.md) | files, command lines, JSON, HTTP, processes, tests, C |
+| [commands](tools/commands.md) | every command and option |
+| [spec](language/README.md) | the details |

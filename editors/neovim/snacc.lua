@@ -1,5 +1,5 @@
 -- snacc for Neovim 0.11 and later: copy to ~/.config/nvim/plugin/snacc.lua.
--- The tree-sitter parser and queries are optional, see docs/editors.md.
+-- The tree-sitter parser and queries are optional, see docs/tools/editors.md.
 vim.filetype.add({ extension = { sn = 'snacc' } })
 vim.lsp.config('snacc', {
   cmd = { 'snacc', 'lsp' },

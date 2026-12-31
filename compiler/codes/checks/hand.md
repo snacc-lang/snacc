@@ -1,5 +1,5 @@
 # Written by hand
-What `std` has a name for: [checks](../../../docs/spec/checks/all.md).
+What `std` has a name for: [checks](../../../docs/tools/checks/all.md).
 
 ## `plain.bytes`
 ```

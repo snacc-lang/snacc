@@ -1,6 +1,6 @@
 # Tour
 
-The language in ten examples. [Install and first program](start.md) come before this, the [cookbook](cookbook/README.md) after, and the [spec](spec/README.md) has the details.
+The language in ten examples. [Install and first program](start.md) come before this, the [cookbook](guide/README.md) after, and the [spec](language/README.md) has the details.
 
 ## 1. A program
 ```
@@ -148,7 +148,7 @@ main := (sys: System) {
 ```output
 [1, 4, 9, 16]
 ```
-The result is that of a plain loop. Work that waits, like many requests, goes to `sys.tasks`: [concurrency](cookbook/concurrency.md).
+The result is that of a plain loop. Work that waits, like many requests, goes to `sys.tasks`: [concurrency](guide/concurrency.md).
 
 ## 10. Tests
 ```test

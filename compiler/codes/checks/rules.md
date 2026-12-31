@@ -1,5 +1,5 @@
 # Checks of the package
-What a rule is stands in [checks](../../../docs/spec/checks.md#checks-of-your-own).
+What a rule is stands in [checks](../../../docs/tools/checks.md#checks-of-your-own).
 
 ## `rules.shape`
 ```

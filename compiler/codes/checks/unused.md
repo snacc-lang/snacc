@@ -1,5 +1,5 @@
 # Unused things
-What each of them finds stands in [checks](../../../docs/spec/checks/all.md).
+What each of them finds stands in [checks](../../../docs/tools/checks/all.md).
 
 ## `unused.allow`
 ```

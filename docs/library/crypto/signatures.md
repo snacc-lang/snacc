@@ -1,0 +1,136 @@
+# Signatures
+
+`key.sign(&message)` with an `ed25519.PrivateKey` gives a `Signature`, and `public.verifies(&message, &signature)` says whether that key signed exactly this message. The same message gives the same signature, and nothing random is asked for.
+
+What counts as right is told by few libraries in the same way, so here it is in full:
+
+- S has to be below the order of the base point, or one signature would have several forms.
+- A public key has to be a point in its only form. `PublicKey.from` gives `None` for others, and for one of low order, which would fit nearly every message.
+- `S B - k A` has to give the bytes of R, without the factor of 8 that RFC 8032 allows as well. An R of low order is refused.
+
+These are the rules of libsodium. Signatures of an honest key hold by those of every library.
+
+`PrivateKey.from(&bytes)` takes the 32 bytes that RFC 8032 calls the private key. Some programs keep 64: these and the public key behind them.
+
+## std.crypto.ed25519
+
+```test
+use std.crypto.ed25519
+use std.testing
+
+test "signed and checked" {
+    // `sys.random` in a program.
+    key := ed25519.PrivateKey.random(&testing.entropy(1))
+    signature := key.sign(&"pay 5".bytes())
+    key.public().verifies(&"pay 5".bytes(), &signature)
+    not key.public().verifies(&"pay 6".bytes(), &signature)
+}
+test "kept and sent" {
+    key := ed25519.PrivateKey.from(&List.repeat(u8(1), 32))?
+    key.str() == "PrivateKey"
+    ed25519.PrivateKey.from(key.reveal())?.public().bytes() == key.public().bytes()
+    // From a file: `pem.parse(&text)?[0].bytes`.
+    mut file: List(u8) = [0x30, 46, 2, 1, 0, 0x30, 5, 6, 3, 0x2B, 0x65, 112, 4, 34, 4, 32]
+    file.extend!(key.reveal())
+    ed25519.PrivateKey.from_der(&file)? == key
+    public := ed25519.PublicKey.from(&key.public().bytes())?
+    signature := ed25519.Signature.from(&key.sign(&[]).bytes())?
+    public.verifies(&[], &signature)
+    ed25519.PublicKey.from(&List.repeat(u8(0), 32)) is None
+}
+```
+
+## Signatures that a quantum computer does not forge
+
+ML-DSA is used like Ed25519, with larger keys and signatures:
+
+| Types | Public key | Signature |
+|---|---|---|
+| `mldsa.PrivateKey44`, `PublicKey44`, `Signature44` | 1312 bytes | 2420 bytes |
+| `mldsa.PrivateKey65`, `PublicKey65`, `Signature65` | 1952 | 3309 |
+| `mldsa.PrivateKey87`, `PublicKey87`, `Signature87` | 2592 | 4627 |
+
+- `key.sign(&message, &sys.random)` gives another signature each time. `key.sign_deterministic(&message)` asks for nothing random. Prefer the first: a fault in the computer while it signs can give the key away with the second.
+- Both, and `verifies`, take a `context` of at most 255 bytes at the end. A signature for one context is none for another, so one key can serve several uses. A longer one panics when signing, and `verifies` says no.
+- `reveal()` of a private key gives the 32 bytes to keep. `from` also takes the long form that other programs keep, and looks whether it fits itself.
+- How long signing takes differs from message to message, since most attempts are thrown away. The standard has it that way: how many there are is as likely for every key. With `sign_deterministic` the same message takes as long each time.
+
+SLH-DSA rests on its hash alone, so it is the one to take for what has to hold for decades, such as the root of an update. Its keys are small and its signatures large. A `slhdsa.Kind` says which of the twelve it is:
+
+| Kinds | Public key | Signature |
+|---|---|---|
+| `Sha128s`, `Shake128s` | 32 bytes | 7856 bytes |
+| `Sha128f`, `Shake128f` | 32 | 17088 |
+| `Sha192s`, `Shake192s` | 48 | 16224 |
+| `Sha192f`, `Shake192f` | 48 | 35664 |
+| `Sha256s`, `Shake256s` | 64 | 29792 |
+| `Sha256f`, `Shake256f` | 64 | 49856 |
+
+- Those with `f` sign some ten times faster, in about a tenth of a second. Those with `s` take about a second or more, and have the smaller signatures. Verifying is fast with all of them.
+- `slhdsa.PrivateKey.random(kind, &sys.random)`, and `from(kind, &bytes)` for each of the three types. The bytes do not say of which kind they are, so keep it beside them.
+- `sign`, `sign_deterministic` and `verifies` are those of ML-DSA.
+
+## std.crypto.mldsa
+
+```test
+use std.crypto.mldsa
+use std.testing
+
+test "signed and checked" {
+    // `sys.random` in a program.
+    source := testing.entropy(1)
+    key := mldsa.PrivateKey65.random(&source)
+    message := "pay 5".bytes()
+    signature := key.sign(&message, &source)
+    key.public().verifies(&message, &signature)
+    not key.public().verifies(&"pay 6".bytes(), &signature)
+    // Only for this use of the key.
+    purpose := "invoices".bytes()
+    other := key.sign_deterministic(&message, context = &purpose)
+    key.public().verifies(&message, &other, context = &purpose)
+    not key.public().verifies(&message, &other)
+}
+test "kept and sent" {
+    key := mldsa.PrivateKey44.from(&List.repeat(u8(1), 32))?
+    key.str() == "PrivateKey"
+    key == mldsa.PrivateKey44.from(key.reveal())?
+    // From a file: `pem.parse(&text)?[0].bytes`.
+    mut file: List(u8) = [0x30, 52, 2, 1, 0, 0x30, 11, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 3, 17]
+    file.extend!(&[4, 34, 0x80, 32])
+    file.extend!(key.reveal())
+    mldsa.PrivateKey44.from_der(&file)? == key
+    public := mldsa.PublicKey44.from(&key.public().bytes())?
+    signature := mldsa.Signature44.from(&key.sign_deterministic(&[]).bytes())?
+    public.verifies(&[], &signature)
+    mldsa.PublicKey44.from(&[1, 2]) is None
+}
+```
+
+## std.crypto.slhdsa
+
+```test
+use std.crypto.slhdsa
+use std.testing
+
+test "signed, checked and kept" {
+    // `sys.random` in a program.
+    source := testing.entropy(1)
+    kind := slhdsa.Kind.Sha128f
+    key := slhdsa.PrivateKey.random(kind, &source)
+    key.str() == "PrivateKey"
+    message := "version 2".bytes()
+    purpose := "updates".bytes()
+    signature := key.sign(&message, &source, context = &purpose)
+    signature.bytes().len() == 17_088
+    // The other side has the bytes, and knows the kind.
+    public := slhdsa.PublicKey.from(kind, &key.public().bytes())?
+    given := slhdsa.Signature.from(kind, &signature.bytes())?
+    public.verifies(&message, &given, context = &purpose)
+    not public.verifies(&message, &given)
+    key == slhdsa.PrivateKey.from(kind, key.reveal())?
+}
+test "the same signature each time" {
+    key := slhdsa.PrivateKey.random(slhdsa.Kind.Sha128f, &testing.entropy(2))
+    key.sign_deterministic(&[1]).bytes() == key.sign_deterministic(&[1]).bytes()
+}
+```
