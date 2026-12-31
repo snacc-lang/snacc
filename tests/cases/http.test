@@ -189,12 +189,13 @@ Door := (of: &net.Listener, left: int) {
         Some(self.of.accept())
     }
 }
-// Sends a byte again and again, until nobody takes it.
-drip := (sys: &System, stream: &net.Stream) {
+// Sends a byte again and again. Whether nobody took them any more before the last one.
+drip := (sys: &System, stream: &net.Stream) -> Result(bool) {
     for _ in 0..200 {
-        if stream.write(&"a".bytes()) is Err(_) { return }
-        if sys.clock.sleep(50 * time.millisecond) is Err(_) { return }
+        if stream.write(&"a".bytes()) is Err(_) { return Ok(True) }
+        sys.clock.sleep(50 * time.millisecond)?
     }
+    Ok(False)
 }
 main := (sys: System) -> Result(()) {
     door := sys.net.listen(0)?
@@ -203,7 +204,7 @@ main := (sys: System) -> Result(()) {
     streams := [host.connect()?, host.connect()?]
     streams[0].write(&"POST /read HTTP/1.1\r\nhost: a\r\ncontent-length: 9999\r\n\r\n".bytes())?
     streams[1].write(&"POST / HTTP/1.1\r\nhost: a\r\ncontent-length: 9999\r\n\r\n".bytes())?
-    began := sys.clock.steady()
+    mut cut := 0
     for said in sys.tasks.over(&[0, 1, 2, 3], 4, (side) -> Result(str) {
         if side == 3 {
             server := http.Server(&sys.tasks, &sys.clock, connections = 1, body = 300 * time.millisecond)
@@ -215,15 +216,15 @@ main := (sys: System) -> Result(()) {
             })?
             return Ok("")
         }
-        if side < 2 { drip(&sys, &streams[side]), return Ok("") }
+        if side < 2 { return Ok({ drip(&sys, &streams[side])? => "cut", "whole" }) }
         got := http.over(host.connect()?, &sys.clock, &http.Request(http.Get, "http://a/")) is Ok(_)
         Ok("{got}")
-    }) { _ = said? }
-    sys.stdout.print("{sys.clock.steady() - began < 8 * time.second}")
+    }) { if said? == "cut" { cut += 1 } }
+    sys.stdout.print("{cut} of 2 were cut")
     Ok(())
 }
 prints
-True
+2 of 2 were cut
 === an answer to a body that nobody read arrives, though the whole body is sent before it is read
 use std.http
 use std.io
@@ -478,17 +479,17 @@ main := (sys: System) -> Result(()) {
         stream.write(&frame(4, 0, 0, &[]))?
         // POST https://a/, with a body that never ends.
         stream.write(&frame(1, 4, 1, &[0x83, 0x87, 0x84, 0x41, 1, 'a']))?
-        began := sys.clock.steady()
+        mut is_cut := False
         for _ in 0..200 {
-            if stream.write(&frame(0, 0, 1, &[1])) is Err(_) { break }
-            if stream.write(&frame(6, 0, 0, &List.repeat(0, 8))) is Err(_) { break }
+            is_cut = stream.write(&frame(0, 0, 1, &[1])) is Err(_)
+                or stream.write(&frame(6, 0, 0, &List.repeat(0, 8))) is Err(_)
+            if is_cut { break }
             sys.clock.sleep(50 * time.millisecond)?
         }
-        is_short := sys.clock.steady() - began < 7 * time.second
         client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
         body := http.Bytes("x".bytes())
         answer := client.send(&http.Request(http.Post, "https://127.0.0.1:{port}/", body = body))?
-        Ok("{is_short} {answer.status}")
+        Ok("{is_cut} {answer.status}")
     }) {
         text := said?
         if text != "" { sys.stdout.print("{text}") }
@@ -644,14 +645,15 @@ main := (sys: System) -> Result(()) {
             out.push!(status)
         }
         (stream, _status) := open(&sys, port, "/", "http://a")?
-        // A frame of 100 bytes, that would take 5 seconds.
+        // A frame of 100 bytes, which nobody waits for until the last one.
         stream.write(&[0x82, 0xE4, 0, 0, 0, 0])?
-        began := sys.clock.steady()
-        for _ in 0..100 {
-            if stream.write(&[0]) is Err(_) { break }
+        mut is_cut := False
+        for _ in 0..99 {
+            is_cut = stream.write(&[0]) is Err(_)
+            if is_cut { break }
             sys.clock.sleep(50 * time.millisecond)?
         }
-        out.push!("{sys.clock.steady() - began < 2 * time.second}")
+        out.push!("{is_cut}")
         Ok(out.join(" "))
     }) {
         text := said?
@@ -892,7 +894,8 @@ main := (sys: System) -> Result(()) {
         slow := tls.Client(&roots, &sys.random, &sys.clock, [name]).connect(Bits(host.connect()?), "127.0.0.1")?
         sys.stdout.print("{slow.protocol()}")
     }
-    sys.stdout.print("in time: {sys.clock.steady() - began < 2 * time.second}")
+    // If one of them held the only worker, that would be for 3 seconds.
+    sys.stdout.print("in time: {sys.clock.steady() - began < 3 * time.second}")
     for one in &stalled {
         while one.read(1000) is Ok(bytes) and bytes.len() > 0 { }
     }
@@ -950,8 +953,11 @@ main := (sys: System) -> Result(()) {
     sides := [()]
     works := sys.tasks.over(&sides, 1, (_side) {
         server := http.Server(&sys.tasks, &sys.clock, workers = 1, connections = 9, head = time.second)
+        many := sys.tasks.shared(0)
         server.run(Door(&door, 4), (request) {
             path := request.url.path()
+            if path == "/many" { many.change((it) { it += 1 }) }
+            if path == "/other" { return http.Response.plain("{many.get() < 300}.") }
             _ = sys.clock.sleep({ path == "/slow" => 1500, 5 } * time.millisecond)
             http.Response.plain("{path}.")
         })
@@ -967,8 +973,8 @@ main := (sys: System) -> Result(()) {
     for _ in 0..300 { many.extend!(&get("/many")) }
     all[0].write(&many)?
     all[1].write(&get("/other"))?
-    began := sys.clock.steady()
-    sys.stdout.print("{heard(&all[1], "/other.")?} {sys.clock.steady() - began < time.second}")
+    // It is answered before the last of the many.
+    sys.stdout.print("{heard(&all[1], "True.")?}")
     // Its second half comes in time, while the only worker is busy until long after that.
     whole := get("/half")
     all[2].write(&whole.slice(0, 20))?
@@ -982,5 +988,5 @@ main := (sys: System) -> Result(()) {
     Ok(())
 }
 prints
-True True
+True
 True True
