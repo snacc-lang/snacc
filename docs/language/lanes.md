@@ -78,7 +78,7 @@ Where the indices of a `swizzle` are known at compile time, no CPU reads a byte 
 The bytes of lanes are in memory order: lane 0 first, and in each lane the lowest byte first, on every target. So `Simd([u32(0x04030201)]).bits()` as `Simd(u8, 4)` is `1, 2, 3, 4`.
 
 ## For each level
-A program is built for the lowest [level](machine.md#instructions-are-library-data) of its CPU family, unless `--level` says more. What that level has no instruction for takes several. `@PerLevel` compiles a function once for each level, and a call goes to the best one that the CPU has:
+A program is built for the lowest [level](machine.md#targets-and-cpu-levels) of its CPU family, unless `--level` says more. What that level has no instruction for takes several. `@PerLevel` compiles a function once for each level, and a call goes to the best one that the CPU has:
 
 ```
 // How many bytes have a bit in both tables, by their two halves.

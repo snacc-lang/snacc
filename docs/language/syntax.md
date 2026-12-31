@@ -40,9 +40,10 @@ A line continues on the next one when it can't end there, or the next one can't 
 | `=>` | then |
 | `\|` | or a |
 | `.` | of |
-| `..` | up to, not including |
+| `..`, `..=` | up to, without the end and with it |
 | `&` | a reference to |
 | `?` | or leave the function with the failure |
+| `@` | [while compiling](compile.md), or an [attribute](reflection.md#attributes) |
 
 ## Keywords
 `mut` `if` `else` `for` `while` `break` `continue` `return` `is` `in` `and` `or` `not` `use` `interface` `any` `test` `pub` `priv` `self`
@@ -54,10 +55,10 @@ From tightest to loosest:
 
 | Level | Operators |
 |---|---|
-| 1 | `-x` `&x` `&mut x` |
-| 2 | `*` `/` `%` |
-| 3 | `+` `-` |
-| 4 | `..` |
+| 1 | `-x` `&x` `&mut x` `@x` |
+| 2 | `*` `/` `%` `*%` |
+| 3 | `+` `-` `+%` `-%` |
+| 4 | `..` `..=` |
 | 5 | `==` `!=` `<` `<=` `>` `>=` `is` |
 | 6 | `not` |
 | 7 | `and` `or` |

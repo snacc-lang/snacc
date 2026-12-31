@@ -37,7 +37,7 @@ total := (xs: &List(int)) -> int { xs.fold(0, (sum, x) { sum + x }) }
 
 Arguments are read from left to right. So a function that takes another function, and a value that tells its type, takes the function last.
 
-A variant or a record with fields can stand where a function is expected: `names.map(Some)`.
+A variant or a record with fields can stand where a function that takes its fields is expected: `dir.read(path).map_err(Unread)`.
 
 ## The dot
 `x.name` is looked up in this order: a definition of a module, then a field of the value, then a method of its type. References are followed on the way.

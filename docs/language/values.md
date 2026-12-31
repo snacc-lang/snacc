@@ -133,5 +133,6 @@ main := () { }
 ```
 
 - The two stand together in one block in the file of the type, since equal values must have the same hash.
+- Both sides are of one type. So a `Bag(&int)` can't be compared with a `Bag(int)`, while a `List(&int)` can with a `List(int)`.
 - A type parameter that isn't `Eq` there can't be compared with `==`.
 - That block can't ask more of a type parameter than `Eq` and what the type itself asks, so the functions exist for every value that can be compared.
