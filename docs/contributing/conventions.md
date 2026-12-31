@@ -60,12 +60,13 @@ These hold for all code in snacc. A name that others see is read far from where 
 | `compiler/lint/` | what `snacc check` says of a program that is right |
 | `compiler/generate/` | from the tree to steps: `bodies/`, `memory/`, `constants/`, `inline/`, `parallel/`, `debug/`, `program/` |
 | `compiler/ir/` | the middle form in SSA and its passes: `build/`, `optimize/`, `loops/`, `lanes/`, `registers/` |
-| `compiler/machine/` | from the form to machine code: `x86/` and `arm/`, and the files of each system in `executable/` |
+| `compiler/machine/` | from the form to machine code: `x86/` and `arm/`, and in `executable/` where the parts of a program stand in its file, which `packages/object` writes |
 | `compiler/interpreter/` | what runs while compiling |
 | `compiler/packages/` | finds the files of a program: its directory, its packages, the library |
 | `compiler/commands/` | the commands, and what they show in `view/` |
 | `compiler/editor/` | `snacc lsp` and completion |
 | `library/` | `core` and `std` |
+| `packages/` | packages that others add, a directory for each; they keep the rules of `library/` |
 | `tests/` | `cases/` by hand, `random/` programs, `whole/` for what no case shows, `vectors/` of others, `rules/` for this page, `harness/` runs them: [the suite](../../tests/README.md) |
 | `bench/` | the same programs in `snacc/`, `c/` and `rust/`, and `std/` for the library |
 | `examples/` | programs to read and run: `small/` ones of a single file, and `large/` ones |
@@ -76,7 +77,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[gate]** The compiler has at most 8 MB on every system. `snacc run release` refuses a larger one.
 - **[gate]** A file is named after what it is about, never `util`, `common`, `misc`, `helpers`, `manager` or `shared`.
 - **[gate]** A file uses every module that it names.
-- **[gate]** `snacc check --strict` finds nothing in `compiler/` and `library/`.
+- **[gate]** `snacc check --strict` finds nothing in `compiler/`, `library/` and `packages/`.
 - **[gate]** A function beside a type that takes one first is a method of it, so whoever has a value finds what can be done with it: `plain.method`. A function that says the same twice stands in one place: `plain.twice`.
 - **[review]** Flags of which only some go together are one variant: `Input := Open | Ended | Failed(Error)`, not `is_over` and `is_failed`. What can be worked out from other fields is no field.
 - **[review]** Text is read once, where it comes from outside. From there on a type says what it means, and nobody looks into a message, a path or a joined name again. What may be missing is an `Option`, not `""`.

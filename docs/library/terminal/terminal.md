@@ -17,7 +17,7 @@ ask := (sys: &System) -> Result(bool, io.Error) {
 | Function | Returns |
 |---|---|
 | `terminal.open(&input, &output, screen = False)` | `Result(Terminal, io.Error)`. With `screen` it takes the whole screen, and what was there comes back at the end |
-| `key!(within = None)` | `Result(Option(Press), io.Error)`, the next key, or `None` after that many nanoseconds |
+| `key!(timeout = None)` | `Result(Option(Press), io.Error)`, the next key, or `None` after that many nanoseconds |
 | `terminal.place(column, row)` | `str` to print, to move there. Both count from 0 |
 | `terminal.clear`, `terminal.hidden`, `terminal.shown` | `str` to print, to empty the screen, hide or show the cursor |
 
@@ -53,7 +53,7 @@ play := (sys: &System) -> Result((), io.Error) {
     while {
         width := sys.stdout.dimensions().map((it) { it.width }).or(80)
         sys.stdout.print("{terminal.clear}{terminal.hidden}{terminal.place(at, 0)}@", end = "")
-        Some(press) := keys.key!(within = Some(time.second))? else => continue
+        Some(press) := keys.key!(timeout = Some(time.second))? else => continue
         press.key is {
             terminal.Left => at = numbers.max(at - 1, 0)
             terminal.Right => at = numbers.min(at + 1, width - 1)

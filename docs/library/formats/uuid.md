@@ -10,8 +10,8 @@ fresh := (sys: &System) -> str { uuid.v7(&sys.random, &sys.clock).str() }
 
 | Function | Gives |
 |---|---|
-| `v4(random: &R)` | a random `uuid.Uuid`. `R` is a `random.Source` |
-| `v7(random: &R, clock: &C)` | a version 7 one |
+| `v4(source: &R)` | a random `uuid.Uuid`. `R` is a `random.Source` |
+| `v7(source: &R, clock: &C)` | a version 7 one |
 | `parse(text: &str)` | `Result(uuid.Uuid, uuid.Error)`, from 8-4-4-4-12 hex digits |
 | `from(bytes: &List(u8))` | `Option(uuid.Uuid)`, from 16 bytes |
 | `uuid.nil`, `uuid.max` | all zeros, all ones |

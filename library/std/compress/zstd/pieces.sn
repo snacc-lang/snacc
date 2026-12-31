@@ -1,0 +1,160 @@
+pub(std.compress)
+
+use std.compress
+use std.compress.zstd.frames
+use std.compress.zstd.sequences
+use std.compress.zstd.weights
+use std.hash.xxh64
+use std.lists
+use std.numbers
+
+// Zstandard frames of what comes in pieces: one block at a time, with no more held behind it than
+// a match can reach.
+
+// Where it is between two pieces.
+State := Between | Skipping(left: int) | Blocks | Summed
+
+// The frame that is being read. `out` holds the dictionary and what the frame gave, of which only
+// the window stays; `start` is where the frame begins in it, and `reach` how much of the dictionary
+// stands in front of that.
+pub Frames := priv (
+    dictionary: List(u8)
+    state: State = Between
+    seen: int = 0
+    window: int = 0
+    claimed: int = -1
+    is_summed: bool = False
+    came: int = 0
+    out: List(u8) = []
+    start: int = 0
+    reach: int = 0
+    table: Option(weights.Table) = None
+    past: sequences.Past = sequences.Past()
+    sum: xxh64.Hasher = xxh64.Hasher.new()
+)
+Frames {
+    // In front of the first frame.
+    pub new := (dictionary: &List(u8)) -> Frames { Frames(dictionary.copy()) }
+    // Whether a frame has ended and no other has begun.
+    pub is_between := (&self) -> bool { self.state is Between and self.seen > 0 }
+    // Takes what it can from `bytes` at `at`, and gives what that unpacks to: `None` when more has
+    // to come first. `ended`: nothing will. At most `most` bytes may follow.
+    pub step! := (
+        &mut self
+        bytes: &List(u8)
+        at: &mut int
+        ended: bool
+        most: int
+    ) -> Result(Option(List(u8)), compress.Error) {
+        there := bytes.len() - at
+        self.state is {
+            Skipping(left) => {
+                some := numbers.min(left, there)
+                at += some
+                self.state = { some == left => Between, Skipping(left - some) }
+                some == 0 and left > 0 => Ok(None)
+                Ok(Some([]))
+            }
+            Between => self.begin!(bytes, at, ended, most)
+            Blocks => self.block!(bytes, at, ended, most)
+            Summed => {
+                there < 4 => Ok(None)
+                mut reader := frames.Reader(bytes, &self.dictionary, 0, at.copy())
+                sum := reader.number!(4)?
+                if sum != int(self.sum.finish() % 0x100000000) {
+                    return Err(compress.WrongChecksum)
+                }
+                at = reader.at
+                self.state = Between
+                Ok(Some([]))
+            }
+        }
+    }
+    begin! := (
+        &mut self
+        bytes: &List(u8)
+        at: &mut int
+        ended: bool
+        most: int
+    ) -> Result(Option(List(u8)), compress.Error) {
+        mut reader := frames.Reader(bytes, &self.dictionary, 0, at.copy())
+        head := reader.head!() is {
+            Ok(it) => it
+            Err(compress.Truncated) and not ended => return Ok(None)
+            // Only the first bytes of all say that this is something else.
+            Err(compress.WrongFormat(_)) and self.seen > 0 => return Err(compress.Invalid)
+            Err(error) => return Err(error)
+        }
+        at = reader.at
+        self.seen += 1
+        head is {
+            frames.Skipped(size) => { self.state = Skipping(size) }
+            frames.Frame(window, claimed, is_summed) => {
+                if claimed > most { return Err(compress.TooLarge(most)) }
+                self.window = window
+                self.claimed = claimed
+                self.is_summed = is_summed
+                self.came = 0
+                self.out = self.dictionary.copy()
+                self.start = self.dictionary.len()
+                self.reach = self.dictionary.len()
+                self.table = None
+                self.past = sequences.Past()
+                self.sum = xxh64.Hasher.new()
+                self.state = Blocks
+            }
+        }
+        Ok(Some([]))
+    }
+    block! := (
+        &mut self
+        bytes: &List(u8)
+        at: &mut int
+        ended: bool
+        most: int
+    ) -> Result(Option(List(u8)), compress.Error) {
+        mut reader := frames.Reader(bytes, &self.dictionary, 0, at.copy())
+        // A block is read when it is all here; one that is too large is refused at once.
+        if not ended {
+            there := bytes.len() - at
+            if there < 3 { return Ok(None) }
+            head := reader.number!(3)?
+            size := head / 8
+            needed := { (head / 2) % 4 == 1 => 1, size }
+            if size <= numbers.min(self.window, frames.block) and there - 3 < needed {
+                return Ok(None)
+            }
+            reader.at = at.copy()
+        }
+        before := self.out.len()
+        reader.out = replace(&mut self.out, [])
+        reader.most = before + numbers.min(most, int.max() - before)
+        done := reader.block!(
+            self.start
+            self.window
+            self.reach
+            &mut self.table
+            &mut self.past
+        ) is {
+            Ok(it) => it
+            Err(compress.TooLarge(_)) => return Err(compress.TooLarge(most))
+            Err(error) => return Err(error)
+        }
+        at = reader.at
+        self.out = replace(&mut reader.out, [])
+        given := self.out.slice(before, self.out.len())
+        self.came += given.len()
+        if self.is_summed { self.sum.push!(&given) }
+        if done {
+            if self.claimed >= 0 and self.came != self.claimed { return Err(compress.Invalid) }
+            self.out = []
+            self.state = { self.is_summed => Summed, Between }
+        } else if (self.out.len() - self.start) / 2 > self.window {
+            // Once the window is full twice, what no match can reach goes.
+            self.out = self.out.slice(self.out.len() - self.window, self.out.len())
+            self.start = 0
+            self.reach = 0
+        }
+        Ok(Some(given))
+    }
+}

@@ -9,7 +9,7 @@ use std.encoding.json.stream
 Task := (id: int)
 
 largest := (sys: &System) -> Result(int) {
-    mut all := stream.documents(&sys.stdin, max = 1_000_000)
+    mut all := stream.documents(&sys.stdin, most = 1_000_000)
     mut out := 0
     while all.next!() is Some(got) {
         task: Task = got?
@@ -21,7 +21,7 @@ largest := (sys: &System) -> Result(int) {
 
 | Function | Gives |
 |---|---|
-| `stream.documents(from: &R, max = int.max())` | the documents from anything with `read`, such as stdin, a file or a connection. A document over `max` bytes is an error |
+| `stream.documents(from: &R, most = int.max())` | the documents from anything with `read`, such as stdin, a file or a connection. A document over `most` bytes is an error |
 | `next!()` | `Option(Result(T, stream.Error))`, the next document as a `T`. Line numbers in errors count from the start of the stream |
 | `text!()` | `Option(Result(str, stream.Error))`, the next document as written, if you want to read it some other way |
 | `stream.parse_all(text)` | `Result(List(T), json.Error)`, every document in a string |

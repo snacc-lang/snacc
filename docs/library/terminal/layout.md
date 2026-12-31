@@ -34,6 +34,10 @@ With `Some(&colors)`, `bar` shows progress instead: a line of `room` cells, gree
 
 With `colors.ascii`, which [`detect`](ansi.md) sets for a locale without UTF-8, tables cut with `...` and bars use `=`, `-` and `#`.
 
+## Values
+
+`pretty(&value, width = 80)` returns any value [as `str` shows it](../core.md#every-value-as-a-string) when that fits into `width` cells. If not, each field, item or entry goes on a line of its own, indented by four, and so on inside of it, as `snacc format` writes a program. A type with its own `str` stays as that says it, and a string stays on its line.
+
 ## Example
 
 ```test
@@ -68,6 +72,12 @@ test "numbers for people" {
     layout.bar(1, 2, 4) == "██"
     layout.bar(1, 2, 4, Some(&plain)) == "━━━━"
     layout.bar(1, 2, 4, ascii = True) == "##"
+}
+test "a value over several lines" {
+    order := (id = 7, items = ["tea", "rice"], paid = Some(True))
+    layout.pretty(&order) == "(id = 7, items = [\"tea\", \"rice\"], paid = Some(True))"
+    layout.pretty(&order, width = 30)
+        == "(\n    id = 7\n    items = [\"tea\", \"rice\"]\n    paid = Some(True)\n)"
 }
 test "as wide as there is room" {
     layout.width("語a") == 3

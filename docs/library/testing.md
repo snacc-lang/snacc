@@ -8,7 +8,7 @@ A test has no `System`. This module gives you in-memory stand-ins for files, str
 |---|---|
 | `dir([("a/b.txt", "hello")])` | `fs.Reader` and `fs.Writer` |
 | `input("text", chunk = int.max(), error = None)` | `io.Reader`, which returns at most `chunk` bytes per read, and fails at the end with the `io.Kind` in `error` |
-| `output(capacity = int.max())` with `str()` | `io.Writer`, which is `io.Full` after so many bytes |
+| `output(most = int.max())` with `str()` | `io.Writer`, which is `io.Full` after so many bytes |
 | `clock(now)`, which stands still until somebody sleeps | `time.Clock` |
 | `env([("PORT", "80")])` | `process.Env` |
 | `tasks(seed)`, with `tasks` and `clock` | `tasks.Tasks` and `time.Clock`: a [schedule](concurrency/tasks.md#in-a-test) |
@@ -17,6 +17,16 @@ A test has no `System`. This module gives you in-memory stand-ins for files, str
 ## Values by chance
 
 `testing.counterexample(holds, tries = 200, seed = 0)` calls `holds` with values picked by chance. It returns the simplest one it found for which `holds` is false, or `None` when all passed. The same seed gives the same values.
+
+## Panics
+
+`testing.panics(work)` runs `work` and gives the code of the panic it ends with, or `None` when it comes to its end. A panic without a code, like that of `panic("no more")`, gives the first line of its message.
+
+Nothing comes back from a panic, so `work` runs in a process of its own: the same test, from its start up to this call. What `work` changes is therefore not seen behind it, and a test with many calls runs its beginning as often. It is for the thread of the test itself, not for a task.
+
+## Systems
+
+`@testing.Only([.Linux])` in front of a test names each `testing.Platform` it is for: `Linux`, `Windows`, `Macos`. [On another one it is skipped](../tools/testing.md#tests-for-some-systems).
 
 ## Secrets
 
@@ -70,7 +80,7 @@ test "time stands still" {
 test "streams" {
     from := testing.input("abc", chunk = 2)
     from.read(10)? == "ab".bytes()
-    out := testing.output(capacity = 2)
+    out := testing.output(most = 2)
     out.write(&"ab".bytes())?
     out.write(&"c".bytes()) is Err(error) and error.kind == io.Full
     out.str() == "ab"
@@ -87,6 +97,14 @@ test "a compare that takes as long for each code" {
     same := testing.secret(8, (code) { constant.equal_bytes(code, &"12345678".bytes()).reveal() })
     not same
 }
+test "a panic is a value" {
+    xs := [1, 2]
+    testing.panics(() { xs[2] }) == Some("index.item.bounds")
+    testing.panics(() { panic("no more") }) == Some("no more")
+    testing.panics(() { xs[1] }) == None
+}
+@testing.Only([.Linux, .Macos, .Windows])
+test "for each system" { testing.Platform.Macos.str() == "macOS" }
 test "values by chance" {
     testing.counterexample((n: &int) { n < 1000 }) == Some(1000)
     testing.counterexample((n: &u8) { n >= 0 }) == None
@@ -113,48 +131,4 @@ test "the simplest value that fails" {
     chance.counterexample((xs: &List(int)) { xs.len() < 3 }) == Some([0, 0, 0])
     chance.counterexample((n: &u64) { n == n }) == None
 }
-```
-
-## std.check
-
-Use this to write a [check of your own](../tools/checks.md#checks-of-your-own) for a package: it has what a check sees and reports. `check.Allow` silences a finding.
-
-### A file
-A `check.Module` has the `path`, `text` and `nodes` of a file, and these methods:
-
-| Method | Gives |
-|---|---|
-| `source` | the text of a node |
-| `all` | the nodes of a kind |
-| `calls` | the nodes that call a name |
-| `parts` | the direct children of a node |
-| `found` | a finding about a node. `try` on it adds what to write instead |
-
-```test
-use std.check
-
-test "a module" {
-    nodes := [
-        check.Node(check.Name, 5, 6, 1, "a")
-        check.Node(check.Call, 0, 7, -1, "show")
-    ]
-    m := check.Module("main.sn", "show(a)", nodes)
-    m.all(check.Name) == [0]
-    m.calls("show") == [1]
-    m.parts(1) == [0]
-    m.source(0) == "a"
-    found := m.found(0, "a short name").try("say what it is", "answer")
-    found.from == 5 and found.help is Some(_)
-}
-```
-
-### Running one
-`snacc check` calls `judged`: it passes the files to your rules as JSON and returns their findings as JSON.
-
-```test
-use std.check
-
-none := (_m: &check.Module) -> List(check.Finding) { [] }
-
-test "nothing found" { check.judged(&[none], "[]") == "[]" }
 ```

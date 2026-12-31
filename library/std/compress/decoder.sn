@@ -1,0 +1,362 @@
+pub(std.compress)
+
+use std.compress
+use std.compress.reader
+use std.compress.resumed
+use std.compress.zstd.pieces
+use std.encoding.binary
+use std.encoding.hex
+use std.hash.adler32
+use std.hash.crc32
+use std.io
+use std.lists
+use std.numbers
+use std.random
+use std.strings
+use std.tasks.monitor
+use std.testing
+
+// Unpacking of what comes in pieces.
+
+// How much is asked of the source, and how much of it inflate is given at once.
+piece := 64 * 1024
+feed := 4 * 1024
+// The longest header of gzip that is waited for.
+heads := 128 * 1024
+
+// Unpacks what an `io.Reader` gives, and is one itself. Neither side is held as a whole.
+pub Decoder(R: io.Reader) := priv (from: R, state: monitor.Shared(State))
+Decoder(R: io.Reader) {
+    // `most`, `format` and `dictionary` as in `compress.unpack`: more than `most` bytes in all
+    // end in `io.TooLong`.
+    pub new := (
+        from: R
+        format: compress.Format = compress.Gzip
+        most: int = 1024 * 1024 * 1024
+        dictionary: &List(u8) = &none
+    ) -> Decoder(R) {
+        if dictionary.len() > 0 { format.refuse_gzip() }
+        Decoder(from, monitor.new(State(format, most, dictionary.copy())))
+    }
+    // Up to `most` bytes, empty at the end of the packed data. Data that is wrong is
+    // `io.Corrupt`, and stays so; an error of the source is passed on as it is.
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) {
+        self.state.change((state) { state.read!(&self.from, most) })
+    }
+}
+none: List(u8) = []
+
+// What is read next.
+Step := Head | Body(inflate: resumed.Resumed) | Tail | Behind | Framed(frames: pieces.Frames) | Done
+
+State := (
+    format: compress.Format
+    most: int
+    dictionary: List(u8)
+    step: Step = Head
+    // What came and is not taken yet, from `at` on.
+    waits: List(u8) = []
+    at: int = 0
+    ended: bool = False
+    // What is unpacked and not given yet, from `taken` on.
+    ready: List(u8) = []
+    taken: int = 0
+    // All that was unpacked, and the sums and the size of the member of gzip or of zlib.
+    total: int = 0
+    crc: u32 = 0
+    adler: u32 = 1
+    size: int = 0
+    members: int = 0
+    wrong: Option((what: str, kind: io.Kind)) = None
+)
+State {
+    read!(R: io.Reader) := (&mut self, from: &R, most: int) -> Result(List(u8), io.Error) {
+        while self.taken == self.ready.len() and not self.step is Done {
+            if self.wrong is Some((what, kind)) { return Err(io.Error(what, kind)) }
+            self.ready = []
+            self.taken = 0
+            self.advance!() is {
+                Ok(True) => ()
+                Ok(False) => if self.ended {
+                    self.fail!(compress.Truncated)
+                } else {
+                    self.more!(from)?
+                }
+                Err(error) => self.fail!(error)
+            }
+        }
+        to := self.taken + numbers.clamp(most, 0, self.ready.len() - self.taken)
+        out := self.ready.slice(self.taken, to)
+        self.taken = to
+        Ok(out)
+    }
+    fail! := (&mut self, error: compress.Error) {
+        kind := { error is compress.TooLarge(_) => io.TooLong, io.Corrupt }
+        self.ready = []
+        self.wrong = Some((error.str(), kind))
+    }
+    more!(R: io.Reader) := (&mut self, from: &R) -> Result((), io.Error) {
+        // What was taken goes once it is the larger part.
+        if self.at > self.waits.len() / 2 {
+            self.waits = self.waits.slice(self.at, self.waits.len())
+            self.at = 0
+        }
+        got := from.read(piece)?
+        self.ended = got.len() == 0
+        self.waits.extend!(&got)
+        Ok(())
+    }
+    // One step on: False when more has to come first.
+    advance! := (&mut self) -> Result(bool, compress.Error) {
+        self.step is {
+            Head => self.head!()
+            Body(_) => self.body!()
+            Tail => self.tail!()
+            Behind => {
+                self.at < self.waits.len() => Err(compress.Invalid)
+                if self.ended { self.step = Done }
+                Ok(self.ended)
+            }
+            Framed(_) => self.frame!()
+            Done => Ok(True)
+        }
+    }
+    head! := (&mut self) -> Result(bool, compress.Error) {
+        there := self.waits.len() - self.at
+        self.format is {
+            compress.Deflate => {
+                self.step = Body(resumed.Resumed.new(&self.dictionary))
+                Ok(True)
+            }
+            compress.Zstd => {
+                self.step = Framed(pieces.Frames.new(&self.dictionary))
+                Ok(True)
+            }
+            compress.Zlib => {
+                mut from := reader.Reader(&self.waits, self.at)
+                named := compress.zlib_head(&mut from, &self.dictionary) is {
+                    Ok(it) => it
+                    Err(compress.Truncated) and not self.ended => return Ok(False)
+                    Err(error) => return Err(error)
+                }
+                self.at = from.at
+                before := { named => &self.dictionary, &none }
+                self.step = Body(resumed.Resumed.new(before))
+                Ok(True)
+            }
+            compress.Gzip => {
+                if there == 0 and self.members > 0 {
+                    if self.ended { self.step = Done }
+                    return Ok(self.ended)
+                }
+                head := self.waits.slice(self.at, self.at + numbers.min(there, heads))
+                mut from := reader.Reader(&head, 0)
+                compress.gzip_head(&mut from) is {
+                    Ok(_) => ()
+                    Err(compress.Truncated) and not self.ended and there < heads => return Ok(False)
+                    // Only the first bytes of all say that this is something else.
+                    Err(compress.WrongFormat(_)) and self.members > 0 =>
+                        return Err(compress.Invalid)
+                    Err(error) => return Err(error)
+                }
+                self.at += from.at
+                self.crc = 0
+                self.size = 0
+                self.step = Body(resumed.Resumed.new())
+                Ok(True)
+            }
+        }
+    }
+    body! := (&mut self) -> Result(bool, compress.Error) {
+        mut given: List(u8) = []
+        mut rest: Option(List(u8)) = None
+        mut moved := True
+        most := self.most
+        if &mut self.step is Body(inflate) {
+            // What it holds may give more before it is fed.
+            given = inflate.push!(&[], self.ended and self.at == self.waits.len()).map_err((why) {
+                compress.unpacking(why, most)
+            })?
+            if given.len() == 0 and inflate.rest() is None {
+                to := self.at + numbers.min(feed, self.waits.len() - self.at)
+                moved = to > self.at
+                if moved {
+                    some := self.waits.slice(self.at, to)
+                    self.at = to
+                    given = inflate.push!(&some, self.ended and to == self.waits.len())
+                        .map_err((why) { compress.unpacking(why, most) })?
+                }
+            }
+            rest = inflate.rest()
+        }
+        self.count!(&given)?
+        // What stands behind the last block goes in front of what was not fed yet.
+        if rest is Some(behind) {
+            mut left := behind.copy()
+            left.extend!(&self.waits.slice(self.at, self.waits.len()))
+            self.waits = left
+            self.at = 0
+            self.step = { self.format == compress.Deflate => Behind, Tail }
+            return Ok(True)
+        }
+        Ok(moved or self.ready.len() > 0)
+    }
+    // Takes unpacked bytes into the sums and checks the limit.
+    count! := (&mut self, given: &List(u8)) -> Result((), compress.Error) {
+        given.len() > self.most - self.total => Err(compress.TooLarge(self.most))
+        self.total += given.len()
+        self.size += given.len()
+        if self.format == compress.Gzip { self.crc = crc32.of(given, self.crc) }
+        if self.format == compress.Zlib { self.adler = adler32.of(given, self.adler) }
+        self.ready = given.copy()
+        Ok(())
+    }
+    // The sum behind the blocks of zlib and of gzip.
+    tail! := (&mut self) -> Result(bool, compress.Error) {
+        mut from := reader.Reader(&self.waits, self.at)
+        wide := self.format == compress.Gzip
+        self.waits.len() - self.at < { wide => 8, 4 } => Ok(False)
+        if wide {
+            if compress.number(&mut from, 4)? != int(self.crc)
+                    or compress.number(&mut from, 4)? != self.size % 0x100000000 {
+                return Err(compress.WrongChecksum)
+            }
+            self.members += 1
+            self.step = Head
+        } else {
+            if compress.number(&mut from, 4, binary.Big)? != int(self.adler) {
+                return Err(compress.WrongChecksum)
+            }
+            self.step = Behind
+        }
+        self.at = from.at
+        Ok(True)
+    }
+    frame! := (&mut self) -> Result(bool, compress.Error) {
+        mut given: Option(List(u8)) = None
+        mut is_between := False
+        if &mut self.step is Framed(frames) {
+            is_between = frames.is_between()
+            if not (is_between and self.ended and self.at == self.waits.len()) {
+                given = frames.step!(
+                    &self.waits
+                    &mut self.at
+                    self.ended
+                    self.most - self.total
+                )?
+            }
+        }
+        if is_between and self.ended and self.at == self.waits.len() {
+            self.step = Done
+            return Ok(True)
+        }
+        Some(out) := given else => return Ok(False)
+        self.count!(&out)?
+        Ok(True)
+    }
+}
+
+// All that a decoder gives of `packed`, which comes in pieces of `chunk` bytes.
+all := (
+    packed: &List(u8)
+    format: compress.Format
+    chunk: int
+    most: int = 1024 * 1024 * 1024
+    dictionary: &List(u8) = &none
+) -> Result(List(u8), io.Error) {
+    from := testing.input(str.from(packed), chunk = chunk)
+    io.read_all(&Decoder.new(from, format, most, dictionary))
+}
+sample := () -> List(u8) {
+    mut some: List(u8) = []
+    mut dice := random.Rng.new(1)
+    for i in 0..5000 { some.push_str!("{i * i} ") }
+    some.extend!(&dice.bytes!(70_000))
+    some.extend!(&List.repeat(7, 200_000))
+    for i in 0..5000 { some.push_str!("{i * i} ") }
+    some
+}
+formats := [compress.Deflate, compress.Zlib, compress.Gzip, compress.Zstd]
+test "pieces of any size give what unpack gives" {
+    long := sample()
+    short := "one and one and one".bytes()
+    for format in formats {
+        for text in [&long, &short, &[]] {
+            packed := compress.pack(text, format)
+            for chunk in [7, 4096, int.max()] { all(&packed, format, chunk) == Ok(text.copy()) }
+        }
+        all(&compress.pack(&short, format), format, 1) == Ok(short.copy())
+    }
+}
+test "members and frames one after the other, and a dictionary" {
+    for format in [compress.Gzip, compress.Zstd] {
+        mut both := compress.pack(&"one ".bytes(), format)
+        both.extend!(&compress.pack(&[], format))
+        both.extend!(&compress.pack(&"two".bytes(), format))
+        for chunk in [1, 1000] { all(&both, format, chunk) == Ok("one two".bytes()) }
+    }
+    // A frame that only others understand.
+    skipped := hex.parse("502a4d180300000061626328b52ffd2003190000616263").or([])
+    for chunk in [1, 1000] { all(&skipped, compress.Zstd, chunk) == Ok("abc".bytes()) }
+    words := "content-type: text/html, content-length: ".bytes()
+    text := "content-length: 12, content-type: text/html".bytes()
+    for format in [compress.Deflate, compress.Zlib, compress.Zstd] {
+        packed := compress.pack(&text, format, dictionary = &words)
+        all(&packed, format, 1, dictionary = &words) == Ok(text.copy())
+    }
+}
+test "the limit holds, however the bytes come" {
+    bomb := List.repeat(u8(0), 3_000_000)
+    for format in formats {
+        packed := compress.pack(&bomb, format)
+        for chunk in [100, int.max()] {
+            all(&packed, format, chunk, most = bomb.len()) is Ok(_)
+            all(&packed, format, chunk, most = 1000) is Err(why) and why.kind == io.TooLong
+        }
+    }
+}
+test "what is cut or changed is corrupt, and stays so" {
+    text := "nothing that is broken, nothing that is broken stops the program".bytes()
+    for format in formats {
+        good := compress.pack(&text, format)
+        for len in 0..good.len() {
+            all(&good.slice(0, len), format, 3) is Err(why) and why.kind == io.Corrupt
+        }
+        mut more := good.copy()
+        more.push!(0)
+        all(&more, format, 3) is Err(_)
+        mut wrong := 0
+        for at in 0..good.len() {
+            for bit in 0..8 {
+                mut one := good.copy()
+                one[at] = bits.xor(one[at], u8(bits.shl(1, bit)))
+                if all(&one, format, 5) is Ok(got) and got != text { wrong += 1 }
+            }
+        }
+        // Raw DEFLATE has no sum, and the head of gzip says things that nobody checks.
+        wrong == 0 or format == compress.Deflate
+    }
+    from := testing.input("not packed at all")
+    decoder := Decoder.new(from)
+    first := decoder.read(10)
+    first is Err(why) and why.kind == io.Corrupt
+    decoder.read(10) == first
+}
+test "what was flushed comes out before anything else does" {
+    for format in formats {
+        mut packer := compress.Encoder.new(format)
+        mut text: List(u8) = []
+        mut packed: List(u8) = []
+        for part in ["a", "and again and again and again", "z".repeat(5000), "end"] {
+            text.push_str!(&part)
+            packed.extend!(&packer.push!(&part.bytes()))
+        }
+        // The other side has said no more yet: waiting for it must not hold anything back.
+        from := testing.input(str.from(&packed), chunk = 9, error = Some(io.TimedOut))
+        decoder := Decoder.new(from, format)
+        mut got: List(u8) = []
+        while decoder.read(1000) is Ok(some) and some.len() > 0 { got.extend!(&some) }
+        got == text
+        decoder.read(1) is Err(why) and why.kind == io.TimedOut
+    }
+}

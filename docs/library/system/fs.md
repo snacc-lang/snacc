@@ -99,7 +99,7 @@ An entry for which `skip(&entry)` returns true is left out, with everything belo
 | `watch(paths)` | returns an `fs.Watch` for these files or directories |
 | `temp_dir(path)` | returns a `Temp`: a new directory below `path`, with its `dir` and `path` |
 
-- `watch.changed(within)` waits for one change, and returns `Ok(False)` when it takes longer than `within`. For the next change make a new `watch`, since another file can be at the path by then.
+- `watch.changed(timeout)` waits for one change, and returns `Ok(False)` when it takes longer than `timeout`. For the next change make a new `watch`, since another file can be at the path by then.
 - A `Temp` directory is removed with all it contains when it is dropped.
 
 ## Files

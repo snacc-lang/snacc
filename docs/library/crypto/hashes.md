@@ -12,6 +12,10 @@ SHA-2, SHA-3, BLAKE and SHA-1, for checking that data is unchanged and for build
 | `blake3.of(&bytes)` | `blake3.Hasher` | a `Digest(32)` |
 | `sha3.shake128(&bytes, count)`, `shake256` | `sha3.Shake128`, `Shake256` | `count` bytes, a `List(u8)` |
 
+## How they are called
+
+A module with one algorithm has `of(&bytes)` and `Hasher`: `sha1`, `blake3`, `hmac`, and the checksums. A module whose name leaves the algorithm open names both after it: `sha2.sha256` and `sha2.Sha256`, `blake2.blake2b` and `blake2.Blake2b`. A size that is chosen stands in the type, `Blake2b(32)`, or is the last argument, `shake128(&bytes, count)`.
+
 ## Digests and hashers
 
 - `"{digest}"` is its hex digits, and `digest.bytes()` its bytes.
@@ -106,12 +110,12 @@ test "SHAKE256" {
 
 ## std.crypto.sha1
 
-`sha1.sha1(&bytes)` and `sha1.Sha1` give a `Digest(20)`. **SHA-1 is broken.** It is only here for what others still ask for, such as WebSocket and one-time codes. Use it for nothing new.
+`sha1.of(&bytes)` and `sha1.Hasher` give a `Digest(20)`. **SHA-1 is broken.** It is only here for what others still ask for, such as WebSocket and one-time codes. Use it for nothing new.
 
 ```test
 use std.crypto.sha1
 
 test "for old protocols" {
-    "{sha1.sha1(&"abc".bytes())}" == "a9993e364706816aba3e25717850c26c9cd0d89d"
+    "{sha1.of(&"abc".bytes())}" == "a9993e364706816aba3e25717850c26c9cd0d89d"
 }
 ```

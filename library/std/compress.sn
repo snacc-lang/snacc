@@ -1,4 +1,5 @@
 use std.compress.chains
+use std.compress.decoder
 use std.compress.deflate
 use std.compress.inflate
 use std.compress.reader
@@ -7,6 +8,7 @@ use std.compress.writer
 use std.compress.zstd.frames
 use std.compress.zstd.packer
 use std.compress.zstd.parse
+use std.encoding.binary
 use std.encoding.hex
 use std.hash.adler32
 use std.hash.crc32
@@ -18,13 +20,14 @@ use std.numbers
 none: List(u8) = []
 // Raw DEFLATE, zlib or gzip around it, or Zstandard.
 pub Format := Deflate | Zlib | Gzip | Zstd {
-    refuse_gzip := (self) {
+    pub(std.compress) refuse_gzip := (self) {
         if self == Gzip { panic("gzip has no dictionaries: take Zstd, Zlib or Deflate") }
     }
 }
-// Packs what comes in pieces.
+// Packs what comes in pieces, and unpacks it.
 pub Encoder := stream.Encoder
-// Why `unpack` refused.
+pub Decoder := decoder.Decoder
+// Why packed data was refused.
 pub Error :=
         Truncated |
         Invalid |
@@ -125,7 +128,7 @@ framed := (
 }
 // The sum of zlib, the highest byte first.
 sum := (to: &mut writer.Writer, bytes: &List(u8), from: int, end: int) {
-    sum := int(adler32.of_slice(bytes, from, end))
+    sum := int(adler32.of(bytes, from = from, to = end))
     for i in 0..4 { to.write!(bits.shr(sum, 24 - i * 8) % 256, 8) }
 }
 // `most`: refuses larger results, since a few bytes can stand for gigabytes. `dictionary`: the one
@@ -143,30 +146,21 @@ pub unpack := (
         Zstd => ()
         Deflate => { finish_inflate(&mut into, dictionary)? }
         Zlib => {
-            head := little(&mut into.from, 2)?
-            method := head % 256
-            if method % 16 != 8 or method / 16 > 7 or (method * 256 + head / 256) % 31 != 0 {
-                return Err(WrongFormat(format))
-            }
-            // It names the dictionary by its sum.
-            named := bits.and(head, 0x2000) != 0
-            if named and read_sum(&mut into.from)? != int(adler32.of(dictionary)) {
-                return Err(WrongDictionary)
-            }
+            named := zlib_head(&mut into.from, dictionary)?
             finish_inflate(&mut into, { named => dictionary, &none })?
-            if read_sum(&mut into.from)? != int(adler32.of(&into.out)) {
+            if number(&mut into.from, 4, binary.Big)? != int(adler32.of(&into.out)) {
                 return Err(WrongChecksum)
             }
         }
         Gzip => {
             // Several one after the other are one, as `cat a.gz b.gz` makes them.
             while {
-                header(&mut into.from)?
+                gzip_head(&mut into.from)?
                 before := into.out.len()
                 finish_inflate(&mut into, &[])?
-                own := crc32.of_slice(&into.out, before, into.out.len())
-                if little(&mut into.from, 4)? != int(own)
-                        or little(&mut into.from, 4)? != (into.out.len() - before) % 0x100000000 {
+                own := crc32.of(&into.out, from = before)
+                if number(&mut into.from, 4)? != int(own)
+                        or number(&mut into.from, 4)? != (into.out.len() - before) % 0x100000000 {
                     return Err(WrongChecksum)
                 }
                 if into.from.at == bytes.len() { break }
@@ -175,11 +169,6 @@ pub unpack := (
     }
     into.from.at < bytes.len() => Err(Invalid)
     Ok(replace(&mut into.out, []))
-}
-read_sum := (from: &mut reader.Reader) -> Result(int, Error) {
-    mut sum := 0
-    for _ in 0..4 { sum = sum * 256 + little(from, 1)? }
-    Ok(sum)
 }
 finish_inflate := (into: &mut inflate.Inflater, dictionary: &List(u8)) -> Result((), Error) {
     size := dictionary.len()
@@ -192,42 +181,65 @@ finish_inflate := (into: &mut inflate.Inflater, dictionary: &List(u8)) -> Result
     if size > 0 { into.out = into.out.slice(size, into.out.len()), into.most = most }
     into.from.wrong is {
         None => Ok(())
-        Some(reader.Ends) => Err(Truncated)
-        Some(reader.Broken) => Err(Invalid)
-        Some(reader.Large) => Err(TooLarge(into.most))
+        Some(wrong) => Err(unpacking(wrong, into.most))
     }
 }
-// So many bytes, the lowest first.
-little := (from: &mut reader.Reader, size: int) -> Result(int, Error) {
-    from.at + size > from.bytes.len() => Err(Truncated)
-    mut out := 0
-    for i in 0..size { out += bits.shl(int(from.bytes[from.at + i]), i * 8) }
-    from.at += size
-    Ok(out)
+// What a mistake of inflate is called here.
+pub(std.compress) unpacking := (wrong: reader.Wrong, most: int) -> Error {
+    wrong is {
+        reader.Ends => Truncated
+        reader.Broken => Invalid
+        reader.Large => TooLarge(most)
+    }
 }
-header := (from: &mut reader.Reader) -> Result((), Error) {
+// What stands in front of the blocks of zlib: whether it names the dictionary, by its sum.
+pub(std.compress) zlib_head := (
+    from: &mut reader.Reader
+    dictionary: &List(u8)
+) -> Result(bool, Error) {
+    head := number(&mut from, 2)?
+    method := head % 256
+    method % 16 != 8 or method / 16 > 7 or (method * 256 + head / 256) % 31 != 0 => {
+        Err(WrongFormat(Zlib))
+    }
+    named := bits.and(head, 0x2000) != 0
+    named and number(&mut from, 4, binary.Big)? != int(adler32.of(dictionary)) =>
+        Err(WrongDictionary)
+    Ok(named)
+}
+// The number in the next `size` bytes.
+pub(std.compress) number := (
+    from: &mut reader.Reader
+    size: int
+    order: binary.Order = binary.Little
+) -> Result(int, Error) {
+    Some(found) := binary.get_uint(from.bytes, from.at, size, order) else => return Err(Truncated)
+    from.at += size
+    Ok(int.truncate(found))
+}
+pub(std.compress) gzip_head := (from: &mut reader.Reader) -> Result((), Error) {
     start := from.at
-    little(from, 2)? != 0x8B1F or little(from, 1)? != 8 => Err({
+    number(from, 2)? != 0x8B1F or number(from, 1)? != 8 => Err({
         start == 0 => WrongFormat(Gzip)
         Invalid
     })
-    flags := little(from, 1)?
+    flags := number(from, 1)?
     flags >= 32 => Err(Invalid)
     // The time, the effort and the system.
-    _ = little(from, 6)?
+    _ = number(from, 6)?
     if bits.and(flags, 4) != 0 {
-        size := little(from, 2)?
+        size := number(from, 2)?
         if from.at + size > from.bytes.len() { return Err(Truncated) }
         from.at += size
     }
     // A name and a comment, each up to a 0.
     for flag in [8, 16] {
         if bits.and(flags, flag) == 0 { continue }
-        while little(from, 1)? != 0 { }
+        while number(from, 1)? != 0 { }
     }
     if bits.and(flags, 2) != 0 {
-        sum := int(crc32.of_slice(from.bytes, start, from.at)) % 0x10000
-        if little(from, 2)? != sum { return Err(WrongChecksum) }
+        sum := int(crc32.of(from.bytes, from = start, to = from.at)) % 0x10000
+        if number(from, 2)? != sum { return Err(WrongChecksum) }
     }
     Ok(())
 }

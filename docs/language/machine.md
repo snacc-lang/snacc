@@ -39,7 +39,7 @@ test "a clock" {
 main := () { }
 ```
 ```tests
-1 passed, 0 failed
+✓ 1 passed
 ```
 
 - With one parameter, `- := (self)` is the minus in `-x`, and with two the one in `a - b`. A type can have both.

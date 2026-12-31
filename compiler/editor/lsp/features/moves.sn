@@ -2,83 +2,169 @@ pub(editor.lsp)
 
 use check.facts
 use check.facts.said
+use commands.view.refused
 use editor.lsp.features.names
 use editor.lsp.features.renames
 use editor.lsp.features.rewrites
 use editor.lsp.judge
 use editor.lsp.places
-use editor.lsp.shapes
+use lsp
 use std.encoding.json
+use std.lists
+use std.maps
+use std.numbers
 use std.paths
 use std.strings
-use syntax.dotted
 
 // A module is called as its file, so another name for one is another one for both.
 
 names.Names {
     // What changes in the text of the program once these files or directories have their new place.
-    pub moved! := (&mut self, files: &List(shapes.Move)) -> shapes.Changes {
-        mut all: List(rewrites.Rewrite) = []
+    pub moved! := (&mut self, files: &List(lsp.FileRename)) -> lsp.WorkspaceEdit {
+        // All that moves in one program at once, since one `use` can name several of them.
+        mut programs: maps.Map(str, List(Move)) = maps.Map.new()
         for one in files {
             if places.path(one.old) is Some(old) and places.path(one.new) is Some(new) {
-                all.extend!(&self.followed!(&old, &new))
+                root := judge.package(&self.sys.fs, &self.open, &old)
+                mut moves := programs.remove!(&root).or([])
+                moves.push!(Move(old, new))
+                programs.set!(root, moves)
             }
         }
-        shapes.Changes(rewrites.edits(self, &all))
+        mut all: List(rewrites.Rewrite) = []
+        for (root, moves) in programs.pairs() { all.extend!(&self.followed!(root, moves).edits) }
+        lsp.WorkspaceEdit(rewrites.edits(self, &all))
     }
-    // The uses of what stands at `old` or below.
-    followed! := (&mut self, old: &str, new: &str) -> List(rewrites.Rewrite) {
-        mut out: List(rewrites.Rewrite) = []
-        self.last = self.root(old)
-        root := self.last.copy()
-        Some(known) := self.facts!(&root, []) else => return out
+    // What says where these modules are, in the program at `root`.
+    followed! := (&mut self, root: &str, moves: &List(Move)) -> Followed {
+        mut out := Followed([], 0)
+        self.last = root.copy()
+        Some(known) := self.facts!(root, []) else => return out
+        // Each `use` statement by where it begins, and those in which a module leaves its brackets.
+        mut statements: maps.Map(str, List(said.Import)) = maps.Map.new()
+        mut broken: maps.Set(str) = maps.Set.new()
         for one in known.value() {
+            Some(it) := &one.import else => continue
+            key := begins(&it.statement)
+            mut members := statements.remove!(&key).or([])
+            members.push!(it.copy())
+            statements.set!(key.copy(), members)
+            if moved_to(root, moves, &it.file) is Some(path) and not it.fits(&path) {
+                _ = broken.push!(key)
+            }
+        }
+        mut done: maps.Set(str) = maps.Set.new()
+        for one in known.value() {
+            if one.import is Some(it) {
+                Some(path) := moved_to(root, moves, &it.file) else => continue
+                out.names += 1
+                key := begins(&it.statement)
+                if not broken.has(&key) {
+                    member := it.written(path.slice(it.front.len(), path.len()))
+                    out.edits.push!(rewrites.Rewrite(it.member.copy(), member))
+                } else if done.push!(key.copy()) {
+                    members := statements.get(&key).map((all) { all.copy() }).or([])
+                    write := regrouped(root, moves, &members)
+                    out.edits.push!(rewrites.Rewrite(it.statement.copy(), write))
+                }
+                continue
+            }
             Some(from) := &one.from else => continue
             if one.what != facts.Module { continue }
-            Some(behind) := {
-                from.file == old => Some("")
-                from.file.strip_prefix("{old}/").map((rest) { "/{rest}" })
-            } else => continue
-            // What goes out of the program has no name in it.
-            Some(name) := module(&root, "{new}{behind}") else => continue
-            mut at := one.at.copy()
-            is_use := self.page!(&at.file).value().line(at.from.line).starts_with(opening)
-            if is_use { at.from.column = opening.len() + 1 }
-            named := dotted.Module(&name)
-            out.push!(rewrites.Rewrite(at, { is_use => named.written(), named.last() }))
+            Some(path) := moved_to(root, moves, &from.file) else => continue
+            out.names += 1
+            // Who gave it another name keeps that, unless the file itself is called otherwise now.
+            if path[path.len() - 1] != paths.stem(from.file) {
+                out.edits.push!(rewrites.Rewrite(one.at.copy(), path[path.len() - 1].copy()))
+            }
         }
         out
     }
     // A new name for the module at a place, and its file with it.
-    pub remodule! := (&mut self, one: &said.Fact, name: &str) -> Result(shapes.Steps, str) {
-        root := self.last.copy()
+    pub remodule! := (&mut self, one: &said.Fact, name: &str) -> Result(lsp.DocumentChanges, str) {
+        old := one.from.copy().ok_or("`{one.name}` is built in")?.file
+        root := judge.package(&self.sys.fs, &self.open, &old)
         renames.first(&self.mistakes!(&root)?) is Some(what) =>
             Err("the program has errors: {what}")
-        old := one.from.copy().ok_or("`{one.name}` is built in")?.file
         new := paths.join(paths.dir(old), "{name}{ending}")
         self.sys.fs.has(new) or self.open.has(&new) => Err("{new} already exists")
-        all := self.followed!(&old, &new)
+        said := self.followed!(&root, &[Move(old.copy(), new.copy())])
+        all := &said.edits
         mut after := self.open.copy()
-        for file in rewrites.files(&all) {
-            after.set!(file, rewrites.applied(self.texts().of(&file), &all, &file))
+        for file in rewrites.files(all) {
+            after.set!(file, rewrites.applied(self.texts().of(&file), all, &file))
         }
         after.set!(new, after.remove!(&old).or(self.texts().of(&old)))
         // Another meaning of the new name shows here, as with any other.
         checks := judge.start(self.sys, ["check"], &root, &after, &None, &[])?
         mut renamed := names.Names.of(self.sys, after, self.by, self.library.copy())
-        now := renamed.followed!(&new, &new)
+        now := renamed.followed!(&root, &[Move(new.copy(), new.copy())])
         renames.first(&judge.mistakes(&judge.ended(checks)?, &self.library)?) is Some(what) =>
             Err("renaming breaks the program: {what}")
-        now.len() != all.len() => Err("`{name}` is already in use here")
+        now.names != said.names => Err("`{name}` is already in use here")
         mut steps: List(json.Value) = []
-        for (uri, edits) in rewrites.edits(self, &all).pairs() {
-            steps.push!(step(&shapes.Edits(shapes.Version(uri.copy(), None), edits.copy()))?)
+        for (uri, edits) in rewrites.edits(self, all).pairs() {
+            steps.push!(
+                step(&lsp.DocumentEdit(lsp.VersionedDocument(uri.copy(), None), edits.copy()))?
+            )
         }
-        steps.push!(step(&shapes.Renames("rename", places.uri(old), places.uri(new)))?)
-        Ok(shapes.Steps(steps))
+        steps.push!(step(&lsp.RenameFile("rename", places.uri(old), places.uri(new)))?)
+        Ok(lsp.DocumentChanges(steps))
     }
 }
-opening := "use "
+// A file or a directory and where it goes.
+Move := (old: str, new: str)
+// The edits, and how many names stand for a module that moves.
+Followed := (edits: List(rewrites.Rewrite), names: int)
+
+said.Import {
+    // Whether a module at this path can stay where it is written.
+    fits := (&self, path: &List(str)) -> bool {
+        least := self.front.len() + { self.type is Some(_) => 0, 1 }
+        path.len() >= least and path.slice(0, self.front.len()) == self.front
+    }
+    // A module with these names, and the type that stands behind it.
+    written := (&self, names: List(str)) -> str {
+        mut all := names
+        if self.type is Some(type) { all.push!(type) }
+        all.join(".")
+    }
+}
+begins := (at: &refused.Place) -> str { "{at.file}:{at.from.line}:{at.from.column}" }
+// The names of the module in a file that moves. None where it stays, or where no program can write
+// where it goes.
+moved_to := (root: &str, moves: &List(Move), file: &str) -> Option(List(str)) {
+    for one in moves {
+        Some(behind) := {
+            file == one.old => Some("")
+            file.strip_prefix("{one.old}/").map((rest) { "/{rest}" })
+        } else => continue
+        name := module(root, "{one.new}{behind}")?
+        return Some(name.split("/"))
+    }
+    None
+}
+// A statement whose brackets no longer hold all that stood in them: with what still is in front of
+// all in brackets again, else one line each.
+regrouped := (root: &str, moves: &List(Move), members: &List(said.Import)) -> str {
+    paths := members.map((it) { moved_to(root, moves, &it.file).or(it.path.copy()) })
+    depth := members[0].front.len()
+    front := paths[0].slice(0, numbers.min(depth, paths[0].len()))
+    mut tails: List(str) = []
+    mut lines: List(str) = []
+    mut shared := members.len() > 1
+    for i in 0..members.len() {
+        path := &paths[i]
+        lines.push!("use {members[i].written(path.copy())}")
+        if path.len() <= depth or path.slice(0, depth) != front {
+            shared = False
+        } else {
+            tails.push!(members[i].written(path.slice(depth, path.len())))
+        }
+    }
+    shared => "use {front.join(".")}.({tails.join(", ")})"
+    lines.join("\n")
+}
 ending := ".sn"
 step(T) := (of: &T) -> Result(json.Value, str) { json.value(of).map_err((error) { error.str() }) }
 // The path of the module in a file, when a program can write it.

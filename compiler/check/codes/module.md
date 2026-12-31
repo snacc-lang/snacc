@@ -107,7 +107,8 @@ main := () -> str { "done" }
 ```
 
 ## `foreign.function.library`
-A function without a body does not say which library of C has it.
+A function without a body does not say which library of C has it, or the name that it gives is empty
+or has a zero byte, where the system would stop reading.
 
 ## `foreign.function.type`
 A function of C takes or gives something that C has not.

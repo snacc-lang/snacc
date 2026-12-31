@@ -18,6 +18,8 @@ test "there and back" {
 
 `zip.Writer` and `zip.Reader` go one member at a time, for an archive that may not fit in memory. A `Reader` needs a source that can seek, such as an `fs.File`.
 
+`most` is the same for both ways of reading: the unpacked bytes of all members together, 1 GiB unless you say. `zip.Reader.new(file, most = int.max())` reads any size.
+
 ```test
 use std.archive
 use std.archive.zip

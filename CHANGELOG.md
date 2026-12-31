@@ -19,7 +19,7 @@ The first version. It is an alpha: a program that works today may need changes f
 - `package` creates and checks packages, and adds and updates those of others by address, version and hash. A release is a tag, and what breaks is never taken by itself: [packages](docs/tools/packages.md).
 - A refusal of what other languages write, or of a name spelled almost right, says what to write instead.
 - `check` finds more than errors, in seven layers with a level each, takes checks of your own, and writes most fixes with `--fix`: [checks](docs/tools/checks.md).
-- `test` has coverage, filters, repeats, and reports as JSON and JUnit: [testing](docs/tools/testing.md).
+- `test` has coverage, filters, shards, repeats, expected texts in files that `--accept` writes, tests for some systems, and reports as JSON and JUnit. A failure says where two large values differ, and which round of a loop it is: [testing](docs/tools/testing.md).
 - `profile` shows time, memory and size, with flame graphs and a timeline. `bench` compares with the last run: [bench](docs/tools/bench.md).
 - `build --debug` for `gdb`, `lldb` and `perf`, which find the sources from any directory, and `--guard`, which finds memory that `raw` or C uses wrongly: [raw](docs/language/raw.md#--guard).
 - `lsp` gives editors errors, completion, renames, hovers and fixes. After a change it checks only the bodies that changed, except on Windows: [editors](docs/tools/editors.md).
@@ -28,9 +28,8 @@ The first version. It is an alpha: a program that works today may need changes f
 
 ### Library
 [The library](docs/library/README.md) lists every module. In short:
-
 - **Text**: strings, Unicode, regular expressions in linear time, HTML, Markdown.
-- **Data**: JSON, TOML, CSV, `.env`, binary, hex, Base32, Base64 and UTF-16, and what a format of your own needs. Gzip, zlib, deflate and Zstandard, tar and zip, checksums, UUIDs, versions.
+- **Data**: JSON, TOML, CSV, `.env`, binary with integers of 1 to 8 bytes, hex, Base32, Base64 and UTF-16, and what a format of your own needs. Gzip, zlib, deflate and Zstandard, whole or in pieces, tar and zip, checksums, UUIDs, versions.
 - **Collections**: maps and sets that keep their order, ordered maps, heaps, queues, bit sets, LRU caches, sorting.
 - **Numbers**: floats with the same bits everywhere, integers and decimals of any size, statistics.
 - **Files and processes**: directories that nothing leads out of, atomic writes, locks, watching, globs, other programs, copies of the running one, signals.
@@ -39,6 +38,10 @@ The first version. It is an alpha: a program that works today may need changes f
 - **Network**: TCP, UDP and Unix sockets, HTTP/1.1, HTTP/2 and [HTTP/3](docs/library/network/http3.md) with routes, forms, cookies and WebSocket, TLS 1.3, and QUIC, which is not settled.
 - **Cryptography**: SHA-2, SHA-3, BLAKE2b, BLAKE3, HMAC, HKDF, Argon2id, ChaCha20-Poly1305, AES-GCM and AES-GCM-SIV, X25519, Ed25519, their relatives on the curves of NIST and 448, RSA, ML-KEM, X-Wing, ML-DSA, SLH-DSA, HPKE. Nobody outside of the project has audited it.
 - **C**: functions, callbacks and records of C libraries: [C](docs/library/system/c.md).
+
+### Packages
+- [`lsp`](packages/lsp/README.md) is for writing a language server: framing, messages, positions in UTF-8, 16 and 32, `file:` URIs and the records of LSP 3.17. `snacc lsp` is built on it.
+- [`object`](packages/object/README.md) writes executable files for Linux, Windows and macOS from machine code, as the compiler does: ELF, PE and Mach-O with its signature.
 
 ### Systems
 - The compiler runs on Linux, Windows and macOS, on x86-64, and on 64-bit ARM for Linux and macOS. It makes programs for all of them from any of them.

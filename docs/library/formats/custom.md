@@ -30,7 +30,7 @@ A `Shape` has two lists with one item per field: `names`, and `omits`, whether t
 ## std.encoding.problem
 | | |
 |---|---|
-| `Problem` | what is wrong, each with a message: `Expected(what, found)`, `Missing(name)`, `Unknown(name, near)`, `Duplicate(name)`, `OutOfRange(number, type)`, `TooDeep(max)` and so on |
+| `Problem` | what is wrong, each with a message: `Expected(what, found)`, `Missing(name)`, `Unknown(name, near)`, `Duplicate(name)`, `OutOfRange(number, type)`, `TooDeep(most)` and so on |
 | `Fault.new(at, problem)` | a problem at a byte offset. It is one machine word, cheap to pass up through your parser |
 | `fault.in_field(name)`, `in_item(number)` | the same fault with one more step on its path |
 | `fault.placed(&src)` | the `Error` for a text input, with `line`, `column`, `path` and `problem`: `3:14: [0].title: expected a string, found a number` |

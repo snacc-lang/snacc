@@ -102,7 +102,7 @@ chain := "-----BEGIN CERTIFICATE-----\nMIIBYDCCARKgAwIBAgIUPtfjvnJMcnQpkq0crWOMg
 key := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIPaR1oPLh60mHthlHgtaDVrqjqdxz4j4lYOoW2sPYoIL\n-----END PRIVATE KEY-----\n"
 
 serve := (sys: &System, socket: &quic.Socket) -> Result(str) {
-    identity := tls.Identity.load(&chain, &key).expect("a certificate and its key")
+    identity := tls.Identity.from(&chain, &key).expect("a certificate and its key")
     server := quic.Server(&identity, &sys.random, &sys.clock, ["echo"])
     mut arrivals := socket.arrivals()
     Some(one) := arrivals.next!() else => return Ok("")

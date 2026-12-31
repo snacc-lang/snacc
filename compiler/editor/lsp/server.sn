@@ -5,7 +5,6 @@ use commands.view.refused
 use editor.lsp.begin
 use editor.lsp.changes
 use editor.lsp.checking
-use editor.lsp.features.codes
 use editor.lsp.features.colors
 use editor.lsp.features.hierarchy
 use editor.lsp.features.layout
@@ -17,13 +16,14 @@ use editor.lsp.features.ranges
 use editor.lsp.features.renames
 use editor.lsp.judge
 use editor.lsp.places
-use editor.lsp.shapes
-use editor.lsp.wire
+use lsp
 use std.encoding.json
+use std.io
 use std.maps
 use std.process
-use std.strings
 
+// The id of the question, and of what it registers.
+watch := "watch"
 // What an editor asks again after each change.
 asked_again := [
     "textDocument/semanticTokens/full"
@@ -45,7 +45,7 @@ pub State := Waits | Serves | Ends
 pub Running := (root: str, child: Option(process.Child), until: int)
 pub Server := (
     sys: &System
-    wire: wire.Wire
+    wire: lsp.Connection(io.Input, io.Output)
     names: names.Names
     session: session.Session
     state: State = Waits
@@ -57,49 +57,32 @@ pub Server := (
     running: Option(Running) = None
     heard: Option(Result(process.Captured, str)) = None
     shown: maps.Set(str) = maps.Set.new()
-    asked: List((id: Option(json.Value), about: shapes.Asks)) = []
+    asked: List((id: Option(json.Value), about: lsp.RangeParams)) = []
     testing: Option(process.Child) = None
 ) {
-    // One message. Gives the code to end with when it is the last one.
-    pub take! := (&mut self, message: str) -> Option(int) {
-        read: Result(shapes.Head, json.Error) = json.parse(message)
-        head := read is {
-            Ok(it) => it
-            Err(error) => {
-                whole: Result(json.Value, json.Error) = json.parse(message)
-                whole is {
-                    Ok(json.Object(all)) => self.refuse(
-                        &{ all.get("id") is { Some(id) => id.copy(), None => json.Null } }
-                        codes.no_request
-                        error.str()
-                    )
-                    _ => self.refuse(&json.Null, codes.no_json, error.str())
-                }
-                return None
-            }
-        }
-        // An answer to something that was asked from here has none.
-        method := head.method?
+    // One request or notification. Gives the code to end with when it is the last one.
+    pub take! := (&mut self, request: &lsp.Request) -> Option(int) {
+        method := &request.method
         if method != "exit"
                 and (self.state is Ends or (self.state is Waits and method != "initialize")) {
-            if head.id is Some(id) {
+            if request.id is Some(id) {
                 self.refuse(
                     id
-                    { self.state is Waits => codes.not_yet, codes.no_request }
+                    { self.state is Waits => lsp.code.uninitialized, lsp.code.request }
                     { self.state is Waits => "server not initialized", "server is shutting down" }
                 )
             }
             return None
         }
-        if head.id is Some(id) and self.cancelled.has(id) {
-            self.refuse(id, codes.cancelled, "request cancelled")
+        if request.id is Some(id) and self.cancelled.has(id) {
+            self.refuse(id, lsp.code.cancelled, "request cancelled")
             return None
         }
-        self.do!(method, &head.id, &head.params) is {
+        self.do!(method, &request.id, &request.params) is {
             Ok(done) => done
             Err(error) => {
-                if head.id is Some(id) {
-                    self.refuse(id, codes.misfit, "params: {error}")
+                if request.id is Some(id) {
+                    self.refuse(id, lsp.code.params, "params: {error}")
                 } else {
                     self.sys.stderr.print("{method}: params: {error}")
                 }
@@ -107,58 +90,58 @@ pub Server := (
             }
         }
     }
-    pub do! := (
+    do! := (
         &mut self
         method: &str
-        id: &Option(json.Value)
+        id: &Option(lsp.Id)
         params: &Option(json.Raw)
     ) -> Result(Option(int), json.Error) {
         method is {
             "initialize" => {
-                asked: shapes.Begins = given(params)?
+                asked: lsp.InitializeParams = given(params)?
                 self.begin!(id, &asked)
             }
             "textDocument/didOpen" => {
-                asked: shapes.Opens = given(params)?
+                asked: lsp.DidOpenParams = given(params)?
                 self.hold!(asked.document.uri, Some(asked.document.text))
             }
             "textDocument/didChange" => {
-                asked: shapes.Changed = given(params)?
+                asked: lsp.DidChangeParams = given(params)?
                 self.change!(&asked)
             }
             "textDocument/didClose" => {
-                asked: shapes.About = given(params)?
+                asked: lsp.DocumentParams = given(params)?
                 self.hold!(asked.document.uri, None)
             }
             "textDocument/didSave" => {
-                asked: shapes.About = given(params)?
+                asked: lsp.DocumentParams = given(params)?
                 self.touch!(asked.document.uri, False)
             }
             "textDocument/formatting" => {
-                asked: shapes.About = given(params)?
+                asked: lsp.DocumentParams = given(params)?
                 self.answer(id, &self.formatted(asked.document.uri))
             }
             "textDocument/rangeFormatting" => {
-                asked: shapes.Asks = given(params)?
+                asked: lsp.RangeParams = given(params)?
                 self.answer(
                     id
                     &self.formatted(asked.document.uri, Some(asked.range))
                 )
             }
             "textDocument/codeAction" => {
-                asked: shapes.Asks = given(params)?
+                asked: lsp.RangeParams = given(params)?
                 self.asked.push!((id = id.copy(), about = asked))
             }
             "textDocument/documentSymbol" => {
-                asked: shapes.About = given(params)?
+                asked: lsp.DocumentParams = given(params)?
                 self.answer(id, &self.names.symbols!(asked.document))
             }
             "textDocument/semanticTokens/full" => {
-                asked: shapes.About = given(params)?
+                asked: lsp.DocumentParams = given(params)?
                 self.answer(id, &self.names.tokens!(asked.document))
             }
             "textDocument/inlayHint" => {
-                asked: shapes.Asks = given(params)?
+                asked: lsp.RangeParams = given(params)?
                 self.answer(id, &self.names.hints!(&asked))
             }
             "textDocument/hover" => {
@@ -174,7 +157,7 @@ pub Server := (
                 self.answer(id, &self.names.related!(&given(params)?, "--implementations"))
             }
             "textDocument/foldingRange" => {
-                asked: shapes.About = given(params)?
+                asked: lsp.DocumentParams = given(params)?
                 self.answer(id, &self.names.folds!(asked.document))
             }
             "textDocument/selectionRange" => {
@@ -184,23 +167,23 @@ pub Server := (
                 self.answer(id, &self.names.prepared_calls!(&given(params)?))
             }
             "callHierarchy/incomingCalls" => {
-                asked: shapes.Traces = given(params)?
+                asked: lsp.CallParams = given(params)?
                 self.answer(id, &self.names.callers!(&asked.item))
             }
             "callHierarchy/outgoingCalls" => {
-                asked: shapes.Traces = given(params)?
+                asked: lsp.CallParams = given(params)?
                 self.answer(id, &self.names.callees!(&asked.item))
             }
             "textDocument/codeLens" => {
-                asked: shapes.About = given(params)?
+                asked: lsp.DocumentParams = given(params)?
                 self.answer(id, &self.names.lenses!(asked.document))
             }
             "workspace/executeCommand" => {
-                asked: shapes.Executes = given(params)?
+                asked: lsp.ExecuteParams(str) = given(params)?
                 self.execute!(id, &asked)
             }
             "workspace/willRenameFiles" => {
-                asked: shapes.Moves = given(params)?
+                asked: lsp.RenameFilesParams = given(params)?
                 self.answer(id, &self.names.moved!(&asked.files))
             }
             "textDocument/references" => {
@@ -222,24 +205,23 @@ pub Server := (
                 self.reply(id, &self.names.renamed!(&given(params)?))
             }
             "workspace/symbol" => {
-                asked: shapes.Seeks = given(params)?
+                asked: lsp.SymbolParams = given(params)?
                 roots := self.roots()
                 self.answer(id, &self.names.found!(&roots, asked.query))
             }
             "workspace/didChangeWatchedFiles" => {
-                asked: shapes.Happened = given(params)?
+                asked: lsp.WatchParams = given(params)?
                 for one in &asked.changes { self.touch!(one.uri, True) }
             }
             "initialized" => {
                 if self.watches {
-                    self.wire.say(&shapes.Request(
-                        codes.version
-                        codes.watch
+                    self.sent(self.wire.request(
+                        &json.String(watch)
                         "client/registerCapability"
-                        shapes.Registrations([shapes.Registration(
-                            codes.watch
+                        &lsp.RegistrationParams([lsp.Registration(
+                            watch
                             "workspace/didChangeWatchedFiles"
-                            shapes.Watchers([shapes.Watcher("**/*.sn")])
+                            lsp.WatchOptions([lsp.Watcher("**/*.sn")])
                         )])
                     ))
                 }
@@ -251,34 +233,41 @@ pub Server := (
                 self.answer(id, &json.Null)
             }
             "exit" => return Ok(Some({ self.state is Ends => 0, 1 }))
-            _ => { if id is Some(it) { self.refuse(it, codes.unknown, "unknown method {method}") } }
+            _ => {
+                if id is Some(it) { self.refuse(it, lsp.code.method, "unknown method {method}") }
+            }
         }
         Ok(None)
     }
     // What an editor asks again after each change is not worked out for a text that is gone.
-    pub outdated! := (&mut self, message: &str) -> bool {
-        Some(method) := method(message) else => return False
-        not asked_again.has(&method) => False
-        head: Result(shapes.Head, json.Error) = json.parse(message)
-        Ok(it) := head else => return False
-        Some(id) := &it.id else => return False
-        self.refuse(id, codes.stale, "content modified")
+    pub outdated! := (&mut self, request: &lsp.Request) -> bool {
+        not asked_again.has(&request.method) => False
+        Some(id) := &request.id else => return False
+        self.refuse(id, lsp.code.modified, "content modified")
         True
     }
-    pub answer(T) := (&self, id: &Option(json.Value), result: &T) {
-        if id is Some(it) { self.wire.say(&shapes.Answer(codes.version, it.copy(), result)) }
+    pub answer(T) := (&self, id: &Option(lsp.Id), result: &T) {
+        if id is Some(it) { self.sent(self.wire.answer(it, result)) }
     }
-    pub reply(T) := (&self, id: &Option(json.Value), done: &Result(T, str)) {
+    pub reply(T) := (&self, id: &Option(lsp.Id), done: &Result(T, str)) {
         done is {
             Ok(it) => self.answer(id, it)
-            Err(why) => { if id is Some(it) { self.refuse(it, codes.failed, why) } }
+            Err(why) => { if id is Some(it) { self.refuse(it, lsp.code.failed, why) } }
         }
     }
-    pub refuse := (&self, id: &json.Value, code: int, why: str) {
-        self.wire.say(&shapes.Refused(codes.version, id.copy(), shapes.Wrong(code, why)))
+    pub refuse := (&self, id: &lsp.Id, code: int, why: str) {
+        self.sent(self.wire.refuse(id, code, why))
     }
     pub notify(T) := (&self, method: str, params: &T) {
-        self.wire.say(&shapes.Notice(codes.version, method, params))
+        self.sent(self.wire.notify(method, params))
+    }
+    // As `print` does: an editor that is gone ends the program, with 141.
+    sent := (&self, done: Result((), lsp.SendError)) {
+        done is {
+            Ok(_) => ()
+            Err(lsp.Unwritten(error)) and error.kind == io.Closed => exit(141)
+            Err(why) => panic(why.str())
+        }
     }
 
     // Nothing when there is no such file, and nothing to change when it is refused: what is wrong
@@ -286,19 +275,14 @@ pub Server := (
     pub formatted := (
         &self
         uri: &str
-        within: Option(shapes.Range) = None
-    ) -> Option(List(shapes.Edit)) {
+        within: Option(lsp.Range) = None
+    ) -> Option(List(lsp.TextEdit)) {
         path := places.path(uri)?
         text := self.names.texts().read(path)?
         judge.asked(self.sys, &["format", "-", "--as", path], text) is Ok(got) and got.code == 0 =>
             Some(layout.edits(text, got.stdout, within))
         Some([])
     }
-}
-pub method := (message: &str) -> Option(str) {
-    not message.has("textDocument/") => None
-    head: shapes.Head = json.parse(message).ok()?
-    head.method.copy()
 }
 // What a message is about, by its type.
 pub given(T) := (params: &Option(json.Raw)) -> Result(T, json.Error) {

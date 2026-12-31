@@ -33,6 +33,8 @@ The command line wins over the environment, the environment over the file, and t
 
 ## Errors
 
+`settings.parse(text, name)` returns a `settings.Error` with `line`, `column` and the key, as the [formats](../formats/custom.md) do.
+
 An error about a value says where it came from: `port in server.toml:1:8`, or `PORT in the environment`. A key that no option has is an error, and so is a file that is not TOML. A missing file gives nothing. A file that cannot be read ends the program.
 
 ## Other formats
@@ -48,13 +50,18 @@ use std.strings
 
 Server := (@cli.Env("PORT") port: u16 = 8080, host: str = "localhost", @cli.Delimiter(",") tag: List(str), verbose: bool)
 
+// `parse` says where in the text something is wrong, and `load` puts the file in front.
+filled := (name: str, text: str) -> Result(List(cli.Setting), str) {
+    settings.parse(text.copy(), name).map_err((why) { "{name}:{why}" })
+}
+
 // In a program: `config: Server = cli.args(&sys, settings = settings.load(&sys, "server.toml"))`.
 test "settings from a file" {
     text := "host = \"0.0.0.0\"\nport = 1\ntag = [\"a\", \"b,c\"]\nverbose = true\n"
     load := (words: List(str), port: Option(str), file: str) -> Result(Server, str) {
         env := (name: &str) -> Option(str) { { name == "PORT" => port.copy(), None } }
         got: Result(Server, cli.Stop) =
-            cli.parse(words, env = env, settings = settings.parse("server.toml", file)?)
+            cli.parse(words, env = env, settings = filled("server.toml", file)?)
         got.map_err((stop) { stop.str() })
     }
     // The command line goes before the environment, that before the file, that before the default.
@@ -75,7 +82,7 @@ Task := Compile(jobs: int = 1) | Clean(@cli.OneOf("what") all: bool, @cli.OneOf(
 
 test "settings for a command" {
     load := (words: List(str), file: str) -> Result(Build, str) {
-        got: Result(Build, cli.Stop) = cli.parse(words, settings = settings.parse("b.toml", file)?)
+        got: Result(Build, cli.Stop) = cli.parse(words, settings = filled("b.toml", file)?)
         got.map_err((stop) { stop.str() })
     }
     text := "[compile]\njobs = 4\n[clean]\nall = true\n"

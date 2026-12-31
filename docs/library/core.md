@@ -49,7 +49,7 @@ Task := (id: int, title: str, tags: List(str))
 line := (task: &Task) -> str { "{task}" }  // Task(id = 1, title = "tea", tags = ["home"])
 ```
 
-A string on its own has no quotes, and one inside something else does. Because every value has `str`, every value fits `Error` and can be the error of a `Result`. Bytes are a list of numbers and print as one: `str.from(&bytes)` turns them into a string.
+A string on its own has no quotes, and one inside something else does. A long value goes over several lines with [`layout.pretty(&value)`](terminal/layout.md#values). Because every value has `str`, every value fits `Error` and can be the error of a `Result`. Bytes are a list of numbers and print as one: `str.from(&bytes)` turns them into a string.
 
 ## When a program panics
 It prints why, then where, to standard error:

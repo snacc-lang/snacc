@@ -1,5 +1,6 @@
 use std.hash.primes
 use std.hash.words
+use std.hash.xxh3.stream
 use std.lists
 use std.numbers
 
@@ -7,6 +8,9 @@ use std.numbers
 // accidents and not forgeries.
 //
 // As in xxHash, Copyright (c) 2012-2021 Yann Collet, BSD-2-Clause: THIRD-PARTY.
+
+// For what comes in pieces.
+pub Hasher := stream.Hasher
 
 // Written as two words of 8 bytes, `high` first.
 pub Wide := (high: u64, low: u64) {
@@ -27,7 +31,7 @@ pub of := (bytes: &List(u8), seed: u64 = 0) -> u64 {
     len <= 16 => short(bytes, seed)
     len <= 240 => avalanche(middle(bytes, seed))
     (acc, secret) := long(bytes, seed)
-    merged(&acc, &secret, 11, u64(len) *% primes.first)
+    narrow(&acc, &secret, len)
 }
 // XXH3 with 128 bits, not for use against an attacker.
 pub of128 := (bytes: &List(u8), seed: u64 = 0) -> Wide {
@@ -35,10 +39,7 @@ pub of128 := (bytes: &List(u8), seed: u64 = 0) -> Wide {
     len <= 16 => short_wide(bytes, seed)
     len <= 240 => middle_wide(bytes, seed)
     (acc, secret) := long(bytes, seed)
-    Wide(
-        merged(&acc, &secret, secret.len() - 75, bits.not(u64(len) *% primes.second))
-        merged(&acc, &secret, 11, u64(len) *% primes.first)
-    )
+    wide(&acc, &secret, len)
 }
 
 // The other primes, of 32 bits and of the mixing.
@@ -203,11 +204,9 @@ middle_wide := (bytes: &List(u8), seed: u64) -> Wide {
     Wide(0 -% avalanche(high), avalanche(low))
 }
 
-// Above 240 bytes: eight sums over stripes of 64, scrambled after each block of 16.
-long := (bytes: &List(u8), seed: u64) -> (Array(u64, 8), List(u8)) {
-    len := bytes.len()
-    secret := { seed == 0 => default_secret.copy(), seeded(seed) }
-    mut acc: Simd(u64, 8) = Simd([
+// The eight sums before the first stripe.
+pub(std.hash.xxh3) start := () -> Simd(u64, 8) {
+    Simd([
         large
         primes.first
         primes.second
@@ -217,20 +216,43 @@ long := (bytes: &List(u8), seed: u64) -> (Array(u64, 8), List(u8)) {
         primes.fifth
         small
     ])
+}
+// What follows each block of 16 stripes that has more behind it.
+pub(std.hash.xxh3) scrambled := (acc: Simd(u64, 8), secret: &List(u8)) -> Simd(u64, 8) {
+    last: Simd(u64, 8) = Simd(words.row(secret, secret.len() - 64))
+    acc.xor(acc.shr(47)).xor(last) *% Simd.splat(small)
+}
+// The secret that a seed gives.
+pub(std.hash.xxh3) keyed := (seed: u64) -> List(u8) {
+    { seed == 0 => default_secret.copy(), seeded(seed) }
+}
+// Above 240 bytes: eight sums over stripes of 64, scrambled after each block of 16.
+long := (bytes: &List(u8), seed: u64) -> (Array(u64, 8), List(u8)) {
+    len := bytes.len()
+    secret := keyed(seed)
+    mut acc := start()
     blocks := (len - 1) / 1024
-    scrambler: Simd(u64, 8) = Simd(words.row(&secret, secret.len() - 64))
     for block in 0..blocks {
-        acc = stripes(acc, bytes, block * 1024, 16, &secret, 0)
-        acc = acc.xor(acc.shr(47)).xor(scrambler) *% Simd.splat(small)
+        acc = scrambled(stripes(acc, bytes, block * 1024, 16, &secret, 0), &secret)
     }
     done := blocks * 1024
     acc = stripes(acc, bytes, done, (len - 1 - done) / 64, &secret, 0)
     // The last 64 bytes, which can have been read already.
     (stripes(acc, bytes, len - 64, 1, &secret, secret.len() - 71).lanes, secret)
 }
+// The sums of 64 and of 128 bits out of the accumulators.
+pub(std.hash.xxh3) narrow := (acc: &Array(u64, 8), secret: &List(u8), len: int) -> u64 {
+    merged(acc, secret, 11, u64(len) *% primes.first)
+}
+pub(std.hash.xxh3) wide := (acc: &Array(u64, 8), secret: &List(u8), len: int) -> Wide {
+    Wide(
+        merged(acc, secret, secret.len() - 75, bits.not(u64(len) *% primes.second))
+        narrow(acc, secret, len)
+    )
+}
 // The product of the halves of each word goes into its own sum, and the word into the one beside
 // it. Nothing but sums in between, so the words change places only once, at the end.
-stripes := (
+pub(std.hash.xxh3) stripes := (
     acc: Simd(u64, 8)
     bytes: &List(u8)
     from: int
@@ -360,4 +382,22 @@ test "sums of the reference, 128 bits" {
         (1025, u64(0x96792BCF9AF88519), u64(0x2C383949F57BF7E1))
         (2367, u64(0xD2DB3415B942B42A), u64(0xCCB7A94CCA1A6496))
     ] { of128(&bytes.slice(0, len), 0x9E3779B185EBCA8D) == Wide(high, low) }
+}
+test "pieces of any size give the same" {
+    bytes := sample(3000)
+    for seed in [u64(0), 0x9E3779B185EBCA8D] {
+        for len in [0, 1, 16, 240, 241, 256, 257, 320, 1024, 1025, 1088, 2048, 2049, 3000] {
+            part := bytes.slice(0, len)
+            for size in [1, 7, 63, 64, 65, 255, 256, 257, 1024, 3000] {
+                mut hasher := Hasher.new(seed)
+                mut at := 0
+                while at < len {
+                    hasher.push!(&part, at, at + size)
+                    at += size
+                }
+                hasher.finish() == of(&part, seed)
+                hasher.finish128() == of128(&part, seed)
+            }
+        }
+    }
 }

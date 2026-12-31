@@ -1,10 +1,10 @@
 # std.lru
 
-`lru.Cache(K, V)` is a cache that holds at most `room` entries. When it is full, a new entry evicts the least recently used one, and `set!` returns it. A key can be anything that `==` compares.
+`lru.Cache(K, V)` is a cache that holds at most `most` entries. When it is full, a new entry evicts the least recently used one, and `set!` returns it. A key can be anything that `==` compares.
 
 | Function | Gives |
 |---|---|
-| `new(room)` | an empty cache. `room` below 1 panics |
+| `new(most)` | an empty cache. `most` below 1 panics |
 | `get!(key)` | `Option(&V)`, and marks the entry as just used |
 | `peek(key)`, `has(key)`, `len()` | look without marking anything as used |
 | `set!(key, value)` | `Option((K, V))`, the evicted entry |

@@ -64,7 +64,7 @@ It goes on a function, method, value, type or test, and covers everything inside
 
 ## Checks of your own
 
-A package can add checks: public functions marked `@check.Rule`, with a name and what they find. Each gets a file as a [`check.Module`](../library/testing.md#stdcheck), with its text and every written node with its kind, name and type, and returns what it found. Put them in `checks.sn` at the root of the package, which `check` always includes, or in a file your program uses.
+A package can add checks: public functions marked `@check.Rule`, with a name and what they find. Each gets a file as a [`check.Module`](../library/check.md), with its text and every written node with its kind, name and type, and returns what it found. Put them in `checks.sn` at the root of the package, which `check` always includes, or in a file your program uses.
 
 ```parts
 use std.check

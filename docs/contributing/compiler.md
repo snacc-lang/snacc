@@ -33,7 +33,7 @@ The same form is what runs behind an `@`. `compiler/interpreter/interpreter.sn` 
 Generic functions are written once for each set of types, with every value in its real size. A function that nobody calls is not written at all.
 
 ## Machines and systems
-`compiler/machine/target.sn` is the only file that knows which machines there are. `x86/` and `arm/` pick and write the instructions. Giving out registers, laying out a call and writing the file is shared, in `compiler/machine/`.
+`compiler/machine/target.sn` is the only file that knows which machines there are. `x86/` and `arm/` pick and write the instructions. Giving out registers, laying out a call and the program is shared, in `compiler/machine/`. The file is written by [`packages/object`](../../packages/object/README.md), which others can use as well.
 
 What differs between Linux, Windows and macOS is in `std/os/`, one directory for each with the same names. The compiler makes programs for all of them on any of them, without a linker.
 

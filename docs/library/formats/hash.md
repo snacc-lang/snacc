@@ -10,14 +10,14 @@ Checksums catch accidental damage, not tampering. For that use [std.crypto](../c
 
 | Module | Is | Gives | Also |
 |---|---|---|---|
-| `std.hash.crc32` | CRC-32, as in gzip, zip and png | `u32` | `before`, the checksum of the preceding bytes. `of_slice(&bytes, from, to)` for a part |
+| `std.hash.crc32` | CRC-32, as in gzip, zip and png | `u32` | `before`, the checksum of the preceding bytes. `from` and `to` for a part |
 | `std.hash.crc32c` | CRC-32C (Castagnoli), as in iSCSI and ext4 | `u32` | the same as `crc32` |
 | `std.hash.crc64` | CRC-64, as in xz | `u64` | the same as `crc32` |
 | `std.hash.adler32` | Adler-32, as in zlib | `u32` | the same as `crc32`, with `before` 1 at the start |
 | `std.hash.xxh64` | XXH64, used by Zstandard | `u64` | `seed`, and a `Hasher` |
 | `std.hash.xxh3` | XXH3, the fastest and best mixed of these | `u64` from `of`, and `Wide(high, low)` from `of128` | `seed` |
 
-For data in pieces, `xxh64.Hasher.new(seed = 0)` takes `push!(&bytes)`, or `push_slice!(&bytes, from, to)` for a part of a list. `finish()` returns the checksum of everything so far.
+For data in pieces, `xxh64.Hasher.new(seed = 0)` and `xxh3.Hasher.new(seed = 0)` take `push!(&bytes, from = 0, to = int.max())`. `finish()` returns the checksum of everything so far, and `finish128()` of `xxh3` that of `of128`.
 
 ## Example
 
@@ -40,7 +40,7 @@ test "in one piece and in two" {
     crc32.of(&"123456789".bytes()) == 0xCBF43926
     first := crc32.of(&"12345".bytes())
     crc32.of(&"6789".bytes(), before = first) == 0xCBF43926
-    crc32.of_slice(&"<123456789>".bytes(), 1, 10) == 0xCBF43926
+    crc32.of(&"<123456789>".bytes(), from = 1, to = 10) == 0xCBF43926
 }
 ```
 
@@ -53,7 +53,7 @@ test "in one piece and in two" {
     crc32c.of(&"123456789".bytes()) == 0xE3069283
     first := crc32c.of(&"12345".bytes())
     crc32c.of(&"6789".bytes(), before = first) == 0xE3069283
-    crc32c.of_slice(&"<123456789>".bytes(), 1, 10) == 0xE3069283
+    crc32c.of(&"<123456789>".bytes(), from = 1, to = 10) == 0xE3069283
 }
 ```
 
@@ -66,7 +66,7 @@ test "in one piece and in two" {
     crc64.of(&"123456789".bytes()) == 0x995DC9BBDF1939FA
     first := crc64.of(&"12345".bytes())
     crc64.of(&"6789".bytes(), before = first) == 0x995DC9BBDF1939FA
-    crc64.of_slice(&"<123456789>".bytes(), 1, 10) == 0x995DC9BBDF1939FA
+    crc64.of(&"<123456789>".bytes(), from = 1, to = 10) == 0x995DC9BBDF1939FA
 }
 ```
 
@@ -80,7 +80,7 @@ test "in one piece and in two" {
     first := adler32.of(&"Wiki".bytes())
     adler32.of(&"pedia".bytes(), before = first) == 0x11E60398
     // A part of a list, without a copy of it.
-    adler32.of_slice(&"Wikipedia".bytes(), 0, 4) == first
+    adler32.of(&"Wikipedia".bytes(), to = 4) == first
 }
 ```
 
@@ -96,6 +96,13 @@ test "64 and 128 bits" {
     wide.low == 0x6001C324468D497F
     wide.high != wide.low
 }
+test "in pieces" {
+    mut hasher := xxh3.Hasher.new(seed = 7)
+    hasher.push!(&"a".bytes())
+    hasher.push!(&"xbcx".bytes(), 1, 3)
+    hasher.finish() == xxh3.of(&"abc".bytes(), seed = 7)
+    hasher.finish128() == xxh3.of128(&"abc".bytes(), seed = 7)
+}
 ```
 
 ## std.hash.xxh64
@@ -107,7 +114,7 @@ test "at once and in pieces" {
     xxh64.of(&"abc".bytes()) == 0x44BC2CF5AD770999
     mut hasher := xxh64.Hasher.new()
     hasher.push!(&"a".bytes())
-    hasher.push_slice!(&"xbcx".bytes(), 1, 3)
+    hasher.push!(&"xbcx".bytes(), 1, 3)
     hasher.finish() == xxh64.of(&"abc".bytes())
 }
 test "another seed, another sum" {

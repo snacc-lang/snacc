@@ -64,7 +64,7 @@ keep := (request: &http.ServerRequest, to: &fs.File) -> Result((), http.FormErro
 
 | Function | Returns |
 |---|---|
-| `http.Parts.of(&request, count = 1000)` | `Result(Parts, FormError)`. More than `count` parts are an error |
+| `http.Parts.of(&request, most = 1000)` | `Result(Parts, FormError)`. More than `most` parts are an error |
 | `parts.next!()` | `Result(Option(Part), FormError)` with `name`, `file` and `headers`, `None` at the end |
 | `parts.read!(most)`, `parts.body!(most)` | a piece of this part, empty at its end; all that is left of it |
 | `http.multipart(url, sections, &random)` | `Option(Request)` that sends each `http.Section(name, body, file, kind)`. With a `file` name it is a file |

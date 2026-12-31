@@ -8,6 +8,9 @@ Reads and writes integers in a list of bytes, for file formats and protocols. It
 | `get(&bytes, at)` | the same, as an `Option` that is `None` instead |
 | `put(&mut bytes, at, value)` | overwrites the bytes at `at` |
 | `push(&mut bytes, value)` | appends at the end |
+| `read_uint(&bytes, at, size)` | the unsigned integer in `size` bytes, 0 to 8, as a `u64` |
+| `get_uint(&bytes, at, size)` | the same, as an `Option` |
+| `push_uint(&mut bytes, value, size)` | appends `value` in `size` bytes. Panics if it does not fit |
 
 The byte order is little-endian. Pass `binary.Big` as the last argument for big-endian, which most network protocols use.
 
@@ -29,5 +32,19 @@ test "what may be cut off" {
     short: List(u8) = [1, 2, 3]
     length: Option(u32) = binary.get(&short, 0)
     length == None
+}
+```
+
+A width that no type has, such as 3 bytes, or that is only known while the program runs:
+
+```test
+use std.encoding.binary
+
+test "a length of 3 bytes" {
+    mut out: List(u8) = []
+    binary.push_uint(&mut out, 258, 3, binary.Big)
+    out == [0, 1, 2]
+    binary.read_uint(&out, 0, 3, binary.Big) == 258
+    binary.get_uint(&out, 1, 3) == None
 }
 ```

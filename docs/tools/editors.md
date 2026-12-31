@@ -16,6 +16,8 @@
 
 There is no debugger in it.
 
+To write a language server of your own, there is the package [lsp](../../packages/lsp/README.md), which this one is built on.
+
 ## Neovim
 
 From 0.11 on, copy `editors/neovim/snacc.lua` to `~/.config/nvim/plugin/`. It starts the server, shows hints and lenses (`grx` runs the test on a line) and sorts imports on save.
@@ -64,4 +66,4 @@ Start `snacc lsp` for files ending in `.sn`.
 
 A program that is no editor can call `snacc check --json`. It prints nothing and exits with 0 when all is right. Else it exits with 1 and prints one object per line for each error or [check](checks.md) finding: `level` is `error`, `warn` or `note`, `help` says what to write instead and where, and `rendered` is the text `snacc check` prints. Each help has a `kind`: `import` when it changes what a file uses, which an editor does for all of them at once, else `change`. With `--open` the input is a JSON object from paths to texts, which override the files of the directory.
 
-The queries `snacc query names --json`, `complete --at main.sn:3:9 --json` and `call --at main.sn:3:9 --json` return what each name stands for, what can go there and what the call around that place takes, one object per line. All take the same options. A name that is defined has its `detail`, what stands behind it on the first line, and a call has `spans`, the bytes of `says` where each of `takes` stands.
+The queries `snacc query names --json`, `complete --at main.sn:3:9 --json` and `call --at main.sn:3:9 --json` return what each name stands for, what can go there and what the call around that place takes, one object per line. All take the same options. A name that is defined has its `detail`, what stands behind it on the first line, and a call has `spans`, the bytes of `says` where each of `takes` stands. The name that ends a `use` has `import`: the statement, its own part of it, what stands in front of the brackets, and the module with its file.

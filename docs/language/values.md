@@ -129,7 +129,7 @@ test "the order means nothing" { Some(Bag([1, 2])) == Some(Bag([2, 1])) }
 main := () { }
 ```
 ```tests
-1 passed, 0 failed
+✓ 1 passed
 ```
 
 - The two stand together in one block in the file of the type, since equal values must have the same hash.

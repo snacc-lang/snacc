@@ -20,7 +20,7 @@ Streams of bytes, the program's standard streams, and the error type that files,
 
 `Input` also has:
 
-- `ready(within: int) -> Result(bool, Error)`: whether `read` would not wait, now or within that many nanoseconds. The end counts too.
+- `ready(timeout: int) -> Result(bool, Error)`: whether `read` would not wait, now or within that many nanoseconds. The end counts too.
 - `is_piped()`: whether it is a pipe, a file or a socket, and not a terminal or `/dev/null`.
 
 `Output` also has:
@@ -37,13 +37,13 @@ Streams of bytes, the program's standard streams, and the error type that files,
 | `read_str(from)` | the same as a `str` |
 | `write_str(to: &Writer, text: &str)` | `Result((), Error)` |
 | `copy(from: &Reader, to: &Writer)` | `Result(int, Error)`. Copies everything, piece by piece |
-| `lines(from: &Reader, max: int = int.max())` | the lines, each a `Result(str, Error)` |
+| `lines(from: &Reader, most: int = int.max())` | the lines, each a `Result(str, Error)` |
 | `buffered(to: &Writer)` | a buffered `Writer` |
 
 Loop over lines in a function that returns a `Result`: `for line in io.lines(&sys.stdin) { sys.stdout.print("{line?}") }`.
 
 - `lines` reads ahead. If you stop in the middle, ask the same value for the rest: `next!()`, `exact!(count)` for that many bytes, or `rest!()` for all of them.
-- A line with more than `max` bytes, not counting its end, is `TooLong`, and the next one is the line after it. Set `max` for what strangers send.
+- A line with more than `most` bytes, not counting its end, is `TooLong`, and the next one is the line after it. Set `most` for what strangers send.
 - Tasks can share a buffered writer, and what is written first leaves first. `flush()` writes the rest. So does dropping it, which panics on an error.
 
 ## Errors

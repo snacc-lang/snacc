@@ -123,6 +123,7 @@ Only what is used goes into a program. A few names are there without `use`, such
 ## Tests and tools
 | Module | For |
 |---|---|
-| [std.testing, std.check](testing.md) | stand-ins for the world, values by chance, checks of your own |
+| [std.testing](testing.md) | stand-ins for the world, values by chance, panics |
+| [std.check](check.md) | checks of your own |
 | [std.bench](../tools/bench.md) | how long functions take |
 | `std.package` | what `package.sn` is written with: [packages](../tools/packages.md) |

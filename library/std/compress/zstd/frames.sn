@@ -5,6 +5,7 @@ use std.compress.reader
 use std.compress.zstd.literals
 use std.compress.zstd.sequences
 use std.compress.zstd.weights
+use std.encoding.binary
 use std.encoding.hex
 use std.hash.xxh64
 use std.numbers
@@ -17,6 +18,9 @@ pub magic := 0xFD2FB528
 pub skippable := 0x184D2A50
 // No block gives more, and none is larger.
 pub block := 128 * 1024
+
+// What stands in front of the blocks of a frame. `claimed` is -1 when the size is not said.
+pub Head := Skipped(size: int) | Frame(window: int, claimed: int, is_summed: bool)
 
 // Unpacks all frames, to at most `most` bytes in total.
 pub all := (
@@ -46,7 +50,8 @@ pub all := (
     size > 0 => Ok(all)
     Ok(replace(&mut reader.out, []))
 }
-Reader := (
+// Frames out of bytes that are all here, or block by block.
+pub Reader := (
     bytes: &List(u8)
     dictionary: &List(u8)
     most: int
@@ -57,9 +62,7 @@ Reader := (
     // So many bytes as a number, the lowest first.
     pub number! := (&mut self, size: int) -> Result(int, compress.Error) {
         start := self.skip!(size)?
-        mut out := 0
-        for i in 0..size { out += bits.shl(int(self.bytes[start + i]), i * 8) }
-        Ok(out)
+        Ok(int.truncate(binary.read_uint(self.bytes, start, size)))
     }
     // Where the next `size` bytes start, which are behind it then.
     pub skip! := (&mut self, size: int) -> Result(int, compress.Error) {
@@ -70,14 +73,37 @@ Reader := (
     }
     // Reads one frame; one that only others understand is passed over.
     pub frame! := (&mut self) -> Result((), compress.Error) {
-        found := self.number!(4)?
-        if bits.and(found, 0xFFFFFFF0) == skippable {
-            size := self.number!(4)?
-            _ = self.skip!(size)?
-            return Ok(())
+        self.head!()? is {
+            Skipped(size) => {
+                _ = self.skip!(size)?
+                Ok(())
+            }
+            Frame(window, claimed, is_summed) => {
+                if self.dictionary.len() > 0 {
+                    self.out.reserve!(numbers.clamp(claimed, 0, block) + 8)
+                }
+                start := self.out.len()
+                claimed > self.most - start => Err(compress.TooLarge(self.most))
+                self.blocks!(start, window)?
+                claimed >= 0 and self.out.len() - start != claimed => Err(compress.Invalid)
+                if is_summed {
+                    sum := self.number!(4)?
+                    mut hasher := xxh64.Hasher.new()
+                    hasher.push!(&self.out, start)
+                    own := hasher.finish()
+                    if sum != int(own % 0x100000000) { return Err(compress.WrongChecksum) }
+                }
+                Ok(())
+            }
         }
+    }
+    // The magic number and the header.
+    pub head! := (&mut self) -> Result(Head, compress.Error) {
+        from := self.at
+        found := self.number!(4)?
+        bits.and(found, 0xFFFFFFF0) == skippable => Ok(Skipped(self.number!(4)?))
         found != magic => Err({
-            self.at == 4 => compress.WrongFormat(compress.Zstd)
+            self.at == from + 4 and from == 0 => compress.WrongFormat(compress.Zstd)
             compress.Invalid
         })
         head := self.number!(1)?
@@ -103,66 +129,62 @@ Reader := (
         } else if width > 0 {
             claimed = self.number!(width)? + { width == 2 => 256, 0 }
         }
-        if self.dictionary.len() > 0 {
-            self.out.reserve!(numbers.clamp(claimed, 0, block) + 8)
-        }
-        start := self.out.len()
-        claimed > self.most - start => Err(compress.TooLarge(self.most))
         if single { window = claimed }
-        self.blocks!(start, window)?
-        claimed >= 0 and self.out.len() - start != claimed => Err(compress.Invalid)
-        if bits.and(head, 4) != 0 {
-            sum := self.number!(4)?
-            mut hasher := xxh64.Hasher.new()
-            hasher.push_slice!(&self.out, start, self.out.len())
-            own := hasher.finish()
-            if sum != int(own % 0x100000000) { return Err(compress.WrongChecksum) }
-        }
-        Ok(())
+        Ok(Frame(window, claimed, bits.and(head, 4) != 0))
     }
     // The blocks of a frame, up to the last one; `start` is where its output begins.
     pub blocks! := (&mut self, start: int, window: int) -> Result((), compress.Error) {
-        largest := numbers.min(window, block)
         mut table: Option(weights.Table) = None
         mut past := sequences.Past()
-        while {
-            head := self.number!(3)?
-            size := head / 8
-            if size > largest { return Err(compress.Invalid) }
-            ((head / 2) % 4) is {
-                0 => {
-                    from := self.skip!(size)?
-                    self.room!(size)?
-                    self.out.extend_slice!(self.bytes, from, from + size)
-                }
-                1 => {
-                    // A frame that says it is empty has no room for the byte that is repeated.
-                    if largest == 0 { return Err(compress.Invalid) }
-                    from := self.skip!(1)?
-                    self.room!(size)?
-                    byte := self.bytes[from]
-                    for _ in 0..size { self.out.push!(byte) }
-                }
-                2 => {
-                    from := self.skip!(size)?
-                    self.packed!(
-                        from
-                        sequences.Bounds(
-                            start
-                            self.out.len() + largest
-                            self.most
-                            window
-                            self.dictionary.len()
-                        )
-                        &mut table
-                        &mut past
-                    )?
-                }
-                _ => return Err(compress.Invalid)
-            }
-            if head % 2 == 1 { break }
-        }
+        while not self.block!(start, window, self.dictionary.len(), &mut table, &mut past)? { }
         Ok(())
+    }
+    // One block of the frame whose output begins at `start`, with so many bytes of a dictionary in
+    // front of it; whether it is the last. `table` and `past` go from block to block.
+    pub block! := (
+        &mut self
+        start: int
+        window: int
+        dictionary: int
+        table: &mut Option(weights.Table)
+        past: &mut sequences.Past
+    ) -> Result(bool, compress.Error) {
+        largest := numbers.min(window, block)
+        head := self.number!(3)?
+        size := head / 8
+        size > largest => Err(compress.Invalid)
+        ((head / 2) % 4) is {
+            0 => {
+                from := self.skip!(size)?
+                self.room!(size)?
+                self.out.extend_slice!(self.bytes, from, from + size)
+            }
+            1 => {
+                // A frame that says it is empty has no room for the byte that is repeated.
+                if largest == 0 { return Err(compress.Invalid) }
+                from := self.skip!(1)?
+                self.room!(size)?
+                byte := self.bytes[from]
+                for _ in 0..size { self.out.push!(byte) }
+            }
+            2 => {
+                from := self.skip!(size)?
+                self.packed!(
+                    from
+                    sequences.Bounds(
+                        start
+                        self.out.len() + largest
+                        self.most
+                        window
+                        dictionary
+                    )
+                    table
+                    past
+                )?
+            }
+            _ => return Err(compress.Invalid)
+        }
+        Ok(head % 2 == 1)
     }
     // `TooLarge` if `size` more bytes would pass the limit.
     pub room! := (&mut self, size: int) -> Result((), compress.Error) {

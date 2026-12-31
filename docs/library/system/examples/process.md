@@ -44,7 +44,7 @@ main := (sys: System) -> Result((), io.Error) {
     sys.stdout.print("{waits and cat.ready(10 * time.second)?}")
     sys.stdout.print("{str.from(&cat.read(100)?)}")
     cat.close_stdin!()
-    sys.stdout.print("{cat.wait!()?}")
+    sys.stdout.print("{cat.status!()?}")
     // A copy of this program, which has its memory and changes only its own.
     mut held := [1, 2, 3]
     copied := sys.process.fork() is {
@@ -66,11 +66,11 @@ main := (sys: System) -> Result((), io.Error) {
     mut drawn := True
     if process.system != "windows" {
         mut tty := sh.terminal(&["-c", "test -t 0 && test -t 1 && stty size"], (100, 30))?
-        drawn = str.from(&tty.read(100)?).trim() == "30 100" and tty.wait!()? == 0
+        drawn = str.from(&tty.read(100)?).trim() == "30 100" and tty.status!()? == 0
     }
     sys.stdout.print("{drawn}")
     wanted := { process.system == "windows" => ("", 143), ("Terminate", 0) }
-    sys.stdout.print("{(said, asked.wait!()?) == wanted}")
+    sys.stdout.print("{(said, asked.status!()?) == wanted}")
     // One that would never end, up to so many bytes.
     mut chat := sys.process.current()?.stream(&["chats"])?.limited(100_000, 5 * time.second)
     chat.moved!()

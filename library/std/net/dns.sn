@@ -1,5 +1,6 @@
 pub(std)
 
+use std.encoding.binary
 use std.io
 use std.lists
 use std.net.blocking
@@ -95,13 +96,14 @@ exchange := (
     blocking.connect(&socket, &to, ends)?
     limit(&socket, ends)?
     mut sent: List(u8) = []
-    if streams { sent = [u8.truncate(question.len() / 256), u8.truncate(question.len())] }
+    if streams { binary.push(&mut sent, u16.truncate(question.len()), binary.Big) }
     sent.extend!(question)
     blocking.send(&socket, &sent)?
     while {
         mut answer: List(u8) = []
         if streams {
-            answer = exactly(&socket, u16(&exactly(&socket, 2, ends)?, 0), ends)?
+            size: u16 = binary.read(&exactly(&socket, 2, ends)?, 0, binary.Big)
+            answer = exactly(&socket, int(size), ends)?
         } else {
             limit(&socket, ends)?
             answer = blocking.receive(&socket, 64 * 1024)?
@@ -130,7 +132,7 @@ is_answer := (answer: &List(u8), question: &List(u8)) -> bool {
         or answer[0] != question[0]
         or answer[1] != question[1]
         or answer[2] < 0x80
-        or u16(answer, 4) != 1 => False
+        or binary.get(answer, 4, binary.Big) != Some(u16(1)) => False
     for i in 12..question.len() { if lower(answer[i]) != lower(question[i]) { return False } }
     True
 }
@@ -142,23 +144,15 @@ packet := (name: &str, kind: int, number: &List(u8)) -> List(u8) {
     out
 }
 // Untrusted input. Only what stands under the name that was asked for counts, or under the one
-// that a chain of CNAMEs leads to from there.
+// that a chain of CNAMEs leads to from there. A message that is cut is corrupt.
 pub answers := (answer: &List(u8), kind: int) -> Result(List(List(u8)), io.Kind) {
-    bits.and(answer[3], 15) is {
+    Some(flags) := answer.get(3) else => return Err(io.Corrupt)
+    bits.and(flags, 15) is {
         0 => ()
         3 => return Ok([])
-        _ => return Err(io.Other(int(bits.and(answer[3], 15))))
+        code => return Err(io.Other(int(code)))
     }
-    Some((asked, after)) := read_name(answer, 12) else => return Ok([])
-    mut records: List(Record) = []
-    mut at := after + 4
-    for _ in 0..u16(answer, 6) {
-        Some((owner, fixed)) := read_name(answer, at) else => break
-        size := u16(answer, fixed + 8)
-        at = fixed + 10 + size
-        if at > answer.len() { break }
-        records.push!(Record(owner, u16(answer, fixed), fixed + 10, size))
-    }
+    Some((asked, records)) := listed(answer) else => return Err(io.Corrupt)
     mut name := asked
     // Each step looks at all records, so a long chain costs much. One in a circle ends too.
     for _ in 0..furthest {
@@ -180,6 +174,23 @@ pub answers := (answer: &List(u8), kind: int) -> Result(List(List(u8)), io.Kind)
     Ok(out)
 }
 Record := (owner: List(u8), kind: int, at: int, size: int)
+// The name that was asked for and the records of the answer, or `None` where one is not all there.
+listed := (answer: &List(u8)) -> Option((List(u8), List(Record))) {
+    count: u16 = binary.get(answer, 6, binary.Big)?
+    (asked, after) := read_name(answer, 12)?
+    mut records: List(Record) = []
+    mut at := after + 4
+    at > answer.len() => None
+    for _ in 0..int(count) {
+        (owner, fixed) := read_name(answer, at)?
+        found: u16 = binary.get(answer, fixed, binary.Big)?
+        size: u16 = binary.get(answer, fixed + 8, binary.Big)?
+        at = fixed + 10 + int(size)
+        if at > answer.len() { return None }
+        records.push!(Record(owner, int(found), fixed + 10, int(size)))
+    }
+    Some((asked, records))
+}
 // The name that begins here, written out and in lower case, and where what follows it begins. A
 // pointer only leads back, so this ends.
 read_name := (answer: &List(u8), from: int) -> Option((List(u8), int)) {
@@ -191,7 +202,8 @@ read_name := (answer: &List(u8), from: int) -> Option((List(u8), int)) {
         size := int(answer[at])
         if size == 0 { return Some((out, { after == 0 => at + 1, after })) }
         if size >= 192 {
-            to := (size - 192) * 256 + int(answer.get(at + 1)?)
+            pointer: u16 = binary.get(answer, at, binary.Big)?
+            to := int(pointer) - 0xC000
             if to >= floor { return None }
             if after == 0 { after = at + 2 }
             floor = to
@@ -204,10 +216,6 @@ read_name := (answer: &List(u8), from: int) -> Option((List(u8), int)) {
         }
     }
     None
-}
-u16 := (answer: &List(u8), at: int) -> int {
-    at + 1 < answer.len() => int(answer[at]) * 256 + int(answer[at + 1])
-    0
 }
 
 // ASCII letters count the same in either case.
@@ -240,10 +248,13 @@ test "an answer" {
     ])
     answers(&answer, a) == Ok([[10, 0, 0, 7]])
     answers(&answer, aaaa) == Ok([])
-    // One that ends in the middle.
-    answers(&head, a) == Ok([])
+    // Cut anywhere.
+    answers(&head, a) == Err(io.Corrupt)
     mut torn := answer.copy()
-    for _ in 0..answer.len() - 12 { _ = torn.pop!(), answers(&torn, a) is Ok(_) }
+    while torn.len() > 0 {
+        _ = torn.pop!()
+        answers(&torn, a) == Err(io.Corrupt)
+    }
 }
 test "an address under another name is none" {
     record := (owner: u8, address: u8) -> List(u8) {

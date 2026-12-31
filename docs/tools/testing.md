@@ -23,7 +23,7 @@ test "twice doubles" {
 
 A test has no `return`, since there is no function to return from. A `?` that meets `None` or `Err` ends the test as failed, and the run says what it met.
 
-A test also fails when it panics or ends the process itself. The panic message is shown.
+A test also fails when it panics or ends the process itself. [What a failed test says](testing/failures.md) shows each kind of failure. A panic that should happen is a value like any other: [`testing.panics`](../library/testing.md#panics) gives its code.
 
 ## Running
 
@@ -32,12 +32,54 @@ A test also fails when it panics or ends the process itself. The panic message i
 | Option | Does |
 |---|---|
 | `--only size` | runs tests whose name contains that |
+| `--skip size` | leaves those out. It can stand several times, also beside `--only` |
+| `--shard 1/4` | runs the first of four parts of the tests, for machines that divide a run |
+| `--accept` | writes the [expected texts](#expected-texts-in-files) |
 | `--timeout 5` | stops a test after that many seconds, 60 by default |
 | `--jobs 1` | how many run at once |
 | `--secrets` | shows that no [secret](secrets.md) of a test changes what runs |
 | `--guard` | checks what they do with [memory](../language/raw.md#--guard), and that each gives back what it took |
 
-`snacc build --tests` makes a program that runs them one after another without a time limit, and counts them in its last line. The output below is from that program. `snacc test` reports the same failures in its own layout.
+`snacc build --tests` makes a program that runs them one after another without a time limit, and counts them in its last line. It reports the same failures, without the colours and the layout of `snacc test`.
+
+A name that no test has is an error for `--only` and `--skip`. `--json` writes an object for each test and `--junit FILE` a report for CI. A test that was skipped has the reason there too.
+
+## Expected texts in files
+
+A long text that a test expects can stand in a file beside the source. The assertion compares with `use "path"`, which is the [text of that file](../language/modules.md):
+
+```parts
+test "the help" {
+    help(80) == use "expected/help.txt"
+}
+```
+
+`snacc test --accept` writes what the test gives now into the file. Read what changed before you commit it. It writes only for tests that pass otherwise, and says which files changed:
+
+```sh
+$ snacc test --accept
+✓ accepted expected/help.txt
+✓ 1 passed
+```
+
+- A file that is missing is an [error](testing/failures.md#expected-texts) that names this command, never a test that passes.
+- The file has to be the right side of an assertion that is a line of its own, and its path a plain string. So each text has its own line, and a loop over names of files is none.
+- When two tests expect the same file, they have to give the same text.
+- A file in a directory called `expected` that no `use` names is listed below the tests: `no test expects: expected/old.txt`. Delete it.
+- The text is compared byte for byte. If git changes line ends on Windows, turn that off for these files with `expected/* -text` in `.gitattributes`.
+
+## Tests for some systems
+
+`@testing.Only` in front of a test names the systems it is for. Elsewhere it is still checked, but does not run:
+
+```
+use std.testing
+
+@testing.Only([.Linux, .Macos])
+test "a path begins at the root" { "/tmp"[0] == '/' }
+```
+
+The run on Windows says `skipped main.sn: a path begins at the root, only for Linux, macOS`, and counts it: `✓ 12 passed, 1 skipped`. `--list` shows the reason too.
 
 ## Coverage
 
@@ -65,35 +107,6 @@ $ snacc test --coverage
 
 `--lcov FILE` writes the same in `lcov` format, which editors and CI services read, with arms as branches and counts of 0 or 1. It does not need `--coverage`, which prints the table with at most three lines of places per file. `--json` has all of them, one object per file. Builds without these options are unchanged.
 
-## When an assertion fails
-
-This test
-```
-test "size" {
-    xs := [1, 2]
-    xs.len() == 3
-}
-```
-fails, and its run says
-```tests
-failed: main.sn "size"
-main.sn:3:5: assertion failed
-  3 |     xs.len() == 3
-    |     ^^^^^^^^^^^^^
-  xs.len() is 2
-0 passed, 1 failed
-```
-
-| Assertion | Also shows |
-|---|---|
-| `a == b`, `!=`, `<`, `<=`, `>`, `>=` | both sides |
-| `a and b` | which side fails, and what that side shows |
-| `not x` | what `x` would show as a passing assertion, negated: the sides, the value, or that it is `True` |
-| `x is pattern` | what `x` is |
-| anything else | nothing more |
-
-A `?` with no value shows what was there, like `half(3) is Err("3 is odd")`. A side is left out when the source already says it, like `3` or `[1, 2]`.
-
 ## Random values
 
 `testing.counterexample` tries a function that should hold for every value, and returns the simplest value for which it does not, or `None`:
@@ -108,12 +121,13 @@ test "joined and split again" {
 ```
 fails, since an empty list comes back as `[""]`, and its run says
 ```tests
-failed: main.sn "joined and split again"
-main.sn:5:5: assertion failed
-  5 |     testing.counterexample((words: &List(str)) { words.join(",").split(",") == words }) == None
-    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  testing.counterexample((words: &List(str)) { words.join(",").split(",") == words }) is Some([])
-0 passed, 1 failed
+✗ main.sn: joined and split again
+  main.sn:5:5: assertion failed
+    5 |     testing.counterexample((words: &List(str)) { words.join(",").split(",") == words }) == None
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    testing.counterexample((words: &List(str)) { words.join(",").split(",") == words }) is Some([])
+
+✗ 1 failed, 0 passed
 ```
 
 - Values have the parameter type: numbers (including the minimum and maximum), `f64` with infinity and NaN, `bool`, `str`, lists, `Rc`, tuples, records and variants of these. Several values come as a tuple, `(it: &(int, str))`.
@@ -121,16 +135,3 @@ main.sn:5:5: assertion failed
 - `tries = 200` says how many values, and `seed = 0` which. The same seed gives the same values, so a test does not fail only on some days.
 - A panic ends the test, and first says for which value: `counterexample: the program ended while trying 45`. That value is as drawn, not simplified.
 
-## How values are shown
-
-A value is written like in a program. A type with its own `str` function shows what that returns.
-
-| Type | Shown as |
-|---|---|
-| an integer | the number |
-| `str` | `"a\n"`, with escapes |
-| `List`, `Rc` | `[1, 2]`, and the shared value |
-| tuple | `(1, "a")`, `(x = 1, y = 2)` |
-| record | `Point(x = 1, y = 2)` |
-| variant | `None`, `Some(3)`, `Circle(radius = 2)` |
-| function | its type, `(int) -> int` |
