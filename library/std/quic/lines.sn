@@ -4,6 +4,7 @@ use std.lists
 use std.maps
 use std.net
 use std.numbers
+use std.quic.callers
 use std.quic.connection
 use std.quic.frames
 use std.quic.heads
@@ -34,6 +35,10 @@ pub Line := (
     // How the client called the server at first, and how it calls itself.
     first: List(u8)
     from: List(u8)
+    // How it called it before it showed where it is, if it had to.
+    original: Option(List(u8))
+    // Whether nobody knows yet that it is where it says.
+    is_stranger: bool
     // The program has done with it: it goes away once all that was written has arrived.
     is_left: bool
     // The table knows of nothing that is due later than this.
@@ -46,7 +51,7 @@ pub Line := (
 ) {
     // One that this side begins, or that came.
     pub new := (all: Option(connection.Connection), first: List(u8), from: List(u8)) -> Line {
-        Line(all, [], first, from, False, None, False, False, None)
+        Line(all, [], first, from, None, False, False, None, False, False, None)
     }
     // Takes a datagram for it.
     pub take! := (&mut self, datagram: List(u8), now: int) {
@@ -69,7 +74,7 @@ pub Line := (
     }
     // Does what is due and gives what goes out for it.
     pub work! := (&mut self, now: int) -> Work {
-        mut out := Work([], None, False, False, False)
+        mut out := Work([], None, False, False, False, False)
         if &mut self.all is Some(all) {
             was_open := all.state is connection.Open
             all.late!(now)
@@ -79,6 +84,7 @@ pub Line := (
             while out.all.len() < burst and writing.next(all, now) is Some(some) {
                 out.all.push!(some)
             }
+            if self.is_stranger and all.is_known { self.is_stranger = False, out.is_met = True }
             is_open := all.state is connection.Open
             out.wakes = self.is_leading and was_open and not is_open
             out.is_over = self.is_left and all.state is connection.Over
@@ -100,13 +106,15 @@ pub Line := (
     }
 }
 // What comes of `work!`: datagrams, a new time for the table, whether the one who reads has to look
-// again, whether nothing is left to do, and whether the program has something to hear.
+// again, whether nothing is left to do, whether the program has something to hear, and whether it
+// is known since now where the other side is.
 pub Work := (
     all: List(List(u8))
     due: Option(int)
     wakes: bool
     is_over: bool
     is_news: bool
+    is_met: bool
 )
 // How many datagrams of one connection go out before others get their turn.
 pub burst := 64
@@ -118,6 +126,7 @@ pub Entry := (
     names: List(List(u8))
     line: Rc(monitor.Shared(Line))
     due: Option(int)
+    is_stranger: bool
 )
 // Where somebody waits: for a client, or for something of a connection.
 pub Spot := Door | At(Rc(monitor.Shared(Line)))
@@ -130,6 +139,8 @@ pub Route :=
     One(Found) |
     // Perhaps one of these says that the other side forgot it, which bears no name.
     Any(List(Found)) |
+    // Of a client that is new, if a client made it.
+    New(heads.Long) |
     Answer(List(u8)) |
     Nothing
 // The connections of a socket, and who reads for them.
@@ -155,10 +166,33 @@ pub Table := (
     is_over: bool
     // Nothing of any of them is due before that.
     soonest: Option(int)
+    // How many clients are here of which nobody knows that they are where they say, from how many
+    // on others have to show that first, and with what.
+    strangers: int
+    crowd: int
+    tokens: Option(Rc(callers.Tokens))
 ) {
     // Before the first one.
     pub new := () -> Table {
-        Table([], maps.Map.new(), 0, [], False, False, None, False, [], 0, False, [], False, None)
+        Table(
+            []
+            maps.Map.new()
+            0
+            []
+            False
+            False
+            None
+            False
+            []
+            0
+            False
+            []
+            False
+            None
+            0
+            crowd
+            None
+        )
     }
     // Where the connection with this number is in `all`.
     place := (&self, id: int) -> Option(int) {
@@ -195,7 +229,7 @@ pub Table := (
         self.next += 1
         self.names.set!(name.copy(), id)
         if due is Some(at) { self.soonest = earlier(&self.soonest, at) }
-        self.all.push!(Entry(id, to, [name], line, due))
+        self.all.push!(Entry(id, to, [name], line, due, False))
         self.found(self.all.len() - 1)
     }
     // Another name for it.
@@ -210,6 +244,7 @@ pub Table := (
     // Nothing is left to do for it.
     pub remove! := (&mut self, id: int) {
         Some(at) := self.place(id) else => return
+        self.meet!(id)
         for name in self.all.remove!(at).names {
             if self.names.get(&name) is Some(other) and other == id {
                 _ = self.names.remove!(&name)
@@ -217,6 +252,34 @@ pub Table := (
         }
         self.fresh = self.fresh.filter((it) { it != id })
         self.news = self.news.filter((it) { it != id })
+    }
+    // It is no stranger any more, or gone.
+    pub meet! := (&mut self, id: int) {
+        if self.place(id) is Some(at) and self.all[at].is_stranger {
+            self.all[at].is_stranger = False
+            self.strangers -= 1
+        }
+    }
+    // Whether others have to show first where they are.
+    pub is_crowded := (&self) -> bool { self.strangers >= self.crowd }
+    // Lets a client in that somebody looked at. None when there is no room, or it is here already.
+    pub admit! := (
+        &mut self
+        from: net.Addr
+        head: heads.Long
+        original: Option(List(u8))
+        now: int
+    ) -> Option(Found) {
+        self.fresh.len() >= waiting or self.names.has(&head.to) => None
+        mut line := Line.new(None, head.to.copy(), head.from.copy())
+        line.is_stranger = original is None
+        line.original = original
+        if line.is_stranger { self.strangers += 1 }
+        is_stranger := line.is_stranger
+        one := self.push!(from, head.to.copy(), Rc(monitor.new(line)), Some(now + patience))
+        self.all[self.all.len() - 1].is_stranger = is_stranger
+        self.fresh.push!(one.id)
+        Some(one)
     }
     // Something of it is due at this time. Whether the one who reads has to hear that.
     pub tell! := (&mut self, id: int, due: int) -> bool {
@@ -269,13 +332,13 @@ pub Table := (
     }
     // Whom a datagram from this address is for. A server says itself how it is called, in `size`
     // bytes.
-    pub route! := (&mut self, datagram: &List(u8), from: &net.Addr, now: int) -> Route {
+    pub route := (&self, datagram: &List(u8), from: &net.Addr) -> Route {
         Some(head) := heads.read(datagram, 0, size) else => return Nothing
-        mut hello: Option(List(u8)) = None
+        mut hello: Option(heads.Long) = None
         mut other: Option(List(u8)) = None
         to := { head } is {
             heads.Sealed(long) => {
-                if long.level is frames.Initial { hello = Some(long.from.copy()) }
+                if long.level is frames.Initial { hello = Some(long.copy()) }
                 long.to.copy()
             }
             heads.Short(name, _) => name
@@ -291,11 +354,8 @@ pub Table := (
         found is Some(at) => { &self.all[at].to == from => One(self.found(at)), Nothing }
         begins := self.is_open and datagram.len() >= parameters.least
         // A client that begins, 14.1 and 7.2 of RFC 9000, or that would with another version, 6.1.
-        begins and hello is Some(called) and to.len() >= 8 and self.fresh.len() < waiting => {
-            line := Line.new(None, to.copy(), called.copy())
-            one := self.push!(from.copy(), to, Rc(monitor.new(line)), Some(now + patience))
-            self.fresh.push!(one.id)
-            One(one)
+        begins and hello is Some(long) and to.len() >= 8 and self.fresh.len() < waiting => {
+            New(long.copy())
         }
         begins and other is Some(called) => Answer(heads.versions(&called, &to))
         mut out: List(Found) = []
@@ -320,6 +380,8 @@ pub size := 8
 patience := 30 * time.second
 // How many clients may wait to be accepted.
 waiting := 256
+// From how many strangers on others have to show where they are, unless the program says it.
+crowd := 64
 
 here := net.Addr("127.0.0.1", 9)
 hello := (name: List(u8), number: int) -> List(u8) {
@@ -329,14 +391,19 @@ hello := (name: List(u8), number: int) -> List(u8) {
     out.extend!(&List.repeat(0, 1300))
     out
 }
+// Whether a client with this name gets a place.
+comes := (all: &mut Table, name: List(u8), now: int) -> bool {
+    New(head) := all.route(&hello(name, 1), &here) else => return False
+    all.admit!(here.copy(), head, None, now) is Some(_)
+}
 test "clients that nobody accepts make room for others" {
     mut all := Table.new()
-    all.route!(&hello(List.repeat(1, 8), 1), &here, 0) is Nothing | Any(_)
+    all.route(&hello(List.repeat(1, 8), 1), &here) is Nothing | Any(_)
     all.is_open = True
     for i in 0..300 {
         name: List(u8) = [1, 2, 3, 4, 5, 6, u8(i / 256), u8.truncate(i)]
-        is_new := all.route!(&hello(name, 1), &here, 0) is One(_)
-        is_new == (i < waiting)
+        comes(&mut all, name, 0) == (i < waiting)
+        all.is_crowded() == (i + 1 >= crowd)
     }
     all.fresh.len() == waiting and all.alarm() == Some(patience)
     late := all.late!(patience)
@@ -345,16 +412,24 @@ test "clients that nobody accepts make room for others" {
         not one.line.value().change((line) { line.ring!() })
         all.remove!(one.id)
     }
-    all.fresh == [] and all.names.len() == 0
-    all.route!(&hello([1, 2, 3, 4, 5, 6, 0, 0], 1), &here, patience) is One(_)
+    all.fresh == [] and all.names.len() == 0 and all.strangers == 0
+    comes(&mut all, [1, 2, 3, 4, 5, 6, 0, 0], patience)
+    // It is there already, and once it is known it is no stranger.
+    not comes(&mut all, [1, 2, 3, 4, 5, 6, 0, 0], patience)
+    all.strangers == 1
+    id := all.all[0].id
+    all.meet!(id)
+    all.meet!(id)
+    all.remove!(id)
+    all.strangers == 0
 }
 test "a client of another version hears which one is here" {
     mut all := Table.new()
     all.is_open = True
-    Answer(said) := all.route!(&hello([1, 2, 3, 4, 5, 6, 7, 8], 9), &here, 0) else => panic("none")
+    Answer(said) := all.route(&hello([1, 2, 3, 4, 5, 6, 7, 8], 9), &here) else => panic("none")
     heads.read(&said, 0, size)? == heads.Versions([7, 7], [1, 2, 3, 4, 5, 6, 7, 8], [1])
     // Nobody gets more for less.
-    all.route!(&hello([1, 2, 3, 4, 5, 6, 7, 8], 9).slice(0, 900), &here, 0) is Any(_)
+    all.route(&hello([1, 2, 3, 4, 5, 6, 7, 8], 9).slice(0, 900), &here) is Any(_)
     all.all.len() == 0
 }
 test "one reads, and the next one that waits follows" {

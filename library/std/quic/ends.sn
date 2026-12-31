@@ -5,9 +5,12 @@ use std.lists
 use std.net
 use std.numbers
 use std.os
+use std.quic.callers
 use std.quic.frames
+use std.quic.heads
 use std.quic.lines
 use std.quic.room
+use std.random
 use std.tasks.monitor
 
 // Many connections over one socket. Whoever waits for something reads for all of them, and when it
@@ -119,12 +122,13 @@ pub Socket := priv (
         self.send(one, one.line.value().change((line) { line.work!(now) }))
     }
     send := (&self, one: &lines.Found, work: lines.Work) -> Result(bool, io.Error) {
-        if work.due is Some(_) or work.wakes or work.is_over or work.is_news {
+        if work.due is Some(_) or work.wakes or work.is_over or work.is_news or work.is_met {
             (due, wakes, is_over) := (work.due, work.wakes, work.is_over)
-            is_news := work.is_news
+            (is_news, is_met) := (work.is_news, work.is_met)
             self.held.change((all) {
                 mut rings := wakes or is_news
                 if is_news { all.news.push!(one.id) }
+                if is_met { all.meet!(one.id) }
                 if is_over {
                     all.remove!(one.id)
                 } else if due is Some(at) and all.tell!(one.id, at) {
@@ -258,6 +262,37 @@ pub Socket := priv (
             got?
         }
     }
+    // Looks at a client that is new, and gives its place if it may stay.
+    greet := (
+        &self
+        datagram: &List(u8)
+        head: heads.Long
+        from: &net.Addr
+        now: int
+    ) -> Result(Option(lines.Found), io.Error) {
+        (tokens, is_crowded) := self.held.change((all) { (all.tokens.copy(), all.is_crowded()) })
+        callers.judge(datagram, &head, from, &tokens, is_crowded, now) is {
+            callers.Nobody => Ok(None)
+            callers.Returns(answer) => {
+                self.post(&answer, from)?
+                Ok(None)
+            }
+            callers.Stays(original) => {
+                Ok(self.held.change_with((head, original), (all, it) {
+                    (long, first) := it
+                    all.admit!(from.copy(), long, first, now)
+                }))
+            }
+        }
+    }
+    // Clients have to show where they are once there are so many of which nobody knows that.
+    pub crowd := (&self, most: int) { self.held.change((all) { all.crowd = most }) }
+    // What they show it with, from the first server on.
+    pub sign := (&self, source: &random.Source) {
+        self.held.change((all) {
+            if all.tokens is None { all.tokens = Some(Rc(callers.Tokens.new(source))) }
+        })
+    }
     // Hands out the datagrams that are there, and adds to `out` whom, also before an error.
     gather := (&self, out: &mut List(lines.Found)) -> Result((), io.Error) {
         for _ in 0..most {
@@ -265,7 +300,7 @@ pub Socket := priv (
             self.udp.receive(longest) is {
                 Ok(net.Datagram(bytes, from)) => {
                     now := os.clock(True)
-                    route := self.held.change((all) { all.route!(&bytes, &from, now) })
+                    route := self.held.change((all) { all.route(&bytes, &from) })
                     { route } is {
                         lines.One(one) => {
                             one.line.value().change_with(bytes, (line, it) { line.take!(it, now) })
@@ -275,6 +310,10 @@ pub Socket := priv (
                             if one.line.value().change((line) { line.forgets!(&bytes, now) }) {
                                 out.push!(one.copy())
                             }
+                        }
+                        lines.New(head) => if self.greet(&bytes, head, &from, now)? is Some(one) {
+                            one.line.value().change_with(bytes, (line, it) { line.take!(it, now) })
+                            out.push!(one)
                         }
                         lines.Answer(answer) => self.post(&answer, &from)?
                         lines.Nothing => ()

@@ -1,0 +1,153 @@
+pub(std)
+
+use std.crypto.constant
+use std.crypto.hmac
+use std.crypto.keys
+use std.crypto.sha2
+use std.crypto.tls.packets
+use std.lists
+use std.net
+use std.quic.frames
+use std.quic.heads
+use std.quic.spaces
+use std.random
+use std.time
+
+// Clients that are new, before anything is kept of them, RFC 9000, 8.1.
+
+// What a server signs for an address, so that it has to remember nothing until that comes back.
+pub Tokens := priv (key: keys.Key(32)) {
+    // With a key of its own.
+    pub new := (source: &random.Source) -> Tokens { Tokens(keys.Key.random(source)) }
+    // Says until when this address can come back, and how it called the server at first. `name` is
+    // how it has to call the server then.
+    give := (&self, to: &net.Addr, first: &List(u8), name: &List(u8), now: int) -> List(u8) {
+        mut out := number(now + patience)
+        out.extend!(first)
+        out.extend!(&self.mark(to, name, &out))
+        out
+    }
+    // How the client called the server at first. None: this is not from here, not for it, or old.
+    read := (
+        &self
+        token: &List(u8)
+        from: &net.Addr
+        name: &List(u8)
+        now: int
+    ) -> Option(List(u8)) {
+        at := token.len() - marked
+        at < 8 => None
+        said := token.slice(0, at)
+        is_ours := constant.equal_bytes(
+            &self.mark(from, name, &said)
+            &token.slice(at, token.len())
+        )
+        not is_ours.reveal() => None
+        mut until := 0
+        for i in 0..8 { until = until * 256 + int(said[i]) }
+        now > until => None
+        Some(said.slice(8, said.len()))
+    }
+    mark := (&self, of: &net.Addr, name: &List(u8), said: &List(u8)) -> List(u8) {
+        mut all := hmac.Hasher.new(sha2.Sha256.new, &self.key.reveal())
+        for part in [of.str().bytes(), name.copy(), said.copy()] {
+            // How long each is, so that nothing can move from one to the next.
+            all.push!(&number(part.len()))
+            all.push!(&part)
+        }
+        all.finish().bytes()
+    }
+}
+marked := 32
+// How long a client has to come back.
+patience := 10 * time.second
+number := (n: int) -> List(u8) {
+    mut out: List(u8) = []
+    for i in 0..8 { out.push!(u8.truncate(bits.shr(n, 56 - i * 8))) }
+    out
+}
+
+// What to do with one that is new.
+pub Verdict :=
+    // It may stay. `original` is how it called the server before it showed a token.
+    Stays(original: Option(List(u8))) |
+    // It has to come back with what is in this datagram.
+    Returns(List(u8)) |
+    Nobody
+// Looks at a first packet. `is_crowded`: only those that show where they are may stay.
+pub judge := (
+    datagram: &List(u8)
+    head: &heads.Long
+    from: &net.Addr
+    tokens: &Option(Rc(Tokens))
+    is_crowded: bool
+    now: int
+) -> Verdict {
+    if tokens is Some(ours) and head.token.len() > 0 {
+        original := ours.value().read(&head.token, from, &head.to, now)
+        if original is Some(_) { return { is_made(datagram, head) => Stays(original), Nobody } }
+    }
+    // Nothing is worked out for it that costs more than this answer.
+    if is_crowded and tokens is Some(ours) {
+        name := ours.value().mark(from, &head.to, &number(now)).slice(0, name)
+        token := ours.value().give(from, &head.to, &name, now)
+        mut out := heads.retry(&head.from, &name, &token)
+        proof := packets.proof(&head.to, &out)
+        out.extend!(&proof)
+        return Returns(out)
+    }
+    { is_made(datagram, head) => Stays(None), Nobody }
+}
+// How long the name is that a server gives itself there.
+name := 8
+// Whether somebody who knows the protocol made this packet, which is the first of a datagram.
+is_made := (datagram: &List(u8), head: &heads.Long) -> bool {
+    (keys, _) := packets.Keys.first(&head.to)
+    mut space := spaces.Space.new()
+    space.reads = Some(keys)
+    space.open!(&datagram.slice(0, head.end), head.at, 0) is Ok(Some(_))
+}
+
+here := net.Addr("127.0.0.1", 9)
+// The first packet of a client that calls the server `to`.
+hello := (to: List(u8), token: List(u8)) -> List(u8) {
+    (keys, _) := packets.Keys.first(&to)
+    text := List.repeat(u8(0), 1200)
+    head := heads.long(frames.Initial, &to, &[7, 7], &token, 0, 1, text.len() + 16)
+    keys.seal(&head, 0, 1, &text)
+}
+judged := (
+    datagram: &List(u8)
+    from: &net.Addr
+    ours: &Rc(Tokens)
+    crowd: bool
+    now: int
+) -> Verdict {
+    Some(heads.Sealed(head)) := heads.read(datagram, 0, name) else => panic("a first packet")
+    judge(datagram, &head, from, &Some(ours.copy()), crowd, now)
+}
+test "only what a client made is let in, and in a crowd only who comes back from its address" {
+    ours := Rc(Tokens(keys.Key.from(&List.repeat(1, 32)).expect("32 bytes")))
+    first: List(u8) = [1, 2, 3, 4, 5, 6, 7, 8]
+    whole := hello(first.copy(), [])
+    judged(&whole, &here, &ours, False, 0) == Stays(None)
+    mut wrong := whole.copy()
+    wrong[600] = bits.xor(wrong[600], 1)
+    judged(&wrong, &here, &ours, False, 0) == Nobody
+    Returns(answer) := judged(&whole, &here, &ours, True, 0) else => panic("it has to return")
+    // It is shorter than what came, so nobody can have more sent to others than they send.
+    answer.len() < 200
+    Some(heads.Retry(to, name, token, proof)) := heads.read(&answer, 0, 2) else => panic("no")
+    to == [7, 7] and proof == packets.proof(&first, &answer.slice(0, answer.len() - heads.proof))
+    again := hello(name.copy(), token.copy())
+    judged(&again, &here, &ours, True, patience) == Stays(Some(first))
+    // Too late, from somewhere else, under another name, and changed.
+    judged(&again, &here, &ours, True, patience + 1) is Returns(_)
+    judged(&again, &net.Addr("127.0.0.1", 10), &ours, True, 0) is Returns(_)
+    judged(&hello([1, 1, 1, 1, 1, 1, 1, 1], token.copy()), &here, &ours, True, 0) is Returns(_)
+    for at in 0..token.len() {
+        mut other := token.copy()
+        other[at] = bits.xor(other[at], 1)
+        judged(&hello(name.copy(), other), &here, &ours, True, 0) is Returns(_)
+    }
+}
