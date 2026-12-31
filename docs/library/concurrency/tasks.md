@@ -15,6 +15,7 @@ Complete programs are in [examples/tasks.md](examples/tasks.md).
 | `queue(most)` | a [`Queue(T)`](#tasksqueue), for passing items from some tasks to others |
 | `pool(items)` | a [`Pool(T)`](#taskspool), for work that creates more work |
 | `stopped()` | `bool`, whether the loop around this task was left. Check it in long work that never waits |
+| `trim_after(time)` | nothing. A thread that waits for longer than `time` gives up [the memory that it freed](#memory), after 5 seconds if you do not call this. `None` is never |
 
 ```parts
 use std.io
@@ -48,6 +49,11 @@ The loop ends when all tasks are done. **Leaving it early stops the other tasks 
 - `count` is an upper limit, and below 1 it panics. If the system gives fewer threads, fewer items run at once. With none, the loop runs each item itself when you ask for its result. A thread freed by one loop goes to another that is short.
 - `together` needs all its threads, so it returns an `io.Error` that says why it couldn't get them.
 - Under a memory limit, thread stacks together use half of what `main`'s stack leaves.
+
+## Memory
+A thread keeps what it frees, since it usually needs it again. When it waits for longer than 5 seconds, other threads can have that memory, and about a second later the system gets what none of them needs. So a server is small again after a burst of requests.
+
+The first requests after such a pause are slower, because the system has to supply the memory again. `sys.tasks.trim_after(Some(time.minute))` waits longer, and `sys.tasks.trim_after(None)` keeps everything. A program with only one thread always keeps its memory, and so does a thread that waits in a `read` of a terminal or a file.
 
 ## tasks.Shared
 A value that only one task at a time can change. Tasks capture a `&` of it, as of anything around them.

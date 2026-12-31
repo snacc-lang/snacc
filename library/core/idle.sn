@@ -1,0 +1,136 @@
+// What a thread does that waits for so long that others may have its memory (std/tasks/lock.sn). At
+// first it hands over all its free pieces. One of those that did waits once more, so that others
+// can do the same, and then finds the spans that have all of their pieces back. The system gets
+// those.
+
+// Fewer bytes than this are not looked at.
+least_handed := 1024 * 1024
+
+// No piece is left in a list of this thread, and nothing to cut.
+hand_over := () {
+    if not blocks.program().live { return }
+    close_span()
+    close_wide()
+    blocks.mine().wide.at = 0
+    blocks.mine().wide.end = 0
+    give_lists()
+}
+// Gives its lists to those that any thread may take. One counts as full there, and its first piece
+// says so, but every other piece still says how many bytes stand behind it.
+give_lists := () {
+    // Pieces of no bytes hold nothing.
+    raw.put(free_lists(), 0)
+    mut bytes := 0
+    lock.take(shared_lock())
+    for class in 1..blocks.sizes {
+        list := free_lists() + class * 8
+        bytes += give_list(list, shared(list)) + give_list(slack(list), shared(list))
+    }
+    lock.give(shared_lock())
+    _ = raw.fetch_add(raw.address(&blocks.program().handed.bytes), bytes)
+}
+give_list := (from: int, to: int) -> int {
+    first := raw.word(from)
+    first == 0 => 0
+    bytes := raw.word(first + 8)
+    raw.put(from, 0)
+    raw.put(first + 8, raw.word(to))
+    raw.put(to, first)
+    bytes
+}
+// Finds what is empty of all that was handed over, and gives it to the system.
+gather := () {
+    handed := raw.address(&blocks.program().handed.bytes)
+    if raw.fetch_add(handed, 0) < least_handed { return }
+    sweeping := raw.address(&blocks.program().spans.sweeping)
+    if raw.compare_swap(sweeping, 0, 1) != 0 { return }
+    _ = raw.fetch_add(handed, -raw.fetch_add(handed, 0))
+    sort_out()
+    sort_wide()
+    _ = raw.compare_swap(sweeping, 1, 0)
+    // What is not empty was in the lists of this thread for that.
+    hand_over()
+    _ = drain()
+    give_pages()
+}
+// Wide pieces have nothing in their span that counts them, so all of them are put in the order of
+// their addresses. A span is empty when its pieces side by side are as long as it is.
+sort_wide := () {
+    mut all := 0
+    mut size := wide
+    while size < span {
+        list := free_list(size)
+        mut piece := raw.word(list)
+        raw.put(list, 0)
+        while {
+            if piece == 0 { piece = refill(list) }
+            if piece == 0 { break }
+            next := raw.word(piece)
+            raw.put(piece, all)
+            raw.put(piece + 8, size)
+            all = piece
+            piece = next
+        }
+        size *= 2
+    }
+    mut at := sorted(all)
+    while at != 0 {
+        from := bits.and(at, -span)
+        mut free := 0
+        mut end := at
+        while end != 0 and bits.and(end, -span) == from {
+            free += raw.word(end + 8)
+            end = raw.word(end)
+        }
+        if free == span {
+            give_run(from, 1)
+        } else {
+            while at != end {
+                next := raw.word(at)
+                push_piece(free_list(raw.word(at + 8)), at, raw.word(at + 8))
+                at = next
+            }
+        }
+        at = end
+    }
+}
+// The same pieces by their addresses: place k has 2^k of them in order, or none.
+sorted := (all: int) -> int {
+    mut places: Array(int, 48) = Array.repeat(0)
+    mut left := all
+    while left != 0 {
+        mut one := left
+        left = raw.word(one)
+        raw.put(one, 0)
+        mut k := 0
+        while places[k] != 0 {
+            one = merged(places[k], one)
+            places[k] = 0
+            k += 1
+        }
+        places[k] = one
+    }
+    mut out := 0
+    for k in 0..48 { if places[k] != 0 { out = merged(places[k], out) } }
+    out
+}
+merged := (a: int, b: int) -> int {
+    mut one := a
+    mut other := b
+    // The allocator cannot ask for memory itself.
+    first: Array(int, 1) = [0]
+    mut last := raw.address(&first)
+    while one != 0 and other != 0 {
+        if one < other {
+            raw.put(last, one)
+            last = one
+            one = raw.word(one)
+        } else {
+            raw.put(last, other)
+            last = other
+            other = raw.word(other)
+        }
+    }
+    raw.put(last, { one != 0 => one, other })
+    raw.word(raw.address(&first))
+}

@@ -18,6 +18,8 @@ first := (all: &tasks.Tasks) -> Option(int) {
 }
 
 main := (sys: System) -> Result((), io.Error) {
+    // Threads that wait keep their memory for a minute.
+    sys.tasks.trim_after(Some(time.minute))
     began := sys.clock.steady()
     mut sum := 0
     for n in sys.tasks.over(&[1, 2, 3, 4], 4, (n) { _ = sys.clock.sleep(200 * time.millisecond), n * 10 }) { sum += n }
