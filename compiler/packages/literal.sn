@@ -8,6 +8,7 @@ use std.maps
 use std.numbers
 use std.strings
 use syntax.lexer
+use syntax.refusal
 use syntax.sign
 use syntax.source
 use syntax.tree
@@ -36,8 +37,74 @@ pub parsed := (
             ))
         }
     }
+    keywords(&lexed, first)
     (program, _) := compile.parsed(lexed, [first])
     program
+}
+// `use` and `test` cannot name a list, and what the grammar says of them helps nobody here.
+keywords := (lexed: &lexer.Lexer, first: int) {
+    for i in first..lexed.tokens.len() - 1 {
+        one := &lexed.tokens[i]
+        if lexed.tokens[i + 1].kind != sign.Becomes { continue }
+        word := lexed.source.slice(one.span.from, one.span.to)
+        if one.kind is sign.Use | sign.Test {
+            lexed.source.refuse(meant(one.span, "`{word}` is a keyword", &word, &settings.asked))
+        }
+    }
+}
+// Refuses a name that nobody reads. A list or a record of `package` has no other use than to be
+// read from here, whatever else the file defines for itself.
+pub unread := (t: &tree.Tree) {
+    for i in 0..t.nodes.len() {
+        node := &t.nodes[i]
+        tree.Named(it, _, _, value) := node.kind else => continue
+        (name, at) := (t.name(it), t.mark(i))
+        Some(kind) := made(t, value) else => continue
+        before := t.source.slice(t.source.spot(node.span.from).start, at.from).trim()
+        read := settings.asked.has(&name)
+        if read and before == "" { continue }
+        if before != "" {
+            t.refuse(
+                t.bad(at, "package.name.unknown", "nobody reads `{before} {name}`")
+                    .try("write `{name}` alone", tree.Span(at.from - before.len() - 1, at.to), name)
+            )
+        }
+        wanted := kind.lower()
+        t.refuse({
+            settings.asked.has(&wanted) => offered(at, "nobody reads `{name}`", &wanted)
+            meant(at, "nobody reads `{name}`", &name, &settings.listing)
+        })
+    }
+}
+// Which record of `package` this value is, or those in a list are.
+made := (t: &tree.Tree, e: int) -> Option(str) {
+    t.nodes[e].kind is {
+        tree.Items(all) and all.len() > 0 => made(t, t.links[all.from])
+        tree.Call(of, _) => {
+            tree.Field(base, kind) := t.nodes[of].kind else => return None
+            tree.Name(from) := t.nodes[base].kind else => return None
+            { t.name(from) == "package" => Some(t.name(kind)), None }
+        }
+        _ => None
+    }
+}
+// With the closest of what can stand there, or all of it.
+meant := (at: tree.Span, what: str, name: &str, all: &List(str)) -> refusal.Refusal {
+    name.nearest(all) is Some(near) => offered(at, what, &near)
+    shown := all.map((one) { "`{one}`" })
+    refusal.Refusal(
+        "package.name.unknown"
+        refusal.Cause(at, "{what}: expected {shown.join(", ")}", [])
+        []
+    )
+}
+offered := (at: tree.Span, what: str, near: &str) -> refusal.Refusal {
+    refusal.Refusal("package.name.unknown", refusal.Cause(at, what, []), []).try(
+        "did you mean `{near}`?"
+        at
+        near.copy()
+        guess = True
+    )
 }
 
 // What stands behind this name. One that is `pub` is there for others and says nothing here.
@@ -46,15 +113,22 @@ pub values := (t: &tree.Tree, name: &str) -> List(int) {
     for node in &t.nodes {
         if node.kind is tree.Named(it, _, _, value)
                 and t.name(it) == name
-                and t.source.is_first(node.span.from) {
+                and t.source.is_first(node.span.from)
+                and is_outer(t, node.span) {
             out.push!(value)
         }
     }
     out
 }
+// Whether nothing else holds it, such as a type with functions of its own.
+is_outer := (t: &tree.Tree, at: tree.Span) -> bool {
+    not t.nodes.any((one) {
+        one.span.from <= at.from and one.span.to >= at.to and one.span.len() > at.len()
+    })
+}
 
-// `package.KIND(..)`. `at` has the value of each field, and `more` those that nobody here knows.
-pub Call := (tree: &tree.Tree, e: int, kind: str, at: maps.Map(str, int), more: List(str)) {
+// `package.KIND(..)`. `at` has the value of each field.
+pub Call := (tree: &tree.Tree, e: int, kind: str, at: maps.Map(str, int)) {
     // "" where it is left out.
     pub text := (&self, name: str) -> str {
         self.at.get(&name) is { Some(e) => text(self.tree, e), None => "" }
@@ -66,20 +140,39 @@ pub Call := (tree: &tree.Tree, e: int, kind: str, at: maps.Map(str, int), more: 
         plain(self.tree, self.at.get(&name).or(&self.e), why)
     }
 }
-// `kinds` are those that can stand there, with their fields in order.
-pub call := (t: &tree.Tree, e: int, so: str, kinds: &List((name: str, fields: List(str)))) -> Call {
+// `kinds` are those that can stand there, with their fields in order. With `strict` there are no
+// others.
+pub call := (
+    t: &tree.Tree
+    e: int
+    so: str
+    kinds: &List((name: str, fields: List(str)))
+    strict: bool
+) -> Call {
     tree.Call(of, items) := t.nodes[e].kind else => plain(t, e, so)
     tree.Field(_, kind) := t.nodes[of].kind else => plain(t, of, so)
     Some(i) := kinds.find((one) { one.name == t.name(kind) }) else => plain(t, of, so)
     known := &kinds[i].fields
     mut at: maps.Map(str, int) = maps.Map.new()
-    mut more: List(str) = []
     for n in 0..items.len() {
-        tree.Item(called, value) := t.nodes[t.links[items.from + n]].kind else => continue
+        item := t.links[items.from + n]
+        tree.Item(called, value) := t.nodes[item].kind else => continue
         field := { called >= 0 => t.name(called), known.get(n).or("") }
-        if known.has(&field) { at.set!(field, value) } else { more.push!(field) }
+        if known.has(&field) {
+            at.set!(field, value)
+        } else if strict and field == "" {
+            plain(t, value, "`{t.name(kind)}` has only {known.len()} fields")
+        } else if strict {
+            from := t.nodes[item].span.from
+            t.refuse(meant(
+                tree.Span(from, from + field.len())
+                "`{t.name(kind)}` has no `{field}`"
+                &field
+                known
+            ))
+        }
     }
-    Call(t, e, t.name(kind), at, more)
+    Call(t, e, t.name(kind), at)
 }
 pub text := (t: &tree.Tree, e: int) -> str {
     tree.Str(parts) := t.nodes[e].kind else => plain(t, e, "expected a string literal")

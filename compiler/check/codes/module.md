@@ -26,12 +26,20 @@ A name is a package and a file.
 ## `package.file.constant`
 What `package.sn` says of a package is not written out.
 
+## `package.name.unknown`
+`package.sn` gives a list, a record or a field a name that nobody reads. In a package that was made
+with a newer snacc it is no mistake.
+
 ## `package.snacc.newer`
 A package was made with a newer snacc, and something in it is refused. Most likely it is right, and
 this compiler does not know it yet.
 
 ## `package.about.different`
 The files that a line names are another package or another version than it says.
+
+## `package.about.apart`
+The `about` of a `package.sn` is read before the rest of the file. It stands alone at the start of
+a line, and there is one of it.
 
 ## `package.owner.reserved`
 Packages of `snacc` come from `https://github.com/snacc-lang/`, and this one does not.

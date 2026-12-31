@@ -41,9 +41,22 @@ brings := [package.Dir("libs/lines")]
 - **Every package is listed once**, in one of the three. So the length of the lists is what your program depends on. When a package needs one that is missing, the error writes the line for you.
 - A package from others is `owner/name`, and files write only the last part: `use toml`. If two have the same last part, `called = "toml2"` gives one another word in your files. Packages deep inside may share a word without that.
 - `package.Dir` is for what is not released. The path is relative to the file that states it. Its name is the one in its `about`, or the last part of the path.
-- The compiler reads this before anything runs, so everything is written as literals.
+- The compiler reads this before anything runs, so everything is written as literals. A list or a field with a name that nobody reads is a mistake.
 
 A package has such lists too, and only its `uses` counts for others. They decide which words mean a package inside it, so nothing your program names changes what a package means. Where such a package comes from is up to the program. Packages cannot depend on each other in a cycle, and a word cannot be both a package and a file.
+
+### Packages of your own
+
+A directory of your program becomes a package with `snacc package add ./libs/shapes`. When it uses another one, it lists that too, with the path seen from itself:
+
+```parts
+use std.package
+use dots
+
+uses := [package.Dir("../dots")]
+```
+
+`add` then writes `package.Dir("libs/shapes")` into `uses` of the program and `package.Dir("libs/dots")` into `brings`.
 
 ## Add a package
 
@@ -55,28 +68,28 @@ This fetches the newest release with `git`, writes its line and one for each pac
 
 | | |
 |---|---|
-| `--at 1.2.0` | this version, tag or commit |
+| `--at 1.2.0` | this version, tag or commit. `URL@1.2.0` is the same. 7 or more hex digits are always a commit |
 | `--dir cbor` | the package in this directory of the repository |
 | `--called toml2` | what your files write behind `use` |
-| `--tests` | goes into `tests` |
+| `--tests`, `--uses` | goes into this list. Without them a line stays where it is |
 
-With the name of a listed package instead of a URL, `add` puts it into `uses` or changes its version. `remove NAME` takes one out, with what nobody needs any more.
+With the name of a listed package instead of a URL, `add` changes its version, or puts one from `brings` into `uses`. `remove NAME` takes one out, with what nobody needs any more. All of these work in the directory of the program.
 
 **A release is a tag**: `v1.2.0`, or `cbor/v1.2.0` for the package in the directory `cbor`. Nothing else is ever taken without `--at`. A commit that is no release gets a line that says so: `version = "1.2.0+4f2a9c01b2d3"`.
 
 **`hash` decides.** It is the SHA-256 over every file of the package: path, size and bytes. Files with another hash are refused, and matching files are fine wherever they came from. Every build checks again, so nobody can change them in the cache either.
 
-`snacc package fetch` downloads what the lists name and your machine lacks, for somebody who just got the program. No other command uses the network, so a build works without it. Packages are cached once for all programs in `~/.cache/snacc/packages`, or below `XDG_CACHE_HOME`.
+`snacc package fetch` downloads what the lists name and your machine lacks, for somebody who just got the program. No other command uses the network, so a build works without it. Packages are cached once for all programs in `~/.cache/snacc/packages`, or below `XDG_CACHE_HOME`. To clear that, delete the directory: `fetch` gets back what a program needs.
 
 ## Versions
 
-From 1.0 on the first number says that something breaks, and below that the middle one. `add` and `update` take the newest version that does not break. `snacc package update --check` shows both:
+From 1.0 on the first number says that something breaks, and below that the middle one. `add` and `update` take the newest version that does not break and that your snacc can read. `snacc package update --check` shows what there is. It ends with 1 when `update` would change something, and with 0 when there is nothing or only what breaks:
 
 | package | version | newest | breaks |
 |---|---|---|---|
 | `ann/toml` | 1.2.0 | 1.3.0 | 2.0.0 |
 
-There is one version of each package in a program. `add` stops when two packages need versions that break each other, and says who needs which. With `--at` you decide: it goes on, and the line that is there stays.
+There is one version of each package in a program. `add` stops when two packages need versions that break each other, and says who needs which. With `--at` you decide: it goes on, and the line that is there stays. [When packages change](packages/changes.md) shows what to do then, and when files are not what they were.
 
 ## Whom you trust
 
@@ -85,9 +98,14 @@ There is one version of each package in a program. `add` stops when two packages
 - When a name that you have comes from another URL, `add` stops and shows both. `--at` puts the new one in, for the packages deep inside too, which is how you use a fork.
 - A line that you added is never replaced by one that a package brings along.
 - Packages that others bring come by `https` only, and only as a release. You can also add by `ssh` or from a path. Mirrors work through the setting `url.<base>.insteadOf` of `git`.
-- The owner `snacc` is only accepted from `https://github.com/snacc-lang/`.
-- A package holds plain files with names that every system can have. Links, submodules and more than 64 MB are refused before anything is written.
-- `add` never writes `raw = True`, but says when a package asks for it. An existing `raw` stays only for the same files.
+- The owners `snacc` and `snacc-lang` are only accepted from `https://github.com/snacc-lang/`.
+- A release stays what it was. When its tag is at another commit now, `add` and `update` say so and keep your files.
+- A package holds plain files with names that every system can have. Links, submodules, more than 10000 files and directories and more than 64 MB are refused before a file of it is written.
+- The download has a limit of its own, since `git` gets the whole repository and not only your package: 128 MB. A server that says nothing for 120 seconds is given up, or after the seconds of `http.lowSpeedTime` in your settings of `git`.
+- A URL has only letters, digits and `-._~:/@%+`.
+- When the package at a URL calls itself something else, `update` stops.
+- `git` never obeys the settings of the directory you stand in, only yours.
+- `add` never writes `raw = True`, but says when a package uses it. An existing `raw` stays only for the same files.
 
 ## Rights
 
@@ -105,13 +123,13 @@ use std.package
 about := package.About("ann/shapes", version = "0.1.0", snacc = "0.1", license = "MIT")
 ```
 
-`snacc` is the version it was made with, which `check` keeps up to date. An older compiler that cannot read something in the package says that first. The first comment of the file is what `snacc doc` shows.
+`snacc` is the version it was made with. `check` raises an old one. An older compiler that cannot read something in the package says that first. The first comment of the file is what `snacc doc` shows. `about` stands alone at the start of a line, since it is read before the rest.
 
 1. Set `version`, write a file `LICENSE`, and commit.
-2. `snacc package check` says what is missing.
+2. `snacc package check` runs what `snacc check` and `snacc test` run, and says what is missing.
 3. `git tag v0.1.0`, and push the tag.
 
-In a package directory, `snacc check` and `snacc test` start at its `package.sn`. Its tests are not part of a program that uses it. `snacc doc shapes` shows a package that your program lists.
+In a package directory, `snacc check` and `snacc test` start at its `package.sn`. If it uses `raw`, only `snacc package check` runs its tests, since they can do anything on your machine. Its tests are not part of a program that uses it. `snacc doc shapes` shows a package that your program lists.
 
 ## Settings
 

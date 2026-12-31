@@ -1,0 +1,39 @@
+# When packages change
+
+What to do when a new version breaks, when files are not what they were, and how to use a fork for a while. The rules behind it are in [packages](../packages.md).
+
+## A version that breaks
+
+```sh
+snacc package update --check     # ann/words 1.1.0, and 2.0.0 breaks
+snacc package add ann/words@2.0.0
+snacc check
+```
+
+`update` never takes such a version, so this is a step of its own. `add` names each package that was made for the old one. Your program has one version of `ann/words`, so those get 2.0.0 too. If they don't compile with it, go back with `snacc package add ann/words@1.1.0` and wait for their next release.
+
+A mistake inside a package is shown with its name, as `ann/toml@1.0.0/package.sn:7:12`. Nobody can fix that in your program: tell whoever released it, or use a fork.
+
+## A tag that moved
+
+`add` and `update` say that the tag of a version moved from one commit to another, and that yours stay.
+
+Somebody released other files under a version that you have. Your program is still built from the old ones, since its line has the commit and the hash. Look at what changed. The message has the command that takes the new files, with their commit, and nothing else takes them. If you don't know why the tag moved, stay where you are.
+
+## A hash mismatch
+
+`snacc package fetch` compares what it got with `hash` and shows both. A commit never changes, so the line in `package.sn` did: by a merge, by hand, or by somebody who wants you to have other files.
+
+1. Look in the history of `package.sn` for the line as it was, and put it back.
+2. If the commit in it is right and only the hash is wrong, the command in the message writes it again.
+
+A message that files in the cache *are not those of their hash* is about your machine only. `snacc package fetch` gets them again.
+
+## A fork, and back
+
+```sh
+snacc package add https://example.org/fork --at 1.1.1    # instead of ann/words
+snacc package add https://example.org/words --at 1.2.0   # and back
+```
+
+A fork has the same name in `about` and another URL, so `add` wants you to say the version. The line changes for all packages of the program, and `update` then asks the fork. A fix that was not released there is taken by its commit: `--at 4f2a9c01b2d3`.

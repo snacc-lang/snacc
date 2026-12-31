@@ -1,18 +1,42 @@
 use packages.fit
+use packages.git.run
 use packages.store
+use std.crypto.sha1
+use std.crypto.sha2
 use std.fs
 use std.lists
+use std.maps
 use std.paths
 use std.process
 use std.strings
+use std.time
 
 // Packages come by `git`, since every host of source speaks it and it knows the ways to log in.
 
 // The address of a package that comes along was written by somebody else, so git only goes these
-// ways, and starts no program that an address names. The variable goes before all that the settings
-// of the user allow.
-ways := [("GIT_ALLOW_PROTOCOL", "https:ssh:file")]
-always := ["-c", "core.symlinks=false", "-c", "core.hooksPath=/dev/null"]
+// ways, and starts no program that an address names. `GIT_ALLOW_PROTOCOL` goes before all that the
+// settings of the user allow. A repository that lacks something says so, and gets nothing from an
+// address in its settings. What git says is read here, so it is said in one language.
+ways := [("GIT_ALLOW_PROTOCOL", "https:ssh:file"), ("GIT_NO_LAZY_FETCH", "1"), ("LC_ALL", "C")]
+// No setting of a repository starts a program or makes git hold a large file in memory.
+always := [
+    "--no-pager"
+    "-c"
+    "core.symlinks=false"
+    "-c"
+    "core.hooksPath=/dev/null"
+    "-c"
+    "core.fsmonitor=false"
+    "-c"
+    "core.bigFileThreshold=1m"
+]
+// No repository on any system. Git would look for one from its directory upwards, and obey the
+// settings of whoever wrote that.
+nowhere := "/dev/null"
+// More than any repository of source sends for one commit.
+sent := 128 * 1024 * 1024
+// How long an answer can take in seconds, unless the settings of git have `http.lowSpeedTime`.
+silence := 120
 // Whether this names something on another machine: `https://host/x` or `host:x`. A path never does,
 // whatever is called like it in the directory of the program.
 pub is_address := (url: &str) -> bool {
@@ -20,74 +44,155 @@ pub is_address := (url: &str) -> bool {
     // One letter is a drive of Windows.
     url.has("://") or (before.len() > 1 and not before.has("/"))
 }
+// Why this cannot be an address. It stands in `package.sn` and in lines that somebody pastes into
+// a shell.
+pub unfit := (url: &str) -> Option(str) {
+    url.bytes().all((c) { c.is_letter() or c.is_digit() or c.is_in("-._~:/@%+") }) => None
+    Some("only letters, digits and `-._~:/@%+` can be in an address")
+}
 
-pub Git := (program: process.Program, dir: str, without: List(str)) {
-    // What git says to this in its directory.
-    pub asks := (&self, args: &List(str)) -> Result(str) {
-        mut all := always.copy()
-        all.extend!(args)
-        done := self.program.capture(
-            &all
-            // git and ssh ask for a password at the terminal.
-            process.Options(
-                dir = self.dir
-                env = process.Patch(ways.copy(), self.without.copy())
-                foreground = Some(True)
-            )
-        )?
-        done.code != 0 => Err({
-            done.stderr.trim() == "" => "git {args[0]}: exit code {done.code}"
-            "git {args[0]}: {done.stderr.trim()}"
-        })
-        Ok(done.stdout.trim())
-    }
-    // The files of a directory in a commit, which every system has to be able to hold.
-    pub files := (&self, commit: &str, inside: &str) -> Result(List(fit.File)) {
-        mut out: List(fit.File) = []
-        for line in self.asks(&[
-            "ls-tree"
-            "--full-tree"
-            "-r"
-            "-z"
-            "-l"
-            "{commit}:{inside}"
-        ])?.split(
-            "\x00"
-        ) {
-            if line == "" { continue }
-            (about, path) := line.cut("\t").ok_or("git ls-tree: {line}")?
-            words := about.words()
-            out.push!(fit.File(
-                words.get(0).or("")
-                int.parse(words.get(3).or("")).or(0)
-                path
-            ))
-        }
-        fit.wrong(&out) is Some(why) => Err(why)
+// `home` is its repository, which is none unless `of` or `make` says so.
+pub Git := priv (
+    program: process.Program
+    clock: &time.SystemClock
+    without: List(str)
+    dir: str = "."
+    home: Option(str) = Some(nowhere)
+) {
+    pub new := (sys: &System) -> Result(Git) {
+        program := sys.process.program("git").context("packages need git")?
+        // Whoever runs this from a hook of git has variables that say which repository is meant,
+        // and it is not this one. Git knows them all.
+        mut out := Git(program, &sys.clock, [])
+        out.without = out.asks(&["rev-parse", "--local-env-vars"])?.split("\n")
         Ok(out)
     }
+    // In the repository that a directory of the user stands in. Only questions that start no
+    // program go there, so none that compares files: that runs the filters of its settings.
+    pub of := (self, dir: str) -> Git { self.placed(dir, None) }
+    placed := (self, dir: str, home: Option(str)) -> Git {
+        Git(program, clock, without, _, _) := self
+        Git(program, clock, without, dir, home)
+    }
+    // In an empty repository, which is made for that.
+    make := (self, dir: &str, commit: &str) -> Result(Git) {
+        out := self.placed(dir.copy(), Some(".git"))
+        kind := { commit.len() == 64 => "sha256", "sha1" }
+        _ = out.asks(&["init", "--quiet", "--template=", "--object-format={kind}"])?
+        Ok(out)
+    }
+    // git and ssh ask for a password at the terminal, so it stays in the foreground.
+    how := (&self, merged: bool) -> process.Options {
+        mut set := ways.copy()
+        if &self.home is Some(it) { set.push!(("GIT_DIR", it)) }
+        process.Options(
+            dir = self.dir
+            merged = merged
+            env = process.Patch(set, self.without.copy())
+            foreground = Some(True)
+        )
+    }
+    // What git says to this in its directory.
+    pub asks := (&self, args: &List(str)) -> Result(str) {
+        done := self.program.capture(&with(args), self.how(False))?
+        done.code != 0 => Err(failed(args, &done.stderr))
+        Ok(done.stdout.trim())
+    }
+    // For what a stranger decides how long it is.
+    runs := (&self, args: &List(str), patience: int) -> Result(run.Run) {
+        stream := self.program.stream(&with(args), self.how(True))?
+        Ok(run.Run.new(stream, self.clock, "git {args[0]}", patience))
+    }
+    // The seconds after which the settings of the user give a server up.
+    patience := (&self) -> int {
+        said := self.asks(&["config", "--type=int", "--get", "http.lowSpeedTime"]).or("")
+        int.parse(&said) is { Some(it) and it > 0 => it, _ => silence }
+    }
+    // The files of a directory in a commit, which every system has to be able to hold. A small
+    // repository can say that it has more of them than fit into any memory, so they are looked at
+    // while they come.
+    pub files := (&self, commit: &str, inside: &str) -> Result(List(fit.File)) {
+        // With the directories, since those can be without end and hold no file.
+        args := ["ls-tree", "--full-tree", "-r", "-t", "-z", "-l", "{commit}:{inside}"]
+        mut it := self.runs(&args, silence)?
+        mut all := fit.Files.new()
+        while it.more!()? is Some(piece) {
+            if all.take!(&piece) is Some(why) { it.stop!(), return Err(why) }
+        }
+        it.code!()? != 0 => Err(failed(&args, &str.from(&all.rest)))
+        Ok(replace(&mut all.all, []))
+    }
+    // Those of a directory in the last commit, and the paths there that are not as they are in it.
+    // Git would run the filters of a repository to compare them, and what others get is what the
+    // commit has.
+    pub changed := (&self, inside: &str) -> Result((List(fit.File), List(str))) {
+        files := self.files("HEAD", inside)?
+        mut out: maps.Set(str) = maps.Set.new()
+        mut known: maps.Set(str) = maps.Set.new()
+        for one in &files { _ = known.push!(one.path.copy()) }
+        listed := ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+        for path in self.asks(&listed)?.split("\x00") {
+            if path != "" and not known.has(&path) { _ = out.push!(path) }
+        }
+        Ok((files, out.items().copy()))
+    }
 }
-pub in_dir := (sys: &System, dir: &str) -> Result(Git) {
-    program := sys.process.program("git").context("packages need git")?
-    // Whoever runs this from a hook of git has variables that say which repository is meant, and it
-    // is not this one. Git knows them all.
-    known := program.capture(&["rev-parse", "--local-env-vars"])?
-    Ok(Git(program, dir.copy(), known.stdout.trim().split("\n")))
+with := (args: &List(str)) -> List(str) {
+    mut out := always.copy()
+    out.extend!(args)
+    out
+}
+failed := (args: &List(str), said: &str) -> str { "git {args[0]}: {reason(said)}" }
+// The first thing that git says. What it adds about rights is a guess, and for an address that asks
+// for a name most servers mean that nothing is there.
+reason := (said: &str) -> str {
+    first := said.trim().lines().get(0).or("it says nothing")
+    bare := first.strip_prefix("fatal: ").or(first)
+    bare.starts_with("could not read Username") => "no repository is there, or it is a private one"
+    bare.starts_with("Authentication failed") => "no repository is there, or it is a private one"
+    bare
+}
+// Whether these are the bytes that git keeps under this name. A checkout on Windows can end its
+// lines in another way.
+pub is_same := (id: &str, bytes: &List(u8)) -> bool {
+    named := (content: &List(u8)) -> str {
+        head := "blob {content.len()}\x00".bytes()
+        if id.len() == 64 {
+            mut sum := sha2.Sha256.new()
+            sum.push!(&head)
+            sum.push!(content)
+            return sum.finish().str()
+        }
+        mut sum := sha1.Sha1.new()
+        sum.push!(&head)
+        sum.push!(content)
+        sum.finish().str()
+    }
+    named(bytes) == id => True
+    text := str.from(bytes)
+    text.has("\r\n") and named(&text.replace("\r\n", "\n").bytes()) == id
 }
 
 // Every tag at an address, with its commit.
 pub Tag := (name: str, commit: str)
 pub tags := (sys: &System, url: &str) -> Result(List(Tag)) {
+    git := Git.new(sys)?
     mut out: List(Tag) = []
-    for line in in_dir(sys, ".")?.asks(&["ls-remote", "--tags", "--", url.copy()])?.lines() {
-        (commit, ref) := line.cut("\t").ok_or("git ls-remote: {line}")?
+    mut places: maps.Map(str, int) = maps.Map.new()
+    args := ["ls-remote", "--tags", "--", url.copy()]
+    mut it := git.runs(&args, git.patience())?
+    mut said: List(u8) = []
+    while it.more!()? is Some(piece) { said.extend!(&piece) }
+    text := str.from(&said)
+    it.code!()? != 0 => Err(failed(&args, &text))
+    for line in text.lines() {
+        // What ssh has to say stands between them.
+        Some((commit, ref)) := line.cut("\t") else => continue
         name := ref.strip_prefix("refs/tags/").or(ref)
         // One with a text of its own comes a second time with the commit that it is about.
         name.strip_suffix("^\{\}") is {
-            Some(bare) => {
-                if out.find((it) { it.name == bare }) is Some(i) { out[i].commit = commit }
-            }
-            None => out.push!(Tag(name, commit))
+            Some(bare) => { if places.get(&bare) is Some(i) { out[i].commit = commit } }
+            None => { places.set!(name.copy(), out.len()), out.push!(Tag(name, commit)) }
         }
     }
     Ok(out)
@@ -95,28 +200,40 @@ pub tags := (sys: &System, url: &str) -> Result(List(Tag)) {
 
 // What came from an address: the commit, and the hash of the files in that directory.
 pub Fetched := (rev: str, hash: str)
+half := "new-"
 // Stores the files of a commit.
 pub fetch := (sys: &System, url: &str, commit: &str, inside: &str) -> Result(Fetched) {
     top := store.place(&sys.env).ok_or("no package cache: `{store.variable()}` is not set")?
     fs.make_dirs(&sys.fs, &top)?
+    forgotten(sys, &top)?
     // Nobody else uses this one, and it gets its name when it is whole.
-    half := paths.join(top, "new-{sys.random.seed()}")
-    sys.fs.make_dir(half)?
-    got := into(sys, half, url, commit, inside)
+    own := paths.join(top, "{half}{sys.clock.now()}-{sys.random.seed()}")
+    sys.fs.make_dir(own)?
+    got := into(sys, own, url, commit, inside)
     if got is Ok(one) {
         whole := paths.join(top, one.hash)
         if store.look(&sys.fs, &Some(top.copy()), &one.hash) != store.Whole {
             sys.fs.remove_all(whole)?
             // Somebody else can have been faster, and then it is the same.
-            if sys.fs.rename(half, whole) is Err(why) and not sys.fs.has(whole) { return Err(why) }
+            if sys.fs.rename(own, whole) is Err(why) and not sys.fs.has(whole) { return Err(why) }
         }
     }
-    sys.fs.remove_all(half)?
+    sys.fs.remove_all(own)?
     got
 }
+// Removes what a fetch left that was killed. One of the last day can still be at work.
+forgotten := (sys: &System, top: &str) -> Result {
+    for one in sys.fs.list(top)? {
+        Some(rest) := one.name.strip_prefix(half) else => continue
+        began := int.parse(&rest.split("-")[0]).or(0)
+        if sys.clock.now() - began > time.day { sys.fs.remove_all(paths.join(top, one.name))? }
+    }
+    Ok(())
+}
 into := (sys: &System, dir: &str, url: &str, wanted: &str, inside: &str) -> Result(Fetched) {
-    git := in_dir(sys, dir)?
-    _ = git.asks(&["init", "--quiet"])?
+    none := Git.new(sys)?
+    patience := none.patience()
+    git := none.make(dir, wanted)?
     // No attribute or user setting may rewrite files or run filters.
     fs.make_dirs(&sys.fs, paths.join(dir, ".git/info"))?
     fs.write_str(
@@ -124,22 +241,46 @@ into := (sys: &System, dir: &str, url: &str, wanted: &str, inside: &str) -> Resu
         paths.join(dir, ".git/info/attributes")
         "* -text -eol -ident -filter -working-tree-encoding\n"
     )?
-    // Most servers give a single commit. From others it has to be found among all there is.
-    alone := git.asks(&["fetch", "--quiet", "--depth", "1", "--", url.copy(), wanted.copy()])
-    from := {
-        alone is Ok(_) => "FETCH_HEAD"
-        _ = git.asks(&[
-            "fetch"
-            "--quiet"
+    // Whether git got it, and what it said.
+    get := (more: List(str)) -> Result((bool, str)) {
+        mut args := ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"]
+        args.extend!(&more)
+        mut it := git.runs(&args, patience)?
+        mut said: List(u8) = []
+        mut size := 0
+        while it.more!(size)? is Some(piece) {
+            said.extend!(&piece)
+            size = weight(&sys.fs, dir)
+            if size > sent {
+                it.stop!()
+                return Err("{url}: it sends more than {sent / (1024 * 1024)} MB")
+            }
+        }
+        Ok((it.code!()? == 0, str.from(&said)))
+    }
+    // Most servers give a single commit. From others it has to be found among all there is. A part
+    // of its number is no name to ask for, since a branch can be called like that.
+    (alone, _) := {
+        is_whole(wanted) => get(["--depth", "1", "--", url.copy(), wanted.copy()])?
+        (False, "")
+    }
+    if not alone {
+        (is_there, said) := get([
             "--"
             url.copy()
-            "+refs/heads/*:refs/remotes/all/*"
-            "+refs/tags/*:refs/tags/*"
+            "+refs/heads/*:refs/all/heads/*"
+            "+refs/tags/*:refs/all/tags/*"
         ])?
-        wanted.copy()
+        if not is_there { return Err(failed(&["fetch"], &said)) }
     }
-    rev := git.asks(&["rev-parse", "--verify", "--quiet", "--end-of-options", "{from}^\{commit\}"])
-        .context("{url}: no commit {wanted}")?
+    rev := git.asks(&[
+        "rev-parse"
+        "--verify"
+        "--quiet"
+        "--end-of-options"
+        "{wanted}^\{commit\}"
+    ]).context("{url}: no commit {wanted}")?
+    not rev.starts_with(wanted) => Err("{url}: no commit {wanted}")
     tree := "{rev}:{inside}"
     git.asks(&["cat-file", "-t", tree.copy()]).or("") != "tree" =>
         Err("{url}: no directory {inside} in {rev.slice(0, 12)}")
@@ -147,10 +288,35 @@ into := (sys: &System, dir: &str, url: &str, wanted: &str, inside: &str) -> Resu
     _ = git.asks(&["read-tree", tree])?
     _ = git.asks(&["checkout-index", "--quiet", "--all"])?
     sys.fs.remove_all(paths.join(dir, ".git"))?
+    store.close(&sys.fs, dir)?
     Ok(Fetched(rev, store.hash(&sys.fs.dir(dir)?)?))
+}
+is_whole := (commit: &str) -> bool { commit.len() == 40 or commit.len() == 64 }
+// The bytes of all files below a directory. Git makes and removes some of them meanwhile.
+weight := (files: &fs.Dir, dir: &str) -> int {
+    mut out := 0
+    for one in files.list(dir).or([]) {
+        path := paths.join(dir, one.name)
+        out += {
+            one.is_dir => weight(files, &path)
+            files.lstat(path) is { Ok(it) => it.size, Err(_) => 0 }
+        }
+    }
+    out
 }
 
 test "what is an address" {
     for one in ["https://a/b", "file:///b", "git@a:b/c", "host:b"] { is_address(one) }
     for one in ["b", "../b", "./a:b", "C:\\b", "/a:b"] { not is_address(one) }
+}
+test "what can be in an address" {
+    for one in ["https://a.b:1/~c/d_e%20+f", "git@a:b/c", "C:/b"] { unfit(&one) == None }
+    for one in ["https://a/$(b)", "a\nb", "a b", "a;b", "a`b`", "a\x1B[1m", "a\"b", "é"] {
+        unfit(&one) != None
+    }
+}
+test "the names of git for what a file has" {
+    is_same(&"ce013625030ba8dba906f756967f9e9ca394464a", &"hello\n".bytes())
+    is_same(&"ce013625030ba8dba906f756967f9e9ca394464a", &"hello\r\n".bytes())
+    not is_same(&"ce013625030ba8dba906f756967f9e9ca394464a", &"hello".bytes())
 }

@@ -66,10 +66,10 @@ See [packages](packages.md) for `package.sn`.
 | Command | |
 |---|---|
 | `snacc package new NAME` | create a program, or a package for others with `OWNER/NAME` |
-| `snacc package add URL` | add a dependency or change its version |
-| `snacc package remove NAME` | remove a dependency |
-| `snacc package update` | update dependencies. `--check` lists those with something newer and writes nothing |
-| `snacc package check` | say what is missing for a [release](packages.md#release-a-package) |
+| `snacc package add URL` | add a dependency, or a directory of yours, or change a version |
+| `snacc package remove NAME` | remove dependencies |
+| `snacc package update` | update dependencies. `--check` lists those with something newer and writes nothing. It ends with 1 when `update` would change something |
+| `snacc package check` | check and test a package, and say what is missing for a [release](packages.md#release-a-package) |
 | `snacc package fetch` | download dependencies |
 | `snacc package tree` | show the dependencies |
 | `snacc package settings PATH` | show the [build settings](packages.md#settings) and where each comes from |

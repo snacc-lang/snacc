@@ -1,8 +1,11 @@
 use std.crypto.sha2
 use std.fs
 use std.io
+use std.lists
 use std.paths
 use std.process
+use std.strings
+use syntax.source
 
 // Content-addressed: one directory per hash, shared by all programs. It is called by the digits
 // alone, since Windows has no `:` in a name.
@@ -27,30 +30,89 @@ pub variable := () -> str { { process.system == "windows" => "LOCALAPPDATA", "HO
 // something broke off or somebody wrote there.
 pub State := Whole | Absent | Changed
 pub look := (files: &fs.Reader, kept: &Option(str), wanted: &str) -> State {
-    Some(top) := kept else => return Absent
-    files.dir(paths.join(top, wanted)) is {
-        Err(why) and why.kind == io.NotFound => Absent
-        Err(_) => Changed
-        Ok(dir) => { hash(&dir) is Ok(there) and there == wanted => Whole, Changed }
+    read(files, kept, wanted) is { Ok(_) => Whole, Err(why) => why }
+}
+// A package from the store. `files` are those that its hash was made of, by their paths in it.
+pub Stored := (dir: str, files: List(source.Held)) {
+    // Whether its source names `raw`, which reaches the machine.
+    pub is_raw := (&self) -> bool {
+        self.files.any((one) { one.path.ends_with(".sn") and reaches(&one.text) })
+    }
+    pub text := (&self, path: &str) -> Option(str) {
+        self.files.get(self.files.find((one) { one.path == path })?).map((one) { one.text.copy() })
+    }
+}
+reaches := (text: &str) -> bool {
+    parts := text.split("raw.")
+    for i in 1..parts.len() {
+        (before, after) := (&parts[i - 1], &parts[i])
+        goes_on := before != "" and is_named(before[before.len() - 1])
+        if not goes_on and after != "" and is_named(after[0]) { return True }
+    }
+    False
+}
+is_named := (c: u8) -> bool { c.is_letter() or c.is_digit() or c == '_' or c == '.' }
+test "what reaches the machine" {
+    reaches(&"x := raw.heap()") and reaches(&"\"\{raw.word(1)\}\"")
+    not reaches(&"draw.line() + a.raw.b + raws.x") and not reaches(&"// It is raw. That is all.")
+}
+pub read := (files: &fs.Reader, kept: &Option(str), wanted: &str) -> Result(Stored, State) {
+    Some(top) := kept else => return Err(Absent)
+    place := paths.join(top, wanted)
+    files.dir(&place) is {
+        Err(why) and why.kind == io.NotFound => Err(Absent)
+        Err(_) => Err(Changed)
+        Ok(dir) => {
+            mut all: List(source.Held) = []
+            mut sum := sha2.Sha256.new()
+            added := add(&mut sum, &dir, "", &mut all)
+            added is Err(_) or sum.finish().str() != wanted => Err(Changed)
+            Ok(Stored(place, all))
+        }
     }
 }
 
+// Makes the files of a package such that only their owner writes to them, whatever the umask says.
+pub close := (files: &fs.Dir, dir: &str) -> Result {
+    for one in files.list(dir)? {
+        path := paths.join(dir, one.name)
+        if one.is_dir {
+            close(files, &path)?
+        } else {
+            files.open(path)?.set_mode(fs.mode(6, 4, 4))?
+        }
+    }
+    // Windows has no such bits, and opens no directory as a file.
+    process.system != "windows" => {
+        files.open(dir)?.set_mode(fs.mode(7, 5, 5))?
+        return Ok(())
+    }
+    Ok(())
+}
 // One number for all files below a directory: of each its path, its size and its content, in the
 // order of the paths.
 pub hash := (dir: &fs.Reader) -> Result(str) {
     mut sum := sha2.Sha256.new()
-    add(&mut sum, dir, "")?
+    mut all: List(source.Held) = []
+    add(&mut sum, dir, "", &mut all)?
     Ok(sum.finish().str())
 }
-add := (sum: &mut sha2.Sha256, dir: &fs.Reader, below: str) -> Result {
+// Hashes them, and keeps what was hashed.
+add := (
+    sum: &mut sha2.Sha256
+    dir: &fs.Reader
+    below: str
+    all: &mut List(source.Held)
+) -> Result {
     for one in dir.list({ below == "" => ".", below })? {
         path := paths.join(below, one.name)
         if one.is_dir {
-            add(sum, dir, path)?
+            add(sum, dir, path, all)?
         } else {
             bytes := dir.read(path)?
             sum.push!(&"{path}\x00{bytes.len()}\x00".bytes())
             sum.push!(&bytes)
+            all.push!(source.Held(path, str.from(&bytes)))
         }
     }
     Ok(())
