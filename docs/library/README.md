@@ -56,7 +56,7 @@ Only what is used goes into a program. A few names are there without `use`, such
 |---|---|
 | [std.numbers](numbers/numbers.md) | `min`, `clamp`, powers, bits, and sums that say when they do not fit |
 | [std.floats](numbers/floats.md) | powers, logarithms and angles |
-| [std.decimal](numbers/decimal.md) | floats as text and back, exactly |
+| [std.floats.digits](numbers/digits.md) | floats as text and back, exactly |
 | [std.big](numbers/big.md) | integers and decimals of any size |
 | [std.stats](numbers/stats.md) | mean, spread and quantiles |
 | [std.random](numbers/random.md) | numbers from the system, and from a seed |
