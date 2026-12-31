@@ -4,18 +4,22 @@
 The first version.
 
 - A WebSocket server panicked on a huge length, and QUIC let answers pile up without end. Both close the connection now. No text shows the bytes of a secret.
+- Every program with `cli.args` completes in Bash, Zsh, fish and Nushell with `COMPLETE=SHELL`. `std.cli` also has `Delimiter`, `Requires`, `cli.Size`, and help that fits a narrow terminal: [cli](spec/cli.md). `snacc test` names the files that no `use` leads to.
 - `==`, `hash`, `<` and `str` of a type that others see need `pub`: [modules](spec/modules.md).
 - `pub(..)` refuses a name that is no module.
 - A type without a value, and an arm of `T is` that is never taken, are refused.
 - `Ok(x) := r else => r` gives back `r` as it was. It gave memory that was freed when `r` holds a list.
+- `get` of a list of references gives an `Option` of one reference. It gave a reference to a reference, which no `or` could take.
 
 - Patterns take ranges, `0..10` and `'a'..='z'`, and `..` for the parts that do not matter: `Point(y = b, ..)`. `..=` works in `for` as well: [control](spec/control.md).
 - `--guard` for `run`, `build` and `test` finds memory that `raw` or C uses wrongly, and says where it was allocated and freed: [raw](spec/raw.md#--guard).
-- One executable of about 5 MB with the compiler, the library, the formatter, the test runner, the package commands and the language server in it. It compiles itself from its own sources.
+- One executable of about 6 MB with the compiler, the library, the formatter, the test runner, the package commands and the language server in it. It compiles itself from its own sources.
 - Runs on and writes programs for `x86_64-linux` and `aarch64-linux`. CI runs the suite on real machines for `x86_64-windows`, `aarch64-macos` and, with Rosetta, `x86_64-macos`.
 - Short functions that call themselves are written out in themselves once, and answers that need no frame leave before there is one: recursion takes about two thirds of the time.
 - `sort!` of integers goes by their bytes, about ten times as fast on random ones, and memory that one size of piece gave back serves another.
 - A copy of more than 16 words onto a place that overlaps it lost a word, on ARM and with `--level v3`.
+- `parallel.extend` panics on a count below 0, which overwrote memory. A program out of memory no longer hangs when a thread had a lock of the allocator, and `--guard` watches a large piece that grew.
+- `std`: `sort!` of floats goes by their bytes too, eleven times as fast; reading numbers and records of JSON, `replace` of one byte, `find` of one byte, `count_chars`, `Set.extend!` and `Map.new` are faster. New are `text.lanes(at)`, `swap_remove!` of a list, and `symmetric_difference` and `is_disjoint` of a set. `bench/std` measures these, beside the same work in C++.
 - `snacc nutshell` runs one expression after the other, on `std.terminal.line`, an editor for prompts.
 - Sums stand in types, `Array(int, w * h)`, and constants of a file that are worked out, `size := 4 * 1024`: [generics](spec/generics.md#sums).
 - Small fields share words: three `u8` take 4 bytes, and a variant without parts one.
@@ -24,6 +28,7 @@ The first version.
 - `sys.tasks.queue` hands items from some tasks to others: [concurrency](spec/concurrency.md#tasksqueue).
 - Three programs written in snacc stand in `programs/`: `forage` searches as ripgrep does, `pantry` serves a directory over HTTP, `cheeks` shows what fills a disk.
 - `snacc doc --html` gives `std`, `std.crypto` and other directories of modules a page, finds a code by its code in the address, and says every link of a guide that leads nowhere at once.
+- `std.http` serves a directory with ranges, `etag` and packing, has events, logins, CORS, rate limits and a log line, and its client retries, keeps cookies, saves to files and goes through a proxy: [site](spec/site.md). `compress.Encoder` packs what comes in pieces, and a listener has `close`.
 - `std.compress` for gzip, zlib, deflate and Zstandard, with dictionaries and `compress.Packer` for many small texts, and `std.hash` with CRC-32, Adler-32, XXH64 and XXH3: [encoding](spec/encoding.md).
 - JSON, hex, Base64 and binary stand together in `std.encoding`. `std.encoding.binary` reads and writes integers in bytes, in either order; `get` gives `None` for what is cut off.
 - `std.encoding.toml` reads and writes TOML 1.0 as JSON is, and `std.encoding.csv` reads rows and records from any reader: [TOML](spec/toml.md), [CSV](spec/csv.md).
@@ -32,6 +37,8 @@ The first version.
 - `debug size` and the symbols call a constant by its name, not by the place of its value.
 - `snacc debug memory PATH` shows which calls hold the memory [when a program holds the most](commands.md#memory).
 - `std.uuid` has versions 4 and 7, and `std.version` semantic versions and requirements like `>=1.2, <2`.
+- `std.heap`, `std.deque`, `std.btree` (a map and a set in order), `std.bitset` and `std.lru`: [collections](spec/collections.md). `std.stats` has mean, spread, quantiles, correlation and line fits: [statistics](spec/stats.md).
+- `std.big` has integers, exact decimals and fractions of any size. `std.archive.tar` and `std.archive.zip` read and write archives, `std.net.ip` addresses and CIDR networks, and `std.encoding.dotenv` `.env` files.
 - `std.paths.glob` and `std.paths.ignore` match globs and `.gitignore` rules in linear time: [globs](spec/globs.md). They take the place of `paths.matches`.
 - `use std.(fs, maps.Map)` takes several modules, `old := use other.reader` gives one another name, and a type can be used alone: [modules](spec/modules.md).
 - `sys.signals` waits for signals: [process](spec/process.md).

@@ -1,0 +1,127 @@
+pub(std.compress)
+
+use std.compress
+use std.compress.deflate
+use std.compress.writer
+use std.compress.zstd.stream
+use std.hash.adler32
+use std.hash.crc32
+use std.lists
+use std.numbers
+use std.strings
+
+// Compression of what comes in pieces.
+
+// How much is packed at once, and how much of what went before a match can reach.
+piece := 64 * 1024
+reach := 32 * 1024
+
+// Packs what comes in pieces into one stream of its format. Each `push!` gives bytes with which all
+// that came so far can be unpacked. After `finish!` it starts over.
+pub Encoder := priv (
+    format: compress.Format
+    tries: int
+    history: List(u8)
+    frame: stream.Frame
+    crc: u32
+    adler: u32
+    len: int
+    is_begun: bool
+) {
+    // `tries` is as in `compress.pack`.
+    pub new := (format: compress.Format = compress.Gzip, tries: int = 8) -> Encoder {
+        Encoder(format, tries, [], stream.Frame.new(), 0, 1, 0, False)
+    }
+    // The bytes that can be sent now. Nothing for nothing.
+    pub push! := (&mut self, bytes: &List(u8)) -> List(u8) {
+        mut out: List(u8) = []
+        mut at := 0
+        while at < bytes.len() {
+            to := numbers.min(at + piece, bytes.len())
+            self.block!(bytes.slice(at, to), False, &mut out)
+            at = to
+        }
+        out
+    }
+    // What is left, and the end of the stream.
+    pub finish! := (&mut self) -> List(u8) {
+        mut out: List(u8) = []
+        self.block!([], True, &mut out)
+        self = Encoder.new(self.format, self.tries)
+        out
+    }
+    block! := (&mut self, chunk: List(u8), ends: bool, out: &mut List(u8)) {
+        is_first := not self.is_begun
+        self.is_begun = True
+        from := self.history.len()
+        mut whole := self.history.copy()
+        whole.extend!(&chunk)
+        if self.format == compress.Zstd {
+            self.frame.block!(&whole, from, self.tries, is_first, ends, out)
+        } else {
+            self.deflated!(&whole, from, is_first, ends, out)
+        }
+        self.history = whole.slice(numbers.max(0, whole.len() - reach), whole.len())
+    }
+    // RFC 1951: blocks of one stream. An empty stored block brings it to a full byte.
+    deflated! := (
+        &mut self
+        whole: &List(u8)
+        from: int
+        is_first: bool
+        ends: bool
+        out: &mut List(u8)
+    ) {
+        mut to := writer.Writer()
+        if is_first {
+            self.format is {
+                compress.Gzip => { to.write!(0x88B1F, 32), to.write!(0, 32), to.write!(0xFF00, 16) }
+                compress.Zlib => to.write!(0x9C78, 16)
+                _ => ()
+            }
+        }
+        if whole.len() > from {
+            mut seen := deflate.empty()
+            deflate.enter(&self.history, &mut seen)
+            deflate.pack(&mut to, whole, from, self.tries, seen, ends = False)
+            self.crc = crc32.of_slice(whole, from, whole.len(), self.crc)
+            self.adler = adler32.of_slice(whole, from, whole.len(), self.adler)
+            self.len += whole.len() - from
+        }
+        to.write!({ ends => 1, 0 }, 3)
+        to.align!()
+        to.write!(0, 16)
+        to.write!(0xFFFF, 16)
+        if ends {
+            self.format is {
+                compress.Gzip => {
+                    to.write!(int(self.crc), 32)
+                    to.write!(self.len % 0x100000000, 32)
+                }
+                compress.Zlib => {
+                    for i in 0..4 { to.write!(bits.shr(int(self.adler), 24 - i * 8) % 256, 8) }
+                }
+                _ => ()
+            }
+        }
+        out.extend!(&to.out)
+    }
+}
+
+test "pieces come out as they go in" {
+    text := "again and again, ".repeat(9000).bytes()
+    for form in [compress.Deflate, compress.Zlib, compress.Gzip, compress.Zstd] {
+        mut to := Encoder.new(form)
+        mut all: List(u8) = []
+        for at in [0, 1, 70_000] {
+            end := { at == 0 => 1, at == 1 => 70_000, text.len() }
+            all.extend!(&to.push!(&text.slice(at, end)))
+        }
+        to.push!(&[]).len() == 0
+        all.extend!(&to.finish!())
+        all.len() < 3000
+        compress.unpack(&all, form) == Ok(text.copy())
+        // It starts over, also with nothing.
+        compress.unpack(&to.finish!(), form) == Ok([])
+    }
+}

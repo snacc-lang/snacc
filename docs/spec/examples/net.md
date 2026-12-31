@@ -30,6 +30,29 @@ bye
 ["127.0.0.1"]
 ```
 
+A listener that is closed:
+
+```
+use std.io
+use std.time
+
+main := (sys: System) -> Result((), io.Error) {
+    listener := sys.net.listen(0)?
+    client := sys.net.host("127.0.0.1", listener.port()?).connect(timeout = 5 * time.second)?
+    client.write(&"one".bytes())?
+    for stream in listener.incoming() {
+        sys.stdout.print("{str.from(&stream?.read(10)?)}")
+        listener.close()
+    }
+    sys.stdout.print("{listener.accept() is Err(_)}")
+    Ok(())
+}
+```
+```output
+one
+True
+```
+
 ```test
 use std.net
 

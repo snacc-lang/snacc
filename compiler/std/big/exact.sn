@@ -1,0 +1,203 @@
+pub(std.big)
+
+use std.big
+use std.hash
+use std.lists
+use std.strings
+
+// Decimals that are exact, as money needs them: `0.1 + 0.2` is `0.3`.
+
+// What happens to the digits that are cut off. `HalfEven` goes to the even neighbour at a tie,
+// `HalfUp` away from zero; `Down` is towards zero and `Up` away from it.
+pub Rounding := HalfEven | HalfUp | Down | Up | Floor | Ceil
+
+// `units` divided by 10 to the `scale`, which is never negative: the digits behind the point.
+pub Decimal := priv (value: big.Int, shift: int)
+Decimal {
+    // The number 0.
+    pub zero := () -> Decimal { Decimal(big.Int.zero(), 0) }
+    // `units` with `scale` digits behind the point: `new(1999, 2)` is `19.99`.
+    pub new := (units: int, scale: int = 0) -> Decimal {
+        Decimal.of(&big.Int.new(units), scale)
+    }
+    // The same for an integer of any size. A negative `scale` panics.
+    pub of := (units: &big.Int, scale: int = 0) -> Decimal {
+        check(scale)
+        Decimal(units.copy(), scale)
+    }
+    // `-12.50`, `1_000`, `2.5e-3`. An exponent of more than `most` places is `None`, so that a few
+    // bytes cannot ask for gigabytes.
+    pub parse := (text: &str, most: int = 10_000) -> Option(Decimal) {
+        (front, exponent) := split(text) is {
+            Some((front, back)) => (front, int.parse(&back)?)
+            None => (text.copy(), 0)
+        }
+        if exponent > most or exponent < -most { return None }
+        (digits, scale) := front.cut(".") is {
+            Some((whole, part)) => {
+                if whole.trim_start("+-") == "" or part == "" or part.starts_with("_") {
+                    return None
+                }
+                if part.starts_with("+") or part.starts_with("-") { return None }
+                ("{whole}{part}", part.len() - part.count("_"))
+            }
+            None => (front.copy(), 0)
+        }
+        mut units := big.Int.parse(&digits)?
+        places := scale - exponent
+        if places < 0 {
+            units = units * ten(-places)
+            return Some(Decimal(units, 0))
+        }
+        Some(Decimal(units, places))
+    }
+    // With all digits of its scale.
+    pub str := (&self) -> str {
+        digits := self.value.abs().str()
+        sign := { self.value.sign() < 0 => "-", "" }
+        self.shift == 0 => "{sign}{digits}"
+        padded := digits.pad_start(self.shift + 1, "0")
+        at := padded.len() - self.shift
+        "{sign}{padded.slice(0, at)}.{padded.slice(at, padded.len())}"
+    }
+    // How many digits stand behind the point.
+    pub scale := (&self) -> int { self.shift }
+    // The value times 10 to the `scale`.
+    pub units := (&self) -> big.Int { self.value.copy() }
+    pub sign := (&self) -> int { self.value.sign() }
+    pub is_zero := (&self) -> bool { self.value.is_zero() }
+    pub neg := (&self) -> Decimal { Decimal(self.value.neg(), self.shift) }
+    pub abs := (&self) -> Decimal { Decimal(self.value.abs(), self.shift) }
+    // Exact, with the digits of the longer one behind the point.
+    pub + := (&self, other: &Decimal) -> Decimal {
+        scale := { self.shift > other.shift => self.shift, other.shift }
+        Decimal(self.scaled(scale) + other.scaled(scale), scale)
+    }
+    // Exact, as `+`.
+    pub - := (&self, other: &Decimal) -> Decimal {
+        scale := { self.shift > other.shift => self.shift, other.shift }
+        Decimal(self.scaled(scale) - other.scaled(scale), scale)
+    }
+    // Exact, with the digits of both behind the point.
+    pub * := (&self, other: &Decimal) -> Decimal {
+        Decimal(self.value * other.value, self.shift + other.shift)
+    }
+    // The quotient with `places` digits behind the point, `None` for a zero divisor.
+    pub div := (
+        &self
+        by: &Decimal
+        places: int
+        rounding: Rounding = HalfEven
+    ) -> Option(Decimal) {
+        check(places)
+        if by.value.is_zero() { return None }
+        // units / by.value * 10^(by.shift - self.shift), times 10^places.
+        shift := places + by.shift - self.shift
+        top := { shift > 0 => self.value * ten(shift), self.value.copy() }
+        bottom := { shift < 0 => by.value * ten(-shift), by.value.copy() }
+        Some(Decimal(divided(&top, &bottom, &rounding), places))
+    }
+    // With exactly `places` digits behind the point.
+    pub round := (&self, places: int, rounding: Rounding = HalfEven) -> Decimal {
+        check(places)
+        if places >= self.shift { return Decimal(self.scaled(places), places) }
+        Decimal(divided(&self.value, &ten(self.shift - places), &rounding), places)
+    }
+    // Without the zeros at the end behind the point.
+    pub trimmed := (&self) -> Decimal {
+        mut units := self.value.copy()
+        mut scale := self.shift
+        ten := big.Int.new(10)
+        while scale > 0 {
+            Some((q, r)) := units.div_rem(&ten) else => break
+            if not r.is_zero() { break }
+            units = q
+            scale -= 1
+        }
+        Decimal(units, scale)
+    }
+    // The nearest float.
+    pub float := (&self) -> f64 { f64.parse(&self.str()).or(0.0) }
+    // By value: `1.50` is `1.5`.
+    pub == := (&self, other: &Decimal) -> bool {
+        scale := { self.shift > other.shift => self.shift, other.shift }
+        self.scaled(scale) == other.scaled(scale)
+    }
+    // The order of the values.
+    pub < := (&self, other: &Decimal) -> bool {
+        scale := { self.shift > other.shift => self.shift, other.shift }
+        self.scaled(scale) < other.scaled(scale)
+    }
+    // Equal values have one hash.
+    pub hash := (&self) -> int {
+        plain := self.trimmed()
+        hash.of(&(plain.value.copy(), plain.shift))
+    }
+
+    // The units at a scale that is not below its own.
+    scaled := (&self, scale: int) -> big.Int {
+        scale == self.shift => self.value.copy()
+        self.value * ten(scale - self.shift)
+    }
+}
+
+check := (places: int) {
+    if places < 0 { panic("a decimal has no {places} places") }
+}
+ten := (times: int) -> big.Int { big.Int.new(10).pow(times) }
+split := (text: &str) -> Option((str, str)) {
+    at := text.find_by((c) { c == 'e' or c == 'E' })?
+    Some((text.slice(0, at), text.slice(at + 1, text.len())))
+}
+divided := (top: &big.Int, bottom: &big.Int, rounding: &Rounding) -> big.Int {
+    Some((q, r)) := top.div_rem(bottom) else => panic("division by zero")
+    if r.is_zero() { return q }
+    negative := (top.sign() < 0) != (bottom.sign() < 0)
+    // Twice the remainder against the divisor says which side of the middle it is.
+    half := r.abs().shl(1)
+    whole := bottom.abs()
+    away := rounding is {
+        Down => False
+        Up => True
+        Floor => negative
+        Ceil => not negative
+        HalfUp => not (half < whole)
+        HalfEven => whole < half or (half == whole and not q.is_even())
+    }
+    not away => q
+    step := big.Int.new({ negative => -1, 1 })
+    q + step
+}
+
+test "exact" {
+    of := (text: str) -> Decimal { Decimal.parse(&text).expect("a decimal") }
+    of("0.1") + of("0.2") == of("0.3") and "{of("0.1") + of("0.2")}" == "0.3"
+    "{of("19.99") * Decimal.new(3)}" == "59.97" and "{of("-1.50") - of("0.005")}" == "-1.505"
+    "{of("2.5e-3")}" == "0.0025" and "{of("1.5e3")}" == "1500" and "{of("-0.00")}" == "0.00"
+    "{of("1_000.000_1")}" == "1000.0001" and of("1.50") == of("1.5") and of("-2") < of("-1.99")
+    for text in ["", ".5", "5.", "1.-2", "1..2", "e5", "1e", "1e100000", "0x1", "- 1"] {
+        Decimal.parse(&text) == None
+    }
+    of("123456789012345678901234567890.5").round(0) == of("123456789012345678901234567890")
+}
+test "rounding" {
+    round := (text: str, mode: Rounding) -> str {
+        Decimal.parse(&text).expect("a decimal").round(0, mode).str()
+    }
+    for (text, even, up, down, away, floor, ceil) in [
+        ("2.5", "2", "3", "2", "3", "2", "3")
+        ("3.5", "4", "4", "3", "4", "3", "4")
+        ("-2.5", "-2", "-3", "-2", "-3", "-3", "-2")
+        ("2.4", "2", "2", "2", "3", "2", "3")
+        ("-2.6", "-3", "-3", "-2", "-3", "-3", "-2")
+    ] {
+        round(text.copy(), HalfEven) == even and round(text.copy(), HalfUp) == up
+        round(text.copy(), Down) == down and round(text.copy(), Up) == away
+        round(text.copy(), Floor) == floor and round(text.copy(), Ceil) == ceil
+    }
+    one := Decimal.new(1)
+    one.div(&Decimal.new(3), 5) == Some(Decimal.new(33_333, 5))
+    Decimal.new(2).div(&Decimal.new(-3), 3).map((d) { d.str() }) == Some("-0.667")
+    one.div(&Decimal.zero(), 2) == None
+    "{Decimal.new(12_300, 3).trimmed()}" == "12.3"
+}

@@ -1,0 +1,361 @@
+use std.big.exact
+use std.big.limbs
+use std.big.rat
+use std.hash
+use std.lists
+use std.numbers
+use std.random
+use std.strings
+
+// Integers and decimals of any size.
+
+// A decimal that is exact, and how it is rounded.
+pub Decimal := exact.Decimal
+pub Rounding := exact.Rounding
+// A fraction of integers.
+pub Rat := rat.Rat
+
+// An integer of any size. `/` and `%` cut towards zero, as for `int`, and panic on zero.
+pub Int := priv (below: bool, parts: List(u64))
+Int {
+    // The number 0.
+    pub zero := () -> Int { Int(False, []) }
+    // The same number as the `int`.
+    pub new := (n: int) -> Int {
+        n >= 0 => Int(False, limbs.small(u64.truncate(n)))
+        Int(True, limbs.small(0 -% u64.truncate(n)))
+    }
+    // The same number as the `u64`.
+    pub from_u64 := (n: u64) -> Int { Int(False, limbs.small(n)) }
+    // Of the digits of a base from 2 to 36, with a `-` or `+` in front; `_` may stand between
+    // two digits. `None` for anything else.
+    pub parse := (text: &str, base: int = 10) -> Option(Int) {
+        check_base(base)
+        signed := text.len() > 0 and (text[0] == '-' or text[0] == '+')
+        from := { signed => 1, 0 }
+        if from >= text.len() { return None }
+        (size, scale) := chunk(base)
+        mut parts: List(u64) = []
+        mut held: u64 = 0
+        mut factor: u64 = 1
+        mut count := 0
+        mut digit_before := False
+        for i in from..text.len() {
+            c := text[i]
+            if c == '_' {
+                if not digit_before or i + 1 == text.len() { return None }
+                digit_before = False
+                continue
+            }
+            digit := c.digit(base)?
+            digit_before = True
+            held = held * u64(base) + u64(digit)
+            factor *= u64(base)
+            count += 1
+            if count == size {
+                limbs.scale(&mut parts, scale, held)
+                held = 0
+                factor = 1
+                count = 0
+            }
+        }
+        if count > 0 { limbs.scale(&mut parts, factor, held) }
+        Some(made(signed and text[0] == '-', parts))
+    }
+    // The bytes of a number that is not negative, the highest first.
+    pub from_bytes := (bytes: &List(u8)) -> Int {
+        mut parts := List.repeat(u64(0), (bytes.len() + 7) / 8)
+        for i in 0..bytes.len() {
+            place := bytes.len() - 1 - i
+            parts[place / 8] = bits.or(parts[place / 8], bits.shl(u64(bytes[i]), (place % 8) * 8))
+        }
+        made(False, parts)
+    }
+    // The size without the sign, the highest byte first; none for zero.
+    pub bytes := (&self) -> List(u8) {
+        count := (self.bit_len() + 7) / 8
+        List.generate(count, (i) {
+            place := count - 1 - i
+            u8.truncate(bits.shr(self.parts[place / 8], (place % 8) * 8))
+        })
+    }
+    // The digits in a base from 2 to 36, small letters above 9.
+    pub print := (&self, base: int) -> str {
+        check_base(base)
+        self.parts.len() == 0 => "0"
+        (size, scale) := chunk(base)
+        // Powers of the chunk, each the square of the one before, up to about half the number.
+        mut powers: List(List(u64)) = [[scale]]
+        while powers[powers.len() - 1].len() * 2 - 1 <= self.parts.len() {
+            next := limbs.mul(&powers[powers.len() - 1], &powers[powers.len() - 1])
+            powers.push!(next)
+        }
+        mut out: List(u8) = []
+        if self.below { out.push!('-') }
+        level := powers.len() - 1
+        digits(self.parts.copy(), &powers, level, Form(base, size), False, &mut out)
+        str.from(&out)
+    }
+    // In base 10.
+    pub str := (&self) -> str { self.print(10) }
+    // The `int` of it, `None` when it does not fit.
+    pub int := (&self) -> Option(int) {
+        self.parts.len() == 0 => Some(0)
+        self.parts.len() > 1 => None
+        low := self.parts[0]
+        if self.below {
+            if low > bits.shl(u64(1), 63) { return None }
+            return Some(int.truncate(0 -% low))
+        }
+        int.from(low)
+    }
+    // The nearest float; infinite when it is too large for one.
+    pub float := (&self) -> f64 { f64.parse(&self.str()).or(0.0) }
+    // -1, 0 or 1.
+    pub sign := (&self) -> int {
+        self.parts.len() == 0 => 0
+        { self.below => -1, 1 }
+    }
+    // Whether it is 0.
+    pub is_zero := (&self) -> bool { self.parts.len() == 0 }
+    pub is_even := (&self) -> bool { self.parts.len() == 0 or bits.and(self.parts[0], 1) == 0 }
+    // How many bits the size needs, without the sign; 0 for zero.
+    pub bit_len := (&self) -> int {
+        self.parts.len() == 0 => 0
+        self.parts.len() * 64 - numbers.leading_zeros(self.parts[self.parts.len() - 1])
+    }
+    // With the other sign.
+    pub neg := (&self) -> Int { made(not self.below, self.parts.copy()) }
+    pub abs := (&self) -> Int { Int(False, self.parts.copy()) }
+    pub + := (&self, other: &Int) -> Int { self.sum(other, other.below) }
+    pub - := (&self, other: &Int) -> Int { self.sum(other, not other.below) }
+    pub * := (&self, other: &Int) -> Int {
+        made(self.below != other.below, limbs.mul(&self.parts, &other.parts))
+    }
+    // Quotient cut towards zero and remainder, with the sign of `self`; `None` for a zero divisor.
+    pub div_rem := (&self, by: &Int) -> Option((Int, Int)) {
+        by.parts.len() == 0 => None
+        (q, r) := limbs.div(&self.parts, &by.parts)
+        Some((made(self.below != by.below, q), made(self.below, r)))
+    }
+    // The quotient, cut towards zero.
+    pub / := (&self, other: &Int) -> Int {
+        Some((q, _)) := self.div_rem(other) else => panic("division by zero")
+        q
+    }
+    // The remainder, with the sign of `self`.
+    pub % := (&self, other: &Int) -> Int {
+        Some((_, r)) := self.div_rem(other) else => panic("remainder by zero")
+        r
+    }
+    // To the power of `times`, which may not be negative.
+    pub pow := (&self, times: int) -> Int {
+        if times < 0 { panic("an integer has no power {times}") }
+        mut out := Int.new(1)
+        mut square := self.copy()
+        mut left := times
+        while left > 0 {
+            if left % 2 == 1 { out = out * square }
+            left /= 2
+            if left > 0 { square = square * square }
+        }
+        out
+    }
+    // `self` to the power of `exponent`, modulo `by`, from 0 up to the size of `by`. Not for
+    // secrets: its time shows the exponent. A negative exponent or a zero `by` panics.
+    pub mod_pow := (&self, exponent: &Int, by: &Int) -> Int {
+        if exponent.below { panic("a negative exponent") }
+        modulus := by.abs()
+        mut out := Int.new(1) % modulus
+        mut square := self % modulus
+        if square.below { square = square + modulus }
+        for i in 0..exponent.bit_len() {
+            if bits.and(bits.shr(exponent.parts[i / 64], i % 64), 1) == 1 {
+                out = (out * square) % modulus
+            }
+            square = (square * square) % modulus
+        }
+        out
+    }
+    // The greatest common divisor, never negative.
+    pub gcd := (&self, other: &Int) -> Int {
+        mut a := self.abs()
+        mut b := other.abs()
+        while not b.is_zero() {
+            next := a % b
+            a = replace(&mut b, next)
+        }
+        a
+    }
+    // The inverse modulo `by`, `None` when there is none.
+    pub inverse := (&self, by: &Int) -> Option(Int) {
+        modulus := by.abs()
+        if modulus.is_zero() { return None }
+        mut a := self % modulus
+        if a.below { a = a + modulus }
+        mut b := modulus.copy()
+        mut x := Int.new(1)
+        mut y := Int.zero()
+        while not b.is_zero() {
+            Some((q, r)) := a.div_rem(&b) else => return None
+            a = replace(&mut b, r)
+            next := x - q * y
+            x = replace(&mut y, next)
+        }
+        if a.int() != Some(1) { return None }
+        mut out := x % modulus
+        if out.below { out = out + modulus }
+        Some(out)
+    }
+    // Times 2 to the `count`.
+    pub shl := (&self, count: int) -> Int { made(self.below, limbs.shl(&self.parts, count)) }
+    // Divided by 2 to the `count`, cut towards zero.
+    pub shr := (&self, count: int) -> Int { made(self.below, limbs.shr(&self.parts, count)) }
+    pub == := (&self, other: &Int) -> bool {
+        self.below == other.below and self.parts == other.parts
+    }
+    // The order of the numbers.
+    pub < := (&self, other: &Int) -> bool {
+        self.below != other.below => self.below
+        order := limbs.cmp(&self.parts, &other.parts)
+        { self.below => order > 0, order < 0 }
+    }
+    // Equal numbers have one hash.
+    pub hash := (&self) -> int { hash.of(&(self.below, self.parts.copy())) }
+
+    sum := (&self, other: &Int, other_below: bool) -> Int {
+        self.below == other_below => made(self.below, limbs.add(&self.parts, &other.parts))
+        smaller := limbs.cmp(&self.parts, &other.parts) < 0
+        mut out := { smaller => other.parts.copy(), self.parts.copy() }
+        limbs.sub(&mut out, { smaller => &self.parts, &other.parts })
+        made({ smaller => other_below, self.below }, out)
+    }
+}
+
+// A base and how many digits of it a limb holds.
+Form := (base: int, size: int)
+
+// Below this many limbs, one chunk after the other is faster than splitting.
+short := 30
+
+// Writes `n`, which is below the square of `powers[level]`. With `full`, zeros fill it up to all
+// the digits that such a number can have.
+digits := (
+    n: List(u64)
+    powers: &List(List(u64))
+    level: int
+    form: Form
+    full: bool
+    out: &mut List(u8)
+) {
+    if level >= 0 and (full or n.len() > short) {
+        if not full and limbs.cmp(&n, &powers[level]) < 0 {
+            digits(n, powers, level - 1, form, False, out)
+            return
+        }
+        (high, low) := limbs.div(&n, &powers[level])
+        digits(high, powers, level - 1, form, full, out)
+        digits(low, powers, level - 1, form, True, out)
+        return
+    }
+    // The lowest first, then turned round.
+    mut rest := n
+    start := out.len()
+    while rest.len() > 0 or (full and out.len() - start < form.size) {
+        mut part := limbs.div_limb(&mut rest, powers[0][0])
+        mut count := 0
+        while count < form.size and (part != 0 or rest.len() > 0 or full) {
+            digit := u8.truncate(part % u64(form.base))
+            out.push!({ digit < 10 => '0' + digit, 'a' + (digit - 10) })
+            part /= u64(form.base)
+            count += 1
+        }
+    }
+    for i in 0..(out.len() - start) / 2 { out.swap!(start + i, out.len() - 1 - i) }
+}
+// Zero has no sign.
+made := (below: bool, parts: List(u64)) -> Int {
+    mut out := parts
+    limbs.trim(&mut out)
+    Int(below and out.len() > 0, out)
+}
+check_base := (base: int) {
+    if base < 2 or base > 36 { panic("no base {base}") }
+}
+// The most digits of a base that fit a limb, and the base to that power.
+chunk := (base: int) -> (int, u64) {
+    mut size := 0
+    mut scale: u64 = 1
+    while scale <= u64.max() / u64(base) {
+        scale *= u64(base)
+        size += 1
+    }
+    (size, scale)
+}
+
+test "reading and writing" {
+    big := (text: str) -> Int { Int.parse(text).expect("a number") }
+    big("123456789012345678901234567890").str() == "123456789012345678901234567890"
+    big("-0").str() == "0" and big("+1_000").int() == Some(1000)
+    Int.parse("ff") == None
+    Int.parse("ff", base = 16) == Some(Int.new(255))
+    big("340282366920938463463374607431768211456").print(16) == "100000000000000000000000000000000"
+    for text in ["", "-", "1_", "_1", "1__2", "12a", "0x1"] { Int.parse(text) == None }
+    Int.new(int.min()).str() == "-9223372036854775808"
+        and Int.new(int.min()).int() == Some(int.min())
+    big("9223372036854775808").int() == None and big("-9223372036854775809").int() == None
+    Int.from_bytes(&[1, 0, 0, 0, 0, 0, 0, 0, 0]) == big("18446744073709551616")
+    big("18446744073709551616").bytes() == [1, 0, 0, 0, 0, 0, 0, 0, 0]
+    Int.zero().bytes() == [] and big("100000000000000000000").float() == 1.0e20
+}
+test "against Python" {
+    big := (text: str) -> Int { Int.parse(text).expect("a number") }
+    a := Int.new(3).pow(200)
+    b := Int.new(7).pow(91) + Int.new(12_345)
+    ((a * b) % big("1000000000000000000000000000057")).str() == "801769289357808143937504270561"
+    (a / b).str() == "3313822959883826086"
+        and (a % b).str()
+            == "69773764837738045205344495298238722338184119506023064470165627033433746890433"
+    a.neg() / b == (a / b).neg() and a.neg() % b == (a % b).neg()
+    a / b.neg() == (a / b).neg() and a % b.neg() == a % b
+    Int.new(2).mod_pow(&big("1000000"), &big("1000000007")).str() == "235042059"
+    Int.new(100).pow(20).gcd(&Int.new(6).pow(30)).str() == "1073741824"
+    Int.new(17)
+        .inverse(&big("340282366920938463463374607431768211297"))
+        .or(Int.zero())
+        .str() == "140116268732151132014330720707198675240"
+    Int.new(6).inverse(&Int.new(9)) == None
+}
+test "what belongs together, at random" {
+    mut rng := random.Rng.new(9)
+    drawn := (from: &mut random.Rng) -> Int {
+        // Limbs that are all zeros or all ones are where carries and estimates go wrong.
+        mut parts: List(u64) = []
+        for _ in 0..from.below!({ from.below!(20) == 0 => 120, 6 }) {
+            parts.push!(from.below!(5) is {
+                0 => 0
+                1 => u64.max()
+                2 => bits.shl(u64(1), 63)
+                _ => from.next!()
+            })
+        }
+        made(from.below!(2) == 0, parts)
+    }
+    mut wrong := 0
+    for _ in 0..3000 {
+        a := drawn(&mut rng)
+        b := drawn(&mut rng)
+        if a + b - b != a or a - b != (b - a).neg() { wrong += 1 }
+        if a.div_rem(&b) is Some((q, r)) {
+            if q * b + r != a or not (r.abs() < b.abs()) { wrong += 1 }
+        }
+        if (a + b) * (a - b) != a * a - b * b { wrong += 1 }
+        if a.shl(77).shr(77) != a { wrong += 1 }
+    }
+    wrong == 0
+}
+test "long products split" {
+    x := Int.new(2).pow(10_000) - Int.new(1)
+    x * x == Int.new(2).pow(20_000) - Int.new(2).pow(10_001) + Int.new(1)
+    x.bit_len() == 10_000 and Int.parse(&x.str()) == Some(x)
+}

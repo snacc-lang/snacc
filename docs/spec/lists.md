@@ -28,6 +28,7 @@ What it has no function for is a `for`.
 | `enumerate()` | nothing | each with its place: `for (i, item) in all.enumerate()` |
 | `zip(other: &List(U))` | nothing | both at once: `for (a, b) in one.zip(&other)`, up to the end of the shorter one |
 | `insert!(at: int, item: T)`, `remove!(at: int)` | a place that is there | nothing; the item, and all behind it move |
+| `swap_remove!(at: int)` | a place that is there | the item. The last one takes its place |
 | `reverse!()`, `reversed()` | nothing | nothing; a copy the other way round |
 | `clear!()` | nothing | nothing |
 | `retain!(fits)` | nothing | nothing. Drops what does not fit |

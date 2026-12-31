@@ -2,6 +2,7 @@ pub(std)
 
 use std.ansi
 use std.cli.commands
+use std.layout
 use std.lists
 use std.numbers
 use std.strings
@@ -136,7 +137,14 @@ pub Parser := (words: List(str), levels: List(Level), depth: int) {
                 if other.rivals == opt.rivals and (j != k or again) { at.given[j] = [] }
             }
         }
-        self.levels[level].given[k].push!(given)
+        if opt.delimiter == "" {
+            self.levels[level].given[k].push!(given)
+            return
+        }
+        delimiter := opt.delimiter.copy()
+        for part in given.text.split(&delimiter) {
+            self.levels[level].given[k].push!(Given(part, given.at, given.env, given.times))
+        }
     }
     command! := (&mut self, word: &str, at: int) -> Result((), Error) {
         last := self.levels.len() - 1
@@ -152,10 +160,20 @@ pub Parser := (words: List(str), levels: List(Level), depth: int) {
             Err(Error(at, "unknown command {quoted(word)}, did you mean {way}?"))
         Err(Error(at, unknown("command", word, &command_names(table), "")))
     }
-    // Exclusive options.
+    // Exclusive options, and those that another one has to come with.
     conflicts := (&self) -> Result((), Error) {
         for level in &self.levels {
             for k in 0..level.table.opts.len() {
+                need := &level.table.opts[k].needs
+                if need != "" and level.given[k].len() > 0 {
+                    there := level.find(need)
+                    if there is Some(j) and level.given[j].len() == 0 {
+                        return Err(Error(
+                            level.given[k][0].at
+                            "--{level.table.opts[k].name} needs --{need}"
+                        ))
+                    }
+                }
                 word := &level.table.opts[k].rivals
                 if word == "" or level.given[k].len() == 0 { continue }
                 for j in 0..k {
@@ -197,7 +215,16 @@ pub Parser := (words: List(str), levels: List(Level), depth: int) {
                         .ok_or(given.wrong("{quoted(&given.text)} is not a number"))?
                     _ => 1
                 }
-                if times > 0 { level.given[k].push!(Given(given.text, -1, opt.env, times)) }
+                if times > 0 {
+                    if opt.delimiter == "" {
+                        level.given[k].push!(Given(given.text, -1, opt.env, times))
+                    } else {
+                        delimiter := opt.delimiter.copy()
+                        for part in given.text.split(&delimiter) {
+                            level.given[k].push!(Given(part, -1, opt.env))
+                        }
+                    }
+                }
             }
         }
         self.conflicts()
@@ -304,32 +331,56 @@ pub Parser := (words: List(str), levels: List(Level), depth: int) {
         for one in &self.levels { out.push!(one.table.name) }
         out.join(" ")
     }
-    // Caret diagnostic.
-    pub render := (&self, mistake: &Error, paint: &ansi.Colors) -> str {
+    // The mistake with the command line below it and a mark under the word. A line that is longer
+    // than `width` is cut around that word; 0 is for no width.
+    pub render := (&self, mistake: &Error, paint: &ansi.Colors, width: int = 0) -> str {
         see := "{paint.dim("see")} {self.path()} --help\n"
         // It repeats arguments and values of the environment, which must not steer a terminal.
         what := ansi.sanitize(mistake.what)
         mistake.at < 0 => "{sign(paint)} {what}\n{see}"
-        mut line := self.levels[0].table.name
-        mut from := line.len() + 1
-        mut size := 1
+        mut before := self.levels[0].table.name.copy()
+        mut word := ""
+        mut after := ""
         for i in 0..self.words.len() {
-            word := ansi.sanitize(quoted(self.words[i]))
-            if i == mistake.at { from = line.len() + 1, size = word.len() }
-            line = "{line} {word}"
-            if mistake.at > i { from = line.len() + 1 }
+            next := ansi.sanitize(quoted(self.words[i]), one_line = True)
+            if i < mistake.at { before = "{before} {next}" }
+            if i == mistake.at { word = next.copy() }
+            if i > mistake.at { after = "{after} {next}" }
+        }
+        before = "{before} "
+        // Behind the last word, where something is missing.
+        if mistake.at >= self.words.len() { word = " " }
+        if width > 0 {
+            mark := { paint.ascii => "...", "…" }
+            room := numbers.max(width - 2, least_line)
+            word = layout.shorten(&word, room / 2, layout.Middle, mark)
+            before =
+                "{layout.shorten(before.trim_end(), room - layout.width(&word) - 1, layout.Middle, mark)} "
+            after = layout.shorten(
+                &after
+                room - layout.width(&before) - layout.width(&word)
+                layout.End
+                mark
+            )
         }
         // A terminal has a line of its own to put below the word.
         paint.on =>
-            "{sign(paint)} {what}\n  {line.slice(0, from)}{paint.bold(paint.red(paint.underline(line.slice(from, from + size))))}{line.slice(from + size, line.len())}\n{see}"
-        "{sign(paint)} {what}\n  {line}\n  {" ".repeat(from)}{paint.red("^".repeat(size))}\n{see}"
+            "{sign(paint)} {what}\n  {before}{paint.bold(paint.red(paint.underline(word)))}{after}\n{see}"
+        line := "{before}{word}{after}".trim_end()
+        under := " ".repeat(layout.width(&before))
+        "{sign(paint)} {what}\n  {line}\n  {under}{paint.red("^".repeat(numbers.max(layout.width(&word), 1)))}\n{see}"
     }
     // The line of `--version`, with its newline.
     pub version := (&self) -> str { "{self.levels[0].table.name} {self.levels[0].table.version}\n" }
 }
-// `-` and `-1` are values.
+// `-`, `-1` and `-.5` are values.
 pub is_option := (word: &str) -> bool {
-    word.len() > 1 and word[0] == '-' and (word[1] < '0' or word[1] > '9')
+    word.len() > 1 and word[0] == '-' and not is_number(word, 1)
+}
+// Whether a digit, or a point with a digit behind it, stands at `at`.
+is_number := (word: &str, at: int) -> bool {
+    digit := (i: int) -> bool { word.get(i) is Some(c) and c >= '0' and c <= '9' }
+    digit(at) or (word.get(at) is Some(c) and c == '.' and digit(at + 1))
 }
 unknown := (what: &str, name: &str, names: &List(str), before: str) -> str {
     "unknown {what} {before}{quoted(name)}{name.nearest(names) is { Some(near) => ", did you mean {before}{near}?", None => "" }}"
@@ -367,5 +418,10 @@ command_names := (table: &commands.Command) -> List(str) {
     for one in &table.commands { if not one.hidden { out.push!(one.name) } }
     out
 }
-// A sign in a terminal, and a word for what reads the lines.
-sign := (paint: &ansi.Colors) -> str { paint.on => paint.bold(paint.red("✗")), "error:" }
+// A command line in a mistake is not cut to less than this.
+least_line := 24
+// A sign in a terminal that has it, and a word for what reads the lines.
+sign := (paint: &ansi.Colors) -> str {
+    paint.on and not paint.ascii => paint.bold(paint.red("✗"))
+    paint.bold(paint.red("error:"))
+}

@@ -35,6 +35,8 @@ UTF-16 in bytes, of the `Order` of `std.encoding.binary`, with the low byte firs
 
 Many small texts that are like each other get much smaller with a `dictionary`: bytes that both sides have, with the likeliest at the end. It can be any text, as with `zstd -D`. `compress.Packer.new(compress.Zstd, dictionary = &shared)` prepares it once, and `packer.pack(&bytes)` packs each. `compress.unpack(&packed, compress.Zstd, dictionary = &shared)` needs the same one: without it zlib says `WrongDictionary`, and a Zstandard frame is `Invalid` or has the wrong checksum. Gzip has none.
 
+What comes in pieces is packed by `compress.Encoder.new(compress.Gzip, tries = 8)`: `push!(&bytes)` gives bytes with which all that came so far can be unpacked, and `finish!()` the end of the stream.
+
 - `pack(&bytes, tries = 64)` looks at so many earlier places for each match. More takes longer and gets smaller.
 - `unpack(&bytes, most = 1024 * 1024 * 1024)` refuses what gets larger, since a few bytes can stand for gigabytes.
 - An `Error` is `Truncated`, `Invalid`, `WrongFormat(format)`, `WrongChecksum` or `WrongDictionary` or `TooLarge(most)`.

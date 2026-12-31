@@ -1,0 +1,105 @@
+pub(std.http)
+
+use std.http.messages
+use std.http.server
+use std.io
+use std.lists
+use std.maps
+use std.numbers
+use std.sort
+use std.tasks
+use std.tasks.monitor
+use std.time
+
+// How often somebody may ask: 429 of RFC 6585, 4, with `retry-after` of RFC 9110, 10.2.3.
+
+// `count` requests in every `per` nanoseconds for each key, of which `burst` at once. `keys` are
+// remembered at most. It can be used from all connections at once.
+pub Rate(C: time.Clock) := priv (
+    clock: &C
+    between: int
+    burst: int
+    keys: int
+    // For each key the moment from which it has all of its burst again, which is all there is to
+    // keep (GCRA).
+    due: monitor.Shared(maps.Map(str, int))
+) {
+    // Panics when `count`, `per` or `burst` is not above 0.
+    pub new := (
+        clock: &C
+        count: int
+        per: int = time.second
+        burst: Option(int) = None
+        keys: int = 10_000
+    ) -> Rate(C) {
+        most := burst.or(count)
+        if count < 1 or per < 1 or most < 1 { panic("a rate of nothing") }
+        Rate(clock, numbers.max(per / count, 1), most, keys, monitor.new(maps.Map.new()))
+    }
+    // Counts one. None when it may go on, else how long it has to wait, in nanoseconds.
+    pub take := (&self, key: &str) -> Option(int) {
+        now := self.clock.steady()
+        self.due.change((due) {
+            then := numbers.max(due.get(key).copy().or(now), now)
+            wait := then - now - self.between * (self.burst - 1)
+            if wait > 0 { return Some(wait) }
+            if due.len() >= self.keys and due.get(key) is None { forget(&mut due, now, self.keys) }
+            due.set!(key.copy(), then + self.between)
+            None
+        })
+    }
+    // What `by` answers, or 429 once the address that asks did so too often. **An owner of many
+    // addresses, as everybody has with IPv6, has a count for each.**
+    pub answer := (
+        &self
+        request: &server.ServerRequest
+        by: (&server.ServerRequest) -> messages.Response
+    ) -> messages.Response {
+        key := request.peer().map((it) { it.host.copy() }).or("")
+        Some(wait) := self.take(&key) else => return by(request)
+        mut out := messages.Response.plain("{messages.reason(429)}\n", 429)
+        _ = out.headers.push!("retry-after", ((wait + time.second - 1) / time.second).str())
+        out
+    }
+}
+// Those that have all of their burst say nothing. When that is not enough, the half that is closest
+// to it goes, so that a flood of keys cannot fill the memory.
+forget := (due: &mut maps.Map(str, int), now: int, keys: int) {
+    mut moments: List(int) = []
+    known := due.keys().copy()
+    for key in &known { moments.push!(due.get(key).copy().or(now)) }
+    moments.sort!()
+    middle := moments[moments.len() / 2]
+    for key in &known {
+        then := due.get(key).copy().or(now)
+        if then <= now or (moments.len() >= keys and then <= middle) { _ = due.remove!(key) }
+    }
+}
+
+// A clock that stands where it is put.
+Set := (at: monitor.Shared(int)) {
+    // The moment.
+    pub now := (&self) -> int { self.at.get() }
+    // The same.
+    pub steady := (&self) -> int { self.at.get() }
+    // Moves it on.
+    pub sleep := (&self, nanoseconds: int) -> Result((), io.Error) {
+        self.at.change((at) { at += nanoseconds })
+        Ok(())
+    }
+}
+
+test "a burst, then one after the other" {
+    clock := Set(monitor.new(0))
+    rate := Rate.new(&clock, 2, per = time.second, burst = Some(3))
+    for _ in 0..3 { if rate.take("a") is Some(_) { panic("too early") } }
+    rate.take("a") == Some(500 * time.millisecond) and rate.take("b") == None
+    _ = clock.sleep(500 * time.millisecond)
+    rate.take("a") == None and rate.take("a") is Some(_)
+}
+test "a flood of keys does not fill the memory" {
+    clock := Set(monitor.new(0))
+    rate := Rate.new(&clock, 1, keys = 10)
+    for i in 0..1000 { _ = rate.take(&i.str()) }
+    rate.due.change((due) { due.len() <= 10 })
+}

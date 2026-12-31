@@ -25,17 +25,19 @@ test "a table" {
     layout.Row([], 0) == layout.Row([], 0)
 }
 test "numbers for people" {
-    layout.bytes(4_426_780) == "4.42 MB"
+    layout.bytes(4_426_780) == "4.43 MB"
     layout.duration(84_200_000) == "84.2 ms"
     layout.count(184_300) == "184k"
     layout.scaled(2_048, &["B", "KiB"], 1024) == "2.00 KiB"
     layout.bar(1, 2, 4) == "██"
     layout.bar(1, 2, 4, Some(&plain)) == "━━━━"
+    layout.bar(1, 2, 4, ascii = True) == "##"
 }
 test "as wide as there is room" {
     layout.width("語a") == 3
     layout.pad("語a", 5) == "語a  " and layout.pad("4 B", 5, layout.Right) == "  4 B"
     layout.shorten("a long remark", 7) == "a long…"
+    layout.shorten("a long remark", 7, mark = "...") == "a lo..."
     layout.shorten("src/deep/main.sn", 11, layout.Middle) == "src/d…in.sn"
     layout.wrap("one two three", 7) == ["one two", "three"]
 }

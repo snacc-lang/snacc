@@ -1,0 +1,266 @@
+use std.archive
+use std.lists
+use std.numbers
+use std.strings
+use std.time
+
+// Tar archives: ustar, with the long names and large numbers of pax and of GNU.
+
+block := 512
+
+// What the header before an entry said about it.
+Extra := (
+    name: Option(str) = None
+    target: Option(str) = None
+    size: Option(int) = None
+    modified: Option(int) = None
+)
+
+// Every member. A name that leads out of the directory is refused, and so are devices and sparse
+// files.
+pub read := (src: &List(u8)) -> Result(List(archive.Entry), archive.Error) {
+    mut out: List(archive.Entry) = []
+    mut extra := Extra()
+    mut at := 0
+    while at < src.len() {
+        if at + block > src.len() { return Err(archive.Truncated) }
+        if zeros(src, at) { break }
+        if not sums(src, at) { return Err(archive.Corrupt("a header with a wrong checksum")) }
+        flag := src[at + 156]
+        size := extra.size.or(number(src, at + 124, 12)?)
+        at += block
+        if size < 0 or size > src.len() - at { return Err(archive.Truncated) }
+        data := at
+        at += (size + block - 1) / block * block
+        // Records about the entry that follows.
+        if flag == 'x' {
+            records(&src.slice(data, data + size), &mut extra)?
+            continue
+        }
+        if flag == 'L' {
+            extra.name = Some(field(src, data, size))
+            continue
+        }
+        if flag == 'K' {
+            extra.target = Some(field(src, data, size))
+            continue
+        }
+        if flag == 'g' { continue }
+        head := data - block
+        mut name := extra.name.or(named(src, head))
+        kind := {
+            flag == '0' or flag == 0 or flag == '7' => archive.File
+            flag == '5' => archive.Dir
+            flag == '2' => archive.Symlink
+            flag == '1' => archive.Link
+            return Err(archive.Unsupported("an entry of type {flag}"))
+        }
+        if kind == archive.Dir { name = name.trim_end("/") }
+        modified := extra.modified.or(number(src, head + 136, 12)?)
+        most := int.max() / time.second
+        out.push!(archive.Entry(
+            archive.safe(name)?
+            { kind == archive.File => src.slice(data, data + size), [] }
+            kind
+            extra.target.or(field(src, head + 157, 100))
+            Some(number(src, head + 100, 8)?)
+            numbers.clamp(modified, -most, most) * time.second
+        ))
+        extra = Extra()
+    }
+    Ok(out)
+}
+
+// An archive of these. Names and targets of more than 100 bytes and times before 1970 go into pax
+// records.
+pub write := (entries: &List(archive.Entry)) -> List(u8) {
+    mut out: List(u8) = []
+    for entry in entries {
+        flag: u8 = entry.kind is { File => '0', Dir => '5', Symlink => '2', Link => '1' }
+        name := { entry.kind == archive.Dir => "{entry.name.trim_end("/")}/", entry.name.copy() }
+        size := { entry.kind == archive.File => entry.bytes.len(), 0 }
+        mut modified := entry.modified / time.second
+        mut said: List(u8) = []
+        if name.len() > 100 { record(&mut said, "path", &name) }
+        if entry.target.len() > 100 { record(&mut said, "linkpath", &entry.target) }
+        if modified < 0 {
+            record(&mut said, "mtime", &modified.str())
+            modified = 0
+        }
+        if said.len() > 0 {
+            header(&mut out, "pax", 'x', said.len(), 0x1A4, 0, "")
+            out.extend!(&said)
+            pad(&mut out)
+        }
+        mode := entry.permissions()
+        header(&mut out, &name, flag, size, mode, modified, &entry.target)
+        if size > 0 { out.extend!(&entry.bytes) }
+        pad(&mut out)
+    }
+    out.extend!(&List.repeat(0, 2 * block))
+    out
+}
+
+pad := (out: &mut List(u8)) {
+    over := out.len() % block
+    if over != 0 { out.extend!(&List.repeat(0, block - over)) }
+}
+header := (
+    out: &mut List(u8)
+    name: &str
+    flag: u8
+    size: int
+    mode: int
+    modified: int
+    target: &str
+) {
+    mut head := List.repeat(u8(0), block)
+    put(&mut head, 0, name, 100)
+    octal(&mut head, 100, 8, mode)
+    octal(&mut head, 108, 8, 0)
+    octal(&mut head, 116, 8, 0)
+    octal(&mut head, 124, 12, size)
+    octal(&mut head, 136, 12, modified)
+    head[156] = flag
+    put(&mut head, 157, target, 100)
+    put(&mut head, 257, "ustar\x0000", 8)
+    // The sum counts its own field as spaces.
+    put(&mut head, 148, "        ", 8)
+    mut sum := 0
+    for c in &head { sum += int(c) }
+    octal(&mut head, 148, 7, sum)
+    out.extend!(&head)
+}
+put := (head: &mut List(u8), at: int, text: &str, most: int) {
+    for i in 0..numbers.min(text.len(), most) { head[at + i] = text[i] }
+}
+// Digits of base 8 and a zero; what does not fit is written as GNU does, in base 256.
+octal := (head: &mut List(u8), at: int, width: int, n: int) {
+    if bits.shr(n, numbers.min(3 * (width - 1), 63)) != 0 {
+        for i in 0..width - 1 {
+            head[at + width - 1 - i] = u8.truncate(bits.shr(n, numbers.min(8 * i, 56)))
+        }
+        head[at] = 0x80
+        return
+    }
+    for i in 0..width - 1 {
+        head[at + width - 2 - i] = '0' + u8.truncate(bits.and(bits.shr(n, 3 * i), 7))
+    }
+    head[at + width - 1] = 0
+}
+number := (src: &List(u8), at: int, width: int) -> Result(int, archive.Error) {
+    mut out := 0
+    if bits.and(src[at], 0x80) != 0 {
+        // Base 256 in two's complement: a first byte of 0xFF makes it negative.
+        if src[at] == 0xFF { out = -1 }
+        for i in 1..width {
+            if out >= bits.shl(1, 54) or out < -bits.shl(1, 54) {
+                return Err(archive.Corrupt("a number that is too large"))
+            }
+            out = out * 256 + int(src[at + i])
+        }
+        return Ok(out)
+    }
+    for i in 0..width {
+        c := src[at + i]
+        if c == ' ' and out == 0 { continue }
+        if c == 0 or c == ' ' { break }
+        if c < '0' or c > '7' { return Err(archive.Corrupt("a number with other than digits")) }
+        out = out * 8 + int(c - '0')
+    }
+    Ok(out)
+}
+zeros := (src: &List(u8), at: int) -> bool {
+    for i in at..at + block { if src[i] != 0 { return False } }
+    True
+}
+sums := (src: &List(u8), at: int) -> bool {
+    mut sum := 0
+    for i in 0..block {
+        sum += { i >= 148 and i < 156 => int(' '), int(src[at + i]) }
+    }
+    number(src, at + 148, 8) is Ok(said) and said == sum
+}
+// Up to the first zero, `most` bytes at most.
+field := (src: &List(u8), at: int, most: int) -> str {
+    mut end := at
+    while end < at + most and src[end] != 0 { end += 1 }
+    str.from(&src.slice(at, end))
+}
+// The name of a header: ustar has its front part in a second field.
+named := (src: &List(u8), head: int) -> str {
+    name := field(src, head, 100)
+    ustar := field(src, head + 257, 6) == "ustar"
+    front := { ustar => field(src, head + 345, 155), "" }
+    front == "" => name
+    "{front}/{name}"
+}
+// `LENGTH KEY=VALUE\n`, the length counting itself.
+record := (out: &mut List(u8), key: str, value: &str) {
+    rest := key.len() + value.len() + 3
+    mut len := rest + 1
+    while len != rest + len.str().len() { len = rest + len.str().len() }
+    out.push_str!("{len} {key}={value}\n")
+}
+records := (src: &List(u8), extra: &mut Extra) -> Result((), archive.Error) {
+    broken := () -> Result((), archive.Error) { Err(archive.Corrupt("a pax record")) }
+    mut at := 0
+    while at < src.len() {
+        mut space := at
+        while space < src.len() and src[space] != ' ' { space += 1 }
+        Some(len) := int.parse(&str.from(&src.slice(at, space))) else => return broken()
+        end := at + len
+        if len <= 0 or end > src.len() or end <= space + 1 or src[end - 1] != '\n' {
+            return broken()
+        }
+        Some((key, value)) := str.from(&src.slice(space + 1, end - 1)).cut("=") else =>
+            return broken()
+        if key == "path" { extra.name = Some(value.copy()) }
+        if key == "linkpath" { extra.target = Some(value.copy()) }
+        if key == "size" {
+            Some(n) := int.parse(&value) else => return broken()
+            extra.size = Some(n)
+        }
+        if key == "mtime" {
+            // A part of a second may follow.
+            whole := value.cut(".") is { Some((front, _)) => front.copy(), None => value.copy() }
+            Some(n) := int.parse(&whole) else => return broken()
+            extra.modified = Some(n)
+        }
+        at = end
+    }
+    Ok(())
+}
+
+test "there and back" {
+    long := "d/{"x".repeat(200)}"
+    all := [
+        archive.Entry("d", kind = archive.Dir, mode = Some(0x1ED))
+        archive.Entry(
+            long
+            "hello".bytes()
+            mode = Some(0x1A4)
+            modified = 1_700_000_000 * time.second
+        )
+        archive.Entry(
+            "l"
+            kind = archive.Symlink
+            target = "d/{"y".repeat(120)}"
+            mode = Some(0x1FF)
+        )
+        archive.Entry("old", [], mode = Some(0x180), modified = -5 * time.second)
+    ]
+    packed := write(&all)
+    packed.len() % block == 0
+    Ok(back) := read(&packed) else => panic("unreadable")
+    back == all
+}
+test "what is refused" {
+    out := write(&[archive.Entry("../x")])
+    read(&out) == Err(archive.Unsafe("../x"))
+    mut good := write(&[archive.Entry("x", "abc".bytes())])
+    read(&good.slice(0, 514)) == Err(archive.Truncated)
+    good[0] = 'y'
+    read(&good) is Err(archive.Corrupt(_))
+    read(&[]) == Ok([])
+}

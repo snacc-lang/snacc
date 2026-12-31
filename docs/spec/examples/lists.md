@@ -62,6 +62,13 @@ test "change in place" {
     xs.clear!()
     xs == []
 }
+test "take out without moving the rest" {
+    mut xs := ["a", "b", "c", "d"]
+    xs.swap_remove!(1) == "b"
+    xs == ["a", "d", "c"]
+    xs.swap_remove!(2) == "c"
+    xs == ["a", "d"]
+}
 test "packed" {
     points := [(x = 1, y = 2), (x = 3, y = 4)]
     p := lists.Packed.of(&points)

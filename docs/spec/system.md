@@ -57,7 +57,7 @@ What this does not promise: a program that is started has every right of the use
 | `read_into(path, &mut out)` | `Result((), io.Error)`, the same behind what `out` holds. A list that is used for file after file needs no new memory |
 | `list(path)` | `Result(List(Entry), io.Error)` by name; an `Entry` has `name`, `kind`, which is `File`, `Dir`, `Link` or `Other` for a pipe, a socket or a device, and `is_dir`, which a link to a directory is too |
 | `has(path)` | `bool` |
-| `reader(path)` | `Result(any io.Reader, io.Error)`, the file as something that reads, for code that takes a `&fs.Reader` |
+| `reader(path, at = 0)` | `Result(any io.Reader, io.Error)`, the file from the byte `at` on as something that reads, for code that takes a `&fs.Reader` |
 | `canonicalize(path)` | `Result(str, io.Error)`, the path without links, `.` and `..`. All of it has to be there. A link that leads out is `io.Outside` |
 | `write(path, bytes)` | `Result((), io.Error)`; makes the file or replaces what it held |
 | `write_atomic(path, bytes)` | the same, atomically, also across a crash. Keeps the mode of a file that is there, and a new one has what `write` would give it. A symlink is replaced itself |
@@ -98,6 +98,7 @@ settings := (dir: &fs.Reader) -> Result(str, io.Error) {
 | `sys.net.host(name, port)` | `Host`, the right to connect to this port of this machine and to nothing else |
 | `host.connect(timeout = 30 * time.second)` | `Result(Stream, io.Error)`; asks for the address of the name and tries each one, old and new. All of that takes `timeout` at most, and so may the other side say nothing later |
 | `sys.net.listen(port, address = "127.0.0.1")` | `Result(Listener, io.Error)`; port 0 is any that is free. Others only reach it at an address that they know, and `"0.0.0.0"` is all of them |
+| `listener.close()`, `listener.incoming()` | `close` ends every wait for a connection, also in other tasks, which give `Stopped` from then on. `incoming` goes through the connections until then, and leaves the listener to its owner |
 | `sys.net.resolve(name, timeout = 30 * time.second)` | `Result(List(str), io.Error)`, the addresses of a host name |
 | `door.accept()`, `door.port()` | `Result(Stream, io.Error)`, the next one that connects; `Result(int, io.Error)` |
 | `for stream in door` | everyone who connects, for ever or until the [task](concurrency.md) is stopped, each a `Result(Stream, io.Error)`, since one that goes wrong is no reason to stop |

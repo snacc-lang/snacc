@@ -1,0 +1,177 @@
+pub(std.http)
+
+use std.crypto.sha2
+use std.encoding.hex
+use std.http.dates
+use std.http.headers
+use std.http.messages
+use std.http.server
+use std.lists
+use std.numbers
+use std.strings
+use std.time
+
+// Entity tags and conditional requests: RFC 9110, 8.8 and 13, and RFC 9111.
+
+// A strong tag of these bytes, 8.8.3.
+pub tag_of := (bytes: &List(u8)) -> str {
+    "\"{hex.print(&sha2.sha256(bytes).bytes().slice(0, 16))}\""
+}
+// The tag of a file: it changes with every write that the system tells apart.
+pub file_tag := (modified: int, size: int) -> str {
+    "\"{numbers.print(modified, 16)}-{numbers.print(size, 16)}\""
+}
+// The tags of a list, with their `W/`. A comma can stand inside one.
+tags := (line: &str) -> List(str) {
+    mut out: List(str) = []
+    mut from := 0
+    mut is_quoted := False
+    for at in 0..line.len() {
+        if line[at] == '"' { is_quoted = not is_quoted }
+        if line[at] == ',' and not is_quoted {
+            out.push!(line.slice(from, at).trim())
+            from = at + 1
+        }
+    }
+    out.push!(line.slice(from, line.len()).trim())
+    out
+}
+is_weak := (tag: &str) -> bool { tag.starts_with("W/") }
+// 8.8.3.2: weak comparison passes over `W/`, strong comparison refuses it.
+matches := (given: &str, own: &str, is_strong: bool) -> bool {
+    is_strong => not is_weak(given) and given == own
+    given.strip_prefix("W/").or(given.copy()) == own.strip_prefix("W/").or(own.copy())
+}
+listed := (
+    asked: &headers.Headers
+    name: &str
+    own: &Option(str)
+    is_there: bool
+    is_strong: bool
+) -> bool {
+    for line in asked.list(name) {
+        for one in tags(&line) {
+            if one == "*" and is_there { return True }
+            if own is Some(tag) and matches(&one, &tag, is_strong) { return True }
+        }
+    }
+    False
+}
+// Whether `modified` is later than the date of this header. None when the header says nothing.
+later := (asked: &headers.Headers, name: &str, modified: &Option(int)) -> Option(bool) {
+    // A date has whole seconds.
+    moment := modified.map((it) { it / time.second })?
+    since := dates.parse(&asked.get(name)?)?
+    Some(moment > since / time.second)
+}
+// The status that the preconditions of a request ask for in place of doing it, in the order of
+// 13.2.2: 412 or 304. `tag` and `modified` are of what is there now, and neither when nothing is.
+pub status := (
+    method: &messages.Method
+    asked: &headers.Headers
+    tag: &Option(str)
+    modified: &Option(int)
+) -> Option(int) {
+    is_there := tag is Some(_) or modified is Some(_)
+    reads := method is messages.Get | messages.Head
+    if asked.has("if-match") {
+        if not listed(asked, "if-match", tag, is_there, True) { return Some(412) }
+    } else if later(asked, "if-unmodified-since", modified) == Some(True) {
+        return Some(412)
+    }
+    if asked.has("if-none-match") {
+        if listed(asked, "if-none-match", tag, is_there, False) {
+            return Some({ reads => 304, 412 })
+        }
+    } else if reads and later(asked, "if-modified-since", modified) == Some(False) {
+        return Some(304)
+    }
+    None
+}
+// Whether the part that is asked for belongs to what the client has, 13.1.5.
+pub is_same := (asked: &headers.Headers, tag: &str, modified: int) -> bool {
+    Some(known) := asked.get("if-range") else => True
+    known.starts_with("\"") or is_weak(&known) => matches(&known, tag, True)
+    dates.parse(&known) == Some(modified / time.second * time.second)
+}
+// The answer to a condition that does not hold. A 304 says all that the answer would have said, but
+// not what belongs to the body that does not come, 15.4.5: `set-cookie` stays.
+pub answered := (status: int, given: &headers.Headers) -> messages.Response {
+    if status != 304 { return messages.Response.plain("{messages.reason(status)}\n", status) }
+    mut out := messages.Response(status)
+    for (name, value) in given.pairs() {
+        if name == "content-location" or not name.starts_with("content-") {
+            _ = out.headers.push!(&name, &value)
+        }
+    }
+    out
+}
+// What to answer instead of doing what is asked, when a precondition of the request fails: ask
+// before anything changes. `tag` and `modified` are of what is there now, and None when nothing is.
+pub precondition := (
+    request: &server.ServerRequest
+    tag: Option(str) = None
+    modified: Option(int) = None
+) -> Option(messages.Response) {
+    found := status(&request.method, &request.headers, &tag, &modified)?
+    mut given := headers.Headers.new()
+    if tag is Some(it) { _ = given.push!("etag", &it) }
+    if modified is Some(it) { _ = given.push!("last-modified", &dates.print(it)) }
+    Some(answered(found, &given))
+}
+// The answer, or 304 when the client has it already, by its `etag` and `last-modified`. A body of
+// bytes without an `etag` gets one of them.
+pub fresh := (
+    request: &server.ServerRequest
+    response: messages.Response
+) -> messages.Response {
+    mut out := response
+    is_asked := request.method is messages.Get | messages.Head
+    if not is_asked or out.status != 200 { return out }
+    if not out.headers.has("etag") and out.body is messages.Bytes(bytes) {
+        _ = out.headers.push!("etag", &tag_of(&bytes))
+    }
+    modified := dates.parse(&out.headers.get("last-modified").or(""))
+    tag := out.headers.get("etag")
+    Some(found) := status(&request.method, &request.headers, &tag, &modified) else => return out
+    answered(found, &out.headers)
+}
+
+test "preconditions" {
+    now := 784_111_777_500_000_000
+    date := dates.print(now)
+    ask := (method: messages.Method, name: &str, value: &str) -> Option(int) {
+        given := headers.Headers.of(&[(name.copy(), value.copy())]).expect("headers")
+        status(&method, &given, &Some("\"b\""), &Some(784_111_777_500_000_000))
+    }
+    ask(messages.Get, "if-none-match", "\"a\", W/\"b\"") == Some(304)
+    ask(messages.Put, "if-none-match", "*") == Some(412)
+    ask(messages.Get, "if-none-match", "\"a,b\"") == None
+    ask(messages.Put, "if-match", "\"b\"") == None and ask(messages.Put, "if-match", "*") == None
+    ask(messages.Put, "if-match", "W/\"b\"") == Some(412)
+    ask(messages.Put, "if-match", "\"a\"") == Some(412)
+    ask(messages.Get, "if-modified-since", &date) == Some(304)
+    ask(messages.Put, "if-modified-since", &date) == None
+    ask(messages.Get, "if-modified-since", &dates.print(now - time.second)) == None
+    ask(messages.Put, "if-unmodified-since", &dates.print(now - time.second)) == Some(412)
+    ask(messages.Put, "if-unmodified-since", &date) == None
+    // With nothing there `*` matches nothing.
+    empty := headers.Headers.of(&[("if-match", "*")]).expect("headers")
+    status(&messages.Put, &empty, &None, &None) == Some(412)
+}
+test "the part belongs to what is there" {
+    asks := (value: &str) -> headers.Headers {
+        headers.Headers.of(&[("if-range", value.copy())]).expect("headers")
+    }
+    now := 784_111_777_500_000_000
+    is_same(&asks(&dates.print(now)), "\"b\"", now) and is_same(&asks("\"b\""), "\"b\"", now)
+    not is_same(&asks("\"a\""), "\"b\"", now) and not is_same(&asks("W/\"b\""), "\"b\"", now)
+    is_same(&headers.Headers.new(), "\"b\"", now)
+}
+test "what a 304 says" {
+    mut given := headers.Headers.new()
+    for (name, value) in [("set-cookie", "a=1"), ("content-type", "text/css"), ("etag", "\"a\"")] {
+        _ = given.push!(name, value)
+    }
+    answered(304, &given).headers.pairs() == [("set-cookie", "a=1"), ("etag", "\"a\"")]
+}

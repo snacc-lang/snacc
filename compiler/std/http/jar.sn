@@ -1,0 +1,164 @@
+pub(std.http)
+
+use std.http.dates
+use std.http.headers
+use std.lists
+use std.numbers.integers
+use std.sort
+use std.strings
+use std.tasks.monitor
+use std.time
+use std.urls
+
+// The cookies that a client keeps and sends back: RFC 6265, 5.
+
+// `host`: that it came from, or the domain that it is for, when `is_wide`. `ends`: in nanoseconds
+// since 1970.
+Held := (
+    name: str
+    value: str
+    host: str
+    is_wide: bool
+    path: str
+    is_secure: bool
+    ends: Option(int)
+)
+// More than this one client does not keep, the oldest goes, 6.1.
+most := 3000
+// What a client remembers of the cookies of servers. Copies are the same jar.
+pub Jar := priv (all: Rc(monitor.Shared(List(Held)))) {
+    // An empty one.
+    pub new := () -> Jar { Jar(Rc(monitor.new([]))) }
+    // Keeps what `set-cookie` of an answer from `url` says, at the moment `now`.
+    pub store := (&self, url: &urls.Url, answered: &headers.Headers, now: int) {
+        for line in answered.list("set-cookie") {
+            Some((one, is_kept)) := read(url, &line, now) else => continue
+            self.all.value().change_with(one, (all, new) {
+                if all.find((old) {
+                    old.name == new.name and old.host == new.host and old.path == new.path
+                }) is Some(at) { _ = all.remove!(at) }
+                if is_kept {
+                    if all.len() == most { _ = all.remove!(0) }
+                    all.push!(new)
+                }
+            })
+        }
+    }
+    // The value of the header `cookie` for a request to `url`, when there is one.
+    pub header := (&self, url: &urls.Url, now: int) -> Option(str) {
+        host := url.host().or("").lower()
+        path := { url.path() == "" => "/", url.path() }
+        is_secure := url.scheme() is "https" | "wss"
+        found := self.all.value().change((all) {
+            all.copy().filter((it) {
+                domain := {
+                    it.is_wide => matches(&host, &it.host)
+                    it.host == host
+                }
+                domain
+                    and covers(&it.path, &path)
+                    and (is_secure or not it.is_secure)
+                    and it.ends.map((ends) { ends > now }).or(True)
+            })
+        })
+        found.len() == 0 => None
+        // Longer paths go first, 5.4.
+        out := found.sorted_by((a, b) { a.path.len() > b.path.len() }).map((it) {
+            "{it.name}={it.value}"
+        })
+        Some(out.join("; "))
+    }
+    // How many are kept.
+    pub len := (&self) -> int { self.all.value().change((all) { all.len() }) }
+}
+// 5.1.3: the domain itself or a name below it, and no address.
+matches := (host: &str, domain: &str) -> bool {
+    host == domain
+        or (host.ends_with(&".{domain}") and not host.bytes().all((c) { c.is_digit() or c == '.' }))
+}
+// 5.1.4.
+covers := (own: &str, path: &str) -> bool {
+    path == own or (path.starts_with(own) and (own.ends_with("/") or path[own.len()] == '/'))
+}
+// One line of `set-cookie`, and whether it is kept or takes one back. None for what is ignored.
+read := (url: &urls.Url, line: &str, now: int) -> Option((Held, bool)) {
+    host := url.host().or("").lower()
+    parts := line.split(";")
+    (before, after) := parts[0].cut("=")?
+    (name, value) := (before.trim(), after.trim())
+    name.len() + value.len() > 4096 or name == "" => None
+    // The directory of the path of the request.
+    mut path := {
+        steps := url.path().split("/")
+        { steps.len() < 3 => "/", steps.slice(0, steps.len() - 1).join("/") }
+    }
+    mut domain := ""
+    mut is_secure := False
+    mut age: Option(int) = None
+    mut date: Option(int) = None
+    for part in &parts.slice(1, parts.len()) {
+        (key, given) := part.cut("=").or((part.copy(), ""))
+        set := given.trim()
+        key.trim().lower() is {
+            "secure" => is_secure = True
+            "path" => if set.starts_with("/") { path = set.copy() }
+            "domain" => domain = set.strip_prefix(".").or(set.copy()).lower()
+            "max-age" => if int.parse(&set) is Some(it) { age = Some(it) }
+            "expires" => if dates.parse(&set) is Some(it) { date = Some(it) }
+            _ => ()
+        }
+    }
+    // There is no list of public suffixes here, so only a domain of one word is refused.
+    if domain != "" and (not matches(&host, &domain) or (domain != host and not domain.has("."))) {
+        return None
+    }
+    is_over_tls := url.scheme() is "https" | "wss"
+    // Without TLS nobody can set what only goes over TLS.
+    is_secure and not is_over_tls => None
+    lower := name.lower()
+    lower.starts_with("__secure-") and not is_secure => None
+    lower.starts_with("__host-") and (not is_secure or path != "/" or domain != "") => None
+    // `max-age` wins over `expires`, 5.3.
+    ends := age is {
+        Some(it) => Some({
+            it <= 0 => 0
+            it > int.max() / time.second => int.max()
+            integers.saturating_add(now, it * time.second)
+        })
+        None => date.copy()
+    }
+    is_wide := domain != ""
+    one := Held(name, value, { is_wide => domain.copy(), host }, is_wide, path, is_secure, ends)
+    Some((one, ends.map((it) { it > now }).or(True)))
+}
+
+test "a jar" {
+    at := (text: &str) -> urls.Url { urls.parse(text).ok().expect("a URL") }
+    said := (lines: List(str)) -> headers.Headers {
+        mut out := headers.Headers.new()
+        for one in &lines { _ = out.push!("set-cookie", one) }
+        out
+    }
+    now := 784_111_777_000_000_000
+    jar := Jar.new()
+    jar.store(
+        &at("https://a.example.org/x/y")
+        &said([
+            "own=1"
+            "wide=2; Domain=example.org; Path=/"
+            "safe=3; Secure; Path=/"
+            "gone=4; Max-Age=60; Path=/"
+            "other=5; Domain=other.org"
+            "top=6; Domain=org"
+        ])
+        now
+    )
+    jar.len() == 4
+    jar.header(&at("https://a.example.org/x/z"), now) == Some("own=1; wide=2; safe=3; gone=4")
+    jar.header(&at("http://b.example.org/x"), now) == Some("wide=2")
+    jar.header(&at("https://a.example.org/xy"), now) == Some("wide=2; safe=3; gone=4")
+    jar.header(&at("https://a.example.org/"), now + time.minute) == Some("wide=2; safe=3")
+    jar.header(&at("https://example.com/"), now) == None
+    jar.store(&at("https://a.example.org/"), &said(["safe=; Max-Age=0; Path=/"]), now)
+    jar.len() == 3
+}

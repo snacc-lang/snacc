@@ -1,10 +1,8 @@
-use files
 use options
 use pages
 use shelf
 use std.cli
 use std.compress
-use std.crypto.sha2
 use std.encoding.base64
 use std.fs
 use std.http
@@ -23,44 +21,36 @@ use uploads
 longest := 2 * 1024 * 1024
 
 pub Site(D: fs.Reader + fs.Writer + shelf.Shelf) := (
-    dir: D
-    // The SHA-256 of the header that lets somebody in, so that comparing it shows not even a
-    // length.
-    lock: Option(sha2.Digest(32))
+    files: http.Files(D)
+    // Any of them lets somebody in. Without one everybody comes in.
+    locks: List(http.Login)
     // The most that an upload can have, when there are any.
     upload: Option(int)
-    // Whether files that begin with a dot are there.
-    hidden: bool
 ) {
     pub new := (dir: D, asked: &options.Options) -> Site(D) {
-        lock := asked.login.map((it) { sha2.sha256(&it.text.bytes()) })
-        Site(dir, lock, asked.upload.map((it) { it.bytes }), asked.hidden)
+        mut locks: List(http.Login) = []
+        if &asked.login is Some(it) { locks.push!(http.Login.basic("pantry", &it.text)) }
+        if &asked.token is Some(it) { locks.push!(http.Login.bearer("pantry", &it.text)) }
+        files := http.Files(dir, hidden = asked.hidden)
+        Site(files, locks, asked.upload.map((it) { it.bytes }))
     }
     pub answer := (&self, request: &http.ServerRequest) -> http.Response {
-        if not self.lets_in(&request.headers) {
-            mut out := said(401, "a login is needed")
-            _ = out.headers.set!("www-authenticate", "Basic realm=\"pantry\", charset=\"UTF-8\"")
-            return out
-        }
-        Some(parts) := self.path(&request.url) else => return said(404, "nothing here")
-        self.asked(&parts, request) is {
+        lets_in := self.locks.len() == 0 or self.locks.any((it) { it.lets_in(&request.headers) })
+        not lets_in => self.locks[0].refusal()
+        Some(path) := self.files.path(&request.url) else => return said(404, "nothing here")
+        self.asked(&path, request) is {
             Ok(response) => response
-            Err(why) => why.kind is {
-                io.Denied => said(403, "this cannot be read")
-                io.TooManyOpen | io.Busy => said(503, "too much at once")
-                // Whether something stands outside of the directory is nobody's business.
-                _ => said(404, "nothing here")
-            }
+            Err(why) => http.refused(&why)
         }
     }
     asked := (
         &self
-        parts: &List(str)
+        path: &str
         request: &http.ServerRequest
     ) -> Result(http.Response, io.Error) {
         request.method is {
-            http.Get | http.Head => self.show(parts, request)
-            http.Post and self.upload is Some(most) => self.receive(parts, request, most)
+            http.Get | http.Head => self.show(path, request)
+            http.Post and self.upload is Some(most) => self.receive(path, request, most)
             _ => {
                 mut out := said(405, "not here")
                 _ = out.headers.set!(
@@ -71,58 +61,33 @@ pub Site(D: fs.Reader + fs.Writer + shelf.Shelf) := (
             }
         }
     }
-    lets_in := (&self, headers: &http.Headers) -> bool {
-        Some(lock) := &self.lock else => return True
-        header := headers.get("authorization").or("")
-        Some((kind, given)) := header.cut(" ") else => return False
-        kind.lower() == "basic"
-            and base64.parse(&given) is Some(login)
-            and sha2.sha256(&login) == lock
-    }
-    // The names on the way from the directory. None for what no link of ours leads to.
-    path := (&self, url: &urls.Url) -> Option(List(str)) {
-        mut parts := url.segments()
-        // A slash at the end.
-        if parts.last() is Some(last) and last == "" { _ = parts.pop!() }
-        fits := (one: &str) -> bool {
-            one != ""
-                and one != "."
-                and one != ".."
-                and not one.bytes().any((c) { c is 0 | '/' | '\\' })
-                and (self.hidden or not one.starts_with("."))
-        }
-        { parts.all(fits) => Some(parts), None }
-    }
     show := (
         &self
-        parts: &List(str)
+        path: &str
         request: &http.ServerRequest
     ) -> Result(http.Response, io.Error) {
-        path := { parts.len() == 0 => ".", parts.join("/") }
-        stat := self.dir.stat(path)?
+        stat := self.files.dir.stat(path.copy())?
         is_open := request.url.path().ends_with("/")
+        parts := { path == "." => [], path.split("/") }
         if stat.is_dir {
-            // Links in a page start at the last slash. This one starts here, so no host fits into
-            // it.
-            if not is_open and parts.last() is Some(name) {
-                to := "./{urls.escape(name)}/"
-                return Ok(http.Response.redirect(&to, status = 301).expect("an escaped name"))
+            index := { path == "." => self.files.index.copy(), "{path}/{self.files.index}" }
+            // It knows where a directory without a slash leads, and shows an index.
+            if (not is_open and path != ".")
+                    or (self.files.dir.stat(index) is Ok(at) and at.is_file) {
+                return Ok(self.files.answer(request))
             }
-            index := { parts.len() == 0 => "index.html", "{path}/index.html" }
-            if self.dir.stat(index) is Ok(found) and found.is_file {
-                return files.answer(&self.dir, &index, &found, &request.headers)
-            }
-            return self.listing(parts, &path, request)
+            return self.listing(&parts, path, request)
         }
-        // A pipe would never end.
-        not stat.is_file or is_open => Err(io.Error(path, io.NotFile))
         is_document := (path.ends_with(".md") or path.ends_with(".markdown"))
             and stat.size <= longest
         is_document
+            and not is_open
+            and stat.is_file
             and request.url.query() != Some("raw")
-            and pages.document(parts, &fs.read_str(&self.dir, path)?) is Ok(page) =>
-                Ok(files.packed(page, &request.headers))
-        files.answer(&self.dir, &path, &stat, &request.headers)
+            and pages.document(&parts, &fs.read_str(&self.files.dir, path.copy())?) is Ok(page) =>
+                Ok(made(request, page))
+        is_open => Err(io.Error(path.copy(), io.NotFound))
+        self.files.send(request, path, &stat)
     }
     listing := (
         &self
@@ -131,9 +96,9 @@ pub Site(D: fs.Reader + fs.Writer + shelf.Shelf) := (
         request: &http.ServerRequest
     ) -> Result(http.Response, io.Error) {
         mut items: List(pages.Item) = []
-        here := self.dir.dir(path.copy())?
+        here := self.files.dir.dir(path.copy())?
         for one in here.list(".")? {
-            if one.name.starts_with(".") and not self.hidden { continue }
+            if one.name.starts_with(".") and not self.files.hidden { continue }
             // A link that leads out or to nothing is left out, as what it leads to is.
             Ok(stat) := here.stat(one.name) else => continue
             // A pipe or a device is not served either.
@@ -149,26 +114,30 @@ pub Site(D: fs.Reader + fs.Writer + shelf.Shelf) := (
             asked.get("order") == Some("desc")
             self.upload is Some(_)
         ) is {
-            Ok(page) => Ok(files.packed(page, &request.headers))
+            Ok(page) => Ok(made(request, page))
             // A name with a byte that no page can hold.
             Err(why) => Ok(said(500, &why.str()))
         }
     }
     receive := (
         &self
-        parts: &List(str)
+        path: &str
         request: &http.ServerRequest
         most: int
     ) -> Result(http.Response, io.Error) {
         // Any page can send a form here, and the browser brings the login along.
         request.headers.get("origin") is Some(origin) and not is_own(&request.url, &origin) =>
             Ok(said(403, "this form is from another site"))
-        dir := self.dir.dir({ parts.len() == 0 => ".", parts.join("/") })?
+        dir := self.files.dir.dir(path.copy())?
         uploads.keep(&dir, request, most) is {
             Ok(_) => Ok(http.Response.redirect("./").expect("a path"))
             Err(why) => Ok(said(why.status(), &why.str()))
         }
     }
+}
+// A page that this program makes: packed if the client likes that, and 304 if it has it.
+made := (request: &http.ServerRequest, page: http.Response) -> http.Response {
+    http.fresh(request, http.packed(request, page))
 }
 is_own := (url: &urls.Url, origin: &str) -> bool {
     urls.parse(origin) is Ok(it)

@@ -7,7 +7,7 @@ Work on all cores. The result is that of one core.
 |---|---|
 | `map(&items, (item) { .. })` | `List(R)`, the result of each item, in their order |
 | `map_or(&items, (item, stop) { .. }, () { .. })` | the same. An item can call `stop.now()`: once the items in front of it are done, the last function runs and ends the program |
-| `extend(&mut out, &items, (item) { count }, (item, i) { .. })` | nothing. Adds so many results of each item to `out`, in their order |
+| `extend(&mut out, &items, (item) { count }, (item, i) { .. })` | nothing. Adds so many results of each item to `out`, in their order. A count below 0 panics |
 | `each(&mut items, (item) { .. })` | nothing. The function gets a `&mut` of each item |
 | `both(() { .. }, () { .. })` | `(A, B)`, the results of two functions |
 

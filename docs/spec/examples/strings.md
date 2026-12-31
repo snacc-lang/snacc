@@ -58,6 +58,10 @@ test "a character for bytes" {
     out.push_rune!(0xE9) and not out.push_rune!(0xD800)
     str.from(&out) == "h\xC3\xA9"
 }
+test "bytes as lanes" {
+    block: Simd(u8, 16) = "a line of sixteen".lanes(0)
+    block.eq(Simd.splat(' ')).first() == Some(1)
+}
 test "typing mistakes" {
     "lenght".distance("length") == 1
     "lenght".nearest(&["width", "length"]) == Some("length")

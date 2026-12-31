@@ -15,6 +15,9 @@ test "roles" {
     on := ansi.Colors(True)
     on.paint("a", ansi.Wrong) == on.red("a")
     on.paint("a", ansi.Plain) == "a"
+    on.reverse("a") == "\x1B[7ma\x1B[27m"
+    on.sign("✓", "ok") == "✓"
+    ansi.detect(&testing.env([("LANG", "C")]), True).sign("✓", "ok") == "ok"
 }
 test "bytes" {
     mut out: List(u8) = []

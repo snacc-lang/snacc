@@ -3,12 +3,16 @@ pub(std.http)
 use std.crypto.tls
 use std.crypto.x509
 use std.encoding.base64
+use std.http.answers
 use std.http.asking
 use std.http.fields
 use std.http.frames
 use std.http.headers
+use std.http.jar
 use std.http.messages
 use std.http.one
+use std.http.proxy
+use std.http.retry
 use std.http.session
 use std.http.sockets
 use std.http.two
@@ -27,90 +31,25 @@ use std.urls
 
 // The side that asks.
 
-// A connection that waits for the next request to the same origin: one that is taken out for it, or
-// one of HTTP/2, that many use at once.
-Way := Alone(wire.Conn) | Among(Rc(session.Session))
-Kept := (number: int, origin: str, way: Way)
-// `opening`: origins that somebody makes the first connection to. `single`: those of which it is
-// known that they have no HTTP/2.
-Waiting := (all: List(Kept), next: int, opening: List(str), single: List(str))
-// Owned by the answers too, so that none is bound to what it was asked with.
-Pool := Rc(tasks.Shared(Waiting))
-empty := () -> Pool { Rc(monitor.new(Waiting([], 0, [], []))) }
-
-// One stream of HTTP/2. `wait`: for each piece of its body.
-Hold := (link: Rc(session.Session), id: int, wait: int) {
-    drop! := (&mut self) { self.link.value().release(self.id) }
-    read := (&self, most: int) -> Result(List(u8), io.Error) {
-        out := self.link.value().read(self.wait, self.id, most)?
-        // Others can have its place then.
-        if out.len() == 0 and most > 0 { self.link.value().release(self.id) }
-        Ok(out)
-    }
-}
-From := One(tasks.Shared(Option(wire.Conn))) | Two(Hold)
-
-// The answer of a server. Its body comes while it is read, and the connection is used again once
-// all of it was.
-pub ClientResponse := (
-    status: int
-    headers: headers.Headers
-    // Where it came from, after all redirects.
-    url: urls.Url
-    priv from: From
-    priv origin: str
-    priv pool: Option(Pool)
-) {
-    // At most `most` bytes of the body, and none at its end.
-    pub read := (&self, most: int) -> Result(List(u8), io.Error) {
-        own := &self.from is { One(own) => own, Two(hold) => return hold.read(most) }
-        (done, over) := own.change((held) {
-            mut is_whole := False
-            done := &mut held is {
-                Some(conn) => {
-                    done := conn.read!(most)
-                    is_whole = done is Ok(_) and conn.body is None
-                    done
-                }
-                None => Ok([])
-            }
-            (done, { is_whole => replace(held, None), None })
-        })
-        Some(conn) := over else => return done
-        if self.pool is Some(pool) { give(&pool, &self.origin, Alone(conn)) }
-        done
-    }
-    // All that is left of the body. The error is `io.TooLong` for one of more than `most` bytes.
-    pub body := (&self, most: int) -> Result(List(u8), messages.Error) {
-        wire.whole((count) { self.read(count) }, most).map_err(messages.Io)
-    }
-}
 // How often a request goes out that servers do not look at.
 attempts := 3
-// How many connections wait at most.
-most_kept := 16
-give := (pool: &Pool, origin: &str, way: Way) {
-    pool.value().change_with(way, (it, one) {
-        if it.all.len() == most_kept { _ = it.all.remove!(0) }
-        it.all.push!(Kept(it.next, origin.copy(), one))
-        it.next += 1
-    })
-}
-
 // Asks servers. It keeps connections and uses them again, from several tasks at once too.
 pub Client(R: random.Source, C: time.Clock) := priv (
     net: &net.Net
     roots: &x509.Roots
     source: &R
     clock: &C
-    timeout: int
+    waits: proxy.Timeouts
     redirects: int
     oldest: tls.Version
     hosts: Option(List(str))
-    pool: Pool
+    pool: answers.Pool
+    through: Option(proxy.Proxy)
+    jar: Option(jar.Jar)
 ) {
     // `timeout` is for each wait, in nanoseconds: for a connection, for the head of an answer, and
-    // for each piece of its body. With 0 `redirects` they are answers like others.
+    // for each piece of its body; `timed` sets them apart. With 0 `redirects` they are answers
+    // like others.
     pub new := (
         net: &net.Net
         roots: &x509.Roots
@@ -120,30 +59,82 @@ pub Client(R: random.Source, C: time.Clock) := priv (
         redirects: int = 10
         oldest: tls.Version = tls.V12
     ) -> Client(R, C) {
-        Client(net, roots, source, clock, timeout, redirects, oldest, None, empty())
+        waits := proxy.Timeouts(timeout, timeout, timeout)
+        Client(
+            net
+            roots
+            source
+            clock
+            waits
+            redirects
+            oldest
+            None
+            answers.empty()
+            None
+            None
+        )
     }
     // One that can only ask these hosts, also by a redirect, and none that this one cannot.
     pub only := (&self, hosts: &List(str)) -> Client(R, C) {
         mut all := hosts.map((host) { host.lower() })
         if &self.hosts is Some(own) { all = all.filter((host) { own.has(host) }) }
+        mut out := self.same()
+        out.hosts = Some(all)
+        out.pool = answers.empty()
+        out
+    }
+    // The same with a timeout for each part.
+    pub timed := (&self, waits: proxy.Timeouts) -> Client(R, C) {
+        mut out := self.same()
+        out.waits = waits.copy()
+        out
+    }
+    // One that asks through the proxy at `url`, like `http://name:password@host:3128`. TLS goes
+    // through it unopened.
+    pub via := (&self, url: &str) -> Result(Client(R, C), messages.Error) {
+        mut out := self.same()
+        out.through = Some(proxy.parse(url)?)
+        out.pool = answers.empty()
+        Ok(out)
+    }
+    // One that keeps cookies in `jar` and sends them back, also along redirects.
+    pub keeping := (&self, jar: &jar.Jar) -> Client(R, C) {
+        mut out := self.same()
+        out.jar = Some(jar.copy())
+        out
+    }
+    same := (&self) -> Client(R, C) {
         Client(
             self.net
             self.roots
             self.source
             self.clock
-            self.timeout
+            self.waits.copy()
             self.redirects
             self.oldest
-            Some(all)
-            empty()
+            self.hosts.copy()
+            self.pool.copy()
+            self.through.copy()
+            self.jar.copy()
         )
     }
+    // `send`, again and again while it fails in a way that can pass. Only what can be sent twice.
+    pub retried := (
+        &self
+        request: &messages.Request
+        policy: retry.Retry = retry.Retry()
+    ) -> Result(answers.ClientResponse, messages.Error) {
+        retry.run(&policy, self.clock, self.source, request, () { self.send(request) })
+    }
     // `send` with a GET of this URL.
-    pub get := (&self, url: &str) -> Result(ClientResponse, messages.Error) {
+    pub get := (&self, url: &str) -> Result(answers.ClientResponse, messages.Error) {
         self.send(&messages.Request(messages.Get, url.copy()))
     }
     // Any status is an answer and no error.
-    pub send := (&self, request: &messages.Request) -> Result(ClientResponse, messages.Error) {
+    pub send := (
+        &self
+        request: &messages.Request
+    ) -> Result(answers.ClientResponse, messages.Error) {
         nothing := messages.Bytes([])
         mut method := request.method.copy()
         mut url := messages.address(&request.url)?
@@ -151,7 +142,13 @@ pub Client(R: random.Source, C: time.Clock) := priv (
         mut body := &request.body
         mut left := self.redirects
         while {
-            answer := self.once(&method, &url, &all, body)?
+            mut said := all.copy()
+            if &self.jar is Some(jar) and jar.header(&url, self.clock.now()) is Some(found) {
+                whole := said.get("cookie") is { Some(own) => "{own}; {found}", None => found }
+                _ = said.set!("cookie", &whole)
+            }
+            answer := self.once(&method, &url, &said, body)?
+            if &self.jar is Some(jar) { jar.store(&url, &answer.headers, self.clock.now()) }
             place := {
                 answer.status is 301 | 302 | 303 | 307 | 308 => answer.headers.get("location")
                 None
@@ -171,7 +168,7 @@ pub Client(R: random.Source, C: time.Clock) := priv (
             if url.scheme() == "https" and next.scheme() == "http" {
                 return Err(messages.Downgrade(next.without_user().str()))
             }
-            if origin(&next) != origin(&url) {
+            if answers.origin(&next) != answers.origin(&url) {
                 for name in ["authorization", "cookie", "proxy-authorization"] { all.remove!(name) }
             }
             if is_plain {
@@ -203,6 +200,9 @@ pub Client(R: random.Source, C: time.Clock) := priv (
         &self.hosts is Some(own) and not own.has(&host) => Err(messages.Outside(host))
         key := base64.print(&self.source.bytes(16))
         mut all := asking.heads(&place, &given)
+        if &self.jar is Some(jar) and jar.header(&place, self.clock.now()) is Some(found) {
+            _ = all.set!("cookie", &found)
+        }
         for (name, value) in [
             ("upgrade", "websocket")
             ("connection", "upgrade")
@@ -211,10 +211,10 @@ pub Client(R: random.Source, C: time.Clock) := priv (
         ] { _ = all.set!(name, &value) }
         protocols.len() > 0 and not all.set!("sec-websocket-protocol", &protocols.join(", ")) =>
             Err(messages.BadProtocol)
-        mut conn := wire.Conn.of(self.connected(&place, &host, ["http/1.1"])?)
-        waits := wire.Waits(self.timeout, self.timeout)
+        mut conn := wire.Conn.of(self.connected(&place, &host, ["http/1.1"], True)?)
+        waits := wire.Waits(self.waits.head, self.waits.body)
         conn.stream.value()
-            .set_timeout(Some(self.timeout), Some(self.timeout))
+            .set_timeout(Some(self.waits.head), Some(self.waits.body))
             .map_err(messages.Io)?
         _ = conn.send!(
             "GET {asking.target(&place)} HTTP/1.1"
@@ -244,10 +244,10 @@ pub Client(R: random.Source, C: time.Clock) := priv (
         url: &urls.Url
         all: &headers.Headers
         body: &messages.Body
-    ) -> Result(ClientResponse, messages.Error) {
+    ) -> Result(answers.ClientResponse, messages.Error) {
         host := url.host().or("")
         &self.hosts is Some(own) and not own.has(&host) => Err(messages.Outside(host))
-        from := origin(url)
+        from := answers.origin(url)
         while self.waiting(&from) is Some(way) {
             self.over(way, method, url, all, body) is {
                 Ok(Some(answer)) => return Ok(answer)
@@ -269,8 +269,13 @@ pub Client(R: random.Source, C: time.Clock) := priv (
     }
     // A new connection. Of several tasks that want the first one to an origin, one makes it, and
     // the others see whether it is enough for all.
-    begun := (&self, url: &urls.Url, host: &str, from: &str) -> Result(Way, messages.Error) {
-        url.scheme() == "http" => Ok(Alone(wire.Conn.of(self.connected(url, host)?)))
+    begun := (
+        &self
+        url: &urls.Url
+        host: &str
+        from: &str
+    ) -> Result(answers.Way, messages.Error) {
+        url.scheme() == "http" => Ok(answers.Alone(wire.Conn.of(self.connected(url, host)?)))
         is_first := self.pool.value().when((it) { not it.opening.has(from) }, (it) {
             is_first := not it.single.has(from)
             if is_first { it.opening.push!(from.copy()) }
@@ -278,15 +283,15 @@ pub Client(R: random.Source, C: time.Clock) := priv (
         }).map_err(messages.Io)?
         if self.linked(from) is Some(link) {
             if is_first { self.opened(from) }
-            return Ok(Among(link))
+            return Ok(answers.Among(link))
         }
         stream := self.connected(url, host)
         is_shared := &stream is Ok(wire.Sealed(it)) and it.protocol() == Some("h2")
         out := stream.map((it) {
-            not is_shared => Alone(wire.Conn.of(it))
+            not is_shared => answers.Alone(wire.Conn.of(it))
             link := Rc(session.Session.of(it, True, two.Limits(65_536, 0)))
-            give(&self.pool, from, Among(link.copy()))
-            Among(link)
+            answers.give(&self.pool, from, answers.Among(link.copy()))
+            answers.Among(link)
         })
         if out is Ok(_) and not is_shared {
             self.pool.value().change((it) {
@@ -304,47 +309,60 @@ pub Client(R: random.Source, C: time.Clock) := priv (
     // None: nobody looked at the request, so it can go out again.
     over := (
         &self
-        way: Way
+        way: answers.Way
         method: &messages.Method
         url: &urls.Url
         all: &headers.Headers
         body: &messages.Body
-    ) -> Result(Option(ClientResponse), messages.Error) {
-        &way is Among(link) => shared(link.copy(), self.timeout, method, url, all, body)
-        Alone(conn) := way else => return Ok(None)
+    ) -> Result(Option(answers.ClientResponse), messages.Error) {
+        &way is answers.Among(link) =>
+            answers.shared(link.copy(), &self.waits, method, url, all, body)
+        answers.Alone(conn) := way else => return Ok(None)
         pool := Some(self.pool.copy())
-        asked(conn, self.clock, self.timeout, method, url, all, body, pool).map(Some)
+        waits := wire.Waits(self.waits.head, self.waits.body)
+        &self.through is Some(it) and url.scheme() == "http" => {
+            // A proxy is told the whole URL, and who asks it.
+            mut said := all.copy()
+            if &it.auth is Some(auth) { _ = said.set!("proxy-authorization", &auth) }
+            whole := "http://{asking.authority(url)}{asking.target(url)}"
+            answers.asked(conn, self.clock, waits, method, url, &said, body, pool, &whole).map(Some)
+        }
+        target := asking.target(url)
+        answers.asked(conn, self.clock, waits, method, url, all, body, pool, &target).map(Some)
     }
     connected := (
         &self
         url: &urls.Url
         host: &str
         protocols: List(str) = ["h2", "http/1.1"]
+        is_tunnel: bool = False
     ) -> Result(wire.Stream, messages.Error) {
-        stream := self.net.host(host.copy(), asking.port(url))
-            .connect(self.timeout)
-            .map_err(messages.Io)?
-        url.scheme() == "http" => Ok(wire.Plain(stream))
-        secure := tls.Client(
+        proxy.dial(
+            self.net
             self.roots
             self.source
             self.clock
-            protocols = protocols
-            timeout = self.timeout
-            oldest = self.oldest
+            &self.waits
+            self.oldest
+            &self.through
+            url.scheme() == "https"
+            host
+            asking.port(url)
+            protocols
+            is_tunnel
         )
-        Ok(wire.Sealed(secure.connect(stream, host).map_err(messages.Tls)?))
     }
     // One to this origin that is still open.
-    waiting := (&self, from: &str) -> Option(Way) {
-        self.linked(from) is Some(link) => Some(Among(link))
+    waiting := (&self, from: &str) -> Option(answers.Way) {
+        self.linked(from) is Some(link) => Some(answers.Among(link))
         while self.pool.value().change((it) {
-            Some(at) := it.all.find((one) { one.origin == from and one.way is Alone(_) }) else =>
-                return None
+            Some(at) := it.all.find((one) {
+                one.origin == from and one.way is answers.Alone(_)
+            }) else => return None
             Some(it.all.remove!(at).way)
         }) is Some(way) {
-            Alone(conn) := way else => continue
-            if conn.is_quiet() { return Some(Alone(conn)) }
+            answers.Alone(conn) := way else => continue
+            if conn.is_quiet() { return Some(answers.Alone(conn)) }
         }
         None
     }
@@ -353,7 +371,7 @@ pub Client(R: random.Source, C: time.Clock) := priv (
         all := self.pool.value().change((it) {
             mut out: List((int, Rc(session.Session))) = []
             for one in &it.all {
-                if one.origin == from and one.way is Among(link) {
+                if one.origin == from and one.way is answers.Among(link) {
                     out.push!((one.number, link.copy()))
                 }
             }
@@ -378,116 +396,20 @@ pub over(S: wire.Transport, C: time.Clock) := (
     clock: &C
     request: &messages.Request
     timeout: int = 30 * time.second
-) -> Result(ClientResponse, messages.Error) {
+) -> Result(answers.ClientResponse, messages.Error) {
     url := messages.address(&request.url)?
     conn := wire.Conn.of(wire.Stream.from(stream))
-    asked(conn, clock, timeout, &request.method, &url, &request.headers, &request.body, None)
-}
-asked(C: time.Clock) := (
-    from: wire.Conn
-    clock: &C
-    timeout: int
-    method: &messages.Method
-    url: &urls.Url
-    given: &headers.Headers
-    body: &messages.Body
-    pool: Option(Pool)
-) -> Result(ClientResponse, messages.Error) {
-    mut conn := from
-    name := asking.named(method)?
-    all := asking.heads(url, given)
-    what := {
-        body.len() != Some(0) => wire.All
-        // Servers want to know that nothing comes where something could.
-        method is messages.Post | messages.Put | messages.Patch => wire.Length
-        wire.Head
-    }
     waits := wire.Waits(timeout, timeout)
-    conn.stream.value().set_timeout(Some(timeout), Some(timeout)).map_err(messages.Io)?
-    sent := conn.send!("{name} {asking.target(url)} HTTP/1.1", all, body, what, True)
-        .map_err(messages.Io)?
-    // A server can answer before it has read all, and close.
-    answer := heard(&mut conn, clock, &waits)?
-    rest := answer.body(&name).map_err(messages.Malformed)?
-    is_kept := sent and answer.is_kept() and not rest.is_open() and given.get("connection") is None
-    is_over := rest.left() == Some(0)
-    conn.body = { is_over => None, Some(rest) }
-    keeper := { is_kept => pool, None }
-    whose := origin(url)
-    if is_over and keeper is Some(kept) {
-        give(&kept, &whose, Alone(conn))
-        return Ok(ClientResponse(
-            answer.status
-            answer.headers.copy()
-            url.copy()
-            One(monitor.new(None))
-            whose
-            None
-        ))
-    }
-    Ok(ClientResponse(
-        answer.status
-        answer.headers.copy()
-        url.copy()
-        One(monitor.new(Some(conn)))
-        whose
-        keeper
-    ))
+    target := asking.target(&url)
+    answers.asked(
+        conn
+        clock
+        waits
+        &request.method
+        &url
+        &request.headers
+        &request.body
+        None
+        &target
+    )
 }
-// Asks over HTTP/2. None: the server did not look at it.
-shared := (
-    link: Rc(session.Session)
-    timeout: int
-    method: &messages.Method
-    url: &urls.Url
-    given: &headers.Headers
-    body: &messages.Body
-) -> Result(Option(ClientResponse), messages.Error) {
-    name := asking.named(method)?
-    mut all := asking.heads(url, given)
-    all.remove!("content-length")
-    is_bare := body.len() == Some(0)
-    is_told := not is_bare or method is messages.Post | messages.Put | messages.Patch
-    if is_told and body.len() is Some(len) { _ = all.push!("content-length", len.str()) }
-    said := fields.asked(&name, url.scheme(), &asking.target(url), &all)
-    has_more := not is_bare and body is messages.Bytes(_)
-    found := link.value().ask(&said, is_bare, name == "HEAD", has_more).map_err(messages.Io)?
-    Some(id) := found else => return Ok(None)
-    hold := Hold(link, id, timeout)
-    if not is_bare {
-        mut sent := 0
-        _ = hold.link.value().pour(timeout, id, body, &mut sent).map_err(messages.Io)?
-    }
-    hold.link.value().answer(timeout, id).map_err(messages.Io)? is {
-        Ok(answer) => Ok(Some(ClientResponse(
-            answer.status
-            answer.headers.copy()
-            url.copy()
-            Two(hold)
-            origin(url)
-            None
-        )))
-        Err(code) => {
-            code == frames.refused and body is messages.Bytes(_) => Ok(None)
-            Err(messages.Cut)
-        }
-    }
-}
-// The first answer that is the last word, RFC 9110, 15.2.
-heard(C: time.Clock) := (
-    conn: &mut wire.Conn
-    clock: &C
-    waits: &wire.Waits
-) -> Result(one.Response, messages.Error) {
-    until := integers.saturating_add(clock.steady(), waits.head)
-    for _ in 0..16 {
-        left := wire.Waits(until - clock.steady(), waits.body)
-        lines := conn.head!(clock, &left, &wire.Limits())?
-        answer := one.Response.read(&lines).map_err(messages.Malformed)?
-        // Nobody asked for another protocol.
-        answer.status == 101 => return Err(messages.Malformed(one.Syntax))
-        if answer.status >= 200 { return Ok(answer) }
-    }
-    Err(messages.Malformed(one.TooLarge))
-}
-origin := (url: &urls.Url) -> str { "{url.scheme()}://{url.host().or("")}:{asking.port(url)}" }

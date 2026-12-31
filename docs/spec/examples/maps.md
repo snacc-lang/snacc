@@ -52,6 +52,12 @@ test "sets together" {
     one.union(&other) == maps.Set.from(&[1, 2, 3])
     one.intersection(&other) == maps.Set.from(&[2])
     one.difference(&other) == maps.Set.from(&[1])
+    maps.Set.from(&[2, 1, 2]).items() == [2, 1]
+    maps.Set.from(&[2, 1]) == one
+    not one.is_subset(&other)
     maps.Set.from(&[2]).is_subset(&one)
+    one.symmetric_difference(&other) == maps.Set.from(&[1, 3])
+    one.symmetric_difference(&other).items() == [1, 3]
+    one.is_disjoint(&maps.Set.from(&[3, 4])) and not one.is_disjoint(&other)
 }
 ```

@@ -1,0 +1,114 @@
+pub(std.http)
+
+use std.crypto.tls
+use std.crypto.x509
+use std.encoding.base64
+use std.http.messages
+use std.http.one
+use std.http.wire
+use std.io
+use std.net
+use std.random
+use std.strings
+use std.time
+use std.urls
+use std.urls.escapes
+
+// Asking through another server: RFC 9110, 7.3 and 9.3.6, and RFC 9112, 3.2.2.
+
+// Where it is, and the value of `proxy-authorization` when it wants one.
+pub Proxy := (host: str, port: int, auth: Option(str))
+// `http://host:port`, with `name:password@` in front of the host when it wants a login.
+pub parse := (text: &str) -> Result(Proxy, messages.Error) {
+    url := messages.address_part(text)?
+    url.scheme() != "http" => Err(messages.BadUrl("a proxy is asked over http"))
+    Some(host) := url.host() else => return Err(messages.BadUrl("no host"))
+    if host == "" { return Err(messages.BadUrl("no host")) }
+    auth := url.user().map((user) {
+        // `name:password`, still escaped.
+        pair := escapes.unescaped(&{ user.has(":") => user, "{user}:" })
+        "Basic {base64.print(&pair.bytes())}"
+    })
+    Ok(Proxy(host, url.port().or(80), auth))
+}
+// Asks the proxy to carry bytes to `host` and `port` from now on, 9.3.6.
+tunnel(C: time.Clock) := (
+    stream: &net.Stream
+    clock: &C
+    proxy: &Proxy
+    host: &str
+    port: int
+    timeout: int
+) -> Result((), messages.Error) {
+    name := { host.has(":") => "[{host}]", host.copy() }
+    mut asked := "CONNECT {name}:{port} HTTP/1.1\r\nhost: {name}:{port}\r\n"
+    if &proxy.auth is Some(it) { asked = "{asked}proxy-authorization: {it}\r\n" }
+    stream.write(&"{asked}\r\n".bytes()).map_err(messages.Io)?
+    mut lines := one.Lines.new(65_536, 100)
+    mut held := one.Held.new()
+    until := clock.steady() + timeout
+    while not lines.take!(&mut held).map_err(messages.Malformed)? {
+        if clock.steady() > until {
+            return Err(messages.Io(io.Error("proxy", io.TimedOut)))
+        }
+        bytes := stream.read(4096).map_err(messages.Io)?
+        if bytes.len() == 0 { return Err(messages.Cut) }
+        held.push!(&bytes)
+    }
+    answer := one.Response.read(&lines).map_err(messages.Malformed)?
+    answer.status < 200 or answer.status >= 300 => Err(messages.Status(answer.status))
+    // Nobody speaks there before this side does.
+    held.len() > 0 => Err(messages.Malformed(one.Syntax))
+    Ok(())
+}
+// How long to wait, in nanoseconds: for a connection with its handshake, for the head of an
+// answer, and for each piece of a body.
+pub Timeouts := (
+    connect: int = 30 * time.second
+    head: int = 30 * time.second
+    body: int = 30 * time.second
+)
+// A new connection for `url`, through the proxy when there is one. With `is_tunnel` also a URL
+// without TLS goes through a tunnel.
+pub dial(R: random.Source, C: time.Clock) := (
+    net: &net.Net
+    roots: &x509.Roots
+    source: &R
+    clock: &C
+    waits: &Timeouts
+    oldest: tls.Version
+    proxy: &Option(Proxy)
+    secure: bool
+    host: &str
+    port: int
+    protocols: List(str)
+    is_tunnel: bool = False
+) -> Result(wire.Stream, messages.Error) {
+    (first, at) := proxy is {
+        Some(it) => (it.host.copy(), it.port)
+        None => (host.copy(), port)
+    }
+    stream := net.host(first, at).connect(waits.connect).map_err(messages.Io)?
+    if proxy is Some(it) and (secure or is_tunnel) {
+        tunnel(&stream, clock, &it, host, port, waits.connect)?
+    }
+    if not secure { return Ok(wire.Plain(stream)) }
+    handshake := tls.Client(
+        roots
+        source
+        clock
+        protocols = protocols
+        timeout = waits.connect
+        oldest = oldest
+    )
+    Ok(wire.Sealed(handshake.connect(stream, host).map_err(messages.Tls)?))
+}
+
+test "the address of a proxy" {
+    one := parse("http://ann:se%40same@localhost:3128")?
+    one.host == "localhost"
+        and one.port == 3128
+        and one.auth == Some("Basic {base64.print(&"ann:se@same".bytes())}")
+    parse("http://localhost")?.port == 80 and parse("http://localhost")?.auth == None
+    parse("https://localhost") is Err(_) and parse("localhost:3128") is Err(_)
+}

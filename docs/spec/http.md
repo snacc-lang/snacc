@@ -110,3 +110,5 @@ A body is `http.Bytes(bytes)`, or `http.Body.from(reader, len = ..)`, which is r
 `http.Error` is one of `BadUrl(why)`, `Outside(host)`, `BadMethod`, `Io(error)`, `Tls(error)`, `Malformed(why)` for what is no HTTP, `Cut` for a connection that ended before an answer, `Redirects`, `Downgrade(url)`, `BadProtocol` for a subprotocol nobody asked for, and `NoSocket(status)` when a server wants no WebSocket. Each says what it is with `str()`, and an `http.Fault` has the `status()` that a server answers with.
 
 `http.Transport` is what `over` and `answer` need of a stream.
+
+What stands around this, for a site and for a client that stays, is on [its own page](site.md).

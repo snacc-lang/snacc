@@ -1,0 +1,261 @@
+pub(std.http)
+
+use std.crypto.sha2
+use std.encoding.hex
+use std.fs
+use std.http.caching
+use std.http.coding
+use std.http.dates
+use std.http.headers
+use std.http.messages
+use std.http.ranges
+use std.http.server
+use std.http.types
+use std.io
+use std.lists
+use std.strings
+use std.testing
+use std.urls
+
+// A directory as a site.
+
+// Answers GET and HEAD with the files below `dir`, and nothing outside of it: no `..` in a path,
+// and no link that leads out, which `dir` itself refuses. A directory is answered with its
+// `index`. Names that begin with a dot are not there unless `hidden`. `cache` is the header
+// `cache-control`: with `no-cache` a browser asks each time, and mostly gets 304.
+pub Files(D: fs.Reader) := (
+    dir: D
+    hidden: bool = False
+    index: str = "index.html"
+    cache: str = "no-cache"
+) {
+    // The path below `dir` that a URL names, "." for `dir` itself. None for what is never served.
+    pub path := (&self, url: &urls.Url) -> Option(str) {
+        mut parts := url.segments()
+        // A slash at the end.
+        if parts.last() is Some(last) and last == "" { _ = parts.pop!() }
+        fits := (one: &str) -> bool {
+            one != ""
+                and one != "."
+                and one != ".."
+                and not one.bytes().any((c) { c is 0 | '/' | '\\' })
+                and (self.hidden or not one.starts_with("."))
+        }
+        not parts.all(fits) => None
+        { parts.len() == 0 => Some("."), Some(parts.join("/")) }
+    }
+    // Any request: 404 for what is not there, 405 for another method.
+    pub answer := (&self, request: &server.ServerRequest) -> messages.Response {
+        if not (request.method is messages.Get | messages.Head) {
+            mut out := said(405)
+            _ = out.headers.push!("allow", "GET, HEAD")
+            return out
+        }
+        Some(path) := self.path(&request.url) else => return said(404)
+        self.found(request, &path) is {
+            Ok(out) => out
+            Err(why) => refused(&why)
+        }
+    }
+    found := (
+        &self
+        request: &server.ServerRequest
+        path: &str
+    ) -> Result(messages.Response, io.Error) {
+        stat := self.dir.stat(path.copy())?
+        is_open := request.url.path().ends_with("/")
+        if stat.is_dir {
+            if not is_open and path != "." { return Ok(slashed(path)) }
+            index := { path == "." => self.index.copy(), "{path}/{self.index}" }
+            return self.send(request, &index, &self.dir.stat(index.copy())?)
+        }
+        is_open => Err(io.Error(path.copy(), io.NotFound))
+        self.send(request, path, &stat)
+    }
+    // One file that is there, as `stat` says: its type, `etag` and `last-modified`, the
+    // preconditions of the request, the ranges it asks for, and packed when that is worth it.
+    pub send := (
+        &self
+        request: &server.ServerRequest
+        path: &str
+        stat: &fs.Stat
+    ) -> Result(messages.Response, io.Error) {
+        // A pipe would never end.
+        not stat.is_file => Err(io.Error(path.copy(), io.NotFile))
+        kind := types.of(path)
+        asked := &request.headers
+        may_pack := types.is_packable(&kind) and stat.size >= coding.smallest
+        // A part is one of the file as it is.
+        form := {
+            may_pack and not asked.has("range") =>
+                coding.accepted(&asked.get("accept-encoding").or(""))
+            None
+        }
+        own := caching.file_tag(stat.modified, stat.size)
+        tag := { form is Some(it) => coding.coded(&own, &it), own.copy() }
+        mut out := messages.Response(200)
+        for (name, value) in [
+            ("content-type", kind.copy())
+            ("etag", tag.copy())
+            ("last-modified", dates.print(stat.modified))
+            ("cache-control", self.cache.copy())
+            ("accept-ranges", "bytes")
+            ("x-content-type-options", "nosniff")
+        ] { _ = out.headers.push!(name, &value) }
+        if may_pack { _ = out.headers.push!("vary", "accept-encoding") }
+        given := Some(tag.copy())
+        if caching.status(&request.method, asked, &given, &Some(stat.modified)) is Some(status) {
+            return Ok(caching.answered(status, &out.headers))
+        }
+        if form is Some(it) {
+            // The file can change between the two, and then the next answer has another tag.
+            whole := messages.Stream(self.dir.reader(path.copy(), 0)?, Some(stat.size))
+            out.body = coding.packing(whole, it)
+            out.headers.remove!("accept-ranges")
+            _ = out.headers.push!("content-encoding", &coding.name(&it))
+            return Ok(out)
+        }
+        // RFC 9110, 14.2: only GET has ranges.
+        wanted := {
+            request.method == messages.Get and caching.is_same(asked, &tag, stat.modified) =>
+                asked.get("range").or("")
+            ""
+        }
+        ranges.read(&wanted, stat.size) is {
+            ranges.Whole => {
+                out.body = messages.Stream(self.dir.reader(path.copy(), 0)?, Some(stat.size))
+            }
+            ranges.Unsatisfiable => {
+                mut none := said(416)
+                _ = none.headers.push!("content-range", "bytes */{stat.size}")
+                return Ok(none)
+            }
+            ranges.Spans(spans) => {
+                out.status = 206
+                mut readers: List(any io.Reader) = []
+                for span in &spans { readers.push!(self.dir.reader(path.copy(), span.from)?) }
+                if spans.len() == 1 {
+                    span := &spans[0]
+                    _ = out.headers.push!(
+                        "content-range"
+                        "bytes {span.from}-{span.to - 1}/{stat.size}"
+                    )
+                    out.body = messages.Stream(readers[0].copy(), Some(span.to - span.from))
+                } else {
+                    // Nothing that a file is likely to have.
+                    sum := sha2.sha256(&"{path} {tag}".bytes())
+                    boundary := hex.print(&sum.bytes().slice(0, 16))
+                    (body, len) := ranges.joined(&boundary, &kind, stat.size, &spans, readers)
+                    _ = out.headers.set!(
+                        "content-type"
+                        "multipart/byteranges; boundary={boundary}"
+                    )
+                    out.body = messages.Body.from(body, Some(len))
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+// What a file system refused. Whether something stands outside of a directory is nobody's business,
+// so all else is 404.
+pub refused := (why: &io.Error) -> messages.Response {
+    why.kind is {
+        io.Denied => said(403)
+        io.TooManyOpen | io.Busy => said(503)
+        _ => said(404)
+    }
+}
+// Links in a page start at the last slash. This one starts here, so no host fits into it.
+slashed := (path: &str) -> messages.Response {
+    name := path.split("/").last().or("")
+    to := "./{urls.escape(name)}/"
+    messages.Response.redirect(&to, status = 301).expect("an escaped name")
+}
+said := (status: int) -> messages.Response {
+    messages.Response.plain("{messages.reason(status)}\n", status)
+}
+
+// What is answered: the status, the headers and the body.
+asked := (
+    url: &str
+    given: List((str, str)) = []
+    method: messages.Method = messages.Get
+) -> (status: int, headers: headers.Headers, body: str) {
+    files := Files(testing.dir([
+        ("a b/c.txt", "0123456789")
+        ("site/index.html", "<p>home")
+        ("long.css", "again ".repeat(400))
+        (".secret", "x")
+    ]))
+    all := headers.Headers.of(&given).expect("headers")
+    request := server.ServerRequest.of(messages.Request(method, "http://a{url}", all))
+        .ok()
+        .expect("a request")
+    messages.Response(status, headers, body) := files.answer(&request)
+    mut out: List(u8) = []
+    mut at := 0
+    while {
+        bytes := body.piece(at, 7).expect("a body")
+        if bytes.len() == 0 { break }
+        at += bytes.len()
+        out.extend!(&bytes)
+    }
+    (status = status, headers = headers, body = str.from(&out))
+}
+
+test "a file, its parts and what a client has of it" {
+    all := asked("/a%20b/c.txt")
+    all.status == 200
+        and all.body == "0123456789"
+        and all.headers.get("content-type") == Some("text/plain; charset=utf-8")
+    tag := all.headers.get("etag").or("")
+    fresh := asked("/a%20b/c.txt", [("if-none-match", tag.copy())])
+    fresh.status == 304 and fresh.body == "" and fresh.headers.get("etag") == Some(tag.copy())
+    asked("/a%20b/c.txt", [("if-match", "\"x\"")]).status == 412
+    one := asked("/a%20b/c.txt", [("range", "bytes=2-4")])
+    one.status == 206
+        and one.body == "234"
+        and one.headers.get("content-range") == Some("bytes 2-4/10")
+    asked("/a%20b/c.txt", [("range", "bytes=10-")]).status == 416
+    asked("/a%20b/c.txt", [("range", "bytes=2-4"), ("if-range", "\"old\"")]).status == 200
+    asked("/a%20b/c.txt", [("range", "bytes=2-4")], messages.Head).status == 200
+}
+test "several parts in one body" {
+    two := asked("/a%20b/c.txt", [("range", "bytes=0-1,8-")])
+    kind := two.headers.get("content-type").or("")
+    Some(mark) := kind.strip_prefix("multipart/byteranges; boundary=") else => panic(&kind)
+    part := (from: int, to: int, text: &str) -> str {
+        "--{mark}\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-range: bytes {from}-{to}/10\r\n\r\n{text}\r\n"
+    }
+    two.status == 206 and two.body == "{part(0, 1, "01")}{part(8, 9, "89")}--{mark}--\r\n"
+}
+test "packed when the client takes it" {
+    plain := asked("/long.css")
+    packed := asked("/long.css", [("accept-encoding", "gzip")])
+    packed.headers.get("content-encoding") == Some("gzip")
+        and packed.headers.get("etag") != plain.headers.get("etag")
+        and packed.headers.get("vary") == Some("accept-encoding")
+    asked("/long.css", [("accept-encoding", "gzip"), ("range", "bytes=0-9")]).headers.get(
+        "content-encoding"
+    ) == None
+}
+test "nothing but what is below the directory" {
+    for path in [
+        "/../a%20b/c.txt"
+        "/%2e%2e/x"
+        "/a%20b%2Fc.txt"
+        "/.secret"
+        "//a%20b/c.txt"
+        "/a%20b/c.txt/"
+        "/a%20b/c.txt%00"
+        "/none"
+        "/a%20b/"
+    ] {
+        if asked(path).status != 404 { panic(path) }
+    }
+    asked("/site/").body == "<p>home"
+    away := asked("/site")
+    away.status == 301 and away.headers.get("location") == Some("./site/")
+    asked("/site/", method = messages.Delete).status == 405
+}

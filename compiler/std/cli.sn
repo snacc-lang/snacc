@@ -4,6 +4,7 @@ use std.cli.completion
 use std.cli.help
 use std.cli.parser
 use std.lists
+use std.numbers
 use std.strings
 use std.time
 
@@ -38,6 +39,10 @@ pub OneOf := (word: str)
 pub LastOf := (word: str)
 // The next word is the value, whatever it begins with.
 pub Values := Dashed | Plain
+// One word holds several values with this between them, as `a,b`. For a `List`.
+pub Delimiter := (text: str)
+// The option of this name has to be given too.
+pub Requires := (name: str)
 // Rename.
 pub Name := (name: str)
 // Value name.
@@ -71,6 +76,59 @@ pub Duration := (nanoseconds: int) {
     pub str := (&self) -> str { time.print(self.nanoseconds) }
 }
 
+// A size in bytes, as `512`, `10M` or `2GiB`. `K`, `M`, `G` and `T` are powers of 1024, and `kB`,
+// `MB`, `GB` and `TB` are powers of 1000.
+pub Size := (bytes: int) {
+    // The error says which word is no size.
+    pub parse := (text: &str) -> Result(Size, str) {
+        mut digits := text.copy()
+        mut unit := 1
+        for (suffix, size) in units {
+            if text.strip_suffix(suffix) is Some(front) {
+                digits = front
+                unit = size
+                break
+            }
+        }
+        digits != ""
+            and digits.bytes().all((c) { c.is_digit() })
+            and int.parse(&digits) is Some(n)
+            and numbers.mul(n, unit) is Some(all) => Ok(Size(all))
+        Err("{parser.quoted(text)} is no size, as `512`, `10M` or `2GiB`")
+    }
+    // In the largest unit of 1024 that says all of it.
+    pub str := (&self) -> str {
+        for (suffix, size) in [("T", tera), ("G", giga), ("M", mega), ("K", kilo)] {
+            if self.bytes >= size and self.bytes % size == 0 {
+                return "{self.bytes / size}{suffix}"
+            }
+        }
+        self.bytes.str()
+    }
+}
+kilo := 1024
+mega := 1024 * 1024
+giga := 1024 * 1024 * 1024
+tera := 1024 * 1024 * 1024 * 1024
+// A longer suffix stands before one that it ends with.
+units := [
+    ("KiB", kilo)
+    ("MiB", mega)
+    ("GiB", giga)
+    ("TiB", tera)
+    ("kB", 1000)
+    ("KB", 1000)
+    ("MB", 1000_000)
+    ("GB", 1000_000_000)
+    ("TB", 1000_000_000_000)
+    ("K", kilo)
+    ("k", kilo)
+    ("M", mega)
+    ("G", giga)
+    ("T", tera)
+    ("B", 1)
+]
+
 // Help or error, rendered.
 pub Stop := Shown(str) | Wrong(str) {
     pub str := (&self) -> str { self is { Shown(text) | Wrong(text) => text } }
@@ -92,18 +150,20 @@ pub parse(T) := (
         parser.Help => Shown(help.help(&from, colors, width))
         parser.Version => Shown(from.version())
         parser.NoCommand => Wrong(help.help(&from, colors, width))
-        parser.Wrong(mistake) => Wrong(from.render(mistake, colors))
+        parser.Wrong(mistake) => Wrong(from.render(mistake, colors, width))
     })
-    from.env!(env) is Err(mistake) => Err(Wrong(from.render(mistake, colors)))
+    from.env!(env) is Err(mistake) => Err(Wrong(from.render(mistake, colors, width)))
     got: Result(T, parser.Error) = construct(&mut from)
-    got is Err(mistake) => Err(Wrong(from.render(mistake, colors)))
+    got is Err(mistake) => Err(Wrong(from.render(mistake, colors, width)))
     got.map_err((_: parser.Error) -> Stop { Wrong("") })
 }
 unset := (_: &str) -> Option(str) { None }
-// Parse argv; exit on help or error.
+// Parse argv; exit on help or error. With `COMPLETE` set to the name of a shell it completes
+// instead: without words it prints the script for that shell, and behind `--` what fits there.
 pub args(T) := (sys: &System) -> T {
     words := sys.args()
     none: Option(T) = None
+    completing(sys, &words, &none)
     // Color choice is needed before parsing.
     when := parser.color_when(&const_table(&none), &words) is {
         Some("always") => ansi.Always
@@ -111,9 +171,44 @@ pub args(T) := (sys: &System) -> T {
         _ => ansi.Auto
     }
     colors := ansi.detect(&sys.env, sys.stdout.is_tty() and sys.stderr.is_tty(), when)
-    got: Result(T, Stop) = parse(words, sys.name(), colors, (name) { sys.env.get(name) })
+    // The one that is a terminal says how wide help and mistakes may be.
+    room := sys.stdout.dimensions() is {
+        Some(it) => it.width
+        None => sys.stderr.dimensions().map((it) { it.width }).or(0)
+    }
+    got: Result(T, Stop) = parse(
+        words
+        sys.name()
+        colors
+        (name) { sys.env.get(name) }
+        numbers.min(room, widest)
+    )
     Ok(value) := got else => end(sys, got is { Err(stop) => stop, Ok(_) => Shown("") })
     value
+}
+// Help lines are no longer than this.
+widest := 100
+// What a shell asks for, which ends the program.
+completing(T) := (sys: &System, words: &List(str), of: &Option(T)) {
+    Some(name) := sys.env.get("COMPLETE") else => return
+    shell := name is {
+        "bash" => completion.Bash
+        "zsh" => completion.Zsh
+        "fish" => completion.Fish
+        "nushell" => completion.Nushell
+        _ => return
+    }
+    if words.len() == 0 {
+        program := sys.name()
+        sys.stdout.print(script(shell, program, "env COMPLETE={name} {program}"), end = "")
+        exit(0)
+    }
+    if words[0] != "--" { return }
+    typed := { words.len() == 1 => [""], words.slice(1, words.len()) }
+    if complete(&typed, of) is Ok(all) {
+        for one in &all { sys.stdout.print("{one.text}\t{one.about}") }
+    }
+    exit(0)
 }
 end := (sys: &System, stop: Stop) -> Never {
     stop is {
@@ -195,6 +290,8 @@ tables(T) := (_: &Option(T)) -> List(commands.Command) {
                 f.attr() is { Some(OneOf(word)) => word, None => last.or("") }
                 last is Some(_)
                 f.attr() == Some(Dashed)
+                delimiter = f.attr() is { Some(Delimiter(text)) => text, None => "" }
+                needs = f.attr() is { Some(Requires(other)) => other, None => "" }
             )
             add(&f.default(), place, f.attr(), opt, &mut one)
         }
@@ -235,6 +332,7 @@ add(T) := (
         _ => ()
     }
     many := T is List(_)
+    if opt.delimiter != "" and not many { panic("{name} takes one value, so none is split") }
     if T is bool and place is Some(Arg) | Some(Rest) | Some(Count) {
         panic("{name} is a bool, which is there or not: no word stands for it")
     }
@@ -252,7 +350,7 @@ add(T) := (
         Some(Value(it)) => it
         None => {
             opt.choices.len() > 0 => opt.choices.join("|")
-            T is Integer or T is Float => "NUMBER"
+            unit(&none) != "" => unit(&none)
             name.upper()
         }
     }
@@ -267,6 +365,15 @@ add(T) := (
     }
     if opt.kind == commands.Off { opt.name = "no-{name}" }
     to.opts.push!(opt)
+}
+// What the word of such a value is, where the type says more than the name of the field.
+unit(T) := (_: &Option(T)) -> str {
+    if T is Option(I) { inner: Option(I) = None, return unit(&inner) }
+    if T is List(I) { inner: Option(I) = None, return unit(&inner) }
+    T is Integer or T is Float or T is Positive => "NUMBER"
+    T is Duration => "TIME"
+    T is Size => "SIZE"
+    ""
 }
 subcommands(T) := (none: &Option(T)) -> List(commands.Command) {
     T is Option(I) => { inner: Option(I) = None, tables(&inner) }

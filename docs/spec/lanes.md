@@ -21,6 +21,7 @@ dot := (a: &List(f32), b: &List(f32)) -> f32 {
 | `Simd.splat(x)` | the same number in every lane |
 | `Simd.load(&xs, at)`, `a.store(&mut xs, at)` | from the items of a list that begin at `at`, and back into one. Panics when they are not all in it |
 | `Simd.load_or(&xs, at, rest)`, `a.store_masked(&mut xs, at, mask)` | the same where a list ends: `rest` stands for what it lacks, and only the lanes of the mask are written |
+| `text.lanes(at)` | the `n` bytes of a `str` from `at` on, as `Simd(u8, n)`, with no list made of them. Panics when they are not all in it |
 | `Simd.gather(&xs, at)`, `a.scatter(&mut xs, at)` | from the items with the numbers in `at`, a value with as many lanes, and back to them |
 
 | To work with it | |

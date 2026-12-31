@@ -1,0 +1,205 @@
+What stands around the connections of std.http: a directory as a site, events, and a client that
+asks again, keeps cookies, saves to a file, waits for so long and goes through a proxy.
+
+=== a server until its listener is closed, and what a client can do with it
+use std.crypto.x509
+use std.fs
+use std.http
+use std.io
+use std.net
+use std.strings
+use std.tasks
+use std.time
+
+// Three events, and then the end.
+Ticks := (left: tasks.Shared(int)) {
+    pub next := (&self) -> Option(http.Event) {
+        left := self.left.change((it) { it -= 1, it.copy() })
+        left < 0 => None
+        Some(http.Event("left {left}", name = "tick"))
+    }
+}
+answer := (
+    sys: &System
+    files: &http.Files(fs.Dir)
+    busy: &tasks.Shared(int)
+    request: &http.ServerRequest
+) -> http.Response {
+    request.url.path() is {
+        "/busy" => {
+            count := busy.change((it) { it += 1, it.copy() })
+            mut out := http.Response.plain("after {count}", status = { count < 3 => 503, 200 })
+            _ = out.headers.push!("retry-after", "0")
+            out
+        }
+        "/login" => {
+            mut out := http.Response.redirect("/me").expect("a place")
+            _ = out.headers.set_cookie!(&http.Cookie("id", "7", is_secure = False))
+            out
+        }
+        "/me" => http.Response.plain(&request.headers.get("cookie").or("nobody"))
+        "/ticks" => http.packed(request, http.events(Ticks(sys.tasks.shared(3))))
+        "/slow" => {
+            _ = sys.clock.sleep(time.second)
+            http.Response.plain("late")
+        }
+        "/long" => http.packed(request, http.Response.plain(&"again ".repeat(500)))
+        _ => {
+            request.url.host() == Some("elsewhere.invalid") => {
+                said := request.headers.get("proxy-authorization").or("-")
+                http.Response.plain("{request.url.str()} {said}")
+            }
+            files.answer(request)
+        }
+    }
+}
+text := (got: &http.ClientResponse) -> Result(str) { Ok(str.from(&got.body(100_000)?)) }
+ask := (sys: &System, door: &net.Listener, dir: &fs.Dir) -> Result(()) {
+    roots := x509.Roots.system(&sys.fs)?
+    client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
+    port := door.port()?
+    base := "http://127.0.0.1:{port}"
+    out := &sys.stdout
+
+    part := http.Headers.of(&[("range", "bytes=0-1,8-")]).expect("headers")
+    mut got := client.send(&http.Request(http.Get, "{base}/data.txt", part))?
+    out.print("{got.status} {text(&got)?.has("\r\n\r\n89\r\n")}")
+    one := http.Headers.of(&[("range", "bytes=-4")]).expect("headers")
+    got = client.send(&http.Request(http.Get, "{base}/data.txt", one))?
+    out.print("{got.status} {text(&got)?}")
+
+    once := client.get("{base}/busy")?
+    out.print("{once.status} {text(&once)?}")
+    busy := client.retried(&http.Request(http.Get, "{base}/busy"), http.Retry(wait = 1000))?
+    out.print("{busy.status} {text(&busy)?}")
+
+    jar := http.Jar.new()
+    keeps := client.keeping(&jar)
+    out.print(text(&keeps.get("{base}/login")?)?)
+    out.print("{text(&keeps.get("{base}/me")?)?}, {text(&client.get("{base}/me")?)?}")
+
+    out.print(text(&client.get("{base}/ticks")?)?.replace("\n", "|"))
+    zipped := http.Headers.of(&[("accept-encoding", "gzip")]).expect("headers")
+    events := client.send(&http.Request(http.Get, "{base}/ticks", zipped.copy()))?
+    out.print("events are not packed: {not events.headers.has("content-encoding")}")
+    _ = events.body(1000)?
+    long := client.send(&http.Request(http.Get, "{base}/long", zipped))?
+    out.print("{long.headers.get("content-encoding")} {long.body(9000)?.len() < 100}")
+
+    got = client.get("{base}/data.txt")?
+    count := got.download(dir, "saved", progress = Some((done, total) {
+        sys.stdout.print("{done} of {total.or(0)}")
+    }))?
+    out.print("{count} {fs.read_str(dir, "saved")?} {dir.has("saved.part")}")
+    none := client.get("{base}/none")?
+    out.print("{none.download(dir, "none").map_err((why) { why.str() })} {dir.has("none")}")
+
+    hasty := client.timed(http.Timeouts(head = 200 * time.millisecond))
+    out.print("{hasty.get("{base}/slow") is Err(_)}")
+
+    through := client.via("http://ann:pw@127.0.0.1:{port}")?
+    out.print(text(&through.get("http://elsewhere.invalid/x?y=1")?)?)
+    Ok(())
+}
+main := (sys: System) -> Result(()) {
+    temp := sys.fs.temp_dir(".")?
+    dir := temp.dir()
+    fs.write_str(dir, "data.txt", "0123456789")?
+    files := http.Files(dir.dir(".")?)
+    busy := sys.tasks.shared(0)
+    door := sys.net.listen(0)?
+    for done in sys.tasks.over(&[True, False], 2, (side) -> Result(()) {
+        if side {
+            http.Server(&sys.tasks, &sys.clock).run(door.incoming(), (request) {
+                answer(&sys, &files, &busy, request)
+            })?
+            sys.stdout.print("served all")
+        } else {
+            asked := ask(&sys, &door, dir)
+            door.close()
+            asked?
+        }
+        Ok(())
+    }) { done? }
+    sys.stdout.print("closed: {door.accept() is Err(_)}")
+    Ok(())
+}
+prints
+206 True
+206 6789
+503 after 1
+200 after 3
+id=7
+id=7, nobody
+event: tick|data: left 2||event: tick|data: left 1||event: tick|data: left 0||
+events are not packed: True
+Some("gzip") True
+10 of 10
+10 0123456789 False
+Err("404 Not Found") False
+True
+http://elsewhere.invalid/x?y=1 Basic YW5uOnB3
+served all
+closed: True
+=== through a proxy, TLS goes in a tunnel that it does not open
+use std.crypto.tls
+use std.crypto.x509
+use std.http
+use std.io
+use std.net
+use std.strings
+use std.time
+
+// Made for this test, for 127.0.0.1.
+chain := "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+key := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
+// A proxy that takes one tunnel, and is itself what stands at its end.
+Tunnel := (sys: &System, of: &net.Listener, left: int) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.opened())
+    }
+    opened := (&self) -> Result(net.Stream, io.Error) {
+        stream := self.of.accept()?
+        stream.set_timeout(Some(10 * time.second), Some(10 * time.second))?
+        mut head: List(u8) = []
+        while not str.from(&head).ends_with("\r\n\r\n") {
+            bytes := stream.read(1000)?
+            if bytes.len() == 0 { break }
+            head.extend!(&bytes)
+        }
+        self.sys.stdout.print(str.from(&head).split("\r\n")[0])
+        stream.write(&"HTTP/1.1 200 Connection established\r\n\r\n".bytes())?
+        Ok(stream)
+    }
+}
+serve := (sys: &System, door: &net.Listener) -> Result(()) {
+    identity := tls.Identity.load(&chain, &key).expect("a certificate and its key")
+    secure := tls.Server(&identity, &sys.random, &sys.clock)
+    door.set_timeout(Some(20 * time.second))?
+    http.Server(&sys.tasks, &sys.clock).run_tls(Tunnel(sys, door, 1), &secure, (request) {
+        http.Response.plain(&request.url.path())
+    })?
+    Ok(())
+}
+ask := (sys: &System, port: int) -> Result(()) {
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
+    through := client.via("http://127.0.0.1:{port}")?
+    got := through.get("https://127.0.0.1:1/inside")?
+    sys.stdout.print("{got.status} {str.from(&got.body(100)?)}")
+    Ok(())
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    port := door.port()?
+    for done in sys.tasks.over(&[True, False], 2, (side) {
+        side => serve(&sys, &door)
+        ask(&sys, port)
+    }) { done? }
+    Ok(())
+}
+prints
+CONNECT 127.0.0.1:1 HTTP/1.1
+200 /inside

@@ -24,6 +24,12 @@
 | [packages](packages.md) | What others see of a directory, and what a program consists of |
 | [library](library.md) | Every name that is there before you write anything |
 | [lists](lists.md) | What `std.lists` and `std.sort` add to a list |
+| [collections](collections.md) | Heaps, queues, ordered maps, bit sets and LRU caches |
+| [stats](stats.md) | Statistics of floats |
+| [archive](archive.md) | Tar and zip |
+| [ip](ip.md) | IP addresses and networks |
+| [dotenv](dotenv.md) | `.env` files |
+| [big](big.md) | Integers and decimals of any size |
 | [html](html.md) | Pages as values, with text escaped where it stands |
 | [markdown](markdown.md) | CommonMark as a tree, and as a page |
 | [cli](cli.md) | Command lines that are read into a type |
@@ -48,6 +54,7 @@
 | [curves](curves.md) | X448, Ed448, P-256, P-384, P-521 and secp256k1: ECDH, ECDSA and Schnorr signatures |
 | [http](http.md) | HTTP/1.1 and HTTP/2: a client and a server |
 | [web](web.md) | Routes, forms with and without files, cookies and WebSocket |
+| [site](site.md) | Files, ranges, caching, packing, events, logins, rates, and a client with cookies, retries and a proxy |
 | [tls](tls.md) | Streams that nobody in between can read or change |
 | [x509](x509.md) | Certificates and PEM |
 | [rsa](rsa.md) | Signatures of RSA |

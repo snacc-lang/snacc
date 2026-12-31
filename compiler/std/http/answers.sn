@@ -1,0 +1,244 @@
+pub(std.http)
+
+use std.fs
+use std.http.asking
+use std.http.fields
+use std.http.frames
+use std.http.headers
+use std.http.messages
+use std.http.one
+use std.http.proxy
+use std.http.session
+use std.http.wire
+use std.io
+use std.lists
+use std.numbers
+use std.numbers.integers
+use std.tasks
+use std.tasks.monitor
+use std.time
+use std.urls
+
+// What a client got, and how it was asked for over one connection.
+
+// A connection that waits for the next request to the same origin: one that is taken out for it, or
+// one of HTTP/2, that many use at once.
+pub Way := Alone(wire.Conn) | Among(Rc(session.Session))
+pub Kept := (number: int, origin: str, way: Way)
+// `opening`: origins that somebody makes the first connection to. `single`: those of which it is
+// known that they have no HTTP/2.
+pub Waiting := (all: List(Kept), next: int, opening: List(str), single: List(str))
+// Owned by the answers too, so that none is bound to what it was asked with.
+pub Pool := Rc(tasks.Shared(Waiting))
+pub empty := () -> Pool { Rc(monitor.new(Waiting([], 0, [], []))) }
+
+// One stream of HTTP/2. `wait`: for each piece of its body.
+pub Hold := (link: Rc(session.Session), id: int, wait: int) {
+    drop! := (&mut self) { self.link.value().release(self.id) }
+    read := (&self, most: int) -> Result(List(u8), io.Error) {
+        out := self.link.value().read(self.wait, self.id, most)?
+        // Others can have its place then.
+        if out.len() == 0 and most > 0 { self.link.value().release(self.id) }
+        Ok(out)
+    }
+}
+From := One(tasks.Shared(Option(wire.Conn))) | Two(Hold)
+
+// How much `copy` reads at once.
+chunk := 64 * 1024
+// The answer of a server. Its body comes while it is read, and the connection is used again once
+// all of it was.
+pub ClientResponse := (
+    status: int
+    headers: headers.Headers
+    // Where it came from, after all redirects.
+    url: urls.Url
+    priv from: From
+    priv origin: str
+    priv pool: Option(Pool)
+) {
+    // At most `most` bytes of the body, and none at its end.
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) {
+        own := &self.from is { One(own) => own, Two(hold) => return hold.read(most) }
+        (done, over) := own.change((held) {
+            mut is_whole := False
+            done := &mut held is {
+                Some(conn) => {
+                    done := conn.read!(most)
+                    is_whole = done is Ok(_) and conn.body is None
+                    done
+                }
+                None => Ok([])
+            }
+            (done, { is_whole => replace(held, None), None })
+        })
+        Some(conn) := over else => return done
+        if self.pool is Some(pool) { give(&pool, &self.origin, Alone(conn)) }
+        done
+    }
+    // All that is left of the body. The error is `io.TooLong` for one of more than `most` bytes.
+    pub body := (&self, most: int) -> Result(List(u8), messages.Error) {
+        wire.whole((count) { self.read(count) }, most).map_err(messages.Io)
+    }
+    // Writes the body to `to` while it comes, at most `most` bytes, and gives how many there were.
+    // `progress` hears after each piece how many are there, and how many there will be when the
+    // answer says it.
+    pub copy(W: io.Writer) := (
+        &self
+        to: &W
+        most: int = int.max()
+        progress: Option((int, Option(int)) -> ()) = None
+    ) -> Result(int, messages.Error) {
+        // Of the bytes as they arrive, so of the packed ones when they are packed.
+        total := int.parse(&self.headers.get("content-length").or(""))
+        mut done := 0
+        while {
+            bytes := self.read(numbers.min(chunk - 1, most - done) + 1).map_err(messages.Io)?
+            if bytes.len() == 0 { return Ok(done) }
+            done += bytes.len()
+            if done > most { return Err(messages.Io(io.Error("body", io.TooLong))) }
+            to.write(&bytes).map_err(messages.Io)?
+            if &progress is Some(tell) { tell(done, total.copy()) }
+        }
+    }
+    // The body of a 200 as the file `path` of `dir`, which appears once all of it is there; else
+    // nothing changes. Any other status is `http.Status`.
+    pub download := (
+        &self
+        dir: &fs.Dir
+        path: &str
+        most: int = int.max()
+        progress: Option((int, Option(int)) -> ()) = None
+    ) -> Result(int, messages.Error) {
+        if self.status != 200 { return Err(messages.Status(self.status)) }
+        part := "{path}.part"
+        file := dir.open(part.copy(), fs.Write).map_err(messages.Io)?
+        done := self.copy(&file, most, progress)
+        if done is Ok(_) and dir.rename(part.copy(), path.copy()) is Err(why) {
+            _ = dir.remove(part)
+            return Err(messages.Io(why))
+        }
+        if done is Err(_) { _ = dir.remove(part) }
+        done
+    }
+}
+// How many connections wait at most.
+most_kept := 16
+// Keeps a connection for the next request to its origin.
+pub give := (pool: &Pool, origin: &str, way: Way) {
+    pool.value().change_with(way, (it, one) {
+        if it.all.len() == most_kept { _ = it.all.remove!(0) }
+        it.all.push!(Kept(it.next, origin.copy(), one))
+        it.next += 1
+    })
+}
+
+// Asks over one connection of HTTP/1.1. `target` is what stands in the first line.
+pub asked(C: time.Clock) := (
+    from: wire.Conn
+    clock: &C
+    waits: wire.Waits
+    method: &messages.Method
+    url: &urls.Url
+    given: &headers.Headers
+    body: &messages.Body
+    pool: Option(Pool)
+    target: &str
+) -> Result(ClientResponse, messages.Error) {
+    mut conn := from
+    name := asking.named(method)?
+    all := asking.heads(url, given)
+    what := {
+        body.len() != Some(0) => wire.All
+        // Servers want to know that nothing comes where something could.
+        method is messages.Post | messages.Put | messages.Patch => wire.Length
+        wire.Head
+    }
+    conn.stream.value().set_timeout(Some(waits.head), Some(waits.body)).map_err(messages.Io)?
+    sent := conn.send!("{name} {target} HTTP/1.1", all, body, what, True).map_err(messages.Io)?
+    // A server can answer before it has read all, and close.
+    answer := heard(&mut conn, clock, &waits)?
+    rest := answer.body(&name).map_err(messages.Malformed)?
+    is_kept := sent and answer.is_kept() and not rest.is_open() and given.get("connection") is None
+    is_over := rest.left() == Some(0)
+    conn.body = { is_over => None, Some(rest) }
+    keeper := { is_kept => pool, None }
+    whose := origin(url)
+    if is_over and keeper is Some(kept) {
+        give(&kept, &whose, Alone(conn))
+        return Ok(ClientResponse(
+            answer.status
+            answer.headers.copy()
+            url.copy()
+            One(monitor.new(None))
+            whose
+            None
+        ))
+    }
+    Ok(ClientResponse(
+        answer.status
+        answer.headers.copy()
+        url.copy()
+        One(monitor.new(Some(conn)))
+        whose
+        keeper
+    ))
+}
+// Asks over HTTP/2. None: the server did not look at it.
+pub shared := (
+    link: Rc(session.Session)
+    waits: &proxy.Timeouts
+    method: &messages.Method
+    url: &urls.Url
+    given: &headers.Headers
+    body: &messages.Body
+) -> Result(Option(ClientResponse), messages.Error) {
+    name := asking.named(method)?
+    mut all := asking.heads(url, given)
+    all.remove!("content-length")
+    is_bare := body.len() == Some(0)
+    is_told := not is_bare or method is messages.Post | messages.Put | messages.Patch
+    if is_told and body.len() is Some(len) { _ = all.push!("content-length", len.str()) }
+    said := fields.asked(&name, url.scheme(), &asking.target(url), &all)
+    has_more := not is_bare and body is messages.Bytes(_)
+    found := link.value().ask(&said, is_bare, name == "HEAD", has_more).map_err(messages.Io)?
+    Some(id) := found else => return Ok(None)
+    hold := Hold(link, id, waits.body)
+    if not is_bare {
+        mut sent := 0
+        _ = hold.link.value().pour(waits.body, id, body, &mut sent).map_err(messages.Io)?
+    }
+    hold.link.value().answer(waits.head, id).map_err(messages.Io)? is {
+        Ok(answer) => Ok(Some(ClientResponse(
+            answer.status
+            answer.headers.copy()
+            url.copy()
+            Two(hold)
+            origin(url)
+            None
+        )))
+        Err(code) => {
+            code == frames.refused and body is messages.Bytes(_) => Ok(None)
+            Err(messages.Cut)
+        }
+    }
+}
+// The first answer that is the last word, RFC 9110, 15.2.
+heard(C: time.Clock) := (
+    conn: &mut wire.Conn
+    clock: &C
+    waits: &wire.Waits
+) -> Result(one.Response, messages.Error) {
+    until := integers.saturating_add(clock.steady(), waits.head)
+    for _ in 0..16 {
+        left := wire.Waits(until - clock.steady(), waits.body)
+        lines := conn.head!(clock, &left, &wire.Limits())?
+        answer := one.Response.read(&lines).map_err(messages.Malformed)?
+        // Nobody asked for another protocol.
+        answer.status == 101 => return Err(messages.Malformed(one.Syntax))
+        if answer.status >= 200 { return Ok(answer) }
+    }
+    Err(messages.Malformed(one.TooLarge))
+}
+// Connections are kept for each of these.
+pub origin := (url: &urls.Url) -> str { "{url.scheme()}://{url.host().or("")}:{asking.port(url)}" }

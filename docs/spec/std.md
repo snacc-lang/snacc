@@ -68,7 +68,7 @@ A key can be of any type that `==` compares, and so can an item of a `Set`. Goin
 | `pairs()` | both together, in that order: `for (key, value) in ages.pairs()` |
 | `entries()` | `List((K, V))`, copies of both, in the order they came. With `use std.sort`, `counts.entries().sorted_on((one) { (word, n) := one, (-n, word) })` sorts by count, then by word |
 
-`Set(T)` has `new()`, `from(&items)`, `len()`, `has(item)`, `items()`, `push!(item)` (says whether it was new), `intern!(item)` (adds it if new and says where it stands in `items()`), and `remove!(item)` (says whether it was there). `union(&other)`, `intersection(&other)` and `difference(&other)` give a new one, and `is_subset(&other)` compares. Two maps, or two sets, are equal when they have the same in them, in whatever order it came. `extend!`, `retain!` and `clear!` are those of a map.
+`Set(T)` has `new()`, `from(&items)`, `len()`, `has(item)`, `items()`, `push!(item)` (says whether it was new), `intern!(item)` (adds it if new and says where it stands in `items()`), and `remove!(item)` (says whether it was there). `union(&other)`, `intersection(&other)` and `difference(&other)` give a new one, `symmetric_difference(&other)` has what only one of them has, and `is_subset(&other)` and `is_disjoint(&other)` compare. Two maps, or two sets, are equal when they have the same in them, in whatever order it came. `extend!`, `retain!` and `clear!` are those of a map.
 
 `maps.group(&items, key)` gives a `Map(K, List(T))`: the items under what `key` gives for each.
 
@@ -87,7 +87,7 @@ A key can be of any type that `==` compares, and so can an item of a `Set`. Goin
 On Windows a drive alone, as in `C:a`, is a prefix and no root: `name` gives `a`, `join("C:", "f")` is `C:f`, and it is not absolute, although it `escapes`. All of them only look at the string of a path. `sys.fs` knows what is there. Patterns over paths and the rules of `.gitignore`: [std.paths.glob and std.paths.ignore](globs.md).
 
 ## std.ansi
-`Colors(on)` has `bold`, `dim`, `underline`, `red`, `green`, `yellow`, `blue`, `magenta` and `cyan`, each `(text: str) -> str`. When it is off, the string stays as it is. `detect(&sys.env, sys.stdout.is_tty(), when)` gives one for what somebody asks for with `when: ansi.When`: `Always`, `Never`, or `Auto`, the default, which is on when a person looks or `FORCE_COLOR` is set, and off where `NO_COLOR` is. `Status.new(&sys.stderr)` is a line at the bottom of a terminal: `draw!(text)` draws it again, `clear!()` takes it away before other lines are printed, and so does its end.
+`Colors(on)` has `bold`, `dim`, `underline`, `reverse`, `red`, `green`, `yellow`, `blue`, `magenta` and `cyan`, each `(text: str) -> str`. When it is off, the string stays as it is. `detect(&sys.env, sys.stdout.is_tty(), when)` gives one for what somebody asks for with `when: ansi.When`: `Always`, `Never`, or `Auto`, the default, which is on when a person looks or `FORCE_COLOR` is set, and off where `NO_COLOR` is. It sets `ascii` where `LC_ALL`, `LC_CTYPE` or `LANG` names no UTF-8, and `sign("✓", "ok")` then gives the second. `Status.new(&sys.stderr)` is a line at the bottom of a terminal: `draw!(text)` draws it again, `clear!()` takes it away before other lines are printed, and so does its end.
 
 `paint(text, role)` gives what somebody reads the color of its `Role`: `Plain`, `Strong`, `Quiet`, `Name`, `Place`, `Good`, `Warning`, `Wrong`, `Heading`, `Amount`, a number with its unit, or `Prose`, with code in backticks. With `Colors(True, ansi.links(&sys.env, sys.stdout.is_tty(), sys.cwd()?))` a `Place` like `main.sn:3:9` can be clicked, and `ansi.link(text, url)` makes any text a link. Tables of these are in [std.layout](terminal.md#stdlayout).
 
@@ -96,7 +96,7 @@ On Windows a drive alone, as in `C:a`, is a prefix and no root: `name` gives `a`
 ## std.diff
 `lines(&old, &new)` is a `List(Edit)` with the fewest lines to remove and add: `Same(line)`, `Removed(line)` and `Added(line)`. `print(&old, &new, colors, around = 3)` shows them behind `-` and `+`, with that many lines around each change and `...` for the rest.
 
-In bytes that a program writes itself, `begin(&mut out, &style)` starts a style and `reset(&mut out)` ends it, both nothing when the colors are off. An `ansi.Style` has a `color`, an `Option(ansi.Color)`, and `bold`, `dim` and `underline`, and takes the place of the one before it.
+In bytes that a program writes itself, `begin(&mut out, &style)` starts a style and `reset(&mut out)` ends it, both nothing when the colors are off. An `ansi.Style` has a `color`, an `Option(ansi.Color)`, and `bold`, `dim`, `underline` and `reverse`, and takes the place of the one before it.
 
 ## std.cli
 A command line read into a type, with the help and the completion of shells made from it: [cli](cli.md).
@@ -113,4 +113,4 @@ A command line read into a type, with the help and the completion of shells made
 | `print(n, base: int)`, `parse(src: &str, base: int)` | `str` and `Option(T)` with the digits of a base from 2 to 36. In base 10 they are `n.str()` and `int.parse` |
 
 ## Pages of their own
-[std.encoding.toml](toml.md), [std.encoding.csv](csv.md), [std.uuid](uuid.md), [std.version](version.md), [std.date.zones](time.md#stddatezones), and `std.acorn`, which `acorn.sn` is written with, in [packages](packages.md) and [format](format.md).
+[std.encoding.toml](toml.md), [std.encoding.csv](csv.md), [std.uuid](uuid.md), [std.version](version.md), [std.date.zones](time.md#stddatezones), [std.heap, deque, btree, bitset and lru](collections.md), [std.stats](stats.md), [std.archive](archive.md), [std.net.ip](ip.md), [std.encoding.dotenv](dotenv.md), [std.big](big.md), and `std.acorn`, which `acorn.sn` is written with, in [packages](packages.md) and [format](format.md).

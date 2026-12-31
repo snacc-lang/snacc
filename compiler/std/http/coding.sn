@@ -1,0 +1,126 @@
+pub(std.http)
+
+use std.compress
+use std.http.headers
+use std.http.messages
+use std.http.server
+use std.http.types
+use std.io
+use std.lists
+use std.numbers
+use std.strings
+use std.tasks.monitor
+
+// Which coding a client takes, and answers that are packed with it: RFC 9110, 8.4 and 12.5.3.
+
+// What fits into one packet gains nothing.
+pub smallest := 1400
+// How much of a reader is taken at once.
+piece := 64 * 1024
+
+// The coding of those that are known here that the client weighs highest, or None when it wants
+// the bytes as they are. Of two that it likes as much, Zstandard.
+pub accepted := (header: &str) -> Option(compress.Format) {
+    weight := (names: &List(str)) -> f64 {
+        mut other := 0.0
+        for one in header.split(",") {
+            parts := one.split(";").map((part) { part.trim() })
+            q := parts.get(1).map((it) {
+                f64.parse(&it.lower().strip_prefix("q=").or("")).or(0.0)
+            }).or(1.0)
+            if names.has(&parts[0].lower()) { return q }
+            if parts[0] == "*" { other = q }
+        }
+        other
+    }
+    (zstd, gzip) := (weight(&["zstd"]), weight(&["gzip", "x-gzip"]))
+    zstd > 0.0 and zstd >= gzip => Some(compress.Zstd)
+    gzip > 0.0 => Some(compress.Gzip)
+    None
+}
+// As it stands in `content-encoding`.
+pub name := (form: &compress.Format) -> str { form is compress.Zstd => "zstd", "gzip" }
+// The tag of the packed one is another one, since its bytes are, 8.8.3.
+pub coded := (tag: &str, form: &compress.Format) -> str {
+    Some(open) := tag.strip_suffix("\"") else => return tag.copy()
+    "{open}-{name(form)}\""
+}
+
+// Packs a reader while it is read. `held`: what is packed and not yet read.
+Packing := (
+    from: messages.Body
+    state: monitor.Shared((encoder: compress.Encoder, held: List(u8), at: int, is_over: bool))
+) {
+    read := (&self, most: int) -> Result(List(u8), io.Error) {
+        self.state.change((it) -> Result(List(u8), io.Error) {
+            while it.held.len() == 0 and not it.is_over {
+                bytes := self.from.piece(it.at, piece)?
+                it.at += bytes.len()
+                if bytes.len() == 0 {
+                    it.is_over = True
+                    it.held = it.encoder.finish!()
+                } else {
+                    it.held = it.encoder.push!(&bytes)
+                }
+            }
+            size := numbers.min(numbers.max(most, 0), it.held.len())
+            out := it.held.slice(0, size)
+            it.held = it.held.slice(size, it.held.len())
+            Ok(out)
+        })
+    }
+}
+// A body that is packed while it is sent, so its length is not known. Each piece of `from` can be
+// unpacked when it arrives.
+pub packing := (from: messages.Body, form: compress.Format) -> messages.Body {
+    state := monitor.new((
+        encoder = compress.Encoder.new(form)
+        held = []
+        at = 0
+        is_over = False
+    ))
+    messages.Body.from(Packing(from, state))
+}
+// Whether this answer can stand for another one with other bytes.
+may_pack := (response: &messages.Response) -> bool {
+    response.status >= 200
+        and not (response.status is 204 | 206 | 304)
+        and not response.headers.has("content-encoding")
+        and not response.headers.has("content-range")
+        and types.is_packable(&response.headers.get("content-type").or(""))
+        // RFC 9111, 5.2.2.6.
+        and not response.headers.list("cache-control").any((it) { it.lower().has("no-transform") })
+}
+// The answer with its body packed as the client takes it: when its `content-type` is text, and it
+// is at least 1400 bytes or a reader. `vary` says that it depends on the request, and an `etag`
+// names the coding.
+pub packed := (
+    request: &server.ServerRequest
+    response: messages.Response
+) -> messages.Response {
+    mut out := response
+    if not may_pack(&out) { return out }
+    _ = out.headers.push!("vary", "accept-encoding")
+    Some(form) := accepted(&request.headers.get("accept-encoding").or("")) else => return out
+    // Little gains nothing.
+    if out.body is messages.Bytes(bytes) and bytes.len() < smallest { return out }
+    body := replace(&mut out.body, messages.Bytes([]))
+    out.body = { body } is {
+        messages.Bytes(bytes) => messages.Bytes(compress.pack(&bytes, form, tries = 8))
+        messages.Stream(from, len) => packing(messages.Stream(from, len), form)
+    }
+    out.headers.remove!("content-length")
+    out.headers.remove!("accept-ranges")
+    if out.headers.get("etag") is Some(tag) { _ = out.headers.set!("etag", &coded(&tag, &form)) }
+    _ = out.headers.push!("content-encoding", &name(&form))
+    out
+}
+
+test "codings" {
+    accepted("gzip, deflate, br, zstd") == Some(compress.Zstd)
+    accepted("gzip;q=1.0, zstd;q=0.5") == Some(compress.Gzip)
+        and accepted("X-GZIP") == Some(compress.Gzip)
+    accepted("*") == Some(compress.Zstd) and accepted("*;q=0, gzip") == Some(compress.Gzip)
+    for none in ["", "br", "gzip;Q=0", "identity", "gzip;q=x"] { accepted(none) == None }
+    coded("\"a\"", &compress.Gzip) == "\"a-gzip\""
+}

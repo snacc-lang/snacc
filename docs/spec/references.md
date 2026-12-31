@@ -33,7 +33,7 @@ A function of a type that takes `&mut self` ends in `!`.
 - **Reading a reference reads what it points at.** There is no symbol for following one. `y := x` takes the value when that is copied freely, whatever `x` is, and so do an item, a part of a tuple, an argument and the end of a block. What moves is not taken: there `y` is a reference too.
 - **What is copied freely is lent without a mark.** Where a `&` is wanted, `x` stands for `&x`: `line.cut(":")`, `ages.get(name)`, `draw({ on => "yes", name })`. A copy and the value itself look the same to someone who only reads. What moves needs its `&`, so that a reader sees whether a list is lent or given away, and a `&mut` is always written out.
 - `&x` is always a reference, and so is what a type says: `r: &int = first(&xs)`.
-- An `Option` of a reference that a call gives is read like the reference: `xs.get(i)` and `ages.get(&name)` give an `Option(int)`, and an `Option(&List(int))` for a list of lists.
+- An `Option` of a reference that a call gives is read like the reference: `xs.get(i)` and `ages.get(&name)` give an `Option(int)`, and an `Option(&List(int))` for a list of lists. A list of references gives the same: there is no reference to a reference to hold on to.
 - `=` on a name holding a `&mut` changes the value it points at. The name points at that value for as long as it lives, so it is no `mut`, and `r = &mut other` is refused.
 - A call that gives a `&mut` can stand on the left of `=`, alone or in front of a field or an item: `grid.at!(x, y) = 3`, `find(&mut all, id).count += 1`. It runs once, before the right side. A call that gives anything else is no place.
 - `&mut x` needs `x` to be a `mut`, or a `&mut` itself.
