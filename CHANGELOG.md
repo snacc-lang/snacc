@@ -23,7 +23,7 @@ The first version. It is an alpha: a program that works today may need changes f
 - `build --debug` for `gdb`, `lldb` and `perf`, and `--guard`, which finds memory that `raw` or C uses wrongly: [raw](docs/language/raw.md#--guard).
 - `lsp` gives editors errors, completion, renames, hovers and fixes. After a change it checks only the bodies that changed, except on Windows: [editors](docs/tools/editors.md).
 - `util bindings` writes the declarations of a C header: [bindings](docs/tools/bindings.md).
-- `doc --html` makes a website of a package or the library, with a search.
+- `doc --html` makes a website of a package or the library, with a search. `doc --all --json` lists every name with its kind, file and line, to make your own.
 
 ### Library
 [The library](docs/library/README.md) lists every module. In short:

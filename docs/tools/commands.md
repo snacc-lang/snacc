@@ -31,7 +31,7 @@ snacc format .     # format the source files
 - **`test`**: `--only NAME` filters, `--list` runs none, `--timeout TIME` limits each test, `--repeat TIMES` finds flaky ones, `--coverage` shows [what ran](testing.md#coverage), `--lcov FILE` writes that for tools, `--slowest COUNT` shows where time goes, `--junit FILE` writes a report for CI.
 - **`build`**: `--out FILE`, `--target TARGET`, `--level LEVEL`, `--tests` for the test program, `--debug` adds the lines, names and frames that `gdb`, `lldb` and `perf` read.
 - **`eval`**: the usual modules of `std` are available, `--use MODULE` adds one, and `sys` is the system.
-- **`doc`**: `--of PATH` documents a package. `--html DIR` writes a website with links and search, for the library or a package. `--guide FILE` adds that Markdown page and all it links to.
+- **`doc`**: `--of PATH` documents a package. `--all` shows every name of every module, and with `--json` also what kind of thing it is, its file and its line. `--html DIR` writes a website with links and search, for the library or a package. `--guide FILE` adds that Markdown page and all it links to.
 
 `--guard` on `run`, `build` and `test` checks every use of an address by [`raw`](../language/raw.md#--guard), and says where the memory was allocated and freed.
 
