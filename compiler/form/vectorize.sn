@@ -84,16 +84,31 @@ finish := (
             }
         }
     }
+    // The stores of a round come when all its sums are known to fit.
+    checks := w.overflows.len() > 0
+    checks and w.late => None
     end := w.in_guard!(f, form.Item, shape.bound, -1, 0, -count)
     ask := widen.Wide.add(f, form.AtMost, w.at, end, 0, 0)
-    next := w.in_body!(f, form.Item, w.at, -1, 0, count)
+    mut widened_by: List(int) = []
+    for widen.Kept(one, here, _) in carried {
+        if one.by == form.Extend { widened_by.push!(widened(w, f, &one, here)?) }
+    }
+    next := widen.Wide.add(f, form.Item, w.at, -1, 0, count)
+    w.blocks[{ checks => widen.part.keep, widen.part.body }].push!(next)
     begin := w.number!(f, f.number(shape.begin)?)
     w.give!(f, w.at, begin, next)
     meet := w.phi!(f, 6, 0)
     w.give!(f, meet, begin, w.at)
     mut ends: List((int, int)) = [(shape.counter, meet)]
+    mut wider := 0
     for widen.Kept(one, here, first) in carried {
         after := {
+            one.by == form.Extend => {
+                if one.sense == form.AddChecked { room(w, f, &shape, one.first) }
+                w.give!(f, here, one.first, widened_by[wider])
+                wider += 1
+                here
+            }
             one.by == form.AddChecked => {
                 // No round adds more than one to it, so it stays if the last one fits.
                 most := w.number!(f, int.max())
@@ -114,9 +129,10 @@ finish := (
         w.give!(f, there, one.first, after)
         ends.push!((one.phi, there))
     }
+    if checks { leave(w, f) }
     branch := widen.Wide.add(f, form.Branch, w.holds, w.ids[2], w.ids[1], 0)
     w.blocks[widen.part.guard].push!(branch)
-    jumps := [(1, 6), (2, 3), (4, 3), (5, 6), (6, shape.head)]
+    jumps := [(1, 6), (2, 3), ({ checks => 7, 4 }, 3), (5, 6), (6, shape.head)]
     for (from, to) in jumps {
         jump := widen.Wide.add(f, form.Jump, 0, 0, 0, { from == 6 => to, w.ids[to] })
         w.blocks[from].push!(jump)
@@ -133,8 +149,87 @@ finish := (
         f.ops[phi].a = links
     }
     mut all: List(int) = []
-    for i in 0..7 { all.extend!(&w.blocks[i].copy()) }
+    for i in laid(checks) { all.extend!(&w.blocks[i].copy()) }
     Some(all)
+}
+// The new blocks as they stand, the one that keeps a round only when something is asked first.
+laid := (checks: bool) -> List(int) {
+    { checks => [0, 1, 2, 3, 4, 7, 5, 6], [0, 1, 2, 3, 4, 5, 6] }
+}
+// Ends the body: when a sum does not fit, to the old loop, which stops at the item where it does
+// not. The stores go behind that.
+leave := (w: &mut widen.Wide, f: &mut form.Form) {
+    mut bad := w.overflows[0]
+    for i in 1..w.overflows.len() { bad = w.work!(f, lanes.Or, bad, w.overflows[i]) }
+    low := w.in_body!(f, form.Low, bad, 0, step.word, 0)
+    high := w.in_body!(f, form.Upper, bad, 0, step.word, 0)
+    either := w.in_body!(f, form.Either, low, high, 0, 0)
+    top := bits.shl(1, w.size * 8 - 1)
+    mask := w.in_front!(f, form.Number, 0, 0, 0, lanes.spread(top, w.size))
+    some := w.in_body!(f, form.Both, either, mask, 0, 0)
+    zero := w.in_front!(f, form.Number, 0, 0, 0, 0)
+    when := w.in_body!(f, form.Differs, some, zero, 0, 0)
+    _ = w.in_body!(f, form.Branch, when, w.ids[5], w.ids[7], 0)
+    for store in &w.stores.copy() {
+        w.blocks[widen.part.body] = w.blocks[widen.part.body].filter((v) { v != store })
+        w.blocks[widen.part.keep].push!(store)
+    }
+}
+// What no prefix of the sum can leave: each of at most `2^62` items fits in `size` bytes.
+room := (w: &mut widen.Wide, f: &mut form.Form, shape: &rounds.Shape, first: int) {
+    far := bits.shl(1, 62)
+    most := w.number!(f, bits.shr(far, w.size * 8))
+    few := w.in_guard!(f, form.AtMost, shape.bound, most, 0, 0)
+    w.must!(f, few)
+    high := w.number!(f, far - 1)
+    below := w.in_guard!(f, form.AtMost, first, high, 0, 0)
+    w.must!(f, below)
+    low := w.number!(f, -far)
+    above := w.in_guard!(f, form.AtLeast, first, low, 0, 0)
+    w.must!(f, above)
+}
+// The sum of the lanes of a round, added to what was there. Items with a sign are taken with their
+// highest bit turned around, which adds half of the range to each.
+widened := (w: &mut widen.Wide, f: &mut form.Form, one: &rounds.Carry, here: int) -> Option(int) {
+    mut lanes_of := w.lane.get(&one.item)?
+    had := w.bits.get(&one.item).or(0)
+    signed := bits.and(had, widen.zeros) == 0
+    signed and bits.and(had, widen.signs) == 0 => None
+    half := bits.shl(1, w.size * 8 - 1)
+    if signed {
+        top := w.constant!(f, half)
+        lanes_of = w.work!(f, lanes.Xor, lanes_of, top)
+    }
+    low := w.in_body!(f, form.Low, lanes_of, 0, step.word, 0)
+    high := w.in_body!(f, form.Upper, lanes_of, 0, step.word, 0)
+    // Every other lane, in lanes of twice the size, where their sums have room.
+    every := bits.shl(1, w.size * 8) - 1
+    mask := w.in_front!(
+        f
+        form.Number
+        0
+        0
+        0
+        { w.size == 4 => every, lanes.spread(every, w.size * 2) }
+    )
+    far := w.in_front!(f, form.Number, 0, 0, 0, w.size * 8)
+    mut sum := -1
+    for word in [low, high] {
+        first := w.in_body!(f, form.Both, word, mask, 0, 0)
+        down := w.in_body!(f, form.ShiftRight, word, far, 0, 0)
+        other := w.in_body!(f, form.Both, down, mask, 0, 0)
+        for part in [first, other] {
+            sum = { sum < 0 => part, w.in_body!(f, form.Item, sum, part, 1, 0) }
+        }
+    }
+    if w.size < 4 {
+        times := w.in_front!(f, form.Number, 0, 0, 0, lanes.ones(w.size * 2))
+        product := w.in_body!(f, form.Multiply, sum, times, 0, 0)
+        down := w.in_front!(f, form.Number, 0, 0, 0, 64 - w.size * 16)
+        sum = w.in_body!(f, form.ShiftRight, product, down, 0, 0)
+    }
+    if signed { sum = w.in_body!(f, form.Item, sum, -1, 0, -(half * (widen.wide / w.size))) }
+    Some(w.in_body!(f, form.Item, here, sum, 1, 0))
 }
 // Where the comparison holds, a lane has every bit set. The lowest one of each, summed by the
 // product with a one in each lane, is how many there are.
@@ -206,28 +301,47 @@ wire := (w: &widen.Wide, f: &mut form.Form) {
     own := f.loops.len()
     (guard, fail, front) := (w.ids[0], w.ids[1], w.ids[2])
     (head, body, out, meet) := (w.ids[3], w.ids[4], w.ids[5], w.ids[6])
-    ways_of := [[shape.entry], [guard], [guard], [front, body], [head], [head], [fail, out]]
-    for i in 0..7 {
+    checks := w.overflows.len() > 0
+    for _ in 0..8 { f.blocks.push!(form.Block(0, 0, [], [], -1)) }
+    keep := w.ids[7]
+    back := { checks => keep, body }
+    ways_of := [
+        [shape.entry]
+        [guard]
+        [guard]
+        [front, back]
+        [head]
+        { checks => [head, body], [head] }
+        [fail, out]
+        [body]
+    ]
+    for i in laid(checks) {
         list := w.blocks[i].copy()
         mut mine: List(int) = []
         for phi in &w.phis { if f.ops[phi].n == w.ids[i] { mine.push!(phi) } }
-        loop := { i == 3 or i == 4 => own, around }
-        f.blocks.push!(
-            form.Block(list[0], list[list.len() - 1], ways_of[i].copy(), mine, loop)
+        loop := { i == 3 or i == 4 or i == 7 => own, around }
+        f.blocks[w.ids[i]] = form.Block(
+            list[0]
+            list[list.len() - 1]
+            ways_of[i].copy()
+            mine
+            loop
         )
     }
     f.loops.push!(
-        form.Loop(head, f.blocks[head].from, f.blocks[body].to, around)
+        form.Loop(head, f.blocks[head].from, f.blocks[back].to, around)
     )
     ways.turn(f, shape.entry, shape.head, guard)
     at := ways.place(f, shape.head, shape.entry)
     f.blocks[shape.head].ways[at] = meet
-    mut order: List(int) = []
+    mut made: List(int) = []
     for b in &f.order {
-        if b == shape.head { for i in 0..7 { order.push!(w.ids[i]) } }
-        order.push!(b)
+        if b == shape.head {
+            for i in laid(checks) { made.push!(w.ids[i]) }
+        }
+        made.push!(b)
     }
-    f.order = order
+    f.order = made
 }
 
 // A loop that goes over `n` given items of 4 bytes at the second given address, and adds them to

@@ -44,7 +44,7 @@ The first version.
 - A function with a name, or kept in a name, that is given to `map`, `count` and their kin is written out there like one written at the call, and `count` no longer jumps on what it is told.
 - `if c { n += 1 }` is a sum without a jump, `swap!` and short arithmetic in loops are written out, and a comparison of floats is followed by its jump at once.
 - Short functions that call themselves are written out in themselves once, and answers that need no frame leave before there is one: recursion takes about two thirds of the time.
-- A loop that only reads a list through a reference checks it once and not in every round, and a loop over items side by side takes 16 bytes a round where it sums with `+%`, counts, or finds the least or the most.
+- A loop over a list behind a reference, also a `&mut` one, checks it once and not in every round, and a loop over items side by side takes 16 bytes a round where it maps them, sums them, counts, or finds the least or the most.
 - `sort!` of integers goes by their bytes, about ten times as fast on random ones, and memory that one size of piece gave back serves another.
 - A thread that waits gives an empty span of wide pieces back: 66 KB instead of 131 for one that had used one.
 - A copy of more than 16 words onto a place that overlaps it lost a word, on ARM and with `--level v3`.

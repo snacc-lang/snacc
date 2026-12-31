@@ -91,6 +91,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[gate]** Every check of `spec/checks/all.md` has a case that it finds, and one that looks alike and that it leaves alone. The page has every check that `--list` has, with the same words.
 - **[gate]** Every code of `spec/refusals.md` has a case, and what each refusal says is recorded word for word in `tests/suite/said.txt`. `--accept` takes the new words, and the diff is read.
 - **[review]** The whole gate takes under a minute and little memory. What grows without a limit is a bug of the test.
+- **[gate]** No job of the suite takes longer than 100 builds of the compiler, made then and there, or 20 s where that is more: `tests/budget.sn`.
 
 ## Prose
 - **[gate]** No dash but the hyphen and no arrow, outside code.
