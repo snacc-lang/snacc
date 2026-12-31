@@ -1,0 +1,291 @@
+use answer
+use answer.spread
+use json.input
+use json.read
+use json.value
+use parse
+use run
+use std.io
+use std.lists
+use std.maps
+use tree
+
+// A filter that begins with `.a.b[]` gets the items of that list one after the other, so a document
+// need not fit into memory. What it prints is what it would print for the whole.
+
+// The names on the way to the list, and the filter with `.` in the place of the `[]`.
+pub Stream := (path: List(str), code: run.Code)
+
+pub found := (program: &tree.Program) -> Option(Stream) {
+    mut at := program.root
+    while program.nodes[at] is Pipe(first, _) { at = first }
+    Iter(base, forgiving) := program.nodes[at].copy() else => return None
+    forgiving => None
+    mut path: List(str) = []
+    mut here := base
+    while program.nodes[here] is Field(inner, name, optional) and not optional {
+        path.push!(name)
+        here = inner
+    }
+    not (program.nodes[here] is Identity) => None
+    path.reverse!()
+    mut changed := program.copy()
+    changed.nodes[at] = tree.Node.Identity
+    Some(Stream(path, run.load(changed)))
+}
+
+// Where the items of a list end, found without reading them.
+Scan := (depth: int = 0, quoted: bool = False, escaped: bool = False, at: int = 0, cut: int = 0) {
+    // Goes on to the end of the data. Gives the place of the `]` when it is there. `cut` is behind
+    // the last comma between two items, and `cuts` has one for each `spread.piece` bytes.
+    over! := (&mut self, text: &List(u8), cuts: &mut List(int)) -> Option(int) {
+        while self.at < text.len() {
+            c := text[self.at]
+            self.at += 1
+            if self.quoted {
+                if self.escaped {
+                    self.escaped = False
+                } else if c == '\\' {
+                    self.escaped = True
+                } else if c == '"' {
+                    self.quoted = False
+                }
+                continue
+            }
+            c is {
+                '"' => self.quoted = True
+                '[' | '\{' => self.depth += 1
+                ']' | '\}' => {
+                    if self.depth == 0 { return Some(self.at - 1) }
+                    self.depth -= 1
+                }
+                ',' => {
+                    if self.depth > 0 { continue }
+                    self.cut = self.at
+                    before := { cuts.len() == 0 => 0, cuts[cuts.len() - 1] }
+                    if self.at - before >= spread.piece { cuts.push!(self.at) }
+                }
+                _ => { }
+            }
+        }
+        None
+    }
+}
+
+// What is needed to run the items of one list.
+Run := (
+    whole: &answer.Query
+    items: &answer.Query
+    path: &List(str)
+    name: &str
+    environment: &value.Value
+    now: f64
+    cores: int
+    out: &io.Output
+    err: &io.Output
+)
+
+// Runs all documents of a reader. `False` when nothing may follow.
+pub all := (
+    query: &answer.Query
+    stream: &Stream
+    reader: &mut read.Reader
+    name: &str
+    environment: &value.Value
+    now: f64
+    cores: int
+    ending: &mut answer.Ending
+    out: &io.Output
+    err: &io.Output
+) -> Result(bool) {
+    items := answer.Query(&stream.code, query.env, query.shape, query.filter, query.errors)
+    job := Run(query, &items, &stream.path, name, environment, now, cores, out, err)
+    mut m := run.Machine(input.Feed(), environment.copy(), now)
+    while ending.halted is None and not reader.is_over!() {
+        reader.trim!()
+        if not document(&job, reader, &mut m, ending)? { return Ok(False) }
+    }
+    &reader.failed is Some(why) => Err("{name}: {why}")
+    Ok(True)
+}
+
+// One document: down the path, item by item through the list, and past the rest.
+document := (
+    job: &Run
+    reader: &mut read.Reader
+    m: &mut run.Machine
+    ending: &mut answer.Ending
+) -> Result(bool) {
+    mut depth := 0
+    for key in job.path {
+        if reader.peek!() != '\{' { return aside(job, reader, m, ending, depth) }
+        _ = reader.eat!('\{')
+        sought(reader, key) is {
+            Ok(yes) => {
+                depth += 1
+                // Without the member it is `null`, as the filter itself would see it.
+                if not yes { return whole(job, m, ending, value.Null, depth) }
+            }
+            Err(fault) => return told(job, ending, &fault)
+        }
+    }
+    reader.peek!() != '[' => aside(job, reader, m, ending, depth)
+    _ = reader.eat!('[')
+    not listed(job, reader, ending)? => Ok(False)
+    past(job, reader, ending, depth)
+}
+
+// Up to the value of `key` in the object that was opened. `False` when it is not there.
+sought := (reader: &mut read.Reader, key: &str) -> Result(bool, read.Fault) {
+    reader.eat!('\}') => Ok(False)
+    while {
+        found := reader.name!()?
+        if found == key { return Ok(True) }
+        _ = reader.value!()?
+        if reader.eat!('\}') { return Ok(False) }
+        if not reader.eat!(',') { return Err(reader.fault("expected `,` or `\}` in an object")) }
+    }
+}
+
+// The members that follow, in so many objects.
+past := (
+    job: &Run
+    reader: &mut read.Reader
+    ending: &mut answer.Ending
+    depth: int
+) -> Result(bool) {
+    for _ in 0..depth {
+        while not reader.eat!('\}') {
+            if not reader.eat!(',') {
+                return told(job, ending, &reader.fault("expected `,` or `\}` in an object"))
+            }
+            reader.name!() is Err(fault) => return told(job, ending, &fault)
+            reader.value!() is Err(fault) => return told(job, ending, &fault)
+        }
+    }
+    Ok(True)
+}
+
+told := (job: &Run, ending: &mut answer.Ending, fault: &read.Fault) -> Result(bool) {
+    job.err.print("nibble: error: {job.name}: {read.said(fault)}")
+    ending.failed = 5
+    Ok(False)
+}
+
+// What stands on the path is no object, or no list: the filter sees it where it stood, and says of
+// it what it says.
+aside := (
+    job: &Run
+    reader: &mut read.Reader
+    m: &mut run.Machine
+    ending: &mut answer.Ending
+    depth: int
+) -> Result(bool) {
+    reader.value!() is {
+        Ok(found) => {
+            if not whole(job, m, ending, found, depth)? { return Ok(False) }
+            past(job, reader, ending, depth)
+        }
+        Err(fault) => told(job, ending, &fault)
+    }
+}
+
+// Runs the filter as it is on a document that has `found` after the first `depth` names.
+whole := (
+    job: &Run
+    m: &mut run.Machine
+    ending: &mut answer.Ending
+    found: value.Value
+    depth: int
+) -> Result(bool) {
+    mut doc := found
+    for i in 0..depth {
+        mut fields: value.Fields = maps.Map.new()
+        fields.set!(job.path[depth - 1 - i].copy(), doc)
+        doc = value.object(fields)
+    }
+    mark := m.page.len()
+    answer.each(job.whole, m, doc, ending, (_) { True })
+    answer.put(job.out, &m.page)?
+    job.err.write(&m.notes)?
+    m.page.truncate!(mark)
+    m.notes.clear!()
+    Ok(ending.halted is None)
+}
+
+// The items of the list that was opened, a share for every core.
+listed := (job: &Run, reader: &mut read.Reader, ending: &mut answer.Ending) -> Result(bool) {
+    mut scan := Scan(at = reader.at)
+    // After an error of the filter the rest of the list is only passed over.
+    mut muted := False
+    mut cuts: List(int) = []
+    while {
+        closed := scan.over!(&reader.buf, &mut cuts)
+        end := closed.or(scan.cut)
+        ready := closed is Some(_)
+            or reader.done
+            or end - reader.at >= job.cores * spread.piece
+            or (end > reader.at and not reader.waits())
+        if not ready {
+            _ = reader.fill!()
+            continue
+        }
+        if closed is None and reader.done {
+            return told(job, ending, &reader.fault("unfinished array"))
+        }
+        mut parts: List(spread.Piece) = []
+        mut from := reader.at
+        mut line := reader.line
+        cuts.push!(end)
+        for to in &cuts {
+            if to <= from or to > end { continue }
+            mut text: List(u8) = []
+            text.extend_slice!(&reader.buf, from, to)
+            parts.push!(spread.Piece(text, line, True, closed is Some(_) and to == end))
+            for i in from..to { if reader.buf[i] == '\n' { line += 1 } }
+            from = to
+        }
+        if parts.len() > 0 and not muted {
+            printed := spread.run_all(job.items, job.environment, job.now, &parts)
+            spread.written(&printed, job.name, ending, job.out, job.err)? is {
+                Goes => { }
+                Skips => muted = True
+                Ends => return Ok(False)
+            }
+        }
+        cuts.clear!()
+        reader.at = end
+        reader.line = line
+        reader.start = end
+        if closed is Some(_) {
+            reader.at = end + 1
+            return Ok(True)
+        }
+        // The rest moves to the front, and the scan goes with it.
+        dropped := reader.at
+        reader.trim!()
+        scan.at -= dropped - reader.at
+        scan.cut -= dropped - reader.at
+    }
+}
+
+test "which filters stream" {
+    path := (filter: &str) -> Option(List(str)) {
+        parse.parse(filter, &[]) is Ok(program) and found(&program) is Some(one) =>
+            Some(one.path.copy())
+        None
+    }
+    path(".[]") == Some([])
+    path(".a.b[] | .c") == Some(["a", "b"])
+    path("(.items[] | .x) | . + 1") == Some(["items"])
+    path(".[]?") == None
+    path(".[], 1") == None
+    path(".[] as $x | $x") == None
+    path("[.[]]") == None
+}
+test "where the items of a list end" {
+    text := "1, \"]\\\"\", [2], \{\"a\":[]\}] tail".bytes()
+    mut scan := Scan()
+    mut cuts: List(int) = []
+    scan.over!(&text, &mut cuts) == Some(23) and scan.cut == 14
+}

@@ -1,0 +1,201 @@
+use filter.types
+use std.fs
+use std.lists
+use std.paths.ignore
+use std.strings
+
+// Which entries of a directory are searched.
+
+// What holds for every directory.
+pub Filter := (
+    // The globs of `-g`, which read like lines of a .gitignore the other way round.
+    asked: List(ignore.Rules)
+    // Whether one of `asked` names files that are wanted, and one of `types` does.
+    picks: bool
+    types: List(types.Choice)
+    chooses: bool
+    hidden: bool
+    ignoring: bool
+)
+// The files of rules, the one that counts most first. Those behind the second are of git, and only
+// count in a repository.
+sources := [".rgignore", ".ignore", ".gitignore", ".git/info/exclude"]
+of_git := 2
+of_user := 4
+
+// The rules of one directory, and those of the directories above it.
+pub Level := (
+    above: Option(Rc(Level))
+    rules: List((kind: int, rules: ignore.Rules))
+    // A path that is searched becomes one as this directory sees it: without so many bytes at the
+    // start, and with this in front.
+    strip: int
+    front: str
+    // Whether this directory is the top of a repository, and whether it is in one.
+    top: bool
+    inside: bool
+)
+
+pub new := (
+    globs: &List(str)
+    // Those that match letters in either case.
+    caseless: &List(str)
+    wanted: List(types.Choice)
+    hidden: bool
+    ignoring: bool
+) -> Result(Filter, types.Error) {
+    mut asked: List(ignore.Rules) = []
+    mut picks := False
+    for (texts, either) in [(globs, False), (caseless, True)] {
+        for text in texts {
+            rules := ignore.Rules.parse(text, braces = True, caseless = either)
+            if rules.skipped().get(0) is Some(bad) {
+                return Err(types.Error.Glob(text.copy(), bad.error))
+            }
+            // One that is a comment names nothing.
+            if rules.len() > 0 and not text.starts_with("!") { picks = True }
+            asked.push!(rules)
+        }
+    }
+    chooses := wanted.any((one) { not one.negated })
+    Ok(Filter(asked, picks, wanted, chooses, hidden, ignoring))
+}
+
+Filter {
+    // Whether to search the file, or to go into the directory. `path` is what is shown of it.
+    pub keeps := (&self, path: &str, entry: &fs.Entry, level: &Option(Rc(Level))) -> bool {
+        self.asked.len() > 0 and self.wants(path, entry) is Some(yes) => yes
+        mut named := False
+        if self.ignoring
+                and level is Some(it)
+                and ignored(it.value(), path, entry.is_dir) is Some(yes) {
+            if yes { return False }
+            named = True
+        }
+        if self.types.len() > 0 and not entry.is_dir {
+            last := self.types.find_last((one) { one.glob.matches(entry.name) })
+            if last is Some(at) {
+                if self.types[at].negated { return False }
+                named = True
+            } else if self.chooses {
+                return False
+            }
+        }
+        // What is named is no longer hidden.
+        named or self.hidden or entry.name[0] != '.'
+    }
+    wants := (&self, path: &str, entry: &fs.Entry) -> Option(bool) {
+        bare := path.strip_prefix("./").or(path)
+        for i in 1..self.asked.len() + 1 {
+            found := self.asked[self.asked.len() - i].find(&bare, entry.is_dir)
+            if found is Some(rule) { return Some(not rule.negated) }
+        }
+        self.picks and not entry.is_dir => Some(False)
+        None
+    }
+    // The rules that a directory adds to those above it.
+    pub level(D: fs.Reader) := (
+        &self
+        dir: &D
+        path: &str
+        entries: &List(fs.Entry)
+        above: &Option(Rc(Level))
+    ) -> Option(Rc(Level)) {
+        not self.ignoring => None
+        front := prefix(path)
+        found := loaded(dir, &front, entries, above, front.len(), "")
+        found is Some(_) => found
+        above.copy()
+    }
+}
+// What stands in front of the names in a directory.
+pub prefix := (path: &str) -> str {
+    path == "" or path.ends_with("/") => path.copy()
+    "{path}/"
+}
+loaded(D: fs.Reader) := (
+    dir: &D
+    at: &str
+    entries: &List(fs.Entry)
+    above: &Option(Rc(Level))
+    strip: int
+    front: str
+) -> Option(Rc(Level)) {
+    mut rules: List((kind: int, rules: ignore.Rules)) = []
+    mut top := False
+    for one in entries {
+        if one.name[0] != '.' { continue }
+        if one.name == ".git" { top = True }
+    }
+    inside := top or (above is Some(it) and it.value().inside)
+    for (kind, name) in sources.enumerate() {
+        if kind >= of_git and not inside { break }
+        first := name.split("/")[0]
+        if not entries.any((one) { one.name == first }) { continue }
+        // One that cannot be read ignores nothing.
+        if fs.read_str(dir, "{at}{name}") is Ok(text) {
+            rules.push!((kind = kind, rules = ignore.Rules.parse(&text)))
+        }
+    }
+    rules.len() == 0 and not top => None
+    Some(Rc(Level(above.copy(), rules, strip, front, top, inside)))
+}
+// The rules of the directories above the one where the search starts. `start` is its path from the
+// root, and `path` what is shown of it.
+pub outer(D: fs.Reader) := (
+    dir: &D
+    start: &str
+    path: &str
+    home: Option(str)
+) -> Option(Rc(Level)) {
+    strip := prefix(path).len()
+    mut level: Option(Rc(Level)) = None
+    // The rules of the user stand above all others.
+    if home is Some(file) and fs.read_str(dir, file) is Ok(text) {
+        rules := [(kind = of_user, rules = ignore.Rules.parse(&text))]
+        level = Some(Rc(Level(None, rules, strip, "", False, False)))
+    }
+    mut from := 0
+    while start.find("/", from) is Some(slash) {
+        at := start.slice(0, slash + 1)
+        front := prefix(start.slice(slash + 1, start.len()))
+        from = slash + 1
+        if front == "" { break }
+        if dir.list(at) is Ok(entries)
+                and loaded(dir, &at, &entries, &level, strip, front) is Some(it) {
+            level = Some(it)
+        }
+    }
+    level
+}
+// Whether rules ignore an entry, or say that it is not ignored. A file of rules that counts more
+// goes before one that is nearer.
+ignored := (first: &Level, path: &str, is_dir: bool) -> Option(bool) {
+    mut best := sources.len() + 1
+    mut out: Option(bool) = None
+    mut git := first.inside
+    mut level := first
+    while {
+        if level.rules.len() > 0 {
+            seen := "{level.front}{path.slice(level.strip, path.len())}"
+            for one in &level.rules {
+                if one.kind >= best { continue }
+                // Nothing above a repository speaks for it but the rules of the user.
+                if one.kind >= of_git and not { one.kind == of_user => first.inside, git } {
+                    continue
+                }
+                if one.rules.find(&seen, is_dir) is Some(rule) {
+                    best = one.kind
+                    out = Some(not rule.negated)
+                }
+            }
+        }
+        if best == 0 { break }
+        if level.top { git = False }
+        &level.above is {
+            Some(it) => level = it.value()
+            None => break
+        }
+    }
+    out
+}

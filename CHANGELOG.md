@@ -42,7 +42,7 @@ The first version. It is an alpha: a program that works today may need changes f
 ### Systems
 - The compiler runs on Linux, Windows and macOS, on x86-64, and on 64-bit ARM for Linux and macOS. It makes programs for all of them from any of them.
 - Editor files for VS Code, Neovim, Helix, Zed and what reads TextMate or Chroma grammars.
-- `examples/` has a search tool, a file server, a viewer for what fills a disk, and most of `jq`.
+- `examples/` has eight small programs of one file, and four large ones: a search tool, a file server, a viewer for what fills a disk, and most of `jq`.
 
 ### Known gaps
 - An Intel Mac was never tried. The suite for it runs with Rosetta.
