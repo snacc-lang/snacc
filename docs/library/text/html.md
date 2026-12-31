@@ -60,9 +60,13 @@ greeting := (user: User) -> html.Element { html.p(["Hello ", user]) }
 
 `html.print` escapes text according to where it is. **In `script`, `style`, `iframe`, `noembed`, `noframes` and `xmp` text is written as it is, so never put user input there.**
 
+Inside `svg` and `math` a browser reads by other rules: there text is escaped in every element, and an element of HTML that would end the drawing, like `div`, is refused.
+
 `html.Trusted("<b>x</b>")` is written as it is too. Use it for markup that your program made, never for what a user wrote.
 
 For markup that you put together by hand, `html.escape(&text)` escapes `&`, `<`, `>` and both quotes. That is enough for text and for a quoted attribute value.
+
+`html.unescape(&text)` is the way back, for text that was read from a page: `&amp;`, `&#x26;` and every other name of HTML, by the rules a browser has for text. What is no reference stays.
 
 ## Errors
 

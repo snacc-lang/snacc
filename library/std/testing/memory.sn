@@ -9,30 +9,14 @@ use std.paths
 use std.sort
 use std.strings
 use std.tasks.monitor
+use std.testing.files
 
 // Files and streams that are only in memory.
 
-// The files by their path, and the directories.
-pub Tree := (files: maps.Map(str, List(u8)), dirs: maps.Set(str)) {
-    has_children := (&self, dir: &str) -> bool {
-        self.files.keys().any((one) { one.starts_with("{dir}/") }) or self.dirs.items().any((one) {
-            one.starts_with("{dir}/")
-        })
-    }
-    renamed := (&self, from: &str, to: &str) -> Tree {
-        place := (path: &str) -> str {
-            {
-                path == from => to.copy()
-                path.strip_prefix("{from}/") is Some(inner) => "{to}/{inner}"
-                path.copy()
-            }
-        }
-        mut out := Tree(maps.Map.new(), maps.Set.new())
-        for (path, bytes) in self.files.pairs() { out.files.set!(place(path), bytes.copy()) }
-        for one in self.dirs.items() { _ = out.dirs.push!(place(one)) }
-        out
-    }
-}
+Tree := files.Tree
+// What `Dir.open` gives, an `fs.Handle`.
+pub File := files.File
+
 // Directory from paths, none of which is absolute: nothing outside of it can be read.
 pub dir := (files: List((path: str, text: str))) -> Dir {
     mut tree := Tree(maps.Map.new(), maps.Set.new())
@@ -40,7 +24,7 @@ pub dir := (files: List((path: str, text: str))) -> Dir {
         if paths.is_absolute(&one.path) { panic("{one.path} is outside of a directory for tests") }
         mut above := paths.dir(&one.path)
         while above != "" { _ = tree.dirs.push!(above.copy()), above = paths.dir(&above) }
-        tree.files.set!(one.path, one.text.bytes())
+        tree.set!(one.path.copy(), &one.text.bytes())
     }
     Dir(Rc(monitor.new(tree)), "")
 }
@@ -50,7 +34,7 @@ pub Dir := priv (tree: Rc(monitor.Shared(Tree)), at: str) {
     pub read := (&self, path: str) -> Result(List(u8), io.Error) {
         at := self.resolve(&path)?
         tree := self.tree.value().get()
-        tree.files.get(&at) is Some(bytes) => Ok(bytes.copy())
+        tree.files.get(&at) is Some(node) => Ok(node.bytes())
         Err(io.Error(path, { self.is_dir(&at) => io.IsDir, io.NotFound }))
     }
     // Adds it to a list that is there.
@@ -75,7 +59,7 @@ pub Dir := priv (tree: Rc(monitor.Shared(Tree)), at: str) {
     }
     // Makes or replaces `to`.
     pub copy := (&self, path: str, to: str) -> Result((), io.Error) {
-        self.write(to, &self.read(path)?)
+        self.write_atomic(to, &self.read(path)?)
     }
     // There are no links, so all below goes.
     pub remove_all := (&self, path: str) -> Result((), io.Error) {
@@ -93,18 +77,34 @@ pub Dir := priv (tree: Rc(monitor.Shared(Tree)), at: str) {
         at := self.new(&path, trimmed(&path))?
         // A trailing slash means a directory.
         path.ends_with("/") or self.is_dir(&at) => Err(io.Error(path, io.IsDir))
-        self.tree.value().change((tree) { tree.files.set!(at, bytes.copy()) })
+        self.tree.value().change((tree) { tree.set!(at, bytes) })
         Ok(())
     }
-    // The same as `write`, which is atomic here.
+    // Puts a new file there: who has the old one open keeps it.
     pub write_atomic := (&self, path: str, bytes: &List(u8)) -> Result((), io.Error) {
+        if self.resolve(&path) is Ok(at) {
+            self.tree.value().change((tree) { _ = tree.files.remove!(&at) })
+        }
         self.write(path, bytes)
     }
-    // All times are 0, nothing says when it was made, and a file takes as much as it holds.
+    // As `fs.Dir.open`, so a `Dir` is an `fs.Opener`; `mode` plays no part.
+    pub open := (
+        &self
+        path: str
+        how: fs.Mode = fs.Read
+        mode: int = 0x1A4
+    ) -> Result(File, io.Error) {
+        at := self.new(&path, trimmed(&path))?
+        number := self.number(&at)
+        self.tree.value().change((tree) { tree.open!(path, &at, &how, number) })
+    }
+    // Times are 0 until `set_times`, nothing says when it was made, and a file takes as much as it
+    // holds.
     pub stat := (&self, path: str) -> Result(fs.Stat, io.Error) {
         at := self.resolve(&path)?
-        self.is_dir(&at) => Ok(stat(0, True, self.number(&at)))
-        Ok(stat(self.read(path)?.len(), False, self.number(&at)))
+        self.is_dir(&at) => Ok(files.described(0, True, self.number(&at)))
+        self.tree.value().get().files.get(&at) is Some(node) => Ok(node.stat(self.number(&at)))
+        Err(io.Error(path, io.NotFound))
     }
     // There are no links.
     pub lstat := (&self, path: str) -> Result(fs.Stat, io.Error) { self.stat(path) }
@@ -219,7 +219,7 @@ pub Dir := priv (tree: Rc(monitor.Shared(Tree)), at: str) {
             io.Error(path.copy(), error.kind)
         })?
         self.is_dir(&paths.dir(&at)) => Ok(at)
-        Err(io.Error(path.copy(), io.NotFound))
+        Err(io.Error(path.copy(), self.tree.value().get().missing(&paths.dir(&at))))
     }
     // A slash at the end names a directory itself, which a file is not, as `fs.Dir` has it.
     named := (&self, path: &str) -> Result((), io.Error) {
@@ -239,10 +239,6 @@ pub Dir := priv (tree: Rc(monitor.Shared(Tree)), at: str) {
         tree.files.len() + tree.dirs.items().find((one) { one == at }).or(tree.dirs.len())
     }
     is_dir := (&self, at: &str) -> bool { at == "" or self.tree.value().get().dirs.has(at) }
-}
-stat := (size: int, is_dir: bool, number: int) -> fs.Stat {
-    mode := { is_dir => fs.mode(7, 5, 5), fs.mode(6, 4, 4) }
-    fs.Stat(size, 0, 0, None, mode, is_dir, not is_dir, size, 1, (disk = 0, file = number))
 }
 trimmed := (path: &str) -> str {
     mut end := path.len()
@@ -317,7 +313,7 @@ test "a directory in memory is like one on a disk" {
     mut held := ['>']
     all.read_into("c", &mut held) == Ok(()) and held == ">two".bytes()
     all.write("a/d", &[1]) == Ok(())
-    all.stat("a/d") is Ok(known) and known.size == 1 and known.is_file
+    all.stat("a/d") is Ok(known) and known.size == 1 and known.kind is File
     all.write("x/d", &[1]) is Err(_)
     Ok(below) := all.dir("a") else => panic("no directory")
     below.has("d") and not below.has("../c")

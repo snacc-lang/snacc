@@ -9,7 +9,8 @@ dir=${SNACC_DIR:-$HOME/.local/bin}
 from=${SNACC_FROM:-https://github.com/snacc-lang/snacc/releases/download/v$version}
 
 fail() { echo "install: $1" >&2; exit 1; }
-command -v curl > /dev/null || fail "needs curl"
+# Alpine and Debian begin with only the second one, or with none.
+if command -v curl > /dev/null; then fetch() { curl -fsSL "$1" -o "$2"; }; elif command -v wget > /dev/null; then fetch() { wget -qO "$2" "$1"; }; else fail "needs curl or wget"; fi
 # macOS has only the second one.
 if command -v sha256sum > /dev/null; then sum=sha256sum; elif command -v shasum > /dev/null; then sum="shasum -a 256"; else fail "needs sha256sum or shasum"; fi
 
@@ -23,7 +24,7 @@ work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
 got=
 for one in $from; do
-    if curl -fsSL "$one/$name" -o "$work/$name" && curl -fsSL "$one/SHA256SUMS" -o "$work/SHA256SUMS"; then got=$one; break; fi
+    if fetch "$one/$name" "$work/$name" && fetch "$one/SHA256SUMS" "$work/SHA256SUMS"; then got=$one; break; fi
     echo "install: cannot fetch $name from $one" >&2
 done
 [ -n "$got" ] || fail "no address has $name"
@@ -36,4 +37,4 @@ chmod 755 "$work/$name"
 mv "$work/$name" "$dir/snacc.new"
 mv "$dir/snacc.new" "$dir/snacc$end"
 echo "installed $dir/snacc$end"
-case :$PATH: in *":$dir:"*) ;; *) echo "$dir is not in PATH" ;; esac
+case :$PATH: in *":$dir:"*) ;; *) echo "$dir is not in PATH: add this line to ~/.profile, and open a new terminal"; echo "  export PATH=\"$dir:\$PATH\"" ;; esac

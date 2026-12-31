@@ -1,0 +1,332 @@
+use packages.library
+use std.lists
+use std.strings
+use syntax.parser
+use syntax.parser.brackets
+use syntax.parser.habits
+use syntax.refusal
+use syntax.sign
+use syntax.tree
+
+// Whole phrases of other languages, written as they are here. Asked only when a file is refused.
+
+pub(syntax.parser) known := (p: &parser.Parser, code: &str) -> Option(refusal.Refusal) {
+    if line_start(p) is Some(first) {
+        if declaration(p, code, first) is Some(said) { return Some(said) }
+        if heading(p, code, first) is Some(said) { return Some(said) }
+    }
+    map(p, code) is Some(said) => Some(said)
+    p.i == 0 => None
+    now := p.now()
+    before := p.tokens[p.i - 1].kind
+    now == sign.Then => arrowed(p, code)
+    now == sign.Bar => piped(p, code)
+    now == sign.Less and before == sign.Becomes => generic(p, code)
+    now == sign.Mut => mutable(p, code)
+    now is sign.Small | sign.Big and before == sign.Small => unmarked(p, code)
+    now is sign.Str | sign.StrPart | sign.Number and before == sign.Colon => anonymous(p, code)
+    now is sign.Small and before == sign.Close => ungiven(p, code)
+    now == sign.OpenBlock and before == sign.Big => built(p, code)
+    None
+}
+say := (p: &parser.Parser, code: &str, at: tree.Span, what: str) -> refusal.Refusal {
+    p.tree.bad(at, code, what)
+}
+word := (p: &parser.Parser, i: int) -> str {
+    i >= 0 and i < p.tokens.len() and p.tokens[i].kind is sign.Small | sign.Big =>
+        p.tree.name(p.tokens[i].value)
+    ""
+}
+kind := (p: &parser.Parser, i: int) -> sign.Sign {
+    i >= 0 and i < p.tokens.len() => p.tokens[i].kind
+    sign.End
+}
+// Where the line of the token that is read begins, past a `pub`. Before the first line of a file
+// stands the end of another one.
+line_start := (p: &parser.Parser) -> Option(int) {
+    mut i := p.i
+    while i > 0
+            and not p.tokens[i - 1].kind is sign.Line | sign.OpenBlock | sign.CloseBlock |
+                    sign.End {
+        i -= 1
+    }
+    if kind(p, i) == sign.Pub { i += 1 }
+    i < p.tokens.len() => Some(i)
+    None
+}
+// `let x = 1`, `const x: T = v`, `var x int = 0`.
+declaration := (p: &parser.Parser, code: &str, first: int) -> Option(refusal.Refusal) {
+    keyword := word(p, first)
+    keyword != "let" and keyword != "const" and keyword != "var" => None
+    habits.defines(p, p.tokens[first].value) => None
+    mut i := first + 1
+    mutable := kind(p, i) == sign.Mut
+    if mutable { i += 1 }
+    kind(p, i) != sign.Small => None
+    changes := mutable or keyword == "var"
+    what := {
+        keyword == "var" => "no `var`: a name that changes is `mut`, one that does not is `x := ..`"
+        "no `let` or `const`: write `x := ..`"
+    }
+    said := say(p, code, p.tokens[first].span, what)
+    name := word(p, i)
+    front := { changes => "mut ", "" }
+    from := p.tokens[first].span.from
+    next := kind(p, i + 1)
+    if next == sign.Colon {
+        write := { keyword == "var" and not mutable => "mut ", "" }
+        to := p.tokens[{ mutable => first + 1, i }].span.from
+        return Some(said.try("leave out `{keyword}`", tree.Span(from, to), write))
+    }
+    if next is sign.Equals | sign.Becomes {
+        // An `@` there is no value of this language.
+        if kind(p, i + 2) == sign.Early { return Some(said) }
+        span := tree.Span(from, p.tokens[i + 1].span.to)
+        return Some(said.try("define with `:=`", span, "{front}{name} :="))
+    }
+    // The type behind the name, as Go has it.
+    if next is sign.Small | sign.Big and kind(p, i + 2) == sign.Equals {
+        span := tree.Span(from, p.tokens[i + 2].span.to)
+        return Some(said.try("write it so", span, "{front}{name}: {word(p, i + 1)} ="))
+    }
+    Some(said)
+}
+// The first line of a file of Go, and what heads a block or a file elsewhere.
+heading := (p: &parser.Parser, code: &str, first: int) -> Option(refusal.Refusal) {
+    token := p.tokens[first]
+    if token.kind == sign.Interface and kind(p, first + 1) == sign.Big {
+        span := tree.Span(token.span.from, p.tokens[first + 1].span.to)
+        what := "an interface is written `Name := interface \{ .. \}`"
+        name := word(p, first + 1)
+        return Some(say(p, code, token.span, what).try("write it so", span, "{name} := interface"))
+    }
+    if word(p, first) == "package"
+            and kind(p, first + 1) == sign.Small
+            and kind(p, first + 2) is sign.Line | sign.End {
+        line := tree.Span(token.span.from, p.tokens[first + 1].span.to)
+        what := "no `package` line: a file is a module by itself"
+        return Some(say(p, code, token.span, what).try("remove it", line, ""))
+    }
+    if word(p, first) == "import" and kind(p, first + 1) == sign.Str {
+        from := p.tokens[first + 1].span.from
+        end := value_end(p, first + 1)
+        if end < 0 { return None }
+        quoted := tree.Span(from, p.tokens[end].span.to)
+        inner := p.tree.slice(tree.Span(quoted.from + 1, quoted.to - 1))
+        line := tree.Span(token.span.from, quoted.to)
+        said := say(p, code, token.span, "imports are `use`, and a module has no quotes")
+        return Some({
+            library.offered.has(&"std/{inner}") =>
+                said.try("use `std.{inner}`", line, "use std.{inner}")
+            said
+        })
+    }
+    None
+}
+// The token that opens the bracket which the one at `close` shuts, or -1.
+opened := (p: &parser.Parser, close: int) -> int {
+    mut depth := 0
+    mut i := close
+    while i >= 0 {
+        kind(p, i) is {
+            sign.Close | sign.CloseList | sign.CloseBlock => depth += 1
+            sign.Open | sign.OpenList | sign.OpenBlock => {
+                depth -= 1
+                if depth == 0 { return i }
+            }
+            _ => ()
+        }
+        i -= 1
+    }
+    -1
+}
+// The last token of the value that starts at `from`.
+value_end := (p: &parser.Parser, from: int) -> int {
+    mut depth := 0
+    mut i := from
+    while kind(p, i) != sign.End {
+        one := p.tokens[i].kind
+        if depth == 0
+                and one is sign.Line | sign.Comma | sign.Close | sign.CloseList | sign.CloseBlock |
+                        sign.End {
+            break
+        }
+        if one is sign.Open | sign.OpenList | sign.OpenBlock { depth += 1 }
+        if one is sign.Close | sign.CloseList | sign.CloseBlock { depth -= 1 }
+        i += 1
+    }
+    // What is not closed has no end.
+    depth != 0 => -1
+    i - 1
+}
+// Writes the parameters in front of the body as a function of this language has them.
+closure := (
+    p: &parser.Parser
+    r: refusal.Refusal
+    whole: int
+    parameters: &str
+    body: int
+) -> refusal.Refusal {
+    end := value_end(p, body)
+    end < body => r
+    text := p.tree.slice(tree.Span(p.tokens[body].span.from, p.tokens[end].span.to))
+    write := { kind(p, body) == sign.OpenBlock => text, "\{ {text} \}" }
+    span := tree.Span(p.tokens[whole].span.from, p.tokens[end].span.to)
+    r.try("write a closure", span, "{parameters} {write}")
+}
+// `x => x * 2` and `(a, b) => a + b`.
+arrowed := (p: &parser.Parser, code: &str) -> Option(refusal.Refusal) {
+    last := p.i - 1
+    first := {
+        kind(p, last) == sign.Small => last
+        kind(p, last) == sign.Close => opened(p, last)
+        -1
+    }
+    first <= 0 or not kind(p, first - 1) is sign.Becomes | sign.Open | sign.Comma => None
+    if first != last {
+        for i in first + 1..last {
+            if not kind(p, i) is sign.Small | sign.Comma | sign.Colon | sign.Big | sign.Blank |
+                    sign.Borrow | sign.Line {
+                return None
+            }
+        }
+    }
+    // With the types written out, the type of the result has to stand there too.
+    for i in first..last {
+        if kind(p, i) == sign.Colon {
+            what := "a closure has no `=>`: write `(x: T) -> U \{ .. \}`"
+            return Some(say(p, code, p.here(), what))
+        }
+    }
+    text := p.tree.slice(tree.Span(p.tokens[first].span.from, p.tokens[last].span.to))
+    parameters := { first == last => "({text})", text }
+    said := say(p, code, p.here(), "a closure has no `=>`: write `(x) \{ .. \}`")
+    Some(closure(p, said, first, &parameters, p.i + 1))
+}
+// `|a, b| a + b`.
+piped := (p: &parser.Parser, code: &str) -> Option(refusal.Refusal) {
+    not kind(p, p.i - 1) is sign.Becomes | sign.Open | sign.Comma => None
+    mut names: List(str) = []
+    mut i := p.i + 1
+    while kind(p, i) == sign.Small {
+        names.push!(word(p, i))
+        i += 1
+        if kind(p, i) != sign.Comma { break }
+        i += 1
+    }
+    names.len() == 0 or kind(p, i) != sign.Bar => None
+    said := say(p, code, p.here(), "closures are written `(x) \{ x + 1 \}`")
+    Some(closure(p, said, p.i, &"({names.join(", ")})", i + 1))
+}
+// `name := <T>(..)`: the parameters of a type stand behind the name.
+generic := (p: &parser.Parser, code: &str) -> Option(refusal.Refusal) {
+    mut names: List(str) = []
+    mut i := p.i + 1
+    while kind(p, i) == sign.Big {
+        names.push!(word(p, i))
+        i += 1
+        if kind(p, i) != sign.Comma { break }
+        i += 1
+    }
+    names.len() == 0 or kind(p, i) != sign.More or kind(p, i + 1) != sign.Open => None
+    kind(p, p.i - 2) != sign.Small => None
+    name := p.tokens[p.i - 2]
+    said := say(p, code, p.here(), "type parameters stand behind the name: `name(T) := ..`")
+    span := tree.Span(name.span.from, p.tokens[i + 1].span.from)
+    write := "{word(p, p.i - 2)}({names.join(", ")}) := "
+    Some(said.try("write it so", span, write))
+}
+// `x: mut T`, `x := mut 0` and `(mut x: T)`.
+mutable := (p: &parser.Parser, code: &str) -> Option(refusal.Refusal) {
+    before := kind(p, p.i - 1)
+    if before is sign.Open | sign.Comma
+            and kind(p, p.i + 1) == sign.Small
+            and kind(p, p.i + 2) == sign.Colon {
+        name := word(p, p.i + 1)
+        what := "a parameter cannot be `mut`: copy it in the body, `mut other := {name}`"
+        return Some(say(p, code, p.here(), what))
+    }
+    not before is sign.Colon | sign.Becomes or kind(p, p.i - 2) != sign.Small => None
+    name := word(p, p.i - 2)
+    span := tree.Span(p.tokens[p.i - 2].span.from, p.tokens[p.i + 1].span.from)
+    write := { before == sign.Colon => "mut {name}: ", "mut {name} := " }
+    said := say(p, code, p.here(), "`mut` stands in front of the name")
+    Some(said.try("write it so", span, write))
+}
+// `(x int, y int)`, as Go has it.
+unmarked := (p: &parser.Parser, code: &str) -> Option(refusal.Refusal) {
+    type := word(p, p.i)
+    p.now() != sign.Big
+        and not type is "int" | "str" | "bool" | "u8" | "u16" | "u32" | "u64" | "i8" | "i16" |
+            "i32" | "f32" | "f64" | "string" | "float" => None
+    open := brackets.around(p)
+    open <= 0 or kind(p, open) != sign.Open or not kind(p, p.i - 2) is sign.Open | sign.Comma =>
+        None
+    not kind(p, p.i + 1) is sign.Comma | sign.Close | sign.Equals | sign.Line => None
+    to := p.tokens[p.i - 1].span.to
+    said := say(p, code, p.here(), "a `:` stands between a name and its type")
+    Some(said.try("write `:`", tree.Span(to, to), ":"))
+}
+// `{ name: "a", age: 3 }` where a value stands.
+anonymous := (p: &parser.Parser, code: &str) -> Option(refusal.Refusal) {
+    open := brackets.around(p)
+    open <= 0 or kind(p, open) != sign.OpenBlock => None
+    not kind(p, open - 1) is sign.Becomes | sign.Open | sign.Comma => None
+    Some((span, write)) := record(p, open) else => return None
+    said := say(p, code, p.tokens[open].span, "a record value is written `(name = value)`")
+    Some(said.try("use `( )`", span, write))
+}
+// `User { name: "a" }`.
+built := (p: &parser.Parser, code: &str) -> Option(refusal.Refusal) {
+    Some((span, write)) := record(p, p.i) else => return None
+    name := word(p, p.i - 1)
+    said := say(p, code, p.here(), "a record is built with `{name}(field = value)`")
+    Some(said.try("use `( )`", tree.Span(p.tokens[p.i - 1].span.to, span.to), write))
+}
+// The braces around `name: value` pairs of plain values, written as a record.
+record := (p: &parser.Parser, open: int) -> Option((tree.Span, str)) {
+    mut parts: List(str) = []
+    mut i := open + 1
+    while {
+        while kind(p, i) is sign.Line | sign.Comma { i += 1 }
+        if kind(p, i) == sign.CloseBlock { break }
+        if kind(p, i) != sign.Small or not kind(p, i + 1) is sign.Colon | sign.Equals {
+            return None
+        }
+        if not kind(p, i + 2) is sign.Number | sign.Float | sign.Str | sign.StrPart | sign.Small |
+                sign.Big | sign.Character {
+            return None
+        }
+        end := value_end(p, i + 2)
+        if end < 0 { return None }
+        value := tree.Span(p.tokens[i + 2].span.from, p.tokens[end].span.to)
+        parts.push!("{word(p, i)} = {p.tree.slice(value)}")
+        i = end + 1
+    }
+    parts.len() == 0 => None
+    Some((tree.Span(p.tokens[open].span.from, p.tokens[i].span.to), "({parts.join(", ")})"))
+}
+// `map[str]int{}` of Go.
+map := (p: &parser.Parser, code: &str) -> Option(refusal.Refusal) {
+    for i in [p.i - 1, p.i - 2, p.i - 3] {
+        if i >= 0
+                and word(p, i) == "map"
+                and kind(p, i + 1) == sign.OpenList
+                and kind(p, i - 1) != sign.Dot
+                and not habits.defines(p, p.tokens[i].value) {
+            what := "a map is `maps.Map.new()` of `std.maps`, with the type `maps.Map(K, V)`"
+            return Some(say(p, code, p.tokens[i].span, what))
+        }
+    }
+    None
+}
+// `(n: int) int { .. }`, as Go gives a type.
+ungiven := (p: &parser.Parser, code: &str) -> Option(refusal.Refusal) {
+    not word(p, p.i) is "int" | "str" | "bool" | "u8" | "u32" | "u64" | "f64" => None
+    kind(p, p.i + 1) != sign.OpenBlock => None
+    open := opened(p, p.i - 1)
+    open <= 0 or not kind(p, open - 1) is sign.Becomes | sign.Open | sign.Comma => None
+    from := p.tokens[p.i - 1].span.to
+    said := say(p, code, p.here(), "a function gives its type behind `->`")
+    Some(said.try("write `->`", tree.Span(from, from), " ->"))
+}

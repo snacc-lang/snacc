@@ -31,4 +31,6 @@ GitHub signs which commit and which workflow made each file:
 gh attestation verify FILE --repo snacc-lang/snacc
 ```
 
+This asks GitHub, for which `gh` has to be logged in. With the signature that is released beside the files it needs no login: add `--bundle snacc-VERSION.sigstore.json`.
+
 The bytes do not depend on the machine, so `./build` at the same tag gives the same compiler.

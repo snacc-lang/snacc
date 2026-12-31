@@ -8,6 +8,7 @@ Your format walks over the type with [reflection](../../language/reflection.md).
 | | |
 |---|---|
 | `Key(name)`, `Ignored`, `Omitted` | the attributes, as [JSON](json.md) describes them. A format gives them its own name: `pub Key := record.Key` |
+| `Text(what)` | on a type that is one text in every format, see below |
 | `record.name(f.attr(), f.name)` | the written name of a field, or of a variant when you pass `v` |
 | `tags: &record.Tags(T) = &@record.Tags.new()` | `tags.names` has the written names of all variants |
 | `shape: &record.Shape(T) = &@record.Shape.of(v.name)` | how one variant is written |
@@ -24,8 +25,43 @@ A `Shape` has two lists with one item per field: `names`, and `omits`, whether t
 | `skips` | unknown members are skipped instead of being an error |
 
 - **Ask at compile time and borrow the result**, as above. Without `@` it is computed again for each value, and without `&` its lists are copied.
+- In your format, `@(T.attr() is Some(record.Text(_)))` asks for the mark, `record.parse(&text)` reads such a type and `record.unread(@T.attr(), &text)` is what is wrong when that gives `None`.
 - Two fields or two variants with the same name are a compile error.
 - If `form` decides which code is needed, make it a constant, so the unused code stays out of the program: `form := @{ it: record.Shape(T) = record.Shape.of(v.name), it.form }`.
+
+### A type that is a text
+A type marked with `@record.Text("a UUID")` is written as the text that its `str` gives and read with its `parse`, in JSON, TOML and CSV. What stands in the mark is what a reader expects, for its message: ``expected a UUID, found `0190` ``. `uuid.Uuid`, `version.Version` and `ip.Network` have it.
+
+`parse` takes a `&str` and gives an `Option` of the type, or a `Result` with a `str` as its error. A type without the mark is written field by field, whatever methods it has.
+
+```test
+use std.encoding.hex
+use std.encoding.json
+use std.encoding.record
+use std.strings
+
+@record.Text("a colour such as #ff8800")
+Colour := (parts: List(u8)) {
+    parse := (text: &str) -> Option(Colour) {
+        parts := hex.parse(&text.strip_prefix("#")?)?
+        parts.len() != 3 => None
+        Some(Colour(parts))
+    }
+    str := (&self) -> str { "#{hex.print(&self.parts)}" }
+}
+
+test "in JSON" {
+    json.print(&[Colour([0xFF, 0x88, 0])]) == Ok("[\"#ff8800\"]")
+    got: Result(List(Colour), json.Error) = json.parse("[\"#ff8800\", \"red\"]")
+    got is Err(why)
+        and why.str() == "1:13: [1]: expected a colour such as #ff8800, found `red`"
+}
+test "in a format of your own" {
+    red: Option(Colour) = record.parse("red")
+    red == None
+    record.unread(Some(record.Text("a colour")), "red").str() == "expected a colour, found `red`"
+}
+```
 
 ## std.encoding.problem
 | | |

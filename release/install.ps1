@@ -37,4 +37,7 @@ try {
 } finally {
     Remove-Item -Recurse $work
 }
-if (($env:PATH -split ";") -notcontains $dir) { Write-Output "$dir is not in PATH" }
+if (($env:PATH -split ";") -notcontains $dir) {
+    Write-Output "$dir is not in PATH: run this line, and open a new terminal"
+    Write-Output "  [Environment]::SetEnvironmentVariable('PATH', '$dir;' + [Environment]::GetEnvironmentVariable('PATH', 'User'), 'User')"
+}

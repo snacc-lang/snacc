@@ -1,0 +1,226 @@
+pub(std)
+
+use std.fs
+use std.io
+use std.lists
+use std.maps
+use std.numbers
+use std.paths
+use std.strings
+use std.tasks.monitor
+
+// The files of a directory in memory, and what is open of them.
+
+// What one file holds, and its times.
+Content := (bytes: List(u8) = [], modified: int = 0, accessed: int = 0)
+// A file apart from its names, so that it stays with whoever has it open after it was renamed,
+// replaced or removed.
+pub Node := priv (held: Rc(monitor.Shared(Content))) {
+    // A file that holds these bytes.
+    pub new := (bytes: List(u8)) -> Node { Node(Rc(monitor.new(Content(bytes)))) }
+    // A copy of what is in it.
+    pub bytes := (&self) -> List(u8) { self.held.value().get().bytes.copy() }
+    // Puts these in place of what is in it.
+    pub fill := (&self, bytes: &List(u8)) {
+        self.held.value().change((held) { held.bytes = bytes.copy() })
+    }
+    // As `fs.Dir.stat` gives it, with the number that tells it apart.
+    pub stat := (&self, number: int) -> fs.Stat {
+        held := self.held.value().get()
+        described(held.bytes.len(), False, number, held.modified, held.accessed)
+    }
+}
+// What a `Stat` of a directory in memory says.
+pub described := (
+    size: int
+    is_dir: bool
+    number: int
+    modified: int = 0
+    accessed: int = 0
+) -> fs.Stat {
+    mode := { is_dir => fs.mode(7, 5, 5), fs.mode(6, 4, 4) }
+    fs.Stat(
+        size
+        modified
+        accessed
+        None
+        mode
+        { is_dir => .Dir, .File }
+        size
+        1
+        (disk = 0, file = number)
+    )
+}
+
+// The files by their path, and the directories.
+pub Tree := (files: maps.Map(str, Node), dirs: maps.Set(str)) {
+    // Whether anything is below this directory.
+    pub has_children := (&self, dir: &str) -> bool {
+        self.files.keys().any((one) { one.starts_with("{dir}/") }) or self.dirs.items().any((one) {
+            one.starts_with("{dir}/")
+        })
+    }
+    // The same with another name for a directory and all in it.
+    pub renamed := (&self, from: &str, to: &str) -> Tree {
+        place := (path: &str) -> str {
+            {
+                path == from => to.copy()
+                path.strip_prefix("{from}/") is Some(inner) => "{to}/{inner}"
+                path.copy()
+            }
+        }
+        mut out := Tree(maps.Map.new(), maps.Set.new())
+        for (path, node) in self.files.pairs() { out.files.set!(place(path), node.copy()) }
+        for one in self.dirs.items() { _ = out.dirs.push!(place(one)) }
+        out
+    }
+    // Why nothing can be made at this path: what stands above it is a file, or is not there.
+    pub missing := (&self, at: &str) -> io.Kind {
+        mut above := at.copy()
+        while above != "" {
+            if self.files.has(&above) { return io.NotDir }
+            above = paths.dir(&above)
+        }
+        io.NotFound
+    }
+    // Puts the bytes into the file at this path, which stays the file that it is.
+    pub set! := (&mut self, at: str, bytes: &List(u8)) {
+        self.files.get(&at) is {
+            Some(node) => node.fill(bytes)
+            None => self.files.set!(at, Node.new(bytes.copy()))
+        }
+    }
+    // As `fs.Dir.open`, at a path whose directory is there. `number` is what `stat` gives.
+    pub open! := (
+        &mut self
+        path: str
+        at: &str
+        how: &fs.Mode
+        number: int
+    ) -> Result(File, io.Error) {
+        // With a slash at the end nothing is made or written, whatever stands there.
+        path.ends_with("/") and not how is Read => Err(io.Error(path, io.IsDir))
+        if at == "" or self.dirs.has(at) {
+            how is New => return Err(io.Error(path, io.Exists))
+            not how is Read => return Err(io.Error(path, io.IsDir))
+            return Ok(File.new(None, how.copy(), path, number))
+        }
+        path.ends_with("/") and self.files.has(at) => Err(io.Error(path, io.NotDir))
+        node := self.files.get(at) is {
+            Some(it) => {
+                how is New => return Err(io.Error(path, io.Exists))
+                if how is Write { it.fill(&[]) }
+                it.copy()
+            }
+            None => {
+                how is Read => return Err(io.Error(path, io.NotFound))
+                made := Node.new([])
+                self.files.set!(at.copy(), made.copy())
+                made
+            }
+        }
+        Ok(File.new(Some(node), how.copy(), path, number))
+    }
+}
+
+// An open file in memory, with what `fs.File` has, so it is an `fs.Handle`. None of it is lost
+// with the program, so `sync` has nothing to do.
+pub File := priv (
+    // None for a directory.
+    node: Option(Node)
+    how: fs.Mode
+    location: str
+    number: int
+    offset: Rc(monitor.Shared(int))
+) {
+    new := (node: Option(Node), how: fs.Mode, location: str, number: int) -> File {
+        File(node, how, location, number, Rc(monitor.new(0)))
+    }
+    // The path as it was given to open it.
+    pub path := (&self) -> str { self.location }
+    // Up to `most` bytes from where it is, empty at the end.
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) {
+        mut out: List(u8) = []
+        _ = self.read_into(&mut out, most)?
+        Ok(out)
+    }
+    // Adds them to `out`, and gives how many came. A file that was opened to write is `Denied`.
+    pub read_into := (&self, out: &mut List(u8), most: int) -> Result(int, io.Error) {
+        Some(node) := &self.node else => return Err(self.fails(io.IsDir))
+        not self.how is Read => Err(self.fails(io.Denied))
+        from := self.offset.value().get()
+        held := node.held.value().get()
+        start := numbers.min(from, held.bytes.len())
+        // `step` panics for a length below 0, as with a file of the system.
+        count := numbers.min(
+            numbers.max(io.step(numbers.min(most, io.piece)), most)
+            held.bytes.len() - start
+        )
+        out.extend_slice!(&held.bytes, start, start + count)
+        self.offset.value().change((offset) { offset += count })
+        Ok(count)
+    }
+    // All of `bytes`, from where it is, or at the end after `Append`.
+    pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        Some(node) := self.writable() else => return Err(self.fails(io.Denied))
+        bytes.len() == 0 => Ok(())
+        from := self.offset.value().get()
+        appends := self.how is Append
+        end := node.held.value().change((held) {
+            at := { appends => held.bytes.len(), from }
+            while held.bytes.len() < at + bytes.len() { held.bytes.push!(0) }
+            for i in 0..bytes.len() { held.bytes[at + i] = bytes[i] }
+            at + bytes.len()
+        })
+        self.offset.value().change((offset) { offset = end })
+        Ok(())
+    }
+    // Sets the offset from the start of the file.
+    pub seek := (&self, to: int) -> Result((), io.Error) {
+        to < 0 => Err(self.fails(io.BadPath))
+        self.offset.value().change((offset) { offset = to })
+        Ok(())
+    }
+    // Cuts the file to so many bytes, or adds zeros up to there. The offset stays.
+    pub truncate := (&self, to: int) -> Result((), io.Error) {
+        Some(node) := self.writable() else => return Err(self.fails(io.Denied))
+        to < 0 => Err(self.fails(io.BadPath))
+        node.held.value().change((held) {
+            if to < held.bytes.len() {
+                held.bytes.truncate!(to)
+            } else {
+                while held.bytes.len() < to { held.bytes.push!(0) }
+            }
+        })
+        Ok(())
+    }
+    // Always done.
+    pub sync := (&self) -> Result((), io.Error) { Ok(()) }
+    // Size in bytes.
+    pub len := (&self) -> Result(int, io.Error) { Ok(self.stat()?.size) }
+    // Of the open file, even when its path names another by now.
+    pub stat := (&self) -> Result(fs.Stat, io.Error) {
+        Ok(self.node is {
+            Some(node) => node.stat(self.number)
+            None => described(0, True, self.number)
+        })
+    }
+    // As `fs.File.set_times`. What nobody set is 0.
+    pub set_times := (
+        &self
+        modified: Option(int) = None
+        accessed: Option(int) = None
+    ) -> Result((), io.Error) {
+        Some(node) := &self.node else => return Err(self.fails(io.IsDir))
+        node.held.value().change((held) {
+            held.modified = modified.or(held.modified)
+            held.accessed = accessed.or(held.accessed)
+        })
+        Ok(())
+    }
+    writable := (&self) -> Option(Node) {
+        self.how is Read => None
+        self.node.copy()
+    }
+    fails := (&self, kind: io.Kind) -> io.Error { io.Error(self.location.copy(), kind) }
+}

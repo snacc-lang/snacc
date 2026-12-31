@@ -1,0 +1,112 @@
+use commands
+use resp
+use std.fs
+use std.io
+use std.strings
+use std.testing
+use store
+
+// The append-only log: each change as the request that makes it, in the order in which they
+// happened. A process that is killed loses nothing, since each one is handed to the system before
+// its reply leaves; `Always` also keeps it when the machine stops.
+
+pub Sync := Always | Everysec | Never
+
+pub Log := (file: fs.File, sync: Sync)
+Log {
+    pub append := (&self, records: &List(u8)) -> Result((), io.Error) {
+        self.file.write(records)?
+        if self.sync is Always { self.file.sync()? }
+        Ok(())
+    }
+}
+
+// Applies what a log holds to `data`, and gives how many bytes its whole requests take: what a
+// kill cut off at the end is not counted. No key ends while this runs, since the log says when one
+// did.
+pub replay(R: io.Reader) := (file: &R, data: &mut store.Store) -> Result(int, resp.Broken) {
+    mut from := io.lines(file)
+    mut taken := 0
+    mut written: List(u8) = []
+    while {
+        args := resp.read(&mut from) is {
+            Ok(Some(args)) => args
+            Ok(None) => break
+            // A request that was cut in the middle of its bytes.
+            Err(Lost(error)) and error.kind == io.Closed => break
+            Err(broken) => {
+                // Or in the middle of a line, which only the last one can be.
+                if from.next!() is None { break }
+                return Err(broken)
+            }
+        }
+        written.truncate!(0)
+        resp.request(&mut written, &args)
+        taken += written.len()
+        _ = commands.run(data, &args, int.min())
+    }
+    Ok(taken)
+}
+
+// The requests that make what is there now, one for each key.
+pub records := (all: &store.Store, now: int) -> List(u8) {
+    mut out: List(u8) = []
+    for (key, entry) in all.entries.pairs() {
+        if entry.is_over(now) { continue }
+        args := entry.value is {
+            Text(text) => ["SET", key.copy(), text]
+            Sequence(items) => {
+                mut args := ["RPUSH", key.copy()]
+                for i in 0..items.len() {
+                    if items.get(i) is Some(item) { args.push!(item) }
+                }
+                args
+            }
+            Record(fields) => {
+                mut args := ["HSET", key.copy()]
+                for (field, value) in fields.pairs() {
+                    args.push!(field.copy())
+                    args.push!(value.copy())
+                }
+                args
+            }
+            Unique(items) => {
+                mut args := ["SADD", key.copy()]
+                for item in items.items() { args.push!(item.copy()) }
+                args
+            }
+        }
+        resp.request(&mut out, &args)
+        if entry.ends is Some(at) { resp.request(&mut out, &["PEXPIREAT", key.copy(), at.str()]) }
+    }
+    out
+}
+
+test "a log is applied up to what a kill cut off" {
+    mut written: List(u8) = []
+    resp.request(&mut written, &["SET", "a", "1"])
+    resp.request(&mut written, &["SET", "b", "2", "PXAT", "5"])
+    resp.request(&mut written, &["INCR", "b"])
+    whole := written.len()
+    resp.request(&mut written, &["SET", "c", "3"])
+    for cut in whole..written.len() {
+        mut all := store.Store.new()
+        replay(&testing.input(str.from_slice(&written, 0, cut)), &mut all)? == whole
+        // `b` had not ended when it was counted up.
+        all.len() == 2
+            and all.get("b", 4) is Some(entry)
+            and entry.value is Text(text)
+            and text == "3"
+    }
+    again := records(&filled(), 0)
+    mut all := store.Store.new()
+    replay(&testing.input(str.from(&again)), &mut all)? == again.len()
+    records(&all, 0) == again
+}
+filled := () -> store.Store {
+    mut all := store.Store.new()
+    for line in ["SET a 1", "RPUSH l x y", "HSET h f 1", "SADD s m", "PEXPIREAT a 900"] {
+        _ = commands.run(&mut all, &line.words(), 0)
+    }
+    all
+}

@@ -31,7 +31,7 @@ main := (sys: System) {
 A call costs up to 30 microseconds, so tiny amounts of work are faster in a plain loop.
 
 ## Many slow things at once
-`sys.tasks.over` runs so many at a time and hands each result to the loop as soon as it is there. Leaving the loop stops the rest.
+`sys.tasks.over` runs a given number at a time and hands each result to the loop as soon as it is there. Leaving the loop stops the rest.
 
 ```
 use std.tasks
@@ -40,7 +40,7 @@ use std.time
 main := (sys: System) {
     for done in sys.tasks.over(&[30, 10, 20], 3, (ms) {
         _ = sys.clock.sleep(ms * time.millisecond * 5)
-        ms * 1
+        ms
     }) {
         sys.stdout.print("{done}")
     }

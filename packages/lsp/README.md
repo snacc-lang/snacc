@@ -25,9 +25,11 @@ main := (sys: System) -> Result {
                         lsp.ServerCapabilities(hover = True)
                     ))?
                     "textDocument/hover" => {
-                        asked: lsp.PositionParams = request.read()?
-                        text := lsp.Markup(lsp.markup.plain, "line {asked.position.row()}")
-                        editor.answer(id, &lsp.Hover(text))?
+                        got: Option(lsp.PositionParams) = editor.params(&request)?
+                        if got is Some(asked) {
+                            text := lsp.Markup(lsp.markup.plain, "line {asked.position.row()}")
+                            editor.answer(id, &lsp.Hover(text))?
+                        }
                     }
                     "shutdown" => editor.answer(id, &json.Null)?
                     _ => editor.refuse(id, lsp.code.method, "unknown method")?
@@ -53,12 +55,16 @@ main := (sys: System) -> Result {
 
 A message is a `Request` (a notification is one without an `id`), a `Response` or a `Broken`. A `Response` has `result()` and `error()`. A header without an end, a message larger than `most` and broken JSON all come as `Broken`, and the connection goes on.
 
-`request.params` are JSON that nobody has read yet. `request.read()` gives them as the type you expect, so a method this package doesn't know is just your own record. `message.cancels()` is the id that `$/cancelRequest` takes back.
+`request.params` are JSON that nobody has read yet. `editor.params(&request)` gives them as the type you expect, or refuses the request and gives `None`. `request.read()` does the same without refusing. A method this package doesn't know is just your own record. `message.cancels()` is the id that `$/cancelRequest` takes back.
 
 ## The rest
 
 - The records are named as in the specification, without the long tails: `InitializeParams`, `DidOpenParams`, `Diagnostic`, `CompletionItem`, `CodeAction`, `DocumentSymbol`. Numbers have names: `lsp.severity.warning`, `lsp.completion.function`, `lsp.symbol.record`.
 - `lsp.Lines` turns offsets into positions and back, and applies changes to a text. `lsp.Encoding` counts in UTF-8, UTF-16 or UTF-32, and `lsp.agreed(&offered)` picks one.
+- From `initialize`, `asked.encoding()` is what to count in and `asked.renaming()` what to put into `ServerCapabilities.rename`.
+- `asked.applied(text, &encoding)` of a `DidChangeParams` is the text after the changes, and `lines.range(from, to, &encoding)` turns two offsets into a `Range`.
 - `lsp.path(uri)` and `lsp.uri(path)` are for `file:` URIs.
+
+[examples/large/ini](../../examples/large/ini) is a whole server with errors, hover, completion and rename, and a test that plays the editor.
 
 `snacc doc lsp` shows every name, and `snacc test` runs the tests. It uses nothing but `std`, and no `raw`.

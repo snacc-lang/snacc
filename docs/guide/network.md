@@ -84,4 +84,4 @@ test "routes" {
 }
 ```
 
-A TCP server gives each connection a task, with `for done in sys.tasks.from(listener, 64, (stream) { .. }) { done? }`, as [chat.sn](../../examples/small/chat.sn) does. For plain TCP, UDP and Unix sockets see [system](../library/network/net.md) and [sockets](../library/network/sockets.md), for many streams over one connection [QUIC](../library/network/quic.md).
+A TCP server gives each connection a task, with `for done in sys.tasks.from(listener, 64, (stream) { .. }) { done? }`, as [chat.sn](../../examples/small/chat.sn) does. For plain TCP, UDP and Unix sockets see [net](../library/network/net.md) and [sockets](../library/network/sockets.md), for many streams over one connection [QUIC](../library/network/quic.md).

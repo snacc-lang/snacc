@@ -17,7 +17,7 @@ settings := (dir: &fs.Reader) -> Result(str, io.Error) {
 
 A function that takes a `&fs.Reader` or a `&fs.Writer` also accepts the files of `std.testing`. `Reader` has `read`, `read_into`, `reader`, `stat`, `list`, `has`, `canonicalize`, `dir` and `child`. `Writer` has `write`, `write_atomic`, `copy`, `make_dir`, `rename`, `remove` and `remove_all`.
 
-`open`, and so a `File`, is on a `Dir` only, and `testing.dir` has none. `make_dirs` reads and writes, so a function that passes its own directory to it is `(D: fs.Reader + fs.Writer)`.
+A function that opens files takes `(F: fs.Handle, D: fs.Opener(F))`: a `Dir` with its `File`, or a directory [for tests](../testing.md#files-that-are-opened) with its own. Through the interface all of `open(path, how, mode)` is given. `make_dirs` reads and writes, so a function that passes its own directory to it is `(D: fs.Reader + fs.Writer)`.
 
 ## Paths stay inside
 
@@ -46,7 +46,7 @@ The functions below are on a `Dir`. Those that can fail return a `Result` with a
 - `read` gives `io.NotFile` for a pipe or a device, which may never end. Use `open` and read it piece by piece.
 - Reuse one list with `read_into` to read many files without new memory.
 - `canonicalize` needs the whole path to exist. A link that leads out is `io.Outside`.
-- An `Entry` has `name`, `kind` (`File`, `Dir`, `Symlink`, or `Other` for a pipe, socket or device) and `is_dir`, which is also true for a link to a directory.
+- An `Entry` has `name`, `kind` (`File`, `Dir`, `Symlink`, or `Other` for a pipe, socket or device) and `is_dir`, which is also true for a link to a directory below the `Dir`.
 - `how` is `Read`, `Write`, `Append` or `New`. `New` gives `io.Exists` when anything is there, a link too.
 - `mode` applies to a file that gets created: what the owner, the group and all others can do, 4 to read, 2 to write and 1 to run.
 
@@ -62,7 +62,7 @@ The functions below are on a `Dir`. Those that can fail return a `Result` with a
 | `remove(path)` | removes a file or an empty directory |
 | `remove_all(path)` | removes it with everything below |
 | `make_dir(path)` | creates a directory in one that exists |
-| `fs.make_dirs(&dir, path)` | creates a directory and all missing parents. An existing one is fine |
+| `fs.make_dirs(&dir, path)` | creates a directory and all missing parents. An existing one is fine, and so is `""`, which `paths.dir` gives for a name |
 
 - `write_atomic` keeps the mode of an existing file, and a new one gets what `write` would give it. It replaces a symlink itself.
 - `remove_all` removes a link and keeps what it points to. A path that ends in `.` or `..` is `io.BadPath`.
@@ -76,8 +76,8 @@ The functions below are on a `Dir`. Those that can fail return a `Result` with a
 
 A `Stat` has:
 
-- `size`, `mode`, `is_dir`, `is_file`
-- `modified`, `accessed`, `created`, in nanoseconds since 1970. `created` is an `Option`, since not every disk keeps it, and many do not record `accessed` exactly
+- `size`, `mode`, and `kind`, as that of an `Entry`
+- `modified`, `accessed`, `created`, in nanoseconds since 1970. [`set_times`](#files) sets the first two. `created` is an `Option`, since not every disk keeps it, and many do not record `accessed` exactly
 - `allocated`, the bytes it takes on disk
 - `links`, how many names it has
 - `id`, a pair of `disk` and `file` that is the same for two names of one file
@@ -107,7 +107,7 @@ An entry for which `skip(&entry)` returns true is left out, with everything belo
 
 ## Files
 
-A `File` has:
+A `File` is closed when it is dropped, and has:
 
 | Function | Does |
 |---|---|
@@ -120,8 +120,7 @@ A `File` has:
 | `len()`, `stat()`, `path()` | what the file is |
 | `set_mode(mode)` | changes the mode |
 | `set_executable()` | lets anyone who can read it run it |
-
-It is closed when it is dropped.
+| `set_times(modified, accessed)` | sets those that are given, in nanoseconds since 1970. Windows keeps 100 ns |
 
 **Windows has no modes.** A file is read-only there without the 2 for the owner, and nothing else of a mode counts. Links need developer mode or an administrator, else they are `io.Denied`. A name below a `Dir` keeps a dot or space at its end, which a path loses. A directory does not replace an empty one by `rename`.
 

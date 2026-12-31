@@ -33,7 +33,7 @@ A `big.Decimal` is an integer plus a number of digits after the point, so `0.1 +
 
 | Function | Gives |
 |---|---|
-| `Decimal.new(units, scale = 0)` | `new(1999, 2)` is `19.99`; `Decimal.of(&int, scale)` for a `big.Int`, `Decimal.zero()` |
+| `Decimal.new(units, scale = 0)` | `new(1999, 2)` is `19.99`; `Decimal.from(&int, scale)` for a `big.Int`, `Decimal.zero()` |
 | `Decimal.parse(&text, most = 10_000)` | `Option(big.Decimal)` of `-12.50` or `2.5e-3`. An exponent beyond `most` is `None` |
 | `+ - *` | exact: a sum has as many places as the longer operand, a product as many as both together |
 | `div(&by, places, rounding = HalfEven)` | `Option`, `None` for a zero divisor. A quotient may not be exact, so you choose the places |
@@ -47,7 +47,7 @@ A `big.Rat` is a fraction in lowest terms with a positive denominator.
 
 | Function | Gives |
 |---|---|
-| `Rat.new(num, den = 1)`, `Rat.of(&num, &den)` | `Option(big.Rat)`, `None` for a zero `den`; `Rat.zero()` |
+| `Rat.new(num, den = 1)`, `Rat.from(&num, &den)` | `Option(big.Rat)`, `None` for a zero `den`; `Rat.zero()` |
 | `Rat.parse(&text)` | `Option(big.Rat)` of `-3/4`, `3` or `0.125` |
 | `+ - * /`, `neg()`, `sign()` | exact; a zero divisor panics |
 | `num()`, `den()`, `str` | the parts; `3/4`, or `3` when whole |
@@ -80,7 +80,7 @@ test "fractions" {
     "{half / third}" == "3/2" and third < half and third.neg().sign() == -1
     "{(half / third).num()}" == "3" and "{half.den()}" == "2" and half.float() == 0.5
     third.decimal(3) == big.Decimal.new(333, 3) and big.Rat.zero().sign() == 0
-    big.Rat.of(&big.Int.new(4), &big.Int.new(8)) == Some(half)
+    big.Rat.from(&big.Int.new(4), &big.Int.new(8)) == Some(half)
 }
 test "decimals" {
     price := big.Decimal.parse("19.99").expect("a decimal")
@@ -90,6 +90,6 @@ test "decimals" {
     share := total.div(&big.Decimal.new(7), 4).expect("not by zero")
     "{share}" == "8.5671" and share.float() > 8.5 and share.sign() == 1 and not share.is_zero()
     (share - share).is_zero() and "{share.neg().abs()}" == "8.5671"
-    "{big.Decimal.of(&big.Int.new(150), 2).trimmed()}" == "1.5" and big.Decimal.zero() < price
+    "{big.Decimal.from(&big.Int.new(150), 2).trimmed()}" == "1.5" and big.Decimal.zero() < price
 }
 ```

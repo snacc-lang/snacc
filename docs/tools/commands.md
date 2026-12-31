@@ -28,7 +28,7 @@ snacc format .     # format the source files
 
 - **`run` and `bench`**: what follows the path goes to the program, without the first `--`.
 - **`check`, `test` and `format`** take several paths. For `check` and `test` each is a program of its own, so `snacc check examples/*.sn` looks at a directory of small programs without a `main.sn`.
-- **`check`**: `--list` shows all checks, `--only` picks some, `--fix` applies unambiguous suggestions, `--strict` fails on notes too, `--errors` only reports what is refused (faster), `--target` checks for another system.
+- **`check`**: `--list` shows all checks (of a program that is refused too, then without the rules of its package), `--only` picks some, `--fix` applies unambiguous suggestions, `--strict` fails on notes too, `--errors` only reports what is refused (faster), `--target` checks for another system.
 - **`test`**: `--only NAME` and `--skip NAME` filter, `--shard 1/4` runs a part, `--accept` writes [expected texts](testing.md#expected-texts-in-files), `--list` runs none, `--timeout TIME` limits each test, `--repeat TIMES` finds flaky ones, `--coverage` shows [what ran](testing.md#coverage), `--lcov FILE` writes that for tools, `--fuzz TIME` searches for [values that fail](fuzzing.md), `--slowest COUNT` shows where time goes, `--junit FILE` writes a report for CI.
 - **`build`**: `--out FILE`, `--target TARGET`, `--level LEVEL`, `--tests` for the test program, `--debug` adds the lines, names and frames that `gdb`, `lldb` and `perf` read.
 - **`eval`**: the usual modules of `std` are available, `--use MODULE` adds one, and `sys` is the system.
@@ -38,7 +38,9 @@ snacc format .     # format the source files
 
 `--guard` on `run`, `build` and `test` checks every use of an address by [`raw`](../language/raw.md#--guard), and says where the memory was allocated and freed.
 
-`-w` or `--watch` on `run`, `build`, `check` and `test` does the command again when a file of the package changes. For `run` put it before the path: `snacc run --watch .`. A change of a file that is no source counts only once the command has finished, since the program may have written it; `run` and `test` then begin again when the program holds that file with `use`. A mistake is said first and nothing is built. `run` ends the old program and all that it started before the new one begins. `test` runs every test each time, since one can reach the outside through C or `raw`, and those that failed last first.
+`-w` or `--watch` on `run`, `build`, `check` and `test` does the command again when a file of the package changes. For `run` put it before the path: `snacc run --watch .`. A change of a file that is no source counts only once the command has finished, since the program may have written it; `run` and `test` then begin again when the program holds that file with `use`. A mistake is said first and nothing is built. `run` ends the old program and all that it started before the new one begins. `test` runs every test each time, since one can reach the outside through C or `raw`, and those that failed last first. A line says when it waits, with the time that the round took.
+
+At a terminal, `build`, `run`, `test` and `bench` name the stage that works until it is done. Piped output and `-q` have no such line.
 
 Programs use the `core` and `std` built into `snacc`. To change the library, write a copy with `snacc util library` and use it with `--library DIR`.
 
@@ -125,7 +127,7 @@ A look into the compiler. `--set inline=0` turns inlining off, here and for `bui
 |---|---|
 | `snacc debug why PATH` | inlining and register allocation |
 | `snacc debug assembly PATH` | machine code beside its source. `--function NAME` for one. Needs `objdump` |
-| `snacc debug time PATH` | time of each compiler stage. With `--json`, `beside` says how many functions were written on several cores, and how many of them twice |
+| `snacc debug time PATH` | time of each compiler stage, for what `build` does. With `--json`, `beside` says how many functions were written on several cores, and how many of them twice |
 | `snacc debug constants PATH` | how each constant was computed: by a program, or by the slower evaluator and why |
 | `snacc debug passes PATH` | size and time of each pass |
 | `snacc debug tokens PATH`, `snacc debug tree PATH` | tokens, syntax tree |
@@ -138,7 +140,7 @@ To debug your own program with `gdb` or `lldb`, see [debugging](debugging.md).
 | Command | |
 |---|---|
 | `snacc util bindings HEADER LIBRARY` | print declarations of a C header for [`std.c`](bindings.md) |
-| `snacc util completion SHELL` | generate shell completions |
+| `snacc util completion SHELL` | generate shell completions, which also know the tests and functions of your program |
 | `snacc util info` | version, system, CPU and paths, for a bug report |
 | `snacc util library DIR` | write `core` and `std` without tests to a directory, for `--library DIR` |
 | `snacc lsp` | start the language server for an [editor](editors.md) |

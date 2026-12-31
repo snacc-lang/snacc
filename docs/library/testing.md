@@ -6,13 +6,37 @@ A test has no `System`. This module gives you in-memory stand-ins for files, str
 
 | Function | Fits |
 |---|---|
-| `dir([("a/b.txt", "hello")])` | `fs.Reader` and `fs.Writer` |
+| `dir([("a/b.txt", "hello")])` | `fs.Reader`, `fs.Writer` and `fs.Opener(testing.File)` |
 | `input("text", chunk = int.max(), error = None)` | `io.Reader`, which returns at most `chunk` bytes per read, and fails at the end with the `io.Kind` in `error` |
 | `output(most = int.max())` with `str()` | `io.Writer`, which is `io.Full` after so many bytes |
 | `clock(now)`, which stands still until somebody sleeps | `time.Clock` |
 | `env([("PORT", "80")])` | `process.Env` |
 | `tasks(seed)`, with `tasks` and `clock` | `tasks.Tasks` and `time.Clock`: a [schedule](concurrency/tasks.md#in-a-test) |
 | `entropy(seed)` | `random.Source` |
+
+## Files that are opened
+
+`dir.open` gives a `testing.File`, which is an `fs.Handle` as an `fs.File` is, so a log or a database can be tested without a disk. It stays with its file through `rename` and `remove`. `sync` has nothing to do, and nothing is lost that was not synced.
+
+```test
+use std.fs
+use std.io
+use std.testing
+
+// Adds a line to a log, and it is on the disk when this returns.
+log(F: fs.Handle, D: fs.Opener(F)) := (dir: &D, line: str) -> Result((), io.Error) {
+    file := dir.open("log", fs.Append, fs.mode(6, 4, 4))?
+    file.write(&"{line}\n".bytes())?
+    file.sync()
+}
+
+test "a log grows" {
+    dir := testing.dir([])
+    log(&dir, "one")?
+    log(&dir, "two")?
+    fs.read_str(&dir, "log")? == "one\ntwo\n"
+}
+```
 
 ## Values by chance
 
@@ -60,7 +84,7 @@ test "files and variables" {
     dir.write_atomic("a/b.txt", &"c".bytes())?
     dir.dir("a")?.read("b.txt")? == "c".bytes() and dir.child("a")?.has("b.txt")
     dir.rename("a/b.txt", "a/c.txt")?
-    dir.stat("a/c.txt")?.is_file and dir.lstat("a")?.is_dir
+    dir.stat("a/c.txt")?.kind is File and dir.lstat("a")?.kind is Dir
     dir.remove("a/c.txt")?
     dir.copy("greeting.txt", "a/d.txt")?
     dir.reader("a/d.txt")?.read(2)? == "he".bytes()

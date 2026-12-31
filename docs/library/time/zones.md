@@ -8,7 +8,7 @@ use std.date.zones
 
 meeting := (sys: System) -> Result {
     db := zones.open(&sys.fs, &sys.env)?
-    zurich := zones.load(&db, "Europe/Zurich")?
+    zurich := zones.read(&db, "Europe/Zurich")?
     sys.stdout.print("{zurich.at(sys.clock.now())}")
     zurich.resolve(&date.Date(2027, 3, 28, 2, 30)) is {
         Some(zones.One(at)) => sys.stdout.print("{at}")
@@ -25,7 +25,7 @@ meeting := (sys: System) -> Result {
 | Function | Gives |
 |---|---|
 | `zones.open(&sys.fs, &sys.env)` | the zone directory: `TZDIR`, or `/usr/share/zoneinfo`. `io.Unsupported` on Windows without `TZDIR` |
-| `zones.load(&dir, name)` | `Result(Zone, io.Error)` from any `fs.Reader` with TZif files. `io.Corrupt` for a file that isn't one |
+| `zones.read(&dir, name)` | `Result(Zone, io.Error)` from any `fs.Reader` with TZif files. `io.Corrupt` for a file that isn't one |
 | `zones.tzif(name, &bytes)` | `Option(Zone)` from the bytes of a TZif file |
 | `zones.system(&sys.fs, &sys.env)` | the system's zone: from `TZ` (a name, a path or a rule), else `/etc/localtime`. It never falls back to UTC |
 | `zones.system_name(&sys.fs, &sys.env)` | `Result(str, io.Error)`, only its name |
@@ -50,7 +50,7 @@ meeting := (sys: System) -> Result {
 
 No zone rules are built in, since they change several times a year. Your program is as correct as the files it reads. Files that count leap seconds, such as those under `right/`, are `io.Corrupt`.
 
-**Windows has no zone files**, so your program has to bring them: a directory for `load` or `TZDIR`, or the bytes for `tzif`. `system` works with `TZDIR` or a rule in `TZ`. `system_name` asks the ICU of Windows for the IANA name, from Windows 10 1903 on, and is `io.Unsupported` on older versions and where there is no ICU, as in Wine.
+**Windows has no zone files**, so your program has to bring them: a directory for `read` or `TZDIR`, or the bytes for `tzif`. `system` works with `TZDIR` or a rule in `TZ`. `system_name` asks the ICU of Windows for the IANA name, from Windows 10 1903 on, and is `io.Unsupported` on older versions and where there is no ICU, as in Wine.
 
 ## Example
 
@@ -80,7 +80,7 @@ test "a moment in a zone, and back" {
     bytes := file("CET-1CEST,M3.5.0,M10.5.0/3")
     disk := testing.dir([("zones/Europe/Zurich", str.from(&bytes))])
     db := zones.open(&disk, &testing.env([("TZDIR", "zones")]))?
-    zurich := zones.load(&db, "Europe/Zurich")?
+    zurich := zones.read(&db, "Europe/Zurich")?
     zurich.name() == "Europe/Zurich"
 
     noon := zurich.at(date.Date(2026, 7, 1, 10).unix().or(0))

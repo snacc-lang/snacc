@@ -19,7 +19,8 @@ ask := (sys: &System) -> Result(bool, io.Error) {
 | `terminal.open(&input, &output, screen = False)` | `Result(Terminal, io.Error)`. With `screen` it takes the whole screen, and what was there comes back at the end |
 | `key!(timeout = None)` | `Result(Option(Press), io.Error)`, the next key, or `None` after that many nanoseconds |
 | `terminal.move_to(column, row)` | `str` to print, to move there. Both count from 0 |
-| `terminal.clear`, `terminal.hide_cursor`, `terminal.show_cursor` | `str` to print, to empty the screen, hide or show the cursor |
+| `terminal.clear`, `terminal.clear_line`, `terminal.hide_cursor`, `terminal.show_cursor` | `str` to print, to empty the screen or the line, hide or show the cursor |
+| `terminal.keep(&input, &output)` | `Option(Kept)`, how the terminal is now, which dropping it puts back. `None` without a terminal |
 
 - `open` is `io.Unsupported` when one of the streams is no terminal, and `io.Busy` when it is already open.
 - `key!` is `io.Closed` when nobody can type anymore.
@@ -36,13 +37,14 @@ A `Press` has `key`, `ctrl`, `alt` and `shift`. `shift` is only reported for key
 
 ## Restoring the terminal
 
-While it is open, typed text is not shown, and Ctrl-C is a key like any other. The terminal is restored when the `Terminal` is dropped, and also when the program ends by a panic, `exit`, or a signal it does not [catch](../system/process.md). **Only `kill -9` leaves it as it is**: type `reset` then.
+While it is open, typed text is not shown, and Ctrl-C is a key like any other. The terminal is restored when the `Terminal` is dropped, and also when the program ends by a panic, `exit`, or a signal it does not [catch](../system/process.md). **Only `kill -9` leaves it as it is**: type `reset` then. Who starts a program that may be killed holds on to the terminal with `keep`, as `snacc run --watch` does.
 
 ## Example
 
 ```test
 use std.io
 use std.numbers
+use std.process
 use std.terminal
 use std.time
 
@@ -62,7 +64,13 @@ play := (sys: &System) -> Result((), io.Error) {
         }
     }
 }
+// Gives the terminal back as it was, even after a program that could not.
+edit := (sys: &System, editor: &process.Program) -> Result(int, io.Error) {
+    _kept := terminal.keep(&sys.stdin, &sys.stdout)
+    editor.run(&[])
+}
 test "where to go on" {
+    terminal.clear_line == "\r\x1B[K"
     terminal.move_to(4, 0) == "\x1B[1;5H"
     terminal.Press(terminal.Up, shift = True).key == terminal.Up
 }

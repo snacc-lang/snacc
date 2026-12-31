@@ -25,7 +25,7 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 
 | Function | Returns |
 |---|---|
-| `Socket.new(udp, shared = ..)` | `Result(Socket, io.Error)` over a `sys.net.udp` socket, for any number of outgoing and incoming connections |
+| `Socket.new(udp, shared = .., resets = None)` | `Result(Socket, io.Error)` over a `sys.net.udp` socket, for any number of outgoing and incoming connections. A server that restarts passes the same `keys.Key(32)` as `resets`, so that old clients hear at once that their connections are gone. No other server behind its address may have the key |
 | `Client(&roots, &random, &clock, protocols, ..)` | a client that connects to servers `roots` vouch for |
 | `client.connect(&socket, addr, name)` | a `Connection` after the handshake. The certificate has to be for `name`. `sys.net.resolve` gives the address |
 | `Server(&identity, &random, &clock, protocols, ..)` | a server that shows this certificate, see [`tls`](tls.md) |
@@ -84,7 +84,7 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 | `Closed`, `Reset`, `Stopped` | with the codes of the program |
 | `Over` | the stream is over |
 
-- Before a client has proven its address, a server sends it at most three times what came from there.
+- Before a client has proven its address, a server sends it at most three times what came from there. One that answers a `Retry` with a wrong or old token is told so (`INVALID_TOKEN`).
 - There is no data in the first datagram (0-RTT), which others could replay, and a connection cannot move to another address.
 
 ## Example

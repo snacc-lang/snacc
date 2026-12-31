@@ -28,7 +28,7 @@ use std.secret.Secret
 use std.strings
 use std.testing
 
-password := (text: &str) -> Secret(List(u8)) { Secret.of(text.bytes()) }
+password := (text: &str) -> Secret(List(u8)) { Secret.from(text.bytes()) }
 // Far too cheap, so that the test is fast. Leave it out in a program.
 cost := argon2.Cost(memory = 64, passes = 1, lanes = 1)
 

@@ -47,6 +47,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 | `remove!` | takes out and gives what was there: an `Option` by key, a `bool` where there is only the key, the item by place | `delete!`, `erase!`, `discard!` |
 | `has` | whether it is in there | `contains`, `includes`, `exists` |
 | `read` and `write` | bytes from something outside, and back | `save` |
+| `from` | makes one out of something, called on the type. What a function computes of bytes is `of`, `crc32.of` | |
 | `load` and `store` | the lanes of a `Simd` from a list, and back | |
 | `parse` and `print` | from a string to a value, and back | `decode`, `deserialize`, `encode`, `serialize` |
 | `str` | shows it to people | `string`, `text`, `format` |

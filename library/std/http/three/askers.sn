@@ -32,17 +32,25 @@ pub Asker := (conn: Rc(quic.Connection), state: tasks.Shared(State)) {
         is_quiet := self.state.change((it) { now - replace(&mut it.used, now) > quiet })
         // While somebody asks all the time, whoever waits for an answer sees the end too.
         is_quiet and not conn.is_open() => False
-        code := self.state.change((it) -> Result((), Option(int)) {
-            while conn.fresh().map_err((_) { None })? is Some(stream) {
+        self.hear() is Ok(None)
+    }
+    // Reads what the server says of the connection, also after its end, and gives the first request
+    // that it does not look at.
+    hear := (&self) -> Result(Option(int), Option(int)) {
+        conn := self.conn.value()
+        out := self.state.change((it) -> Result(Option(int), Option(int)) {
+            while conn.fresh() is Ok(Some(stream)) {
                 // A server begins none both ways, 6.1.
                 if stream.is_both() { return Err(Some(three.creation)) }
                 it.about.push!(stream)
             }
-            _ = it.about.hear!()?
-            { it.about.peer.away is Some(_) => Err(None), Ok(()) }
+            heard := it.about.hear!()
+            heard is Err(Some(why)) => Err(Some(why))
+            it.about.peer.away is Some(first) => Ok(Some(first))
+            heard.map((_) { None })
         })
-        if code is Err(Some(why)) { conn.close(why, "") }
-        code is Ok(_)
+        if out is Err(Some(why)) { conn.close(why, "") }
+        out
     }
     // Asks. None: the server did not look at it, and it can be sent again.
     pub ask := (
@@ -52,12 +60,32 @@ pub Asker := (conn: Rc(quic.Connection), state: tasks.Shared(State)) {
         is_head: bool
         waits: &proxy.Timeouts
     ) -> Result(Option((one.Response, streams.Body)), messages.Error) {
-        until := (wait: int) -> int { integers.saturating_add(os.clock(True), wait) }
-        found := self.conn.value().open_by(True, Some(until(waits.head)))
+        until := integers.saturating_add(os.clock(True), waits.head)
+        found := self.conn.value().open_by(True, Some(until))
         found is Err(quic.Io(why)) and why.kind == io.TimedOut => Err(messages.Io(why))
         // It ended before anything went out.
         Ok(raw_stream) := found else => return Ok(None)
         stream := Rc(raw_stream)
+        out := self.send(stream.copy(), all, body, is_head, waits) is {
+            Err(why)
+                and is_lost(&why)
+                and self.hear() is Ok(Some(first))
+                and stream.value().number() >= first => None
+            Err(why) => return Err(why)
+            Ok(out) => out
+        }
+        // What was read of it is gone.
+        out is None and body is messages.Stream(_, _) => Err(messages.Cut)
+        Ok(out)
+    }
+    send := (
+        &self
+        stream: Rc(quic.Stream)
+        all: &List((str, str))
+        body: &messages.Body
+        is_head: bool
+        waits: &proxy.Timeouts
+    ) -> Result(Option((one.Response, streams.Body)), messages.Error) {
         road := streams.Road.new(stream.copy(), waits.body)
         is_bare := body.len() == Some(0)
         road.say(all, is_bare, not is_bare and body is messages.Bytes(_)).map_err(messages.Io)?
@@ -66,10 +94,13 @@ pub Asker := (conn: Rc(quic.Connection), state: tasks.Shared(State)) {
             // A server can answer before it has read all, and wants no more then.
             _ = road.pour(body, &mut sent).map_err(messages.Io)?
         }
-        out := streams.heard(&self.conn, stream, is_head, most, until(waits.head), waits.body)?
-        out is None and body is messages.Stream(_, _) => Err(messages.Cut)
-        Ok(out)
+        until := integers.saturating_add(os.clock(True), waits.head)
+        streams.heard(&self.conn, stream, is_head, most, until, waits.body)
     }
+}
+// Whether the connection ended, and not the time of whoever asks.
+pub is_lost := (why: &messages.Error) -> bool {
+    why is messages.Cut or (why is messages.Io(error) and error.kind is io.Closed | io.Corrupt)
 }
 // How much the fields of an answer can count.
 most := 65_536

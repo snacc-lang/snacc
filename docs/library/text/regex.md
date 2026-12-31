@@ -17,7 +17,7 @@ while the program is built, and a wrong one is a compile error that points into 
 
 `regex.parse(pattern)` is for a user's pattern. It returns a `Result` whose `Error` has the fault,
 byte, line and column. It never panics, and refuses patterns that are too large: over 200 nested
-groups, 1000 groups, a repeat count of 100000, or 500000 states.
+groups, 1000 groups with the whole match as one, a repeat count over 100_000, or 500_000 states.
 
 ## Searching
 

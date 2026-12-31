@@ -55,6 +55,7 @@ page := (sys: &System) -> Result(str) {
 
 - It asks over TCP until a server says `alt-svc`, and then over HTTP/3 for as long as that holds. If no connection comes about, it goes back to TCP.
 - With `always` it asks every `https` server over HTTP/3, and fails where there is none.
+- When a server hangs up and says that it did not look at a request, the client sends it again, also a `POST`. A body that comes from a stream cannot be sent twice.
 - An `alt-svc` that names another host is ignored.
 - Requests to `http` URLs and through a [proxy](site.md#a-client-that-stays) go over TCP.
 - A socket at `0.0.0.0` reaches IPv4 addresses only, one at `::` reaches both.

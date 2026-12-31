@@ -6,7 +6,7 @@ Put a password, token or key in a `Secret(T)` to keep it out of logs, messages a
 use std.secret.Secret
 use std.strings
 
-token := Secret.of("4f1c-9a20".bytes())
+token := Secret.from("4f1c-9a20".bytes())
 shown := "{token}"
 ```
 
@@ -14,7 +14,7 @@ shown := "{token}"
 
 | Function | Does |
 |---|---|
-| `Secret.of(value)` | takes the value |
+| `Secret.from(value)` | takes the value |
 | `secret.reveal()` | lends the value. **It is the only way out**, so one search finds every use |
 | `one == other` | compares integers, `bool`, and lists and arrays of those in constant time. Only the length shows |
 
@@ -35,7 +35,7 @@ You can compute with secret integers:
 | `a +% b`, `a -% b`, `a *% b` | another `Secret`. They wrap around, since a panic would reveal something |
 | `a.and(&b)`, `a.or(&b)`, `a.xor(&b)`, `a.not()` | the same, bit by bit |
 | `a.shl(n)`, `a.shr(n)` | the same, `n` places further. `n` is no secret |
-| `a.equals(&b)`, `a.less(&b)` | a [`Choice`](constant.md), which no `if` takes either |
+| `a.equal(&b)`, `a.less(&b)` | a [`Choice`](constant.md), which no `if` takes either |
 | `a.chosen(&when, &b)` | `a` when it holds, else `b`, without a branch |
 
 ## Example
@@ -44,7 +44,7 @@ You can compute with secret integers:
 use std.secret.Secret
 use std.strings
 
-token := (text: &str) -> Secret(List(u8)) { Secret.of(text.bytes()) }
+token := (text: &str) -> Secret(List(u8)) { Secret.from(text.bytes()) }
 
 test "a token that nothing shows" {
     given := token("4f1c-9a20")
@@ -57,12 +57,12 @@ test "in a record" {
     "{Login("ada", token("hunter2"))}" == "Login(user = \"ada\", given = Secret)"
 }
 test "numbers without a branch" {
-    (a, b) := (Secret.of(u32(7)), Secret.of(u32(12)))
+    (a, b) := (Secret.from(u32(7)), Secret.from(u32(12)))
     (a +% b).xor(&a).reveal() == 20
     (a -% b).reveal() == 0xFFFF_FFFB
     (a *% b).and(&b).or(&a).reveal() == 7
     a.not().shr(28).shl(1).reveal() == 30
-    a.less(&b).reveal() and not a.equals(&b).reveal()
+    a.less(&b).reveal() and not a.equal(&b).reveal()
     a.chosen(&a.less(&b), &b).reveal() == 7
 }
 ```

@@ -1,0 +1,168 @@
+use commands.expiry
+use commands.outcome
+use commands.pattern
+use commands.records
+use commands.sequences
+use commands.sets
+use commands.texts
+use resp
+use std.lists
+use std.strings
+use store
+
+// What each command does to the data. A command that changes something says what the log has to
+// get, which can differ from what came: a time from now on becomes a moment.
+
+pub wrong_arity := (name: &str) -> resp.Reply {
+    outcome.Wrong.Arity.reply(name)
+}
+
+pub run := (all: &mut store.Store, args: &List(str), now: int) -> outcome.Done {
+    name := args[0].upper()
+    answered(all, &name, args, now) is {
+        Ok(done) => done
+        Err(wrong) => outcome.Done(wrong.reply(&name), None)
+    }
+}
+answered := (
+    all: &mut store.Store
+    name: &str
+    args: &List(str)
+    now: int
+) -> Result(outcome.Done, outcome.Wrong) {
+    count := args.len()
+    name is {
+        "PING" => {
+            count > 2 => Err(outcome.Arity)
+            count == 2 => outcome.read(resp.Bulk(args[1].copy()))
+            outcome.read(resp.Simple("PONG"))
+        }
+        "ECHO" => { count != 2 => Err(outcome.Arity), outcome.read(resp.Bulk(args[1].copy())) }
+        "DBSIZE" => outcome.read(resp.Num(all.len()))
+        "FLUSHALL" | "FLUSHDB" => { all.clear!(), outcome.wrote(resp.ok(), args) }
+        "KEYS" => { count != 2 => Err(outcome.Arity), keys(all, &args[1], now) }
+        "GET" | "SET" | "SETNX" | "SETEX" | "PSETEX" | "GETDEL" | "STRLEN" | "APPEND" => {
+            texts.answered(all, name, args, now)
+        }
+        "MGET" => {
+            count < 2 => Err(outcome.Arity)
+            mut out: List(resp.Reply) = []
+            for key in &args.skip(1) {
+                out.push!({
+                    all.get(key, now) is Some(entry) and entry.value is Text(text) => {
+                        resp.Bulk(text)
+                    }
+                    resp.Null
+                })
+            }
+            outcome.read(resp.Items(out))
+        }
+        "MSET" => {
+            count < 3 or (count % 2) != 1 => Err(outcome.Arity)
+            for i in 0..count / 2 {
+                all.put!(args[i * 2 + 1].copy(), store.Text(args[i * 2 + 2].copy()))
+            }
+            outcome.wrote(resp.ok(), args)
+        }
+        "INCR" => { count != 2 => Err(outcome.Arity), step(all, &args[1], 1, args, now) }
+        "DECR" => { count != 2 => Err(outcome.Arity), step(all, &args[1], -1, args, now) }
+        "INCRBY" => {
+            count != 3 => Err(outcome.Arity)
+            step(all, &args[1], outcome.number(&args[2])?, args, now)
+        }
+        "DEL" | "UNLINK" => {
+            count < 2 => Err(outcome.Arity)
+            mut gone := 0
+            for key in &args.skip(1) { if all.remove!(key, now) { gone += 1 } }
+            gone == 0 => outcome.read(resp.Num(0))
+            outcome.wrote(resp.Num(gone), args)
+        }
+        "EXISTS" => {
+            count < 2 => Err(outcome.Arity)
+            mut there := 0
+            for key in &args.skip(1) { if all.get(key, now) is Some(_) { there += 1 } }
+            outcome.read(resp.Num(there))
+        }
+        "TYPE" => {
+            count != 2 => Err(outcome.Arity)
+            outcome.read(resp.Simple(kind(all, &args[1], now)))
+        }
+        "EXPIRE" | "PEXPIRE" | "EXPIREAT" | "PEXPIREAT" | "TTL" | "PTTL" | "PERSIST" => {
+            expiry.answered(all, name, args, now)
+        }
+        "LPUSH" | "RPUSH" | "LPOP" | "RPOP" | "LLEN" | "LRANGE" =>
+            sequences.answered(all, name, args, now)
+        "HSET" | "HGET" | "HDEL" | "HLEN" | "HGETALL" => records.answered(all, name, args, now)
+        "SADD" | "SREM" | "SCARD" | "SISMEMBER" | "SMEMBERS" => sets.answered(all, name, args, now)
+        _ => Err(outcome.Unknown(args[0].copy()))
+    }
+}
+kind := (all: &store.Store, key: &str, now: int) -> str {
+    Some(entry) := all.get(key, now) else => "none"
+    entry.value is {
+        Text(_) => "string"
+        Sequence(_) => "list"
+        Record(_) => "hash"
+        Unique(_) => "set"
+    }
+}
+keys := (all: &store.Store, wanted: &str, now: int) -> Result(outcome.Done, outcome.Wrong) {
+    mut out: List(resp.Reply) = []
+    for key in all.entries.keys() {
+        if pattern.matches(wanted, key) and all.get(key, now) is Some(_) {
+            out.push!(resp.Bulk(key.copy()))
+        }
+    }
+    outcome.read(resp.Items(out))
+}
+step := (
+    all: &mut store.Store
+    key: &str
+    by: int
+    args: &List(str)
+    now: int
+) -> Result(outcome.Done, outcome.Wrong) {
+    all.touch!(key, now)
+    mut ends: Option(int) = None
+    mut before := 0
+    if all.get(key, now) is Some(entry) {
+        Text(text) := &entry.value else => return Err(outcome.WrongKind)
+        before = outcome.number(text)?
+        ends = entry.ends.copy()
+    }
+    (by > 0 and before > int.max() - by) or (by < 0 and before < int.min() - by) =>
+        Err(outcome.Overflow)
+    next := before + by
+    all.put!(key.copy(), store.Text(next.str()), ends)
+    outcome.wrote(resp.Num(next), args)
+}
+
+test "strings, numbers and what has another kind" {
+    mut all := store.Store.new()
+    say := (to: &mut store.Store, line: str) -> resp.Reply { run(to, &line.words(), 1000).reply }
+    say(&mut all, "set a 1") == resp.ok()
+    say(&mut all, "incr a") == resp.Num(2)
+    say(&mut all, "get a") == resp.Bulk("2")
+    say(&mut all, "rpush l x y") == resp.Num(2)
+    say(&mut all, "lpush l w") == resp.Num(3)
+    say(&mut all, "lrange l 0 -1") == resp.words(&["w", "x", "y"])
+    say(&mut all, "get l") is Fault(why) and why.starts_with("WRONGTYPE")
+    say(&mut all, "set l v nx") == resp.Null
+    say(&mut all, "setnx l v") == resp.Num(0)
+    say(&mut all, "set l v") == resp.ok() and say(&mut all, "type l") == resp.Simple("string")
+    say(&mut all, "hset h f 1 g 2") == resp.Num(2)
+    say(&mut all, "hdel h f g") == resp.Num(2) and say(&mut all, "exists h") == resp.Num(0)
+    say(&mut all, "sadd s a a b") == resp.Num(2) and say(&mut all, "scard s") == resp.Num(2)
+    say(&mut all, "incr s") is Fault(_)
+    say(&mut all, "nothing") == resp.Fault("ERR unknown command 'nothing'")
+}
+test "a time from now on is recorded as a moment" {
+    mut all := store.Store.new()
+    done := run(&mut all, &["SET", "a", "1", "EX", "2"], 1000)
+    done.record == Some(["SET", "a", "1", "PXAT", "3000"])
+    run(&mut all, &["TTL", "a"], 1000).reply == resp.Num(2)
+    run(&mut all, &["GET", "a"], 3000).reply == resp.Null
+    // Who asks finds it gone, and says so, for the log.
+    all.over == ["a"] and all.len() == 0
+    run(&mut all, &["INCR", "a"], 3000).reply == resp.Num(1)
+}

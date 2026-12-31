@@ -1,12 +1,14 @@
 use bytes
 use errors.Error
+use pe.reloc
 use pe.table
 use program
 use std.lists
 use std.numbers
 
-// The file of a program for Windows, as Microsoft writes it down in "PE Format". It cannot be
-// moved, runs on a console, and wants Windows 8.
+// The file of a program for Windows, as Microsoft writes it down in "PE Format". It runs on a
+// console and wants Windows 8. On x86-64 it cannot be moved. Windows for ARM64 takes no such file,
+// so there it can be, and a last section says which words move with it.
 
 dos := 64
 optional := 240
@@ -19,9 +21,10 @@ grain := 64 * 1024
 // How far an address of an image is from its begin at most.
 reach := 0x7FFF_FFFF
 
-// The bytes in front of the first segment.
-pub head := (segments: int) -> int {
-    numbers.round_up(optional_at + optional + segments * row, unit)
+// The bytes in front of the first segment, with room for the row of what moves.
+pub head := (cpu: program.Cpu, segments: int) -> int {
+    rows := { cpu is { X86 => segments, Arm => segments + 1 } }
+    numbers.round_up(optional_at + optional + rows * row, unit)
 }
 raw := (one: &program.Segment) -> int { numbers.round_up(one.stored, unit) }
 is_room := (one: &program.Segment) -> bool { one.stored == 0 }
@@ -31,7 +34,7 @@ pub write := (of: program.Program) -> Result(List(u8), Error) {
     mut whole := of
     all := &whole.segments
     page := all.map((one) { one.align }).fold(0, (a, b) { numbers.max(a, b) })
-    headers := head(all.len())
+    headers := head(whole.cpu, all.len())
     // The headers stand in memory too, in front of the first section.
     front := numbers.round_up(headers, page)
     base := all[0].address - front
@@ -51,21 +54,32 @@ pub write := (of: program.Program) -> Result(List(u8), Error) {
     }
     code := (one: &program.Segment) -> bool { one.rights == program.Execute }
     Some(first) := all.find(code) else => return Err(Address(whole.start))
+    moved := reloc.table(&whole.moves, base)
+    // Behind the last segment, in memory and in the file.
+    filled := numbers.round_up(moved.len(), unit)
+    size := end - base + numbers.round_up(moved.len(), page)
+    size > reach => Err(Address(end))
+    bytes.align(&mut whole.bytes, unit)
+    listed := whole.bytes.len()
+    whole.bytes.extend!(&moved)
+    bytes.align(&mut whole.bytes, unit)
+    arm := whole.cpu == program.Arm
 
     mut out: List(u8) = []
     bytes.words(&mut out, 2, [0x5A4D])
     bytes.zeros(&mut out, dos - 4 - out.len())
     bytes.words(&mut out, 4, [dos])
-    // PE, x86-64. The flags: cannot be moved, can be run, can use all addresses.
+    // PE. The flags: can be run, can use all addresses, and on x86-64 cannot be moved.
     bytes.words(&mut out, 4, [0x4550])
-    bytes.words(&mut out, 2, [0x8664, all.len()])
+    sections := all.len() + { moved.len() > 0 => 1, 0 }
+    bytes.words(&mut out, 2, [{ arm => 0xAA64, 0x8664 }, sections])
     bytes.words(&mut out, 4, [0, 0, 0])
-    bytes.words(&mut out, 2, [optional, 0x23])
+    bytes.words(&mut out, 2, [optional, { arm => 0x22, 0x23 }])
     // PE32+.
     bytes.words(&mut out, 4, [
         0x20B
         sum(code, raw)
-        sum((one) { not code(one) }, raw)
+        sum((one) { not code(one) }, raw) + filled
         sum(is_room, (one) { one.size })
         whole.start - base
         all[first].address - base
@@ -73,12 +87,13 @@ pub write := (of: program.Program) -> Result(List(u8), Error) {
     bytes.words(&mut out, 8, [base])
     bytes.words(&mut out, 4, [page, unit])
     bytes.words(&mut out, 2, [6, 2, 0, 0, 6, 2])
-    bytes.words(&mut out, 4, [0, end - base, headers, 0])
-    // A console, and no data that runs.
-    bytes.words(&mut out, 2, [3, 0x8100])
+    bytes.words(&mut out, 4, [0, size, headers, 0])
+    // A console, and no data that runs. A file that can be moved says so, anywhere in 64 bits.
+    bytes.words(&mut out, 2, [3, { arm => 0x8160, 0x8100 }])
     bytes.words(&mut out, 8, [whole.stack, 0x1_0000, 0x10_0000, 0x1000])
     bytes.words(&mut out, 4, [0, 16])
-    // Of the sixteen directories two are used: the table of the libraries, and their words.
+    // Of the sixteen directories three are used: the table of the libraries, their words, and what
+    // moves.
     directories := out.len()
     bytes.zeros(&mut out, 16 * 8)
     if asked is Some(it) {
@@ -88,6 +103,11 @@ pub write := (of: program.Program) -> Result(List(u8), Error) {
         mut other: List(u8) = []
         bytes.words(&mut other, 4, [it.words - base, it.table - it.words])
         bytes.put(&mut out, directories + 12 * 8, &other)
+    }
+    if moved.len() > 0 {
+        mut one: List(u8) = []
+        bytes.words(&mut one, 4, [end - base, moved.len()])
+        bytes.put(&mut out, directories + 5 * 8, &one)
     }
     for one in all {
         (name, flags) := titled(one)
@@ -103,8 +123,11 @@ pub write := (of: program.Program) -> Result(List(u8), Error) {
             flags
         ])
     }
+    if moved.len() > 0 {
+        bytes.padded(&mut out, ".reloc", 8)
+        bytes.words(&mut out, 4, [moved.len(), end - base, filled, listed, 0, 0, 0, 0x4200_0040])
+    }
     bytes.put(&mut whole.bytes, 0, &out)
-    bytes.align(&mut whole.bytes, unit)
     Ok(replace(&mut whole.bytes, []))
 }
 // What a section is called, and what is in it and may be done there.

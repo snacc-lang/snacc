@@ -1,4 +1,4 @@
-# Cookbook
+# Guide
 
 Common tasks, each as short as it goes. New to snacc? Read [start](../start.md) and the [tour](../tour.md) first. Every example is run or checked by the test suite.
 

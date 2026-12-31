@@ -11,7 +11,7 @@ main := () { _ = f(&Point(1)) }
 ```
 
 ## `type.interface.shape`
-The language calls `str` and `<` of a type by itself, so they look as [core](../../../../docs/library/core.md) says.
+The language calls `str` and `<` of a type by itself, so each has one shape: `(&self) -> str` and `(&self, &Self) -> bool`.
 
 ```
 Dot := (x: int) { str := (&self) -> int { self.x } }

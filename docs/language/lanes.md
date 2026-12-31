@@ -33,7 +33,7 @@ dot := (a: &List(f32), b: &List(f32)) -> f32 {
 | `a +% b`, `a -% b`, `a *% b` | integers, which wrap around. No lane panics, so there is no plain `+` |
 | `a.mul_halves(b)` | 64-bit integers. The lower halves of both, taken as unsigned and multiplied in full |
 | `a.saturating_add(b)`, `a.saturating_sub(b)` | integers, which stop at the ends of the type |
-| `a.and(b)`, `a.or(b)`, `a.xor(b)`, `a.not()`, `a.shl(n)`, `a.shr(n)` | the bits of integers. Zeros come in |
+| `a.and(b)`, `a.or(b)`, `a.xor(b)`, `a.not()`, `a.shl(n)`, `a.shr(n)` | the bits of integers. Zeros come in. `n` below 0, or the width of a lane or more, panics |
 | `a.min(b)`, `a.max(b)` | of each two lanes. Where one is a NaN, or both are a zero, the result is what `b` has |
 | `a.sum()`, `a.product()`, `a.reduce_min()`, `a.reduce_max()` | one number. With a NaN among them, the minimum and maximum depend on where it is. `sum` adds the first half of the lanes to the second, then the halves of that, until one is left |
 
@@ -56,7 +56,7 @@ dim := (pixels: Simd(u8, 16), by: u8) -> Simd(u8, 16) { pixels.shr(1).saturating
 | `m.any()`, `m.all()`, `m.count()`, `m.first()`, `m.last()` | how many lanes hold, and the first and the last that does, as an `Option(int)` |
 | `m.and(other)`, `m.or(other)`, `m.xor(other)`, `m.not()` | another mask |
 | `m.array()`, `Mask.from(all)` | an `Array(bool, n)`, and back |
-| `m.bits()` | a `u64` with a bit for each lane, the lowest for the first. For 64 lanes at most |
+| `m.bits()` | a `u64` with a bit for each lane, the lowest for the first. Panics with more than 64 lanes |
 
 ## Rearranging lanes
 | Written | Does |

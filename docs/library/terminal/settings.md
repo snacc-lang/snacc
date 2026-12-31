@@ -2,7 +2,7 @@
 
 Fill options of [std.cli](cli.md) from a TOML file, for those that neither the command line nor the environment gives.
 
-`settings.load(&sys, path)` reads the file, and `cli.args` takes the result:
+`settings.read(&sys, path)` reads the file, and `cli.args` takes the result:
 
 ```
 use std.cli
@@ -12,7 +12,7 @@ Config := (port: int = 8080)
 
 main := (sys: System) {
     // One that is not there gives nothing.
-    config: Config = cli.args(&sys, settings = settings.load(&sys, "app.toml"))
+    config: Config = cli.args(&sys, settings = settings.read(&sys, "app.toml"))
     sys.stdout.print("{config.port}")
 }
 ```
@@ -50,12 +50,12 @@ use std.strings
 
 Server := (@cli.Env("PORT") port: u16 = 8080, host: str = "localhost", @cli.Delimiter(",") tag: List(str), verbose: bool)
 
-// `parse` says where in the text something is wrong, and `load` puts the file in front.
+// `parse` says where in the text something is wrong, and `read` puts the file in front.
 filled := (name: str, text: str) -> Result(List(cli.Setting), str) {
     settings.parse(text.copy(), name).map_err((why) { "{name}:{why}" })
 }
 
-// In a program: `config: Server = cli.args(&sys, settings = settings.load(&sys, "server.toml"))`.
+// In a program: `config: Server = cli.args(&sys, settings = settings.read(&sys, "server.toml"))`.
 test "settings from a file" {
     text := "host = \"0.0.0.0\"\nport = 1\ntag = [\"a\", \"b,c\"]\nverbose = true\n"
     load := (words: List(str), port: Option(str), file: str) -> Result(Server, str) {

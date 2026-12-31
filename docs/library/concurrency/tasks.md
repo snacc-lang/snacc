@@ -66,7 +66,7 @@ A value that only one task at a time can change. Tasks capture a `&` of it, as o
 | `when_with(item, (held) { yes }, (held, item) { .. }, timeout = None)` | the same, moving `item` in. After an error it is gone |
 | `get()` | a copy |
 
-The task that makes a change checks the conditions of the waiting `when` calls, and wakes only the tasks that can go on.
+The task that makes a change checks the conditions of the waiting `when` calls. It wakes those that have waited the longest of the ones that can go on: a few, and more with each that does go on. So a change that lets one go on does not wake all who wait.
 
 ```parts
 use std.io
@@ -79,7 +79,7 @@ leave := (room: &tasks.Shared(int)) { room.change((inside) { inside -= 1 }) }
 - Neither the value nor a function's result may hold a reference.
 - A task waiting for its turn can't be stopped, so keep `change` short.
 - Tasks that each hold one value and wait for the other's panic, with the call stacks of all of them. So does changing a value inside its own change.
-- Inside a change, starting a loop over tasks, ending one, or calling `when` on another value panics, since other tasks may need what you hold.
+- Inside a change, starting a loop over tasks, ending one, or waiting in `when` on another value panics, since other tasks may need what you hold. What gives `timeout = Some(0)` does not wait.
 - Nothing detects a `when` whose condition never becomes true.
 
 ## tasks.Semaphore

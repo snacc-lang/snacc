@@ -46,7 +46,7 @@ main.sn:4:5: not covered: Seeds(_) [match.arm.missing]
 A few things we like about it:
 
 - **It's one file.** Compiler, library, formatter, tests, docs and editor support are all in there.
-- **Your programs are small and stand alone.** Hello world is about 20 KB and needs nothing installed.
+- **Your programs are small and stand alone.** Hello world is about 21 kB and needs nothing installed.
 - **Memory takes care of itself**, without a garbage collector.
 - **You can see what a function touches.** Files, the network and the clock come in through `sys`, so one that doesn't get it can't reach them.
 - **It's written in snacc**, and builds itself in about a second.

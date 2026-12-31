@@ -30,7 +30,7 @@ $ ./answer; echo $?
 
 ## A program
 
-`Program.new(cpu, system)` is an empty one, for `object.X86` or `object.Arm`, and `object.Linux`, `object.Windows` or `object.Macos`. All are 64-bit, and Windows is x86-64 only.
+`Program.new(cpu, system)` is an empty one, for `object.X86` or `object.Arm`, and `object.Linux`, `object.Windows` or `object.Macos`. All are 64-bit.
 
 | | |
 |---|---|
@@ -47,7 +47,7 @@ And these fields can be set:
 | `loader` | the program that brings the libraries on Linux, such as `/lib64/ld-linux-x86-64.so.2` |
 | `local` | zeros that each thread has for itself, on Linux |
 | `debug` | a `Debug` with the names of functions and sections like `.debug_line`, on Linux |
-| `moves` | where words stand that are addresses, on macOS for ARM, which puts a program where it wants |
+| `moves` | where words stand that are addresses, on ARM for macOS and Windows, which put a program where they want |
 | `name` | what the signature calls the program, on macOS for ARM |
 
 ## Functions of libraries
@@ -92,6 +92,8 @@ pub file := (bytes: List(u8), start: int) -> Result(List(u8), object.Error) {
 - Windows wants its sections without gaps, and macOS wants every segment on a page, in the file too.
 
 What cannot work is an `object.Error` and never a panic: segments that overlap, a start outside the code, a name with a zero byte. `error.str()` says which address is wrong.
+
+On Windows for ARM a program is moved like on macOS, so its code finds its data by its own place (`adr`, `adrp`), and every address that stands in data is in `moves`. Windows takes 95 segments at most.
 
 `object` writes programs. It does not read them, and makes no object files or shared libraries. On macOS for ARM they get the signature that the system asks for, without an identity in it.
 

@@ -1,0 +1,158 @@
+use bench
+use client
+use log
+use pubsub
+use resp
+use server
+use std.cli
+use std.fs
+use std.io
+use std.process
+use std.strings
+use std.tasks
+use std.time
+use store
+
+// `kv`, a key-value server that speaks the protocol of Redis, with its client.
+
+@cli.Name("kv")
+@cli.Help("A key-value server that speaks the protocol of Redis.")
+Command :=
+    @cli.Help("serve requests") Serve(
+        @cli.Short('p') port: u16 = 6379
+        @cli.Value("ADDRESS") bind: str = "127.0.0.1"
+        @cli.Value("FILE") @cli.Help("keep the data in this append-only log")
+        aof: Option(str)
+        @cli.Value("WHEN") @cli.Help("when the log goes to the disk")
+        fsync: log.Sync = log.Everysec
+        @cli.Help("how many connections can be open") clients: int = 1000
+    ) |
+    @cli.Help("send one request") Send(
+        @cli.Short('p') port: u16 = 6379
+        host: str = "127.0.0.1"
+        @cli.Rest words: List(str)
+    ) |
+    @cli.Help("measure a server") Bench(
+        @cli.Short('p') port: u16 = 6379
+        host: str = "127.0.0.1"
+        @cli.Short('c') clients: int = 50
+        @cli.Short('n') requests: int = 100_000
+        @cli.Short('P') pipeline: int = 1
+        @cli.Short('d') size: int = 3
+        @cli.Short('r') keys: int = 10_000
+    )
+
+main := (sys: System) -> Result {
+    command: Command = cli.args(&sys)
+    command is {
+        Serve(port, bind, aof, fsync, clients) => serve(&sys, port, bind, aof, fsync, clients)
+        Send(port, host, words) => send(&sys, host, port, words)
+        Bench(port, host, clients, requests, pipeline, size, keys) => {
+            load := bench.Load(host, port, clients, requests, pipeline, size, keys)
+            for name in ["ping", "set", "get", "incr"] {
+                sys.stdout.print(bench.run(&sys.tasks, &sys.net, &sys.clock, &load, &name)?)
+            }
+            Ok(())
+        }
+    }
+}
+
+send := (sys: &System, host: &str, port: int, words: &List(str)) -> Result {
+    words.len() == 0 => Err("say what to send")
+    link := client.open(&sys.net, host, port)?
+    mut out: List(u8) = []
+    resp.request(&mut out, words)
+    link.send(&out)?
+    mut from := io.lines(&link.stream)
+    while {
+        sys.stdout.print(client.shown(&resp.answer(&mut from)?))
+        // A subscriber goes on until it is stopped.
+        words[0].upper() != "SUBSCRIBE" => break
+    }
+    Ok(())
+}
+
+Part := Serves | Sweeps | Ends
+
+serve := (
+    sys: &System
+    port: int
+    bind: &str
+    aof: &Option(str)
+    fsync: log.Sync
+    clients: int
+) -> Result {
+    mut state := server.State(store.Store.new(), pubsub.Hub.new(), None)
+    // A second handle of the log, for who sends it to the disk.
+    mut disk: Option(fs.File) = None
+    if aof is Some(path) {
+        now := server.now(&sys.clock)
+        state.log = Some(opened(&sys.fs, path, fsync, &mut state.data, now)?)
+        disk = Some(sys.fs.open(path, fs.Append)?)
+        sys.stderr.print("{state.data.len()} keys from {path}")
+    }
+    door := sys.net.listen(port, bind)?
+    caught := sys.signals.catch(&[process.Interrupt, process.Terminate])?
+    shared := sys.tasks.shared(state)
+    sys.stdout.print("listening on {bind}:{door.port()?}")
+    for part in sys.tasks.over(&[Serves, Sweeps, Ends], 3, (part) {
+        part is {
+            Serves => server.run(&sys.tasks, &shared, &door, &sys.clock, clients)
+            Sweeps => upkeep(sys, &shared, fsync, &disk)
+            Ends => _ = caught.wait()
+        }
+        part.copy()
+    }) {
+        // Leaving the loop stops the other parts and every connection.
+        if part is Ends { break }
+    }
+    shared.change((held) -> Result {
+        held.commit!()?
+        if held.log is Some(it) { it.file.sync()? }
+        Ok(())
+    })
+}
+
+// Removes what is over and, for `Everysec`, sends the log to the disk, ten times a second and once.
+upkeep := (
+    sys: &System
+    shared: &tasks.Shared(server.State)
+    fsync: log.Sync
+    disk: &Option(fs.File)
+) {
+    mut ticks := 0
+    while sys.clock.sleep(100 * time.millisecond) is Ok(_) {
+        ticks += 1
+        flush := fsync is Everysec and ticks % 10 == 0
+        shared.change((state) {
+            _ = state.data.sweep!(server.now(&sys.clock), 200)
+            state.record!(&None)
+            _ = state.commit!()
+        })
+        // Outside of the lock: the disk can take its time, and nobody has to wait for it.
+        if flush and disk is Some(file) { _ = file.sync() }
+    }
+}
+
+// Reads the log into `data`, cuts off what a kill left unfinished, and opens it to add to. One
+// that is mostly history is written anew with what is there alone.
+opened := (
+    dir: &fs.Dir
+    path: &str
+    fsync: log.Sync
+    data: &mut store.Store
+    now: int
+) -> Result(log.Log) {
+    if dir.has(path) {
+        size := log.replay(&dir.open(path)?, data)?
+        needed := log.records(data, now)
+        if size > 2 * needed.len() + 1024 * 1024 {
+            dir.write_atomic(path, &needed)?
+        } else if size < dir.stat(path)?.size {
+            file := dir.open(path, fs.Append)?
+            file.truncate(size)?
+            file.sync()?
+        }
+    }
+    Ok(log.Log(dir.open(path, fs.Append)?, fsync))
+}

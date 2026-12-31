@@ -49,7 +49,7 @@ test "greets whoever the file names" {
 Every line of a test that is a `bool` has to be `True`, and a failed one shows the values: [tests](../tools/testing.md).
 
 ## Call a C library
-C can do whatever the process can, so it is only allowed in a package that the program has marked `raw = True`, in a file that begins with `pub(..)`. A program that calls C is loaded by the system like any other, the rest of snacc stays static.
+C can do whatever the process can, so it is only allowed in a package that the program has marked `raw = True`, in a file whose first line, such as `pub(package)`, says who may use it. A program that calls C is loaded by the system like any other, the rest of snacc stays static.
 
 ```sh
 app/package.sn          use std.package

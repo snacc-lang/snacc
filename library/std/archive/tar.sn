@@ -40,9 +40,12 @@ pub read := (src: &List(u8)) -> Result(List(archive.Entry), archive.Error) {
         if zeros(src, at) { break }
         if not sums(src, at) { return Err(archive.Corrupt("a header with a wrong checksum")) }
         flag := src[at + 156]
-        size := extra.size.or(numeric_field(src, at + 124, 12)?)
+        size := size_of(src, at, &extra)?
         at += block
-        if size < 0 or size > src.len() - at { return Err(archive.Truncated) }
+        // The padding has to be there too, as it has for `Reader`.
+        if size < 0 or size > src.len() - at or numbers.round_up(size, block) > src.len() - at {
+            return Err(archive.Truncated)
+        }
         data := at
         at += numbers.round_up(size, block)
         if is_extra(flag) {
@@ -58,11 +61,20 @@ pub read := (src: &List(u8)) -> Result(List(archive.Entry), archive.Error) {
     Ok(out)
 }
 
+// The bytes behind the header at `head`. What records say of a size is about the member that
+// follows them, not about other records in between.
+size_of := (src: &List(u8), head: int, extra: &Extra) -> Result(int, archive.Error) {
+    own := numeric_field(src, head + 124, 12)?
+    src[head + 156] is 'x' | 'g' | 'L' | 'K' => Ok(own)
+    Ok(extra.size.or(own))
+}
 // What the header at `head` says, without the bytes.
 described := (src: &List(u8), head: int, extra: &Extra) -> Result(archive.Entry, archive.Error) {
     flag := src[head + 156]
     mut name := extra.name.or(full_name(src, head))
     kind := {
+        // Before ustar a directory was a file whose name ends in a slash.
+        flag == 0 and name.ends_with("/") => archive.Dir
         flag == '0' or flag == 0 or flag == '7' => archive.File
         flag == '5' => archive.Dir
         flag == '2' => archive.Symlink
@@ -77,7 +89,8 @@ described := (src: &List(u8), head: int, extra: &Extra) -> Result(archive.Entry,
         []
         kind
         extra.target.or(field(src, head + 157, 100))
-        Some(numeric_field(src, head + 100, 8)?)
+        // Only the bits of a mode: some writers have the kind of the file above them.
+        Some(bits.and(numeric_field(src, head + 100, 8)?, 0xFFF))
         numbers.clamp(modified, -most, most) * time.second
     ))
 }
@@ -111,7 +124,7 @@ Reader(R: io.Reader) {
                 return Err(archive.Corrupt("a header with a wrong checksum"))
             }
             flag := head[156]
-            size := extra.size.or(numeric_field(&head, 124, 12)?)
+            size := size_of(&head, 0, &extra)?
             if size < 0 or size > int.max() - block { return Err(archive.Truncated) }
             over := (block - size % block) % block
             if is_extra(flag) {
@@ -341,12 +354,15 @@ records := (src: &List(u8), extra: &mut Extra) -> Result((), archive.Error) {
         mut space := at
         while space < src.len() and src[space] != ' ' { space += 1 }
         Some(len) := int.parse(&str.from(&src.slice(at, space))) else => return broken()
-        end := at + len
-        if len <= 0 or end > src.len() or end <= space + 1 or src[end - 1] != '\n' {
+        // The length is compared and not added first: it can be any number.
+        if len <= space + 1 - at or len > src.len() - at or src[at + len - 1] != '\n' {
             return broken()
         }
+        end := at + len
         Some((key, value)) := str.from(&src.slice(space + 1, end - 1)).cut("=") else =>
             return broken()
+        // What follows would be a map of the holes and the data between them, not the file.
+        if key.starts_with("GNU.sparse.") { return Err(archive.Unsupported("a sparse file")) }
         if key == "path" { extra.name = Some(value.copy()) }
         if key == "linkpath" { extra.target = Some(value.copy()) }
         if key == "size" {
@@ -387,11 +403,32 @@ test "there and back" {
     Ok(back) := read(&packed) else => panic("unreadable")
     back == all
 }
+test "records that lie" {
+    of := (said: &str) -> Result(List(archive.Entry), archive.Error) {
+        mut out: List(u8) = []
+        header(&mut out, "pax", 'x', said.len(), 0x1A4, 0, "")
+        out.extend!(&said.bytes())
+        pad(&mut out)
+        out.extend!(&write(&[archive.Entry("f", "abc".bytes())]))
+        read(&out)
+    }
+    broken := Err(archive.Corrupt("a pax record"))
+    of("10 a=bcde\n9223372036854775807 size=1\n") == broken
+    of("-1 a=b\n") == broken and of("2 \n") == broken
+    of("22 GNU.sparse.major=1\n") == Err(archive.Unsupported("a sparse file"))
+}
+test "a directory as tar wrote it before ustar" {
+    mut out: List(u8) = []
+    header(&mut out, "d/", 0, 0, 0x1ED, 0, "")
+    read(&out) is Ok(all) and all[0].kind == archive.Dir and all[0].name == "d"
+}
 test "what is refused" {
     out := write(&[archive.Entry("../x")])
     read(&out) == Err(archive.Unsafe("../x"))
     mut good := write(&[archive.Entry("x", "abc".bytes())])
     read(&good.slice(0, 514)) == Err(archive.Truncated)
+    // All the bytes of the member, and not all of their block.
+    read(&good.slice(0, 600)) == Err(archive.Truncated)
     good[0] = 'y'
     read(&good) is Err(archive.Corrupt(_))
     read(&[]) == Ok([])

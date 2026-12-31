@@ -1,6 +1,6 @@
 # Refusals and panics
 
-A refusal is a compile error: the program doesn't run. A panic stops a running program. Both have a code that never changes its meaning.
+A refusal is a compile error: the program doesn't run. A panic stops a running program. Refusals, and the panics of the language, have a code that never changes its meaning. `panic` only says your message, as some checks of the library do.
 
 A refusal says what is wrong and where, then why (one step further in for each reason behind a reason), and then how you can write the line instead:
 

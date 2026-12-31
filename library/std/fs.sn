@@ -1,11 +1,11 @@
 use std.encoding.hex
 use std.fs.canonical
 use std.fs.entries
+use std.fs.handle
 use std.fs.listing
 use std.fs.watch
 use std.io
 use std.lists
-use std.numbers
 use std.os
 use std.os.files
 use std.os.separators
@@ -17,7 +17,9 @@ use std.strings
 
 // Read access.
 pub Reader := interface {
+    // The whole of a regular file.
     read: (&self, path: str) -> Result(List(u8), io.Error)
+    // As `read`, but added to `out`, which after an error is as it was.
     read_into: (&self, path: str, out: &mut List(u8)) -> Result((), io.Error)
     // From the byte `at` on.
     reader: (&self, path: str, at: int) -> Result(any io.Reader, io.Error)
@@ -31,6 +33,7 @@ pub Reader := interface {
 }
 // Write access.
 pub Writer := interface {
+    // Makes the file or replaces what was in it.
     write: (&self, path: str, bytes: &List(u8)) -> Result((), io.Error)
     write_atomic: (&self, path: str, bytes: &List(u8)) -> Result((), io.Error)
     copy: (&self, path: str, to: str) -> Result((), io.Error)
@@ -38,6 +41,23 @@ pub Writer := interface {
     rename: (&self, path: str, to: str) -> Result((), io.Error)
     remove: (&self, path: str) -> Result((), io.Error)
     remove_all: (&self, path: str) -> Result((), io.Error)
+}
+// An open file: a `File`, and the one of a directory in memory.
+pub Handle := interface {
+    read: (&self, most: int) -> Result(List(u8), io.Error)
+    read_into: (&self, out: &mut List(u8), most: int) -> Result(int, io.Error)
+    write: (&self, bytes: &List(u8)) -> Result((), io.Error)
+    seek: (&self, to: int) -> Result((), io.Error)
+    truncate: (&self, to: int) -> Result((), io.Error)
+    sync: (&self) -> Result((), io.Error)
+    len: (&self) -> Result(int, io.Error)
+    stat: (&self) -> Result(Stat, io.Error)
+    set_times: (&self, modified: Option(int), accessed: Option(int)) -> Result((), io.Error)
+    path: (&self) -> str
+}
+// What opens files, for reading and writing in one. `mode` is for a file that this creates.
+pub Opener(F: Handle) := interface {
+    open: (&self, path: str, how: Mode, mode: int) -> Result(F, io.Error)
 }
 // The whole file; bytes that are no UTF-8 are taken as they are.
 pub read_str := (dir: &Reader, path: str) -> Result(str, io.Error) {
@@ -103,8 +123,9 @@ opened(D: Reader) := (dir: &D, name: str) -> Result((D, List(Entry)), io.Error) 
     all := inner.list(".")?
     Ok((inner, all))
 }
-// mkdir -p.
+// mkdir -p. An empty path is where the directory already is, as `paths.dir` says it of a name.
 pub make_dirs(D: Reader + Writer) := (dir: &D, path: str) -> Result((), io.Error) {
+    path == "" => Ok(())
     above := paths.dir(path)
     if above != "" and above != path and not dir.has(above) { make_dirs(dir, above)? }
     made := dir.make_dir(path)
@@ -120,6 +141,8 @@ pub Entry := entries.Entry
 pub Mode := Read | Write | Append | New
 // The metadata of a file, with times in nanoseconds since 1970.
 pub Stat := listing.Stat
+// What `Dir.open` gives.
+pub File := handle.File
 // What `Dir.watch` gives.
 pub Watch := watch.Watch
 // Permission bits from the octal digits of `chmod`: `fs.mode(6, 4, 4)`.
@@ -155,7 +178,7 @@ pub Dir := priv (at: Option(os.Handle)) {
     pub reader := (&self, path: str, at: int = 0) -> Result(any io.Reader, io.Error) {
         file := self.open(path)?
         if at > 0 { file.seek(at)? }
-        Ok(Opened(Rc(file)))
+        Ok(file.reading())
     }
     // The path without links, `.` and `..`, from this directory on, or from the root of `sys.fs`.
     // All of it has to be there.
@@ -174,7 +197,8 @@ pub Dir := priv (at: Option(os.Handle)) {
     // Copies a file and its mode, atomically.
     pub copy := (&self, path: str, to: str) -> Result((), io.Error) {
         before := self.stat(path)?
-        not before.is_file => Err(io.Error(path, { before.is_dir => io.IsDir, io.NotFile }))
+        not before.kind is File =>
+            Err(io.Error(path, { before.kind is Dir => io.IsDir, io.NotFile }))
         // Closed before its place is taken, which can be its own.
         self.atomic(to, Some(before.mode), (file) {
             from := self.open(path)?
@@ -284,7 +308,7 @@ pub Dir := priv (at: Option(os.Handle)) {
             Append => files.appending
             New => files.exclusive
         }
-        Ok(File(io.about(&path, files.open(&self.at, path, flags, mode))?, path))
+        Ok(handle.opened(io.about(&path, files.open(&self.at, path, flags, mode))?, path))
     }
     // Writes a temporary file in the same directory and renames it. Without `keeps` it is a new
     // file, with what the umask leaves.
@@ -319,66 +343,6 @@ pub Temp := priv (own: Dir, location: str, above: Dir, name: str) {
     pub path := (&self) -> str { self.location }
     pub drop! := (&mut self) { _ = self.above.remove_all(self.name) }
 }
-// What `Dir.reader` gives: a file behind a count, which can be copied.
-Opened := priv (file: Rc(File)) {
-    // At most `most` bytes, empty at the end.
-    pub read := (&self, most: int) -> Result(List(u8), io.Error) { self.file.value().read(most) }
-}
-// Open file.
-pub File := priv (handle: os.Handle, location: str) {
-    // The path as it was given to open it.
-    pub path := (&self) -> str { self.location }
-    // Size in bytes, asked of the system.
-    pub len := (&self) -> Result(int, io.Error) { Ok(self.stat()?.size) }
-    // Of the open file, even when its path names another by now.
-    pub stat := (&self) -> Result(Stat, io.Error) {
-        io.about(&self.location, files.stat(&self.handle))
-    }
-    // Up to `most` bytes from where it is, empty at the end; fewer can come.
-    pub read := (&self, most: int) -> Result(List(u8), io.Error) {
-        mut out: List(u8) = []
-        _ = self.read_into(&mut out, most)?
-        Ok(out)
-    }
-    // Adds them to `out`, and gives how many came, which is 0 at the end.
-    pub read_into := (&self, out: &mut List(u8), most: int) -> Result(int, io.Error) {
-        // A huge `most` makes no room that the file cannot fill.
-        room := {
-            most <= io.piece => io.step(most)
-            numbers.min(most, numbers.max(io.piece, self.len()?))
-        }
-        io.about(&self.location, os.read(out, self.handle.number, room))
-    }
-    // All of `bytes`, from where it is.
-    pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
-        io.about(&self.location, os.write_bytes(self.handle.number, bytes))
-    }
-    // Sets the offset from the start of the file.
-    pub seek := (&self, to: int) -> Result((), io.Error) {
-        io.about(&self.location, files.seek(&self.handle, to))
-    }
-    // Cuts the file to so many bytes, or adds zeros up to there. The offset stays.
-    pub truncate := (&self, to: int) -> Result((), io.Error) {
-        io.about(&self.location, files.truncate(&self.handle, to))
-    }
-    // What the system has it under, for `std.fs.lock`.
-    pub(std.fs) descriptor := (&self) -> &os.Handle { &self.handle }
-    // Flushes to the disk, as `fsync`.
-    pub sync := (&self) -> Result((), io.Error) {
-        io.about(&self.location, files.sync(&self.handle))
-    }
-    // Exactly these bits; the umask plays no part.
-    pub set_mode := (&self, mode: int) -> Result((), io.Error) {
-        io.about(&self.location, files.set_mode(&self.handle, mode))
-    }
-    // `chmod +x` for those who may read it.
-    pub set_executable := (&self) -> Result((), io.Error) {
-        before := self.stat()?.mode
-        // The bit to run stands two below the one to read.
-        self.set_mode(bits.or(before, bits.shr(bits.and(before, mode(4, 4, 4)), 2)))
-    }
-}
-
 bare := (path: &str) -> str {
     mut end := path.len()
     while end > separators.root(path) and separators.separates(path[end - 1]) { end -= 1 }
@@ -408,7 +372,7 @@ test "what a directory lists is what a look at each name says" {
         }
     }
     for one in dir.list(".")? {
-        one.is_dir == (dir.stat(one.name) is Ok(it) and it.is_dir)
+        one.is_dir == (dir.stat(one.name) is Ok(it) and it.kind is Dir)
         (one.kind is Symlink) == (dir.read_link(one.name) is Ok(_))
         (one.kind is File) == (one.name == "f")
     }
@@ -493,4 +457,20 @@ test "a file is cut, and grows again" {
     read_str(dir, "a")? == "lo"
     file.truncate(3)?
     dir.read("a")? == ['l', 'o', 0]
+}
+test "the times of a file are set one by one, and read back" {
+    temp := scratch()?
+    dir := temp.dir()
+    write_str(dir, "a", "x")?
+    // Also one that was only opened to read.
+    file := dir.open("a")?
+    // Ahead of now, so that no system moves it by reading the file.
+    read := 2_000_000_000_123_456_700
+    file.set_times(accessed = Some(read))?
+    dir.stat("a")?.accessed == read
+    // Before 1970, where the parts of a second still count forwards.
+    file.set_times(modified = Some(-1_500_000_000))?
+    dir.stat("a")?.modified == -1_500_000_000 and dir.stat("a")?.accessed == read
+    file.set_times()?
+    dir.stat("a")?.modified == -1_500_000_000 and dir.stat("a")?.accessed == read
 }

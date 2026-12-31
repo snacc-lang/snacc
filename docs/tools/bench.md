@@ -36,7 +36,7 @@ words  9.81 µs   ±0.9%  -12.4%
 | `--time 500` | measures each one for that many milliseconds |
 | `--save FILE` | writes the times to a file |
 | `--against FILE` | compares with saved times |
-| `--keep FILE` | compares with that file if it exists, then writes the times to it |
+| `--keep FILE` | compares with that file if it exists, then writes the times to it, instead of the ones that `snacc bench` keeps |
 | `--json` | one object per line, in picoseconds, with `before` and `real` when there is an earlier time |
 
 ## Reading the numbers

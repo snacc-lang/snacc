@@ -1,0 +1,129 @@
+use std.io
+use std.lists
+use std.strings
+
+// RESP2, the protocol of Redis.
+
+pub Reply :=
+    Simple(str) |
+    Fault(str) |
+    Num(int) |
+    Bulk(str) |
+    Null |
+    NullItems |
+    Items(List(Reply))
+
+// The most that one argument and one request can have.
+pub most := (bulk = 64 * 1024 * 1024, args = 1024 * 1024)
+
+pub ok := () -> Reply { Simple("OK") }
+pub words := (all: &List(str)) -> Reply {
+    out: List(Reply) = all.map((one) { Bulk(one.copy()) })
+    Items(out)
+}
+
+pub write := (out: &mut List(u8), reply: &Reply) {
+    reply is {
+        Simple(text) => line(out, '+', text)
+        Fault(text) => line(out, '-', text)
+        Num(n) => line(out, ':', &n.str())
+        Bulk(text) => bulk(out, text)
+        Null => out.extend!(&"$-1\r\n".bytes())
+        NullItems => out.extend!(&"*-1\r\n".bytes())
+        Items(all) => {
+            line(out, '*', &all.len().str())
+            for one in all { write(out, one) }
+        }
+    }
+}
+// A request as it stands in a log and on the way to a server.
+pub request := (out: &mut List(u8), args: &List(str)) {
+    line(out, '*', &args.len().str())
+    for arg in args { bulk(out, arg) }
+}
+line := (out: &mut List(u8), mark: u8, text: &str) {
+    out.push!(mark)
+    out.extend!(&text.bytes())
+    out.extend!(&[13, 10])
+}
+bulk := (out: &mut List(u8), text: &str) {
+    line(out, '$', &text.len().str())
+    out.extend!(&text.bytes())
+    out.extend!(&[13, 10])
+}
+
+// What is wrong with what came: after it nothing more can be read.
+pub Broken := Protocol(str) | Lost(io.Error) {
+    pub str := (&self) -> str {
+        self is {
+            Protocol(why) => "Protocol error: {why}"
+            Lost(error) => error.str()
+        }
+    }
+}
+
+// The next request: an array of bulk strings, or one line of words as a person types it. `None`
+// at the end.
+pub read(R: io.Reader) := (from: &mut io.Lines(R)) -> Result(Option(List(str)), Broken) {
+    while {
+        Some(got) := from.next!() else => return Ok(None)
+        first := got.map_err(Lost)?
+        if not first.starts_with("*") {
+            args := first.words()
+            if args.len() == 0 { continue }
+            return Ok(Some(args))
+        }
+        count := number(&first, "multibulk length", most.args)?
+        mut args: List(str) = []
+        for _ in 0..count {
+            Some(next) := from.next!() else => return Ok(None)
+            head := next.map_err(Lost)?
+            if not head.starts_with("$") { return Err(Protocol("expected '$'")) }
+            size := number(&head, "bulk length", most.bulk)?
+            body := from.exact!(size + 2).map_err(Lost)?
+            if body[size] != 13 or body[size + 1] != 10 {
+                return Err(Protocol("bulk string without its end"))
+            }
+            args.push!(str.from_slice(&body, 0, size))
+        }
+        if args.len() > 0 { return Ok(Some(args)) }
+    }
+}
+number := (head: &str, what: &str, most: int) -> Result(int, Broken) {
+    Some(n) := int.parse(&head.slice(1, head.len())) else => return Err(Protocol("invalid {what}"))
+    n < 0 or n > most => Err(Protocol("invalid {what}"))
+    Ok(n)
+}
+
+// The next reply, for who asked.
+pub answer(R: io.Reader) := (from: &mut io.Lines(R)) -> Result(Reply, Broken) {
+    Some(got) := from.next!() else => return Err(Protocol("the server closed the connection"))
+    first := got.map_err(Lost)?
+    first.len() == 0 => Err(Protocol("an empty line"))
+    rest := first.slice(1, first.len())
+    first[0] is {
+        '+' => Ok(Simple(rest))
+        '-' => Ok(Fault(rest))
+        ':' => int.parse(&rest).map(Num).ok_or(Protocol("invalid number"))
+        '$' => {
+            if rest == "-1" { return Ok(Null) }
+            size := number(&first, "bulk length", most.bulk)?
+            body := from.exact!(size + 2).map_err(Lost)?
+            Ok(Bulk(str.from_slice(&body, 0, size)))
+        }
+        '*' => {
+            if rest == "-1" { return Ok(NullItems) }
+            count := number(&first, "multibulk length", most.args)?
+            mut all: List(Reply) = []
+            for _ in 0..count { all.push!(answer(from)?) }
+            Ok(Items(all))
+        }
+        _ => Err(Protocol("an unknown kind of reply"))
+    }
+}
+
+test "replies on the wire" {
+    mut out: List(u8) = []
+    write(&mut out, &Items([Bulk("a"), Null, Num(-2), ok()]))
+    str.from(&out) == "*4\r\n$1\r\na\r\n$-1\r\n:-2\r\n+OK\r\n"
+}

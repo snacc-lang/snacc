@@ -153,5 +153,6 @@ test "the elements that only hold others" {
 }
 test "text for markup that is put together by hand" {
     html.escape("<a href='x'>\"&") == "&lt;a href=&apos;x&apos;&gt;&quot;&amp;"
+    html.unescape("&lt;b&gt; &copy 2026 &#x41;") == "<b> \xC2\xA9 2026 A"
 }
 ```

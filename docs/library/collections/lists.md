@@ -55,11 +55,11 @@ An `int` that the end adds up, as `sum` does, doesn't count as observable: if it
 When every step returns one item per item, as `map` does, the final list is allocated at full size once. `snacc profile memory` shows the lists that remain.
 
 ## Packed lists
-`lists.Packed(T)` keeps or stores a list in a fraction of the memory. It works for plain data: integers, variants, and tuples and records of them. Anything else panics, and so does a list of an integer type smaller than `int`, which is compact already. You read it back as a whole list.
+`lists.Packed(T)` keeps or stores a list in a fraction of the memory. It works for plain data: integers, variants, and tuples and records of them. Anything else panics, and so do items whose size is no multiple of 8 bytes, such as `u8`, which are compact already. A type that is or holds one with a `drop!` does not compile, since unpacking would make a second one of each. You read it back as a whole list.
 
 | | |
 |---|---|
-| `Packed.of(items: &List(T))` | packs it |
+| `Packed.from(items: &List(T))` | packs it |
 | `p.list()` | the `List(T)` again |
 | `p.len()` | how many items it has |
 
@@ -138,7 +138,7 @@ test "take out without moving the rest" {
 }
 test "packed" {
     points := [(x = 1, y = 2), (x = 3, y = 4)]
-    p := lists.Packed.of(&points)
+    p := lists.Packed.from(&points)
     p.len() == 2
     p.list() == points
 }

@@ -7,6 +7,7 @@ use std.lists
 use std.os
 use std.os.calls
 use std.os.links
+use std.os.locks
 use std.os.nt
 use std.os.separators
 use std.os.wide
@@ -88,6 +89,18 @@ pub set_mode := (file: &os.Handle, mode: int) -> Result((), io.Kind) {
     basic: Array(int, 5) = [0, 0, 0, 0, { after == 0 => nt.normal, after }]
     set(&again, 0, raw.address(&basic), 40)
 }
+// A time of 0 stays as it is, and so do attributes of 0.
+pub set_times := (
+    file: &os.Handle
+    modified: &Option(int)
+    accessed: &Option(int)
+) -> Result((), io.Kind) {
+    again := nt.open(file.number, &[0, 0], &nt.How(nt.change))?
+    stamp := (at: &Option(int)) -> int { at.map(os.filetime).or(0) }
+    // FileBasicInfo: made, read, written, changed, and the attributes.
+    basic: Array(int, 5) = [0, stamp(accessed), stamp(modified), 0, 0]
+    set(&again, 0, raw.address(&basic), 40)
+}
 // Makes the file `to` bytes long.
 pub truncate := (file: &os.Handle, to: int) -> Result((), io.Kind) {
     end: Array(int, 1) = [to]
@@ -106,38 +119,9 @@ pub seek := (file: &os.Handle, to: int) -> Result((), io.Kind) { file.seek(to) }
 pub sync := (file: &os.Handle) -> Result((), io.Kind) {
     calls.check(calls.ask(raw.imported("kernel32.dll", "FlushFileBuffers"), file.number))
 }
-// `LockFileEx` on all bytes that a file can have; without `wait`, one that is held elsewhere is
-// `Busy`. A lock that this handle has goes first, since Windows would add the new one to it.
-pub lock := (file: &os.Handle, shared: bool, wait: bool) -> Result((), io.Kind) {
-    unlock(file)?
-    // An `OVERLAPPED` of zeros: from the first byte on.
-    from: Array(int, 4) = Array.repeat(0)
-    how := { shared => 0, 2 } + { wait => 0, 1 }
-    calls.check(calls.ask(
-        raw.imported("kernel32.dll", "LockFileEx")
-        file.number
-        how
-        0
-        0xFFFF_FFFF
-        0xFFFF_FFFF
-        raw.address(&from)
-    ))
-}
-// Gives back the lock of this handle, if it holds one.
-pub unlock := (file: &os.Handle) -> Result((), io.Kind) {
-    from: Array(int, 4) = Array.repeat(0)
-    done := calls.ask(
-        raw.imported("kernel32.dll", "UnlockFileEx")
-        file.number
-        0
-        0xFFFF_FFFF
-        0xFFFF_FFFF
-        raw.address(&from)
-    )
-    // ERROR_NOT_LOCKED.
-    calls.done(done) or calls.code() == 158 => Ok(())
-    Err(calls.last())
-}
+// As `std.os.files` has them on each system.
+pub lock := locks.lock
+pub unlock := locks.unlock
 // The path of this program.
 pub itself := () -> Result(str, io.Kind) {
     wide.filled((size, at) {
@@ -178,7 +162,7 @@ pub program := (name: &str, dirs: &Option(str)) -> Option(str) {
 }
 // False for a directory, and when it cannot be looked at.
 pub is_file := (path: &str) -> bool {
-    open(&None, path, &path_only) is Ok(file) and stat(&file) is Ok(it) and it.is_file
+    open(&None, path, &path_only) is Ok(file) and stat(&file) is Ok(it) and it.kind is File
 }
 
 // The directory of the last name of a path, and that name. Without a directory to start from it is
@@ -333,7 +317,7 @@ allocated := (file: &os.Handle) -> Result(int, io.Kind) {
 // What is not on a disk, as a pipe, is neither file nor directory.
 pub stat := (file: &os.Handle) -> Result(listing.Stat, io.Kind) {
     os.type_of(file.number) != 1 =>
-        Ok(listing.Stat(0, 0, 0, None, 438, False, False, 0, 1, (disk = 0, file = 0)))
+        Ok(listing.Stat(0, 0, 0, None, 438, .Other, 0, 1, (disk = 0, file = 0)))
     all := facts(file)?
     is_dir := nt.is_dir(all.attributes)
     may_write := bits.and(all.attributes, readonly) == 0
@@ -344,8 +328,7 @@ pub stat := (file: &os.Handle) -> Result(listing.Stat, io.Kind) {
         accessed = all.accessed
         created = Some(all.created)
         mode = ({ is_dir => 5, 4 } + { may_write => 2, 0 }) * 73
-        is_dir = is_dir
-        is_file = not is_dir
+        kind = { is_dir => .Dir, .File }
         allocated = allocated(file)?
         links = all.links
         id = all.id
@@ -361,7 +344,7 @@ pub look := (
     file := open(at, path, &nt.How(nt.see, options = nt.itself))?
     mut out := stat(&file)?
     // One to a directory has the mark of a directory.
-    if nt.links(&file)? { out.is_dir = False, out.is_file = False }
+    if nt.links(&file)? { out.kind = .Symlink }
     Ok(out)
 }
 // Regular files only. The bytes go to the end of `out`.
@@ -372,8 +355,8 @@ pub read_into := (
 ) -> Result((), io.Kind) {
     file := open(at, path, &reading)?
     form := stat(&file)?
-    form.is_dir => Err(io.IsDir)
-    not form.is_file => Err(io.NotFile)
+    form.kind is Dir => Err(io.IsDir)
+    not form.kind is File => Err(io.NotFile)
     os.read_all(out, file.number, form.size)
 }
 // Unsorted.

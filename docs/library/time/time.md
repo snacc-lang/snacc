@@ -41,6 +41,39 @@ A field out of range carries over, so `Date(2026, 1, 32) == Date(2026, 2, 1)` an
 
 `plus` adds years and months first, then days. A day that the new month lacks becomes its last day: one month after 31 January is 28 February (29 in a leap year), and two months after it is 31 March. So adding a month and taking it away may not get you back.
 
+## std.date.layouts
+Other forms than RFC 3339 go by a pattern, in which `%` and the name of a part stand for that part and `%%` for a `%`.
+
+| Name | Is |
+|---|---|
+| `%year` | four digits |
+| `%month`, `%day`, `%hour`, `%minute`, `%second` | two digits |
+| `%millisecond`, `%microsecond`, `%nanosecond` | three, six and nine digits, of the same second |
+| `%monthname`, `%month3` | `September`, `Sep` |
+| `%weekday`, `%weekday3` | `Tuesday`, `Tue` |
+| `%offset` | printed as `+00:00`; `Z`, `+01:00` or `+0100` is read and taken off |
+
+| Function | Gives |
+|---|---|
+| `layouts.Layout.new(pattern)` | `Result(layouts.Layout, layouts.Error)`. A name that is none, or a part named twice, is an error |
+| `it.print(&day)` | `str` |
+| `it.parse(text, from)` | `Option(Date)`. The whole text has to fit, and a weekday has to be that of the date. What the pattern leaves out is that of `from`, 1 January 1970 by default |
+
+The names are English and a number always has its width, so what is printed reads back the same.
+
+```test
+use std.date
+use std.date.layouts
+
+test "a pattern" {
+    Ok(form) := layouts.Layout.new("%weekday3, %day %month3 %year %hour:%minute") else => panic("pattern")
+    day := date.Date(2026, 12, 31, 23, 5)
+    form.print(&day) == "Thu, 31 Dec 2026 23:05"
+    form.parse("Thu, 31 Dec 2026 23:05") == Some(day)
+    form.parse("Fri, 31 Dec 2026 23:05") == None
+}
+```
+
 ## std.time in use
 
 ```test

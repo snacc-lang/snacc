@@ -9,7 +9,7 @@ A `Choice` is a yes or no that `if` does not accept. Comparing makes one, and on
 | `equal(a, b)`, `less(a, b)`, `zero(n)` | a `Choice`, for integers of one type |
 | `equal_bytes(&a, &b)`, `zero_bytes(&a)` | the same for a `List(u8)`. Two of different lengths are not equal, and that shows |
 | `less_bytes(&a, &b)` | the same, as numbers whose first byte is the highest. Different lengths panic |
-| `Choice.of(yes)` | a `Choice` of a `bool` that is public |
+| `Choice.from(yes)` | a `Choice` of a `bool` that is public |
 | `one.and(&other)`, `or`, `xor`, `one.not()` | a `Choice` |
 | `select(&choice, a, b)` | `a` when it holds, else `b` |
 | `swap(&choice, &mut a, &mut b)` | exchanges two integers when it holds |
@@ -32,7 +32,7 @@ test "choices" {
     genuine.and(&fresh).reveal()
     // Written out it says nothing.
     genuine.str() == "Choice"
-    constant.zero(0).or(&constant.Choice.of(False)).reveal()
+    constant.zero(0).or(&constant.Choice.from(False)).reveal()
     constant.equal(3, 4).not().xor(&constant.zero_bytes(&[1])).reveal()
     constant.less_bytes(&[1, 9], &[2, 0]).reveal()
 }

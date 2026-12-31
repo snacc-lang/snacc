@@ -1,0 +1,135 @@
+use commands.outcome
+use resp
+use std.lists
+use std.strings
+use store
+
+// Keys that hold one string.
+
+pub answered := (
+    all: &mut store.Store
+    name: &str
+    args: &List(str)
+    now: int
+) -> Result(outcome.Done, outcome.Wrong) {
+    count := args.len()
+    count < 2 => Err(outcome.Arity)
+    key := &args[1]
+    all.touch!(key, now)
+    there := all.get(key, now) is Some(_)
+    Ok(old) := current(all, key, now) else => {
+        // These ask whether there is a key, or take the place of any kind.
+        name == "SETNX" and count == 3 => outcome.read(resp.Num(0))
+        if (name == "SET" and not asks_old(args)) or name == "SETEX" or name == "PSETEX" {
+            return set(all, name, args, None, there, now)
+        }
+        return Err(outcome.WrongKind)
+    }
+    name is {
+        "GET" => {
+            count != 2 => Err(outcome.Arity)
+            outcome.read(reply(&old))
+        }
+        "STRLEN" => {
+            count != 2 => Err(outcome.Arity)
+            outcome.read(resp.Num(old.map((it) { it.len() }).or(0)))
+        }
+        "GETDEL" => {
+            count != 2 => Err(outcome.Arity)
+            if old is None { return outcome.read(resp.Null) }
+            _ = all.remove!(key, now)
+            outcome.wrote(reply(&old), &["DEL", key.copy()])
+        }
+        "APPEND" => {
+            count != 3 => Err(outcome.Arity)
+            ends := all.get(key, now) is { Some(entry) => entry.ends.copy(), None => None }
+            text := "{old.or("")}{args[2]}"
+            size := text.len()
+            all.put!(key.copy(), store.Text(text), ends)
+            outcome.wrote(resp.Num(size), args)
+        }
+        "SETNX" => {
+            count != 3 => Err(outcome.Arity)
+            if old is Some(_) { return outcome.read(resp.Num(0)) }
+            all.put!(key.copy(), store.Text(args[2].copy()))
+            outcome.wrote(resp.Num(1), args)
+        }
+        _ => set(all, name, args, old, there, now)
+    }
+}
+// Whether `SET` is to give back the string that was there.
+asks_old := (args: &List(str)) -> bool { args.skip(3).any((it) { it.upper() == "GET" }) }
+// None: there is no such key.
+current := (all: &store.Store, key: &str, now: int) -> Result(Option(str), ()) {
+    Some(entry) := all.get(key, now) else => Ok(None)
+    Text(text) := &entry.value else => return Err(())
+    Ok(Some(text))
+}
+reply := (value: &Option(str)) -> resp.Reply {
+    value is { Some(text) => resp.Bulk(text), None => resp.Null }
+}
+set := (
+    all: &mut store.Store
+    name: &str
+    args: &List(str)
+    old: Option(str)
+    there: bool
+    now: int
+) -> Result(outcome.Done, outcome.Wrong) {
+    key := &args[1]
+    mut ends: Option(int) = None
+    mut absent := False
+    mut present := False
+    mut keep := False
+    mut back := False
+    value := {
+        name == "SET" => {
+            if args.len() < 3 { return Err(outcome.Arity) }
+            mut at := 3
+            while at < args.len() {
+                option := args[at].upper()
+                option is {
+                    "NX" => absent = True
+                    "XX" => present = True
+                    "KEEPTTL" => keep = True
+                    "GET" => back = True
+                    "EX" | "PX" | "EXAT" | "PXAT" => {
+                        at += 1
+                        if at == args.len() { return Err(outcome.Syntax) }
+                        n := outcome.number(&args[at])?
+                        ends = Some(moment(&option, n, now)?)
+                    }
+                    _ => return Err(outcome.Syntax)
+                }
+                at += 1
+            }
+            args[2].copy()
+        }
+        {
+            if args.len() != 4 { return Err(outcome.Arity) }
+            unit := { name == "SETEX" => "EX", "PX" }
+            ends = Some(moment(unit, outcome.number(&args[2])?, now)?)
+            args[3].copy()
+        }
+    }
+    (absent and there) or (present and not there) => outcome.read({
+        back => reply(&old)
+        resp.Null
+    })
+    if keep and all.get(key, now) is Some(entry) { ends = entry.ends.copy() }
+    all.put!(key.copy(), store.Text(value.copy()), ends)
+    mut record := ["SET", key.copy(), value]
+    if ends is Some(at) { record.extend!(&["PXAT", at.str()]) }
+    outcome.wrote({ back => reply(&old), resp.ok() }, &record)
+}
+// The moment that `n` of this unit comes to.
+pub moment := (unit: &str, n: int, now: int) -> Result(int, outcome.Wrong) {
+    // Some 30 million years, past which the sums would not fit.
+    n > 1_000_000_000_000_000 or n < -1_000_000_000_000_000 => Err(outcome.NotNumber)
+    Ok(unit is {
+        "EX" => now + n * 1000
+        "PX" => now + n
+        "EXAT" => n * 1000
+        _ => n
+    })
+}

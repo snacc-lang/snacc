@@ -5,6 +5,7 @@ Tested programs for [std.fs](../fs.md). The first runs on the files of `std.test
 ```test
 use std.fs
 use std.lists
+use std.paths
 use std.testing
 
 test "files" {
@@ -30,6 +31,7 @@ test "directories" {
     fs.make_dirs(&dir, "docs/spec")?
     // As `mkdir -p`, which is fine with what is there.
     fs.make_dirs(&dir, ".")?
+    fs.make_dirs(&dir, paths.dir("notes.txt"))?
     dir.rename("src/main.sn", "none/main.sn") is Err(why) and why.what == "none/main.sn"
     dir.rename("none", "other") is Err(why) and why.what == "none"
     dir.make_dir("tests")?
@@ -74,7 +76,7 @@ main := (sys: System) -> Result((), io.Error) {
     dir.copy("log.txt", "copy.txt")?
     sys.stdout.print("{dir.stat("copy.txt")?.mode == dir.stat("log.txt")?.mode}")
     dir.symlink("copy.txt", "link")?
-    sys.stdout.print("{dir.read_link("link")?} {dir.stat("link")?.is_file} {dir.lstat("link")?.is_file}")
+    sys.stdout.print("{dir.read_link("link")?} {dir.stat("link")?.kind} {dir.lstat("link")?.kind}")
     sys.stdout.print("{dir.list(".")?.map((one) { (one.name.copy(), one.kind.copy()) })}")
     dir.make_dir("old")?
     fs.write_str(dir, "old/a.txt", "")?
@@ -88,7 +90,7 @@ main := (sys: System) -> Result((), io.Error) {
 log.txt: 8 bytes, then two
 lo cut.txt
 True
-copy.txt True False
+copy.txt File Symlink
 [("copy.txt", File), ("link", Symlink), ("log.txt", File)]
 ["copy.txt", "link", "log.txt"]
 ```

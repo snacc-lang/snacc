@@ -1,0 +1,274 @@
+use ini
+use lsp
+use std.encoding.json
+use std.io
+use std.lists
+use std.maps
+use std.strings
+use std.testing
+
+// The protocol: errors, hover, completion and rename, on the texts that the editor has open.
+
+// Reads from `input` until the editor says `exit`, and gives the code to end with.
+pub serve(R: io.Reader, W: io.Writer) := (input: &R, output: &W) -> Result(int) {
+    mut editor := lsp.connect(input, output)
+    mut served := Server()
+    while editor.next!()? is Some(message) {
+        message is {
+            Request(request) => {
+                if request.method == "exit" { return Ok({ served.is_done => 0, 1 }) }
+                served.take!(&editor, &request)?
+            }
+            Broken(wrong) => editor.refuse(&wrong.id, wrong.code, wrong.why)?
+            // Nothing is asked from here.
+            Response(_) => ()
+        }
+    }
+    Ok(1)
+}
+
+Server := (
+    open: maps.Map(str, str) = maps.Map.new()
+    by: lsp.Encoding = lsp.Utf16
+    is_done: bool = False
+) {
+    take!(R: io.Reader, W: io.Writer) := (
+        &mut self
+        editor: &lsp.Connection(R, W)
+        request: &lsp.Request
+    ) -> Result((), lsp.SendError) {
+        &request.id is {
+            Some(id) => self.answer!(editor, request, id)
+            None => self.note!(editor, request)
+        }
+    }
+    // A notification: a text that came, changed or went, and what is wrong with it now.
+    note!(R: io.Reader, W: io.Writer) := (
+        &mut self
+        editor: &lsp.Connection(R, W)
+        request: &lsp.Request
+    ) -> Result((), lsp.SendError) {
+        uri := request.method is {
+            "textDocument/didOpen" => {
+                got: Option(lsp.DidOpenParams) = editor.params(request)?
+                Some(asked) := got else => return Ok(())
+                self.open.set!(asked.document.uri.copy(), asked.document.text.copy())
+                asked.document.uri.copy()
+            }
+            "textDocument/didChange" => {
+                got: Option(lsp.DidChangeParams) = editor.params(request)?
+                Some(asked) := got else => return Ok(())
+                uri := asked.document.uri.copy()
+                Some(text) := self.open.get(&uri) else => return Ok(())
+                self.open.set!(uri.copy(), asked.applied(text, &self.by))
+                uri
+            }
+            "textDocument/didClose" => {
+                got: Option(lsp.DocumentParams) = editor.params(request)?
+                Some(asked) := got else => return Ok(())
+                _ = self.open.remove!(&asked.document.uri)
+                asked.document.uri.copy()
+            }
+            // Other notifications may be passed over.
+            _ => return Ok(())
+        }
+        found := self.open.get(&uri) is { Some(text) => self.faults(text), None => [] }
+        editor.notify("textDocument/publishDiagnostics", &lsp.DiagnosticParams(uri, found))
+    }
+    answer!(R: io.Reader, W: io.Writer) := (
+        &mut self
+        editor: &lsp.Connection(R, W)
+        request: &lsp.Request
+        id: &lsp.Id
+    ) -> Result((), lsp.SendError) {
+        request.method is {
+            "initialize" => {
+                got: Option(lsp.InitializeParams) = editor.params(request)?
+                Some(asked) := got else => return Ok(())
+                self.by = asked.encoding()
+                editor.answer(
+                    id
+                    &lsp.InitializeResult(
+                        lsp.ServerInfo("ini", "1.0")
+                        lsp.ServerCapabilities(
+                            encoding = self.by.str()
+                            sync = lsp.sync.changes
+                            hover = True
+                            completion = Some(lsp.TriggerOptions(["[", "\{", ":"]))
+                            rename = asked.renaming()
+                        )
+                    )
+                )
+            }
+            "shutdown" => {
+                self.is_done = True
+                editor.answer(id, &json.Null)
+            }
+            "textDocument/hover" | "textDocument/completion" | "textDocument/prepareRename" |
+                    "textDocument/rename" => {
+                got: Option(lsp.PositionParams) = editor.params(request)?
+                Some(asked) := got else => return Ok(())
+                Some(text) := self.open.get(&asked.document.uri) else => return editor.refuse(
+                    id
+                    lsp.code.params
+                    "this document is not open"
+                )
+                self.about(editor, request.method, id, &asked, text)
+            }
+            _ => editor.refuse(id, lsp.code.method, "unknown method {request.method}")
+        }
+    }
+    // A request about a place in a text.
+    about(R: io.Reader, W: io.Writer) := (
+        &self
+        editor: &lsp.Connection(R, W)
+        method: &str
+        id: &lsp.Id
+        asked: &lsp.PositionParams
+        text: &str
+    ) -> Result((), lsp.SendError) {
+        lines := lsp.Lines.of(text.copy())
+        at := lines.offset(&asked.position, &self.by)
+        file := ini.File.parse(text)
+        method is {
+            "textDocument/hover" => editor.answer(id, &self.hover(&file, &lines, at))
+            "textDocument/completion" => {
+                begin := lines.offset(&lsp.Position(asked.position.line, 0), &self.by)
+                editor.answer(id, &completions(&file, &text.slice(begin, at), at))
+            }
+            _ => {
+                Some(mention) := file.at(at) else => return editor.refuse(
+                    id
+                    lsp.code.failed
+                    "there is nothing to rename here"
+                )
+                if method == "textDocument/prepareRename" {
+                    span := &mention.span
+                    range := lines.range(span.from, span.to, &self.by)
+                    return editor.answer(
+                        id
+                        &lsp.Placeholder(range, text.slice(span.from, span.to))
+                    )
+                }
+                if not is_name(&asked.name) {
+                    return editor.refuse(id, lsp.code.failed, "`{asked.name}` is no name")
+                }
+                if file.taken(&mention.target, &asked.name) {
+                    return editor.refuse(id, lsp.code.failed, "`{asked.name}` is there already")
+                }
+                edits := file.spans(&mention.target).map((span) {
+                    lsp.TextEdit(lines.range(span.from, span.to, &self.by), asked.name.copy())
+                })
+                changes := maps.Map.from(&[(asked.document.uri.copy(), edits)])
+                editor.answer(id, &lsp.WorkspaceEdit(changes))
+            }
+        }
+    }
+    hover := (&self, file: &ini.File, lines: &lsp.Lines, at: int) -> Option(lsp.Hover) {
+        mention := file.at(at)?
+        said := &mention.target is {
+            Section(name) => "[{name}]: {file.keys(name).len()} keys"
+            Key(_, _) => "{mention.target} = {file.value(&mention.target).or("")}"
+        }
+        range := lines.range(mention.span.from, mention.span.to, &self.by)
+        Some(lsp.Hover(lsp.Markup(lsp.markup.plain, said), Some(range)))
+    }
+    faults := (&self, text: &str) -> List(lsp.Diagnostic) {
+        lines := lsp.Lines.of(text.copy())
+        ini.File.parse(text).faults.map((one) {
+            lsp.Diagnostic(
+                lines.range(one.span.from, one.span.to, &self.by)
+                source = "ini"
+                message = one.wrong.str()
+            )
+        })
+    }
+}
+// Of what stands in front of the cursor: behind `$\{` the keys, behind `[` the sections, and at the
+// start of a line the keys that other sections have and this one does not.
+completions := (file: &ini.File, line: &str, at: int) -> List(lsp.CompletionItem) {
+    begin := line.trim_start(" \t")
+    here := file.section(at)
+    item := (label: str, kind: int) -> lsp.CompletionItem {
+        lsp.CompletionItem(label, kind = kind)
+    }
+    line.cut_last("$\{") is Some((_, rest)) and not rest.has("\}") => file.entries.map((one) {
+        name := { one.section == here => one.name.copy(), "{one.section}:{one.name}" }
+        item(name, lsp.completion.field)
+    })
+    begin.starts_with("[") => once(file.sections()).map((name) {
+        item(name, lsp.completion.module)
+    })
+    begin.has("=") or begin.has(":") => []
+    known := file.keys(&here)
+    others := file.entries.filter_map((one) {
+        known.has(&one.name) => None
+        Some(one.name.copy())
+    })
+    once(others).map((name) { item(name, lsp.completion.field) })
+}
+// A name that can stand as a key and as a section.
+is_name := (text: &str) -> bool {
+    text != "" and not text.bytes().any((c) { "[]=:;#$\{\} \t\r\n".has(str.from(&[c])) })
+}
+once := (all: List(str)) -> List(str) {
+    mut seen: maps.Set(str) = maps.Set.new()
+    mut out: List(str) = []
+    for one in &all { if seen.push!(one.copy()) { out.push!(one.copy()) } }
+    out
+}
+
+test "a session with a scripted editor" {
+    wire := testing.output()
+    nothing := testing.input("")
+    client := lsp.connect(&nothing, &wire)
+    uri := "file:///a.ini"
+    text := "host = a\n[web]\nport = 80\nurl = $\{port\}\n[db]\n\n"
+    place := (line: int, character: int) -> lsp.PositionParams {
+        lsp.PositionParams(lsp.TextDocument("file:///a.ini"), lsp.Position(line, character))
+    }
+    id := (n: int) -> lsp.Id { json.Number(n.str()) }
+    opened: json.Value = json.parse("\{\"capabilities\":\{\}\}")?
+    _ = client.request(&id(1), "initialize", &opened)
+    _ = client.notify(
+        "textDocument/didOpen"
+        &lsp.DidOpenParams(lsp.TextItem(uri.copy(), text))
+    )
+    _ = client.request(&id(2), "textDocument/hover", &place(2, 1))
+    _ = client.request(&id(3), "textDocument/completion", &place(5, 0))
+    _ = client.request(&id(8), "textDocument/completion", &place(3, 8))
+    mut rename := place(3, 9)
+    rename.name = "listen"
+    _ = client.request(&id(4), "textDocument/rename", &rename)
+    _ = client.notify(
+        "textDocument/didChange"
+        &lsp.DidChangeParams(
+            lsp.VersionedDocument(uri.copy(), Some(2))
+            [lsp.ContentChange(Some(lsp.Range(lsp.Position(0, 5), lsp.Position(0, 8))), "")]
+        )
+    )
+    _ = client.request(&id(5), "textDocument/nothing", &json.Null)
+    _ = client.request(&id(6), "textDocument/hover", &[1])
+    _ = client.request(&id(7), "shutdown", &json.Null)
+    _ = client.notify("exit", &json.Null)
+
+    out := testing.output()
+    serve(&testing.input(wire.str(), chunk = 7), &out) is Ok(0)
+    said := out.str()
+    for part in [
+        "\"renameProvider\":true"
+        "\"diagnostics\":[]"
+        "web:port = 80"
+        "\"label\":\"host\""
+        "\"label\":\"url\""
+        "\"label\":\":host\""
+        "\{\"range\":\{\"start\":\{\"line\":2,\"character\":0\},\"end\":\{\"line\":2,\"character\":4\}\},\"newText\":\"listen\"\}"
+        "\"newText\":\"listen\"\}]"
+        "expected `=` or `:` behind the key"
+        "-32601"
+        "-32602"
+        "\"id\":7,\"result\":null"
+    ] {
+        said.has(part)
+    }
+}

@@ -41,10 +41,12 @@ main := (sys: System) {
 | `only: List(str)` | `--only a --only b` |
 | `define: List((name: str, value: str))` | `--define NAME VALUE`: a tuple takes one word per part. Also `Option((int, int))` |
 | `form: Form`, whose variants have no fields | `--form plain`, one of their names |
-| a type with `parse := (text: &str) -> Result(Self, str)` | one word, read by that function |
+| a type with a `parse(text)` of its own | one word, read by that function |
 | `cli.Positive` | a whole number from 1 on, in `value` |
 | `cli.Duration` | a time above 0 in `nanoseconds`, as `90` (seconds), `500ms` or `1m30s` |
 | `cli.Size` | `bytes`, as `512`, `10M`, `2GiB`. `K`, `M`, `G`, `T` are powers of 1024; `kB`, `MB`, `GB`, `TB` of 1000 |
+
+`parse` gives `Option(Self)`, as for numbers, `date.Date` and `net.ip.Network`, or `Result(Self, str)` to say why a word is none. `uuid.Uuid` and `version.Version` say where it is wrong.
 
 The help names a value `NUMBER`, `TIME` or `SIZE` for the last three types, also inside `Option` and `List`. Otherwise it uses the field name, and for a tuple the names of its parts.
 
@@ -55,7 +57,8 @@ The help names a value `NUMBER`, `TIME` or `SIZE` for the last three types, also
 | `Help(text)` | the help text of a field, a command or the program |
 | `Short(letter)` | `-l` for `--loud`. `-lt 3` and `-lt3` work |
 | `Name(name)`, `Value(name)` | another name, and what the help calls the value |
-| `Arg`, `Rest` | the next word that is no option; everything after the last one, options too |
+| `Arg` | the next word that is no option. A `List` takes all of those, with options anywhere between them |
+| `Rest` | like `Arg` for a `List`, but from its first word on everything is taken as it is, options too: for the arguments of another program |
 | `Flat` | the fields of this record are options here |
 | `Command` | the field is a command. An `Option(Tool)` can be left out |
 | `Version(number)` | what `--version` shows |

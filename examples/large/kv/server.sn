@@ -1,0 +1,258 @@
+use commands
+use log
+use pubsub
+use resp
+use std.io
+use std.lists
+use std.net
+use std.strings
+use std.tasks
+use std.testing
+use std.time
+use store
+
+// The connections: each one reads requests and answers them, and writes what is published to it.
+
+// All that the connections share. Changes and their records happen under one lock, so the log has
+// them in the order in which they took effect.
+pub State := (
+    data: store.Store
+    hub: pubsub.Hub
+    log: Option(log.Log)
+    // Records that are not handed to the system yet, which happens before a reply leaves.
+    pending: List(u8) = []
+    last: int = 0
+)
+
+State {
+    // What one request gives, as bytes.
+    handle! := (&mut self, id: int, args: &List(str), now: int) -> List(u8) {
+        mut out: List(u8) = []
+        name := args[0].upper()
+        name is {
+            "QUIT" => resp.write(&mut out, &resp.ok())
+            "SUBSCRIBE" | "UNSUBSCRIBE" => self.listening!(id, &name, args, &mut out)
+            "PUBLISH" => {
+                reply := {
+                    args.len() != 3 => commands.wrong_arity(&name)
+                    resp.Num(self.hub.publish(&args[1], &args[2]))
+                }
+                resp.write(&mut out, &reply)
+            }
+            "CONFIG" => {
+                // `redis-benchmark` asks for these before it begins.
+                mut pairs: List(str) = []
+                if args.len() == 3 and args[1].upper() == "GET" {
+                    if args[2] == "save" { pairs = ["save", ""] }
+                    if args[2] == "appendonly" {
+                        pairs = ["appendonly", { self.log is Some(_) => "yes", "no" }]
+                    }
+                }
+                resp.write(&mut out, &resp.words(&pairs))
+            }
+            "SELECT" => {
+                reply := {
+                    args.len() == 2 and args[1] == "0" => resp.ok()
+                    resp.Fault("ERR there is only the database 0")
+                }
+                resp.write(&mut out, &reply)
+            }
+            "COMMAND" => resp.write(&mut out, &resp.Items([]))
+            _ => {
+                if self.hub.listens(id) > 0 and name != "PING" {
+                    why := "ERR only (UN)SUBSCRIBE, PING and QUIT while subscribed"
+                    resp.write(&mut out, &resp.Fault(why))
+                    return out
+                }
+                done := commands.run(&mut self.data, args, now)
+                self.record!(&done.record)
+                resp.write(&mut out, &done.reply)
+            }
+        }
+        out
+    }
+    // Notes what the last command changed, after the keys whose time it found ended.
+    pub record! := (&mut self, change: &Option(List(str))) {
+        gone := replace(&mut self.data.over, [])
+        if self.log is None { return }
+        for key in &gone { resp.request(&mut self.pending, &["DEL", key.copy()]) }
+        if change is Some(args) { resp.request(&mut self.pending, args) }
+    }
+    // Hands what is noted to the log.
+    pub commit! := (&mut self) -> Result((), io.Error) {
+        Some(to) := &self.log else => Ok(())
+        self.pending.len() == 0 => Ok(())
+        done := to.append(&self.pending)
+        self.pending.truncate!(0)
+        done
+    }
+
+    listening! := (
+        &mut self
+        id: int
+        name: &str
+        args: &List(str)
+        out: &mut List(u8)
+    ) {
+        adds := name == "SUBSCRIBE"
+        mut channels := args.copy()
+        _ = channels.remove!(0)
+        if channels.len() == 0 {
+            if adds { return resp.write(out, &commands.wrong_arity(name)) }
+            channels = self.hub.subscribed(id)
+        }
+        kind := name.lower()
+        for channel in &channels {
+            if adds { self.hub.subscribe!(id, channel) } else { self.hub.unsubscribe!(id, channel) }
+            resp.write(
+                out
+                &resp.Items([
+                    resp.Bulk(kind.copy())
+                    resp.Bulk(channel.copy())
+                    resp.Num(self.hub.listens(id))
+                ])
+            )
+        }
+        if channels.len() == 0 {
+            resp.write(out, &resp.Items([resp.Bulk(kind), resp.Null, resp.Num(0)]))
+        }
+    }
+}
+
+pub now := (clock: &time.Clock) -> int { clock.now() / time.millisecond }
+
+// Serves until the listener is closed and every connection has ended.
+pub run(C: time.Clock) := (
+    all: &tasks.Tasks
+    shared: &tasks.Shared(State)
+    door: &net.Listener
+    clock: &C
+    most: int
+) {
+    for _ in all.from(door.incoming(), most, (stream) {
+        Ok(one) := stream else => return
+        connection(all, shared, &one, clock)
+    }) { }
+}
+
+// One task answers, and another writes what others publish.
+connection(C: time.Clock) := (
+    all: &tasks.Tasks
+    shared: &tasks.Shared(State)
+    stream: &net.Stream
+    clock: &C
+) {
+    queue: Rc(tasks.Queue(List(u8))) = Rc(all.queue(pubsub.backlog))
+    gate := all.shared(())
+    id := shared.change_with(queue.copy(), (state, mine) {
+        state.last += 1
+        state.hub.join!(state.last, mine)
+        state.last
+    })
+    for _ in all.over(&[True, False], 2, (writes) {
+        if writes {
+            while queue.value().pop() is Ok(Some(bytes)) {
+                if send(&gate, stream, &bytes) is Err(_) { break }
+            }
+            // Ends the reading of one that was cut off.
+            _ = stream.shutdown()
+        } else {
+            answer(all, shared, stream, &gate, clock, id)
+            shared.change((state) { state.hub.leave!(id) })
+            queue.value().close()
+        }
+    }) { }
+}
+
+send := (gate: &tasks.Shared(()), stream: &net.Stream, bytes: &List(u8)) -> Result((), io.Error) {
+    gate.change((_) -> Result((), io.Error) { stream.write(bytes) })
+}
+
+// What a connection reads from. The requests that are read wait here, and are answered together
+// before it waits for more: one turn of the lock for all that came together.
+Answering(C: time.Clock) := (
+    shared: &tasks.Shared(State)
+    stream: &net.Stream
+    gate: &tasks.Shared(())
+    clock: &C
+    id: int
+    asked: tasks.Shared(List(List(str)))
+) {
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) {
+        self.flush()?
+        self.stream.read(most)
+    }
+    // Answers what waits, records it and sends the replies. The gate is held around all of it, so
+    // nothing that is published overtakes the reply that announces it.
+    flush := (&self) -> Result((), io.Error) {
+        requests := self.asked.change((asked) { replace(asked, []) })
+        requests.len() == 0 => Ok(())
+        self.gate.change((_) -> Result((), io.Error) {
+            replies := self.shared.change((state) {
+                mut out: List(u8) = []
+                time := now(self.clock)
+                for request in &requests { out.extend!(&state.handle!(self.id, request, time)) }
+                if state.commit!() is Err(error) {
+                    out.truncate!(0)
+                    why := resp.Fault("MISCONF the log cannot be written: {error}")
+                    for _ in &requests { resp.write(&mut out, &why) }
+                }
+                out
+            })
+            self.stream.write(&replies)
+        })
+    }
+}
+
+// How many requests wait at most before they are answered.
+batch := 1024
+
+answer(C: time.Clock) := (
+    all: &tasks.Tasks
+    shared: &tasks.Shared(State)
+    stream: &net.Stream
+    gate: &tasks.Shared(())
+    clock: &C
+    id: int
+) {
+    mine := Answering(shared, stream, gate, clock, id, all.shared([]))
+    mut from := io.lines(&mine, most = 64 * 1024)
+    while {
+        args := resp.read(&mut from) is {
+            Ok(Some(args)) => args
+            Ok(None) => break
+            Err(Lost(why)) and why.kind != io.TooLong => break
+            Err(broken) => {
+                if mine.flush() is Err(_) { return }
+                mut out: List(u8) = []
+                resp.write(&mut out, &resp.Fault("ERR {broken}"))
+                _ = send(gate, stream, &out)
+                return
+            }
+        }
+        quits := args[0].upper() == "QUIT"
+        size := mine.asked.change_with(args, (asked, one) {
+            asked.push!(one)
+            asked.len()
+        })
+        if quits { break }
+        if size >= batch and mine.flush() is Err(_) { return }
+    }
+    _ = mine.flush()
+}
+
+test "who subscribes gets what is published, and nothing else to do" {
+    all := testing.tasks(0).tasks
+    mut state := State(store.Store.new(), pubsub.Hub.new(), None)
+    queue: Rc(tasks.Queue(List(u8))) = Rc(all.queue(4))
+    state.hub.join!(1, queue.copy())
+    say := (to: &mut State, id: int, line: str) -> str {
+        str.from(&to.handle!(id, &line.words(), 0))
+    }
+    say(&mut state, 1, "subscribe news") == "*3\r\n$9\r\nsubscribe\r\n$4\r\nnews\r\n:1\r\n"
+    say(&mut state, 1, "get a").starts_with("-ERR only")
+    say(&mut state, 2, "publish news hi") == ":1\r\n"
+    queue.value().len() == 1
+    say(&mut state, 1, "unsubscribe").ends_with(":0\r\n")
+    say(&mut state, 2, "publish news hi") == ":0\r\n"
+}

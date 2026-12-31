@@ -13,6 +13,8 @@ cp bin/snacc ~/.local/bin/     # or anywhere on your PATH
 
 `./build` starts from a small compiler in `release/seed/` and lets it compile the current one ([how](contributing/building.md)). The result is one file with everything in it. Downloads for Linux, Windows and macOS come with the first release.
 
+To update, put a newer file in its place. To remove snacc, delete that file and `~/.cache/snacc`.
+
 ## First program
 ```sh
 snacc package new hello    # makes hello/main.sn
