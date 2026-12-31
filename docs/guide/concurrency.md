@@ -38,18 +38,17 @@ use std.tasks
 use std.time
 
 main := (sys: System) {
-    for done in sys.tasks.over(&[30, 10, 20], 3, (ms) {
-        _ = sys.clock.sleep(ms * time.millisecond * 5)
-        ms
+    for done in sys.tasks.over(&[60, 0, 60], 3, (minutes) {
+        _ = sys.clock.sleep(minutes * time.minute)
+        "slept {minutes}"
     }) {
-        sys.stdout.print("{done}")
+        sys.stdout.print("the first: {done}")
+        break
     }
 }
 ```
 ```output
-10
-20
-30
+the first: slept 0
 ```
 
 To give up after a while, set a timeout where the waiting happens: on the stream, on the client, or `Options(timeout = ..)` for a program.

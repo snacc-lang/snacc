@@ -20,10 +20,14 @@ first := (all: &tasks.Tasks) -> Option(int) {
 main := (sys: System) -> Result((), io.Error) {
     // Threads that wait keep their memory for a minute.
     sys.tasks.trim_after(Some(time.minute))
-    began := sys.clock.steady()
+    // Each waits for all four, so it ends only when they run at once.
+    here := sys.tasks.shared(0)
     mut sum := 0
-    for n in sys.tasks.over(&[1, 2, 3, 4], 4, (n) { _ = sys.clock.sleep(200 * time.millisecond), n * 10 }) { sum += n }
-    sys.stdout.print("{sum}, one after the other: {sys.clock.steady() - began >= 800 * time.millisecond}")
+    for n in sys.tasks.over(&[1, 2, 3, 4], 4, (n) {
+        here.change((all) { all += 1 })
+        here.when((all) { all == 4 }, (_all) { n * 10 }, timeout = Some(time.minute)).or(0)
+    }) { sum += n }
+    sys.stdout.print("{sum}")
     sys.stdout.print("{first(&sys.tasks) is Some(_)}, stopped: {sys.tasks.stopped()}")
     // What several tasks change.
     count := sys.tasks.shared(0)
@@ -57,7 +61,7 @@ main := (sys: System) -> Result((), io.Error) {
 }
 ```
 ```output
-100, one after the other: False
+100
 True, stopped: False
 6 Some("b")
 0
@@ -84,6 +88,8 @@ main := (sys: System) -> Result((), io.Error) {
             (now, most) := it.copy()
             it = (now + 1, { now + 1 > most => now + 1, most })
         })
+        // The first one waits for the second, and both stay a moment in which a third would show.
+        _ = inside.when((it) { (_, most) := it.copy(), most == 2 }, (_it) { }, timeout = Some(time.minute))
         _ = sys.clock.sleep(20 * time.millisecond)
         inside.change((it) {
             (now, most) := it.copy()

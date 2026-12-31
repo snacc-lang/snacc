@@ -49,3 +49,15 @@ panics the code at std/lists.sn in map, 3:9 in half, lib.sn:7:5 in boom, 2 more
 The places after `at` are all that the program has to name, the innermost first, up to the question itself. The case's own file goes without its name.
 
 Instead of questions, a case can end with `refused code`, where `// here` marks the line that must be named and `refused code at 9` the column, or with `prints` and what `main` prints. `finds cost.copy` is the same for what one check of `snacc check` says of a program that is right, `finds limits.file 3` with a limit, and `silent cost.copy` says that it finds nothing. Every check has both. `asked debug why f` instead of `prints` hands the program to the compiler with these words, and what follows is what it says, without the lines about `core`. `exits n` sets the exit code to expect, and `given one two` what follows the name of the program. `threads` before the questions or `prints` says that the program starts some: it gets 1 GB more for each core, and is wrong when none starts. `unguarded` is for a case that measures its own memory, since `--guard` keeps what was given back. The library that such programs and the tests of `std` get lets threads give up their memory at nearly every wait, not after seconds (`harness/sources.sn`). `on linux`, or `on linux macos`, keeps a case for these systems, when it is about something that the others lack. `--- path.sn` starts another file; what stands before it is `main`. A case can also end with `tests`, or `tests "part"` for the tests whose name holds that, and then what the program of its tests prints; `exits 1` stands before it when one fails.
+
+## Tests that do not depend on time
+The suite runs beside other work, so any step can take a thousand times as long as on an idle machine.
+
+- Wait for an event: a message, a file that appears, a value that changes (`Shared.when`), a queue. A sleep before a step only hopes that the other side is there.
+- To see that something did **not** happen, let what would do it wait for a file or a message that comes after the act under test. Then wait for one that was let live, and look.
+- Where the limit is what is tested, give it only to the side that runs into it. Everybody else gets a minute. A program that hangs ends at the limit of the suite anyway.
+- When it has to be short on both sides (did it end in time?), try again with a longer limit, and fail when the longest one does not do.
+- Expect no order that nobody promises: sort what comes, or make each wait for the one before.
+- Count no signals: those that wait together arrive as one.
+- Show that two things run at once by having each wait for the other, not by the clock.
+- A test of yours is tried with `--guard` on two cores beside 40 busy loops, a few hundred times. Then break what it tests and see it fail.
