@@ -1,0 +1,404 @@
+pub(std)
+
+use std.io
+use std.lists
+use std.net.blocking
+use std.numbers
+use std.numbers.integers
+use std.os
+use std.tasks.monitor
+use std.tasks.places
+use std.tasks.running
+use std.tasks.watching
+use std.time
+
+// Things behind a socket that say nothing for now. They wait here without a task of their own, and
+// a few tasks that all wait here work on those that something comes for.
+
+// At most `most` things, of which each can be silent for `idle` nanoseconds.
+pub Idle(T) := priv (
+    state: monitor.Shared(places.State(T))
+    watch: watching.Watch
+    most: int
+    idle: int
+)
+Idle(T: places.Watched) {
+    // Holds nothing yet.
+    pub new := (most: int, idle: int) -> Result(Idle(T), io.Kind) {
+        Ok(Idle(monitor.new(places.State.new()), watching.Watch.new()?, most, idle))
+    }
+    // Waits until there is room for one more. Whoever is silent for the longest time has to go for
+    // that, but nobody before the `grace` is over.
+    pub admit := (&self) -> Result((), io.Error) {
+        while {
+            now := os.clock(True)
+            (has_room, left) := self.state.change((all) {
+                all.count() < self.most => (True, 0)
+                all.shed!(places.grace, now) is Err(left) => (False, left)
+                (False, places.grace)
+            })
+            if has_room { return Ok(()) }
+            self.watch.ring()
+            gone := self.state.when(
+                (all) { all.count() < self.most }
+                (_all) { }
+                timeout = Some(left)
+            )
+            if gone is Err(why) and why.kind != io.TimedOut { return Err(why) }
+        }
+    }
+    // Lets one go now, whoever was silent for the longest time, and waits until somebody is gone.
+    pub shed := (&self) -> Result((), io.Error) {
+        now := os.clock(True)
+        count := self.state.change((all) {
+            _ = all.shed!(0, now)
+            all.count()
+        })
+        self.watch.ring()
+        self.state.when((all) { all.count() < count }, (_all) { }, timeout = Some(places.grace))
+    }
+    // The key of one more, which is not idle yet.
+    pub enter := (&self) -> int { self.state.change((all) { all.enter!() }) }
+    // One is gone for good.
+    pub leave := (&self, key: int) {
+        if self.state.change((all) { all.leave!(key), all.is_over() }) { self.watch.ring() }
+    }
+    // Nobody comes any more. Those that are silent go after the `grace`.
+    pub close := (&self) {
+        most := numbers.min(self.idle, places.grace)
+        self.state.change((all) {
+            all.is_closed = True
+            for at in 0..all.places.len() {
+                if all.places[at].item is Some(_) and all.places[at].is_silent {
+                    all.places[at].end = integers.saturating_add(all.places[at].since, most)
+                    all.tell!(at)
+                }
+            }
+        })
+        self.watch.ring()
+    }
+    // `next` gives nothing any more, whoever is still here. Tasks that wait in it do not hear that
+    // their group was stopped, so whoever does that says it here.
+    pub stop := (&self) {
+        self.state.change((all) { all.is_stopped = True })
+        self.watch.ring()
+    }
+    // Whether those that are silent have to go soon.
+    pub is_full := (&self) -> bool {
+        self.state.change((all) { all.is_closed or all.count() >= self.most })
+    }
+    // Keeps one that is silent since that moment. It comes back at once when something was there by
+    // then. After an error it is gone, and still has to `leave`.
+    pub rest := (&self, key: int, item: T, since: int) -> Result(Option(T), io.Kind) {
+        self.keep(key, item, since, None)
+    }
+    // Keeps one that is in the middle of something since then, which can take so long.
+    pub expect := (&self, key: int, item: T, since: int, most: int) -> Result(Option(T), io.Kind) {
+        self.keep(key, item, since, Some(most))
+    }
+    // Keeps one that has more to do, behind the others.
+    pub yield := (&self, key: int, item: T) {
+        is_awaited := self.state.change_with(item, (all, it) {
+            Some(at) := all.at(key) else => return False
+            all.places[at].item = Some(it)
+            // It has no deadline, and is not silent: what it still has to do was read already.
+            all.places[at].is_silent = False
+            all.places[at].since = places.leaving
+            all.places[at].end = int.max()
+            all.again.push!((key, False))
+            all.waits.len() > 0
+        })
+        // Nothing comes from its socket that would wake somebody.
+        if is_awaited { self.watch.ring() }
+    }
+    keep := (
+        &self
+        key: int
+        item: T
+        since: int
+        most: Option(int)
+    ) -> Result(Option(T), io.Kind) {
+        // It takes too long to have all others wait for it. What comes from here on is written
+        // down.
+        item.watch(&self.watch, key)?
+        (back, is_early) := self.state.change_with(item, (all, it) {
+            Some(at) := all.at(key) else => return (Some(it), False)
+            one := &mut all.places[at]
+            if one.has_come {
+                one.has_come = False
+                return (Some(it), False)
+            }
+            one.item = Some(it)
+            one.since = since
+            one.is_silent = most is None
+            idle := { all.is_closed => numbers.min(self.idle, places.grace), self.idle }
+            end := integers.saturating_add(since, most.or(idle))
+            one.end = end
+            all.tell!(at)
+            // Those who wait look again in time, unless this is the first one to go.
+            (None, all.waits.len() > 0 and not all.waits.any((moment) { moment <= end }))
+        })
+        if is_early { self.watch.ring() }
+        Ok(back)
+    }
+    // Waits for one that something came for, or that has to go, with its key. None: it is closed
+    // and all are gone, or it was stopped. `is_new`: whether this is the first time for this task.
+    // The last one with nothing to do calls another one of its crew when it gets something.
+    pub next := (&self, is_new: bool) -> Result(Option((int, places.Woken(T))), io.Kind) {
+        out := self.found(is_new)
+        if &out is Ok(Some(_)) {
+            // This task may have been the one that would wake up for the next deadline.
+            if self.state.change((all) { all.is_missed() }) { self.watch.ring() }
+            self.call()
+        }
+        out
+    }
+    call := (&self) {
+        now := os.clock(True)
+        is_wanted := self.state.change((all) {
+            all.free > 0 or now < all.calls => False
+            all.free += 1
+            True
+        })
+        if not is_wanted or running.call() { return }
+        self.state.change((all) {
+            all.free -= 1
+            all.calls = now + time.second
+        })
+    }
+    found := (&self, is_new: bool) -> Result(Option((int, places.Woken(T))), io.Kind) {
+        mut comes := not is_new
+        while {
+            now := os.clock(True)
+            (found, until, is_over) := self.state.change((all) {
+                if comes { all.free += 1 }
+                all.is_over() => (None, 0, True)
+                while all.again.len() > 0 and all.is_turn {
+                    (key, is_late) := all.again.remove!(0)
+                    Some(at) := all.at(key) else => continue
+                    if all.places[at].item is None { continue }
+                    all.is_turn = False
+                    return (all.give!(at, is_late), 0, False)
+                }
+                all.is_turn = True
+                all.late!(now) is Some(at) => (all.give!(at, True), 0, False)
+                until := { all.again.len() > 0 => 0, all.next() }
+                all.waits.push!(until)
+                (None, until, False)
+            })
+            comes = False
+            if is_over {
+                // Each who waits hears it from the one before.
+                self.watch.ring()
+                return Ok(None)
+            }
+            if found is Some(_) { return Ok(found) }
+            got := self.watch.wait(&Some(until))
+            out := self.state.change((all) {
+                if all.waits.find((it) { it == until }) is Some(i) { _ = all.waits.remove!(i) }
+                Ok(Some(key)) := &got else => return None
+                Some(at) := all.at(key) else => return None
+                if all.places[at].item is None {
+                    all.places[at].has_come = True
+                    return None
+                }
+                all.give!(at, False)
+            })
+            _ = got?
+            if out is Some(_) { return Ok(out) }
+        }
+    }
+}
+
+// One end of a connection to this program itself.
+End := (socket: os.Handle, name: int) {
+    watch := (&self, by: &watching.Watch, key: int) -> Result((), io.Kind) {
+        by.add(&self.socket, key)
+    }
+    is_ready := (&self) -> bool { not blocking.is_silent(&self.socket) }
+}
+// So many with the names 0, 1 and so on, and their other ends.
+ends := (count: int) -> Result((List(End), List(os.Handle)), io.Kind) {
+    mut near: List(End) = []
+    mut far: List(os.Handle) = []
+    for (one, other) in watching.pairs(count)? {
+        near.push!(End(one, near.len()))
+        far.push!(other)
+    }
+    Ok((near, far))
+}
+said := (one: Option((int, places.Woken(End)))) -> str {
+    { one } is {
+        Some((_, places.Ready(it))) => "ready {it.name}"
+        Some((_, places.Late(it))) => "late {it.name}"
+        None => "over"
+    }
+}
+test "who says something comes back, and who is silent for too long" {
+    (near, far) := ends(5)?
+    mut all := near
+    idle: Idle(End) = Idle.new(5, time.hour)?
+    now := os.clock(True)
+    // Nobody had time for this one until it was too late.
+    blocking.send(&far[4], &[1])?
+    for one in replace(&mut all, []) {
+        key := idle.enter()
+        _ = one.name is {
+            1 => idle.rest(key, one, now - 2 * time.hour)?
+            2 => idle.expect(key, one, now - 2, 1)?
+            4 => idle.rest(key, one, now - 3 * time.hour)?
+            _ => idle.rest(key, one, now)?
+        }
+    }
+    said(idle.next(True)?) == "ready 4"
+    said(idle.next(False)?) == "late 1"
+    said(idle.next(False)?) == "late 2"
+    blocking.send(&far[3], &[1])?
+    said(idle.next(False)?) == "ready 3"
+    // All but one are gone, and that one has to go once nobody comes any more.
+    for key in [2, 3, 4, 5] { idle.leave(bits.or(bits.shl(0, places.room_bits), key)) }
+    not idle.is_full()
+    idle.close()
+    idle.is_full()
+    said(idle.next(False)?) == "late 0"
+    idle.leave(1)
+    said(idle.next(False)?) == "over"
+}
+test "who is silent for the longest time makes room, and then who is slow" {
+    (near, far) := ends(4)?
+    mut all := near
+    idle: Idle(End) = Idle.new(4, time.hour)?
+    now := os.clock(True)
+    blocking.send(&far[3], &[1])?
+    for one in replace(&mut all, []) {
+        key := idle.enter()
+        since := now - [1, 60, 50, 70][one.name] * time.minute / 2
+        _ = {
+            one.name == 2 => idle.expect(key, one, since, time.hour)?
+            idle.rest(key, one, since)?
+        }
+    }
+    shed := (least: int) -> bool {
+        idle.state.change((it) { it.shed!(least, now) }) is Ok(_)
+    }
+    // Something came for the last one, so it stays.
+    shed(time.minute)
+    said(idle.next(True)?) == "ready 3"
+    said(idle.next(False)?) == "late 1"
+    shed(time.minute)
+    said(idle.next(False)?) == "late 2"
+    not shed(time.minute)
+    shed(0)
+    said(idle.next(False)?) == "late 0"
+}
+test "who has more to do and who says something take turns" {
+    (near, far) := ends(2)?
+    mut all := near
+    idle: Idle(End) = Idle.new(2, time.hour)?
+    for one in replace(&mut all, []) {
+        key := idle.enter()
+        if one.name == 0 { idle.yield(key, one) } else { _ = idle.rest(key, one, os.clock(True))? }
+    }
+    blocking.send(&far[1], &[1])?
+    said(idle.next(True)?) == "ready 1"
+    said(idle.next(False)?) == "ready 0"
+}
+test "who has more to do wakes a task that waits already" {
+    (near, _far) := ends(2)?
+    mut all := near
+    idle: Idle(End) = Idle.new(2, 5 * time.second)?
+    // Its time wakes the task late when nobody else does.
+    late := all.pop!().expect("one")
+    began := os.clock(True)
+    _ = idle.rest(idle.enter(), late, began)?
+    held := monitor.new(all)
+    key := idle.enter()
+    mut told := ""
+    for out in running.plain().over(&[True, False], 2, (waits) -> str {
+        waits => said(idle.next(True).or(None))
+        _ = idle.state.when((it) { it.waits.len() > 0 }, (_it) { })
+        idle.yield(key, held.change((it) { it.pop!() }).expect("one"))
+        ""
+    }) { told = "{told}{out}" }
+    told == "ready 0" and os.clock(True) - began < 4 * time.second
+}
+test "who has more to do is not late, however long ago it was silent" {
+    (near, _far) := ends(1)?
+    mut all := near
+    idle: Idle(End) = Idle.new(1, time.hour)?
+    key := idle.enter()
+    now := os.clock(True)
+    _ = idle.rest(key, all.pop!().expect("one"), now - 2 * time.hour)?
+    { idle.next(True)? } is {
+        Some((_, places.Late(it))) => {
+            // Its old deadline still stands there when it is told once more.
+            _ = idle.rest(key, it, now - 2 * time.hour + time.hour)?
+            {
+                idle.next(False)?
+            } is {
+                Some((_, places.Late(one))) => idle.yield(key, one)
+                _ => ()
+            }
+        }
+        _ => ()
+    }
+    idle.state.change((it) { it.shed!(0, now) }) is Err(_)
+    said(idle.next(False)?) == "ready 0"
+}
+test "a deadline is kept when the task that would wake up for it gets something else" {
+    (near, far) := ends(2)?
+    mut all := near
+    idle: Idle(End) = Idle.new(2, time.hour)?
+    held := monitor.new(all.pop!())
+    keys := [idle.enter(), idle.enter()]
+    began := os.clock(True)
+    _ = idle.rest(keys[0], all.pop!().expect("one"), began)?
+    mut told: List(str) = []
+    for out in running.plain().over(&[True, True, False], 3, (waits) -> Result(str, io.Kind) {
+        waits => Ok(said(idle.next(True)?))
+        // Both sleep for an hour, and the ring for the new deadline wakes one of them. It is the
+        // last to sleep then, and the one that the system wakes first.
+        _ = idle.state.when((it) { it.waits.len() == 2 }, (_it) { })
+        one := held.change((it) { replace(it, None) }).expect("one")
+        _ = idle.expect(keys[1], one, os.clock(True), time.second)?
+        _ = idle.state.when(
+            (it) { it.waits.len() == 2 and it.waits.any((moment) { moment == it.next() }) }
+            (_it) { }
+        )
+        blocking.send(&far[0], &[1])?
+        // Without the repair nobody would come back before the hour is over.
+        _ = idle.state.when(
+            (it) { it.places[1].item is None }
+            (_it) { }
+            timeout = Some(3 * time.second)
+        )
+        idle.stop()
+        Ok("")
+    }) { told.push!(out?) }
+    told.has(&"ready 0") and told.has(&"late 1")
+}
+test "one that comes and goes has one deadline, and its old key is nobody's" {
+    (all, far) := ends(1)?
+    idle: Idle(End) = Idle.new(1, time.hour)?
+    key := idle.enter()
+    blocking.send(&far[0], &[1])?
+    mut left := all
+    mut is_new := True
+    for _ in 0..1000 {
+        // Something is there already, so it may come back at once.
+        if idle.rest(key, left.pop!().expect("one"), os.clock(True))? is Some(back) {
+            left.push!(back)
+            continue
+        }
+        { idle.next(is_new)? } is { Some((_, places.Ready(it))) => left.push!(it), _ => () }
+        is_new = False
+    }
+    idle.state.change((it) { it.ends.len() }) <= 1
+    idle.leave(key)
+    new := idle.enter()
+    new != key
+    idle.leave(key)
+    idle.is_full()
+    idle.leave(new)
+    not idle.is_full()
+}

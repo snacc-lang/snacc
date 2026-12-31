@@ -1,13 +1,26 @@
 pub(std.http)
 
+use std.crypto.tls
+use std.http.session
+use std.http.wire
 use std.io
 use std.net
+use std.os
+use std.random
 use std.tasks
+use std.tasks.idling
+use std.tasks.watching
+use std.time
 
-// What the connections of a server share: how many are in, and whether more come.
+// The connections of a server between two requests, and how they come in.
 
-// How many connections there are, how many answers of events, and whether nobody comes in any more.
-pub Hall := (count: int, is_closed: bool, feeds: int = 0) {
+// What all of them share: how many answers of events there are, whether nobody comes in any more,
+// and why nobody could be let in.
+pub Hall := (
+    feeds: int = 0
+    is_closed: bool = False
+    failed: Option(io.Error) = None
+) {
     // Takes a place for an answer of events, of which there are at most `most`.
     pub claims! := (&mut self, most: int) -> bool {
         is_room := self.feeds < most
@@ -15,15 +28,140 @@ pub Hall := (count: int, is_closed: bool, feeds: int = 0) {
         is_room
     }
 }
-// Notes when a door gives nobody any more.
-pub Door(D: tasks.Source(Result(net.Stream, io.Error))) := (of: D, hall: &tasks.Shared(Hall)) {
-    // What the door behind it gives.
-    pub next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
-        out := self.of.next!()
-        if &out is None { self.hall.change((all) { all.is_closed = True }) }
-        out
+// A connection of HTTP/1.1. `since`: when it fell silent, or its next head began.
+pub Kept := (
+    conn: tasks.Shared(wire.Conn)
+    scheme: str
+    peer: Option(net.Addr)
+    since: int
+    is_begun: bool
+)
+// What a connection is between two requests. `Greets` is in the middle of its handshake since then.
+pub Way :=
+        New(net.Stream) |
+        Greets(net.Stream, tls.Greeting, int) |
+        One(Kept) |
+        Two(session.Session, Option(net.Addr)) {
+    // Has the `Watch` give the key once something comes.
+    pub watch := (&self, by: &watching.Watch, key: int) -> Result((), io.Kind) {
+        self is {
+            New(stream) => stream.watch(by, key)
+            Greets(stream, _, _) => stream.watch(by, key)
+            One(kept) => kept.conn.change((all) { all.stream.value().watch(by, key) })
+            Two(link, _) => link.stream.watch(by, key)
+        }
+    }
+    // Whether something is there now.
+    pub is_ready := (&self) -> bool {
+        self is {
+            New(stream) => not stream.is_silent()
+            Greets(stream, _, _) => not stream.is_silent()
+            One(kept) => kept.conn.change((all) { not all.stream.value().is_silent() })
+            Two(link, _) => not link.stream.is_silent()
+        }
+    }
+    // Ends one that nobody works on. All that was sent has long arrived.
+    pub part := (&self) {
+        self is {
+            New(_) => ()
+            Greets(_, _, _) => ()
+            One(kept) => kept.conn.change((all) {
+                hurry(all.stream.value())
+                _ = all.stream.value().shutdown()
+            })
+            Two(link, _) => {
+                hurry(&link.stream)
+                link.dismiss()
+            }
+        }
     }
 }
+// Who does not read holds nobody for long with the last word.
+hurry := (stream: &wire.Stream) {
+    _ = stream.set_timeout(Some(time.second), Some(time.second))
+}
+// What a connection does next: it is silent since then, is in the middle of something since then
+// that can take so long, can be worked on now, has more to do once others had their turn, or is
+// over.
+pub Left := Rests(Way, int) | Begun(Way, int, int) | Goes(Way) | More(Way) | Gone
+// Goes on with a handshake with what is there. Gives the stream once it is done.
+pub greet(R: random.Source, K: time.Clock) := (
+    secure: &tls.Server(R, K)
+    options: &tls.Options
+    way: Way
+) -> Result(tls.Stream(net.Stream), Left) {
+    (stream, greeting, since) := { way } is {
+        New(it) => (it, tls.Greeting.new(secure.clock.now()), os.clock(True))
+        Greets(it, greeting, since) => (it, greeting, since)
+        _ => return Err(Gone)
+    }
+    met := secure.greet(options, greeting, stream, (below, count) {
+        below.read_within(count, 0)?.ok_or(io.Error("tls", io.TimedOut))
+    })
+    { met } is {
+        Ok(tls.Whole(sealed)) => Ok(sealed)
+        Ok(tls.Part(below, left)) => Err(Begun(Greets(below, left, since), since, secure.timeout))
+        Err(_) => Err(Gone)
+    }
+}
+// Lets everybody in. It gives nothing, and ends with the door.
+pub Door(C: time.Clock, D: tasks.Source(Result(net.Stream, io.Error))) := (
+    of: D
+    all: &idling.Idle(Way)
+    clock: &C
+    hall: &tasks.Shared(Hall)
+    // How much more time the first bytes have than those of a later request.
+    early: int
+) {
+    // Lets in whoever comes, and ends with the door behind it.
+    pub next! := (&mut self) -> Option(()) {
+        mut count := 0
+        while self.of.next!() is Some(came) {
+            self.admit({ came }) is {
+                Ok(_) => count = 0
+                Err(why) => {
+                    count += 1
+                    if is_over(&why.kind) or count > tries {
+                        self.hall.change_with(why, (it, new) {
+                            it.failed = Some(new)
+                            it.is_closed = True
+                        })
+                        self.all.stop()
+                        return None
+                    }
+                }
+            }
+        }
+        self.hall.change((it) { it.is_closed = True })
+        self.all.close()
+        None
+    }
+    // Who comes in says nothing yet. The next one is let in once there is room.
+    admit := (&self, came: Result(net.Stream, io.Error)) -> Result((), io.Error) {
+        { came } is {
+            Ok(stream) => {
+                key := self.all.enter()
+                self.all.rest(key, New(stream), os.clock(True) + self.early) is {
+                    Ok(None) => ()
+                    Ok(Some(way)) => self.all.yield(key, way)
+                    Err(_) => self.all.leave(key)
+                }
+                self.all.admit()
+            }
+            Err(why) => {
+                is_over(&why.kind) => Err(why)
+                // The system has no room for another one, and has it when somebody goes.
+                why.kind == io.TooManyOpen and self.all.shed() is Ok(_) => Ok(())
+                self.clock.sleep(time.second)?
+                Err(why)
+            }
+        }
+    }
+}
+// So many times nobody can be let in, a second apart, before it is an error.
+tries := 16
+// Whether nobody can come in any more after this.
+pub is_over := (why: &io.Kind) -> bool { why is io.Stopped | io.TimedOut | io.Closed }
 // One answer. `method` and `target` are as the client wrote them, and empty when that could not be
 // read. `size` is how much of the body was sent, `time` how many nanoseconds it took since the head
 // of the request was there, and `is_whole` whether all of it went out.

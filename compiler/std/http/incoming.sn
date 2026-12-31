@@ -1,0 +1,96 @@
+pub(std.http)
+
+use std.http.frames
+use std.http.one
+use std.http.session
+use std.http.wire
+use std.io
+use std.lists
+use std.numbers
+use std.os
+use std.time
+
+// What comes to a server over HTTP/2.
+
+// The requests that come to a server, until the connection ends or falls silent. Whoever waits for
+// the next one reads for all others. `is_full`:
+// whether others wait for a place.
+pub Requests := priv (
+    of: &session.Session
+    waits: wire.Waits
+    idle: int
+    is_full: () -> bool
+) {
+    // Those from now on.
+    pub new := (
+        of: &session.Session
+        waits: wire.Waits
+        idle: int
+        is_full: () -> bool
+    ) -> Requests {
+        Requests(of, waits, idle, is_full)
+    }
+    // The next request and the number of its stream. None at the end, and while nothing comes and
+    // nobody works on one.
+    pub next! := (&mut self) -> Option((int, one.Request)) {
+        who := self.of.state.change((all) { all.enter!() })
+        found := self.found!(who)
+        self.of.state.change((all) { all.leave!(who) })
+        found
+    }
+    found! := (&mut self, who: int) -> Option((int, one.Request)) {
+        link := self.of
+        began := os.clock(True)
+        while {
+            (found, is_over) := link.state.when(
+                (all) { all.asked.len() > 0 or all.over is Some(_) or all.reader == who }
+                (all) {
+                    all.over is Some(_) => (None, True)
+                    all.asked.len() > 0 => (Some(all.asked.remove!(0)), False)
+                    (None, False)
+                }
+            ).ok()?
+            if found is Some(_) { return found }
+            is_over => return None
+            if link.state.change((all) { all.is_idle() }) and link.stream.is_silent() {
+                return None
+            }
+            // Whoever works on the last one does not end this wait. So it takes longer only when
+            // that does too.
+            step := (os.clock(True) - began) / 4
+            heard := link.hear(numbers.max(time.millisecond, numbers.min(step, time.second)))
+            _ = link.flush()
+            if heard is Err(_) or not self.goes_on!() {
+                link.state.change((all) { if all.over is None { all.over = Some(io.Closed) } })
+                return None
+            }
+        }
+    }
+    goes_on! := (&mut self) -> bool {
+        link := self.of
+        now := os.clock(True)
+        (middle, quiet, waiting) := link.state.change((all) {
+            // Not when something else came, or a ping now and then would hold it for ever.
+            if all.boxes.len() > 0 or all.link.last != all.last { all.quiet = now }
+            all.last = all.link.last
+            // One frame, or all headers of one message, have to come in this time.
+            all.mark!(now)
+            (all.middle.copy(), all.quiet.copy(), all.link.waiting())
+        })
+        is_slow := middle is Some((_, since)) and now - since > self.waits.head
+        if is_slow or now - quiet > self.idle or (now - quiet > time.second and (self.is_full)()) {
+            link.state.change((all) {
+                all.link.leave!({ is_slow => frames.calm, frames.no_error })
+            })
+            return False
+        }
+        // Who makes us say more than it reads has to wait, and not for ever.
+        waiting <= most_waiting
+            or link.state.when(
+                (all) { all.link.waiting() <= most_waiting or all.over is Some(_) }
+                (_all) { }
+                timeout = Some(self.waits.body)
+            ) is Ok(_)
+    }
+}
+most_waiting := 4 * session.ahead

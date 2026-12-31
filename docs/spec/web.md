@@ -126,5 +126,5 @@ Both take these, and the server also `origins`:
 - **Give `origins` to a server without a login in a private network.** A page can let its own name lead to an address in there, and then both names are the same.
 - Each 16 KB of a message that began have to come within twice `idle`.
 - Whether somebody is there is answered by `read`, so a side that never reads is gone after a while.
-- Each socket takes one of the `count` connections of a server, for as long as it is open.
+- Each socket takes one of the `workers` of a server, for as long as it is open.
 - It works over HTTP/1.1. Browsers ask for that by themselves.

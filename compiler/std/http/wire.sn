@@ -10,6 +10,7 @@ use std.net
 use std.numbers
 use std.numbers.integers
 use std.os
+use std.tasks.watching
 use std.time
 
 // A connection that speaks HTTP/1.1, for both sides.
@@ -32,6 +33,26 @@ pub Stream := Plain(net.Stream) | Sealed(tls.Stream(net.Stream)) | Own(any Trans
             Plain(it) => it.read(most)
             Sealed(it) => it.read(most)
             Own(it) => it.read(most)
+        }
+    }
+    // The same within so many nanoseconds, whatever the timeout says. None when nothing came, or
+    // only a part of a record, which stays there. A stream of one's own has only its timeout.
+    pub read_within := (&self, most: int, time: int) -> Result(Option(List(u8)), io.Error) {
+        self is {
+            Plain(it) => it.read_within(most, time)
+            Sealed(it) => {
+                until := integers.saturating_add(os.clock(True), time)
+                while {
+                    found := some(it.read_by(most, (below, count) {
+                        below.read_within(count, 0)?.ok_or(io.Error("tls", io.TimedOut))
+                    }))?
+                    if found is Some(_) { return Ok(found) }
+                    // A part of a record, or one that is only for TLS, does not end the wait.
+                    left := until - os.clock(True)
+                    if left <= 0 or not it.under().hears(left)? { return Ok(None) }
+                }
+            }
+            Own(it) => some(it.read(most))
         }
     }
     // Sends all of them.
@@ -58,7 +79,21 @@ pub Stream := Plain(net.Stream) | Sealed(tls.Stream(net.Stream)) | Own(any Trans
             Own(_) => False
         }
     }
-    shutdown := (&self) -> Result((), io.Error) {
+    // Whether something is there that came with what was read before.
+    pub holds := (&self) -> bool {
+        self is Sealed(it) => not it.is_silent((_below) { True })
+        False
+    }
+    // Tells `by` to give `key` once something can be read here. A stream of one's own cannot.
+    pub watch := (&self, by: &watching.Watch, key: int) -> Result((), io.Kind) {
+        self is {
+            Plain(it) => it.watch(by, key)
+            Sealed(it) => it.under().watch(by, key)
+            Own(_) => Err(io.Unsupported)
+        }
+    }
+    // Says that nothing more comes.
+    pub shutdown := (&self) -> Result((), io.Error) {
         self is {
             Plain(it) => it.shutdown()
             Sealed(it) => it.shutdown()
@@ -73,6 +108,11 @@ pub Stream := Plain(net.Stream) | Sealed(tls.Stream(net.Stream)) | Own(any Trans
             Own(it) => it.set_timeout(read, write)
         }
     }
+}
+// None for one that took too long.
+some := (got: Result(List(u8), io.Error)) -> Result(Option(List(u8)), io.Error) {
+    got is Err(why) and why.kind == io.TimedOut => Ok(None)
+    Ok(Some(got?))
 }
 // What has a `drop!` goes into an `any` only like this.
 Boxed(S: Transport) := (inner: Rc(S)) {
@@ -123,10 +163,14 @@ pub Conn := (
     is_taken: bool
     // How much of the body of the last message that `send!` wrote.
     sent: int
+    // The timeouts of the stream, once they are known.
+    timeouts: Option((read: Option(int), write: Option(int)))
+    // What is there of the next head.
+    lines: Option(one.Lines)
 ) {
     // `pace`: how long each 16 KB of a body can take, in both directions.
     pub of := (stream: Stream, pace: Option(int) = None) -> Conn {
-        Conn(Rc(stream), one.Held.new(), None, False, Pace(pace), Pace(pace), False, 0)
+        Conn(Rc(stream), one.Held.new(), None, False, Pace(pace), Pace(pace), False, 0, None, None)
     }
     // Sends all of them, and goes on only while somebody takes them fast enough.
     write! := (&mut self, bytes: &List(u8)) -> bool {
@@ -144,14 +188,38 @@ pub Conn := (
         }
         True
     }
+    // How long a read and a write can take from now on.
+    pub limit! := (&mut self, read: Option(int), write: Option(int)) -> Result((), io.Error) {
+        new := (read = read.copy(), write = write.copy())
+        &self.timeouts is Some(old) and old == new => Ok(())
+        self.timeouts = None
+        self.stream.value().set_timeout(read, write)?
+        self.timeouts = Some(new)
+        Ok(())
+    }
     // Whether something came within `most` nanoseconds.
     pub comes! := (&mut self, most: int) -> Result(bool, messages.Error) {
         self.held.len() > 0 => Ok(True)
         self.more!(most)
     }
     more! := (&mut self, most: int) -> Result(bool, messages.Error) {
-        self.stream.value().set_timeout(Some(most), None).map_err(messages.Io)?
-        self.stream.value().read(piece) is {
+        self.limit!(Some(most), None).map_err(messages.Io)?
+        self.taken!(self.stream.value().read(piece))
+    }
+    // Whether something came within so many nanoseconds, which can be none.
+    pub hears! := (&mut self, within: int) -> Result(bool, messages.Error) {
+        if self.stream.value() is Own(_) {
+            write := { &self.timeouts is Some(old) => old.write.copy(), None }
+            most := numbers.max(within, time.microsecond)
+            self.limit!(Some(most), write).map_err(messages.Io)?
+        }
+        self.stream.value().read_within(piece, within).map_err(messages.Io)? is {
+            Some(bytes) => self.taken!(Ok(bytes))
+            None => Ok(False)
+        }
+    }
+    taken! := (&mut self, got: Result(List(u8), io.Error)) -> Result(bool, messages.Error) {
+        got is {
             Ok(bytes) => {
                 if bytes.len() == 0 { return Err(messages.Cut) }
                 self.held.push!(&bytes)
@@ -162,6 +230,28 @@ pub Conn := (
                 Ok(False)
             }
         }
+    }
+    // The lines in front of a body when all of them are there, without a wait.
+    pub lines! := (
+        &mut self
+        waits: &Waits
+        limits: &Limits
+    ) -> Result(Option(one.Lines), messages.Error) {
+        mut lines := replace(&mut self.lines, None).or(one.Lines.new(limits.size, limits.count))
+        while not lines.take!(&mut self.held).map_err(messages.Malformed)? {
+            if not self.hears!(0)? {
+                self.lines = Some(lines)
+                // Many wait for long, and hold no room for what may come.
+                if self.held.len() == 0 { self.held = one.Held.new() }
+                return Ok(None)
+            }
+        }
+        self.limit!(Some(waits.body), Some(waits.body)).map_err(messages.Io)?
+        Ok(Some(lines))
+    }
+    // Whether some of the next head is there.
+    pub is_begun := (&self) -> bool {
+        self.held.len() > 0 or (&self.lines is Some(it) and it.first is Some(_))
     }
     // The lines in front of a body.
     pub head!(C: time.Clock) := (
@@ -178,7 +268,7 @@ pub Conn := (
                 return Err(messages.Io(io.Error("head", io.TimedOut)))
             }
         }
-        self.stream.value().set_timeout(Some(waits.body), Some(waits.body)).map_err(messages.Io)?
+        self.limit!(Some(waits.body), Some(waits.body)).map_err(messages.Io)?
         Ok(lines)
     }
     // At most `most` bytes of the body, and none at its end.
@@ -231,12 +321,11 @@ pub Conn := (
         mut left := most
         while left > 0 and self.body is Some(_) {
             time := until - os.clock(True)
-            if time <= 0 or self.stream.value().set_timeout(Some(time), None) is Err(_) { break }
+            if time <= 0 or self.limit!(Some(time), None) is Err(_) { break }
             Ok(bytes) := self.read!(numbers.min(left, piece)) else => break
             left -= bytes.len()
         }
-        self.stream.value().set_timeout(Some(waits.body), Some(waits.body)) is Ok(_)
-            and self.body is None
+        self.limit!(Some(waits.body), Some(waits.body)) is Ok(_) and self.body is None
     }
     // Sends a message. Without `chunks` a body of unknown length ends with the connection. False:
     // the other side takes no more. An error is one of the reader of the body.
@@ -299,11 +388,11 @@ pub Conn := (
         closed(self.stream.value())
     }
     // Whether the other side still waits for something new.
-    pub is_quiet := (&self) -> bool {
+    pub is_quiet! := (&mut self) -> bool {
         self.held.len() > 0 or self.body is Some(_) => False
         self.stream.value().is_silent() => True
         // A ticket of TLS, or the end.
-        self.stream.value().set_timeout(Some(time.microsecond), None) is Err(_) => False
+        self.limit!(Some(time.microsecond), None) is Err(_) => False
         self.stream.value().read(1) is Err(error) and error.kind == io.TimedOut
     }
 }

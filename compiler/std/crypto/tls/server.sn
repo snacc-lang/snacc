@@ -27,7 +27,6 @@ use std.random
 // What a server shows and accepts.
 pub Options := (
     identity: &signing.Identity
-    at: date.Date
     // The first one that the client has as well is taken.
     protocols: List(List(u8))
     // Whom clients have to be signed by. Nobody is asked when it is None.
@@ -39,14 +38,15 @@ pub Options := (
     keys: Option(&tickets.Keys)
     // To read hellos that hide their name.
     ech: Option(&List(ech.Key))
-) {
-    now := (&self) -> int { self.at.unix().expect("a date of a clock") }
-}
+)
 Stage := Hello | Certificate | Verify | Finished | Done
+
+unix := (at: &date.Date) -> int { at.unix().expect("a date of a clock") }
 
 // A handshake without I/O: give it messages and carry out its steps.
 pub Server := (
-    options: &Options
+    // When it began.
+    at: date.Date
     stage: Stage
     // The hello that was answered with a retry, and the group that it asked for.
     first: Option((messages.ClientHello, int))
@@ -73,11 +73,12 @@ pub Server := (
     steps: List(steps.Step)
 ) {
     // Waits for the first hello.
-    pub new := (options: &Options) -> Server {
+    pub new := (at: date.Date) -> Server {
         none := secrets.Bytes([])
         sum := transcript.Transcript.new()
+        began := unix(&at)
         Server(
-            options
+            at
             Hello
             None
             None
@@ -88,7 +89,7 @@ pub Server := (
             none
             secrets.Bytes([])
             None
-            options.now()
+            began
             False
             False
             []
@@ -103,19 +104,21 @@ pub Server := (
         self.steps.len() == 0 => None
         Some(self.steps.remove!(0))
     }
-    // The next whole message of the client. What is to be done then is in `steps`.
+    // The next whole message of the client. What is to be done then is in
+    // `steps`. The options are the same each time.
     pub take! := (
         &mut self
+        options: &Options
         message: &List(u8)
         source: &random.Source
     ) -> Result((), steps.Fault) {
         kind := messages.kind(message).map_err(steps.Protocol)?
         self.stage is {
             Hello and kind == messages.client_hello => {
-                self.greeted!(message, source).map_err(steps.Protocol)
+                self.greeted!(options, message, source).map_err(steps.Protocol)
             }
             Certificate and kind == messages.certificate => {
-                self.shown!(message)?
+                self.shown!(options, message)?
                 self.stage = Verify
                 Ok(())
             }
@@ -125,7 +128,7 @@ pub Server := (
                 Ok(())
             }
             Finished and kind == messages.finished => {
-                self.finished!(message, source).map_err(steps.Protocol)?
+                self.finished!(options, message, source).map_err(steps.Protocol)?
                 self.stage = Done
                 Ok(())
             }
@@ -134,17 +137,18 @@ pub Server := (
     }
     greeted! := (
         &mut self
+        options: &Options
         sent: &List(u8)
         source: &random.Source
     ) -> Result((), alert.Alert) {
-        hello := self.opened!(messages.ClientHello.read(sent)?)?
+        hello := self.opened!(options, messages.ClientHello.read(sent)?)?
         message := { self.opener is Some(_) => hello.write(), sent.copy() }
         self.early = Some(hello.find(extensions.early) is Some(_))
         // One without this extension is of TLS 1.2 or older.
         content := hello.find(extensions.versions).ok_or(alert.ProtocolVersion)?
         not extensions.numbers(&content, 1)?.has(0x304) => Err(alert.ProtocolVersion)
         hello.compression != [0] => Err(alert.IllegalParameter)
-        suite := self.options.suites.filter((one) { hello.suites.has(one.code()) })
+        suite := options.suites.filter((one) { hello.suites.has(one.code()) })
         chosen: suites.Suite = suite.first().ok_or(alert.HandshakeFailure)?
         kind := chosen.digest()
         offered := extensions.numbers(&needed(&hello, extensions.groups)?, 2)?
@@ -157,7 +161,7 @@ pub Server := (
             if next == offered.len() { return Err(alert.IllegalParameter) }
             next += 1
         }
-        group := choose(&self.options.groups, &offered, &shares).ok_or(alert.HandshakeFailure)?
+        group := choose(&options.groups, &offered, &shares).ok_or(alert.HandshakeFailure)?
         if self.first is Some((before, asked)) {
             // By now it knows that nobody can read it.
             if hello.find(extensions.early) is Some(_) { return Err(alert.IllegalParameter) }
@@ -175,8 +179,8 @@ pub Server := (
             return Ok(())
         }
         (half, secret) := exchange.answer(&group, &share.key, source)?
-        mut rest := self.agree!(&hello)?
-        session := self.resume!(&hello, &message, &before, kind)?
+        mut rest := self.agree!(options, &hello)?
+        session := self.resume!(options, &hello, &message, &before, kind)?
         mut told := [
             extensions.of_number(extensions.versions, 0x304)
             extensions.of_share(&extensions.Share(group.code(), half))
@@ -217,7 +221,7 @@ pub Server := (
             steps.Reads(steps.Handshake, chosen, secrets.Bytes(self.other.list.copy()))
         )
         self.send!(steps.Handshake, messages.write_encrypted(&rest))
-        if session is None { self.identify!(&hello, source)? }
+        if session is None { self.identify!(options, &hello, source)? }
         last := schedule.finished(kind, &own, &self.transcript.finish())
         self.send!(steps.Handshake, messages.framed(messages.finished, &last))
         all.next!(&None)
@@ -227,13 +231,14 @@ pub Server := (
             steps.Writes(steps.Data, chosen, all.derive("s ap traffic", &after))
         )
         self.schedule = Some(all)
-        self.stage = { self.is_resumed or self.options.clients is None => Finished, Certificate }
+        self.stage = { self.is_resumed or options.clients is None => Finished, Certificate }
         Ok(())
     }
     // The first ticket that we made and that still holds, with its place. Whoever shows it has to
     // know its secret. One that does not fit is no reason to refuse.
     resume! := (
         &mut self
+        options: &Options
         hello: &messages.ClientHello
         message: &List(u8)
         before: &transcript.Transcript
@@ -247,11 +252,10 @@ pub Server := (
         Some(content) := hello.find(extensions.shared_key) else => return Ok(None)
         modes.len() == 0 => Err(alert.MissingExtension)
         offer := extensions.Offer.read(&content)?
-        Some(keys) := self.options.keys else => return Ok(None)
+        Some(keys) := options.keys else => return Ok(None)
         not self.takes => Ok(None)
         for i in 0..numbers.min(offer.tickets.len(), tries) {
-            Some(session) := keys.open(&offer.tickets[i].ticket, self.options.now()) else =>
-                continue
+            Some(session) := keys.open(&offer.tickets[i].ticket, unix(&self.at)) else => continue
             if session.kind != kind or session.name != self.name { continue }
             // Before all that takes longer.
             mut sum := before.copy()
@@ -261,8 +265,8 @@ pub Server := (
                 return Err(alert.DecryptError)
             }
             Ok(chain) := proofs.chain(&session.chain) else => continue
-            fits := self.options.clients is {
-                Some(roots) => roots.verify_client(&chain, &self.options.at) is Ok(_)
+            fits := options.clients is {
+                Some(roots) => roots.verify_client(&chain, &self.at) is Ok(_)
                 None => chain.len() == 0
             }
             if not fits { continue }
@@ -276,16 +280,17 @@ pub Server := (
     // The hello that counts: the one inside, when it was sealed with one of our keys.
     opened! := (
         &mut self
+        options: &Options
         hello: messages.ClientHello
     ) -> Result(messages.ClientHello, alert.Alert) {
         &mut self.opener is Some(it) => it.again!(&hello)
         Some(content) := hello.find(extensions.hello) else => return Ok(hello)
         // Without keys only the mark of an inner one means anything, RFC 9849, 7.
-        if self.options.ech is None and content != [1] { return Ok(hello) }
+        if options.ech is None and content != [1] { return Ok(hello) }
         // Nobody sends the mark of an inner one in the open.
         one := ech.Sealed.read(&content)?.ok_or(alert.IllegalParameter)?
         self.first is Some(_) => Ok(hello)
-        Some(keys) := self.options.ech else => return Ok(hello)
+        Some(keys) := options.ech else => return Ok(hello)
         ech.Opener.new(keys, &hello, &one)? is {
             Some((opener, inner)) => {
                 self.opener = Some(opener)
@@ -329,6 +334,7 @@ pub Server := (
     // What both sides want beside keys, and what the client gets to hear of it.
     agree! := (
         &mut self
+        options: &Options
         hello: &messages.ClientHello
     ) -> Result(List(extensions.Extension), alert.Alert) {
         mut out: List(extensions.Extension) = []
@@ -338,20 +344,20 @@ pub Server := (
         }
         if hello.find(extensions.protocols) is Some(content) {
             names := extensions.names(&content)?
-            if self.options.protocols.len() > 0 {
-                own := self.options.protocols.filter((one) { names.has(one) })
+            if options.protocols.len() > 0 {
+                own := options.protocols.filter((one) { names.has(one) })
                 name := own.first().ok_or(alert.NoApplicationProtocol)?
                 out.push!(extensions.of_names(&[name.copy()]))
                 self.protocol = Some(name.copy())
             }
         }
-        if self.options.transport is Some(own) {
+        if options.transport is Some(own) {
             // RFC 9001, 8.1 and 8.2.
             if self.protocol is None { return Err(alert.NoApplicationProtocol) }
             self.transport = Some(needed(hello, extensions.transport)?)
             out.push!(extensions.Extension(extensions.transport, own.copy()))
         }
-        if self.options.ech is Some(keys) and self.tells {
+        if options.ech is Some(keys) and self.tells {
             configs := keys.map((one) { one.known().copy() })
             out.push!(extensions.Extension(extensions.hello, ech.write(&configs)))
         }
@@ -360,13 +366,14 @@ pub Server := (
     // Who we are, and the question who the client is.
     identify! := (
         &mut self
+        options: &Options
         hello: &messages.ClientHello
         source: &random.Source
     ) -> Result((), alert.Alert) {
         wanted := extensions.numbers(&needed(hello, extensions.schemes)?, 2)?
-        own := self.options.identity
+        own := options.identity
         scheme := own.key().choose(&wanted).ok_or(alert.HandshakeFailure)?
-        if self.options.clients is Some(_) {
+        if options.clients is Some(_) {
             ask := extensions.of_numbers(extensions.schemes, &signing.offered(), 2)
             self.send!(steps.Handshake, messages.Request([], [ask]).write())
         }
@@ -376,13 +383,13 @@ pub Server := (
         self.send!(steps.Handshake, messages.Verify(scheme, signature).write())
         Ok(())
     }
-    shown! := (&mut self, message: &List(u8)) -> Result((), steps.Fault) {
+    shown! := (&mut self, options: &Options, message: &List(u8)) -> Result((), steps.Fault) {
         sent := messages.Certificate.read(message).map_err(steps.Protocol)?
         sent.context.len() != 0 => steps.broken(alert.IllegalParameter)
         sent.chain.len() == 0 => steps.broken(alert.CertificateRequired)
         self.chain = proofs.chain(&sent.chain)?
-        if self.options.clients is Some(roots) {
-            roots.verify_client(&self.chain, &self.options.at).map_err(steps.Certificate)?
+        if options.clients is Some(roots) {
+            roots.verify_client(&self.chain, &self.at).map_err(steps.Certificate)?
         }
         self.transcript.push!(message)
         Ok(())
@@ -394,19 +401,20 @@ pub Server := (
         Ok(())
     }
     // A ticket, for a client that can use one.
-    give! := (&mut self, kind: hash.Hash, source: &random.Source) {
+    give! := (&mut self, options: &Options, kind: hash.Hash, source: &random.Source) {
         all := replace(&mut self.schedule, None).expect("a secret was agreed on")
-        Some(keys) := self.options.keys else => return
+        Some(keys) := options.keys else => return
         if not self.takes { return }
         chain := self.chain.map((one) { one.der() })
         session := tickets.Session(kind, secrets.Bytes([]), self.began, self.name.copy(), chain)
         resuming := all.derive("res master", &self.transcript.finish())
-        if keys.seal(&session, &resuming, self.options.now(), source) is Some(message) {
+        if keys.seal(&session, &resuming, unix(&self.at), source) is Some(message) {
             self.steps.push!(steps.Send(steps.Data, message))
         }
     }
     finished! := (
         &mut self
+        options: &Options
         message: &List(u8)
         source: &random.Source
     ) -> Result((), alert.Alert) {
@@ -420,7 +428,7 @@ pub Server := (
         self.steps.push!(
             steps.Reads(steps.Data, suite, secrets.Bytes(self.data.list.copy()))
         )
-        self.give!(kind, source)
+        self.give!(options, kind, source)
         self.steps.push!(steps.Done)
         Ok(())
     }

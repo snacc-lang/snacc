@@ -1,0 +1,135 @@
+pub(std.http)
+
+use std.encoding.base64
+use std.http.headers
+use std.http.messages
+use std.http.one
+use std.http.session
+use std.http.sockets
+use std.http.websocket
+use std.http.wire
+use std.io
+use std.lists
+use std.net
+use std.strings
+use std.tasks
+use std.tasks.monitor
+use std.time
+use std.urls
+
+// A request as a server gets it.
+
+// Where a body comes from: a connection of HTTP/1.1, a stream of HTTP/2 with the time that each
+// piece can take, or a request of this program.
+pub From :=
+    One(&tasks.Shared(wire.Conn)) |
+    Two(&session.Session, int, int) |
+    Own(tasks.Shared(messages.Reading))
+
+// What a handler gets. The body comes while it is read.
+pub ServerRequest := (
+    method: messages.Method
+    // With the host that the client asked for, which can say anything.
+    url: urls.Url
+    headers: headers.Headers
+    priv from: From
+) {
+    // One whose body comes from there.
+    pub(std.http) new := (asked: &one.Request, url: urls.Url, from: From) -> ServerRequest {
+        ServerRequest(messages.Method.from(&asked.method), url, asked.headers.copy(), from)
+    }
+    // One that did not come over a network, to try a handler.
+    pub of := (request: messages.Request) -> Result(ServerRequest, messages.Error) {
+        messages.Request(method, url, headers, body) := request
+        Ok(ServerRequest(
+            method
+            messages.address(&url)?
+            headers
+            Own(monitor.new(messages.Reading(body, 0)))
+        ))
+    }
+    // At most `most` bytes of the body, and none at its end.
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) {
+        self.from is {
+            One(conn) => conn.change((all) { all.read!(most) })
+            Two(link, id, wait) => link.read(wait, id, most)
+            Own(body) => body.change((it) { it.read!(most) })
+        }
+    }
+    // Turns the connection into a WebSocket, lets `by` work with it, and closes it after that. What
+    // it gives is the answer of the handler, also when the client did not ask for a WebSocket. A
+    // page of another host than this one, or one without TLS for a socket with it, gets 403, since
+    // a browser would send the cookies of its user along. With `origins` those of the list can use
+    // it, and no others. A message has at most `most` bytes. After `idle` nanoseconds without one
+    // the client is asked whether it is there. Of `protocols` the first one is taken that it
+    // offers.
+    pub socket := (
+        &self
+        by: (&sockets.Socket) -> ()
+        most: int = 1_048_576
+        idle: int = 30 * time.second
+        origins: Option(List(str)) = None
+        protocols: List(str) = []
+    ) -> messages.Response {
+        One(conn) := &self.from else => return short(400)
+        key := self.headers.get("sec-websocket-key").or("")
+        is_asked := sockets.has_word(&self.headers, "upgrade", "websocket")
+            and sockets.has_word(&self.headers, "connection", "upgrade")
+        if not is_asked or self.headers.get("sec-websocket-version") != Some("13") {
+            mut out := short(426)
+            _ = out.headers.push!("upgrade", "websocket")
+            _ = out.headers.push!("connection", "upgrade")
+            _ = out.headers.push!("sec-websocket-version", "13")
+            return out
+        }
+        is_key := base64.parse(&key) is Some(bytes) and bytes.len() == 16
+        self.method != messages.Get or not is_key => short(400)
+        self.headers.get("origin") is Some(origin) and not {
+            &origins is Some(all) => all.has(&origin)
+            sockets.is_own(&origin, &self.url)
+        } => short(403)
+        chosen := protocols.find((one) {
+            self.headers.list("sec-websocket-protocol").any((line) {
+                line.split(",").any((part) { headers.trim(part) == one })
+            })
+        }).map((at) { protocols[at].copy() })
+        mut all := ["HTTP/1.1 101 Switching Protocols", "upgrade: websocket", "connection: upgrade"]
+        all.push!("sec-websocket-accept: {websocket.answer(&key)}")
+        if &chosen is Some(it) { all.push!("sec-websocket-protocol: {it}") }
+        made := conn.change((it) -> Result(sockets.Socket, io.Error) {
+            if it.is_taken { panic("this request is a WebSocket already") }
+            it.is_taken = True
+            it.stream.value().write(&"{all.join("\r\n")}\r\n\r\n".bytes())?
+            sockets.Socket.new(it, [], most, idle, chosen.copy())
+        })
+        if made is Ok(socket) { by(&socket) }
+        short(400)
+    }
+    // All that is left of the body. The error is `io.TooLong` for one of more than `most` bytes.
+    pub body := (&self, most: int) -> Result(List(u8), io.Error) {
+        wire.whole((count) { self.read(count) }, most)
+    }
+    // The address of the client, or of what stands in front of it. None for a request of this
+    // program, and for a client that is gone.
+    pub peer := (&self) -> Option(net.Addr) {
+        self.from is {
+            One(conn) => conn.change((all) { all.stream.value().peer() })
+            Two(link, _, _) => link.stream.peer()
+            Own(_) => None
+        }
+    }
+}
+
+// Stands for a request that nobody could read.
+pub unread := one.Request("", "", True, headers.Headers.new())
+// An answer that only says what its status means.
+pub short := (status: int) -> messages.Response {
+    messages.Response.plain("{messages.reason(status)}\n", status)
+}
+// What a handler gave.
+pub answered := (response: messages.Response) -> messages.Response {
+    if response.status < 200 or response.status > 999 {
+        panic("{response.status} is no status of an answer")
+    }
+    response
+}

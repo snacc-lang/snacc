@@ -48,9 +48,28 @@ pub State := (
     over: Option(io.Kind)
     // How long each 16 KB of a body can take, in both directions.
     pace: Option(int)
+    // When the last request was there, and its number.
+    quiet: int
+    last: int
+    // What the other side is in the middle of, and since when.
+    middle: Option((int, int))
 ) {
     new := (is_client: bool, limits: two.Limits, pace: Option(int)) -> State {
-        State(two.Link.new(is_client, limits), [], [], [], 0, 0, False, 0, None, pace)
+        State(
+            two.Link.new(is_client, limits)
+            []
+            []
+            []
+            0
+            0
+            False
+            0
+            None
+            pace
+            os.clock(True)
+            0
+            None
+        )
     }
     box := (&self, id: int) -> Option(int) { self.boxes.find((it) { it.id == id }) }
     take! := (&mut self, bytes: &List(u8)) {
@@ -80,16 +99,28 @@ pub State := (
             }
         }
     }
-    enter! := (&mut self) -> int {
+    // One more who waits, and its number. It reads when nobody else does.
+    pub enter! := (&mut self) -> int {
         self.entered += 1
         self.queue.push!(self.entered)
         if self.reader == 0 { self.reader = self.entered }
         self.entered
     }
     // One other reads then.
-    leave! := (&mut self, who: int) {
+    pub leave! := (&mut self, who: int) {
         if self.queue.find((it) { it == who }) is Some(at) { _ = self.queue.remove!(at) }
         if self.reader == who { self.reader = self.queue.first().or(0) }
+    }
+    // Notes since when the other side is in the middle of the same thing.
+    pub mark! := (&mut self, now: int) {
+        self.middle = self.link.middle().map((count) {
+            self.middle is Some((old, since)) and old == count => (count, since)
+            (count, now)
+        })
+    }
+    // Whether nobody works on anything here, and nothing waits to be sent.
+    pub is_idle := (&self) -> bool {
+        self.boxes.len() == 0 and self.over is None and self.link.waiting() == 0
     }
     can_ask := (&self) -> bool {
         self.over is None and self.link.is_open() and not self.link.is_full()
@@ -105,16 +136,19 @@ pub Session := (stream: wire.Stream, state: tasks.Shared(State)) {
         pace: Option(int) = None
     ) -> Session { Session(stream, monitor.new(State.new(is_client, limits, pace))) }
     // Reads once, for all. False: nothing came in time.
-    hear := (&self, most: int) -> Result(bool, io.Kind) {
-        is_set := self.state.change((all) { replace(&mut all.time, most) == most })
-        ready := { is_set => Ok(()), self.stream.set_timeout(Some(most), Some(patience)) }
+    pub hear := (&self, most: int) -> Result(bool, io.Kind) {
+        // The other streams are told how long with each read.
+        time := { self.stream is wire.Own(_) => most, patience }
+        is_set := self.state.change((all) { replace(&mut all.time, time) == time })
+        ready := { is_set => Ok(()), self.stream.set_timeout(Some(time), Some(patience)) }
         got := ready is {
-            Ok(_) => self.stream.read(piece)
+            Ok(_) => self.stream.read_within(piece, most)
             Err(why) => Err(why)
         }
         self.state.change((all) {
             got is {
-                Ok(bytes) => {
+                Ok(None) => Ok(False)
+                Ok(Some(bytes)) => {
                     if bytes.len() == 0 {
                         all.over = Some(io.Closed)
                         return Err(io.Closed)
@@ -123,7 +157,6 @@ pub Session := (stream: wire.Stream, state: tasks.Shared(State)) {
                     Ok(True)
                 }
                 Err(why) => {
-                    if why.kind == io.TimedOut { return Ok(False) }
                     // Others go on when only this task was stopped.
                     if why.kind != io.Stopped { all.over = Some(why.kind.copy()) }
                     Err(why.kind.copy())
@@ -323,6 +356,7 @@ pub Session := (stream: wire.Stream, state: tasks.Shared(State)) {
                 all.link.credit!(id, left)
             }
             all.link.done!(id)
+            all.quiet = os.clock(True)
         })
         _ = self.flush()
     }
@@ -377,6 +411,22 @@ pub Session := (stream: wire.Stream, state: tasks.Shared(State)) {
         self.state.change((all) { all.can_ask() })
     }
 
+    // When the last request was there.
+    pub quiet := (&self) -> int { self.state.change((all) { all.quiet.copy() }) }
+    // Since when the other side is in the middle of a frame, or of the headers of a message.
+    pub middle := (&self) -> Option(int) {
+        now := os.clock(True)
+        self.state.change((all) {
+            all.mark!(now)
+            all.middle.map((it) { it is (_, since) => since, now })
+        })
+    }
+    // Says that it ends, to somebody who said nothing for long.
+    pub dismiss := (&self) {
+        self.state.change((all) { all.link.leave!(frames.no_error) })
+        _ = self.flush()
+        _ = self.stream.shutdown()
+    }
     // Closes it for a server, once nobody works on it.
     pub end := (&self) {
         _ = self.flush()
@@ -385,87 +435,9 @@ pub Session := (stream: wire.Stream, state: tasks.Shared(State)) {
     // Whether the connection ended, for whatever reason.
     pub is_over := (&self) -> bool { self.state.change((all) { all.over is Some(_) }) }
 }
-// The requests that come to a server, until the connection ends. Whoever waits for the next one
-// reads for all others. `quiet`: when the last request was there, and `last` its number. `middle`:
-// what the other side is in the middle of, and since when. `is_full`: whether others wait for a
-// place.
-pub Requests := priv (
-    of: &Session
-    waits: wire.Waits
-    idle: int
-    is_full: () -> bool
-    quiet: int
-    last: int
-    middle: Option((int, int))
-) {
-    // From now on, as if a request had just been there.
-    pub new := (of: &Session, waits: wire.Waits, idle: int, is_full: () -> bool) -> Requests {
-        Requests(of, waits, idle, is_full, os.clock(True), 0, None)
-    }
-    // The next request and the number of its stream, or None at the end.
-    pub next! := (&mut self) -> Option((int, one.Request)) {
-        who := self.of.state.change((all) { all.enter!() })
-        found := self.found!(who)
-        self.of.state.change((all) { all.leave!(who) })
-        found
-    }
-    found! := (&mut self, who: int) -> Option((int, one.Request)) {
-        link := self.of
-        while {
-            (found, is_over) := link.state.when(
-                (all) { all.asked.len() > 0 or all.over is Some(_) or all.reader == who }
-                (all) {
-                    all.over is Some(_) => (None, True)
-                    all.asked.len() > 0 => (Some(all.asked.remove!(0)), False)
-                    (None, False)
-                }
-            ).ok()?
-            if found is Some(_) { return found }
-            is_over => return None
-            heard := link.hear(time.second)
-            _ = link.flush()
-            if heard is Err(_) or not self.goes_on!() {
-                link.state.change((all) { if all.over is None { all.over = Some(io.Closed) } })
-                return None
-            }
-        }
-    }
-    goes_on! := (&mut self) -> bool {
-        link := self.of
-        now := os.clock(True)
-        (middle, is_idle, last, waiting) := link.state.change((all) {
-            (all.link.middle(), all.boxes.len() == 0, all.link.last, all.link.waiting())
-        })
-        // Not when something else came, or a ping now and then would hold it for ever.
-        if not is_idle or last != self.last { self.quiet = now }
-        self.last = last
-        // One frame, or all headers of one message, have to come in this time.
-        self.middle = middle.map((count) {
-            self.middle is Some((old, since)) and old == count => (count, since)
-            (count, now)
-        })
-        is_slow := self.middle is Some((_, since)) and now - since > self.waits.head
-        if is_slow
-                or now - self.quiet > self.idle
-                or (now - self.quiet > time.second and (self.is_full)()) {
-            link.state.change((all) {
-                all.link.leave!({ is_slow => frames.calm, frames.no_error })
-            })
-            return False
-        }
-        // Who makes us say more than it reads has to wait, and not for ever.
-        waiting <= most_waiting
-            or link.state.when(
-                (all) { all.link.waiting() <= most_waiting or all.over is Some(_) }
-                (_all) { }
-                timeout = Some(self.waits.body)
-            ) is Ok(_)
-    }
-}
 piece := 0x4000
 // How much waits to be written at most, before those who write bodies have to wait.
-ahead := 0x1_0000
-most_waiting := 4 * ahead
+pub ahead := 0x1_0000
 patience := 30 * time.second
 
 test "what a server never looked at can be asked for again" {

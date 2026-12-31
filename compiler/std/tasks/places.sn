@@ -1,0 +1,189 @@
+pub(std)
+
+use std.heap
+use std.io
+use std.lists
+use std.numbers
+use std.tasks.watching
+use std.time
+
+// The table behind `idling`: who is here, since when, and until when.
+
+// What can wait here.
+pub Watched := interface {
+    // Has the `Watch` give the key once something comes.
+    watch: (&self, by: &watching.Watch, key: int) -> Result((), io.Kind)
+    // Whether something is there now.
+    is_ready: (&self) -> bool
+}
+// Why one comes back: something came for it, or it has to go.
+pub Woken(T) := Ready(T) | Late(T)
+// A place for one, which keeps it for as long as it is here. `item` is None while a task works on
+// it. `since` is when it fell silent, or when what it is in the middle of began, and `end` when it
+// has to go for that.
+pub Place(T) := (
+    item: Option(T)
+    since: int
+    end: int
+    is_silent: bool
+    // Whether something came before it was put back.
+    has_come: bool
+    // The moment that stands for it among the deadlines, which is not after `end`. Any other one
+    // that is still there is no longer meant.
+    told: int
+    // How often this place was given to another one.
+    turn: int
+)
+// All places, and what the tasks that work on them share.
+pub State(T) := (
+    places: List(Place(T))
+    // The places that nobody has.
+    spare: List(int)
+    // When somebody has to go, or has to be looked at again.
+    ends: heap.Heap((int, int))
+    // Those that go on without a wait, the first one first. They and the sockets take turns.
+    again: List((int, bool))
+    is_turn: bool
+    // When each task that waits looks again by itself.
+    waits: List(int)
+    // How many tasks have nothing to do, or are about to come, and from when on another one can be
+    // called when there is none.
+    free: int
+    calls: int
+    is_closed: bool
+    is_stopped: bool
+)
+State(T: Watched) {
+    // No places yet, and one task that is about to come.
+    pub new := () -> State(T) {
+        State(
+            places = []
+            spare = []
+            ends = heap.Heap.new()
+            again = []
+            is_turn = False
+            waits = []
+            free = 1
+            calls = 0
+            is_closed = False
+            is_stopped = False
+        )
+    }
+    // How many are here or worked on.
+    pub count := (&self) -> int { self.places.len() - self.spare.len() }
+    // Whether nobody has to wait here any more.
+    pub is_over := (&self) -> bool { self.is_stopped or (self.is_closed and self.count() == 0) }
+    // The place that this key is for, unless it was given to somebody else.
+    pub at := (&self, key: int) -> Option(int) {
+        at := bits.and(key, room - 1) - 1
+        self.places[at].turn == bits.shr(key, room_bits) => Some(at)
+        None
+    }
+    // What the one in this place is called.
+    pub key := (&self, at: int) -> int {
+        bits.or(bits.shl(self.places[at].turn, room_bits), at + 1)
+    }
+    // Takes a place, and gives its key.
+    pub enter! := (&mut self) -> int {
+        self.spare.pop!() is Some(at) => self.key(at)
+        self.places.push!(Place(None, 0, 0, True, False, int.max(), 0))
+        self.key(self.places.len() - 1)
+    }
+    // Gives a place back, whose key means nothing from then on.
+    pub leave! := (&mut self, key: int) {
+        if self.at(key) is Some(at) {
+            // A key has no sign.
+            self.places[at].turn = bits.and(self.places[at].turn + 1, last_turn)
+            self.places[at].told = int.max()
+            self.places[at].has_come = False
+            self.spare.push!(at)
+        }
+    }
+    // Whether there is something to do that none of those who wait wakes up for.
+    pub is_missed := (&self) -> bool {
+        self.waits.len() == 0 => False
+        next := self.next()
+        self.again.len() > 0 or not self.waits.any((moment) { moment <= next })
+    }
+    // When somebody has to look for those whose time is over.
+    pub next := (&self) -> int {
+        self.ends.peek() is { Some((moment, _)) => moment, None => int.max() }
+    }
+    // Puts the end of this one among the deadlines, unless an earlier moment stands there.
+    pub tell! := (&mut self, at: int) {
+        end := self.places[at].end
+        if end < self.places[at].told {
+            self.places[at].told = end
+            self.ends.push!((end, self.key(at)))
+        }
+    }
+    // The next one whose time is over. A deadline is only moved when it is looked at, since most
+    // that wait say something before.
+    pub late! := (&mut self, now: int) -> Option(int) {
+        while self.ends.peek() is Some((moment, key)) {
+            if moment > now { return None }
+            _ = self.ends.pop!()
+            Some(at) := self.at(key) else => continue
+            if self.places[at].told != moment { continue }
+            self.places[at].told = int.max()
+            if self.places[at].item is None { continue }
+            if self.places[at].end <= now { return Some(at) }
+            self.tell!(at)
+        }
+        None
+    }
+    // Gives one to a task, and says whether it has to go.
+    pub give! := (&mut self, at: int, is_late: bool) -> Option((int, Woken(T))) {
+        item := replace(&mut self.places[at].item, None)
+        self.free -= 1
+        // It can be among these too, and is not meant again once it is back.
+        key := self.key(at)
+        if self.again.any((one) { one is (it, _) and it == key }) {
+            self.again = replace(&mut self.again, []).filter((one) { one is (it, _) and it != key })
+        }
+        { item } is {
+            // With all tasks busy nobody has heard of it yet.
+            Some(it) =>
+                Some((self.key(at), { is_late and not it.is_ready() => Late(it), Ready(it) }))
+            None => None
+        }
+    }
+    // Since when the one is so that is so for the longest time, and its place.
+    pub oldest := (&self, is_silent: bool) -> Option((int, int)) {
+        mut out: Option((int, int)) = None
+        for at in 0..self.places.len() {
+            one := &self.places[at]
+            if one.is_silent != is_silent or one.since == leaving { continue }
+            if &one.item is None { continue }
+            if out is Some((first, _)) and first <= one.since { continue }
+            out = Some((one.since.copy(), at))
+        }
+        out
+    }
+    // Lets the one go that is silent for the longest time, or else in the middle of something, when
+    // that is `least`. If not, how long it takes until one may.
+    pub shed! := (&mut self, least: int, now: int) -> Result((), int) {
+        mut left := grace
+        for is_silent in [True, False] {
+            while self.oldest(is_silent) is Some((since, at)) {
+                if now - since < least {
+                    left = numbers.min(left, least - (now - since))
+                    break
+                }
+                is_ready := &self.places[at].item is Some(it) and it.is_ready()
+                self.places[at].since = leaving
+                self.again.push!((self.key(at), not is_ready))
+                if not is_ready { return Ok(()) }
+            }
+        }
+        Err(left)
+    }
+}
+// How long one that is silent stays at least when others want its place.
+pub grace := time.second
+// In place of when it fell silent.
+pub leaving := -1
+// A key has the place in its low bits, and which turn of it in the others. None is 0.
+pub room_bits := 32
+room := bits.shl(1, room_bits)
+last_turn := 0x7FFF_FFFF

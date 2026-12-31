@@ -64,12 +64,13 @@ The limits are always there:
 
 | Can be left out | |
 |---|---|
-| `count` | how many connections at once, 64. Once all are taken, one that is silent is closed after a second |
+| `connections` | how many can be open. Half of what the system lets the program open, and 10,000 at most. **One that is silent holds no task and takes 1 to 2 KB, or about 5 KB with TLS.** Once all places are taken, or the system has no room, the one that is silent for the longest time is closed |
+| `workers` | how many of them are worked on at once, 64: those with a request or a WebSocket, but not those whose handshake, head or frame is not whole yet. Each has a task, which comes when all others are busy |
 | `size`, `headers` | how large a head can be, 65,536 bytes with 100 headers |
-| `streams` | how many requests at once on one connection of HTTP/2, 100. The client is told, and more are refused. Each can hold `size` bytes of headers, so all together take `count` x `streams` x `size` at most, 400 MB when nothing is said |
-| `workers` | how many of those are worked on at once, 16. The others wait for their turn |
-| `idle` | how long to wait for the next request, 60 seconds. A ping does not count as one |
-| `head` | how long all of a head can take, 10 seconds |
+| `streams` | how many requests can be open on one connection of HTTP/2, 100. The client is told, and more are refused. Each can hold `size` bytes of headers, so all together take `workers` x `streams` x `size` at most, 400 MB when nothing is said |
+| `parallel` | how many of those are worked on at once, 16. The others wait for their turn |
+| `idle` | how long to wait for the next request, 60 seconds, and for the first one at least `head`. A ping does not count as one |
+| `head` | how long all of a head can take, 10 seconds. One that is not whole yet holds no task, and up to `size` bytes |
 | `body` | how long each 16 KB of a body can take, in both directions, 30 seconds |
 | `grace` | how long an answer of [events](site.md#events) has for its next one once nobody comes in any more, 5 seconds |
 | `served` | `Some((one: &http.Served) { .. })`, which hears of each answer once it is sent, for a log: `peer`, `method`, `target`, `status`, `size`, how much of the body went out, `time` in nanoseconds, and `is_whole`. Also of those that no handler saw, such as 400 |
