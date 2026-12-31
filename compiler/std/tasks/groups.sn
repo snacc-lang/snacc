@@ -1,5 +1,6 @@
 pub(std.tasks)
 
+use std.io
 use std.os.stacks
 use std.pointers
 use std.tasks.blocks
@@ -22,8 +23,8 @@ pub new := (most: int, lazy: bool = False) -> List(int) {
     record(pointers.address(&out)).lazy = { lazy => 1, 0 }
     out
 }
-// Each thread calls `work` with `state`.
-pub start := (group: int, work: int, state: int, schedule: int) {
+// Each thread calls `work` with `state`. None is there yet.
+pub ready := (group: int, work: int, state: int, schedule: int) {
     free()
     // What a task of a schedule starts is in it too.
     own := { order.is_scheduled() => blocks.mine().schedule, schedule }
@@ -32,8 +33,39 @@ pub start := (group: int, work: int, state: int, schedule: int) {
     record(group).work = work
     record(group).state = state
     follow(group)
+}
+// Starts the first thread. Without one, whoever takes the results does the work.
+pub start := (group: int) {
     record(group).inside = 1
-    if not hire(group, True) { panic("the system gives no thread for the tasks of a loop") }
+    if hire(group, True) is Err(_) { leave(group) }
+}
+// Starts all threads that the group may have, and lets none take an item before that. After an
+// error it can only be closed.
+pub gather := (group: int) -> Result((), io.Error) {
+    most := record(group).most
+    record(group).taking = 1
+    for i in 0..most {
+        open(group)
+        record(group).inside += 1
+        shut(group)
+        Err(why) := hire(group, i == 0) else => continue
+        leave(group)
+        return Err(io.Error("{why.what()} {i + 1} of {most}", io.Other(why.code)))
+    }
+    open(group)
+    record(group).taking = 0
+    ring(raw.address(&record(group).room), lock.all)
+    shut(group)
+    Ok(())
+}
+// Counts this thread to those of the group.
+pub join := (group: int) { open(group), record(group).inside += 1, shut(group) }
+// Calls `by` as a task of the group that this thread was counted to.
+pub work := (group: int, by: () -> ()) {
+    before := lock.swap(raw.address(&blocks.mine().group), group)
+    by()
+    _ = lock.swap(raw.address(&blocks.mine().group), before)
+    leave(group)
 }
 // A group is under that of the task that takes its results, and before the first one under that of
 // the task that made it. It is stopped with the one that it is under.
@@ -91,7 +123,7 @@ pub took := (group: int, found: bool) -> bool {
     // Whoever wakes up needs the lock next. This thread is inside, so the group stays.
     lock.give(raw.address(&record(group).lock))
     if is_awaited { order.wake(raw.address(&record(group).room), { goes_on => 1, lock.all }) }
-    if more and not hire(group, False) { leave(group) }
+    if more and hire(group, False) is Err(_) { leave(group) }
     order.pause()
     goes_on
 }
@@ -105,11 +137,11 @@ pub call := () -> bool {
     if fits { record(group).inside += 1 }
     lock.give(raw.address(&record(group).lock))
     not fits => False
-    hire(group, False) => True
+    hire(group, False) is Ok(_) => True
     leave(group)
     False
 }
-// The results are only touched between `open` and `put`, or `has_news` and `shut`.
+// The results are only touched between `open` and `put`, or `news` and `shut`.
 pub open := (group: int) { lock.take(raw.address(&record(group).lock)) }
 // Counts a result that was added since `open`, and lets the lock go.
 pub put := (group: int) {
@@ -127,18 +159,23 @@ free := () {
         panic("tasks inside of a change of a shared value")
     }
 }
-// False when all is done.
-pub has_news := (group: int) -> bool {
+// What whoever takes the results finds: some, that all is done, or that no thread is there and it
+// was counted as one.
+pub News := There | Over | Alone
+// Waits for news. The lock is kept when some are there.
+pub news := (group: int) -> News {
     free()
-    lock.take(raw.address(&record(group).lock))
+    open(group)
     while record(group).results == 0 and record(group).inside > 0 {
         wait(group, raw.address(&record(group).news))
     }
-    record(group).results > 0 => True
-    lock.give(raw.address(&record(group).lock))
-    False
+    record(group).results > 0 => There
+    is_over := record(group).ended != 0 or record(group).left != 0
+    if not is_over { record(group).inside = 1 }
+    shut(group)
+    { is_over => Over, Alone }
 }
-// Lets the lock go that `has_news` kept.
+// Lets the lock go that `news` kept.
 pub shut := (group: int) { lock.give(raw.address(&record(group).lock)) }
 // The loop took one result.
 pub gave := (group: int) {
@@ -202,12 +239,15 @@ ring := (bell: int, most: int) { _ = raw.fetch_add(bell, 1), order.wake(bell, mo
 
 // Finds a thread without a group, or starts one. The one that a group cannot do without is
 // `needed`. A group that gets none is noted, for the next thread that is free.
-hire := (group: int, needed: bool) -> bool {
+hire := (group: int, needed: bool) -> Result((), threads.Refused) {
     lock.take(raw.address(&blocks.program().lock))
     mut found := spare()
     lock.give(raw.address(&blocks.program().lock))
-    mut thread := { found == 0 => threads.start(0, group, stacks.least(), needed, serve), found }
-    if thread == 0 {
+    mut thread := {
+        found == 0 => threads.start(0, group, stacks.least(), needed, serve)
+        Ok(found)
+    }
+    if &thread is Err(_) {
         lock.take(raw.address(&blocks.program().lock))
         // One may have become free in the meantime.
         found = spare()
@@ -218,10 +258,10 @@ hire := (group: int, needed: bool) -> bool {
             chain.push(raw.address(&blocks.program().wanting), link, group)
         }
         lock.give(raw.address(&blocks.program().lock))
-        thread = found
+        if found != 0 { thread = Ok(found) }
     }
-    thread == 0 => False
-    if record(group).schedule != 0 { order.join(record(group).schedule, thread) }
+    block := thread?
+    if record(group).schedule != 0 { order.join(record(group).schedule, block) }
     if found != 0 {
         one := blocks.of(found)
         _ = lock.swap(raw.address(&one.group), group)
@@ -229,7 +269,7 @@ hire := (group: int, needed: bool) -> bool {
         _ = raw.fetch_add(raw.address(&one.bell), 1)
         lock.wake(raw.address(&one.bell), 1)
     }
-    True
+    Ok(())
 }
 // Takes a thread without a group off their list, or 0. The lock of the program is held.
 spare := () -> int {

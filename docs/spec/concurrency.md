@@ -29,6 +29,7 @@ Work that waits for the world, many at once. It comes from `System`, since what 
 |---|---|
 | `over(&items, count, (item) { .. })` | a loop over the results, each when it is there. The function gets a `&` of each item, `count` at once |
 | `from(source, count, (item) { .. })` | the same for anything with `next!`, like a `net.Listener`. The function gets the item itself, which holds no references |
+| `together(&items, (item) { .. })` | `Result` of such a loop, with one task for each item. None begins before all are there. For tasks that need each other |
 | `shared(value)` | a `Shared(T)`, for what several tasks change |
 | `queue(most)` | a `Queue(T)`, for what some tasks make and others take |
 | `pool(items)` | a `Pool(T)`, for work that leads to more work |
@@ -54,7 +55,7 @@ serve := (all: &tasks.Tasks, door: net.Listener) -> Result((), io.Error) {
 - A loop is stopped with the task that takes its results, and before the first one with the task that made it.
 - When as many results wait as there are tasks, no new item is taken until the loop takes one.
 - A panic in a task ends the program. Several tasks that write to one stream mix what they write.
-- When the system gives no more threads, fewer work at once, and a loop that gets none panics. Where memory is limited, the stacks of all threads take half of what that of `main` leaves. `count` below 1 panics.
+- `count` is a limit. When the system gives fewer threads, fewer items are worked on at once, and without any the loop does each item itself when its result is asked for. A thread that another loop leaves goes to one that lacks some. `together` needs all of its threads and gives an `io.Error` instead, which says why there was no more. Where memory is limited, the stacks of all threads take half of what that of `main` leaves. `count` below 1 panics.
 
 ## tasks.Shared
 A value that one task at a time can change. Tasks get a `&` of it, like of anything around them.
