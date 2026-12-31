@@ -89,7 +89,7 @@ log.txt: 8 bytes, then two
 lo cut.txt
 True
 copy.txt True False
-[("copy.txt", File), ("link", Link), ("log.txt", File)]
+[("copy.txt", File), ("link", Symlink), ("log.txt", File)]
 ["copy.txt", "link", "log.txt"]
 ```
 

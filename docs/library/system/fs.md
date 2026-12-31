@@ -44,7 +44,7 @@ The functions below are on a `Dir`. Those that can fail return a `Result` with a
 - `read` gives `io.NotFile` for a pipe or a device, which may never end. Use `open` and read it piece by piece.
 - Reuse one list with `read_into` to read many files without new memory.
 - `canonicalize` needs the whole path to exist. A link that leads out is `io.Outside`.
-- An `Entry` has `name`, `kind` (`File`, `Dir`, `Link`, or `Other` for a pipe, socket or device) and `is_dir`, which is also true for a link to a directory.
+- An `Entry` has `name`, `kind` (`File`, `Dir`, `Symlink`, or `Other` for a pipe, socket or device) and `is_dir`, which is also true for a link to a directory.
 - `how` is `Read`, `Write`, `Append` or `New`. `New` gives `io.Exists` when anything is there, a link too.
 - `mode` applies to a file that gets created: what the owner, the group and all others can do, 4 to read, 2 to write and 1 to run.
 
