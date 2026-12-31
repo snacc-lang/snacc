@@ -10,6 +10,8 @@ Adds `map`, `filter`, `sum` and more to `List(T)`. What every list has without `
 | `map(to: (&T) -> U)` | nothing | `List(U)`, one for each |
 | `filter_map(to: (&T) -> Option(U))` | nothing | `List(U)`, without the ones that gave nothing |
 | `flat_map(to: (&T) -> List(U))` | nothing | `List(U)`, all that came in one list |
+| `concat(other: &List(T))` | nothing | `List(T)`, copies of both, one behind the other |
+| `lists.flatten(all: &List(List(T)))` | nothing | `List(T)`, the same for any number of lists |
 | `fold(start: A, with: (A, &T) -> A)` | nothing | `A`, one value out of all |
 | `filter(fits: (&T) -> bool)` | nothing | `List(T)`, copies of those that fit |
 | `partition(fits)` | nothing | `(List(T), List(T))`, copies of those that fit and of the others |
@@ -72,6 +74,8 @@ test "make another list" {
     [1, 2, 3].partition((n) { n > 1 }) == ([2, 3], [1])
     ["1", "x"].filter_map((text) { int.parse(text) }) == [1]
     [1, 2].flat_map((n) { [n.copy(), 0] }) == [1, 0, 2, 0]
+    [1, 2].concat(&[3]) == [1, 2, 3]
+    lists.flatten(&[[1], [], [2, 3]]) == [1, 2, 3]
     [1, 2, 3].reversed() == [3, 2, 1]
 }
 test "ask" {
