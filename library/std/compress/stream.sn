@@ -2,6 +2,8 @@ pub(std.compress)
 
 use std.compress
 use std.compress.deflate
+use std.compress.parse
+use std.compress.rows
 use std.compress.writer
 use std.compress.zstd.stream
 use std.hash.adler32
@@ -12,16 +14,21 @@ use std.strings
 
 // Compression of what comes in pieces.
 
-// How much is packed at once, and how much of what went before a match can reach.
+// How much is packed at once, how much of what went before a match can reach at least, and how
+// much is kept at most.
 piece := 64 * 1024
 reach := 32 * 1024
+most := reach + piece
 
 // Packs what comes in pieces into one stream of its format. Each `push!` gives bytes with which all
 // that came so far can be unpacked. After `finish!` it starts over.
 pub Encoder := priv (
     format: compress.Format
     tries: int
-    history: List(u8)
+    // What a match can reach, as far as it is kept, and where what stands in it.
+    recent: List(u8)
+    finder: parse.Finder
+    nothing: rows.Rows
     frame: stream.Frame
     crc: u32
     adler: u32
@@ -30,7 +37,19 @@ pub Encoder := priv (
 ) {
     // `tries` is as in `compress.pack`.
     pub new := (format: compress.Format = compress.Gzip, tries: int = 8) -> Encoder {
-        Encoder(format, tries, [], stream.Frame.new(), 0, 1, 0, False)
+        shape := { format == compress.Zstd => stream.shape, deflate.shape }
+        Encoder(
+            format
+            tries
+            []
+            parse.Finder.new(shape, tries, 0, 0)
+            shape.dictionary(&[], tries)
+            stream.Frame.new()
+            0
+            1
+            0
+            False
+        )
     }
     // The bytes that can be sent now. Nothing for nothing.
     pub push! := (&mut self, bytes: &List(u8)) -> List(u8) {
@@ -38,7 +57,7 @@ pub Encoder := priv (
         mut at := 0
         while at < bytes.len() {
             to := numbers.min(at + piece, bytes.len())
-            self.block!(bytes.slice(at, to), False, &mut out)
+            self.block!(bytes, at, to, False, &mut out)
             at = to
         }
         out
@@ -46,27 +65,38 @@ pub Encoder := priv (
     // What is left, and the end of the stream.
     pub finish! := (&mut self) -> List(u8) {
         mut out: List(u8) = []
-        self.block!([], True, &mut out)
+        self.block!(&[], 0, 0, True, &mut out)
         self = Encoder.new(self.format, self.tries)
         out
     }
-    block! := (&mut self, chunk: List(u8), ends: bool, out: &mut List(u8)) {
+    block! := (
+        &mut self
+        bytes: &List(u8)
+        at: int
+        end: int
+        ends: bool
+        out: &mut List(u8)
+    ) {
         is_first := not self.is_begun
         self.is_begun = True
-        from := self.history.len()
-        mut whole := self.history.copy()
-        whole.extend!(&chunk)
-        if self.format == compress.Zstd {
-            self.frame.block!(&whole, from, self.tries, is_first, ends, out)
-        } else {
-            self.deflated!(&whole, from, is_first, ends, out)
+        len := self.recent.len()
+        if len > reach and len + end - at > most {
+            self.recent = self.recent.slice(len - reach, len)
+            self.finder.slide!(len - reach)
         }
-        self.history = whole.slice(numbers.max(0, whole.len() - reach), whole.len())
+        from := self.recent.len()
+        self.finder.grow!(&self.recent, from + end - at)
+        self.recent.extend_slice!(bytes, at, end)
+        text := parse.Text(&self.recent, 0, &self.nothing)
+        if self.format == compress.Zstd {
+            self.frame.block!(&mut self.finder, &text, from, is_first, ends, out)
+        } else {
+            self.deflated!(from, is_first, ends, out)
+        }
     }
     // RFC 1951: blocks of one stream. An empty stored block brings it to a full byte.
     deflated! := (
         &mut self
-        whole: &List(u8)
         from: int
         is_first: bool
         ends: bool
@@ -80,10 +110,10 @@ pub Encoder := priv (
                 _ => ()
             }
         }
+        whole := &self.recent
         if whole.len() > from {
-            mut seen := deflate.empty()
-            deflate.enter(&self.history, &mut seen)
-            deflate.pack(&mut to, whole, from, self.tries, seen, ends = False)
+            text := parse.Text(whole, 0, &self.nothing)
+            deflate.pack(&mut to, &text, from, &mut self.finder, ends = False)
             self.crc = crc32.of(whole, self.crc, from)
             self.adler = adler32.of(whole, self.adler, from)
             self.len += whole.len() - from
@@ -123,5 +153,29 @@ test "pieces come out as they go in" {
         compress.unpack(&all, form) == Ok(text.copy())
         // It starts over, also with nothing.
         compress.unpack(&to.finish!(), form) == Ok([])
+    }
+}
+test "a match reaches across pieces, also behind a block of one byte" {
+    line := "what stands in one piece is found from the next one, ".bytes()
+    for form in [compress.Deflate, compress.Zlib, compress.Gzip, compress.Zstd] {
+        for tries in [1, 8, 64] {
+            mut to := Encoder.new(form, tries)
+            mut plain: List(u8) = []
+            mut all: List(u8) = []
+            // More than is kept, so that what stands in front goes, several times.
+            for i in 0..12 {
+                chunk := { i % 3 == 1 => List.repeat(u8(0), 70_000), line.copy() }
+                plain.extend!(&chunk)
+                all.extend!(&to.push!(&chunk))
+                if i % 3 == 0 and i > 0 { all.extend!(&to.push!(&line)), plain.extend!(&line) }
+            }
+            before := all.len()
+            all.extend!(&to.push!(&line))
+            plain.extend!(&line)
+            // Little more than a head and a match.
+            all.len() - before < 40
+            all.extend!(&to.finish!())
+            compress.unpack(&all, form) == Ok(plain)
+        }
     }
 }

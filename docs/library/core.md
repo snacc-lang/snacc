@@ -67,6 +67,7 @@ The first place is the operation that panicked, followed by each call that led t
 - `xs.get(i)` is an `Option(&T)`, which is [read](../language/references.md#references) as an `Option(T)` when `T` is copied freely.
 - `xs.has(&item)` says whether an equal item is in the list.
 - `xs.reserve!(more)` makes room for that many more items.
+- A list keeps its room when items go. `xs = xs.copy()` keeps about what its items need, and `xs = []` frees all of it.
 - `xs.extend!(&other)` adds a copy of every item of `other`. `xs.extend_slice!(&other, from, to)` adds only those from `from` up to `to`, and panics when they aren't all there.
 - `t.slice(from, to)` runs up to, not including, `to`, and panics outside the string. It copies the bytes unless you take the whole string or nothing, so a small piece never keeps a large string in memory.
 

@@ -1,0 +1,203 @@
+pub(std.compress)
+
+use std.encoding.binary
+use std.numbers
+
+// Where bytes stood before. The hash of a place picks a row, and a byte of tag for each place in
+// it says which are worth a look, 16 at once, as in Zstandard's row-based match finder. Only what
+// has the right tag costs a look at the input, which is where packing spends its time.
+
+// A place is kept in 31 bits. The window is far smaller, so what is missing follows from where the
+// search stands: `back` is how far behind it a place is.
+mask := 0x7FFFFFFF
+// A place as it is kept, and how far behind `at` one is that was. Without one, which is -1, that
+// is more than `at`.
+@Inline(Always)
+pub kept := (at: int) -> i32 { i32.truncate(bits.and(at, mask)) }
+@Inline(Always)
+pub back := (at: int, kept: i32) -> int { bits.and(at -% int(kept), mask) }
+
+// How many bytes from a place on have to be there.
+pub read := 8
+
+// Rows of `width` places. The first tag of a row is no tag: it says where the latest place stands,
+// and those behind it are older.
+// `above`: how many bits of a word are behind the bytes that a hash is of.
+// `base`: how many bytes in front of the first one were there and are gone.
+pub Rows := (tags: List(u8), places: List(i32), width: int, above: int, skip: int, base: int = 0) {
+    // Room for so many places. `tries` is how many of a row will be looked at, and `hashed` how
+    // many bytes a hash is of, at least 4, so hardly a match that is found is shorter.
+    pub new := (places: int, tries: int, hashed: int) -> Rows {
+        width := { tries <= 16 => 16, tries <= 32 => 32, 64 }
+        mut size := width
+        while size < places { size *= 2 }
+        rows := numbers.trailing_zeros(size / width)
+        Rows(List.repeat(0, size), List.repeat(-1, size), width, 64 - hashed * 8, 56 - rows)
+    }
+    // The row of what stands at `at`, and behind it 8 bits of tag. There have to be `read` bytes.
+    @Inline(Always)
+    pub code := (&self, bytes: &List(u8), at: int) -> int {
+        word: u64 = binary.read(bytes, at)
+        key := bits.shl(word, bits.and(self.above, 63)) *% 0x9E3779B185EBCA87
+        int.truncate(bits.shr(key, bits.and(self.skip, 63)))
+    }
+    // Enters a place as the latest of its row.
+    @Inline(Always)
+    pub enter! := (&mut self, code: int, at: int) {
+        row := bits.shr(code, 8) *% self.width
+        head := int(self.tags[row])
+        next := { head > 1 => head -% 1, self.width -% 1 }
+        self.tags[row] = u8.truncate(next)
+        self.tags[row +% next] = u8.truncate(code)
+        self.places[row +% next] = kept(at +% self.base)
+    }
+    // Which places of a row have this tag, the latest, which is at `head`, at the lowest bit.
+    @Inline(Always)
+    tagged := (&self, row: int, head: int, tag: u8) -> int {
+        want: Simd(u8, 16) = Simd.splat(tag)
+        mut out := 0
+        for i in 0..bits.shr(self.width, 4) {
+            tags: Simd(u8, 16) = Simd.load(&self.tags, row +% i *% 16)
+            hits := int.truncate(tags.eq(want).bits())
+            out = bits.or(out, bits.shl(hits, bits.and(i *% 16, 63)))
+        }
+        // The first is no tag.
+        out = bits.and(out, -2)
+        low := bits.shr(out, bits.and(head, 63))
+        high := bits.shl(out, bits.and(self.width -% head, 63))
+        bits.and(bits.or(low, high), bits.shr(-1, bits.and(0 -% self.width, 63)))
+    }
+    // The longest match up to `most` bytes that is longer than `than`, the nearest of those, as its
+    // size and its distance. A distance of 0: there is none. `than` is at least 3.
+    pub longest := (
+        &self
+        bytes: &List(u8)
+        at: int
+        code: int
+        tries: int
+        than: int
+        most: int
+        window: int
+    ) -> (size: int, distance: int) {
+        most <= than => (size = 0, distance = 0)
+        row := bits.shr(code, 8) *% self.width
+        head := int(self.tags[row])
+        mut rest := self.tagged(row, head, u8.truncate(code))
+        rest == 0 => (size = 0, distance = 0)
+        reach := numbers.min(window, at)
+        mut best := than
+        mut distance := 0
+        mut left := tries
+        while rest != 0 {
+            // A longer one has these four bytes too, the last of them new.
+            end := at + best - 3
+            last: u32 = binary.read(bytes, end)
+            (more, still, back) := self.next(bytes, row, head, rest, at, left, end, last, reach)
+            if back == 0 { break }
+            size := shared(bytes, at - back, at, most)
+            if size > best {
+                best = size
+                distance = back
+                if size == most { break }
+            }
+            left = still
+            rest = more
+        }
+        (size = best, distance = distance)
+    }
+    // How far behind `at` the first of the places in `hits` is that has `last` behind it where
+    // `end` is behind `at`, or 0, and what is left. By itself, so that all of it stands in
+    // registers: packing spends most of its time here.
+    @Inline(Never)
+    next := (
+        &self
+        bytes: &List(u8)
+        row: int
+        head: int
+        hits: int
+        at: int
+        tries: int
+        end: int
+        last: u32
+        reach: int
+    ) -> (hits: int, tries: int, back: int) {
+        here := at +% self.base
+        mut left := tries
+        mut rest := hits
+        while rest != 0 and left > 0 {
+            // It never held a place, or one too far back, and the rest is older.
+            slot := bits.and(head +% numbers.trailing_zeros(rest), self.width -% 1)
+            back := back(here, self.places[row +% slot])
+            if back > reach { return (hits = 0, tries = 0, back = 0) }
+            rest = bits.and(rest, rest -% 1)
+            left -%= 1
+            found: u32 = binary.read(bytes, end -% back)
+            if found == last { return (hits = rest, tries = left, back = back) }
+        }
+        (hits = 0, tries = left, back = 0)
+    }
+}
+// How many bytes from `at` on, up to `most`, are those from the earlier `from` on.
+@Inline(Always)
+pub shared := (bytes: &List(u8), from: int, at: int, most: int) -> int {
+    if from < 0 or from > at or at > bytes.len() -% most { panic("no such bytes to compare") }
+    base := raw.word(raw.address(bytes))
+    // Most have less than eight, and no call for those.
+    if most >= 8 {
+        other := bits.xor(raw.word(base +% from), raw.word(base +% at))
+        if other != 0 { return bits.shr(numbers.trailing_zeros(other), 3) }
+    }
+    alike(base +% from, base +% at, most)
+}
+// The same for two addresses, in words.
+alike := (from: int, at: int, most: int) -> int {
+    mut size := 0
+    while size +% 8 <= most {
+        other := bits.xor(raw.word(from +% size), raw.word(at +% size))
+        if other != 0 { return size +% bits.shr(numbers.trailing_zeros(other), 3) }
+        size +%= 8
+    }
+    while size < most and raw.byte(from +% size) == raw.byte(at +% size) { size +%= 1 }
+    size
+}
+
+test "the longest, then the nearest" {
+    bytes := "abcde..abcdef..abcde..abcdef--------".bytes()
+    for tries in [8, 16, 64] {
+        mut rows := Rows.new(64, tries, 4)
+        for at in 0..22 { rows.enter!(rows.code(&bytes, at), at) }
+        code := rows.code(&bytes, 22)
+        rows.longest(&bytes, 22, code, tries, 3, 6, 32) == (size = 6, distance = 15)
+        rows.longest(&bytes, 22, code, tries, 3, 5, 32) == (size = 5, distance = 7)
+        // One place only, one that is near only, and nothing longer.
+        rows.longest(&bytes, 22, code, 1, 3, 6, 32) == (size = 5, distance = 7)
+        rows.longest(&bytes, 22, code, tries, 3, 6, 14) == (size = 5, distance = 7)
+        rows.longest(&bytes, 22, code, tries, 6, 6, 32).distance == 0
+        rows.longest(&bytes, 22, code, 0, 3, 6, 32).distance == 0
+    }
+}
+test "a row keeps its latest places" {
+    // Every place has the same hash.
+    bytes: List(u8) = List.repeat(7, 200)
+    for tries in [15, 16, 64] {
+        mut rows := Rows.new(256, tries, 4)
+        for at in 0..150 { rows.enter!(rows.code(&bytes, 0), at) }
+        found := rows.longest(&bytes, 180, rows.code(&bytes, 0), tries, 3, 8, 200)
+        found == (size = 8, distance = 31)
+        far := rows.longest(&bytes, 180, rows.code(&bytes, 0), tries, 3, 8, 30)
+        far.distance == 0
+    }
+}
+test "places behind 2 GiB" {
+    for at in [0x7FFFFFFF, 0x80000000, 0x80000005, 0x100000003] {
+        back(at, kept(at - 6)) == 6
+    }
+}
+test "what two places share" {
+    bytes := "0123456789abcdefg-0123456789abcdefg+".bytes()
+    for from in 0..17 {
+        for most in 0..19 - from {
+            shared(&bytes, from, from + 18, most) == numbers.min(most, 17 - from)
+        }
+    }
+}

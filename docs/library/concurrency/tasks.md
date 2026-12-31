@@ -51,7 +51,7 @@ The loop ends when all tasks are done. **Leaving it early stops the other tasks 
 - Under a memory limit, thread stacks together use half of what `main`'s stack leaves.
 
 ## Memory
-A thread keeps what it frees, since it usually needs it again. When it waits for longer than 5 seconds, other threads can have that memory, and about a second later the system gets what none of them needs. So a server is small again after a burst of requests.
+A thread keeps what it frees, since it usually needs it again. When it waits for longer than 5 seconds, other threads can have that memory, and about a second later the system gets what none of them needs. So a server is small again after a burst of requests. Tasks get no huge pages, so each takes little more than it touches: 10,000 that each hold 16 KiB take about 250 MB.
 
 The first requests after such a pause are slower, because the system has to supply the memory again. `sys.tasks.trim_after(Some(time.minute))` waits longer, and `sys.tasks.trim_after(None)` keeps everything. A program with only one thread always keeps its memory, and so does a thread that waits in a `read` of a terminal or a file.
 
