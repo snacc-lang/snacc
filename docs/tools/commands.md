@@ -157,4 +157,4 @@ A look into the compiler. `--set inline=0` turns inlining off, here and for `bui
 | `--color auto\|always\|never` | colors. `auto` uses them when a terminal reads |
 | `-q`, `--quiet` | only results and problems, no progress or what was done |
 | `--json` | one object per line instead of a table, with bytes and nanoseconds, where there is a result |
-| `SNACC_LINKS` (environment) | where a click on a location leads, as in `zed://file{path}:{line}:{column}`, or `off`. Unset, a terminal with links opens the file |
+| `SNACC_LINKS` (environment) | where a click on a location leads, as in `zed://file{path}:{line}:{column}`, or `off`. Unset, a terminal with links opens the file. The code of an error opens [its page](https://snacc.bar/manual/errors/) |

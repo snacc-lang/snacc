@@ -20,7 +20,7 @@ Colors, styles and links for terminal output, turned off where nobody would see 
 
 `paint(text, role)` colors text by what it means. A `Role` is `Plain`, `Strong`, `Quiet`, `Name`, `Place`, `Good`, `Warning`, `Wrong`, `Heading`, `Amount` (a number with its unit) or `Prose` (with code in backticks). For tables of such cells see [std.layout](layout.md).
 
-`ansi.link(text, url)` makes any text a link. With `Colors(True, ansi.links(&sys.env, sys.stdout.is_tty(), sys.cwd()?))`, a `Place` like `main.sn:3:9` can be clicked.
+`ansi.link(text, url)` makes any text a link. With `Colors(True, ansi.links(&sys.env, sys.stdout.is_tty(), sys.cwd()?))`, a `Place` like `main.sn:3:9` can be clicked, and `linked(text, to)` makes any text open a place or an address.
 
 ## Writing bytes
 
@@ -72,6 +72,7 @@ test "links" {
     ansi.links(&env, True, "/me").map((it) { it.url("a.sn:3:9") })
         == Some(Some("vscode://file/me/a.sn:3:9"))
     ansi.links(&env, False, "/me") == None
+    ansi.Colors(True).linked("here", "https://a.example") == "here"
     ansi.Colors(True).underline("a") == "\x1B[4ma\x1B[24m"
     ansi.Colors(True).magenta("a") == "\x1B[35ma\x1B[39m"
 }

@@ -3,7 +3,7 @@
 `snacc check` reports errors, and then findings in code that compiles but deserves a look. `run`, `build` and `test` never show findings, so a half-written program still runs.
 
 ```refused
-main.sn:3:5: `sum` is written twice [plain.assign]
+main.sn:3:5: note: `sum` is written twice [plain.assign]
   3 |     sum = sum + n
     |     ^^^^^^^^^^^^^
   try: use `+=`

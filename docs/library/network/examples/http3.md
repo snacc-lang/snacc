@@ -1,4 +1,4 @@
-# HTTP/3
+# HTTP/3, a server and its client
 
 A tested server and client in one program for [HTTP/3](../http3.md), with a certificate that signed itself:
 

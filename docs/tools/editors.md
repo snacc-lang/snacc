@@ -1,10 +1,10 @@
 # Editors
 
-`snacc lsp` is a language server (Language Server Protocol over stdin and stdout). It needs no settings. The program of a file is the closest directory above it with a `main.sn`, or else the file alone. It also works for the library, whose files are in `~/.cache/snacc/library`.
+`snacc lsp` is a language server (Language Server Protocol over stdin and stdout). It needs no settings. The program of a file is the closest directory above it with a `main.sn`, else the closest one with a `package.sn`, else the file alone. It also works for the library, whose files are in `~/.cache/snacc/library`.
 
 | Feature | What it does |
 |---|---|
-| errors | one per function, with the suggested fix as a quick fix |
+| errors | one per function, with the suggested fix as a quick fix. The code opens [what it means](https://snacc.bar/manual/errors/) |
 | completion | what can go where you type, also from modules you do not use yet, adding the `use` |
 | signature help, hover | what a call takes and which argument is next; the definition and its comment |
 | go to | definition, type, types that fit an interface, references, call hierarchy |
