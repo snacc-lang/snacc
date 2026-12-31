@@ -29,10 +29,10 @@ main := (sys: System) -> Result {
 ## Rights
 - **A right only gets smaller.** `sys.fs.dir("notes")?` reaches what is below `notes`, and there is no way from it to what is above.
 - **An interface hides the rest.** With a `&fs.Reader` you can read and nothing else, whatever is behind it. All that shows is the name of its type, in a string like `"{reader}"`.
-- **What is lent comes back.** A `&dir` is gone when the call returns. None of this can be copied, and if you hand over `dir` itself, you no longer have it.
+- **What is lent comes back.** A `&dir` is gone when the call returns. None of this can be copied, and if you hand over `dir` itself, you no longer have it. What was made from it, like `dir.dir(".")`, stays with whoever the signature lets keep it.
 - **Nobody can make one.** The fields are private. `raw`, which reaches the machine, exists only in `core` and in the files of `std` that begin with `pub(...)`, and in [packages that the program allows](../tools/packages.md#rights).
 
-**This doesn't limit the program as a whole.** A started program has every right of the user, and `sys.fs` comes close to that. A function can also run forever, panic, or end the program with `exit`, even reporting success.
+**This doesn't limit the program as a whole.** A started program has every right of the user, and `sys.fs` comes close to that. A function can also run forever, panic, or end the program with `exit`, even reporting success. [What it does not promise](../design/isolation.md#what-it-does-not-promise).
 
 ## What `System` holds
 Only `main` gets the one `System`, and nobody can make or copy it. Everything outside the program is a field of it:

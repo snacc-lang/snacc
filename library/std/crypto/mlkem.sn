@@ -1,10 +1,15 @@
 use std.crypto.constant
+use std.crypto.der
+use std.crypto.identifiers
 use std.crypto.keys
 use std.crypto.mlkem.coding
 use std.crypto.mlkem.ring
 use std.crypto.packing
+use std.crypto.pkcs8
 use std.crypto.secrets
 use std.crypto.sha3
+use std.crypto.spki
+use std.encoding.base64
 use std.lists
 use std.random
 
@@ -41,18 +46,35 @@ pub DecapsulationKey(k: int) := priv (
     // that others keep. None for another length, and for a long one that does not fit itself.
     pub from := (bytes: &List(u8)) -> Option(DecapsulationKey(k)) {
         bytes.len() == 64 => Some(expanded(secrets.Bytes(bytes.copy())))
-        half := k * wide
-        bytes.len() != 2 * half + 96 => None
-        public: EncapsulationKey(k) = EncapsulationKey.from(&bytes.slice(half, 2 * half + 32))?
-        bytes.slice(2 * half + 32, 2 * half + 64) != public.digest => None
-        mut secret := zeros(k)
-        for i in 0..k { secret[i] = ring.Poly(packing.unpack(bytes, i * wide, 12)).settled() }
-        Some(DecapsulationKey(
-            secrets.Bytes(bytes.copy())
-            secrets.Bytes(bytes.slice(2 * half + 64, 2 * half + 96))
-            secret
-            public
-        ))
+        long(bytes)
+    }
+    // From the DER of PKCS #8, `BEGIN PRIVATE KEY`, with the short form, the long one or both.
+    // None also when both are not the same key.
+    pub from_der := (bytes: &List(u8)) -> Option(DecapsulationKey(k)) {
+        (content, public) := pkcs8.open(bytes, identifiers.mlkem(k))?
+        mut all := content
+        out := all.tag() is {
+            0x80 => short(all.next!(0x80)?)?
+            0x04 => long(&secrets.Bytes(all.next!(der.octets)?.rest()).list)?
+            _ => {
+                mut both := all.next!(der.sequence)?
+                own := short(both.next!(der.octets)?)?
+                other := secrets.Bytes(both.next!(der.octets)?.rest())
+                if not both.is_done() or own.lengthened() != other { return None }
+                own
+            }
+        }
+        not all.is_done() or (public is Some(it) and it != out.counterpart.content) => None
+        Some(out)
+    }
+    // The long form of one that was made from its seed.
+    lengthened := (&self) -> secrets.Bytes {
+        mut out := secrets.Bytes(secrets.room(2 * k * wide + 96))
+        for i in 0..k { packing.pack(&self.secret[i].at, 12, &mut out.list) }
+        out.list.extend!(&self.counterpart.content)
+        out.list.extend!(&self.counterpart.digest)
+        out.list.extend!(&self.other.list)
+        out
     }
     // What it was made from, to keep it somewhere. It is a secret there too.
     pub reveal := (&self) -> &List(u8) { &self.content.list }
@@ -83,6 +105,26 @@ pub DecapsulationKey(k: int) := priv (
         Some(secrets.Bytes(same.select_bytes(&right.list, &wrong.list)).key())
     }
 }
+short(k: int) := (from: der.Reader) -> Option(DecapsulationKey(k)) {
+    seed := secrets.Bytes(from.rest())
+    seed.list.len() == 64 => Some(expanded(seed))
+    None
+}
+// The form of FIPS 203 with all in it, if it fits itself.
+long(k: int) := (bytes: &List(u8)) -> Option(DecapsulationKey(k)) {
+    half := k * wide
+    bytes.len() != 2 * half + 96 => None
+    public: EncapsulationKey(k) = EncapsulationKey.from(&bytes.slice(half, 2 * half + 32))?
+    bytes.slice(2 * half + 32, 2 * half + 64) != public.digest => None
+    mut secret := zeros(k)
+    for i in 0..k { secret[i] = ring.Poly(packing.unpack(bytes, i * wide, 12)).settled() }
+    Some(DecapsulationKey(
+        secrets.Bytes(bytes.copy())
+        secrets.Bytes(bytes.slice(2 * half + 64, 2 * half + 96))
+        secret
+        public
+    ))
+}
 // The public one.
 pub EncapsulationKey(k: int) := priv (
     content: List(u8)
@@ -105,6 +147,10 @@ pub EncapsulationKey(k: int) := priv (
             row
             ring.matrix(&bytes.slice(k * wide, k * wide + 32), k)
         ))
+    }
+    // From the DER of a SubjectPublicKeyInfo, which begins with `BEGIN PUBLIC KEY` in PEM.
+    pub from_der := (bytes: &List(u8)) -> Option(EncapsulationKey(k)) {
+        EncapsulationKey.from(&spki.open(bytes, &identifiers.mlkem(k))?)
     }
     // To send it or to keep it.
     pub bytes := (&self) -> List(u8) { self.content.copy() }
@@ -232,4 +278,28 @@ expanded(k: int) := (seed: secrets.Bytes) -> DecapsulationKey(k) {
     hash := sha3.sha256(&bytes).bytes()
     other := seed.slice(32, 64)
     DecapsulationKey(seed, other, secret, EncapsulationKey(bytes, hash, row, matrix))
+}
+
+test "one key in the three forms that OpenSSL writes" {
+    read := (text: &str) -> Option(DecapsulationKey512) {
+        DecapsulationKey512.from_der(&base64.parse(text)?)
+    }
+    short :=
+        read("MFQCAQAwCwYJYIZIAWUDBAQBBEKAQKY0h3rxzWTPyKtH1xUGdKXDdKhWbxUdRXaX5F9u67rcgfUjtowqf30m1XTfrk0WTMA0ID5vsgEiVGbxKpYdeik=")?
+    public: EncapsulationKey512 = EncapsulationKey512.from_der(
+        &base64.parse("MIIDMjALBglghkgBZQMEBAEDggMhAP1EQZVWuEH4ab2AldvJPLvSU+XrEGG6RJrwoZAwnaVgp6PbFThclpwlMsZbwauIGv+ZRIAaBHQxU5pwZKHgowlFB8KJdx8GXCvsfPTBAOuXvGOQUK61XvW8pXETdohCh4IQlsc1ivs6BYrRupAoY6gXOvxqWz5TQgemaH1qIiuwejlywDXJCCsxWLxaRGaUUk8RYIl4EGv6YkiDTSf0F9tTbIGbcr5GSPh0ORU6W1FXIZKWiS/Bru4abOLRULxmXCl4AV6JWAtrW3l5s9qjUAWoL3oVtAiGZlQAzOCRX++BCNYTcGtheu9nmiWlXetLGRkWSocwSdMqphJEfMFLObMaW9JZzBQ5mF0Csi50w9+7nMKiwXL6J1AsHbthl6rMeCLpVu3TSbsMqQtxYkO2Olw5LQerwS+Zk4gnpL17pGg2x+70iGwwkh3qNac7S3SsgsJSgksohmalrXkhGmFTusCXkb78vgGWt/6KQ8lyUE2Iax67WupBCPm7xysMh45UY9x5QnzhWQz0w/BIoI8ZQc+sfcWknDkWVzI8KUGmjKEBXi+DuhE7gplEEaskYmPqgdMhT3zRdBbUBUf8G/LzZWLWwBq4QrUIraMjl8FpBfs0f0gkmCnaCjwlXhgibLGzyqdHkNbgcYvibwyEQR0JWUIAwHokh6LnWuhEXFLniQpEhi/hJZuplYy3ojeTGDuhbzk5N4HLDKeCONG2HLVLFMjzLWWmdZ1Mmn8QhRybrt5qm5C7ITixONdyzzn5DIbDDEKieHGjzptljPkIx53MUOGpFzQigPHAIfpChnnwWay2R+s3R3oKQrUFTO+6T+W7kJnnhyA6uZ6AIaljfb+EouoUdgFQppRXywAVKaEFWMITAkniGNVJIh1Knu/gD2vIia65c0iLJZNxzaupvEczCppKmR6jX3L0n000Ptg8IYPneYzbx7gbBMv1mQ3mxe5iuA7IAsy4QTjzymbZpk4Fy7HJS5ZMfaGangicq5kIdV2wICYRpweVYoHZqj7DRIaKVOipS5TbX5uxCUn2Gvqu2mGVv0AUgOCXLG816G8zvpND")?
+    )?
+    short.public().bytes() == public.bytes()
+    long :=
+        read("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")?
+    long.public().bytes() == public.bytes()
+    both :=
+        read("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")?
+    both == short
+    // Both with a byte of the long form changed are two keys.
+    der :=
+        base64.parse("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")?
+    mut changed := der.copy()
+    changed[der.len() - 1000] = bits.xor(changed[der.len() - 1000], 1)
+    DecapsulationKey512.from_der(&changed) is None
 }

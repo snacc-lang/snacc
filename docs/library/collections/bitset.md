@@ -2,7 +2,7 @@
 
 `bitset.BitSet` is a set of non-negative integers, stored as bits. It takes as many bits as the largest number needs, so use it when your numbers are small.
 
-It has the same methods as [`maps.Set`](maps.md): `new()`, `from(&items)`, `len()`, `has(n)`, `push!(n)`, `remove!(n)`, `clear!()`, `union`, `intersection`, `difference` and `is_subset`.
+It has the same methods as [`maps.Set`](maps.md): `new()`, `from(&items)`, `len()`, `has(n)`, `push!(n)`, `remove!(n)`, `clear!()`, `union`, `intersection`, `difference`, `symmetric_difference`, `is_subset` and `is_disjoint`.
 
 | Method | Gives |
 |---|---|
@@ -32,5 +32,6 @@ test "sets" {
     b := bitset.BitSet.from(&[2, 3])
     a.union(&b).list() == [1, 2, 3] and a.intersection(&b).list() == [2]
     a.difference(&b).list() == [1] and not a.is_subset(&b)
+    a.symmetric_difference(&b).list() == [1, 3] and not a.is_disjoint(&b)
 }
 ```

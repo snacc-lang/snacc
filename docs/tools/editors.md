@@ -5,7 +5,7 @@
 | Feature | What it does |
 |---|---|
 | errors | one per function, with the suggested fix as a quick fix. The code opens [what it means](https://snacc.bar/manual/errors/) |
-| completion | what can go where you type, also from modules you do not use yet, adding the `use` |
+| completion | what can go where you type, also from modules you do not use yet, adding the `use`; the fields a call still takes, and the words that begin a line |
 | signature help, hover | what a call takes and which argument is next; the definition and its comment |
 | go to | definition, type, types that fit an interface, references, call hierarchy |
 | rename | everywhere at once, checked first. Renaming a module renames its file |
@@ -13,6 +13,8 @@
 | lenses | `run test` above each test, run by the server on the saved files |
 | structure | outline, search across the program, folding, selection by syntax, exact colors |
 | formatting | a file or selection. `source.organizeImports` adds and removes `use` lines |
+
+While you are typing and a file cannot be read, colors, hints, outline and hover stay where the text has not changed. Rename and references ask the compiler and take nothing from before.
 
 There is no debugger in it.
 

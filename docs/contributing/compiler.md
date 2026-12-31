@@ -30,7 +30,7 @@ The passes take a form and leave a form. They remove work that was done already,
 
 The same form is what runs behind an `@`. `compiler/interpreter/interpreter.sn` interprets it while compiling, so there is no second meaning of the language that could differ. Long calculations run as machine code in a process that may do nothing but compute.
 
-Generic functions are written once for each set of types, with every value in its real size. A function that nobody calls is not written at all.
+Generic functions are written once for each set of types, with every value in its real size. A function that nobody calls is not written at all. Where two of one generic function come out as the same machine code, as for types of one layout, the program has it once (`machine/folding.sn`), and a trace names the same places either way.
 
 ## Machines and systems
 `compiler/machine/target.sn` is the only file that knows which machines there are. `x86/` and `arm/` pick and write the instructions. Giving out registers, laying out a call and the program is shared, in `compiler/machine/`. The file is written by [`packages/object`](../../packages/object/README.md), which others can use as well.

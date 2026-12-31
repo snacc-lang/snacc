@@ -13,6 +13,8 @@
 
 `TreeSet(T)` has `new()`, `from(&items)`, `len()`, `has`, `push!` (returns whether it was new), `remove!`, `clear!`, `first()`, `last()`, `floor`, `ceil`, `items()`, `range(from, to)` and `list()`.
 
+It combines like [`maps.Set`](maps.md): `extend!(&other)`, the new sets `union`, `intersection`, `difference` and `symmetric_difference`, and `is_subset` and `is_disjoint`. All take another `TreeSet`.
+
 ## Example
 
 ```test
@@ -45,6 +47,15 @@ test "a set in order" {
     sum == 11 and all.remove!(2)
     all.clear!()
     all.len() == 0
+}
+test "two sets" {
+    mut a := btree.TreeSet.from(&[3, 1])
+    b := btree.TreeSet.from(&[2, 3])
+    a.union(&b).list() == [1, 2, 3] and a.intersection(&b).list() == [3]
+    a.difference(&b).list() == [1] and a.symmetric_difference(&b).list() == [1, 2]
+    not a.is_subset(&b) and not a.is_disjoint(&b)
+    a.extend!(&b)
+    b.is_subset(&a)
 }
 test "new ones" {
     mut map: btree.TreeMap(str, int) = btree.TreeMap.new()

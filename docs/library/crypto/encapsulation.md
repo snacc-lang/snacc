@@ -10,6 +10,7 @@ Quantum-safe key agreement in one direction: you make a secret with the public k
 | `key.public()`, `EncapsulationKey768.from(&bytes)` | the public key. `None` when it is not in the standard's form |
 | `public.encapsulate(&sys.random)` | an `Encapsulation`: `secret`, a `Key(32)`, and `ciphertext`, which you send |
 | `key.decapsulate(&ciphertext)` | the same `secret`. `None` for another length |
+| `DecapsulationKey768.from_der(&bytes)`, `EncapsulationKey768.from_der(&bytes)` | keys from files: PKCS #8 and SubjectPublicKeyInfo, which PEM calls `PRIVATE KEY` and `PUBLIC KEY` |
 
 - The sizes are `512`, `768` and `1024`, and keys of one size do not fit another. Take 768 unless somebody asks for another.
 - **A wrong ciphertext gives other bytes, not an error.** The standard wants that. Both sides notice when what they encrypt does not open.
@@ -41,6 +42,15 @@ test "kept, and a ciphertext that is wrong" {
     key.decapsulate(&changed)? != made.secret
     key.decapsulate(&changed) == key.decapsulate(&changed)
     key.decapsulate(&[]) == None
+}
+test "from the DER of a file" {
+    // `pem.parse(&text)?[0].bytes`. PKCS #8 with the seed alone, as OpenSSL can write it.
+    mut file: List(u8) = [0x30, 84, 2, 1, 0, 0x30, 11, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 4, 1]
+    file.extend!(&[4, 66, 0x80, 64])
+    file.extend!(&List.repeat(u8(1), 64))
+    key := mlkem.DecapsulationKey512.from_der(&file)?
+    key == mlkem.DecapsulationKey512.from(&List.repeat(u8(1), 64))?
+    mlkem.EncapsulationKey512.from_der(&file) is None
 }
 ```
 

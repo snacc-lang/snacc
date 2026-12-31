@@ -14,7 +14,9 @@ sizes := (texts: &List(str)) -> List(int) { parallel.map(texts, (text) { text.le
 | `map_or(&items, (item, stop) { .. }, () { .. })` | the same. An item can call `stop.now()`: once the items in front of it are done, the last function runs and ends the program |
 | `extend(&mut out, &items, (item) { count }, (item, i) { .. })` | nothing. Adds so many results of each item to `out`, in their order. A count below 0 panics |
 | `each(&mut items, (item) { .. })` | nothing. The function gets a `&mut` of each item |
+| `each_or(&mut items, (item, stop) { .. }, () { .. })` | `each` that can end early, like `map_or` |
 | `both(() { .. }, () { .. })` | `(A, B)`, the results of two functions |
+| `cores()` | how many threads these work with at most |
 
 ## Rules and costs
 
@@ -36,6 +38,12 @@ test "in place" {
     mut xs := [1, 2, 3]
     parallel.each(&mut xs, (n) { n = n * 10 })
     xs == [10, 20, 30]
+}
+test "an early end in place" {
+    mut xs := [1, 2]
+    parallel.each_or(&mut xs, (n, stop) { if n > 9 { stop.now() } else { n += 1 } }, () { panic("too large") })
+    xs == [2, 3]
+    parallel.cores() > 0
 }
 test "several results of each" {
     mut out: List(int) = []

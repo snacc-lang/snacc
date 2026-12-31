@@ -113,6 +113,7 @@ work := (jobs: &tasks.Queue(str)) -> Result((), io.Error) {
 check := (_job: &str) -> Result((), io.Error) { Ok(()) }
 ```
 
+- A queue has one owner. To keep queues in a list or a map, wrap each: `Rc(sys.tasks.queue(8))`.
 - With `timeout = Some(0)` nothing waits: a full queue returns `io.TimedOut` at once.
 - Items hold no references.
 - You can't wait on several queues. Use one queue whose items say what they are.

@@ -59,6 +59,11 @@ pub Options := (
 // Which message comes next.
 Stage := Hello | Encrypted | Asked | Certificate | Verify | Finished | Done
 
+// The name of the server: nothing hidden, sealed in a hello that is not answered yet, hidden since
+// the server read that one, or not read. Then the server has to show the public name, and may give
+// its keys.
+Hiding := Bare | Waiting(cover.Cover) | Hidden(cover.Cover) | Unread(str, List(u8))
+
 // The ticket: in no hello, in the last one, or taken by the server.
 pub Offer := Unoffered | Offered | Taken
 
@@ -67,16 +72,11 @@ pub Client := (
     options: &Options
     stage: Stage
     hello: messages.ClientHello
-    // The hello around it. Once the server has shown which one it took it is `hello` that counts.
-    cover: Option(cover.Cover)
-    is_hidden: bool
-    // The name that the server has to have when it could not read the inner hello, and its keys.
-    refused: Option((str, List(u8)))
+    // Around `hello` when the name is hidden. Once unread it is `hello` that was around.
+    hiding: Hiding
     keys: List(exchange.Private)
     transcript: transcript.Transcript
     suite: Option(suites.Suite)
-    // The group that a server asked for in a retry.
-    again: Option(int)
     schedule: Option(schedule.Schedule)
     offer: Offer
     // What the next tickets of the server come from.
@@ -122,16 +122,14 @@ pub Client := (
             Some(it) => it.send!(&hello, source).expect("we wrote it")
             None => first
         }
+        hiding := replace(&mut outside, None) is { Some(it) => Waiting(it), None => Bare }
         Client(
             options
             Hello
             hello
-            outside
-            False
-            None
+            hiding
             keys
             sum
-            None
             None
             None
             { ticket is Some(_) => Offered, Unoffered }
@@ -269,24 +267,29 @@ pub Client := (
         answer.is_retry()
             and answer.find(extensions.hello) is Some(content)
             and content.len() != 8 => Err(alert.DecodeError)
-        self.cover is None => Ok(())
+        self.hiding is Bare | Unread(_, _) => Ok(())
         mut before := self.transcript.copy()
         if self.suite is None { before.begin!(&kind) }
         if answer.is_retry() and self.suite is None { before.fold!(&kind) }
-        it := replace(&mut self.cover, None).expect("it was there")
+        (it, was_read) := replace(&mut self.hiding, Bare) is {
+            Waiting(it) => (it, False)
+            Hidden(it) => (it, True)
+            _ => return Ok(())
+        }
         if it.finds(answer, &self.hello.random, before, kind)? {
-            self.is_hidden = True
-            self.cover = Some(it)
+            self.hiding = Hidden(it)
             return Ok(())
         }
         // It could read the first one.
-        self.is_hidden => Err(alert.IllegalParameter)
-        self.refused = Some((it.name().copy(), []))
+        was_read => Err(alert.IllegalParameter)
+        self.hiding = Unread(it.name().copy(), [])
         self.offer = Unoffered
         self.hello = it.hello.copy()
         self.transcript = it.transcript.copy()
         Ok(())
     }
+    // Whether the server read the hello that hides the name.
+    pub(std.crypto) is_hidden := (&self) -> bool { self.hiding is Hidden(_) }
     // Whether the server went on from an earlier connection.
     pub(std.crypto) is_resumed := (&self) -> bool { self.offer is Taken }
     // The secret of the ticket, when the server goes on from it.
@@ -296,7 +299,7 @@ pub Client := (
         kind: hash.Hash
     ) -> Result(Option(&secrets.Bytes), alert.Alert) {
         Some(content) := answer.find(extensions.shared_key) else => return Ok(None)
-        self.refused is Some(_) => Err(alert.IllegalParameter)
+        self.hiding is Unread(_, _) => Err(alert.IllegalParameter)
         not (self.offer is Offered) => Err(alert.UnsupportedExtension)
         ticket := self.options.ticket.expect("it was offered")
         // There was only one.
@@ -321,7 +324,6 @@ pub Client := (
             if not offered or sent { return Err(alert.IllegalParameter) }
             group := exchange.Group.from(code).ok_or(alert.IllegalParameter)?
             self.keys = [exchange.Private.random(&group, source)]
-            self.again = Some(code)
         }
         mut all := self.hello.extensions.filter((one) { one.kind != extensions.shared_key })
         for one in &mut all {
@@ -344,7 +346,10 @@ pub Client := (
             _ => self.hello.write()
         }
         self.transcript.push!(&second)
-        sent := &mut self.cover is { Some(it) => it.send!(&self.hello, source)?, None => second }
+        sent := &mut self.hiding is {
+            Waiting(it) | Hidden(it) => it.send!(&self.hello, source)?
+            _ => second
+        }
         self.steps.push!(steps.Send(steps.Plain, sent))
         Ok(())
     }
@@ -355,9 +360,9 @@ pub Client := (
         for one in &all {
             if one.kind == extensions.hello {
                 // To a key that is good, or to none, there is nothing to say.
-                if self.is_hidden { return Err(alert.UnsupportedExtension) }
+                if self.is_hidden() { return Err(alert.UnsupportedExtension) }
                 _ = ech.read(&one.content)?
-                if &mut self.refused is Some((_, keys)) { keys = one.content.copy() }
+                if &mut self.hiding is Unread(_, keys) { keys = one.content.copy() }
                 continue
             }
             fits := [
@@ -399,7 +404,7 @@ pub Client := (
         sent.chain.len() == 0 => steps.broken(alert.DecodeError)
         self.chain = proofs.chain(&sent.chain)?
         options := self.options
-        name := { self.refused is Some((public, _)) => public, options.name.copy() }
+        name := { self.hiding is Unread(public, _) => public, options.name.copy() }
         options.roots.verify(&self.chain, &name, &options.at).map_err(steps.Certificate)?
         self.transcript.push!(message)
         Ok(())
@@ -431,7 +436,7 @@ pub Client := (
         self.steps.push!(steps.Writes(steps.Data, suite, own))
         self.steps.push!(steps.Reads(steps.Data, suite, other))
         self.steps.push!({
-            self.refused is Some((_, keys)) => steps.Refused(keys.copy())
+            self.hiding is Unread(_, keys) => steps.Refused(keys.copy())
             steps.Done
         })
     }
@@ -439,7 +444,7 @@ pub Client := (
     identify! := (&mut self, source: &random.Source) {
         Some(schemes) := self.asked.copy() else => return
         // Who only stands in for the server is not told.
-        identity := { self.refused is Some(_) => None, self.options.identity }
+        identity := { self.hiding is Unread(_, _) => None, self.options.identity }
         found := identity is {
             Some(own) => own.key().choose(&schemes).map((scheme) { (own, scheme) })
             None => None

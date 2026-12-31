@@ -1,13 +1,14 @@
 pub(editor.lsp)
 
-use check.facts
 use check.facts.said
+use editor.lsp.features.carried
 use editor.lsp.judge
 use editor.lsp.places
 use lsp
 use std.encoding.json
 use std.maps
 use std.paths
+use std.process
 use std.strings
 use syntax.source.refused
 
@@ -29,6 +30,8 @@ pub Names := (
     priv facts: maps.Map(str, Rc(List(said.Fact))) = maps.Map.new()
     priv pages: maps.Map(str, Rc(lsp.Lines)) = maps.Map.new()
     moves: bool = False
+    priv seen: maps.Map(str, carried.Snapshot) = maps.Map.new()
+    priv shown: maps.Map(str, Rc(List(said.Fact))) = maps.Map.new()
 ) {
     pub of := (sys: &System, open: judge.Open, by: lsp.Encoding, library: Option(str)) -> Names {
         Names(sys, open, by, library)
@@ -39,7 +42,10 @@ pub Names := (
         self.kept.clear!()
         self.facts.clear!()
         self.pages.clear!()
+        self.shown.clear!()
     }
+    // A file that is closed is not typed in any more.
+    pub closed! := (&mut self, path: &str) { _ = self.seen.remove!(path) }
     pub texts := (&self) -> judge.Texts { judge.Texts(&self.sys.fs, &self.open) }
     pub page! := (&mut self, path: &str) -> Rc(lsp.Lines) {
         self.pages.get(path) is Some(it) => it.copy()
@@ -72,6 +78,26 @@ pub Names := (
         }
         Some(out)
     }
+    // A question that another one will need the answer of, started beside it.
+    pub early! := (
+        &mut self
+        root: &str
+        command: List(str)
+        more: List(str)
+    ) -> Option((str, process.Child)) {
+        key := "{command.join(" ")} {root} {more.join(" ")}"
+        root == "" or self.kept.has(&key) => None
+        library := judge.needed(&self.library, &more)
+        Ok(child) := judge.start(self.sys, command, root, &self.open, &library, &more) else =>
+            return None
+        Some((key, child))
+    }
+    pub keep! := (&mut self, asked: Option((str, process.Child))) {
+        Some((key, child)) := asked else => return
+        if judge.ended(child) is Ok(got) and got.code == 0 {
+            self.kept.set!(key, got.stdout.copy())
+        }
+    }
     // What is asked again is not worked out again.
     lines! := (&mut self, root: &str, command: List(str), more: List(str)) -> Option(List(str)) {
         root == "" => None
@@ -86,7 +112,7 @@ pub Names := (
         Some(got.stdout.lines())
     }
     // What is asked for is an option with the name of the file, and what stands behind that.
-    asked!(T) := (
+    pub asked!(T) := (
         &mut self
         path: &str
         command: List(str)
@@ -107,21 +133,30 @@ pub Names := (
         self.facts.set!(key, out.copy())
         Some(out)
     }
-    // All names of a file.
+    // All names of a file, also while it cannot be read: see `carried`.
     pub inside! := (&mut self, path: &str) -> Option(Rc(List(said.Fact))) {
         self.last = self.root(path)
+        self.shown.get(path) is Some(it) => Some(it.copy())
         root := self.last.copy()
-        self.facts!(&root, ["--within", path.copy()])
+        now := self.facts!(&root, ["--within", path.copy()])
+        Some(text) := self.open.get(path) else => return now
+        before := self.seen.get(path)
+        before == None and now == None => None
+        all := now.map((it) { it.value().copy() }).or([])
+        out := Rc(carried.carried(path, before, &text, &all))
+        self.seen.set!(path.copy(), carried.Snapshot(text, out.copy()))
+        self.shown.set!(path.copy(), out.copy())
+        Some(out)
     }
-    // What is wrong with a program.
-    pub mistakes! := (&mut self, root: &str) -> Result(List(refused.Refused), str) {
+    // What is refused in a program. The warnings take five times as long, and nobody needs them for
+    // a rename.
+    pub errors! := (&mut self, root: &str) -> Result(List(refused.Refused), str) {
         self.checked.get(root) is Some(it) => Ok(it.copy())
-        out := judge.mistakes(
-            &judge.ended(judge.start(self.sys, ["check"], root, &self.open, &None, &[])?)?
+        command := ["check", "--errors"]
+        judge.mistakes(
+            &judge.ended(judge.start(self.sys, command, root, &self.open, &None, &[])?)?
             &self.library
-        )?
-        self.checked.set!(root.copy(), out.copy())
-        Ok(out)
+        )
     }
     // Every name of the program that means the same as the one at a place.
     pub same! := (&mut self, asked: &lsp.PositionParams) -> Option(List(said.Fact)) {
@@ -141,7 +176,7 @@ pub Names := (
         out
     }
     // Where an editor means, as it stands behind the name of the file.
-    place! := (&mut self, asked: &lsp.PositionParams) -> Option(str) {
+    pub place! := (&mut self, asked: &lsp.PositionParams) -> Option(str) {
         line := self.page!(&places.path(asked.document.uri)?).value().line(asked.position.line)
         Some(":{asked.position.row()}:{places.column(&self.by, &line, asked.position.character)}")
     }
@@ -214,29 +249,6 @@ pub Names := (
         }
         Some(out)
     }
-    // What can stand where somebody types. It is asked for while the program is not right.
-    pub choices! := (&mut self, asked: &lsp.PositionParams) -> Option(List(lsp.CompletionItem)) {
-        path := places.path(asked.document.uri)?
-        place := self.place!(asked)?
-        all: List(said.Offer) = self.asked!(path, ["query", "complete"], "--at", place)?
-        mut out: List(lsp.CompletionItem) = []
-        for i in 0..all.len() {
-            one := &all[i]
-            mut also: List(lsp.TextEdit) = []
-            for help in &one.also { also.push!(lsp.TextEdit(self.range!(&help.at), help.write)) }
-            // The nearest first, as they came.
-            out.push!(lsp.CompletionItem(
-                one.name
-                choice(one.what)
-                one.says
-                one.doc
-                Some(lsp.TextEdit(self.range!(&one.at), one.name))
-                i.str().pad_start(wide, "0")
-                also
-            ))
-        }
-        Some(out)
-    }
     // What the call takes that somebody types in, and which of it comes next.
     pub signature! := (&mut self, asked: &lsp.PositionParams) -> Option(lsp.SignatureHelp) {
         path := places.path(asked.document.uri)?
@@ -260,21 +272,6 @@ pub Names := (
             0
             one.next
         ))
-    }
-}
-wide := 5
-choice := (what: &facts.What) -> int {
-    what is {
-        facts.Method => lsp.completion.method
-        facts.Function => lsp.completion.function
-        facts.Field => lsp.completion.field
-        facts.Local | facts.Parameter => lsp.completion.variable
-        facts.Interface => lsp.completion.protocol
-        facts.Module => lsp.completion.module
-        facts.Variant => lsp.completion.variant
-        facts.Value => lsp.completion.constant
-        facts.Type => lsp.completion.record
-        facts.TypeParameter => lsp.completion.parameter
     }
 }
 shelve_in := (at: &mut Option(refused.Place), library: &Option(str)) {

@@ -10,7 +10,7 @@ git clone https://boringssl.googlesource.com/boringssl
 cd boringssl
 git checkout 2a7ca5404e13
 cd ssl/test/runner
-go test -run TestAll -shim-path /tmp/shim -shim-config SNACC/tests/bogo/without.json -loose-errors -allow-unimplemented
+go test -run TestAll -shim-path /tmp/shim -shim-config SNACC/tests/tls/without.json -loose-errors -allow-unimplemented
 ```
 
 It takes about a minute, and nothing may fail. Tests with a flag that `main.sn` does not know are skipped, and so are those where the two sides have no version in common.

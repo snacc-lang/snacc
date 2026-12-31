@@ -83,6 +83,7 @@ With the name of a listed package instead of a URL, `add` changes its version, o
 
 `snacc package fetch` downloads what the lists name and your machine lacks, for somebody who just got the program. No other command uses the network, so a build works without it. Packages are cached once for all programs in `~/.cache/snacc/packages`, or below `XDG_CACHE_HOME`. To clear that, delete the directory: `fetch` gets back what a program needs.
 
+In CI, run `snacc package fetch` and then build. `fetch` never changes `package.sn` and takes only the files with the hashes there, so there is no lock file and no flag to freeze one. To keep the cache between runs, point `XDG_CACHE_HOME` at a directory and use `package.sn` as its key.
 ## Versions
 
 From 1.0 on the first number says that something breaks, and below that the middle one. `add` and `update` take the newest version that does not break and that your snacc can read. `snacc package update --check` shows what there is. It ends with 1 when `update` would change something, and with 0 when there is nothing or only what breaks:
@@ -150,7 +151,7 @@ build := package.Build(inline = 40, stack = 64 * 1024 * 1024)
 | `align` | 0 | bytes that a short loop does not cross where that costs time. 0 follows the machine (64 on x86_64, none on ARM), 1 turns it off |
 | `eval.steps` | 300_000_000 | how many steps a value may take at compile time |
 | `eval.memory` | 256M | how many bytes it may take |
-| `debug.variables` | 0 | 1 lets a debugger show [parameters and locals](commands.md#variables) with `--debug` |
+| `debug.variables` | 0 | 1 lets a debugger show [parameters and locals](debugging.md#gdb-and-lldb) with `--debug` |
 
 - A value is an integer or a product of integers.
 - For one build, `--set stack=64M` overrides `package.sn`, with K, M and G as powers of 1024.

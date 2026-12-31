@@ -28,7 +28,7 @@ A result that doesn't exist is NaN, never a panic, as with the operators: `(-1.0
 
 **Every machine gives the same bits**, at compile time with `@` too, because only `+ - * /` and square root are used from the processor.
 
-An `f64` result is within 0.9 units in the last place of the exact value, and within 1.7 for `sinh`, `cosh` and `tanh`. An `f32` is computed as an `f64`, so you get the nearest `f32`, or its neighbor when the value is close to halfway.
+An `f64` result is within 1 unit in the last place of the exact value, and within 2 for `sinh`, `cosh` and `tanh`. An `f32` is computed as an `f64`, so you get the nearest `f32`, or its neighbor when the value is close to halfway.
 
 ## Example
 

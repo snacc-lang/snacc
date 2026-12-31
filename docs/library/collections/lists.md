@@ -20,6 +20,7 @@ Adds `map`, `filter`, `sum` and more to `List(T)`. What every list has without `
 | `find(fits)`, `find_last(fits)` | nothing | `Option(int)`, where the first one stands, or the last |
 | `first()`, `last()` | nothing | `Option(&T)` |
 | `min()`, `max()` | `T: Ord` | `Option(&T)`, the first of them when there are several |
+| `min_on(key: (&T) -> K)`, `max_on(key)` | `K: Ord` | the same, by a key |
 | `sum()` | `T: Number` | `T` |
 | `sum_on(key: (&T) -> N)` | `N: Number` | `N`, the sum of the keys |
 | `slice(from: int, to: int)` | nothing | `List(T)`, copies up to, not including, `to`. Both have to be in the list, in this order |

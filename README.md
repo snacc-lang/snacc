@@ -34,8 +34,8 @@ main := (sys: System) {
 
 Forget one of the snacks, and snacc tells you what to write:
 
-```
-snacks.sn:4:5: not covered: Seeds(_) [match.arm.missing]
+```refused
+main.sn:4:5: not covered: Seeds(_) [match.arm.missing]
   4 |     snack is {
     |     ^^^^^
   try: add what is missing

@@ -27,7 +27,7 @@ pub compress_bound: (source_len: ULong) -> ULong
 
 - **What is not translated is listed at the end, with line and reason**: macros with parameters, variables, `va_list`, `long double`, functions with code in the header.
 - Only what the header itself declares is printed, plus the types it needs. `--also easy.h` prints an included header too, and the end of the output names those that have functions.
-- It uses the preprocessor of a C compiler, `cc` or `--cc PROGRAM`, and passes on what follows the library, such as `-I include`. Without a compiler, pass the output of `cc -E -dD` as `FILE.i`. Building your program needs neither.
+- It uses the preprocessor of a C compiler, `cc` or `--cc PROGRAM`, and passes on what follows the library, such as `-I include`, so options of `snacc` stand before the header. Without a compiler, pass the output of `cc -E -dD` as `FILE.i`. Building your program needs neither.
 - The output is for the system it was made on. A type can differ elsewhere: `off_t` is a `long` on Linux but not on Windows.
 - Where C may be given no function at all, declare that function again in your own file with a `c.Pointer(u8)` in that place, and pass `c.Pointer.null()`. The library value is there for such lines: `@zlib.libz.named("inflateBack")`.
 - `pub(package)` in the first line says who may use the file. Add other users: `pub(package, reader)`.

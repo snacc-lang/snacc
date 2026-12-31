@@ -4,7 +4,7 @@
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
 
 ### Language
-- Values with one owner, `&` and `&mut` without lifetimes in signatures, and a borrow that ends where it is last needed: [references](docs/language/references.md).
+- Values with one owner, `&` and `&mut` without lifetimes in signatures, and a borrow that ends where it is last needed. A value that borrows from itself stays where it is: [references](docs/language/references.md).
 - `Option`, `Result` and `?`, and a panic for an overflow, a bad index and other mistakes: [errors](docs/language/errors.md).
 - Records, variants, and matches that have to cover every case, with ranges and `..` in patterns: [types](docs/language/types.md), [control](docs/language/control.md).
 - Generic functions and types with bounds, also over numbers, with sums such as `Array(int, w * h)`: [generics](docs/language/generics.md).
@@ -17,13 +17,14 @@ The first version. It is an alpha: a program that works today may need changes f
 - One executable with the compiler, the library and all tools. It compiles itself from its own sources.
 - `run`, `build`, `test`, `check`, `format`, `repl`, `eval`, `explain` and `doc`, and `--watch` for some of them, which checks only what changed: [commands](docs/tools/commands.md).
 - `package` creates and checks packages, and adds and updates those of others by address, version and hash. A release is a tag, and what breaks is never taken by itself: [packages](docs/tools/packages.md).
-- A refusal of what other languages write, or of a name spelled almost right, says what to write instead.
+- A refusal of what other languages write, or of a name spelled almost right, says what to write instead. A command line that lacks something is shown its usage, or the commands to choose from.
 - `check` finds more than errors, in seven layers with a level each, takes checks of your own, and writes most fixes with `--fix`: [checks](docs/tools/checks.md).
 - `test` has coverage, filters, shards, repeats, expected texts in files that `--accept` writes, tests for some systems, and reports as JSON and JUnit. A failure says where two large values differ, and which round of a loop it is: [testing](docs/tools/testing.md).
 - `test --fuzz TIME` searches for values that a `testing.counterexample` does not hold for, guided by which code they reach: [fuzzing](docs/tools/fuzzing.md).
+- A generic function whose machine code is the same for two types stands once in the program.
 - `profile` shows time, memory and size, with flame graphs and a timeline. `bench` compares with the last run: [bench](docs/tools/bench.md).
-- `build --debug` for `gdb`, `lldb` and `perf`, which find the sources from any directory, and `--guard`, which finds memory that `raw` or C uses wrongly: [raw](docs/language/raw.md#--guard).
-- `lsp` gives editors errors, completion, renames, hovers and fixes. After a change it checks only the bodies that changed, except on Windows: [editors](docs/tools/editors.md).
+- `build --debug` for `gdb`, `lldb` and `perf`, which find the sources from any directory: [debugging](docs/tools/debugging.md). `--guard` finds memory that `raw` or C uses wrongly: [raw](docs/language/raw.md#--guard).
+- `lsp` gives editors errors, completion (also of fields in a call and of keywords), renames, hovers and fixes, and keeps colors and outline while you type. After a change it checks only the bodies that changed, except on Windows: [editors](docs/tools/editors.md).
 - `util bindings` writes the declarations of a C header: [bindings](docs/tools/bindings.md).
 - `doc --html` makes a website of a package or the library, with a search. `doc --all --json` lists every name with its kind, file and line, to make your own.
 

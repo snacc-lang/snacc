@@ -36,7 +36,7 @@ ask := (host: &net.Host, what: str) -> Result(str) {
 | `door.set_timeout(Some(nanoseconds))` | `Result((), io.Error)`. `None` waits forever |
 | `door.close()` | ends every wait for a connection, also in other tasks |
 
-- Other machines only reach the listener at an address they know. Listen on `"0.0.0.0"` for all of them.
+- Other machines only reach the listener at an address they know. Listen on `"0.0.0.0"` for all of them. On macOS another program can then still take the same port on one address, such as `127.0.0.1`, and gets the connections to it.
 - The loop runs forever, or until its [task](../concurrency/tasks.md) is stopped. An item is a `Result`, since one failed connection is no reason to stop.
 - When nobody connects within the timeout, `accept` is `io.TimedOut`.
 - After `close`, waits return `Stopped`.

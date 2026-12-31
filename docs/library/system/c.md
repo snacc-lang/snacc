@@ -27,7 +27,7 @@ You call it like any other function. Output that `printf` and others still buffe
 
 You can pass and return integers, floats, `bool`, and records of these. A function that returns nothing returns `()`. A C `int` is an `i32`.
 
-A record with one field is passed as that field, so a handle or a size can have its own type. A record with more fields is passed by value, as the system's rules say: in registers, on the stack or by address. It is laid out in the order of its fields, as in `c.Memory`, and can contain records:
+A record with one field is passed as that field, so a handle or a size can have its own type. A record with more fields is passed by value, as the system's rules say: in registers, on the stack or by address. It is laid out in the order of its fields, as in `c.Memory`, and can contain records. So a C `struct` of one `float` or `double` can't be said on Windows, which passes it as a number: declare `u32` or `u64` there and take its `bits()`.
 
 ```parts
 Parts := (quot: i32, rem: i32)
@@ -61,7 +61,8 @@ pub sorted := (all: List(i32)) -> List(i32) {
 - The function is defined outside of all functions and has no type parameters. C holds only an address, so a closure's captures would be missing.
 - Its parameters and result are numbers, `bool`, `c.Pointer` or records with one such field. It can also return `()`.
 - You can only call a C function that takes a callback by its name. You cannot use it as a value.
-- C has to call back on a thread of your program. On a thread that C made itself, the program stops.
+- C has to call back on a thread of your program. On a thread that C made itself, the program stops, so timers and audio that call from their own thread can't be used.
+- Tasks and `parallel` can call C at the same time. Whoever declares a function that is not made for that puts a lock around it, such as a [`Shared`](../concurrency/tasks.md).
 - A panic in a callback ends the program as usual. Its trace ends at the callback.
 
 ## Variadic functions
@@ -108,7 +109,9 @@ pub moved := (all: &List(Point)) -> List(Point) {
 | `p.read()`, `p.write(&value)`, `c.read_str(p)` | what the pointer points to. Nobody knows whether it is still there, so only a file that may use `raw` can call these |
 | `c.Long.from(n)`, `n.int()`, `c.ULong.from(n)`, `n.u64()` | `long` and `unsigned long`, which have 32 bits on Windows and 64 elsewhere |
 
-**A pointer does not keep its target alive.** Give the `c.Memory` or `c.Text` a name that lasts until C is done with it. Arrays in records, unions, bit fields and packed records are not supported. For the other rules see [raw](../../language/raw.md), and use [`--guard`](../../language/raw.md#--guard) to check them while the program runs.
+**A pointer does not keep its target alive.** Give the `c.Memory` or `c.Text` a name that lasts until C is done with it. Arrays in records, unions, bit fields and packed records are not supported: write `char name[4]` as four fields, and give C a union as `c.Memory(u64)` of its size, under `c.Pointer(memory.pointer().address)`. For the other rules see [raw](../../language/raw.md), and use [`--guard`](../../language/raw.md#--guard) to check them while the program runs.
+
+**`errno`** is behind a function of the C library. Declare it as `() -> c.Pointer(i32)` with `.named("__errno_location")`, on macOS `"__error"`, and read it right after the call that failed.
 
 ## Who may
 

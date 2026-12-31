@@ -24,7 +24,25 @@ use check.typing.reading
 use syntax.refusal
 use syntax.tree
 
+// An arm that comes back: what it gives and borrows, and what has moved by its end.
 Left := (type: int, borrowed: tree.Span, moved: tree.Span)
+// The arms of a block so far: the line of the first one, and what has moved on any of them.
+Arms := (first: int, moved: tree.Span)
+// With one more, whose borrows join those of the block.
+joined := (
+    c: &mut check.Checker
+    before: Option(Arms)
+    left: &Left
+    line: int
+    borrowed: &mut tree.Span
+) -> Option(Arms) {
+    out := before is {
+        Some(arms) => Arms(arms.first, borrowing.both_moved(c, arms.moved, left.moved))
+        None => Arms(line, left.moved)
+    }
+    borrowed = c.types.merged!(borrowed, left.borrowed)
+    Some(out)
+}
 
 // Blocks and lines.
 pub block := (c: &mut check.Checker, e: int, want: int, scoped: bool) -> check.Got {
@@ -33,8 +51,7 @@ pub block := (c: &mut check.Checker, e: int, want: int, scoped: bool) -> check.G
     out := { want >= 0 => c.types.plain(want), c.types.open!() }
     unit := want >= 0 and out == types.unit_type
     mut borrowed := tree.Span(0, 0)
-    mut exits := tree.Span(0, 0)
-    mut arm := 0
+    mut arms: Option(Arms) = None
     mut ended := False
     mut gives := False
     mut late: List(int) = []
@@ -48,11 +65,8 @@ pub block := (c: &mut check.Checker, e: int, want: int, scoped: bool) -> check.G
         gives = False
         c.kind(line) is {
             tree.Arm(cond, value) => {
-                left := check_arm(c, cond, value, line, out, unit, &mut late)
-                if left.type >= 0 {
-                    exits = { arm > 0 => borrowing.both_moved(c, exits, left.moved), left.moved }
-                    arm = { arm == 0 => line, arm }
-                    borrowed = c.types.merged!(borrowed, left.borrowed)
+                if check_arm(c, cond, value, line, out, unit, &mut late) is Some(left) {
+                    arms = joined(c, arms, &left, line, &mut borrowed)
                 }
             }
             tree.Define(pattern, type, value, otherwise) => {
@@ -73,14 +87,8 @@ pub block := (c: &mut check.Checker, e: int, want: int, scoped: bool) -> check.G
                             c.body.moved = borrowing.unmoved(c, now, p.root)
                         }
                     }
-                    left := check_arm(c, 0, otherwise, otherwise, out, unit, &mut late)
-                    if left.type >= 0 {
-                        exits = {
-                            arm > 0 => borrowing.both_moved(c, exits, left.moved)
-                            left.moved
-                        }
-                        arm = { arm == 0 => otherwise, arm }
-                        borrowed = c.types.merged!(borrowed, left.borrowed)
+                    if check_arm(c, 0, otherwise, otherwise, out, unit, &mut late) is Some(left) {
+                        arms = joined(c, arms, &left, otherwise, &mut borrowed)
                     }
                     c.body.moved = now
                 }
@@ -102,7 +110,7 @@ pub block := (c: &mut check.Checker, e: int, want: int, scoped: bool) -> check.G
     }
     siblings.settle(c, out, &late)
     if not ended and not gives {
-        if arm > 0 {
+        if arms is Some(_) {
             c.refuse(
                 c.bad(
                     c.link(lines.to - 1)
@@ -135,11 +143,9 @@ pub block := (c: &mut check.Checker, e: int, want: int, scoped: bool) -> check.G
         }
         if c.types.is_open(out) { _ = c.types.unite!(out, types.unit_type) }
     }
-    if arm > 0 and c.types.plain(out) == types.unit_type { advice.nowhere(c, arm, -1) }
-    c.body.moved = {
-        ended => { arm > 0 => exits, c.body.moved }
-        arm > 0 => borrowing.both_moved(c, c.body.moved, exits)
-        c.body.moved
+    if arms is Some(it) {
+        if c.types.plain(out) == types.unit_type { advice.nowhere(c, it.first, -1) }
+        c.body.moved = { ended => it.moved, borrowing.both_moved(c, c.body.moved, it.moved) }
     }
     if scoped {
         borrowing.gives(
@@ -152,11 +158,11 @@ pub block := (c: &mut check.Checker, e: int, want: int, scoped: bool) -> check.G
         )
         names.pop(c)
     }
-    type := { ended and arm == 0 => types.never_type, out }
+    type := { ended and arms is None => types.never_type, out }
     c.set_typed!(e, type)
     check.Got(type, borrowed)
 }
-// One way out of a block. Gives a type of -1 when it goes somewhere else.
+// One way out of a block, or None when it goes somewhere else.
 check_arm := (
     c: &mut check.Checker
     cond: int
@@ -165,7 +171,7 @@ check_arm := (
     out: int
     unit: bool
     late: &mut List(int)
-) -> Left {
+) -> Option(Left) {
     names.push(c)
     if cond > 0 { values.condition(c, cond) }
     saved := c.body.moved
@@ -173,14 +179,14 @@ check_arm := (
     if c.types.is_never(got.type) {
         c.body.moved = saved
         names.pop(c)
-        return Left(-1, got.borrowed, saved)
+        return None
     }
     borrowing.leaves(c, got.borrowed, c.scopes.depth(), line)
     if unit { advice.nowhere(c, line, got.type) }
     moved := c.body.moved
     c.body.moved = saved
     names.pop(c)
-    Left(got.type, got.borrowed, moved)
+    Some(Left(got.type, got.borrowed, moved))
 }
 
 alone := (c: &mut check.Checker, line: int) -> bool {
@@ -356,6 +362,7 @@ change := (c: &mut check.Checker, e: int, place: int, value: int) {
     if p.through != check.Directly {
         borrowing.owned(c, p.type, e)
     } else if p.root >= 0 and c.types.keeps!(p.type) {
+        borrowing.replaces(c, p, got.borrowed, e)
         borrowing.keep_in(c, p.root, got.borrowed, e)
     }
 }

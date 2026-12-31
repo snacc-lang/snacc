@@ -39,15 +39,18 @@ of_domain := 50
 // Nothing is kept for longer, 5.5.
 longest := 400 * time.day
 // What a client remembers of the cookies of servers. Copies are the same jar.
-pub Jar := priv (all: Rc(monitor.Shared(List(Held)))) {
-    // An empty one.
-    pub new := () -> Jar { Jar(Rc(monitor.new([]))) }
+pub Jar := priv (all: Rc(monitor.Shared(List(Held))), domains: List(str)) {
+    // An empty one. A cookie stays with the host that sent it, unless it asks for one of these
+    // `domains` or one below them: then all hosts there get it.
+    pub new := (domains: List(str) = []) -> Jar {
+        Jar(Rc(monitor.new([])), domains.map((one) { one.lower() }))
+    }
     // Keeps what `set-cookie` of an answer from `url` says, at the moment `now`. An answer that
     // came without TLS changes no cookie that goes only over TLS.
     pub store := (&self, url: &urls.Url, answered: &headers.Headers, now: int) {
         is_over_tls := url.scheme() is "https" | "wss"
         for line in answered.list("set-cookie") {
-            Some((one, is_kept)) := read(url, &line, now) else => continue
+            Some((one, is_kept)) := read(url, &line, &self.domains, now) else => continue
             self.all.value().change_with(one, (all, new) {
                 all = all.copy().filter((it) { it.ends.map((ends) { ends > now }).or(True) })
                 if not is_over_tls and all.any((old) { old.shields(&new) }) { return }
@@ -118,7 +121,12 @@ covers := (own: &str, path: &str) -> bool {
     path == own or (path.starts_with(own) and (own.ends_with("/") or path[own.len()] == '/'))
 }
 // One line of `set-cookie`, and whether it is kept or takes one back. None for what is ignored.
-read := (url: &urls.Url, line: &str, now: int) -> Option((Held, bool)) {
+read := (
+    url: &urls.Url
+    line: &str
+    domains: &List(str)
+    now: int
+) -> Option((Held, bool)) {
     host := url.host().or("").lower()
     parts := line.split(";")
     (before, after) := parts[0].cut("=")?
@@ -153,15 +161,19 @@ read := (url: &urls.Url, line: &str, now: int) -> Option((Held, bool)) {
             _ => ()
         }
     }
-    if domain != "" {
-        // There is no list of public suffixes here. A domain of one label is one, and for the host
-        // that says it itself, the cookie is for it alone, 5.7.
+    is_asked := domain != ""
+    if is_asked {
+        // Nobody knows here that `co.uk` is no site but `example.org` is, so the program says what
+        // hosts share. A domain of one label is none, and for the host that says it itself, the
+        // cookie is for it alone, 5.7.
         whole := domain.strip_suffix(".").or(domain.copy())
         if is_address(&host) or not whole.has(".") {
             if domain != host { return None }
             domain = ""
         } else if not matches(&host, &domain) {
             return None
+        } else if not domains.any((own) { matches(&domain, own) }) {
+            domain = ""
         }
     }
     is_over_tls := url.scheme() is "https" | "wss"
@@ -169,7 +181,7 @@ read := (url: &urls.Url, line: &str, now: int) -> Option((Held, bool)) {
     is_secure and not is_over_tls => None
     lower := name.lower()
     lower.starts_with("__secure-") and not is_secure => None
-    lower.starts_with("__host-") and (not is_secure or not is_root or domain != "") => None
+    lower.starts_with("__host-") and (not is_secure or not is_root or is_asked) => None
     // `max-age` wins over `expires`, 5.7.
     ends := age is {
         Some(it) => Some({
@@ -231,10 +243,10 @@ moment := (text: &str) -> Option(int) {
     (times, date_day, date_month, date_year) := (clock?, day?, month?, year?)
     date_day < 1 or date_day > 31 or date_year < 1601 => None
     times[0] > 23 or times[1] > 59 or times[2] > 59 => None
-    // Beyond what nanoseconds hold, and far beyond `longest`.
-    date.Date(numbers.min(date_year, 2200), date_month, date_day, times[0], times[1], times[
-        2
-    ]).unix()
+    // Within what nanoseconds hold. Both ends are far away, so the answer stays the same: a date
+    // of long ago still takes a cookie back.
+    year_within := numbers.clamp(date_year, 1700, 2200)
+    date.Date(year_within, date_month, date_day, times[0], times[1], times[2]).unix()
 }
 months := ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 
@@ -246,7 +258,7 @@ test "a jar" {
         out
     }
     now := 784_111_777_000_000_000
-    jar := Jar.new()
+    jar := Jar.new(["Example.org"])
     jar.store(
         &at("https://a.example.org/x/y")
         &said([
@@ -324,9 +336,27 @@ test "domains, prefixes and dates" {
     kept("http://a.org/", "a=1; Expires=08:49:38 1994 nov 6th") == 1
     kept("http://a.org/", "a=1; Expires=Sun, 06-Nov-94 08:49:36 UTC") == 0
     kept("http://a.org/", "a=1; Max-Age=99999999999999999999") == 1
+    kept("http://a.org/", "a=1; Expires=Mon, 01 Jan 1601 00:00:00 GMT") == 0
+    kept("http://a.org/", "a=1; Expires=Fri, 31 Dec 9999 00:00:00 GMT") == 1
     // A domain of one label is for that host alone.
     jar := Jar.new()
     jar.store(&at("http://localhost/"), &said("a=1; Domain=localhost"), now)
     jar.header(&at("http://b.localhost/"), now) == None
     jar.header(&at("http://localhost/"), now) == Some("a=1")
+}
+test "without a word of the program no host shares its cookies" {
+    at := (text: &str) -> urls.Url { urls.parse(text).ok().expect("a URL") }
+    said := (line: str) -> headers.Headers {
+        headers.Headers.from(&[("set-cookie", line)]).expect("headers")
+    }
+    jar := Jar.new(["example.org"])
+    jar.store(&at("https://evil.co.uk/"), &said("a=1; Domain=co.uk"), 0)
+    jar.header(&at("https://bank.co.uk/"), 0) == None
+    jar.header(&at("https://evil.co.uk/"), 0) == Some("a=1")
+    // One above what is shared is not.
+    jar.store(&at("https://a.example.org/"), &said("b=2; Domain=a.example.org"), 0)
+    jar.header(&at("https://x.a.example.org/"), 0) == Some("b=2")
+    few := Jar.new(["a.example.org"])
+    few.store(&at("https://a.example.org/"), &said("b=2; Domain=example.org"), 0)
+    few.header(&at("https://b.example.org/"), 0) == None
 }

@@ -4,6 +4,8 @@ Random numbers from the system, and repeatable ones from a seed.
 
 `sys.random` is a `Source`. It has `bytes(count) -> List(u8)`, good enough for keys, and `seed() -> u64`. A negative `count` panics, and so does an empty range in the table below.
 
+`random.below(&sys.random, limit)` is an `int` in `[0, limit)`, each as likely as any other, and fit for secrets. Take it to pick the characters of a password or a token: a `Rng` has only the 64 bits of its seed, and `next % limit` favors small numbers.
+
 A `Rng` gives the same numbers for the same seed, for games and tests. It is not for keys. Make one with `mut dice := random.Rng.new(sys.random.seed())`:
 
 | Function | Gives |
@@ -40,6 +42,14 @@ test "numbers and choices" {
     cards.len() == 3
     rng.choose!(&cards) is Some(card) and cards.has(&card)
     rng.sample!(&cards, 2).len() == 2
+}
+test "a password" {
+    // `&sys.random` in a program.
+    source := testing.entropy(1)
+    from := "abcdefghjkmnpqrstuvwxyz23456789"
+    mut word: List(u8) = []
+    for _ in 0..16 { word.push!(from[random.below(&source, from.len())]) }
+    str.from(&word).len() == 16
 }
 test "entropy" {
     // `&sys.random` in a program.

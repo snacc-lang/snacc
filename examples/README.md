@@ -23,6 +23,7 @@ snacc test examples/small/greet.sn
 | [duplicates.sn](small/duplicates.sn) | finds files with the same content | walking directories, work on all cores |
 | [fetch.sn](small/fetch.sn) | asks several addresses at once how they are | HTTP, many tasks that wait, a function inside of `main` |
 | [board.sn](small/board.sn) | a message board in your browser | an HTTP server, HTML as values, data that tasks share |
+| [chat.sn](small/chat.sn) | a chat over TCP | a server with a task for each connection, queues between tasks |
 
 The first two lines of each say what it is and how to run it.
 

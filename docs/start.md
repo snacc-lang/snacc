@@ -18,7 +18,7 @@ cp bin/snacc ~/.local/bin/     # or anywhere on your PATH
 snacc package new hello    # makes hello/main.sn
 snacc run hello    # hello world
 snacc test hello   # 1 passed
-snacc build hello  # the executable hello/hello, about 15 kB
+snacc build hello  # the executable hello/hello, about 21 kB
 ```
 
 This is what `new` writes:
@@ -77,4 +77,5 @@ The first line is where it happened, and each line below called the one above. A
 
 ## Next
 - The [tour](tour.md) is the language in ten short examples.
+- [From Rust, Go, Python or C](guide/coming.md) says what your habits are called here, and [common mistakes](guide/mistakes.md) what the compiler refuses most.
 - The [guide](guide/README.md) has the things that programs do all day: files, command lines, JSON, HTTP, tests.

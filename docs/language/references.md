@@ -78,6 +78,8 @@ A function value counts as holding references, since it reads the names around i
 
 **A `T` holds no references.** When a generic function is used with a `T` that does, it is checked again, and a refusal names both the use and the line in the function that doesn't fit.
 
+**A value can borrow from itself**, as `r.first = Some(&r.all)` does, and then it stays where it is: it can't be moved, and with a `drop!` that could look at the borrow it can't be made at all. A new value can't point into the one that it replaces.
+
 ## How long a borrow lasts
 **A change ends the borrows in its way, and a name that held one can't be used after it.** A new value makes the name usable again. In a loop the next round counts as after, so what one round borrows into a name outside is still borrowed in the next.
 

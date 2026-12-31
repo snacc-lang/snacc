@@ -23,7 +23,7 @@ Run other programs, read environment variables and handle signals. `sys.process`
 - `terminal` uses it as input, output and error. `how.stdin` is typed into it, Ctrl-C (byte 3) interrupts and Ctrl-D ends its input. It is `io.Unsupported` on Windows.
 - A program that was started without some of its streams has nothing to read there, and what it prints is lost.
 
-A `Program` is the right to start that one. A `Child` or `Stream` that is dropped while it runs is ended, and so is every child when your program ends.
+A `Program` is the right to start that one, with any arguments, directory and variables, which for many programs means anything. A `Child` or `Stream` that is dropped while it runs is ended, and so is every child when your program ends.
 
 ## Options
 

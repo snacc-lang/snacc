@@ -107,9 +107,11 @@ SLH-DSA rests on its hash alone, so take it for what has to hold for decades, su
 - Those with `f` sign some ten times faster, in about a tenth of a second. Those with `s` take about a second or more, and have the smaller signatures. Verifying is fast with all of them.
 - `slhdsa.PrivateKey.random(kind, &sys.random)`, and `from(kind, &bytes)` for each of the three types. The bytes do not say of which kind they are, so keep it beside them.
 - `sign`, `sign_deterministic` and `verifies` are those of ML-DSA.
+- `PrivateKey.from_der` and `PublicKey.from_der` read PKCS #8 and SubjectPublicKeyInfo, as `openssl genpkey -algorithm SLH-DSA-SHA2-128s` writes them. These say the kind, so none is asked.
 
 ```test
 use std.crypto.slhdsa
+use std.lists
 use std.testing
 
 test "signed, checked and kept" {
@@ -128,6 +130,10 @@ test "signed, checked and kept" {
     public.verifies(&message, &given, context = &purpose)
     not public.verifies(&message, &given)
     key == slhdsa.PrivateKey.from(kind, key.reveal())?
+    // From a file: `pem.parse(&text)?[0].bytes`. 27 is SLH-DSA-SHAKE-128f.
+    mut file: List(u8) = [0x30, 48, 0x30, 11, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 3, 27, 3, 33, 0]
+    file.extend!(&[u8(7)].concat(&List.repeat(u8(7), 31)))
+    slhdsa.PublicKey.from_der(&file) is Some(_)
 }
 test "the same signature each time" {
     key := slhdsa.PrivateKey.random(slhdsa.Kind.Sha128f, &testing.entropy(2))

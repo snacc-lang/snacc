@@ -20,6 +20,7 @@ A key, or an item of a `Set`, can be any type that `==` compares. You iterate in
 |---|---|
 | `new()`, `from(pairs: &List((K, V)))`, `len()` | an empty map; one with these; `int` |
 | `has(key: &K)`, `get(key: &K)` | `bool`; `Option(&V)` |
+| `find(key: &K)` | `Option(int)`, where the key stands in `keys()` |
 | `set!(key: K, value: V)`, `extend!(other: &Map(K, V))` | nothing. The later value wins |
 | `entry!(key: K, start: V)` | `&mut V` of the value in the map, inserting `start` first if the key is missing: `counts.entry!(word, 0) += 1` |
 | `remove!(key: &K)` | `Option(V)`, the removed value |

@@ -58,4 +58,4 @@ Compile-time and run-time code come from the same intermediate form, so `+` mean
 ## Reproducible builds
 The same files built for the same target give the same bytes, on every machine, in every directory and on every day. Nothing about where or when a program was built goes into it.
 
-A function that gets no clock, no random source and no files returns the same for the same arguments. Maps list their keys in the order they were added, `list` gives names in order, and floats have the same bits on every machine and behind an `@`. Whatever differs between runs comes from the [system](system.md), so it shows in a signature.
+A function that gets no right returns the same for the same arguments, apart from [addresses and cores](../design/isolation.md#what-it-does-not-promise). Maps list their keys in the order they were added, `list` gives names in order, and floats have the same bits on every machine and behind an `@`. Whatever differs between runs comes from the [system](system.md), so it shows in a signature.

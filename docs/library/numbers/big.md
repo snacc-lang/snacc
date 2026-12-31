@@ -18,11 +18,11 @@ factorial := (n: int) -> big.Int {
 | `Int.new(n)`, `Int.from_u64(n)`, `Int.zero()` | a `big.Int` |
 | `Int.parse(&text, base = 10)` | `Option(big.Int)`, in base 2 to 36, with an optional sign and `_` between digits |
 | `Int.from_bytes(&bytes)`, `bytes()` | from and to the magnitude as big-endian bytes |
-| `str`, `print(base)`, `int()`, `float()` | text; `Option(int)`; the nearest `f64` |
+| `str`, `print(base)`, `int()`, `float()` | text; `Option(int)`; the nearest `f64`, infinite when too large |
 | `+ - *`, `/ %` | as for `int`: the quotient rounds toward zero. Dividing by zero panics |
 | `div_rem(&by)` | `Option((big.Int, big.Int))`, `None` for a zero divisor |
 | `neg()`, `abs()`, `sign()`, `is_zero()`, `is_even()` | |
-| `pow(times)`, `shl(count)`, `shr(count)`, `bit_len()` | |
+| `pow(times)`, `shl(count)`, `shr(count)`, `bit_len()` | a negative `times` or `count` panics |
 | `gcd(&other)` | never negative |
 | `mod_pow(&exponent, &by)`, `inverse(&by)` | from 0 up to the magnitude of `by`; `inverse` is an `Option` |
 

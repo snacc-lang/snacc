@@ -20,11 +20,11 @@ main := (sys: System) -> Result {
 `main` gets the one `System` and nobody can make another. `titles` reads below `notes`. It can't write there, it can't read anything next to it, and it has no network. You know that from its first line.
 
 ## One rule, and what follows from it
-**Access to the outside is a value.** The rules for memory do the rest: what is lent with `&` is gone when the call returns, and a directory cannot be copied, so nobody keeps one.
+**Access to the outside is a value.** The rules for memory do the rest: what is lent with `&` is gone when the call returns, and a directory cannot be copied.
 
 - A package has no permissions to list. Its signatures say what it can touch.
 - A test hands in something else: `testing.dir([..])` is a directory in memory, and `testing.clock(0)` a clock that stands still.
-- A function without a clock and without a random source gives the same result for the same arguments.
+- A function that is given no right gives the same result for the same arguments, apart from the [two facts below](#what-it-does-not-promise).
 - Code that runs while compiling gets no `System`, so building or installing a package does nothing to your machine.
 - There are no global variables that change, since those would be a way around all of it.
 
@@ -34,10 +34,23 @@ A right gets smaller and never larger: from `sys.fs` to one directory, and from 
 A function that needs the clock has to get it, and so does everything that calls it. That is more to type than a global. Scala and Odin have parameters that are passed along without being written, and they would hide the one thing we want to show.
 
 ## What it does not promise
-- A program that you start has all rights of the user. `sys.process` is as good as everything.
-- `sys.fs` as a whole is nearly that too, since the settings of a shell are files.
-- Any function can loop forever, take all memory, or panic.
+A right says what a function can reach, not what it does there, and not that it behaves.
+
+- A program that you start has all rights of the user, so `sys.process` is as good as everything. One `Program` is too: it takes any arguments, directory and variables.
+- `sys.fs` as a whole is nearly that, since the settings of a shell are files.
 - `raw` reaches the machine, and no signature shows it. So a program has to allow it by name for each package that wants it, and [C](../library/system/c.md) needs it too.
+- Without any right, a function can loop forever, take all memory and stack, `exit` with 0, or panic. A panic writes its message to standard error as it is, with the control characters of a terminal in it.
+- Without any right it also learns two facts of the run: where values stand, from `c.Memory`'s pointer, which differs between runs, and how many cores there are, from `parallel.cores()`.
+
+What comes with a right:
+
+- **A lent right makes new ones.** From `&fs.Dir` you get your own `Dir` of the same place or below, from `&net.Net` a `Host`. They can be kept where the signature has room: in the result, also behind an interface, or in a `&mut` or a `Shared` that was handed over.
+- **A directory is what is in it.** A link that leads out is refused, but a hard link is the file itself. With `Writer` one can leave a link for another program, which may follow it anywhere.
+- **Files and waiting tell the time.** A file has the time it was written, a wait has a timeout, and `temp_dir` has a random name. So `fs` and `tasks` stand in for a clock and, in part, for a random source.
+- **A host is a name**, looked up at each connection. Whoever answers for the name decides which machine that is.
+- **Streams reach the terminal** as bytes, so they can send it any command it takes.
+- `sys.env` is all variables, secrets among them. Hand over a value instead, or an `Env` of your own.
+- A type that wraps a right to narrow it keeps it `priv`, or generic code finds the field.
 
 ## Threads
 The same idea splits threads in two.

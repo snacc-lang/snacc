@@ -17,6 +17,8 @@ settings := (dir: &fs.Reader) -> Result(str, io.Error) {
 
 A function that takes a `&fs.Reader` or a `&fs.Writer` also accepts the files of `std.testing`. `Reader` has `read`, `read_into`, `reader`, `stat`, `list`, `has`, `canonicalize`, `dir` and `child`. `Writer` has `write`, `write_atomic`, `copy`, `make_dir`, `rename`, `remove` and `remove_all`.
 
+`open`, and so a `File`, is on a `Dir` only, and `testing.dir` has none. `make_dirs` reads and writes, so a function that passes its own directory to it is `(D: fs.Reader + fs.Writer)`.
+
 ## Paths stay inside
 
 - An absolute path, a `..` that leaves the directory and a link that leads out are `io.Outside`.
@@ -100,6 +102,7 @@ An entry for which `skip(&entry)` returns true is left out, with everything belo
 | `temp_dir(path)` | returns a `Temp`: a new directory below `path`, with its `dir` and `path` |
 
 - `watch.changed(timeout)` waits for one change, and returns `Ok(False)` when it takes longer than `timeout`. For the next change make a new `watch`, since another file can be at the path by then.
+- What counts differs. Linux tells of a file in a directory that was written, made, moved or removed. macOS does not tell of a write to a file in a watched directory, so watch that file. Windows tells of everything below a directory, also of the neighbours of a watched file, and watches at most 63 directories, more are `io.Unsupported`.
 - A `Temp` directory is removed with all it contains when it is dropped.
 
 ## Files
@@ -113,14 +116,14 @@ A `File` has:
 | `write(bytes)` | writes them |
 | `seek(to)` | moves to this position from the start |
 | `truncate(len)` | cuts the file or extends it with zeros |
-| `sync()` | `fsync` |
+| `sync()` | `fsync`. On Windows a file opened only to read is `io.Denied` |
 | `len()`, `stat()`, `path()` | what the file is |
 | `set_mode(mode)` | changes the mode |
 | `set_executable()` | lets anyone who can read it run it |
 
 It is closed when it is dropped.
 
-**Windows has no modes.** A file is read-only there without the 2 for the owner, and nothing else of a mode counts. Links need developer mode or an administrator, else they are `io.Denied`.
+**Windows has no modes.** A file is read-only there without the 2 for the owner, and nothing else of a mode counts. Links need developer mode or an administrator, else they are `io.Denied`. A name below a `Dir` keeps a dot or space at its end, which a path loses. A directory does not replace an empty one by `rename`.
 
 ## std.fs.lock
 

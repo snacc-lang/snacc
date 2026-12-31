@@ -14,6 +14,18 @@ snacc check
 
 A mistake inside a package is shown with its name, as `ann/toml@1.0.0/package.sn:7:12`. Nobody can fix that in your program: tell whoever released it, or use a fork.
 
+## A package that moved
+
+`add` and `update` say when an address redirects, and give the command that writes the new one down. Until then the old one is used.
+
+When the old address only fails, find the new one and name it with the version that you have:
+
+```sh
+snacc package add https://example.org/new-words --at 1.2.0
+```
+
+For a mirror, or an address that you cannot change, `git config --global url.NEW.insteadOf OLD` leaves `package.sn` as it is. A build needs neither: it uses the cache.
+
 ## A tag that moved
 
 `add` and `update` say that the tag of a version moved from one commit to another, and that yours stay.

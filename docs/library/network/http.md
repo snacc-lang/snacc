@@ -33,7 +33,7 @@ See also [HTTP/3](http3.md), [routes, forms, cookies and WebSocket](web.md) and 
 | `Client.new(&net, &roots, &random, &clock, ..)` | a client that reuses its connections, also from several tasks. `roots` say [whom to trust](x509.md) |
 | `client.get(url)` | sends a GET |
 | `client.send(&request)` | sends an `http.Request(method, url, headers, body)`. The last two are optional |
-| `client.only(&hosts)` | a client that only asks these hosts, also when a redirect leads elsewhere |
+| `client.only(&hosts)` | asks these hosts alone, also by a redirect or a proxy (`via` comes first) |
 | `http.over(stream, &clock, &request)` | asks once over an existing stream, with HTTP/1.1 |
 
 | Option | Default |

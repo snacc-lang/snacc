@@ -146,6 +146,7 @@ use std.http
 use std.io
 use std.net
 use std.quic
+use std.tasks
 use std.time
 
 // Made for this test, for 127.0.0.1.
@@ -153,10 +154,14 @@ chain :=
     "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
 key :=
     "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
-// One client.
-Once := (of: quic.Arrivals, open: bool) {
+// One client. The door stays open until that one is done, or the server would end as soon as none
+// of its requests is there.
+Once := (of: quic.Arrivals, open: bool, over: &tasks.Shared(bool)) {
     next! := (&mut self) -> Option(Result(quic.Arrival, io.Error)) {
-        not self.open => None
+        not self.open => {
+            _ = self.over.when((it) { it.copy() }, (_it) { })
+            None
+        }
         self.open = False
         self.of.next!()
     }
@@ -215,10 +220,15 @@ main := (sys: System) -> Result(()) {
     port := wire.port()?
     socket := quic.Socket.new(wire)?
     server := http.Server(&sys.tasks, &sys.clock, head = time.second, body = 300 * time.millisecond)
+    over := sys.tasks.shared(False)
     for done in sys.tasks.over(&[True, False], 2, (side) -> Result(()) {
-        not side => talk(&sys, port).map_err((why) { io.Error(why.str(), io.Closed) })
+        not side => {
+            said := talk(&sys, port).map_err((why) { io.Error(why.str(), io.Closed) })
+            over.change((it) { it = True })
+            said
+        }
         secure := quic.Server(&identity, &sys.random, &sys.clock, ["h3"])
-        server.run_quic(Once(socket.arrivals(), True), &socket, &secure, (request) {
+        server.run_quic(Once(socket.arrivals(), True, &over), &socket, &secure, (request) {
             began := sys.clock.steady()
             mut said := ""
             for _ in 0..3 {
@@ -955,3 +965,78 @@ threads
 prints
 the connection was closed, code 260: 
 the other side gave the stream up, code 267
+
+=== frames without an end about the connection do not hold up its requests
+use std.crypto.tls
+use std.crypto.x509
+use std.http
+use std.io
+use std.net
+use std.quic
+use std.time
+
+// Made for this test, for 127.0.0.1.
+chain :=
+    "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+key :=
+    "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
+Once := (of: quic.Arrivals, left: int) {
+    next! := (&mut self) -> Option(Result(quic.Arrival, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        self.of.next!()
+    }
+}
+// Asks while the stream about the connection gets frames that nobody knows, without a pause.
+talk := (sys: &System, port: int) -> Result((), quic.Error) {
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    socket := quic.Socket.new(sys.net.udp().map_err(quic.Io)?).map_err(quic.Io)?
+    client := quic.Client(&roots, &sys.random, &sys.clock, ["h3"])
+    link := client.connect(&socket, net.Addr("127.0.0.1", port), "127.0.0.1")?
+    control := link.open(both = False)?
+    control.write(&[0, 4, 0])?
+    mut grease: List(u8) = []
+    for _ in 0..32_000 { grease.extend!(&[0x21, 0]) }
+    // They go on until the answer is there, or for so long that it did not come because of them.
+    is_answered := sys.tasks.shared(False)
+    for _ in sys.tasks.over(&[True, False], 2, (writes) {
+        if writes {
+            began := sys.clock.steady()
+            while not is_answered.get() and sys.clock.steady() - began < 15 * time.second {
+                if control.write(&grease) is Err(_) { break }
+            }
+        } else {
+            _ = sys.clock.sleep(time.second / 2)
+            began := sys.clock.steady()
+            Ok(stream) := link.open() else => return 0
+            // GET / of an authority `a`, with numbers of the static table.
+            _ = stream.write(&[1, 8, 0, 0, 0xD1, 0xD7, 0x50, 1, 97, 0xC1])
+            _ = stream.finish()
+            while stream.read(999) is Ok(some) and some.len() > 0 { }
+            is_answered.change((it) { it = True })
+            is_soon := sys.clock.steady() - began < 10 * time.second
+            sys.stdout.print("answered while they come: {is_soon}")
+        }
+        0
+    }) { }
+    Ok(())
+}
+main := (sys: System) -> Result(()) {
+    identity := tls.Identity.from(&chain, &key).expect("a certificate and its key")
+    wire := sys.net.udp()?
+    port := wire.port()?
+    socket := quic.Socket.new(wire)?
+    server := http.Server(&sys.tasks, &sys.clock)
+    for done in sys.tasks.over(&[True, False], 2, (side) -> Result(()) {
+        not side => talk(&sys, port).map_err((why) { io.Error(why.str(), io.Closed) })
+        secure := quic.Server(&identity, &sys.random, &sys.clock, ["h3"])
+        server.run_quic(Once(socket.arrivals(), 1), &socket, &secure, (_request) {
+            http.Response.plain("x")
+        })?
+        Ok(())
+    }) { done? }
+    Ok(())
+}
+threads
+prints
+answered while they come: True

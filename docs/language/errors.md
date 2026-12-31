@@ -24,6 +24,8 @@ A library returns its own variant type, so that the caller can match every case.
 
 `Error` is an interface with `str: (&self) -> str`. Every type that has it is an error, also `str` and `int`.
 
+`==` does not compare an `any Error`, so a test of a `Result(str)` looks at the value: `greeting("ann") is Ok(text) and text == "hello ann"`.
+
 ## `?` passes an error on
 `checked(name)?` means exactly
 
