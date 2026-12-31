@@ -139,6 +139,107 @@ True
 60
 1 3 3
 
+=== frames that say nothing keep no request going, and what was broken stays broken
+use std.crypto.tls
+use std.crypto.x509
+use std.http
+use std.io
+use std.net
+use std.quic
+use std.time
+
+// Made for this test, for 127.0.0.1.
+chain :=
+    "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+key :=
+    "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
+// One client.
+Once := (of: quic.Arrivals, open: bool) {
+    next! := (&mut self) -> Option(Result(quic.Arrival, io.Error)) {
+        not self.open => None
+        self.open = False
+        self.of.next!()
+    }
+}
+talk := (sys: &System, port: int) -> Result((), quic.Error) {
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    socket := quic.Socket.new(sys.net.udp().map_err(quic.Io)?).map_err(quic.Io)?
+    client := quic.Client(&roots, &sys.random, &sys.clock, ["h3"])
+    link := client.connect(&socket, net.Addr("127.0.0.1", port), "127.0.0.1")?
+    control := link.open(both = False)?
+    control.write(&[0, 4, 0])?
+    // POST / that says 5 bytes, has 3 and ends.
+    short := link.open()?
+    short.write(&[1, 11, 0, 0, 0xD4, 0xD7, 0x50, 1, 97, 0xC1, 0x54, 1, '5', 0, 3, 1, 2, 3])?
+    short.finish()?
+    _ = short.read(999)
+    // POST / without a size, and then only frames that nobody knows, for 2 seconds.
+    long := link.open()?
+    long.write(&[1, 8, 0, 0, 0xD4, 0xD7, 0x50, 1, 97, 0xC1])?
+    mut grease: List(u8) = []
+    for _ in 0..2000 { grease.extend!(&[0x21, 0]) }
+    // Somebody reads all the time, so that what the server says is heard.
+    for _ in sys.tasks.over(&[True, False], 2, (writes) {
+        if writes {
+            for _ in 0..100 {
+                if long.write(&grease) is Err(_) { break }
+                _ = sys.clock.sleep(20 * time.millisecond)
+            }
+        } else {
+            while long.read(999) is Ok(some) and some.len() > 0 { }
+        }
+        0
+    }) { }
+    // Without a head, and without a pause: it has its time all the same.
+    none := link.open()?
+    mut more: List(u8) = []
+    for _ in 0..4 { more.extend!(&grease) }
+    began := sys.clock.steady()
+    for _ in sys.tasks.over(&[True, False], 2, (writes) {
+        if writes {
+            while sys.clock.steady() - began < 4 * time.second {
+                if none.write(&more) is Err(_) { break }
+            }
+        } else {
+            while none.read(999) is Ok(some) and some.len() > 0 { }
+            is_soon := sys.clock.steady() - began < 1800 * time.millisecond
+            sys.stdout.print("no head, refused soon: {is_soon}")
+        }
+        0
+    }) { }
+    Ok(())
+}
+main := (sys: System) -> Result(()) {
+    identity := tls.Identity.from(&chain, &key).expect("a certificate and its key")
+    wire := sys.net.udp()?
+    port := wire.port()?
+    socket := quic.Socket.new(wire)?
+    server := http.Server(&sys.tasks, &sys.clock, head = time.second, body = 300 * time.millisecond)
+    for done in sys.tasks.over(&[True, False], 2, (side) -> Result(()) {
+        not side => talk(&sys, port).map_err((why) { io.Error(why.str(), io.Closed) })
+        secure := quic.Server(&identity, &sys.random, &sys.clock, ["h3"])
+        server.run_quic(Once(socket.arrivals(), True), &socket, &secure, (request) {
+            began := sys.clock.steady()
+            mut said := ""
+            for _ in 0..3 {
+                said = request.read(10) is {
+                    Ok(some) => "{said} {some.len()}"
+                    Err(_) => "{said} broken"
+                }
+            }
+            is_soon := sys.clock.steady() - began < 1500 * time.millisecond
+            sys.stdout.print("read:{said}, soon: {is_soon}")
+            http.Response.plain("x")
+        })
+    }) { done? }
+    Ok(())
+}
+threads
+prints
+read: 3 broken broken, soon: True
+read: broken broken broken, soon: True
+no head, refused soon: True
+
 === clients that break the rules of HTTP/3 hear which one, and one worker is enough for many
 use std.crypto.tls
 use std.crypto.x509

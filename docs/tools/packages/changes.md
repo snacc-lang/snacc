@@ -1,6 +1,6 @@
 # When packages change
 
-What to do when a new version breaks, when files are not what they were, and how to use a fork for a while. The rules behind it are in [packages](../packages.md).
+What to do when a new version breaks, when files are not what they were, how to use a fork for a while, keep a copy or rename a package. The rules behind it are in [packages](../packages.md).
 
 ## A version that breaks
 
@@ -37,3 +37,20 @@ snacc package add https://example.org/words --at 1.2.0   # and back
 ```
 
 A fork has the same name in `about` and another URL, so `add` wants you to say the version. The line changes for all packages of the program, and `update` then asks the fork. A fix that was not released there is taken by its commit: `--at 4f2a9c01b2d3`.
+
+## A copy in your program
+
+To keep the files of a package with your own, copy its directory into your program, for example from a clone of its repository. Then put the copy in the place of the line:
+
+```sh
+snacc package remove words            # first, since one name has one line
+snacc package add ./vendor/words
+```
+
+Nothing fetches or checks a copy: it is yours to change. `add URL` goes back, after `remove`.
+
+## Rename a package of your own
+
+The name is the one in its `about`, or else that of its directory, and your files write its last part. After a change of the name, write the new word behind `use`, or keep the old one with `snacc package add ./libs/shapes --called shapes`.
+
+After moving the directory, `add` the new one and `remove` the old name. The message of the build says which that is.

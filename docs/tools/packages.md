@@ -58,6 +58,8 @@ uses := [package.Dir("../dots")]
 
 `add` then writes `package.Dir("libs/shapes")` into `uses` of the program and `package.Dir("libs/dots")` into `brings`.
 
+A directory is taken as it is, also when it is a repository. To try a release before you push it, `add` it as `file:///path/to/it`, or with `--at`.
+
 ## Add a package
 
 ```sh

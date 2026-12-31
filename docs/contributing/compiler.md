@@ -12,7 +12,7 @@ snacc is written in snacc, in `compiler/`. This is the way of a program through 
 | passes | the middle form | a faster one | `compiler/ir/form.sn`, `compiler/ir/passes.sn` |
 | machine | the middle form | instructions, then an ELF, PE or Mach-O file | `compiler/machine/x86.sn`, `compiler/machine/arm.sn`, `compiler/machine/machine.sn` |
 
-`compiler/compile.sn` calls these in order. A file `check.sn` has the type and its smallest functions, and the directory `check/` beside it the rest, one file for each concern. `compiler/commands/options.sn` declares the commands and `compiler/commands/make.sn` does what they ask.
+`compiler/compile.sn` calls these in order. A file `check.sn` has the type and its smallest functions, and the directory `check/` beside it the rest, one file for each concern. `compiler/commands/options.sn` declares the commands and `compiler/commands/make.sn` does what they ask. The commands and `compiler/editor/` use all the others, and none of those uses a command.
 
 You can watch a program on its way: `snacc debug` prints the form of a function after any pass, its machine code, and why a call was written out or not. See [commands](../tools/commands.md#debugging).
 
