@@ -1,57 +1,81 @@
-<h1 align="center">
-  <img src="brand/made/midnight/logo.png#gh-light-mode-only" alt="snacc" width="380">
-  <img src="brand/made/midnight/logo-dark.png#gh-dark-mode-only" alt="snacc" width="380">
-</h1>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/logo-dark.png">
+    <img src=".github/logo.png" alt="snacc" width="360">
+  </picture>
+</p>
 
-A friendly little programming language, for Linux, macOS and Windows. The compiler is written in snacc and compiles itself. It's one file with the library and all tools inside, and the programs it makes need nothing installed: no libc, no linker, no runtime.
+<p align="center">A friendly little programming language.</p>
 
-```snacc
+<p align="center">
+  <a href="https://snacc.bar">Website</a> &nbsp;&nbsp;
+  <a href="docs/tour.md">Tour</a> &nbsp;&nbsp;
+  <a href="docs/cookbook/README.md">Cookbook</a> &nbsp;&nbsp;
+  <a href="https://snacc.bar/manual">Docs</a>
+</p>
+
+```
+Snack := Acorn | Seeds(int) | Leftovers(str)
+
+describe := (snack: Snack) -> str {
+    snack is {
+        Acorn => "an acorn"
+        Seeds(n) => "{n} seeds"
+        Leftovers(from) => "leftovers from {from}"
+    }
+}
+
 main := (sys: System) {
-    mut total := 0
-    for n in 1..11 { total += n * n }
-    sys.stdout.print("the squares add up to {total}")
+    for snack in [Acorn, Seeds(12), Leftovers("lunch")] {
+        sys.stdout.print("found {describe(snack)}")
+    }
 }
 ```
 
-## Install
+Forget one of the snacks, and snacc tells you what to write:
+
+```
+snacks.sn:4:5: not covered: Seeds(_) [match.arm.missing]
+  4 |     snack is {
+    |     ^^^^^
+  try: add what is missing
+    6 |         Leftovers(from) => "leftovers from {from}"
+    7 |         Seeds(_) => panic("unexpected Seeds(_)")
+```
+
+A few things we like about it:
+
+- **It's one file.** Compiler, library, formatter, tests, docs and editor support are all in there.
+- **Your programs are small and stand alone.** Hello world is about 20 KB and needs nothing installed.
+- **Memory takes care of itself**, without a garbage collector.
+- **You can see what a function touches.** Files, the network and the clock come in through `sys`, so one that doesn't get it can't reach them.
+- **It's written in snacc**, and builds itself in about a second.
+
+## Getting started
+
+You need Linux, on x86-64 or 64-bit ARM:
 
 ```sh
 git clone https://github.com/snacc-lang/snacc
-cd snacc && ./build            # makes bin/snacc
-cp bin/snacc ~/.local/bin/     # or anywhere on your PATH
+cd snacc && ./build
+cp bin/snacc ~/.local/bin/
 ```
 
-From 0.1.0-alpha.1 on (not out yet), each release also has a script that fetches the compiler for your machine, checks its hash and puts it into `~/.local/bin` (`%LOCALAPPDATA%\snacc` on Windows):
+Then make something:
 
 ```sh
-curl -fsSL https://snacc.bar/install.sh | sh
+snacc package new hello
+snacc run hello
 ```
 
-On Windows it's `irm https://snacc.bar/install.ps1 | iex`. By hand: take `snacc-VERSION-TARGET` and `SHA256SUMS` from the [releases](https://github.com/snacc-lang/snacc/releases), compare the hash, rename the file to `snacc` and `chmod +x` it.
+It can also make programs for Windows and macOS. To run snacc itself there, wait for the first release, which comes with ready-made downloads for all of them.
 
-## Try it
+From here, the [tour](docs/tour.md) shows the language in ten short examples, and [editors](docs/editors.md) has the setup for VS Code, Neovim and Helix. For something bigger to read, have a look at [`programs/`](programs): a search tool, a file server and a disk usage viewer.
 
-```sh
-snacc package new hello  # a directory with a program and a test
-snacc run hello  # compiles it and runs it
-```
+## Still young
 
-`new` gives you a `hello/main.sn` with a test in it. `snacc test hello` runs that, `snacc build hello` leaves an executable in `hello/hello`, and `snacc --help` has the rest. If it refuses your program it says where, why, and often what to write instead.
-
-There are Windows and macOS targets too (`--target x86_64-windows`, `x86_64-macos` and `aarch64-macos`), and CI runs the test suite on a real Windows and a real Mac. The Intel Mac one runs there with Rosetta and has never seen an Intel Mac, so expect surprises.
-
-It's one file. The standard library is in there too (as source), so there's nothing else to install.
-
-`snacc package add NAME URL` gets a package with git and writes its commit and hash into your `package.sn`. There's no registry, and only `snacc package` ever touches the network. More in [packages](docs/spec/packages.md).
-
-## The language
-
-New here? [start](docs/start.md) installs it and reads your first error, the [tour](docs/tour.md) is the language in ten short examples, and the [cookbook](docs/cookbook/README.md) has files, command lines, JSON, HTTP, processes, tests and C. The spec is in [`docs/spec`](docs/spec/README.md), start with [philosophy](docs/spec/philosophy.md). [library](docs/spec/library.md) lists everything that is there before you write anything, [std](docs/spec/std.md) what you can ask for. Every command is in [commands](docs/commands.md).
-
-In `programs/` there are three real ones: [forage](programs/forage/README.md) (ripgrep, but in snacc), [pantry](programs/pantry/README.md) (serves a directory over HTTP) and [cheeks](programs/cheeks/README.md) (what fills your disk).
-
-It's young, and the language still changes.
+snacc is an alpha, so your program from today may need a small fix tomorrow. If something breaks or reads badly, [open an issue](https://github.com/snacc-lang/snacc/issues), we'd love to hear it. [Contributing](https://github.com/snacc-lang/.github/blob/main/CONTRIBUTING.md) has the rest.
 
 ## License
 
-Boost Software License 1.0, see [LICENSE](LICENSE). `std` ends up inside every program you compile, and this license asks nothing of compiled programs: they are yours, and you don't have to mention snacc anywhere. Some modules of `std` come from others (floats and their text, hashes, AES, Unicode tables) and keep their terms, which count for a program that uses them: [THIRD-PARTY](THIRD-PARTY).
+[Boost Software License 1.0](LICENSE). What you make with snacc is yours, and you don't have to mention us. A few parts of the library come from other people and keep their own terms, see [THIRD-PARTY](THIRD-PARTY).
