@@ -4,6 +4,7 @@
 The first version.
 
 - `words` and short pieces of a string are faster, and a piece that is all of its string takes no memory: [why](decisions/pieces.md).
+- Lists above 1 MiB that come and go cost no page faults anew: their memory stays for the next one, at most 32 MiB and a quarter of what such lists hold. `bench/closures.sn` takes less than half the time on x86_64.
 - `repeat` of a short string is twice as fast on x86_64, and sorting records faster. `snacc run bench` times the programs against Rust too: [why](decisions/rust.md).
 - `std`: lane masks (`any`, `first`, `last`, `bits`), the bit functions of `std.numbers` and `std.encoding.binary` are two to four times as fast. New are `numbers.div_ceil` and `numbers.round_up`.
 - A WebSocket server panicked on a huge length, and QUIC let answers pile up without end. Both close the connection now. No text shows the bytes of a secret.
@@ -19,6 +20,7 @@ The first version.
 - `&@f()` lends the constant where it stands, so it can be given out and nothing is copied. An `if` at the end of a line stopped the compiler.
 - `snacc lsp` folds, selects by syntax, shows who calls a function and the parameter in front of a value, runs a test from a line above it, takes changes in parts, and says mistakes before the checks have run, which `check --errors` does alone. It answers ten times sooner for a small program, and completion deep in a file no longer takes seconds. Completion offers a file that may use `raw` the modules that are kept for those: [editors](editors.md).
 
+- Writing into the items of a list no longer loads the list and checks the index anew each time, and a function that mostly returns early saves no registers on that way.
 - A plain build ignored `@Inline` and `@PerLevel` marks of the library in the functions that the compiler holds ready, such as those of strings.
 - Writing into the items of a list no longer loads the list and checks the index anew each time, and a function that mostly returns early saves no registers on that way.
 - A function gives back up to six words in registers, so most `Result`s no longer go through memory, and `any`, `all` and `first` of a mask are faster.
@@ -38,7 +40,7 @@ The first version.
 - A thread that waits gives an empty span of wide pieces back: 66 KB instead of 131 for one that had used one.
 - A copy of more than 16 words onto a place that overlaps it lost a word, on ARM and with `--level v3`.
 - `parallel.extend` panics on a count below 0, which overwrote memory. A program out of memory no longer hangs when a thread had a lock of the allocator, and `--guard` watches a large piece that grew.
-- `std`: `sort!` of floats goes by their bytes too, eleven times as fast; reading numbers and records of JSON, `replace` of one byte, `find` of one byte, `count_chars`, `Set.extend!`, `Map.new`, CSV rows, `split` at one byte, `lines`, `join`, `has` of integers, looking up in maps, `==` of strings and printing integers and JSON are faster. New are `text.lanes(at)`, `swap_remove!` of a list, and `symmetric_difference` and `is_disjoint` of a set. `bench/std` measures these, beside the same work in C++ and in Rust.
+- `std`: `sort!` of floats goes by their bytes too, eleven times as fast; reading numbers and records of JSON, `replace` of one byte, `find` of one byte, `count_chars`, `Set.extend!`, `Map.new`, CSV rows, `split` at one byte, `lines`, `join`, `has` of integers, looking up in maps, `==` of strings and printing integers, JSON and CSV and reading floats are faster. New are `text.lanes(at)`, `swap_remove!` of a list, and `symmetric_difference` and `is_disjoint` of a set. `bench/std` measures these, beside the same work in C++ and in Rust.
 - `snacc nutshell` runs one expression after the other, on `std.terminal.line`, an editor for prompts.
 - Sums stand in types, `Array(int, w * h)`, and constants of a file that are worked out, `size := 4 * 1024`: [generics](spec/generics.md#sums).
 - Small fields share words: three `u8` take 4 bytes, and a variant without parts one.

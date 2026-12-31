@@ -2,9 +2,11 @@ pub(generate)
 
 use generate
 use generate.sites
+use machine
 use source
 use std.maps
 use std.numbers
+use std.parallel
 use std.sort
 use target
 
@@ -52,11 +54,14 @@ Bytes := (out: List(u8)) {
 // since a line can be as long as a program.
 Column := (from: int, at: int, column: int)
 
+// The line that was found last, which most rows are in again.
+Line := (from: int, to: int, line: int)
+
 // `lines` has where each line starts, for the files that were needed. `known` has the number of
 // each function by its node, `held` that of each file, and `inner` that of each inner site by its
 // position. The next row is about the way back `at`, and `function` and `line` are what the row
-// before said. `seen` is the place that was looked at last, and `start` the line where its function
-// begins.
+// before said. `seen` is the place that was looked at last, `found` its line, and `start` the line
+// where its function begins.
 Table := (
     lines: List(List(int))
     rows: Bytes
@@ -66,14 +71,16 @@ Table := (
     known: maps.Set(int)
     held: maps.Set(int)
     inner: maps.Set(int)
-    at: int
     function: int
     line: int
     seen: Column
+    found: Line
     start: (function: int, line: int)
 ) {
     // The line of a position in its file, from 0 on, and where that starts.
     line_at! := (&mut self, g: &generate.Generator, at: int) -> (line: int, from: int) {
+        at >= self.found.from and at < self.found.to =>
+            (line = self.found.line, from = self.found.from)
         number := g.c.tree.source.file_at(at)
         file := &g.c.tree.source.files[number]
         if self.lines[number].len() == 0 { self.lines[number] = g.c.tree.source.starts(number) }
@@ -81,10 +88,10 @@ Table := (
             Ok(line) => line
             Err(next) => next - 1
         }
-        (
-            line = numbers.max(line - file.above(), 0)
-            from = file.from + self.lines[number][line]
-        )
+        from := file.from + self.lines[number][line]
+        to := { self.lines[number].get(line + 1) is Some(next) => file.from + next, from }
+        self.found = Line(from, to, numbers.max(line - file.above(), 0))
+        (line = self.found.line, from = from)
     }
     file! := (&mut self, number: int, file: &source.File) -> int {
         count := self.held.len()
@@ -176,14 +183,8 @@ Table := (
             self.rows.number!(spot.column)
         }
     }
-    // Goes on to this way back, over those that have no site.
-    pass! := (&mut self, g: &generate.Generator, to: int) {
-        mut count := 0
-        while self.at > 0 and self.at != to {
-            self.at = target.next_return(&g.code, self.at)
-            count += 1
-        }
-        if self.at != to { panic("a call that the table of sites cannot find") }
+    // These many ways back have no site.
+    pass! := (&mut self, count: int) {
         if count > 3 {
             self.rows.byte!(248)
             self.rows.number!(count)
@@ -192,8 +193,47 @@ Table := (
         }
     }
 }
+// A way back that has a site, and the one before it.
+Return := (back: int, site: int, before: int)
+
+// How many ways back without a site stand between the two, for a run of them.
+passed := (code: &machine.Code, returns: &List(Return), from: int, to: int) -> List(int) {
+    mut out: List(int) = []
+    out.reserve!(to - from)
+    for i in from..to {
+        one := returns[i]
+        mut count := 0
+        if one.before > 0 {
+            mut at := target.next_return(code, one.before)
+            while at > 0 and at != one.back {
+                at = target.next_return(code, at)
+                count += 1
+            }
+            if at != one.back { panic("a call that the table of sites cannot find") }
+        }
+        out.push!(count)
+    }
+    out
+}
 
 pub build := (g: &generate.Generator) -> List(u8) {
+    mut returns: List(Return) = []
+    mut before := 0
+    for number in g.code.order {
+        call := &g.code.calls[number]
+        if call.site < 0 { continue }
+        returns.push!(Return(call.back, call.site, before))
+        before = call.back
+    }
+    // To find the ways back costs most of all here, and needs nothing but the code.
+    shares := numbers.min(parallel.cores(), returns.len() / least + 1)
+    mut runs: List((from: int, to: int)) = []
+    for i in 0..shares {
+        to := returns.len() * (i + 1) / shares
+        runs.push!((from = returns.len() * i / shares, to = to))
+    }
+    code := &g.code
+    counts := parallel.map(&runs, (run) { passed(code, &returns, run.from, run.to) })
     mut all := Table(
         List.repeat([], g.c.tree.source.files.len())
         Bytes([])
@@ -205,8 +245,8 @@ pub build := (g: &generate.Generator) -> List(u8) {
         maps.Set.new()
         0
         0
-        0
         Column(-1, 0, 1)
+        Line(0, 0, 0)
         (function = -1, line = 0)
     )
     mut blocks := Bytes([])
@@ -214,28 +254,29 @@ pub build := (g: &generate.Generator) -> List(u8) {
     mut start := 0
     // How many rows the block can still take.
     mut left := 0
-    for number in g.code.order {
-        call := &g.code.calls[number]
-        if call.site < 0 { continue }
-        if first == 0 { all.at = call.back }
-        all.pass!(g, call.back)
-        if left == 0 {
-            size := all.rows.out.len()
-            blocks.number!({ first == 0 => g.code.limit() - all.at, all.at - first })
-            blocks.number!(size - start)
-            first = all.at
-            start = size
-            left = 256
-            all.function = 0
+    mut i := 0
+    for part in &counts {
+        for count in part {
+            one := returns[i]
+            i += 1
+            all.pass!(count)
+            if left == 0 {
+                size := all.rows.out.len()
+                blocks.number!({ first == 0 => g.code.limit() - one.back, one.back - first })
+                blocks.number!(size - start)
+                first = one.back
+                start = size
+                left = 256
+                all.function = 0
+            }
+            left -= 1
+            mut site := g.trail.sites[one.site]
+            while site.outer >= 0 {
+                all.inner!(g, site)
+                site = g.trail.sites[site.outer]
+            }
+            all.row!(g, site)
         }
-        left -= 1
-        mut site := g.trail.sites[call.site]
-        while site.outer >= 0 {
-            all.inner!(g, site)
-            site = g.trail.sites[site.outer]
-        }
-        all.row!(g, site)
-        all.at = target.next_return(&g.code, all.at)
     }
     mut out := Bytes([])
     out.piece!(&blocks.out)
@@ -246,3 +287,5 @@ pub build := (g: &generate.Generator) -> List(u8) {
     Bytes(bytes) := out
     bytes
 }
+// Fewer rows than these are not worth a thread.
+least := 2048

@@ -1,7 +1,7 @@
 use std.tasks.lock
 
 // Allocator: size classes with free lists, cut from spans, core/spans.sn. From a span on it is
-// whole ones, core/runs.sn, and above `large` mmap.
+// whole ones, core/runs.sn, and above `large` mappings of their own, core/large.sn.
 small := 512
 large := 1024 * 1024
 huge := 2 * 1024 * 1024
@@ -17,7 +17,7 @@ alloc := (count: int) -> int {
     piece
 }
 alloc_large := (count: int) -> int {
-    count > large => map(count >= huge, count)
+    count > large => take_large(large_size(count))
     size := size_class(count)
     size >= span => take_run(bits.shr(size, span_bits))
     list := free_list(size)
@@ -50,7 +50,7 @@ free := (at: int, count: int) {
     push_piece(free_lists() +% bits.shr(size, 1), at, size)
 }
 free_large := (at: int, count: int) {
-    if count > large { unmap(at, count), return }
+    if count > large { give_large(at, large_size(count)), return }
     size := size_class(count)
     if size >= span { give_run(at, bits.shr(size, span_bits)), return }
     push_piece(free_list(size), at, size)
@@ -123,7 +123,8 @@ free_list := (size: int) -> int {
 }
 @raw.Map
 map := (huge: bool, count: int) -> int {
-    got := os.map(page_align(count))
+    mut got := os.map(page_align(count))
+    if got < 0 and drain() { got = os.map(page_align(count)) }
     if got < 0 { die("panic: out of memory [memory]") }
     if huge { os.want_huge(got, count) }
     got
@@ -131,7 +132,8 @@ map := (huge: bool, count: int) -> int {
 // For what a thread maps while it has a lock. A panic waits for the items in front of it, which can
 // be waiting for that very lock, so it goes first.
 map_locked := (held: int, count: int) -> int {
-    got := os.map(page_align(count))
+    mut got := os.map(page_align(count))
+    if got < 0 and drain() { got = os.map(page_align(count)) }
     got >= 0 => got
     lock.give(held)
     die("panic: out of memory [memory]")
@@ -139,6 +141,9 @@ map_locked := (held: int, count: int) -> int {
 @raw.Unmap
 unmap := (at: int, count: int) { os.unmap(at, page_align(count)) }
 page_align := (count: int) -> int { bits.and(count + 4095, -4096) }
+// A large piece is cut into others and grows into them, so it ends where a page does on every
+// system: those have 4, 16 or 64 KiB.
+large_size := (count: int) -> int { bits.and(count + span - 1, -span) }
 // Usable size for a request.
 usable := (count: int) -> int {
     count <= small => bits.and(count +% 15, -16)
@@ -149,15 +154,18 @@ usable := (count: int) -> int {
 fits := (_: int, old: int, count: int) -> bool { count <= usable(old) }
 // Grow with mremap.
 realloc := (at: int, old: int, count: int) -> int {
-    moved := remap(at, page_align(old), page_align(count))
-    moved > 0 => moved
+    moved := remap(at, large_size(old), large_size(count))
+    if moved > 0 { resized(large_size(count) - large_size(old)), return moved }
     to := alloc(count)
     transfer(at, to, old)
     free(at, old)
     to
 }
 @raw.Remap
-remap := (at: int, old: int, count: int) -> int { os.remap(at, old, count) }
+remap := (at: int, old: int, count: int) -> int {
+    grown(at + old, count - old) => at
+    os.remap(at, old, count)
+}
 // Reserve room in a list.
 reserve := (list: int, stride: int, more: int) {
     size := raw.word(list + 8)
@@ -179,8 +187,12 @@ reserve := (list: int, stride: int, more: int) {
 stretch := (list: int, from: int, held: int, stride: int, size: int) -> bool {
     room := page_align((size + size / 8) * stride)
     count := room / stride
-    moved := remap(from, page_align(held), page_align(count * stride))
-    if moved > 0 { raw.put(list, moved), raw.put(list + 16, count) }
+    moved := remap(from, large_size(held), large_size(count * stride))
+    if moved > 0 {
+        resized(large_size(count * stride) - large_size(held))
+        raw.put(list, moved)
+        raw.put(list + 16, count)
+    }
     moved > 0
 }
 // Puts so many items behind those of a list that has room for them.
@@ -330,6 +342,7 @@ str_drop := (place: int) {
     if owners == 0 { free(at - 8, raw.word(place + 8) + 8) } else { raw.put(at - 8, owners) }
 }
 // The length and all whole words of these bytes.
+@Inline(Always)
 hash_words := (at: int, len: int) -> int {
     mut out := len
     for i in 0..len / 8 { out = hash_mix(out, raw.word(at + i * 8)) }

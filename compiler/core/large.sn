@@ -1,0 +1,156 @@
+// Pieces above `large` are mappings of their own. Those given back stay mapped for a while, so that
+// the next one costs no page faults: core/memory.sn. All threads share them, the oldest first. They
+// are at most `spare` and a quarter of what large pieces in use have, and the oldest go first.
+spare := 32 * 1024 * 1024
+slots := blocks.slots
+
+// So many bytes, in whole pages.
+take_large := (size: int) -> int {
+    // While compiling, memory is the evaluator's.
+    not blocks.program().live => map(size >= huge, size)
+    resized(size)
+    at := reused(size)
+    at != 0 => at
+    map(size >= huge, size)
+}
+give_large := (at: int, size: int) {
+    if not blocks.program().live { unmap(at, size), return }
+    resized(-size)
+    if size > bound() { unmap(at, size), trim(), return }
+    hold_kept()
+    whole := blocks.program()
+    kept := &mut whole.kept
+    // Side by side they become one, so that what was cut off comes back.
+    mut from := at
+    mut length := size
+    if os.unmaps_parts() {
+        mut i := kept.count
+        while i > 0 {
+            i -= 1
+            if kept.at[i] + kept.size[i] == from or from + length == kept.at[i] {
+                (there, more) := remove_kept(i)
+                if there < from { from = there }
+                length += more
+            }
+        }
+    }
+    mut old := (0, 0)
+    if kept.count == slots { old = remove_kept(0) }
+    kept.at[kept.count] = from
+    kept.size[kept.count] = length
+    kept.count += 1
+    kept.bytes += length
+    leave_kept()
+    (gone, past) := old
+    if gone != 0 { unmap(gone, past) }
+    trim()
+}
+// What large pieces in use have changes by so much.
+resized := (by: int) { _ = raw.fetch_add(raw.address(&blocks.program().kept.used), by) }
+bound := () -> int { spare + blocks.program().kept.used / 4 }
+// A piece of those that are kept, or 0.
+reused := (size: int) -> int {
+    // Another thread may just put one there, which then serves the next.
+    blocks.program().kept.count == 0 => 0
+    hold_kept()
+    whole := blocks.program()
+    kept := &mut whole.kept
+    // The smallest that is large enough and of those the newest, else the largest.
+    mut fit := -1
+    mut most := -1
+    for i in 0..kept.count {
+        if kept.size[i] >= size and (fit < 0 or kept.size[i] <= kept.size[fit]) { fit = i }
+        if most < 0 or kept.size[i] >= kept.size[most] { most = i }
+    }
+    mut out := 0
+    mut tail := (0, 0)
+    if fit >= 0 {
+        over := kept.size[fit] - size
+        if over == 0 {
+            (there, _) := remove_kept(fit)
+            out = there
+        } else if os.unmaps_parts() {
+            out = kept.at[fit]
+            if over > large {
+                kept.at[fit] += size
+                kept.size[fit] = over
+                kept.bytes -= size
+            } else {
+                _ = remove_kept(fit)
+                tail = (out + size, over)
+            }
+        }
+    } else if most >= 0 {
+        // It moves what it has and grows, where the system can do that.
+        moved := os.remap(kept.at[most], kept.size[most], size)
+        if moved > 0 {
+            _ = remove_kept(most)
+            out = moved
+        }
+    }
+    leave_kept()
+    (gone, length) := tail
+    if length > 0 { unmap(gone, length) }
+    out
+}
+// Whether a kept piece begins at `end` with so many bytes, which then belong to the one in front:
+// a list grows into what another one left, and no byte moves.
+grown := (end: int, more: int) -> bool {
+    not blocks.program().live or more <= 0 or not os.unmaps_parts() => False
+    blocks.program().kept.count == 0 => False
+    hold_kept()
+    whole := blocks.program()
+    kept := &mut whole.kept
+    mut done := False
+    for i in 0..kept.count {
+        if kept.at[i] != end or kept.size[i] < more { continue }
+        if kept.size[i] == more {
+            _ = remove_kept(i)
+        } else {
+            kept.at[i] += more
+            kept.size[i] -= more
+            kept.bytes -= more
+        }
+        done = True
+        break
+    }
+    leave_kept()
+    done
+}
+// Takes one out, under the lock.
+remove_kept := (i: int) -> (int, int) {
+    whole := blocks.program()
+    kept := &mut whole.kept
+    out := (kept.at[i], kept.size[i])
+    kept.bytes -= kept.size[i]
+    kept.count -= 1
+    for k in i..kept.count {
+        kept.at[k] = kept.at[k + 1]
+        kept.size[k] = kept.size[k + 1]
+    }
+    out
+}
+// Gives back the oldest until what is kept is within its bound.
+trim := () {
+    while blocks.program().kept.bytes > bound() { drop_oldest() }
+}
+// All of them, before the program gives up on memory. Whether there was one.
+drain := () -> bool {
+    some := blocks.program().live and blocks.program().kept.count > 0
+    if some { while blocks.program().kept.count > 0 { drop_oldest() } }
+    some
+}
+drop_oldest := () {
+    hold_kept()
+    mut old := (0, 0)
+    if blocks.program().kept.count > 0 { old = remove_kept(0) }
+    leave_kept()
+    (at, size) := old
+    if size > 0 { unmap(at, size) }
+}
+hold_kept := () {
+    if raw.threaded() { lock.take(raw.address(&blocks.program().kept.lock)) }
+}
+leave_kept := () {
+    if raw.threaded() { lock.give(raw.address(&blocks.program().kept.lock)) }
+}
