@@ -18,8 +18,8 @@ ask := (sys: &System) -> Result(bool, io.Error) {
 |---|---|
 | `terminal.open(&input, &output, screen = False)` | `Result(Terminal, io.Error)`. With `screen` it takes the whole screen, and what was there comes back at the end |
 | `key!(timeout = None)` | `Result(Option(Press), io.Error)`, the next key, or `None` after that many nanoseconds |
-| `terminal.place(column, row)` | `str` to print, to move there. Both count from 0 |
-| `terminal.clear`, `terminal.hidden`, `terminal.shown` | `str` to print, to empty the screen, hide or show the cursor |
+| `terminal.move_to(column, row)` | `str` to print, to move there. Both count from 0 |
+| `terminal.clear`, `terminal.hide_cursor`, `terminal.show_cursor` | `str` to print, to empty the screen, hide or show the cursor |
 
 - `open` is `io.Unsupported` when one of the streams is no terminal, and `io.Busy` when it is already open.
 - `key!` is `io.Closed` when nobody can type anymore.
@@ -52,7 +52,7 @@ play := (sys: &System) -> Result((), io.Error) {
     mut at := 0
     while {
         width := sys.stdout.dimensions().map((it) { it.width }).or(80)
-        sys.stdout.print("{terminal.clear}{terminal.hidden}{terminal.place(at, 0)}@", end = "")
+        sys.stdout.print("{terminal.clear}{terminal.hide_cursor}{terminal.move_to(at, 0)}@", end = "")
         Some(press) := keys.key!(timeout = Some(time.second))? else => continue
         press.key is {
             terminal.Left => at = numbers.max(at - 1, 0)
@@ -63,7 +63,7 @@ play := (sys: &System) -> Result((), io.Error) {
     }
 }
 test "where to go on" {
-    terminal.place(4, 0) == "\x1B[1;5H"
+    terminal.move_to(4, 0) == "\x1B[1;5H"
     terminal.Press(terminal.Up, shift = True).key == terminal.Up
 }
 ```

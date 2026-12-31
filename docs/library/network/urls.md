@@ -32,7 +32,7 @@ link := (page: &str, to: &str) -> Result(str, urls.Error) {
 | Function | Returns |
 |---|---|
 | `join(&reference)` | the `Url` that a link on this page means |
-| `normal()` | the `Url` in one canonical form, for comparing: lower case, no needless escapes, no `.` or `..` |
+| `normalized()` | the `Url` in one canonical form, for comparing: lower case, no needless escapes, no `.` or `..` |
 | `with_segments(&parts)`, `with_pairs(&pairs)` | the `Url` with another path or query |
 | `without_user()` | the `Url` without name and password, for a log |
 | `urls.escape(text)` | `str` that can go anywhere in a URL |
@@ -66,7 +66,7 @@ test "an address from what somebody typed" {
 }
 test "two that are the same" {
     one := urls.parse("HTTP://Example.org/a/../%7eb")?
-    one.normal() == urls.parse("http://example.org/~b")?
+    one.normalized() == urls.parse("http://example.org/~b")?
 }
 test "what is wrong" {
     urls.parse("http://a b") is Err(error)
