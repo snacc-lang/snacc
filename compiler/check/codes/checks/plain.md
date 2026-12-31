@@ -12,11 +12,7 @@ main := (sys: System) { sys.stdout.print("{f(1)}") }
 
 ## `plain.assign`
 ```
-f := (n: int) -> int {
-    mut sum := n
-    sum = sum + n
-    sum
-}
+f := (n: int) -> int { mut sum := n, sum = sum + n, sum }
 ```
 
 ## `plain.bool`
@@ -75,6 +71,13 @@ f := (n: int) -> int {
 f := (all: &List(int)) -> Option(int) {
     all.get(0) is { Some(it) => Some(it), None => None }
 }
+```
+
+## `plain.method`
+```
+Point := (x: int, y: int)
+sum := (of: &Point) -> int { of.x + of.y }
+main := (sys: System) { sys.stdout.print("{sum(&Point(1, 2))}") }
 ```
 
 ## `plain.name`
@@ -137,6 +140,13 @@ f := (n: int) -> Result(int, str) {
     m := read(n) is { Ok(it) => it, Err(error) => return Err(error) }
     Ok(m + 1)
 }
+```
+
+## `plain.twice`
+```
+low := (all: &List(int)) -> int { mut out := all[0], for one in all { if one < out { out = one } }, out }
+least := (all: &List(int)) -> int { mut out := all[0], for one in all { if one < out { out = one } }, out }
+main := (sys: System) { sys.stdout.print("{low(&[2, 1])} {least(&[2, 1])}") }
 ```
 
 ## `plain.type`

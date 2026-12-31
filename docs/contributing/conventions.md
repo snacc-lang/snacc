@@ -18,6 +18,7 @@ One word for each thing, in the code, the messages and the docs. A new thing get
 | arm | `test => value` as a line of a block, `pattern => value` as a line of a match | a match |
 | match | `value is { ... }`, all of it | an arm |
 | form | the bytes of an instruction | the instruction |
+| module | a file as `use` names it: `a/b` is its path, `a.b` how it is written | a package |
 | site | where in the source a call or a check is written, as a trace names it | a place |
 
 ## Names
@@ -76,6 +77,9 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[gate]** A file is named after what it is about, never `util`, `common`, `misc`, `helpers`, `manager` or `shared`.
 - **[gate]** A file uses every module that it names.
 - **[gate]** `snacc check --strict` finds nothing in `compiler/` and `library/`.
+- **[gate]** A function beside a type that takes one first is a method of it, so whoever has a value finds what can be done with it: `plain.method`. A function that says the same twice stands in one place: `plain.twice`.
+- **[review]** Flags of which only some go together are one variant: `Input := Open | Ended | Failed(Error)`, not `is_over` and `is_failed`. What can be worked out from other fields is no field.
+- **[review]** Text is read once, where it comes from outside. From there on a type says what it means, and nobody looks into a message, a path or a joined name again. What may be missing is an `Option`, not `""`.
 - **[gate]** A decimal number with more than four digits has `_` in it: `100_000`.
 - **[review]** A number shows what it is. A size is a product, `64 * 1024`, a time comes from `std.time`, `20 * time.millisecond`, and flags are hexadecimal, `0x80000`.
 - **[gate]** An attribute stands above a definition, so that the line begins with the name. A field, a parameter or a variant can have it in front.
@@ -84,6 +88,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[gate]** A public name of `core` and `std` has a comment in front of it that says what its name and types do not. Definitions of one line that follow each other share one.
 - **[gate]** A public file of `std` begins with what it is for, with an empty line behind it: `snacc doc` lists it with that.
 - **[gate]** Each public function of a module of `std` has an example below a heading with the name of that module, in a block marked `test`, or in a program with its `output` below.
+- **[gate]** Only `compiler/syntax/dotted.sn` takes the path of a module apart or writes it with dots.
 - **[gate]** Only `machine/target.sn` and the directory of a machine use it. Everything else speaks in the steps of `step.sn`, and asks `target`.
 - **[gate]** In `core` and `std` only the files of `std/os/linux`, `std/os/windows` and `std/os/macos` know a system. Everything else uses `std.os`, `std.os.files` and so on.
 - Files that belong together share a directory, never a prefix: `std/floats/log.sn`, not `std/floats_log.sn`.

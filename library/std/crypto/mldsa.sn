@@ -116,7 +116,7 @@ pub PrivateKey(k: int) := priv (
         seed := secrets.Bytes(hashed([&self.mixes.list, drawn, &name], 64))
         mut from := 0
         while {
-            if attempt(&set, self, &name, &seed.list, from) is Some(bytes) {
+            if set.attempt(self, &name, &seed.list, from) is Some(bytes) {
                 return Signature(bytes)
             }
             from += set.l
@@ -156,7 +156,7 @@ pub PublicKey(k: int) := priv (
         context.len() > 255 => False
         set := Set.of(k)
         bytes := &signature.content
-        Some(hints) := hints(&set, bytes) else => return False
+        Some(hints) := set.hints(bytes) else => return False
         mut answer: List(ring.Poly) = []
         for i in 0..set.l {
             mut one := ring.Poly(packing.unpack(bytes, set.code + i * 32 * set.mask, set.mask))
@@ -228,6 +228,139 @@ Set := (
     // The bits of a high part, and of a secret number.
     pub upper := (&self) -> int { self.k == 4 => 6, 4 }
     pub width := (&self) -> int { self.small == 2 => 3, 4 }
+    // The rest of a key, from the small numbers that are its secret.
+    joined(k: int) := (
+        &self
+        bytes: secrets.Bytes
+        mixes: secrets.Bytes
+        seed: &List(u8)
+        matrix: List(ring.Poly)
+        small: &List(ring.Poly)
+    ) -> PrivateKey(k) {
+        mut first := zeros(self.l)
+        for i in 0..self.l { first[i] = ring.Poly(small[i].at), first[i].transform!() }
+        mut second := zeros(k)
+        mut below := zeros(k)
+        mut public := seed.copy()
+        for i in 0..k {
+            mut one := ring.product(&matrix, i * self.l, &first)
+            one.restore!()
+            (high, low) := rounding.split(&one.plus(&small[self.l + i]))
+            packing.pack(&high.at, 10, &mut public)
+            below[i] = low
+            second[i] = ring.Poly(small[self.l + i].at)
+        }
+        for i in 0..k { second[i].transform!(), below[i].transform!() }
+        PrivateKey(bytes, mixes, first, second, below, opened(public, matrix))
+    }
+    // A signature, or None when it would tell something of the key. That, and which of the two
+    // looks found it, is all that shows of one that is thrown away.
+    attempt(k: int) := (
+        &self
+        key: &PrivateKey(k)
+        name: &List(u8)
+        seed: &List(u8)
+        from: int
+    ) -> Option(List(u8)) {
+        mut masks := zeros(self.l)
+        for i in 0..self.l {
+            n := from + i
+            bytes := secrets.Bytes(hashed([seed, &[u8(n % 256), u8(n / 256)]], 32 * self.mask))
+            masks[i] = ring.Poly(packing.unpack(&bytes.list, 0, self.mask)).under(self.reach())
+        }
+        mut turned := transformed(&masks)
+        mut sums := zeros(k)
+        mut uppers := zeros(k)
+        mut packed := secrets.room(k * 32 * self.upper())
+        for i in 0..k {
+            mut sum := ring.product(&key.counterpart.matrix, i * self.l, &turned)
+            sum.restore!()
+            upper := rounding.high(&sum, self.half)
+            packing.pack(&upper.at, self.upper(), &mut packed)
+            sums[i] = sum
+            uppers[i] = upper
+        }
+        mut out := secrets.room(self.len())
+        out.extend!(&hashed([name, &packed], self.code))
+        mut ball := ball(&out, self.ones)
+        ball.transform!()
+        mut shows: u64 = 0
+        for i in 0..self.l {
+            mut moved := ball.times(&key.first[i])
+            moved.restore!()
+            answer := masks[i].plus(&moved)
+            moved.wipe!()
+            shows = bits.or(shows, answer.exceeds(self.reach() - self.slack()))
+            packing.pack(&answer.under(self.reach()).at, self.mask, &mut out)
+        }
+        for i in 0..k {
+            mut moved := ball.times(&key.second[i])
+            moved.restore!()
+            sums[i] = sums[i].minus(&moved)
+            moved.wipe!()
+            rest := rounding.low(&sums[i], &rounding.high(&sums[i], self.half), self.half)
+            shows = bits.or(shows, rest.exceeds(self.half - self.slack()))
+        }
+        wipe_all(&mut masks)
+        wipe_all(&mut turned)
+        if shows == 1 {
+            secrets.wipe_bytes(&mut out)
+            secrets.wipe_bytes(&mut packed)
+            wipe_all(&mut sums)
+            wipe_all(&mut uppers)
+            return None
+        }
+        mut count: u32 = 0
+        mut hints := zeros(k)
+        for i in 0..k {
+            mut moved := ball.times(&key.below[i])
+            moved.restore!()
+            shows = bits.or(shows, moved.exceeds(self.half))
+            one := rounding.hints(&sums[i].plus(&moved), &uppers[i], self.half)
+            for hint in one.at { count +%= hint }
+            hints[i] = one
+        }
+        wipe_all(&mut sums)
+        wipe_all(&mut uppers)
+        if shows == 1 or int(count) > self.most {
+            secrets.wipe_bytes(&mut out)
+            secrets.wipe_bytes(&mut packed)
+            wipe_all(&mut hints)
+            return None
+        }
+        out.extend!(&self.placed(&hints))
+        Some(out)
+    }
+    // Where the hints are, and where those of each polynomial end. They are a part of the
+    // signature.
+    placed := (&self, hints: &List(ring.Poly)) -> List(u8) {
+        mut out := List.repeat(u8(0), self.most + self.k)
+        mut count := 0
+        for k in 0..self.k {
+            for i in 0..256 { if hints[k].at[i] == 1 { out[count] = u8(i), count += 1 } }
+            out[self.most + k] = u8(count)
+        }
+        out
+    }
+    // The hints of a signature. None when they are not written in the only way there is.
+    hints := (&self, bytes: &List(u8)) -> Option(List(ring.Poly)) {
+        from := bytes.len() - self.most - self.k
+        mut out: List(ring.Poly) = []
+        mut at := 0
+        for i in 0..self.k {
+            end := int(bytes[from + self.most + i])
+            if end < at or end > self.most { return None }
+            mut one := ring.Poly.zero()
+            for n in at..end {
+                if n > at and bytes[from + n] <= bytes[from + n - 1] { return None }
+                one.at[int(bytes[from + n])] = 1
+            }
+            at = end
+            out.push!(one)
+        }
+        for n in at..self.most { if bytes[from + n] != 0 { return None } }
+        Some(out)
+    }
 }
 hashed := (parts: List(&List(u8)), size: int) -> List(u8) {
     mut hasher := sha3.Shake256.new()
@@ -262,34 +395,9 @@ expanded(k: int) := (seed: secrets.Bytes) -> PrivateKey(k) {
     mut small := zeros(set.l + k)
     for i in 0..set.l + k { small[i] = narrow(&hidden.list, i, set.small) }
     matrix := ring.matrix(&open, k, set.l)
-    out: PrivateKey(k) = joined(&set, seed, all.slice(96, 128), &open, matrix, &small)
+    out: PrivateKey(k) = set.joined(seed, all.slice(96, 128), &open, matrix, &small)
     wipe_all(&mut small)
     out
-}
-// The rest of a key, from the small numbers that are its secret.
-joined(k: int) := (
-    set: &Set
-    bytes: secrets.Bytes
-    mixes: secrets.Bytes
-    seed: &List(u8)
-    matrix: List(ring.Poly)
-    small: &List(ring.Poly)
-) -> PrivateKey(k) {
-    mut first := zeros(set.l)
-    for i in 0..set.l { first[i] = ring.Poly(small[i].at), first[i].transform!() }
-    mut second := zeros(k)
-    mut below := zeros(k)
-    mut public := seed.copy()
-    for i in 0..k {
-        mut one := ring.product(&matrix, i * set.l, &first)
-        one.restore!()
-        (high, low) := rounding.split(&one.plus(&small[set.l + i]))
-        packing.pack(&high.at, 10, &mut public)
-        below[i] = low
-        second[i] = ring.Poly(small[set.l + i].at)
-    }
-    for i in 0..k { second[i].transform!(), below[i].transform!() }
-    PrivateKey(bytes, mixes, first, second, below, opened(public, matrix))
 }
 // The long form: seed, what is mixed in, the hash of the public key, the secret, the low bits.
 long(k: int) := (bytes: &List(u8)) -> Option(PrivateKey(k)) {
@@ -309,8 +417,7 @@ long(k: int) := (bytes: &List(u8)) -> Option(PrivateKey(k)) {
         return None
     }
     seed := bytes.slice(0, 32)
-    out: PrivateKey(k) = joined(
-        &set
+    out: PrivateKey(k) = set.joined(
         secrets.Bytes(bytes.copy())
         secrets.Bytes(bytes.slice(32, 64))
         &seed
@@ -388,111 +495,4 @@ ball := (code: &List(u8), ones: int) -> ring.Poly {
         out.at[to] = { minus => u32(ring.modulus - 1), 1 }
     }
     out
-}
-// A signature, or None when it would tell something of the key. That, and which of the two looks
-// found it, is all that shows of one that is thrown away.
-attempt(k: int) := (
-    set: &Set
-    key: &PrivateKey(k)
-    name: &List(u8)
-    seed: &List(u8)
-    from: int
-) -> Option(List(u8)) {
-    mut masks := zeros(set.l)
-    for i in 0..set.l {
-        n := from + i
-        bytes := secrets.Bytes(hashed([seed, &[u8(n % 256), u8(n / 256)]], 32 * set.mask))
-        masks[i] = ring.Poly(packing.unpack(&bytes.list, 0, set.mask)).under(set.reach())
-    }
-    mut turned := transformed(&masks)
-    mut sums := zeros(k)
-    mut uppers := zeros(k)
-    mut packed := secrets.room(k * 32 * set.upper())
-    for i in 0..k {
-        mut sum := ring.product(&key.counterpart.matrix, i * set.l, &turned)
-        sum.restore!()
-        upper := rounding.high(&sum, set.half)
-        packing.pack(&upper.at, set.upper(), &mut packed)
-        sums[i] = sum
-        uppers[i] = upper
-    }
-    mut out := secrets.room(set.len())
-    out.extend!(&hashed([name, &packed], set.code))
-    mut ball := ball(&out, set.ones)
-    ball.transform!()
-    mut shows: u64 = 0
-    for i in 0..set.l {
-        mut moved := ball.times(&key.first[i])
-        moved.restore!()
-        answer := masks[i].plus(&moved)
-        moved.wipe!()
-        shows = bits.or(shows, answer.exceeds(set.reach() - set.slack()))
-        packing.pack(&answer.under(set.reach()).at, set.mask, &mut out)
-    }
-    for i in 0..k {
-        mut moved := ball.times(&key.second[i])
-        moved.restore!()
-        sums[i] = sums[i].minus(&moved)
-        moved.wipe!()
-        rest := rounding.low(&sums[i], &rounding.high(&sums[i], set.half), set.half)
-        shows = bits.or(shows, rest.exceeds(set.half - set.slack()))
-    }
-    wipe_all(&mut masks)
-    wipe_all(&mut turned)
-    if shows == 1 {
-        secrets.wipe_bytes(&mut out)
-        secrets.wipe_bytes(&mut packed)
-        wipe_all(&mut sums)
-        wipe_all(&mut uppers)
-        return None
-    }
-    mut count: u32 = 0
-    mut hints := zeros(k)
-    for i in 0..k {
-        mut moved := ball.times(&key.below[i])
-        moved.restore!()
-        shows = bits.or(shows, moved.exceeds(set.half))
-        one := rounding.hints(&sums[i].plus(&moved), &uppers[i], set.half)
-        for hint in one.at { count +%= hint }
-        hints[i] = one
-    }
-    wipe_all(&mut sums)
-    wipe_all(&mut uppers)
-    if shows == 1 or int(count) > set.most {
-        secrets.wipe_bytes(&mut out)
-        secrets.wipe_bytes(&mut packed)
-        wipe_all(&mut hints)
-        return None
-    }
-    out.extend!(&placed(set, &hints))
-    Some(out)
-}
-// Where the hints are, and where those of each polynomial end. They are a part of the signature.
-placed := (set: &Set, hints: &List(ring.Poly)) -> List(u8) {
-    mut out := List.repeat(u8(0), set.most + set.k)
-    mut count := 0
-    for k in 0..set.k {
-        for i in 0..256 { if hints[k].at[i] == 1 { out[count] = u8(i), count += 1 } }
-        out[set.most + k] = u8(count)
-    }
-    out
-}
-// The hints of a signature. None when they are not written in the only way there is.
-hints := (set: &Set, bytes: &List(u8)) -> Option(List(ring.Poly)) {
-    from := bytes.len() - set.most - set.k
-    mut out: List(ring.Poly) = []
-    mut at := 0
-    for i in 0..set.k {
-        end := int(bytes[from + set.most + i])
-        if end < at or end > set.most { return None }
-        mut one := ring.Poly.zero()
-        for n in at..end {
-            if n > at and bytes[from + n] <= bytes[from + n - 1] { return None }
-            one.at[int(bytes[from + n])] = 1
-        }
-        at = end
-        out.push!(one)
-    }
-    for n in at..set.most { if bytes[from + n] != 0 { return None } }
-    Some(out)
 }

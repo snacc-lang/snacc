@@ -41,7 +41,104 @@ Part := (
     pages: Room
     notes: Room
     slots: Array(Slots, steps)
-)
+) {
+    hold! := (&mut self) { if raw.threaded() { lock.take(raw.address(&self.lock)) } }
+    release! := (&mut self) { if raw.threaded() { lock.give(raw.address(&self.lock)) } }
+    // Takes the first out of the queue when too much waits there, or gives 0.
+    oldest! := (&mut self) -> int {
+        self.held <= waiting or self.first == self.last => 0
+        slot := self.first
+        self.first = raw.word(slot + 24)
+        self.held -= bytes(slot) + front + behind
+        slot
+    }
+    free_slot! := (&mut self, need: int) -> int {
+        mut size := least
+        mut step := 0
+        while size < need and step < steps { size *= 2, step += 1 }
+        step == steps => self.own_pages!(need)
+        if self.slots[step].free != 0 {
+            slot := self.slots[step].free
+            self.slots[step].free = raw.word(slot + 24)
+            return slot
+        }
+        if self.slots[step].at == self.slots[step].end {
+            if self.pages.at == self.pages.end {
+                self.pages.at = up(map_locked(held(self), chunk + page), page)
+                self.pages.end = self.pages.at + chunk
+            }
+            from := self.pages.at
+            raw.put(cell(from, held(self)), -size)
+            self.pages.at += page
+            self.slots[step].at = from
+            self.slots[step].end = from + page
+        }
+        slot := self.slots[step].at
+        self.slots[step].at += size
+        slot
+    }
+    // In front of it stands what the system gave: where, and how many bytes.
+    own_pages! := (&mut self, need: int) -> int {
+        count := up(need, page) + page + 16
+        got := map_locked(held(self), count)
+        slot := up(got + 16, page)
+        raw.put(slot - 16, got)
+        raw.put(slot - 8, count)
+        enter(slot, need, slot, held(self))
+        slot
+    }
+    // It can be given out again, or goes back to the system.
+    reuse! := (&mut self, slot: int) {
+        size := slot_size(slot)
+        if entry_of(slot) > 0 {
+            enter(slot, front + up(bytes(slot), 8) + behind, 0, held(self))
+            unmap(raw.word(slot - 16), raw.word(slot - 8))
+            return
+        }
+        mut step := 0
+        while bits.shl(least, step) < size { step += 1 }
+        raw.put(slot + 24, self.slots[step].free)
+        self.slots[step].free = slot
+    }
+    // Keeps the calls that led here, as frames that `walk` of core/stop.sn can read: each has where
+    // the next one stands, and where its call comes back to. The same calls stand there once.
+    calls! := (&mut self) -> int {
+        mut key := 1
+        mut frame := raw.frame()
+        for _ in 0..traced {
+            if frame == 0 { break }
+            key = bits.xor(key *% 0x100000001B3, raw.word(frame + 8))
+            frame = raw.word(frame)
+        }
+        key = bits.xor(key, bits.shr(key, 29)) *% 0x3F58476D1CE4E5B9
+        list := made(raw.address(&state().traces), by_hash * 8, 0) + bits.shr(key, 44) * 8
+        known := found(list, key)
+        known != 0 => known
+        self.hold!()
+        if self.notes.end - self.notes.at < 16 + traced * 16 {
+            self.notes.at = map_locked(held(self), page)
+            self.notes.end = self.notes.at + page
+        }
+        new := self.notes.at
+        self.notes.at += 16 + traced * 16
+        raw.put(new + 8, key)
+        frame = raw.frame()
+        for i in 0..traced {
+            if frame == 0 { break }
+            at := new + 16 + i * 16
+            raw.put(at + 8, raw.word(frame + 8))
+            frame = raw.word(frame)
+            raw.put(at, { frame == 0 or i + 1 == traced => 0, at + 16 })
+        }
+        self.release!()
+        // Others look there at any time, so all of it has to stand before.
+        while {
+            next := raw.word(list)
+            raw.put(new, next)
+            if raw.compare_swap(list, next, new) == next { return new + 16 }
+        }
+    }
+}
 // So many pieces were `given`, and those from `since` on count at the end. `tables` leads to a word
 // for each page: 0 where it is not from here, the size of its slots below 0, or where the one slot
 // on it begins. `traces` has each trace that was seen, by its hash.
@@ -71,19 +168,17 @@ part := () -> &mut Part {
 }
 // The lock of a part, for those who map while they have it.
 held := (s: &mut Part) -> int { raw.address(&s.lock) }
-hold := (s: &mut Part) { if raw.threaded() { lock.take(raw.address(&s.lock)) } }
-release := (s: &mut Part) { if raw.threaded() { lock.give(raw.address(&s.lock)) } }
 
 give := (count: int) -> int {
     // While compiling there is only the allocator of core.
     not blocks.program().live => alloc(count)
     s := part()
-    asked := calls(s)
-    hold(s)
-    slot := free_slot(s, front + up(count, 8) + behind)
+    asked := s.calls!()
+    s.hold!()
+    slot := s.free_slot!(front + up(count, 8) + behind)
     raw.put(slot, count)
     raw.put(slot + 8, asked)
-    release(s)
+    s.release!()
     raw.put(slot + 24, raw.fetch_add(raw.address(&state().given), 1) + 1)
     painted(slot + front, up(count, 8) + behind, unwritten)
     slot + front
@@ -111,31 +206,23 @@ take := (at: int, count: int) {
     unspoiled(slot, count, up(count, 8) + behind, unwritten)
     s := part()
     raw.put(slot, -1 - count)
-    raw.put(slot + 16, calls(s))
+    raw.put(slot + 16, s.calls!())
     raw.put(slot + 24, 0)
     painted(at, up(count, 8) + behind, freed)
-    hold(s)
+    s.hold!()
     if s.last == 0 { s.first = slot } else { raw.put(s.last + 24, slot) }
     s.last = slot
     s.held += count + front + behind
-    mut old := oldest(s)
-    release(s)
+    mut old := s.oldest!()
+    s.release!()
     // Looked at without the lock, since that takes long.
     while old != 0 {
         unspoiled(old, 0, up(bytes(old), 8) + behind, freed)
-        hold(s)
-        reuse(s, old)
-        old = oldest(s)
-        release(s)
+        s.hold!()
+        s.reuse!(old)
+        old = s.oldest!()
+        s.release!()
     }
-}
-// Takes the first out of the queue when too much waits there, or gives 0.
-oldest := (s: &mut Part) -> int {
-    s.held <= waiting or s.first == s.last => 0
-    slot := s.first
-    s.first = raw.word(slot + 24)
-    s.held -= bytes(slot) + front + behind
-    slot
 }
 // As core does it where the system cannot move pages.
 moves := (at: int, old: int, count: int) -> int {
@@ -218,41 +305,6 @@ slot_size := (slot: int) -> int {
 }
 entry_of := (slot: int) -> int { raw.word(cell(slot, 0)) }
 
-free_slot := (s: &mut Part, need: int) -> int {
-    mut size := least
-    mut step := 0
-    while size < need and step < steps { size *= 2, step += 1 }
-    step == steps => own_pages(s, need)
-    if s.slots[step].free != 0 {
-        slot := s.slots[step].free
-        s.slots[step].free = raw.word(slot + 24)
-        return slot
-    }
-    if s.slots[step].at == s.slots[step].end {
-        if s.pages.at == s.pages.end {
-            s.pages.at = up(map_locked(held(s), chunk + page), page)
-            s.pages.end = s.pages.at + chunk
-        }
-        from := s.pages.at
-        raw.put(cell(from, held(s)), -size)
-        s.pages.at += page
-        s.slots[step].at = from
-        s.slots[step].end = from + page
-    }
-    slot := s.slots[step].at
-    s.slots[step].at += size
-    slot
-}
-// In front of it stands what the system gave: where, and how many bytes.
-own_pages := (s: &mut Part, need: int) -> int {
-    count := up(need, page) + page + 16
-    got := map_locked(held(s), count)
-    slot := up(got + 16, page)
-    raw.put(slot - 16, got)
-    raw.put(slot - 8, count)
-    enter(slot, need, slot, held(s))
-    slot
-}
 enter := (slot: int, need: int, entry: int, held: int) {
     mut at := slot
     while at < slot + need { raw.put(cell(at, held), entry), at += page }
@@ -262,58 +314,7 @@ cell := (at: int, held: int) -> int {
     table := made(raw.address(&state().tables) + bits.shr(at, 34) * 8, in_table * 8, held)
     table + bits.and(bits.shr(at, 20), in_table - 1) * 8
 }
-// It can be given out again, or goes back to the system.
-reuse := (s: &mut Part, slot: int) {
-    size := slot_size(slot)
-    if entry_of(slot) > 0 {
-        enter(slot, front + up(bytes(slot), 8) + behind, 0, held(s))
-        unmap(raw.word(slot - 16), raw.word(slot - 8))
-        return
-    }
-    mut step := 0
-    while bits.shl(least, step) < size { step += 1 }
-    raw.put(slot + 24, s.slots[step].free)
-    s.slots[step].free = slot
-}
 
-// Keeps the calls that led here, as frames that `walk` of core/stop.sn can read: each has where the
-// next one stands, and where its call comes back to. The same calls stand there once.
-calls := (s: &mut Part) -> int {
-    mut key := 1
-    mut frame := raw.frame()
-    for _ in 0..traced {
-        if frame == 0 { break }
-        key = bits.xor(key *% 0x100000001B3, raw.word(frame + 8))
-        frame = raw.word(frame)
-    }
-    key = bits.xor(key, bits.shr(key, 29)) *% 0x3F58476D1CE4E5B9
-    list := made(raw.address(&state().traces), by_hash * 8, 0) + bits.shr(key, 44) * 8
-    known := found(list, key)
-    known != 0 => known
-    hold(s)
-    if s.notes.end - s.notes.at < 16 + traced * 16 {
-        s.notes.at = map_locked(held(s), page)
-        s.notes.end = s.notes.at + page
-    }
-    new := s.notes.at
-    s.notes.at += 16 + traced * 16
-    raw.put(new + 8, key)
-    frame = raw.frame()
-    for i in 0..traced {
-        if frame == 0 { break }
-        at := new + 16 + i * 16
-        raw.put(at + 8, raw.word(frame + 8))
-        frame = raw.word(frame)
-        raw.put(at, { frame == 0 or i + 1 == traced => 0, at + 16 })
-    }
-    release(s)
-    // Others look there at any time, so all of it has to stand before.
-    while {
-        next := raw.word(list)
-        raw.put(new, next)
-        if raw.compare_swap(list, next, new) == next { return new + 16 }
-    }
-}
 // Two threads can keep the same one, which costs its bytes and nothing else.
 found := (list: int, key: int) -> int {
     mut one := raw.word(list)

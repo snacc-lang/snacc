@@ -34,7 +34,258 @@ Writer := (
     out: List(str) = []
     constants: List(str) = []
     left: List(header.Left) = []
-)
+) {
+    is_own := (&self, at: tokens.Place) -> bool { self.own[at.file] }
+    // How many functions each of the other files has.
+    beside := (&self) -> List((str, int)) {
+        mut counts := List.repeat(0, self.own.len())
+        for one in self.r.header.functions.values() { counts[one.at.file] += 1 }
+        mut out: List((str, int)) = []
+        for i in 0..counts.len() {
+            if counts[i] > 0 and not self.own[i] { out.push!((self.r.files[i], counts[i])) }
+        }
+        out
+    }
+    // Gives the functions. The types are written on the way, those of the header first, so that
+    // they get the plain names, and then those of others that these need.
+    declare! := (&mut self, library: &str) -> List(str) {
+        for (name, one) in self.r.header.aliases.entries() {
+            if one.type is header.Tagged(key) and not self.titles.has(&key) {
+                self.titles.set!(key, name)
+            }
+        }
+        for hidden in [False, True] {
+            for (name, one) in self.r.header.aliases.entries() {
+                name.starts_with("_") != hidden or not self.is_own(one.at) => continue
+                self.r.header.plain(&one.type) is {
+                    header.Row(_) => self.left.push!(header.Left(one.at, name, "an array"))
+                    header.Odd(why) => self.left.push!(header.Left(one.at, name, why))
+                    _ => _ = self.shown!(&header.Alias(name), Behind)
+                }
+            }
+        }
+        for (key, one) in self.r.header.structs.entries() {
+            if self.is_own(one.at) and self.title(&key) != None { _ = self.named!(Tagged(key)) }
+        }
+        for (key, one) in self.r.header.enums.entries() {
+            not self.is_own(one.at) => continue
+            if self.title(&key) != None {
+                _ = self.named!(Tagged(key))
+            } else {
+                members(self, &one, None)
+            }
+        }
+        mut out: List(str) = []
+        // Of `strtok_r` and `__strtok_r` the one that needs no other name keeps its own.
+        all := self.r.header.functions.values().filter((one) { self.is_own(one.at) })
+        mut names: maps.Map(str, str) = maps.Map.new()
+        (same, others) := all.partition((one) { naming.value(&one.name) == one.name })
+        for some in [&same, &others] {
+            for one in some { names.set!(one.name, self.values.free!(naming.value(&one.name))) }
+        }
+        for one in &all {
+            self.signature!(one) is {
+                Ok(it) => {
+                    Some(name) := names.get(&one.name) else => panic("a function without a name")
+                    out.push!(declaration(library, name, one, &it))
+                }
+                Err(why) => self.left.push!(header.Left(one.at, one.name, why))
+            }
+        }
+        mut at := 0
+        while at < self.queue.len() {
+            key := self.queue[at].copy()
+            self.define!(&key)
+            at += 1
+        }
+        out
+    }
+    signature! := (&mut self, of: &header.Function) -> Result(Signature, str) {
+        self.r.header.plain(&of.type) is {
+            header.Arrow(takes, gives, more) => {
+                mut names := naming.Taken.new()
+                mut parameters: List(str) = []
+                for (i, one) in takes.enumerate() {
+                    name := one.name is { Some(it) => naming.value(&it), None => "p{i + 1}" }
+                    type := self.shown!(&one.type, Takes)?
+                    if self.r.header.plain(&one.type) is header.Address(to)
+                            and self.r.header.plain(&to) is header.Arrow(_, _, _)
+                            and self.callback!(&to) is Err(why) {
+                        what := "the function `{name}`, which is an address here: {why}"
+                        self.left.push!(header.Left(of.at, of.name, what))
+                    }
+                    parameters.push!("{names.free!(name)}: {type}")
+                }
+                Ok(Signature("({parameters.join(", ")}) -> {self.shown!(&gives, Gives)?}", more))
+            }
+            header.Odd(why) => Err(why)
+            _ => Err("no function")
+        }
+    }
+    // The name that a record or an enum has in C, or none.
+    title := (&self, key: &str) -> Option(str) {
+        self.titles.get(key) is Some(it) => Some(it)
+        self.r.header.structs.get(key) is Some(one) => one.name.copy()
+        self.r.header.enums.get(key) is Some(one) => one.name.copy()
+        None
+    }
+    // What it is called here. Whoever asks first has it written.
+    named! := (&mut self, key: Key) -> str {
+        self.known.get(&key) is Some(it) => it
+        plain := key is { Alias(name) => name, Tagged(tag) => self.title(&tag).or("") }
+        name := self.types.free!(naming.type(&plain))
+        self.known.set!(key.copy(), name)
+        self.queue.push!(key)
+        name
+    }
+    shown! := (&mut self, type: &header.Type, where: Where) -> Result(str, str) {
+        type is {
+            header.Void => where is {
+                Gives => Ok("()")
+                Behind => Ok("u8")
+                _ => Err("it takes a `void`")
+            }
+            header.Scalar(kind) => Ok(kind.str())
+            // Whatever stands behind a pointer, the pointer is one.
+            header.Odd(why) => { where == Behind => Ok("u8"), Err(why) }
+            header.Address(to) => self.pointer!(&to, where)
+            header.Row(of) => where is {
+                Takes | Called => self.pointer!(&of, where)
+                Behind => self.shown!(&of, Behind)
+                _ => Err("an array")
+            }
+            header.Arrow(_, _, _) => { where == Behind => Ok("u8"), self.pointer!(type, where) }
+            header.Alias(name) => self.aliased!(&name, where)
+            header.Tagged(key) => {
+                if self.r.header.enums.has(&key) or where == Behind {
+                    return Ok(self.named!(Tagged(key.copy())))
+                }
+                if self.unlaid!(&key) is Some(why) {
+                    return Err("it has a `{self.title(&key).or("")}` by value: {why}")
+                }
+                where == Called => Err("it takes a record")
+                Ok(self.named!(Tagged(key.copy())))
+            }
+        }
+    }
+    pointer! := (&mut self, to: &header.Type, where: Where) -> Result(str, str) {
+        if self.r.header.plain(to) is header.Arrow(_, _, _) {
+            // One that C cannot be given here still is an address.
+            if where == Takes and self.callback!(to) is Ok(it) { return Ok(it) }
+            return Ok(address.copy())
+        }
+        Ok("c.Pointer({self.shown!(to, Behind)?})")
+    }
+    // The type of a function that C calls, or why it can be given none.
+    callback! := (&mut self, type: &header.Type) -> Result(str, str) {
+        header.Arrow(takes, gives, more) := self.r.header.plain(type) else =>
+            Err("it is no function")
+        more => Err("it takes any number of values")
+        mut parameters: List(str) = []
+        for one in &takes { parameters.push!(self.shown!(&one.type, Called)?) }
+        is_record := self.r.header.plain(&gives) is header.Tagged(key)
+            and self.r.header.structs.has(&key)
+        is_record => Err("it gives a record")
+        Ok("({parameters.join(", ")}) -> {self.shown!(&gives, Gives)?}")
+    }
+    aliased! := (&mut self, name: &str, where: Where) -> Result(str, str) {
+        fixed(name) is Some(it) => Ok(it)
+        Some(one) := self.r.header.aliases.get(name).map((it) { it.type.copy() }) else =>
+            Err("an unknown type `{name}`")
+        // `__off_t` and `off_t` are one here.
+        one is header.Alias(other) and naming.type(&other) == naming.type(name) =>
+            self.shown!(&one, where)
+        plain := self.r.header.plain(&one)
+        is_named := plain is {
+            header.Void => where == Behind
+            header.Scalar(_) => True
+            header.Address(_) => not self.r.header.is_function(&plain)
+            _ => False
+        }
+        is_named => Ok(self.named!(Alias(name.copy())))
+        self.shown!(&{ plain is header.Tagged(_) => one, plain }, where)
+    }
+    // Why nothing here can stand for this record itself, if so.
+    unlaid! := (&mut self, key: &str) -> Option(str) {
+        one := self.r.header.structs.get(key)?.copy()
+        not one.is_complete => Some("the header does not say what is in it")
+        one.odd != None => one.odd.copy()
+        for field in &one.fields {
+            if self.shown!(&field.type, Within) is Err(why) {
+                return Some("`{field.name.copy().or("")}`: {why}")
+            }
+        }
+        None
+    }
+    define! := (&mut self, key: &Key) {
+        name := self.named!(key.copy())
+        opaque := "pub {name} := priv (byte: u8)"
+        key is {
+            Alias(of) => {
+                type := self.r.header.aliases.get(&of)
+                    .expect("a name that was looked up").type
+                    .copy()
+                self.out.push!({
+                    type == header.Void => opaque
+                    "pub {name} := {self.shown!(&type, Within).or(address)}"
+                })
+            }
+            Tagged(tag) => {
+                if self.r.header.enums.get(&tag).map((it) { it.copy() }) is Some(one) {
+                    members(self, &one, Some(name))
+                    return
+                }
+                one := self.r.header.structs.get(&tag).expect("a record that was looked up").copy()
+                if self.unlaid!(&tag) is Some(why) {
+                    // C itself keeps what is in many of them for itself.
+                    if one.is_complete {
+                        self.left.push!(
+                            header.Left(
+                                one.at
+                                self.title(&tag).or("")
+                                "what is in it, since {why}"
+                            )
+                        )
+                    }
+                    self.out.push!(opaque)
+                    return
+                }
+                mut names := naming.Taken.new()
+                mut fields := ""
+                for field in &one.fields {
+                    type := self.shown!(&field.type, Within).or(address)
+                    about := self.r.header.plain(&field.type) is {
+                        header.Address(to) => self.callback!(&to).map((it) { " // {it}" }).or("")
+                        _ => ""
+                    }
+                    fields =
+                        "{fields}    {names.free!(naming.value(&field.name.copy().or("")))}: {type}{about}\n"
+                }
+                self.out.push!("pub {name} := (\n{fields})")
+            }
+        }
+    }
+    macros! := (&mut self) {
+        for (name, one) in self.r.macros.entries() {
+            if not self.is_own(one.at) or self.r.numbers.has(&name) { continue }
+            got := {
+                self.members.get(&one.body) is Some(it) => Ok(" := {it}")
+                constants.value(&mut self.r, &name).map((it) {
+                    it is {
+                        constants.Whole(number) =>
+                            ": {number.type()} = {digits(&one.body).or(number.str())}"
+                        constants.Real(number) => " := {number}"
+                        constants.Text(bytes) => " := {quoted(&str.from(&bytes))}"
+                    }
+                })
+            }
+            got is {
+                Ok(it) => self.constants.push!("pub {self.values.free!(naming.value(&name))}{it}")
+                Err(why) => self.left.push!(header.Left(one.at, name, why))
+            }
+        }
+    }
+}
 Key := Alias(str) | Tagged(str)
 
 // The types that every C library has, by what they are.
@@ -56,9 +307,9 @@ pub write := (r: reader.Reader, order: &Order) -> Written {
     mut w := Writer(r, order.own.copy())
     _ = w.values.free!("c")
     library := w.values.free!(naming.value("lib{order.library}"))
-    functions := declare(&mut w, &library)
-    macros(&mut w)
-    for one in w.r.header.left.copy() { if is_own(&w, one.at) { w.left.push!(one) } }
+    functions := w.declare!(&library)
+    w.macros!()
+    for one in w.r.header.left.copy() { if w.is_own(one.at) { w.left.push!(one) } }
     version := { order.version == "" => "", ", version = {quoted(&order.version)}" }
     mut parts := [
         "pub(package)\n"
@@ -78,23 +329,12 @@ pub write := (r: reader.Reader, order: &Order) -> Written {
         }
         parts.push!("// - {one.at.line}, `{legible(one.name)}`: {legible(one.why)}")
     }
-    others := beside(&w)
+    others := w.beside()
     if others.len() > 0 {
         parts.push!("//\n// Functions of the headers that it includes, for `--also`:")
         for (name, count) in &others { parts.push!("// - {legible(name)}: {count}") }
     }
     Written("{parts.join("\n")}\n", functions.len(), w.constants.len(), w.left.len())
-}
-is_own := (w: &Writer, at: tokens.Place) -> bool { w.own[at.file] }
-// How many functions each of the other files has.
-beside := (w: &Writer) -> List((str, int)) {
-    mut counts := List.repeat(0, w.own.len())
-    for one in w.r.header.functions.values() { counts[one.at.file] += 1 }
-    mut out: List((str, int)) = []
-    for i in 0..counts.len() {
-        if counts[i] > 0 and not w.own[i] { out.push!((w.r.files[i], counts[i])) }
-    }
-    out
 }
 // As a program writes the string.
 quoted := (text: &str) -> str {
@@ -115,54 +355,6 @@ legible := (text: &str) -> str {
     str.from(&out)
 }
 
-// Gives the functions. The types are written on the way, those of the header first, so that they
-// get the plain names, and then those of others that these need.
-declare := (w: &mut Writer, library: &str) -> List(str) {
-    for (name, one) in w.r.header.aliases.entries() {
-        if one.type is header.Tagged(key) and not w.titles.has(&key) { w.titles.set!(key, name) }
-    }
-    for hidden in [False, True] {
-        for (name, one) in w.r.header.aliases.entries() {
-            name.starts_with("_") != hidden or not is_own(w, one.at) => continue
-            w.r.header.plain(&one.type) is {
-                header.Row(_) => w.left.push!(header.Left(one.at, name, "an array"))
-                header.Odd(why) => w.left.push!(header.Left(one.at, name, why))
-                _ => _ = shown(w, &header.Alias(name), Behind)
-            }
-        }
-    }
-    for (key, one) in w.r.header.structs.entries() {
-        if is_own(w, one.at) and title(w, &key) != "" { _ = named(w, Tagged(key)) }
-    }
-    for (key, one) in w.r.header.enums.entries() {
-        not is_own(w, one.at) => continue
-        if title(w, &key) != "" { _ = named(w, Tagged(key)) } else { members(w, &one, "") }
-    }
-    mut out: List(str) = []
-    // Of `strtok_r` and `__strtok_r` the one that needs no other name keeps its own.
-    all := w.r.header.functions.values().filter((one) { is_own(w, one.at) })
-    mut names: maps.Map(str, str) = maps.Map.new()
-    (same, others) := all.partition((one) { naming.value(&one.name) == one.name })
-    for some in [&same, &others] {
-        for one in some { names.set!(one.name, w.values.free!(naming.value(&one.name))) }
-    }
-    for one in &all {
-        signature(w, one) is {
-            Ok(it) => {
-                Some(name) := names.get(&one.name) else => panic("a function without a name")
-                out.push!(declaration(library, name, one, &it))
-            }
-            Err(why) => w.left.push!(header.Left(one.at, one.name, why))
-        }
-    }
-    mut at := 0
-    while at < w.queue.len() {
-        key := w.queue[at].copy()
-        define(w, &key)
-        at += 1
-    }
-    out
-}
 declaration := (library: &str, name: &str, one: &header.Function, of: &Signature) -> str {
     // There each name of C has a `_` in front, which the library is asked for without.
     symbol := {
@@ -180,162 +372,11 @@ declaration := (library: &str, name: &str, one: &header.Function, of: &Signature
 }
 // The type of a function, and whether it ends in `...`.
 Signature := (text: str, more: bool)
-signature := (w: &mut Writer, of: &header.Function) -> Result(Signature, str) {
-    w.r.header.plain(&of.type) is {
-        header.Arrow(takes, gives, more) => {
-            mut names := naming.Taken.new()
-            mut parameters: List(str) = []
-            for (i, one) in takes.enumerate() {
-                name := { one.name == "" => "p{i + 1}", naming.value(&one.name) }
-                type := shown(w, &one.type, Takes)?
-                if w.r.header.plain(&one.type) is header.Address(to)
-                        and w.r.header.plain(&to) is header.Arrow(_, _, _)
-                        and callback(w, &to) is Err(why) {
-                    what := "the function `{name}`, which is an address here: {why}"
-                    w.left.push!(header.Left(of.at, of.name, what))
-                }
-                parameters.push!("{names.free!(name)}: {type}")
-            }
-            Ok(Signature("({parameters.join(", ")}) -> {shown(w, &gives, Gives)?}", more))
-        }
-        header.Odd(why) => Err(why)
-        _ => Err("no function")
-    }
-}
 
-// The name that a record or an enum has in C, or none.
-title := (w: &Writer, key: &str) -> str {
-    w.titles.get(key) is Some(it) => it
-    w.r.header.structs.get(key) is Some(one) => one.name.copy()
-    w.r.header.enums.get(key) is Some(one) => one.name.copy()
-    ""
-}
-// What it is called here. Whoever asks first has it written.
-named := (w: &mut Writer, key: Key) -> str {
-    w.known.get(&key) is Some(it) => it
-    plain := key is { Alias(name) => name, Tagged(tag) => title(w, &tag) }
-    name := w.types.free!(naming.type(&plain))
-    w.known.set!(key.copy(), name)
-    w.queue.push!(key)
-    name
-}
 address := "c.Pointer(u8)"
-shown := (w: &mut Writer, type: &header.Type, where: Where) -> Result(str, str) {
-    type is {
-        header.Void => where is {
-            Gives => Ok("()")
-            Behind => Ok("u8")
-            _ => Err("it takes a `void`")
-        }
-        header.Scalar(name) => Ok(name)
-        // Whatever stands behind a pointer, the pointer is one.
-        header.Odd(why) => { where == Behind => Ok("u8"), Err(why) }
-        header.Address(to) => pointer(w, &to, where)
-        header.Row(of) => where is {
-            Takes | Called => pointer(w, &of, where)
-            Behind => shown(w, &of, Behind)
-            _ => Err("an array")
-        }
-        header.Arrow(_, _, _) => { where == Behind => Ok("u8"), pointer(w, type, where) }
-        header.Alias(name) => aliased(w, &name, where)
-        header.Tagged(key) => {
-            if w.r.header.enums.has(&key) or where == Behind {
-                return Ok(named(w, Tagged(key.copy())))
-            }
-            if unlaid(w, &key) is Some(why) {
-                return Err("it has a `{title(w, &key)}` by value: {why}")
-            }
-            where == Called => Err("it takes a record")
-            Ok(named(w, Tagged(key.copy())))
-        }
-    }
-}
-pointer := (w: &mut Writer, to: &header.Type, where: Where) -> Result(str, str) {
-    if w.r.header.plain(to) is header.Arrow(_, _, _) {
-        // One that C cannot be given here still is an address.
-        if where == Takes and callback(w, to) is Ok(it) { return Ok(it) }
-        return Ok(address.copy())
-    }
-    Ok("c.Pointer({shown(w, to, Behind)?})")
-}
-// The type of a function that C calls, or why it can be given none.
-callback := (w: &mut Writer, type: &header.Type) -> Result(str, str) {
-    header.Arrow(takes, gives, more) := w.r.header.plain(type) else => Err("it is no function")
-    more => Err("it takes any number of values")
-    mut parameters: List(str) = []
-    for one in &takes { parameters.push!(shown(w, &one.type, Called)?) }
-    is_record := w.r.header.plain(&gives) is header.Tagged(key) and w.r.header.structs.has(&key)
-    is_record => Err("it gives a record")
-    Ok("({parameters.join(", ")}) -> {shown(w, &gives, Gives)?}")
-}
-aliased := (w: &mut Writer, name: &str, where: Where) -> Result(str, str) {
-    fixed(name) is Some(it) => Ok(it)
-    Some(one) := w.r.header.aliases.get(name).map((it) { it.type.copy() }) else =>
-        Err("an unknown type `{name}`")
-    // `__off_t` and `off_t` are one here.
-    one is header.Alias(other) and naming.type(&other) == naming.type(name) => shown(w, &one, where)
-    plain := w.r.header.plain(&one)
-    is_named := plain is {
-        header.Void => where == Behind
-        header.Scalar(_) => True
-        header.Address(_) => not w.r.header.is_function(&plain)
-        _ => False
-    }
-    is_named => Ok(named(w, Alias(name.copy())))
-    shown(w, &{ plain is header.Tagged(_) => one, plain }, where)
-}
-// Why nothing here can stand for this record itself, if so.
-unlaid := (w: &mut Writer, key: &str) -> Option(str) {
-    one := w.r.header.structs.get(key)?.copy()
-    not one.is_complete => Some("the header does not say what is in it")
-    one.odd != "" => Some(one.odd)
-    for field in &one.fields {
-        if shown(w, &field.type, Within) is Err(why) { return Some("`{field.name}`: {why}") }
-    }
-    None
-}
 
-define := (w: &mut Writer, key: &Key) {
-    name := named(w, key.copy())
-    opaque := "pub {name} := priv (byte: u8)"
-    key is {
-        Alias(of) => {
-            type := w.r.header.aliases.get(&of).expect("a name that was looked up").type.copy()
-            w.out.push!({
-                type == header.Void => opaque
-                "pub {name} := {shown(w, &type, Within).or(address)}"
-            })
-        }
-        Tagged(tag) => {
-            if w.r.header.enums.get(&tag).map((it) { it.copy() }) is Some(one) {
-                members(w, &one, &name)
-                return
-            }
-            one := w.r.header.structs.get(&tag).expect("a record that was looked up").copy()
-            if unlaid(w, &tag) is Some(why) {
-                // C itself keeps what is in many of them for itself.
-                if one.is_complete {
-                    w.left.push!(header.Left(one.at, title(w, &tag), "what is in it, since {why}"))
-                }
-                w.out.push!(opaque)
-                return
-            }
-            mut names := naming.Taken.new()
-            mut fields := ""
-            for field in &one.fields {
-                type := shown(w, &field.type, Within).or(address)
-                about := w.r.header.plain(&field.type) is {
-                    header.Address(to) => callback(w, &to).map((it) { " // {it}" }).or("")
-                    _ => ""
-                }
-                fields = "{fields}    {names.free!(naming.value(&field.name))}: {type}{about}\n"
-            }
-            w.out.push!("pub {name} := (\n{fields})")
-        }
-    }
-}
 // The type of an enum, unless it has no name, and its members.
-members := (w: &mut Writer, one: &header.Enum, name: &str) {
+members := (w: &mut Writer, one: &header.Enum, name: Option(str)) {
     mut all: List(header.Number) = []
     for (_, it) in &one.members { if it is Some(number) { all.push!(number) } }
     type := {
@@ -343,7 +384,7 @@ members := (w: &mut Writer, one: &header.Enum, name: &str) {
         all.any((it) { it.is_unsigned }) => "u32"
         "i32"
     }
-    if name != "" { w.out.push!("pub {name} := (value: {type})") }
+    if name is Some(it) { w.out.push!("pub {it} := (value: {type})") }
     for (member, number) in &one.members {
         Some(it) := number else => {
             w.left.push!(header.Left(one.at, member.copy(), "its value cannot be worked out"))
@@ -351,30 +392,10 @@ members := (w: &mut Writer, one: &header.Enum, name: &str) {
         }
         called := w.values.free!(naming.value(member))
         w.members.set!(member.copy(), called)
-        w.constants.push!({
-            name == "" => "pub {called}: {type} = {it}"
-            "pub {called} := {name}({it})"
+        w.constants.push!(name is {
+            Some(of) => "pub {called} := {of}({it})"
+            None => "pub {called}: {type} = {it}"
         })
-    }
-}
-macros := (w: &mut Writer) {
-    for (name, one) in w.r.macros.entries() {
-        if not is_own(w, one.at) or w.r.numbers.has(&name) { continue }
-        got := {
-            w.members.get(&one.body) is Some(it) => Ok(" := {it}")
-            constants.value(&mut w.r, &name).map((it) {
-                it is {
-                    constants.Whole(number) =>
-                        ": {number.type()} = {digits(&one.body).or(number.str())}"
-                    constants.Real(number) => " := {number}"
-                    constants.Text(bytes) => " := {quoted(&str.from(&bytes))}"
-                }
-            })
-        }
-        got is {
-            Ok(it) => w.constants.push!("pub {w.values.free!(naming.value(&name))}{it}")
-            Err(why) => w.left.push!(header.Left(one.at, name, why))
-        }
     }
 }
 // Flags stay hexadecimal.

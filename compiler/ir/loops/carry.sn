@@ -1,0 +1,278 @@
+pub(ir)
+
+use ir.build.flow
+use ir.build.insert
+use ir.form
+use ir.loops.hoist
+use ir.optimize.escape
+use ir.optimize.writes
+use ir.step
+use ir.verifier
+use std.lists
+
+// Load elimination around a loop: a word that an innermost loop stores, like the length of a list
+// that it pushes to, stays in a register from one round to the next. Waiting for the word that was
+// just stored takes longer than most of what such a loop does. It is stored as before, so whoever
+// looks finds it, and is loaded again behind a call, which may have changed it.
+
+pub carry := (f: &mut form.Form) {
+    if f.loops.len() == 0 { return }
+    mut inner := List.repeat(True, f.loops.len())
+    for one in &f.loops { if one.around >= 0 { inner[one.around] = False } }
+    order := flow.Order.new(f)
+    lists := writes.headers(f)
+    homes := hoist.homes(f)
+    first := f.ops.len()
+    mut w := Work([], List.repeat(-1, first), first)
+    for l in 0..f.loops.len() {
+        if not inner[l] { continue }
+        Some(loop) := found(f, &order, l) else => continue
+        for word in words(f, &loop, &homes) {
+            if stays(f, &order, &loop, &word, lists.has((word.base, word.n))) {
+                w.through!(f, &loop, &word)
+            }
+        }
+    }
+    Work(before, same, _) := w
+    if before.len() == 0 { return }
+    mut all := same
+    while all.len() < f.ops.len() { all.push!(-1) }
+    f.rename!(&all)
+    f.prune!(&all)
+    insert.insert(f, &before, first)
+}
+// A loop, the block in front of it, and its blocks, each behind all that lead to it but around.
+Loop := (number: int, entry: int, blocks: List(int))
+found := (f: &form.Form, order: &flow.Order, l: int) -> Option(Loop) {
+    head := f.loops[l].block
+    entry := hoist.entry(f, l)
+    // Behind a branch, what guards the loop would guard the load in front of it too late.
+    entry < 0 or f.ops[f.blocks[entry].to].what != form.Jump => None
+    blocks := f.order.filter((b) { f.blocks[b].loop == l })
+    blocks.len() == 0 or blocks[0] != head => None
+    for b in &blocks {
+        for way in &f.blocks[b].ways {
+            if b != head and (f.blocks[way].loop != l or order.places[way] >= order.places[b]) {
+                return None
+            }
+        }
+    }
+    Some(Loop(l, entry, blocks))
+}
+// A word by the address it is at and what that adds, as its loads name it.
+Word := (base: int, n: int, mark: int)
+// The words that a loop both loads and stores, at addresses that stay the same in it.
+words := (f: &form.Form, loop: &Loop, homes: &List(int)) -> List(Word) {
+    mut stored: List(Word) = []
+    mut out: List(Word) = []
+    for b in &loop.blocks {
+        for v in f.blocks[b].from..f.blocks[b].to {
+            op := &f.ops[v]
+            if op.what == form.Store and op.c == step.word { stored.push!(Word(op.a, op.n, 0)) }
+        }
+    }
+    stored.len() == 0 => out
+    for b in &loop.blocks {
+        for v in f.blocks[b].from..f.blocks[b].to {
+            op := &f.ops[v]
+            if op.what != form.Load or op.c != step.word { continue }
+            if f.ops[op.a].what != form.Frame and f.blocks[homes[op.a]].loop == loop.number {
+                continue
+            }
+            if stored.any((one) { one.base == op.a and one.n == op.n }) and not out.any((one) {
+                one.base == op.a and one.n == op.n
+            }) {
+                out.push!(Word(op.a, op.n, op.b))
+            }
+        }
+    }
+    out
+}
+is_word := (op: &form.Op, word: &Word) -> bool { op.a == word.base and op.n == word.n }
+is_call := (op: &form.Op) -> bool { op.what is form.Call | form.CallValue }
+// Whether nothing in the loop writes the word but stores of it and calls that some rounds do
+// without, and whether it can be read in front of the loop.
+stays := (
+    f: &form.Form
+    order: &flow.Order
+    loop: &Loop
+    word: &Word
+    header: bool
+) -> bool {
+    same := List.repeat(-1, f.ops.len())
+    here := f.placed(word.base, &same).map((at) { form.Area(at + word.n, step.word) })
+    private := here is Some(area) and escape.find(&f.private, area.at) != None
+    mut always := here != None
+    for b in &loop.blocks {
+        for v in f.blocks[b].from..f.blocks[b].to {
+            op := &f.ops[v]
+            if op.what is form.Load | form.Store and is_word(op, word) {
+                if hoist.is_always(f, order, loop.number, b) { always = True }
+                continue
+            }
+            if not op.what.writes() { continue }
+            if is_call(op) {
+                if not f.returns(v, f.blocks[b].to) { continue }
+                if hoist.is_always(f, order, loop.number, b) { return False }
+                continue
+            }
+            if op.what is form.Kernel | form.Foreign | form.CopyBytes | form.Sha256Blocks {
+                return False
+            }
+            if not is_apart(f, op, word, header, &here, private, &same) { return False }
+        }
+    }
+    // A list that was given is there, so what every round reads of it can be read.
+    always and (here != None or (header and f.ops[word.base].what == form.Given))
+}
+// Whether what this writes is surely not the word.
+is_apart := (
+    f: &form.Form
+    op: &form.Op
+    word: &Word
+    header: bool
+    here: &Option(form.Area)
+    private: bool
+    same: &List(int)
+) -> bool {
+    all := writes.written(f, op, same)
+    all.anywhere => private
+        or (header and all.numbers)
+        or writes.into(f, op, same).has(word.base, word.n)
+        or (
+            op.what == form.Store
+                and op.a == word.base
+                and (op.n >= word.n + step.word or op.n + step.word <= word.n)
+        )
+    here is {
+        Some(area) => not all.areas.any((one) { one.meets(area) })
+        // Whoever was given an address was not given one of this frame.
+        None => True
+    }
+}
+Work := (before: List(int), same: List(int), first: int) {
+    // Another operation in front of `at`, or a phi for -1.
+    add! := (&mut self, f: &mut form.Form, op: form.Op, at: int) -> int {
+        self.before.push!(at)
+        f.ops.push!(op)
+        f.ops.len() - 1
+    }
+    load! := (&mut self, f: &mut form.Form, word: &Word, at: int) -> int {
+        self.add!(f, form.Op(form.Load, word.base, word.mark, step.word, word.n), at)
+    }
+    phi! := (&mut self, f: &mut form.Form, b: int) -> int {
+        count := f.blocks[b].ways.len()
+        from := f.links.len()
+        for _ in 0..count { f.links.push!(0) }
+        out := self.add!(f, form.Op(form.Phi, from, count, 0, b), -1)
+        f.blocks[b].phis.push!(out)
+        out
+    }
+    // Finds what the word is everywhere in the loop, and gives that to whoever loads it.
+    through! := (&mut self, f: &mut form.Form, loop: &Loop, word: &Word) {
+        mut ends := List.repeat(-1, f.blocks.len())
+        head := self.phi!(f, loop.blocks[0])
+        for i in 0..loop.blocks.len() {
+            b := loop.blocks[i]
+            mut now := { i == 0 => head, self.met!(f, b, &ends) }
+            for v in f.blocks[b].from..f.blocks[b].to {
+                op := f.ops[v]
+                if op.what == form.Load and is_word(&op, word) { self.same[v] = now }
+                if op.what == form.Store and is_word(&op, word) { now = op.b }
+                if is_call(&op) and f.returns(v, f.blocks[b].to) {
+                    now = self.load!(f, word, behind(f, v))
+                }
+            }
+            ends[b] = now
+        }
+        ends[loop.entry] = self.load!(f, word, insert.end(f, loop.entry))
+        self.close!(f, head, &ends)
+    }
+    met! := (&mut self, f: &mut form.Form, b: int, ends: &List(int)) -> int {
+        ways := f.blocks[b].ways.copy()
+        ways.all((way) { ends[way] == ends[ways[0]] }) => ends[ways[0]]
+        out := self.phi!(f, b)
+        self.close!(f, out, ends)
+        out
+    }
+    close! := (&mut self, f: &mut form.Form, phi: int, ends: &List(int)) {
+        op := f.ops[phi]
+        for i in 0..op.b { f.links[op.a + i] = ends[f.blocks[op.n].ways[i]] }
+    }
+}
+// The operation behind a call and the words that it gave.
+behind := (f: &form.Form, call: int) -> int {
+    mut v := call + 1
+    while f.ops[v].what is form.Gained | form.Frame | form.Store | form.Nothing | form.Unset {
+        v += 1
+    }
+    v
+}
+
+// What the loop of `pushes` does beside putting a byte behind those of the list that it was given.
+Beside := Nothing | Writes | Calls {
+    // A loop, the block 1, that pushes the byte 1 as long as the list is shorter than a number.
+    pushes := (self) -> form.Form {
+        op := (what: form.What, a: int, b: int, c: int, n: int) -> form.Op {
+            form.Op(what, a, b, c, n)
+        }
+        ops := [
+            op(form.Start, 0, 0, 0, 0)
+            op(form.Given, 0, 0, 0, 0)
+            op(form.Given, 0, 0, 0, 1)
+            op(form.Jump, 0, 0, 0, 1)
+            op(form.Start, 0, 0, 0, 1)
+            op(form.Load, 1, 1, 8, 8)
+            op(form.Item, 5, -1, 0, 1)
+            op(form.Store, 1, 6, 8, 8)
+            op(form.Load, 1, 1, 8, 0)
+            op(form.Item, 8, 5, 1, 0)
+            op(form.Store, 9, 2, 1, 0)
+            self is {
+                Nothing => op(form.Nothing, 0, 0, 0, 0)
+                Writes => op(form.Store, 2, 6, 8, 0)
+                Calls => op(form.Call, 0, 1, 0, 7)
+            }
+            op(form.Less, 6, 2, 0, 0)
+            op(form.Branch, 12, 1, 2, 0)
+            op(form.Start, 0, 0, 0, 2)
+            op(form.Leave, 1, 1, 0, 0)
+        ]
+        form.Form(
+            ops
+            [1, 6]
+            [
+                form.Block(0, 3, [], [], -1)
+                form.Block(4, 13, [0, 1], [], 0)
+                form.Block(14, 15, [1], [], -1)
+            ]
+            [0, 1, 2]
+            [form.Loop(1, 4, 13, -1)]
+            []
+            2
+            1
+            []
+        )
+    }
+    // How often the length is loaded in front of the loop and in it.
+    lengths := (self) -> (int, int) {
+        mut f := self.pushes()
+        carry(&mut f)
+        if verifier.wrong(&f) is Some(what) { panic(what) }
+        count := (b: int) -> int {
+            mut out := 0
+            for v in f.blocks[b].from..f.blocks[b].to {
+                if f.ops[v].what == form.Load and f.ops[v].n == 8 { out += 1 }
+            }
+            out
+        }
+        (count(0), count(1))
+    }
+}
+test "the length of a list that a loop pushes to stays in a register" {
+    Nothing.lengths() == (1, 0)
+}
+test "but not when the loop writes who knows where, or calls in each round" {
+    Writes.lengths() == (0, 1)
+    Calls.lengths() == (0, 1)
+}

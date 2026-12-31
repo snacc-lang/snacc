@@ -1,6 +1,6 @@
 # std.quic
 
-**This module is new and not settled.** It works and is tested, but its functions can change or move out of `std` before version 1.
+**This module is new and not settled. Do not use it yet for a server that strangers reach**: it has not been tried enough against those who mean harm. It works and is tested, but its functions can change or move out of `std` before version 1.
 
 QUIC version 1 (RFC 9000 to 9002): many streams in one connection over UDP. [HTTP/3](http3.md) runs on it. Use it when a lost datagram should only delay its own streams. TLS 1.3 is always on, and a handshake takes one round trip less than TLS over TCP.
 

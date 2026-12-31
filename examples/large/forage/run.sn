@@ -28,59 +28,130 @@ pub World(D: fs.Reader, C: time.Clock, R: io.Reader, W: io.Writer, E: io.Writer)
     input: &R
     out: &W
     err: &E
-)
-
-// Does what was asked for, and gives the exit code.
-pub run(D: fs.Reader, C: time.Clock, R: io.Reader, W: io.Writer, E: io.Writer) := (
-    world: &World(D, C, R, W, E)
-    asked: &options.Options
-    around: &job.Around
-    place: &Place
-) -> int {
-    if asked.result.types {
-        done := types.table(&asked.files.types).map((all) {
-            io.write_str(world.out, &types.listed(&all))
-        })
-        return { done is Err(why) => wrong(world, why.str()), 0 }
-    }
-    not asked.is_complete() => wrong(world, "missing PATTERN: what to search for")
-    chosen := wanted(asked) is { Ok(it) => it, Err(why) => return wrong(world, why.str()) }
-    mut patterns := asked.patterns()
-    for name in &asked.search.file {
-        text := { name == "-" => io.read_str(world.input), fs.read_str(world.fs, name) } is {
+) {
+    // Does what was asked for, and gives the exit code.
+    pub run := (
+        &self
+        asked: &options.Options
+        around: &job.Around
+        place: &Place
+    ) -> int {
+        if asked.result.types {
+            done := types.table(&asked.files.types).map((all) {
+                io.write_str(self.out, &types.listed(&all))
+            })
+            return { done is Err(why) => self.wrong(why.str()), 0 }
+        }
+        not asked.is_complete() => self.wrong("missing PATTERN: what to search for")
+        chosen := wanted(asked) is { Ok(it) => it, Err(why) => return self.wrong(why.str()) }
+        mut patterns := asked.patterns()
+        for name in &asked.search.file {
+            text := { name == "-" => io.read_str(self.input), fs.read_str(self.fs, name) } is {
+                Ok(it) => it
+                Err(why) => return self.wrong(why.str())
+            }
+            patterns.extend!(&text.lines())
+        }
+        mut paths := asked.paths()
+        mut here := False
+        if paths.len() == 0 {
+            if place.piped and not asked.result.files and not asked.search.file.has("-") {
+                paths = ["-"]
+            } else {
+                paths = [""]
+                here = True
+            }
+        }
+        many := paths.len() > 1
+            or here
+            or (
+                self.fs.stat(paths[0]) is Ok(it) and it.is_dir and paths[0] != "-"
+            )
+        what := job.make(asked, &patterns, chosen, around, many) is {
             Ok(it) => it
-            Err(why) => return wrong(world, why.str())
+            Err(why) => return self.wrong(why.str())
         }
-        patterns.extend!(&text.lines())
+        self.search(&what, &paths, place)
     }
-    mut paths := asked.paths()
-    mut here := False
-    if paths.len() == 0 {
-        if place.piped and not asked.result.files and not asked.search.file.has("-") {
-            paths = ["-"]
-        } else {
-            paths = [""]
-            here = True
+    wrong := (
+        &self
+        why: str
+    ) -> int {
+        _ = io.write_str(self.err, &"forage: {why}\n")
+        2
+    }
+    search := (
+        &self
+        what: &job.Job
+        paths: &List(str)
+        place: &Place
+    ) -> int {
+        // Without a line to find there is nothing to read.
+        what.how.most == 0 and not (what.show is Files(_)) => 1
+        started := self.clock.steady()
+        began := self.tasks.shared(False)
+        door := worker.Door(self.out, self.err, &began, &what.between)
+        mut one := worker.new(what, self.clock)
+        mut work: List(walk.Work) = []
+        for path in paths {
+            if path == "-" {
+                one.stream!(self.input, &worker.stdin, &door)
+                door.print(&one.taken!())
+                continue
+            }
+            self.fs.stat({ path == "" => ".", path }) is {
+                Ok(it) and it.is_dir =>
+                    work.push!(walk.Dir(path, 0, above(self.fs, what, path, place)))
+                Ok(_) => work.push!(walk.Files([worker.File(path, True)]))
+                Err(why) => one.failed!(&why, &door)
+            }
         }
+        mut outcome := one.outcome.copy()
+        if what.sort is Some(wish) {
+            mut files: List(worker.File) = []
+            for root in work {
+                (walked, more) := walk.all(
+                    what
+                    self.tasks
+                    self.fs
+                    self.clock
+                    &door
+                    [root.copy()]
+                    finds = True
+                )
+                outcome.add!(&walked)
+                files.extend!(&order.sorted(self.fs, more, options.Path))
+            }
+            outcome.add!(&order.searched(
+                what
+                self.tasks
+                self.fs
+                self.clock
+                &door
+                {
+                    wish.by is Path and not wish.back => files
+                    order.sorted(self.fs, files, wish.by, wish.back)
+                }
+            ))
+        } else if work.len() > 0 {
+            (walked, _) := walk.all(what, self.tasks, self.fs, self.clock, &door, work)
+            outcome.add!(&walked)
+        }
+        outcome.files == 0
+            and not (what.show is Files(_))
+            and paths == [""]
+            and what.messages
+            and not outcome.failed =>
+                self.wrong("no file was searched: ignore rules, -g or -t left all of them out")
+        if what.show is Events {
+            mut last: List(u8) = []
+            events.summary(&mut last, &outcome.stats, self.clock.steady() - started)
+            door.print(&last)
+        }
+        outcome.code(&what.show)
     }
-    many := paths.len() > 1
-        or here
-        or (
-            world.fs.stat(paths[0]) is Ok(it) and it.is_dir and paths[0] != "-"
-        )
-    what := job.make(asked, &patterns, chosen, around, many) is {
-        Ok(it) => it
-        Err(why) => return wrong(world, why.str())
-    }
-    search(world, &what, &paths, place)
 }
-wrong(D: fs.Reader, C: time.Clock, R: io.Reader, W: io.Writer, E: io.Writer) := (
-    world: &World(D, C, R, W, E)
-    why: str
-) -> int {
-    _ = io.write_str(world.err, &"forage: {why}\n")
-    2
-}
+
 wanted := (asked: &options.Options) -> Result(filter.Filter, types.Error) {
     all := types.table(&asked.files.types)?
     mut chosen := types.choices(&all, &asked.files.type, False)?
@@ -94,76 +165,6 @@ wanted := (asked: &options.Options) -> Result(filter.Filter, types.Error) {
     )
 }
 
-search(D: fs.Reader, C: time.Clock, R: io.Reader, W: io.Writer, E: io.Writer) := (
-    world: &World(D, C, R, W, E)
-    what: &job.Job
-    paths: &List(str)
-    place: &Place
-) -> int {
-    // Without a line to find there is nothing to read.
-    what.how.most == 0 and not (what.show is Files(_)) => 1
-    started := world.clock.steady()
-    began := world.tasks.shared(False)
-    door := worker.Door(world.out, world.err, &began, &what.between)
-    mut one := worker.new(what, world.clock)
-    mut work: List(walk.Work) = []
-    for path in paths {
-        if path == "-" {
-            one.stream!(world.input, &worker.stdin, &door)
-            door.print(&one.taken!())
-            continue
-        }
-        world.fs.stat({ path == "" => ".", path }) is {
-            Ok(it) and it.is_dir =>
-                work.push!(walk.Dir(path, 0, above(world.fs, what, path, place)))
-            Ok(_) => work.push!(walk.Files([worker.File(path, True)]))
-            Err(why) => one.failed!(&why, &door)
-        }
-    }
-    mut outcome := one.outcome.copy()
-    if what.sort is Some(wish) {
-        mut files: List(worker.File) = []
-        for root in work {
-            (walked, more) := walk.all(
-                what
-                world.tasks
-                world.fs
-                world.clock
-                &door
-                [root.copy()]
-                finds = True
-            )
-            outcome.add!(&walked)
-            files.extend!(&order.sorted(world.fs, more, options.Path))
-        }
-        outcome.add!(&order.searched(
-            what
-            world.tasks
-            world.fs
-            world.clock
-            &door
-            {
-                wish.by is Path and not wish.back => files
-                order.sorted(world.fs, files, wish.by, wish.back)
-            }
-        ))
-    } else if work.len() > 0 {
-        (walked, _) := walk.all(what, world.tasks, world.fs, world.clock, &door, work)
-        outcome.add!(&walked)
-    }
-    outcome.files == 0
-        and not (what.show is Files(_))
-        and paths == [""]
-        and what.messages
-        and not outcome.failed =>
-            wrong(world, "no file was searched: ignore rules, -g or -t left all of them out")
-    if what.show is Events {
-        mut last: List(u8) = []
-        events.summary(&mut last, &outcome.stats, world.clock.steady() - started)
-        door.print(&last)
-    }
-    outcome.code(&what.show)
-}
 // The rules of the directories above a path.
 above(D: fs.Reader) := (
     dir: &D
@@ -201,7 +202,7 @@ said := (words: str, input: str = "", piped: bool = False) -> str {
     )
     group := testing.tasks(1)
     world := World(&group.tasks, &tree, &clock, &from, &out, &err)
-    code := run(&world, &asked, &job.Around(ansi.Colors(False), False, 3), &Place("", None, piped))
+    code := world.run(&asked, &job.Around(ansi.Colors(False), False, 3), &Place("", None, piped))
     "{out}{err}{code}"
 }
 test "a tree" {

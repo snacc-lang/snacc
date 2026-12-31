@@ -41,7 +41,352 @@ pub look := (env: &Env, hops: int) -> &Binding {
 }
 
 // A program and what was found out about it.
-pub Code := (program: tree.Program, single: List(bool))
+pub Code := (program: tree.Program, single: List(bool)) {
+    // Every result of `id` goes to `out`.
+    pub run := (
+        &self
+        m: &mut Machine
+        id: int
+        v: value.Value
+        env: &Env
+        out: (&mut Machine, value.Value) -> Flow
+    ) -> Flow {
+        m.depth += 1
+        m.depth > deepest => Err(raise("the recursion is too deep", id))
+        got := self.followed(m, id, v, env, out)
+        m.depth -= 1
+        got
+    }
+    // Whether a node gives exactly one result here, also when it is a parameter that does.
+    pub simple := (&self, node: int, env: &Env) -> bool {
+        self.single[node] => True
+        self.program.nodes[node] is Param(hops, _, _)
+            and look(env, hops) is Closure(inner, outer)
+            and self.simple(inner, outer)
+    }
+    // Goes on in place where nothing has to come back, so that a filter which calls itself at its
+    // end, as `until` does, needs no stack. Then the node that is reached is run.
+    followed := (
+        &self
+        m: &mut Machine
+        id: int
+        v: value.Value
+        env: &Env
+        out: (&mut Machine, value.Value) -> Flow
+    ) -> Flow {
+        mut at := id
+        mut here := v
+        mut scope := env.copy()
+        // The call that was entered first, where an error of the prelude is told.
+        mut called := -1
+        while {
+            node := &self.program.nodes[at]
+            if node is Pipe(first, then) and self.simple(first, &scope) {
+                single.one(self, m, first, here, &scope) is {
+                    Ok(found) => { here = found, at = then }
+                    Err(stop) => return Err(self.placed(stop, called))
+                }
+                continue
+            }
+            if node is Bind(source, pattern, body) and self.simple(source, &scope) {
+                single.one(self, m, source, here.copy(), &scope) is {
+                    Ok(found) => single.taken(self, m, pattern, &found, &here, &scope, at) is {
+                        Ok(inner) => { scope = inner, at = body }
+                        Err(stop) => return Err(self.placed(stop, called))
+                    }
+                    Err(stop) => return Err(self.placed(stop, called))
+                }
+                continue
+            }
+            if node is If(test_node, yes, no) and self.simple(test_node, &scope) {
+                single.one(self, m, test_node, here.copy(), &scope) is {
+                    Ok(found) => {
+                        if found.is_true() {
+                            at = yes
+                        } else if no < 0 {
+                            return out(m, here)
+                        } else {
+                            at = no
+                        }
+                    }
+                    Err(stop) => return Err(self.placed(stop, called))
+                }
+                continue
+            }
+            if node is Call(def, hops, args) {
+                if called < 0 { called = at }
+                next := entered(&scope, hops, args)
+                scope = next
+                at = self.program.defs[def].body
+                continue
+            }
+            if node is Param(hops, _, _) {
+                Closure(inner, outer) := look(&scope, hops) else => panic("a parameter is missing")
+                next := outer.copy()
+                at = inner
+                scope = next
+                continue
+            }
+            break
+        }
+        self.reached(m, at, here, &scope, out) is {
+            Ok(_) => Ok(())
+            Err(stop) => Err(self.placed(stop, called))
+        }
+    }
+    reached := (
+        &self
+        m: &mut Machine
+        id: int
+        v: value.Value
+        env: &Env
+        out: (&mut Machine, value.Value) -> Flow
+    ) -> Flow {
+        if self.single[id] {
+            found := single.one(self, m, id, v, env)?
+            return out(m, found)
+        }
+        self.program.nodes[id] is {
+            Pipe(first, then) => self.run(m, first, v, env, (w, x) {
+                self.run(w, then, x, env, out)
+            })
+            Comma(first, then) => {
+                self.run(m, first, v.copy(), env, out)?
+                self.run(m, then, v, env, out)
+            }
+            Iter(base, forgiving) => self.run(m, base, v, env, (w, x) {
+                w.each!(x, id, forgiving, out)
+            })
+            Field(base, name, forgiving) => {
+                self.run(m, base, v, env, (w, x) {
+                    get.field(&x, name) is {
+                        Ok(found) => out(w, found)
+                        Err(what) => {
+                            forgiving => Ok(())
+                            Err(raise(what, id))
+                        }
+                    }
+                })
+            }
+            Index(base, key, forgiving) => {
+                kept := v.copy()
+                self.run(m, base, v, env, (w, x) {
+                    self.run(w, key, kept.copy(), env, (u, k) {
+                        get.index(&x, &k) is {
+                            Ok(found) => out(u, found)
+                            Err(what) => {
+                                forgiving => Ok(())
+                                Err(raise(what, id))
+                            }
+                        }
+                    })
+                })
+            }
+            Slice(base, from, to, forgiving) => {
+                kept := v.copy()
+                self.run(m, base, v, env, (w, x) {
+                    self.limit(w, from, &kept, env, (u, low) {
+                        self.limit(u, to, &kept, env, (t, high) {
+                            get.slice(&x, edge(&low), edge(&high)) is {
+                                Ok(found) => out(t, found)
+                                Err(what) => {
+                                    forgiving => Ok(())
+                                    Err(raise(what, id))
+                                }
+                            }
+                        })
+                    })
+                })
+            }
+            Recurse => m.descend!(v, out)
+            Alternate(first, other) => {
+                mark := m.slots.len()
+                m.slots.push!(value.Bool(False))
+                got := self.run(m, first, v.copy(), env, (w, x) {
+                    not x.is_true() => Ok(())
+                    w.slots[mark] = value.Bool(True)
+                    out(w, x)
+                })
+                found := m.slots[mark].is_true()
+                m.slots.truncate!(mark)
+                got?
+                found => Ok(())
+                self.run(m, other, v, env, out)
+            }
+            And(left, right) => {
+                kept := v.copy()
+                self.run(m, left, v, env, (w, x) {
+                    not x.is_true() => out(w, value.Bool(False))
+                    self.run(w, right, kept.copy(), env, (u, y) { out(u, value.Bool(y.is_true())) })
+                })
+            }
+            Or(left, right) => {
+                kept := v.copy()
+                self.run(m, left, v, env, (w, x) {
+                    x.is_true() => out(w, value.Bool(True))
+                    self.run(w, right, kept.copy(), env, (u, y) { out(u, value.Bool(y.is_true())) })
+                })
+            }
+            Binary(op, left, right) => {
+                kept := v.copy()
+                self.run(m, right, v, env, (w, y) {
+                    self.run(w, left, kept.copy(), env, (u, x) {
+                        out(u, at_node(ops.apply(&op, x, y.copy()), id)?)
+                    })
+                })
+            }
+            Neg(inner) => self.run(m, inner, v, env, (w, x) { out(w, single.negated(&x, id)?) })
+            If(test_node, yes, no) => {
+                kept := v.copy()
+                self.run(m, test_node, v, env, (w, x) {
+                    x.is_true() => self.run(w, yes, kept.copy(), env, out)
+                    no < 0 => out(w, kept.copy())
+                    self.run(w, no, kept.copy(), env, out)
+                })
+            }
+            Try(body, handler) => self.attempt(m, body, handler, v, env, out)
+            Object(keys, items) => {
+                none: value.Fields = maps.Map.new()
+                self.members(m, id, keys, items, 0, none, &v, env, out)
+            }
+            Interp(parts, format) =>
+                builtins.interpolate(self, m, id, parts, &format, parts.len(), "", &v, env, out)
+            Bind(source, pattern, body) => {
+                kept := v.copy()
+                self.run(m, source, v, env, (w, x) {
+                    inner := single.taken(self, w, &pattern, &x, &kept, env, id)?
+                    self.run(w, body, kept.copy(), &inner, out)
+                })
+            }
+            Reduce(_, _, initial, _) => {
+                kept := v.copy()
+                self.run(m, initial, v, env, (w, first) {
+                    out(w, single.folded(self, w, id, first, &kept, env)?)
+                })
+            }
+            Foreach(source, pattern, initial, step, given) => {
+                kept := v.copy()
+                self.run(m, initial, v, env, (w, first) {
+                    mark := w.slots.len()
+                    w.slots.push!(first)
+                    got := self.run(w, source, kept.copy(), env, (u, item) {
+                        inner := single.taken(self, u, &pattern, &item, &kept, env, id)?
+                        state := replace(&mut u.slots[mark], value.Null)
+                        self.run(u, step, state, &inner, (t, next) {
+                            t.slots[mark] = next.copy()
+                            given < 0 => out(t, next)
+                            self.run(t, given, next, &inner, out)
+                        })
+                    })
+                    w.slots.truncate!(mark)
+                    got
+                })
+            }
+            Label(body) => {
+                m.labels += 1
+                number := m.labels
+                inner := bound(env, Binding.Label(number))
+                self.run(m, body, v, &inner, out) is {
+                    Ok(_) => Ok(())
+                    Err(stop) => {
+                        stop is Broke(which) and which == number => Ok(())
+                        Err(stop.copy())
+                    }
+                }
+            }
+            Break(hops) => {
+                Label(number) := look(env, hops) else => panic("a label is missing")
+                Err(Broke(number))
+            }
+            Assign(path, other, update, op) =>
+                paths.assign(self, m, id, path, other, update, &op, v, env, out)
+            Builtin(which, args) => builtins.apply(self, m, id, &which, args, v, env, out)
+            _ => {
+                found := single.one(self, m, id, v, env)?
+                out(m, found)
+            }
+        }
+    }
+    // An error of the prelude is told at the call that led into it.
+    placed := (&self, stop: Stop, id: int) -> Stop {
+        id < 0 => stop
+        (from, _) := self.program.spans[id]
+        from < 0 => stop
+        stop is {
+            Raised(what, at) => {
+                (inside, _) := self.program.spans[at]
+                Raised(what.copy(), { inside < 0 => id, at })
+            }
+            _ => stop.copy()
+        }
+    }
+    limit := (
+        &self
+        m: &mut Machine
+        node: int
+        v: &value.Value
+        env: &Env
+        out: (&mut Machine, value.Value) -> Flow
+    ) -> Flow {
+        node < 0 => out(m, value.Null)
+        self.run(m, node, v.copy(), env, out)
+    }
+    attempt := (
+        &self
+        m: &mut Machine
+        body: int
+        handler: int
+        v: value.Value
+        env: &Env
+        out: (&mut Machine, value.Value) -> Flow
+    ) -> Flow {
+        lists := m.lists.len()
+        slots := m.slots.len()
+        depth := m.depth
+        got := self.run(m, body, v, env, (w, x) {
+            out(w, x) is {
+                Ok(_) => Ok(())
+                Err(stop) => Err(Outer(Rc(stop)))
+            }
+        })
+        Err(stop) := got else => return Ok(())
+        stop is {
+            Outer(inner) => Err(inner.value().copy())
+            Raised(what, _) => {
+                m.lists.truncate!(lists)
+                m.slots.truncate!(slots)
+                m.depth = depth
+                handler < 0 => Ok(())
+                self.run(m, handler, what.copy(), env, out)
+            }
+            _ => Err(stop.copy())
+        }
+    }
+    // The members of an object, one after the other, for keys or values with several results.
+    members := (
+        &self
+        m: &mut Machine
+        id: int
+        keys: &List(int)
+        items: &List(int)
+        at: int
+        fields: value.Fields
+        v: &value.Value
+        env: &Env
+        out: (&mut Machine, value.Value) -> Flow
+    ) -> Flow {
+        at == keys.len() => out(m, value.object(fields))
+        self.run(m, keys[at], v.copy(), env, (w, key) {
+            Str(name) := key else =>
+                return Err(raise("Cannot use {ops.shown(&key)} as object key", id))
+            self.run(w, items[at], v.copy(), env, (u, item) {
+                mut next := fields.copy()
+                next.set!(name.copy(), item)
+                self.members(u, id, keys, items, at + 1, next, v, env, out)
+            })
+        })
+    }
+}
 
 // How many calls of `run` may stand in each other, which the stack of a thread has room for.
 deepest := 250_000
@@ -60,7 +405,38 @@ pub Machine := (
     // The results that were not sent yet, and whether the last one was true.
     page: List(u8) = []
     last: Option(bool) = None
-)
+) {
+    // Every item of a list, or every value of an object.
+    pub each! := (
+        &mut self
+        v: value.Value
+        id: int
+        forgiving: bool
+        out: (&mut Machine, value.Value) -> Flow
+    ) -> Flow {
+        v is {
+            Arr(shared) => {
+                items := shared.value()
+                for item in items { out(self, item.copy())? }
+                Ok(())
+            }
+            Obj(shared) => {
+                items := shared.value().values()
+                for item in items { out(self, item.copy())? }
+                Ok(())
+            }
+            _ => {
+                forgiving => Ok(())
+                Err(raise("Cannot iterate over {iterated(&v)}", id))
+            }
+        }
+    }
+    descend! := (&mut self, v: value.Value, out: (&mut Machine, value.Value) -> Flow) -> Flow {
+        out(self, v.copy())?
+        v is Arr(_) | Obj(_) => self.each!(v, -1, True, (w, x) { w.descend!(x, out) })
+        Ok(())
+    }
+}
 
 pub raise := (what: str, at: int) -> Stop { Raised(value.Str(what), at) }
 
@@ -74,271 +450,6 @@ pub load := (program: tree.Program) -> Code {
     Code(program, marks)
 }
 
-// Every result of `id` goes to `out`.
-pub run := (
-    c: &Code
-    m: &mut Machine
-    id: int
-    v: value.Value
-    env: &Env
-    out: (&mut Machine, value.Value) -> Flow
-) -> Flow {
-    m.depth += 1
-    m.depth > deepest => Err(raise("the recursion is too deep", id))
-    got := followed(c, m, id, v, env, out)
-    m.depth -= 1
-    got
-}
-
-// Whether a node gives exactly one result here, also when it is a parameter that does.
-pub simple := (c: &Code, node: int, env: &Env) -> bool {
-    c.single[node] => True
-    c.program.nodes[node] is Param(hops, _, _)
-        and look(env, hops) is Closure(inner, outer)
-        and simple(c, inner, outer)
-}
-
-// Goes on in place where nothing has to come back, so that a filter which calls itself at its end,
-// as `until` does, needs no stack. Then the node that is reached is run.
-followed := (
-    c: &Code
-    m: &mut Machine
-    id: int
-    v: value.Value
-    env: &Env
-    out: (&mut Machine, value.Value) -> Flow
-) -> Flow {
-    mut at := id
-    mut here := v
-    mut scope := env.copy()
-    // The call that was entered first, where an error of the prelude is told.
-    mut called := -1
-    while {
-        node := &c.program.nodes[at]
-        if node is Pipe(first, then) and simple(c, first, &scope) {
-            single.one(c, m, first, here, &scope) is {
-                Ok(found) => { here = found, at = then }
-                Err(stop) => return Err(placed(c, stop, called))
-            }
-            continue
-        }
-        if node is Bind(source, pattern, body) and simple(c, source, &scope) {
-            single.one(c, m, source, here.copy(), &scope) is {
-                Ok(found) => single.taken(c, m, pattern, &found, &here, &scope, at) is {
-                    Ok(inner) => { scope = inner, at = body }
-                    Err(stop) => return Err(placed(c, stop, called))
-                }
-                Err(stop) => return Err(placed(c, stop, called))
-            }
-            continue
-        }
-        if node is If(test_node, yes, no) and simple(c, test_node, &scope) {
-            single.one(c, m, test_node, here.copy(), &scope) is {
-                Ok(found) => {
-                    if found.is_true() {
-                        at = yes
-                    } else if no < 0 {
-                        return out(m, here)
-                    } else {
-                        at = no
-                    }
-                }
-                Err(stop) => return Err(placed(c, stop, called))
-            }
-            continue
-        }
-        if node is Call(def, hops, args) {
-            if called < 0 { called = at }
-            next := entered(&scope, hops, args)
-            scope = next
-            at = c.program.defs[def].body
-            continue
-        }
-        if node is Param(hops, _, _) {
-            Closure(inner, outer) := look(&scope, hops) else => panic("a parameter is missing")
-            next := outer.copy()
-            at = inner
-            scope = next
-            continue
-        }
-        break
-    }
-    reached(c, m, at, here, &scope, out) is {
-        Ok(_) => Ok(())
-        Err(stop) => Err(placed(c, stop, called))
-    }
-}
-
-reached := (
-    c: &Code
-    m: &mut Machine
-    id: int
-    v: value.Value
-    env: &Env
-    out: (&mut Machine, value.Value) -> Flow
-) -> Flow {
-    if c.single[id] {
-        found := single.one(c, m, id, v, env)?
-        return out(m, found)
-    }
-    c.program.nodes[id] is {
-        Pipe(first, then) => run(c, m, first, v, env, (w, x) { run(c, w, then, x, env, out) })
-        Comma(first, then) => {
-            run(c, m, first, v.copy(), env, out)?
-            run(c, m, then, v, env, out)
-        }
-        Iter(base, forgiving) => run(c, m, base, v, env, (w, x) { each(w, x, id, forgiving, out) })
-        Field(base, name, forgiving) => {
-            run(c, m, base, v, env, (w, x) {
-                get.field(&x, name) is {
-                    Ok(found) => out(w, found)
-                    Err(what) => {
-                        forgiving => Ok(())
-                        Err(raise(what, id))
-                    }
-                }
-            })
-        }
-        Index(base, key, forgiving) => {
-            kept := v.copy()
-            run(c, m, base, v, env, (w, x) {
-                run(c, w, key, kept.copy(), env, (u, k) {
-                    get.index(&x, &k) is {
-                        Ok(found) => out(u, found)
-                        Err(what) => {
-                            forgiving => Ok(())
-                            Err(raise(what, id))
-                        }
-                    }
-                })
-            })
-        }
-        Slice(base, from, to, forgiving) => {
-            kept := v.copy()
-            run(c, m, base, v, env, (w, x) {
-                limit(c, w, from, &kept, env, (u, low) {
-                    limit(c, u, to, &kept, env, (t, high) {
-                        get.slice(&x, edge(&low), edge(&high)) is {
-                            Ok(found) => out(t, found)
-                            Err(what) => {
-                                forgiving => Ok(())
-                                Err(raise(what, id))
-                            }
-                        }
-                    })
-                })
-            })
-        }
-        Recurse => descend(m, v, out)
-        Alternate(first, other) => {
-            mark := m.slots.len()
-            m.slots.push!(value.Bool(False))
-            got := run(c, m, first, v.copy(), env, (w, x) {
-                not x.is_true() => Ok(())
-                w.slots[mark] = value.Bool(True)
-                out(w, x)
-            })
-            found := m.slots[mark].is_true()
-            m.slots.truncate!(mark)
-            got?
-            found => Ok(())
-            run(c, m, other, v, env, out)
-        }
-        And(left, right) => {
-            kept := v.copy()
-            run(c, m, left, v, env, (w, x) {
-                not x.is_true() => out(w, value.Bool(False))
-                run(c, w, right, kept.copy(), env, (u, y) { out(u, value.Bool(y.is_true())) })
-            })
-        }
-        Or(left, right) => {
-            kept := v.copy()
-            run(c, m, left, v, env, (w, x) {
-                x.is_true() => out(w, value.Bool(True))
-                run(c, w, right, kept.copy(), env, (u, y) { out(u, value.Bool(y.is_true())) })
-            })
-        }
-        Binary(op, left, right) => {
-            kept := v.copy()
-            run(c, m, right, v, env, (w, y) {
-                run(c, w, left, kept.copy(), env, (u, x) {
-                    out(u, at_node(ops.apply(&op, x, y.copy()), id)?)
-                })
-            })
-        }
-        Neg(inner) => run(c, m, inner, v, env, (w, x) { out(w, single.negated(&x, id)?) })
-        If(test_node, yes, no) => {
-            kept := v.copy()
-            run(c, m, test_node, v, env, (w, x) {
-                x.is_true() => run(c, w, yes, kept.copy(), env, out)
-                no < 0 => out(w, kept.copy())
-                run(c, w, no, kept.copy(), env, out)
-            })
-        }
-        Try(body, handler) => attempt(c, m, body, handler, v, env, out)
-        Object(keys, items) => {
-            none: value.Fields = maps.Map.new()
-            members(c, m, id, keys, items, 0, none, &v, env, out)
-        }
-        Interp(parts, format) =>
-            builtins.interpolate(c, m, id, parts, &format, parts.len(), "", &v, env, out)
-        Bind(source, pattern, body) => {
-            kept := v.copy()
-            run(c, m, source, v, env, (w, x) {
-                inner := single.taken(c, w, &pattern, &x, &kept, env, id)?
-                run(c, w, body, kept.copy(), &inner, out)
-            })
-        }
-        Reduce(_, _, initial, _) => {
-            kept := v.copy()
-            run(c, m, initial, v, env, (w, first) {
-                out(w, single.folded(c, w, id, first, &kept, env)?)
-            })
-        }
-        Foreach(source, pattern, initial, step, given) => {
-            kept := v.copy()
-            run(c, m, initial, v, env, (w, first) {
-                mark := w.slots.len()
-                w.slots.push!(first)
-                got := run(c, w, source, kept.copy(), env, (u, item) {
-                    inner := single.taken(c, u, &pattern, &item, &kept, env, id)?
-                    state := replace(&mut u.slots[mark], value.Null)
-                    run(c, u, step, state, &inner, (t, next) {
-                        t.slots[mark] = next.copy()
-                        given < 0 => out(t, next)
-                        run(c, t, given, next, &inner, out)
-                    })
-                })
-                w.slots.truncate!(mark)
-                got
-            })
-        }
-        Label(body) => {
-            m.labels += 1
-            number := m.labels
-            inner := bound(env, Binding.Label(number))
-            run(c, m, body, v, &inner, out) is {
-                Ok(_) => Ok(())
-                Err(stop) => {
-                    stop is Broke(which) and which == number => Ok(())
-                    Err(stop.copy())
-                }
-            }
-        }
-        Break(hops) => {
-            Label(number) := look(env, hops) else => panic("a label is missing")
-            Err(Broke(number))
-        }
-        Assign(path, other, update, op) =>
-            paths.assign(c, m, id, path, other, update, &op, v, env, out)
-        Builtin(which, args) => builtins.apply(c, m, id, &which, args, v, env, out)
-        _ => {
-            found := single.one(c, m, id, v, env)?
-            out(m, found)
-        }
-    }
-}
-
 // The names that the body of a function sees.
 pub entered := (env: &Env, hops: int, args: &List(int)) -> Env {
     mut inner := earlier(env, hops)
@@ -346,119 +457,8 @@ pub entered := (env: &Env, hops: int, args: &List(int)) -> Env {
     inner
 }
 
-// An error of the prelude is told at the call that led into it.
-placed := (c: &Code, stop: Stop, id: int) -> Stop {
-    id < 0 => stop
-    (from, _) := c.program.spans[id]
-    from < 0 => stop
-    stop is {
-        Raised(what, at) => {
-            (inside, _) := c.program.spans[at]
-            Raised(what.copy(), { inside < 0 => id, at })
-        }
-        _ => stop.copy()
-    }
-}
-
-// Every item of a list, or every value of an object.
-pub each := (
-    m: &mut Machine
-    v: value.Value
-    id: int
-    forgiving: bool
-    out: (&mut Machine, value.Value) -> Flow
-) -> Flow {
-    v is {
-        Arr(shared) => {
-            items := shared.value()
-            for item in items { out(m, item.copy())? }
-            Ok(())
-        }
-        Obj(shared) => {
-            items := shared.value().values()
-            for item in items { out(m, item.copy())? }
-            Ok(())
-        }
-        _ => {
-            forgiving => Ok(())
-            Err(raise("Cannot iterate over {iterated(&v)}", id))
-        }
-    }
-}
 iterated := (v: &value.Value) -> str {
     v is Null => "null (null)"
     ops.shown(v)
 }
-descend := (m: &mut Machine, v: value.Value, out: (&mut Machine, value.Value) -> Flow) -> Flow {
-    out(m, v.copy())?
-    v is Arr(_) | Obj(_) => each(m, v, -1, True, (w, x) { descend(w, x, out) })
-    Ok(())
-}
-limit := (
-    c: &Code
-    m: &mut Machine
-    node: int
-    v: &value.Value
-    env: &Env
-    out: (&mut Machine, value.Value) -> Flow
-) -> Flow {
-    node < 0 => out(m, value.Null)
-    run(c, m, node, v.copy(), env, out)
-}
 pub edge := (v: &value.Value) -> Option(f64) { v is { Num(n, _) => Some(n), _ => None } }
-
-attempt := (
-    c: &Code
-    m: &mut Machine
-    body: int
-    handler: int
-    v: value.Value
-    env: &Env
-    out: (&mut Machine, value.Value) -> Flow
-) -> Flow {
-    lists := m.lists.len()
-    slots := m.slots.len()
-    depth := m.depth
-    got := run(c, m, body, v, env, (w, x) {
-        out(w, x) is {
-            Ok(_) => Ok(())
-            Err(stop) => Err(Outer(Rc(stop)))
-        }
-    })
-    Err(stop) := got else => return Ok(())
-    stop is {
-        Outer(inner) => Err(inner.value().copy())
-        Raised(what, _) => {
-            m.lists.truncate!(lists)
-            m.slots.truncate!(slots)
-            m.depth = depth
-            handler < 0 => Ok(())
-            run(c, m, handler, what.copy(), env, out)
-        }
-        _ => Err(stop.copy())
-    }
-}
-
-// The members of an object, one after the other, for keys or values with several results.
-members := (
-    c: &Code
-    m: &mut Machine
-    id: int
-    keys: &List(int)
-    items: &List(int)
-    at: int
-    fields: value.Fields
-    v: &value.Value
-    env: &Env
-    out: (&mut Machine, value.Value) -> Flow
-) -> Flow {
-    at == keys.len() => out(m, value.object(fields))
-    run(c, m, keys[at], v.copy(), env, (w, key) {
-        Str(name) := key else => return Err(raise("Cannot use {ops.shown(&key)} as object key", id))
-        run(c, w, items[at], v.copy(), env, (u, item) {
-            mut next := fields.copy()
-            next.set!(name.copy(), item)
-            members(c, u, id, keys, items, at + 1, next, v, env, out)
-        })
-    })
-}

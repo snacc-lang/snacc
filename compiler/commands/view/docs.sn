@@ -21,9 +21,11 @@ use std.numbers
 use std.paths
 use std.sort
 use std.strings
+use syntax.dotted
 use syntax.privacy
 use syntax.source
 use syntax.source.highlight
+use syntax.tree
 
 // `snacc doc`: what the library or a program defines for others, with the comment that stands above
 // it. It is read from the source, so it is never older than that.
@@ -59,26 +61,31 @@ Place := (file: str, line: int)
 reflowed := (text: &str, room: int) -> str {
     lines := text.split("\n")
     room <= 0 or lines.all((line) { layout.width(line) <= room }) => text.copy()
-    mut out: List(str) = []
+    mut out: List((text: str, code: bool)) = []
     mut joins := False
+    mut fenced := False
     for line in &lines {
-        own := line == ""
-            or line.starts_with(" ")
-            or line.starts_with("|")
-            or line.starts_with("```")
+        is_fence := line.starts_with("```")
+        if is_fence { fenced = not fenced }
+        is_code := line.starts_with(" ") or (fenced and not is_fence)
+        own := is_code or is_fence or line == "" or line.starts_with("|")
         if joins and not own and not line.starts_with("- ") {
-            out[out.len() - 1] = "{out[out.len() - 1]} {line}"
+            out[out.len() - 1].text = "{out[out.len() - 1].text} {line}"
         } else {
-            out.push!(line.copy())
+            out.push!((text = line.copy(), code = is_code))
         }
         joins = not own
     }
-    out.map((line) {
-        line.starts_with(" ") => line.copy()
-        layout.wrap(line, room).join("\n")
+    out.map((one) {
+        one.code => one.text.copy()
+        layout.wrap(one.text, room).join("\n")
     }).join(
         "\n"
     )
+}
+test "what stands in a fence keeps its lines" {
+    reflowed(&"```\na := 1\nb := 2\n```\none\ntwo three", 8)
+        == "```\na := 1\nb := 2\n```\none two\nthree"
 }
 Module := (module: str, about: str) {
     pub columns := () -> List(layout.Column) {
@@ -158,9 +165,9 @@ pub show := (
     for one in all {
         parts := one.name.split(".")
         last := parts[parts.len() - 1]
-        module := one.module.split(".")
+        module := dotted.Module(&dotted.parse(&one.module)).last()
         // Also as it is asked for: behind its module.
-        for word in [one.name.copy(), last.copy(), "{module[module.len() - 1]}.{last}"] {
+        for word in [one.name.copy(), last.copy(), "{module}.{last}"] {
             if not names.has(&word) { names.push!(word) }
         }
         if not means(&asked, one) { continue }
@@ -205,7 +212,7 @@ titled := (sys: &System, path: &str) -> Result(str, str) {
 importing := (sys: &System, from: Option(str)) -> Result(str, str) {
     mut out := ""
     for name in library.Library(from).names(&sys.fs).map_err(gather.said)? {
-        out = "{out}use {name.replace("/", ".")}\n"
+        out = "{out}use {dotted.Module(&name).written()}\n"
     }
     Ok("{out}main := () \{ \}\n")
 }
@@ -217,10 +224,10 @@ means := (asked: &str, one: &Doc) -> bool {
     ends(&one.module, asked) or name == word or name.ends_with(".{word}") => True
     // `strings.trim` and `std.strings.str.trim` are the module and the name.
     whole := "{bare(&one.module)}.{name}"
-    last := one.module.split(".")
-    whole == word or "{last[last.len() - 1]}.{name}" == word => True
+    last := dotted.Module(&dotted.parse(&one.module)).last()
+    whole == word or "{last}.{name}" == word => True
     parts := name.split(".")
-    "{last[last.len() - 1]}.{parts[parts.len() - 1]}" == word or name.starts_with("{word}.")
+    "{last}.{parts[parts.len() - 1]}" == word or name.starts_with("{word}.")
 }
 ends := (module: &str, asked: &str) -> bool { module == asked or module.ends_with(".{asked}") }
 
@@ -293,7 +300,7 @@ found := (c: &check.Checker, package: &Option(str), private: bool) -> List(Doc) 
             0
             raw.name.copy()
             kind
-            open(one, &raw.says, private)
+            open(c, one, &raw.says, private)
             raw.doc.copy()
             raw.from
         )
@@ -305,7 +312,7 @@ found := (c: &check.Checker, package: &Option(str), private: bool) -> List(Doc) 
                 fact := facts.Fact(c.tree.nodes[node].span, facts.Type, -1, facts.Node(node))
                 says := said.written(c, fact, node, &c.word(real.name))
                 doc := { it.doc == "" => said.comment(c, &marked, node), it.doc.copy() }
-                rest := open(real, &says, private).strip_prefix(c.word(real.name)).or("")
+                rest := open(c, real, &says, private).strip_prefix(c.word(real.name)).or("")
                 whole := Found(it.at, 0, it.name, it.kind, "{it.name}{rest}", doc, fact.at.from)
                 brought.set!(d, whole.copy())
                 all.push!(whole)
@@ -381,21 +388,24 @@ found := (c: &check.Checker, package: &Option(str), private: bool) -> List(Doc) 
 // What a program writes for a file. A package of its own has the name that others use.
 called := (files: &source.Source, number: int) -> str {
     file := &files.files[number]
-    file.package == ""
+    file.is_own()
         and file.name == packages.file
         and files.of("") is Some(one)
         and one.about is Some(it) => about.word(&it.of.name)
-    files.said(files.first, number).replace("/", ".")
+    dotted.Module(&files.said(files.first, number)).written()
 }
 // What others see of a type: an interface has its functions below it, and what is `priv` as a whole
 // says so and no more.
-open := (one: &types.Declaration, says: &str, private: bool) -> str {
+open := (c: &check.Checker, one: &types.Declaration, says: &str, private: bool) -> str {
     private => says.copy()
-    end := {
-        one.shape == types.Interface => says.find(" \{")
-        says.find(" := priv (").map((at) { at + " := priv".len() })
+    one.shape == types.Interface => says.find("\{") is {
+        Some(at) => says.slice(0, at).trim_end()
+        None => says.copy()
     }
-    { end is Some(at) => says.slice(0, at), says.copy() }
+    node := c.tree.node(one.node)
+    tree.TypeOf(_, _, type, _) := node.kind else => says.copy()
+    head := c.tree.str(tree.Span(node.span.from, c.tree.node(type).span.from)).trim_end()
+    { head.ends_with("priv") => head, says.copy() }
 }
 // Lines that all stand deeper than the first are one step in.
 level := (says: &str) -> str {

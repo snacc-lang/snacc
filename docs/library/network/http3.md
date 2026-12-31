@@ -1,5 +1,7 @@
 # HTTP/3
 
+**This is new. Do not use it yet for a server that strangers reach**: it has not been tried enough against those who mean harm.
+
 [`std.http`](http.md) over [QUIC](quic.md) (RFC 9114). A lost datagram delays only its own request, and a new connection takes one round trip less than TLS over TCP. Your handler and your requests stay the same.
 
 ```

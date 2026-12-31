@@ -123,6 +123,6 @@ test "an option that takes two words" {
     read(["--define", "a"]) is Err(short) and short.has("--define needs 2 values: NAME VALUE")
     read(["--help"]) is Err(help) and help.has("--define NAME VALUE") and help.has("--size VALUE VALUE")
     none: Option(Named) = None
-    cli.complete(&["--define", "a", ""], &none) == Err("--define NAME VALUE")
+    cli.complete(&["--define", "a", ""], &none) is Err(wanted) and wanted.str() == "--define NAME VALUE"
 }
 ```

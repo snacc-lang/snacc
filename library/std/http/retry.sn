@@ -17,7 +17,51 @@ pub Retry := (
     attempts: int = 3
     wait: int = 200 * time.millisecond
     most: int = 10 * time.second
-)
+) {
+    // Half of the pause is left to chance, so that those that failed together do not come together.
+    pub pause := (&self, done: int, chance: u64) -> int {
+        mut whole := self.wait
+        for _ in 1..done { if whole < self.most { whole = integers.saturating_add(whole, whole) } }
+        whole = numbers.min(whole, self.most)
+        whole <= 1 => whole
+        whole / 2 + int(chance % u64(whole / 2 + 1))
+    }
+    // Sends with `send` until it works, when sending twice does the same as once and the body can
+    // be sent again. A server that asks to wait for longer than `most` has the last word.
+    pub run(C: time.Clock, R: random.Source) := (
+        &self
+        clock: &C
+        source: &R
+        request: &messages.Request
+        send: () -> Result(answers.ClientResponse, messages.Error)
+    ) -> Result(answers.ClientResponse, messages.Error) {
+        can_again := request.method.is_idempotent() and request.body is messages.Bytes(_)
+        mut done := 1
+        while {
+            out := send()
+            is_last := not can_again or done >= self.attempts
+            mut asked := 0
+            &out is {
+                Ok(answer) => {
+                    if is_last or not is_passing(answer.status) { return out }
+                    if answer.headers.get("retry-after") is Some(value) {
+                        asked = after(&value, clock.now()).or(0)
+                        if asked > self.most { return out }
+                    }
+                    // Read, the connection can be used again.
+                    _ = answer.body(65_536)
+                }
+                Err(why) => {
+                    if is_last or not (why is messages.Cut | messages.Io(_)) { return out }
+                }
+            }
+            mut chance: u64 = 0
+            for byte in source.bytes(8) { chance = chance *% 256 +% u64(byte) }
+            clock.sleep(numbers.max(asked, self.pause(done, chance))).map_err(messages.Io)?
+            done += 1
+        }
+    }
+}
 // The statuses that say that it can work in a moment.
 is_passing := (status: int) -> bool { status is 429 | 502 | 503 | 504 }
 // What a server asks to wait for, in nanoseconds: seconds, or a date.
@@ -28,49 +72,6 @@ pub after := (value: &str, now: int) -> Option(int) {
     }
     Some(numbers.max(dates.parse(value)? - now, 0))
 }
-// Half of the pause is left to chance, so that those that failed together do not come together.
-pub pause := (policy: &Retry, done: int, chance: u64) -> int {
-    mut whole := policy.wait
-    for _ in 1..done { if whole < policy.most { whole = integers.saturating_add(whole, whole) } }
-    whole = numbers.min(whole, policy.most)
-    whole <= 1 => whole
-    whole / 2 + int(chance % u64(whole / 2 + 1))
-}
-// Sends with `send` until it works, when sending twice does the same as once and the body can be
-// sent again. A server that asks to wait for longer than `most` has the last word.
-pub run(C: time.Clock, R: random.Source) := (
-    policy: &Retry
-    clock: &C
-    source: &R
-    request: &messages.Request
-    send: () -> Result(answers.ClientResponse, messages.Error)
-) -> Result(answers.ClientResponse, messages.Error) {
-    can_again := request.method.is_idempotent() and request.body is messages.Bytes(_)
-    mut done := 1
-    while {
-        out := send()
-        is_last := not can_again or done >= policy.attempts
-        mut asked := 0
-        &out is {
-            Ok(answer) => {
-                if is_last or not is_passing(answer.status) { return out }
-                if answer.headers.get("retry-after") is Some(value) {
-                    asked = after(&value, clock.now()).or(0)
-                    if asked > policy.most { return out }
-                }
-                // Read, the connection can be used again.
-                _ = answer.body(65_536)
-            }
-            Err(why) => {
-                if is_last or not (why is messages.Cut | messages.Io(_)) { return out }
-            }
-        }
-        mut chance: u64 = 0
-        for byte in source.bytes(8) { chance = chance *% 256 +% u64(byte) }
-        clock.sleep(numbers.max(asked, pause(policy, done, chance))).map_err(messages.Io)?
-        done += 1
-    }
-}
 
 test "how long to wait" {
     now := 784_111_777_000_000_000
@@ -78,6 +79,6 @@ test "how long to wait" {
     after(&dates.print(now + 5 * time.second), now) == Some(5 * time.second)
     after("soon", now) == None and after("", now) == None
     policy := Retry(wait = 100, most = 300)
-    pause(&policy, 1, 0) == 50 and pause(&policy, 2, 0) == 100 and pause(&policy, 9, 0) == 150
-    pause(&policy, 9, 150) == 300
+    policy.pause(1, 0) == 50 and policy.pause(2, 0) == 100 and policy.pause(9, 0) == 150
+    policy.pause(9, 150) == 300
 }

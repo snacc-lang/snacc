@@ -80,6 +80,8 @@ Nearly all of these come with what to write instead.
 | `plain.fallback` | | a match that `or` says |
 | `plain.try` | | a match that `?` says |
 | `plain.map` | | a match that `map` says |
+| `plain.method` | | a function beside a type that takes one first |
+| `plain.twice` | | a function that stands somewhere else as well, word by word |
 | `plain.extreme` | | a comparison that `numbers.min`, `max` or `clamp` says |
 | `plain.loop` | | a loop that a function of the library says |
 | `plain.bytes` | | an integer that is put together byte by byte |
