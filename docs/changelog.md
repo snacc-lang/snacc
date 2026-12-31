@@ -13,8 +13,10 @@ The first version.
 - GHASH turns its blocks by one `swizzle`, and takes a quarter less time.
 - `bits()` of lanes gives lanes of another width too, of the same size in all: `Simd(u64, 2)` as `Simd(u8, 16)`.
 - Lanes in a loop are no longer stored in the frame where nobody reads them, small numbers written out in an array are stored in words, and lane operations are written out however large the function is.
+- `for` over a list or an array no longer counts each `str` up and down, with records and tuples that hold one and the names of a pattern on them. An item is counted where it is kept: [why](decisions/speed.md).
 - `words` and short pieces of a string are faster, and a piece that is all of its string takes no memory: [why](decisions/pieces.md).
 - Lists above 1 MiB that come and go cost no page faults anew: their memory stays for the next one, at most 32 MiB and a quarter of what such lists hold. `bench/closures.sn` takes less than half the time on x86_64.
+- On x86_64 how fast a short loop runs no longer depends on where the program happens to put it, which made a third of it. The setting `align` of `package.Build` turns that off.
 - `repeat` of a short string is twice as fast on x86_64, and sorting records faster. `snacc run bench` times the programs against Rust too: [why](decisions/rust.md).
 - `std`: lane masks (`any`, `first`, `last`, `bits`), the bit functions of `std.numbers` and `std.encoding.binary` are two to four times as fast. New are `numbers.div_ceil` and `numbers.round_up`.
 - A WebSocket server panicked on a huge length, and QUIC let answers pile up without end. Both close the connection now. No text shows the bytes of a secret.

@@ -47,6 +47,7 @@ build := package.Build(inline = 40, stack = 64 * 1024 * 1024)
 |---|---|---|
 | `inline` | 7 | the largest function that is inlined at every call, in syntax nodes. 0 inlines nothing |
 | `stack` | 1G | bytes of stack for the program and for each thread |
+| `align` | 0 | bytes that a short loop does not cross where that costs time: 0 as the machine has it, 64 on x86_64 and nothing on ARM, 1 for none |
 | `eval.steps` | 300_000_000 | how many steps a value may take at compile time |
 | `eval.memory` | 256M | how many bytes it may take |
 | `debug.variables` | 0 | 1 lets a debugger show [parameters and locals](../commands.md#variables) of what `--debug` builds |
