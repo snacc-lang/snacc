@@ -1,0 +1,448 @@
+// What a program with `--guard` runs on. `give`, `take`, `moves`, `widens` and `makes_room` stand
+// in for the allocator of core, `copies` and `fills` for what goes through much memory, and each
+// `raw` that uses an address asks `reads`, `writes` or `lends` before. The compiler puts them
+// there: generate/program/guarding.sn.
+//
+// A piece stands in a slot of its own, whose size is a power of two. In front of it are four words:
+// its size, or -1 minus its size when it was given back, the calls that asked for it, those that
+// gave it back, and its number, or the next slot of a list. Behind it is room that nobody may
+// write.
+front := 32
+behind := 16
+least := 64
+// The sizes of slots, up to half a page. What is larger has pages of its own.
+steps := 14
+// Addresses have 48 bits: 14 for a table of tables, 14 for the page in one, 20 inside of a page.
+page := 1024 * 1024
+in_table := 16_384
+// What was never written, and what was given back, where people see it.
+unwritten := 0x5A5A5A5A5A5A5A5A
+freed := 0x5D5D5D5D5D5D5D5D
+// So many bytes wait in each part before they are used again, the last piece always.
+waiting := 16 * 1024 * 1024
+// Threads that take memory at once would wait for each other, so each has one of these parts.
+parts := 16
+// So many calls of a trace are kept.
+traced := 12
+chunk := 4 * page
+// Places for traces, 20 bits of a hash. Only those that are used take memory.
+by_hash := 1_048_576
+
+// What is left of the pages for slots of one size, and those that can be used again.
+Slots := (at: int, end: int, free: int)
+Room := (at: int, end: int)
+// `first` and `last` are the ends of the queue of what was given back, which has `held` bytes.
+// `pages` is where the next pages are cut from, and `notes` the next trace.
+Part := (
+    lock: int
+    first: int
+    last: int
+    held: int
+    pages: Room
+    notes: Room
+    slots: Array(Slots, steps)
+)
+// So many pieces were `given`, and those from `since` on count at the end. `tables` leads to a word
+// for each page: 0 where it is not from here, the size of its slots below 0, or where the one slot
+// on it begins. `traces` has each trace that was seen, by its hash.
+State := (
+    given: int
+    since: int
+    parts: Array(Part, parts)
+    tables: Array(int, in_table)
+    traces: int
+)
+state := () -> &mut State {
+    none: List(State) = []
+    raw.point(made(blocks.guards(), raw.size_of(&none), 0))
+}
+// The memory that this word leads to, which gets it when it is first asked for.
+made := (word: int, size: int, held: int) -> int {
+    raw.word(word) != 0 => raw.word(word)
+    new := { held == 0 => map(False, size), map_locked(held, size) }
+    before := raw.compare_swap(word, 0, new)
+    before == 0 => new
+    unmap(new, size)
+    before
+}
+part := () -> &mut Part {
+    all := state()
+    &mut all.parts[bits.and(blocks.mine().number, parts - 1)]
+}
+// The lock of a part, for those who map while they have it.
+held := (s: &mut Part) -> int { raw.address(&s.lock) }
+hold := (s: &mut Part) { if raw.threaded() { lock.take(raw.address(&s.lock)) } }
+release := (s: &mut Part) { if raw.threaded() { lock.give(raw.address(&s.lock)) } }
+
+give := (count: int) -> int {
+    // While compiling there is only the allocator of core.
+    not blocks.program().live => alloc(count)
+    s := part()
+    asked := calls(s)
+    hold(s)
+    slot := free_slot(s, front + up(count, 8) + behind)
+    raw.put(slot, count)
+    raw.put(slot + 8, asked)
+    release(s)
+    raw.put(slot + 24, raw.fetch_add(raw.address(&state().given), 1) + 1)
+    painted(slot + front, up(count, 8) + behind, unwritten)
+    slot + front
+}
+take := (at: int, count: int) {
+    if not blocks.program().live { free(at, count), return }
+    slot := slot_of(at)
+    if slot == 0 or raw.word(slot + 8) == 0 or at != slot + front {
+        opens("free of memory that was never allocated")
+        ends(" [memory.piece.unknown]", 0)
+    }
+    size := raw.word(slot)
+    if size < 0 {
+        opens("piece of ")
+        amount(bytes(slot))
+        ends(" freed twice [memory.piece.twice]", slot)
+    }
+    if size != count {
+        opens("piece of ")
+        amount(size)
+        eprint(" freed as ")
+        eprint_int(count)
+        ends(" [memory.piece.size]", slot)
+    }
+    unspoiled(slot, count, up(count, 8) + behind, unwritten)
+    s := part()
+    raw.put(slot, -1 - count)
+    raw.put(slot + 16, calls(s))
+    raw.put(slot + 24, 0)
+    painted(at, up(count, 8) + behind, freed)
+    hold(s)
+    if s.last == 0 { s.first = slot } else { raw.put(s.last + 24, slot) }
+    s.last = slot
+    s.held += count + front + behind
+    mut old := oldest(s)
+    release(s)
+    // Looked at without the lock, since that takes long.
+    while old != 0 {
+        unspoiled(old, 0, up(bytes(old), 8) + behind, freed)
+        hold(s)
+        reuse(s, old)
+        old = oldest(s)
+        release(s)
+    }
+}
+// Takes the first out of the queue when too much waits there, or gives 0.
+oldest := (s: &mut Part) -> int {
+    s.held <= waiting or s.first == s.last => 0
+    slot := s.first
+    s.first = raw.word(slot + 24)
+    s.held -= bytes(slot) + front + behind
+    slot
+}
+// As core does it where the system cannot move pages.
+moves := (at: int, old: int, count: int) -> int {
+    to := give(count)
+    transfer(at, to, old)
+    take(at, old)
+    to
+}
+// Whether the piece can grow where it stands. Then it has.
+widens := (at: int, old: int, count: int) -> bool {
+    not blocks.program().live => fits(at, old, count)
+    slot := slot_of(at)
+    if slot == 0 or raw.word(slot) != old { take(at, old), return False }
+    if front + up(count, 8) + behind > slot_size(slot) { return False }
+    unspoiled(slot, old, up(old, 8) + behind, unwritten)
+    painted(up(at + old, 8), up(count, 8) + behind - up(old, 8), unwritten)
+    raw.put(slot, count)
+    // A large piece can have grown onto a page that the table does not know yet.
+    if entry_of(slot) > 0 { enter(slot, front + up(count, 8) + behind, slot, 0) }
+    True
+}
+// Room in a list for so many more. The first is exact, so that what is behind it is noticed.
+makes_room := (list: int, stride: int, more: int) {
+    size := raw.word(list + 8)
+    old := raw.word(list + 16)
+    if size + more <= old { return }
+    if not blocks.program().live { reserve(list, stride, more), return }
+    count := { old == 0 => more, size * 2 + more }
+    from := raw.word(list)
+    to := give(count * stride)
+    raw.put(list, to)
+    raw.put(list + 16, count)
+    transfer(from, to, size * stride)
+    if old > 0 { take(from, old * stride) }
+}
+
+// These ask once for all of it, and write no byte behind the end, which core knows to be free.
+copies := (from: int, to: int, size: int) {
+    raw.copy(reads(from, size), writes(to, size), size)
+}
+fills := (to: int, word: int, size: int) {
+    _ = writes(to, size)
+    whole := bits.and(size, -8)
+    painted(to, whole, word)
+    for i in whole..size { raw.write(to + i, u8.truncate(bits.shr(word, (i - whole) * 8))) }
+}
+
+// Each gives the address on, so that it can stand in front of the use. No text goes along: to drop
+// it would come here again.
+reads := (at: int, count: int) -> int { seen(at, count, 0) }
+writes := (at: int, count: int) -> int { seen(at, count, 1) }
+lends := (at: int, count: int) -> int { seen(at, count, 2) }
+@Inline(Always)
+seen := (at: int, count: int, how: int) -> int {
+    slot := slot_of(at)
+    slot == 0 => at
+    size := raw.word(slot)
+    from := at - slot - front
+    if (from < 0 or from + count > size) and count > 0 { astray(at, count, how, slot) }
+    at
+}
+// Where the slot begins that this address is in, or 0 for memory that is not from here.
+@Inline(Always)
+slot_of := (at: int) -> int {
+    s := raw.word(blocks.guards())
+    table := bits.shr(at, 34)
+    s == 0 or table >= in_table => 0
+    all: &State = raw.point(s)
+    pages := raw.word(raw.address(&all.tables) + table * 8)
+    pages == 0 => 0
+    entry := raw.word(pages + bits.and(bits.shr(at, 20), in_table - 1) * 8)
+    entry < 0 => bits.and(at, entry)
+    entry
+}
+// The size of a slot. The one of a large piece ends with the pages that were asked for.
+slot_size := (slot: int) -> int {
+    entry := entry_of(slot)
+    entry < 0 => -entry
+    raw.word(slot - 16) + raw.word(slot - 8) - slot
+}
+entry_of := (slot: int) -> int { raw.word(cell(slot, 0)) }
+
+free_slot := (s: &mut Part, need: int) -> int {
+    mut size := least
+    mut step := 0
+    while size < need and step < steps { size *= 2, step += 1 }
+    step == steps => own_pages(s, need)
+    if s.slots[step].free != 0 {
+        slot := s.slots[step].free
+        s.slots[step].free = raw.word(slot + 24)
+        return slot
+    }
+    if s.slots[step].at == s.slots[step].end {
+        if s.pages.at == s.pages.end {
+            s.pages.at = up(map_locked(held(s), chunk + page), page)
+            s.pages.end = s.pages.at + chunk
+        }
+        from := s.pages.at
+        raw.put(cell(from, held(s)), -size)
+        s.pages.at += page
+        s.slots[step].at = from
+        s.slots[step].end = from + page
+    }
+    slot := s.slots[step].at
+    s.slots[step].at += size
+    slot
+}
+// In front of it stands what the system gave: where, and how many bytes.
+own_pages := (s: &mut Part, need: int) -> int {
+    count := up(need, page) + page + 16
+    got := map_locked(held(s), count)
+    slot := up(got + 16, page)
+    raw.put(slot - 16, got)
+    raw.put(slot - 8, count)
+    enter(slot, need, slot, held(s))
+    slot
+}
+enter := (slot: int, need: int, entry: int, held: int) {
+    mut at := slot
+    while at < slot + need { raw.put(cell(at, held), entry), at += page }
+}
+// The place of the word for the page that has this address.
+cell := (at: int, held: int) -> int {
+    table := made(raw.address(&state().tables) + bits.shr(at, 34) * 8, in_table * 8, held)
+    table + bits.and(bits.shr(at, 20), in_table - 1) * 8
+}
+// It can be given out again, or goes back to the system.
+reuse := (s: &mut Part, slot: int) {
+    size := slot_size(slot)
+    if entry_of(slot) > 0 {
+        enter(slot, front + up(bytes(slot), 8) + behind, 0, held(s))
+        unmap(raw.word(slot - 16), raw.word(slot - 8))
+        return
+    }
+    mut step := 0
+    while bits.shl(least, step) < size { step += 1 }
+    raw.put(slot + 24, s.slots[step].free)
+    s.slots[step].free = slot
+}
+
+// Keeps the calls that led here, as frames that `walk` of core/stop.sn can read: each has where the
+// next one stands, and where its call comes back to. The same calls stand there once.
+calls := (s: &mut Part) -> int {
+    mut key := 1
+    mut frame := raw.frame()
+    for _ in 0..traced {
+        if frame == 0 { break }
+        key = bits.xor(key *% 0x100000001B3, raw.word(frame + 8))
+        frame = raw.word(frame)
+    }
+    key = bits.xor(key, bits.shr(key, 29)) *% 0x3F58476D1CE4E5B9
+    list := made(raw.address(&state().traces), by_hash * 8, 0) + bits.shr(key, 44) * 8
+    known := found(list, key)
+    known != 0 => known
+    hold(s)
+    if s.notes.end - s.notes.at < 16 + traced * 16 {
+        s.notes.at = map_locked(held(s), page)
+        s.notes.end = s.notes.at + page
+    }
+    new := s.notes.at
+    s.notes.at += 16 + traced * 16
+    raw.put(new + 8, key)
+    frame = raw.frame()
+    for i in 0..traced {
+        if frame == 0 { break }
+        at := new + 16 + i * 16
+        raw.put(at + 8, raw.word(frame + 8))
+        frame = raw.word(frame)
+        raw.put(at, { frame == 0 or i + 1 == traced => 0, at + 16 })
+    }
+    release(s)
+    // Others look there at any time, so all of it has to stand before.
+    while {
+        next := raw.word(list)
+        raw.put(new, next)
+        if raw.compare_swap(list, next, new) == next { return new + 16 }
+    }
+}
+// Two threads can keep the same one, which costs its bytes and nothing else.
+found := (list: int, key: int) -> int {
+    mut one := raw.word(list)
+    while one != 0 {
+        if raw.word(one + 8) == key { return one + 16 }
+        one = raw.word(one)
+    }
+    0
+}
+
+up := (n: int, to: int) -> int { bits.and(n + to - 1, -to) }
+painted := (at: int, size: int, word: int) {
+    mut left := size
+    while left > 0 { left -= 8, raw.put(at + left, word) }
+}
+// Nobody may have written these bytes of the slot since. What did was no `raw`, or it was reported.
+unspoiled := (slot: int, from: int, to: int, word: int) {
+    at := slot + front
+    mut i := bits.and(from, -8)
+    while i < to {
+        if raw.word(at + i) != word {
+            for j in i..i + 8 {
+                if j >= from and raw.byte(at + j) != u8.truncate(word) {
+                    opens("offset ")
+                    eprint_int(j)
+                    piece(" of a ", slot)
+                    ends(" was overwritten earlier [memory.place.spoiled]", slot)
+                }
+            }
+        }
+        i += 8
+    }
+}
+
+// An address that is behind the end of a piece can be in the slot after it.
+astray := (at: int, count: int, how: int, slot: int) -> Never {
+    (entry, from) := (entry_of(slot), bits.and(slot, -page))
+    mut near := slot
+    if entry < 0 and (raw.word(slot + 8) == 0 or at < slot + front) {
+        mut before := slot + entry
+        while before >= from and raw.word(before + 8) == 0 { before += entry }
+        if before >= from
+                and (
+                    raw.word(slot + 8) == 0
+                        or at - (before + front + bytes(before)) < slot + front - at
+                ) {
+            near = before
+        }
+    }
+    opens({ how == 0 => "read of ", how == 1 => "write of ", "borrow of " })
+    amount(count)
+    if raw.word(near + 8) == 0 {
+        ends(" in memory that was never allocated [memory.place.outside]", 0)
+    }
+    eprint(" at offset ")
+    eprint_int(at - near - front)
+    piece(" of a ", near)
+    ends({ raw.word(near) < 0 => " [memory.place.freed]", " [memory.place.outside]" }, near)
+}
+// The size that it has or had.
+bytes := (slot: int) -> int {
+    size := raw.word(slot)
+    { size < 0 => -1 - size, size }
+}
+piece := (before: str, slot: int) {
+    eprint(before)
+    if raw.word(slot) < 0 { eprint("freed ") }
+    eprint("piece of ")
+    amount(bytes(slot))
+}
+amount := (size: int) { eprint_int(size), eprint({ size == 1 => " byte", " bytes" }) }
+opens := (what: str) {
+    if raw.threaded() { threads.turn() }
+    eprint("panic: ")
+    eprint(what)
+}
+// With the calls that led here, and those that the piece remembers.
+ends := (what: str, slot: int) -> Never {
+    eprint(what)
+    trace()
+    if slot != 0 {
+        reported("allocated", raw.word(slot + 8))
+        if raw.word(slot) < 0 { reported("freed", raw.word(slot + 16)) }
+    }
+    exit(101)
+}
+reported := (what: str, calls: int) {
+    eprint(what)
+    _ = walk(walk(0, calls), calls)
+    eprint("\n")
+}
+
+// A test counts only what it asked for itself.
+starts := () { s := state(), s.since = s.given + 1 }
+// What nobody gave back when main is done, and what was written since it was given back.
+over := () {
+    s := state()
+    for one in &s.parts {
+        mut waits := one.first
+        while waits != 0 {
+            unspoiled(waits, 0, up(bytes(waits), 8) + behind, freed)
+            waits = raw.word(waits + 24)
+        }
+    }
+    mut count := 0
+    mut size := 0
+    mut first := 0
+    for table in 0..in_table {
+        if s.tables[table] == 0 { continue }
+        for i in 0..in_table {
+            entry := raw.word(s.tables[table] + i * 8)
+            from := bits.shl(table, 34) + i * page
+            if entry == 0 or (entry > 0 and entry != from) { continue }
+            step := { entry < 0 => -entry, page }
+            mut slot := from
+            while slot < from + page and raw.word(slot + 8) != 0 {
+                if raw.word(slot) >= 0 and raw.word(slot + 24) >= s.since {
+                    count += 1
+                    size += raw.word(slot)
+                    if first == 0 or raw.word(slot + 24) < raw.word(first + 24) { first = slot }
+                }
+                slot += step
+            }
+        }
+    }
+    if count == 0 { return }
+    opens("")
+    eprint_int(count)
+    eprint({ count == 1 => " piece with ", " pieces with " })
+    amount(size)
+    ends(" never freed [memory.piece.held]", first)
+}

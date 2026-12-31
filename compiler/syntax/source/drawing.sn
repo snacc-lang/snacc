@@ -1,0 +1,208 @@
+use commands.view.refused
+use std.ansi
+use std.layout
+use std.lists
+use std.numbers
+use std.strings
+use syntax.refusal
+use syntax.source
+use syntax.source.framed
+use syntax.source.highlight
+use syntax.tree
+
+// A refusal as a person reads it: what is wrong, the line with a mark under it, what led to it, and
+// what may help.
+
+pub(syntax.source) colored := (paint: &ansi.Colors, level: refused.Level, text: str) -> str {
+    level is {
+        refused.Wrong => paint.red(text)
+        refused.Warned => paint.yellow(text)
+        refused.Noted => paint.cyan(text)
+    }
+}
+// Source that is marked, with a line as close below it as a terminal has one.
+pub(syntax.source) marked := (paint: &ansi.Colors, level: refused.Level, text: &str) -> str {
+    paint.bold(colored(paint, level, paint.underline(ansi.sanitize(text))))
+}
+passed := (cause: &refusal.Cause, places: &mut List(int)) {
+    places.push!(cause.at.from)
+    for one in &cause.because { passed(one, places) }
+}
+// How many bytes of a line are drawn.
+widest := 240
+source.Source {
+    // A frame for people, and lines for what reads them.
+    pub(syntax.source) told := (&self, r: &refusal.Refusal, level: refused.Level) -> str {
+        mut places := [r.first.at.from]
+        for one in &r.first.because { passed(one, &mut places) }
+        for one in &r.help { places.push!(one.at.from) }
+        // Each file is read many times here, so its text is opened once.
+        places.any((at) { self.files[self.file_at(at)].is_packed() }) => {
+            mut open := self.copy()
+            for at in places { open.fill!(open.file_at(at)) }
+            open.drawn_as(r, level)
+        }
+        self.drawn_as(r, level)
+    }
+    drawn_as := (&self, r: &refusal.Refusal, level: refused.Level) -> str {
+        // Only a program that was put around a typed text has places that nobody wrote.
+        &self.files[self.file_at(r.first.at.from)].typed is Some(_) => {
+            // Nothing of it is there to be shown, and the mistake is in what was asked for.
+            not self.wrote(r.first.at) => "error: {self.message(&r.first.what)} [{r.code}]\n"
+            self.chosen(&self.only_written(r), level)
+        }
+        self.chosen(r, level)
+    }
+    wrote := (&self, at: tree.Span) -> bool {
+        &self.files[self.file_at(at.from)].typed is Some(typed) and at.from >= typed.from
+    }
+    only_written := (&self, r: &refusal.Refusal) -> refusal.Refusal {
+        refusal.Refusal(code, first, help) := r.copy()
+        refusal.Refusal(
+            code
+            refusal.Cause(first.at, first.what, first.because.filter((one) { self.wrote(one.at) }))
+            help.filter((one) { self.wrote(one.at) })
+        )
+    }
+    chosen := (&self, r: &refusal.Refusal, level: refused.Level) -> str {
+        self.look.json => refused.print(self, r, level)
+        self.look.paint.on and not self.look.paint.ascii => self.framed(r, level)
+        self.shown(r, level)
+    }
+    pub shown := (&self, r: &refusal.Refusal, level: refused.Level) -> str {
+        spot := self.spot(r.first.at.from)
+        paint := &self.look.paint
+        mut out :=
+            "{paint.bold(paint.paint(self.place(spot), ansi.Place))}: {paint.bold(colored(paint, level, self.message(&r.first.what)))} {paint.dim("[{r.code}]")}\n{self.drawn(&r.first, "  ", True, &[])}"
+        for help in &r.help {
+            at := self.spot(help.at.from)
+            out =
+                "{out}  {paint.green("try")}: {self.message(&help.what)}{self.elsewhere(spot, at)}\n"
+            // A whole line that goes is shown as it was.
+            if help.write == "" and help.at.from == at.start and help.at.to > at.end {
+                out =
+                    "{out}    {paint.red("{at.line} -")} {self.source(self.slice(at.start, at.end))}\n"
+                continue
+            }
+            // What is written can be several lines.
+            (from, to) := (self.cut(at, help.at.from), self.cut(self.spot(help.at.to), help.at.to))
+            lines :=
+                "{self.front(at, from)}{self.slice(from.start, help.at.from)}{help.write}{self.slice(help.at.to, to.end)}".split(
+                    "\n"
+                )
+            for i in 0..lines.len() {
+                out = "{out}    {paint.green("{at.line + i} |")} {self.source(lines[i])}\n"
+            }
+            // The lines that it covers and no longer needs.
+            mut end := at.end
+            for line in at.line + 1..self.spot(help.at.to).line + 1 {
+                gone := self.spot(end + 1)
+                end = gone.end
+                if line >= at.line + lines.len() {
+                    out =
+                        "{out}    {paint.red("{line} -")} {self.source(self.slice(gone.start, gone.end))}\n"
+                }
+            }
+        }
+        out
+    }
+    // A line of a program, and a text with some of it in backticks.
+    pub(syntax.source) source := (&self, text: str) -> str {
+        highlight.line(&self.look.paint, &ansi.sanitize(text))
+    }
+    pub(syntax.source) message := (&self, text: &str) -> str {
+        highlight.message(&self.look.paint, &ansi.sanitize(text.copy()))
+    }
+    // The part of a line around a position, since nobody reads one of a thousand columns.
+    pub(syntax.source) cut := (&self, spot: source.Spot, at: int) -> source.Spot {
+        spot.end - spot.start <= widest => spot
+        self.reads(spot.file, (file) {
+            mut from := numbers.max(at - widest / 2, spot.start)
+            mut to := numbers.min(from + widest, spot.end)
+            while from > spot.start and source.goes_on(file.see(from)) { from -= 1 }
+            while to < spot.end and source.goes_on(file.see(to)) { to += 1 }
+            source.Spot(spot.file, spot.line, spot.column, from, to)
+        })
+    }
+    front := (&self, whole: &source.Spot, near: &source.Spot) -> str {
+        near.start > whole.start => "... "
+        ""
+    }
+    // Whether a span starts in what is drawn of a line.
+    on := (&self, at: tree.Span, spot: &source.Spot) -> bool {
+        self.spot(at.from).same(spot) and at.from >= spot.start and at.from <= spot.end
+    }
+
+    // The line of a cause with a mark under it, then what is said about the same line, then its
+    // causes elsewhere, one step further in. `above` are the lines that are shown already: what is
+    // about one of them stands there.
+    pub drawn := (
+        &self
+        cause: &refusal.Cause
+        pad: str
+        is_first: bool
+        above: &List(source.Spot)
+    ) -> str {
+        spot := self.spot(cause.at.from)
+        near := self.cut(spot, cause.at.from)
+        front := self.front(spot, near)
+        number := spot.line.str()
+        paint := &self.look.paint
+        mark := self.marked(cause.at, near)
+        blank := "{pad}{" ".repeat(number.len())} {paint.dim("|")} {" ".repeat(front.len())}"
+        shown := above.copy().pushed(near)
+        "{pad}{paint.dim("{number} |")} {front}{self.source(self.slice(near.start, near.end))}\n{blank}{ is_first => paint.bold(paint.red(mark)), paint.cyan(mark) }\n{self.beside(cause, near, blank, above)}{self.below(cause, near, pad, &shown)}"
+    }
+    beside := (
+        &self
+        cause: &refusal.Cause
+        spot: &source.Spot
+        blank: str
+        above: &List(source.Spot)
+    ) -> str {
+        mut out := ""
+        for one in &cause.because {
+            if self.on(one.at, spot) and not self.is_above(one.at, above) {
+                out =
+                    "{out}{blank}{self.look.paint.cyan("{self.marked(one.at, spot)} {self.message(&one.what)}")}\n"
+            }
+            out = "{out}{self.beside(one, spot, blank, above)}"
+        }
+        out
+    }
+    below := (
+        &self
+        cause: &refusal.Cause
+        spot: &source.Spot
+        pad: str
+        shown: &List(source.Spot)
+    ) -> str {
+        mut out := ""
+        for one in &cause.because {
+            at := self.spot(one.at.from)
+            out = {
+                self.is_above(one.at, shown) => "{out}{self.below(one, spot, pad, shown)}"
+                "{out}{pad}{self.look.paint.cyan(self.message(&one.what))}{self.elsewhere(spot, at)}\n{self.drawn(one, "{pad}  ", False, shown)}"
+            }
+        }
+        out
+    }
+    is_above := (&self, at: tree.Span, shown: &List(source.Spot)) -> bool {
+        shown.any((spot) { self.on(at, spot) })
+    }
+    // Marks what a span covers of a line, and at least one character.
+    pub(syntax.source) marked := (&self, at: tree.Span, spot: &source.Spot) -> str {
+        // A program that was put around a typed text can end late.
+        from := numbers.clamp(at.from, spot.start, spot.end)
+        to := numbers.min(at.to, spot.end)
+        self.reads(spot.file, (file) {
+            // Cells of a terminal, so that a mark is as wide as what is above it. A tab stays one.
+            wide := { from < to => layout.width(&file.slice(from, to)), 1 }
+            before := file.slice(spot.start, from)
+                .split("\t")
+                .map((part) { " ".repeat(layout.width(part)) })
+                .join("\t")
+            "{before}{"^".repeat(wide)}"
+        })
+    }
+}

@@ -11,7 +11,7 @@ cd snacc && ./build
 cp bin/snacc ~/.local/bin/     # or anywhere on your PATH
 ```
 
-`./build` starts from a small compiler in `seed/` and lets it compile the current one ([how](contributing/building.md)). The result is one file with everything in it. Downloads for Linux, Windows and macOS come with the first release.
+`./build` starts from a small compiler in `release/seed/` and lets it compile the current one ([how](contributing/building.md)). The result is one file with everything in it. Downloads for Linux, Windows and macOS come with the first release.
 
 ## First program
 ```sh

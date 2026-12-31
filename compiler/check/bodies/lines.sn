@@ -1,0 +1,455 @@
+pub(check)
+
+use check.bodies.asserts
+use check.bodies.borrowing
+use check.bodies.loops
+use check.bodies.patterns
+use check.bodies.places
+use check.bodies.siblings
+use check.bodies.values
+use check.bodies.variants
+use check.check
+use check.cover
+use check.definitions.functions
+use check.explain.advice
+use check.explain.gaps
+use check.explain.meant
+use check.explain.origin
+use check.explain.why
+use check.names.names
+use check.types
+use check.typing.fits
+use check.typing.given
+use check.typing.reading
+use syntax.refusal
+use syntax.tree
+
+Left := (type: int, borrowed: tree.Span, moved: tree.Span)
+
+// Blocks and lines.
+pub block := (c: &mut check.Checker, e: int, want: int, scoped: bool) -> check.Got {
+    lines := c.kind(e) is { tree.Block(all) => all, _ => tree.Span(0, 0) }
+    if scoped { names.push(c) }
+    out := { want >= 0 => c.types.plain(want), c.types.open!() }
+    unit := want >= 0 and out == types.unit_type
+    mut borrowed := tree.Span(0, 0)
+    mut exits := tree.Span(0, 0)
+    mut arm := 0
+    mut ended := False
+    mut gives := False
+    mut late: List(int) = []
+    for i in lines.from..lines.to {
+        line := c.link(i)
+        if ended {
+            c.refuse(c.bad(line, "block.line.unreachable", "unreachable statement").since(
+                why.cause(c, c.link(i - 1), "nothing comes back from here")
+            ))
+        }
+        gives = False
+        c.kind(line) is {
+            tree.Arm(cond, value) => {
+                left := check_arm(c, cond, value, line, out, unit, &mut late)
+                if left.type >= 0 {
+                    exits = { arm > 0 => borrowing.both_moved(c, exits, left.moved), left.moved }
+                    arm = { arm == 0 => line, arm }
+                    borrowed = c.types.merged!(borrowed, left.borrowed)
+                }
+            }
+            tree.Define(pattern, type, value, otherwise) => {
+                got := {
+                    type > 0 =>
+                        places.read_place(c, value, reading.read_type(c, type, c.body.where, False))
+                    places.taken(c, value)
+                }
+                if otherwise > 0 and not is_name(c, pattern) {
+                    // The value is there, its names are not. One that has a name stays under it
+                    // when it does not fit.
+                    now := c.body.moved
+                    if places.is_place(c, value) {
+                        p := places.place(c, value)
+                        if p.root >= 0 and borrowing.moved_at(c, now, p.root) == value {
+                            c.body.moved = borrowing.unmoved(c, now, p.root)
+                        }
+                    }
+                    left := check_arm(c, 0, otherwise, otherwise, out, unit, &mut late)
+                    if left.type >= 0 {
+                        exits = {
+                            arm > 0 => borrowing.both_moved(c, exits, left.moved)
+                            left.moved
+                        }
+                        arm = { arm == 0 => otherwise, arm }
+                        borrowed = c.types.merged!(borrowed, left.borrowed)
+                    }
+                    c.body.moved = now
+                }
+                define(c, line, pattern, value, otherwise, got)
+            }
+            tree.Variable(_, _, _) | tree.Change(_, _) | tree.If(_, _, _) | tree.Loop(_, _) |
+                tree.Each(_, _, _) => ended = check_line(c, line)
+            _ => {
+                gives = True
+                if i == lines.to - 1 and not unit {
+                    got := siblings.read(c, line, out, &mut late)
+                    borrowed = c.types.merged!(borrowed, got.borrowed)
+                    ended = c.types.is_never(got.type)
+                } else {
+                    ended = alone(c, line)
+                }
+            }
+        }
+    }
+    siblings.settle(c, out, &late)
+    if not ended and not gives {
+        if arm > 0 {
+            c.refuse(
+                c.bad(
+                    c.link(lines.to - 1)
+                    "block.value.missing"
+                    "no value when this condition is false"
+                )
+            )
+        }
+        if c.types.is_never(out) {
+            c.refuse(
+                c.bad(e, "block.value.missing", "a function returning `Never` cannot reach its end")
+            )
+        }
+        if want >= 0 and not c.types.is_open(out) and c.types.plain(out) != types.unit_type {
+            if lines.len() == 0 and c.kind(e) is tree.Block(_) { advice.emptied(c, e, out) }
+            c.refuse(origin.given(
+                c
+                e
+                why.empty(
+                    c
+                    lines
+                    c.bad(
+                        e
+                        "block.value.missing"
+                        "this block must return `{c.show(out)}`{ is_plain_result(c, out) => ": end with `Ok(())`", "" }"
+                    )
+                )
+            ))
+        }
+        if c.types.is_open(out) { _ = c.types.unite!(out, types.unit_type) }
+    }
+    if arm > 0 and c.types.plain(out) == types.unit_type { advice.nowhere(c, arm, -1) }
+    c.body.moved = {
+        ended => { arm > 0 => exits, c.body.moved }
+        arm > 0 => borrowing.both_moved(c, c.body.moved, exits)
+        c.body.moved
+    }
+    if scoped {
+        borrowing.gives(
+            c
+            out
+            borrowed
+            c.marks.len()
+            e
+            { lines.len() > 0 => c.link(lines.to - 1), e }
+        )
+        names.pop(c)
+    }
+    type := { ended and arm == 0 => types.never_type, out }
+    c.set_typed!(e, type)
+    check.Got(type, borrowed)
+}
+// One way out of a block. Gives a type of -1 when it goes somewhere else.
+check_arm := (
+    c: &mut check.Checker
+    cond: int
+    value: int
+    line: int
+    out: int
+    unit: bool
+    late: &mut List(int)
+) -> Left {
+    names.push(c)
+    if cond > 0 { values.condition(c, cond) }
+    saved := c.body.moved
+    got := { unit => places.read_place(c, value, -1), siblings.read(c, value, out, late) }
+    if c.types.is_never(got.type) {
+        c.body.moved = saved
+        names.pop(c)
+        return Left(-1, got.borrowed, saved)
+    }
+    borrowing.leaves(c, got.borrowed, c.marks.len(), line)
+    if unit { advice.nowhere(c, line, got.type) }
+    moved := c.body.moved
+    c.body.moved = saved
+    names.pop(c)
+    Left(got.type, got.borrowed, moved)
+}
+
+alone := (c: &mut check.Checker, line: int) -> bool {
+    c.kind(line) is tree.Holds(assertion) => asserts.holds(c, line, assertion)
+    left(c, line, places.read_place(c, line, -1).type)
+}
+// The same for a line that was read and gave a value of this type.
+pub left := (c: &mut check.Checker, line: int, type: int) -> bool {
+    t := c.types.plain(type)
+    c.types.is_never(t) => True
+    if c.types.is_open(t) {
+        _ = fits.agree(c, t, types.unit_type, line)
+    } else if t != types.unit_type {
+        at := c.tree.node(line).span.from
+        r := why.unnamed_end(
+            c
+            line
+            c.bad(line, "block.line.unused", "unused value of type `{c.show(t)}`")
+        )
+        c.refuse({
+            c.kind(line) is tree.Call(_, _) =>
+                r.try("discard with `_ =`", tree.Span(at, at), "_ = ", guess = True)
+            r
+        })
+    }
+    False
+}
+
+fixed := (c: &check.Checker, e: int, name: int, value: int) -> refusal.Refusal {
+    at := c.tree.mark(e)
+    r := c.bad(
+        e
+        "change.reference.target"
+        "`{c.word(name)}` is a reference, which cannot be reassigned: `=` sets its value"
+    )
+    span := c.tree.node(value).span
+    // What has a name can be meant as the first value of another one.
+    all := {
+        c.kind(value) is tree.Name(_) =>
+            r.try("copy the value", tree.Span(span.to, span.to), ".copy()")
+        r
+    }
+    all.try("remove `mut`", tree.Span(c.tree.node(e).span.from, at.from), "")
+}
+// A line without a value. Gives whether nothing can follow it.
+check_line := (c: &mut check.Checker, e: int) -> bool {
+    c.kind(e) is {
+        tree.Variable(name, type, value) => {
+            got := {
+                type > 0 =>
+                    places.read_place(c, value, reading.read_type(c, type, c.body.where, False))
+                places.taken(c, value)
+            }
+            if c.types.is_never(got.type) {
+                c.refuse(
+                    c.bad(value, "block.line.unreachable", "this expression never returns a value")
+                )
+            }
+            if c.types.see(got.type) is types.Reference(True, _) {
+                c.refuse(fixed(c, e, name, value))
+            }
+            borrowing.gives(c, got.type, got.borrowed, c.marks.len() + 1, e, e)
+            c.set_fact!(e, check.IsLocal(names.define(c, name, got.type, e, True, got.borrowed)))
+            False
+        }
+        tree.Change(place, value) => { change(c, e, place, value), False }
+        tree.If(cond, body, other) => {
+            names.push(c)
+            values.condition(c, cond)
+            before := c.body.moved
+            first := block(c, body, types.unit_type, True)
+            names.pop(c)
+            one := c.body.moved
+            c.body.moved = before
+            leaves_first := c.types.is_never(first.type)
+            mut leaves_second := False
+            if other > 0 {
+                leaves_second = {
+                    c.kind(other) is tree.If(_, _, _) => check_line(c, other)
+                    {
+                        second := block(c, other, types.unit_type, True)
+                        c.types.is_never(second.type)
+                    }
+                }
+            }
+            two := c.body.moved
+            c.body.moved = {
+                leaves_first => two
+                leaves_second => one
+                borrowing.both_moved(c, one, two)
+            }
+            leaves_first and leaves_second
+        }
+        tree.Loop(cond, body) => {
+            names.push(c)
+            loops.repeated(c, e, cond, body, tree.Span(0, 0))
+        }
+        tree.Each(left, over, body) and variants.over(c, over) is Some(asked) => {
+            names.push(c)
+            variants.enter(c, e, left, over, asked)
+            loops.repeated(c, e, -1, body, tree.Span(0, 0))
+        }
+        tree.Each(left, over, body) => {
+            names.push(c)
+            again := loops.each(c, e, left, over)
+            loops.repeated(c, e, -1, body, again)
+        }
+        _ => False
+    }
+}
+// A name that holds a &mut points at one value for as long as it lives, so `r = &mut other` is a
+// mistake about that.
+pointing := (c: &check.Checker, place: int, value: int) {
+    tree.Borrow(_, of) := c.kind(value) else => return
+    (at, inner) := (c.tree.mark(value), c.tree.mark(of))
+    r := c.bad(
+        value
+        "change.reference.target"
+        "`{c.tree.str(c.tree.mark(place))}` is a reference, which cannot be reassigned: `=` sets its value"
+    )
+    c.refuse(r.try("assign the value", at, c.tree.str(inner), guess = True))
+}
+change := (c: &mut check.Checker, e: int, place: int, value: int) {
+    if not places.is_place(c, place) {
+        unknown := c.kind(place) is tree.Name(name)
+            and not given.is_inner(c, name)
+            and not (c.entry(c.body.where.file, name) is Some(check.Defines(_)))
+        if unknown and c.kind(place) is tree.Name(name) { meant.unknown(c, place, name) }
+        if c.kind(place) is tree.Name(name) and given.find(c, name) is Some(_) {
+            c.refuse(
+                c.bad(place, "change.name.immutable", "cannot assign to constant `{c.word(name)}`")
+            )
+        }
+        c.refuse(c.bad(place, "change.value.place", "invalid assignment target"))
+    }
+    first := places.place(c, place)
+    if first.root >= 0 and c.locals[first.root].depth == 0 {
+        c.refuse(
+            c.bad(place, "change.name.immutable", "cannot assign to a top-level definition").since(
+                why.cause(c, c.locals[first.root].at, "defined here")
+            )
+        )
+    }
+    mut p := first
+    while c.types.see(p.type) is types.Reference(True, _) { p = places.through(c, p) }
+    // It would copy what stands there, which nobody means who writes the &.
+    if p.path.len() != first.path.len() or p.through != first.through { pointing(c, place, value) }
+    if not p.can {
+        // A call that gives no `&mut` stands in a name of the parser.
+        if p.root >= 0 and not why.is_written(c, c.locals[p.root].name) {
+            c.refuse(
+                c.bad(
+                    c.locals[p.root].at
+                    "change.value.temporary"
+                    "cannot assign to a temporary value"
+                )
+            )
+        }
+        why.fixed(c, p, place)
+    }
+    if p.root >= 0 { c.locals[p.root].changed = True }
+    got := places.read_place(c, value, p.type)
+    if p.path.len() == 0 and p.through == check.Directly {
+        c.body.moved = borrowing.unmoved(c, c.body.moved, p.root)
+    }
+    borrowing.access(c, p, check.Changing, e)
+    if p.through != check.Directly {
+        borrowing.owned(c, p.type, e)
+    } else if p.root >= 0 and c.types.keeps!(p.type) {
+        borrowing.keep_in(c, p.root, got.borrowed, e)
+    }
+}
+is_name := (c: &check.Checker, left: int) -> bool {
+    c.kind(left) is { tree.Bind(_) | tree.Blank => True, _ => False }
+}
+define := (c: &mut check.Checker, e: int, left: int, value: int, otherwise: int, got: check.Got) {
+    if is_name(c, left) {
+        if c.kind(value) is tree.Block(lines) and lines.len() == 0 {
+            c.refuse(c.bad(
+                value
+                "block.value.missing"
+                "`\{\}` is an empty block: write `[]` for a list, `maps.Map.new()` for a map"
+            ))
+        }
+        if c.types.is_never(got.type) {
+            c.refuse(
+                c.bad(value, "block.line.unreachable", "this expression never returns a value")
+            )
+        }
+        if otherwise > 0 {
+            c.refuse(c.bad(
+                e
+                "pattern.else.unreachable"
+                "the pattern always fits: `else` is unreachable"
+            ))
+        }
+        // What is dropped at once points at nothing later, unless something of it runs when it
+        // goes.
+        dropped := c.kind(left) == tree.Blank and not c.types.unique!(got.type)
+        if not dropped { borrowing.gives(c, got.type, got.borrowed, c.marks.len() + 1, e, value) }
+        if c.kind(left) is tree.Bind(name) {
+            id := names.define(c, name, got.type, left, False, got.borrowed)
+            if c.kind(value) is tree.Function(parameters, _, _) {
+                c.locals[id].parameters = functions.name_parameters(c, parameters, 0)
+            }
+            c.set_fact!(e, check.IsMatch(patterns.add_cell(c, cover.Bound(id))))
+        } else {
+            c.set_fact!(e, check.IsMatch(0))
+        }
+        return
+    }
+    cell := patterns.bind(c, left, got.type, patterns.how_of(c, got.type), got.borrowed)
+    c.set_fact!(e, check.IsMatch(cell))
+    missed := find_missed(c, e, cell, c.types.bare(got.type))
+    always := missed == None
+    if always and otherwise > 0 {
+        c.refuse(
+            c.bad(e, "pattern.else.unreachable", "the pattern always fits: `else` is unreachable")
+        )
+    }
+    if otherwise == 0 and missed is Some(left_out) {
+        end := c.tree.node(e).span.to
+        c.refuse(
+            c.bad(
+                left
+                "pattern.else.missing"
+                "the pattern may not fit: {left_out} not covered"
+            ).try(
+                "add an `else`"
+                tree.Span(end, end)
+                " else => panic(\"unexpected {left_out}\")"
+                guess = True
+            )
+        )
+    }
+    for i in got.borrowed.from..got.borrowed.to {
+        borrow := c.borrows[c.types.links[i]]
+        if c.locals[borrow.root].depth == check.far {
+            far := c.types.span!(&[c.types.links[i]])
+            borrowing.leaves(c, far, c.marks.len() + 1, e)
+        }
+    }
+}
+
+// What a pattern does not fit, if there is something.
+find_missed := (c: &mut check.Checker, e: int, cell: int, type: int) -> Option(str) {
+    rows := [c.types.span!(&[cell])]
+    mut work := cover.work
+    left := cover.missing(&mut c.types, &mut c.cells, &rows, type, gaps.most, &mut work)
+    if work < 0 { gaps.large(c, e) }
+    left.values.len() == 0 => None
+    Some(gaps.missed(c, type, &left))
+}
+// One item of a loop, under its name or taken apart. What is taken apart belongs to the round.
+pub item := (c: &mut check.Checker, e: int, left: int, type: int, borrowed: tree.Span) {
+    name := c.kind(left) is { tree.Bind(word) => word, tree.Blank => c.words.blank, _ => -1 }
+    c.set_fact!(e, check.IsLocal(names.define(c, name, type, left, False, borrowed)))
+    if is_name(c, left) { return }
+    inner := c.types.see(type) is { types.Reference(True, of) => c.types.plain(of), _ => type }
+    how := { inner != type => check.Changed, patterns.how_of(c, type) }
+    cell := patterns.bind(c, left, inner, how, borrowed)
+    c.set_fact!(left, check.IsMatch(cell))
+    if find_missed(c, e, cell, c.types.bare(inner)) is Some(left_out) {
+        c.refuse(
+            c.bad(left, "pattern.else.missing", "the pattern may not fit: {left_out} not covered")
+                .since(why.cause(c, c.tree.around(left), "bind a name and match inside the loop"))
+        )
+    }
+}
+// A `Result` that holds nothing when it is `Ok`.
+is_plain_result := (c: &check.Checker, type: int) -> bool {
+    c.types.see(type) is types.Known(d, arguments)
+        and d == c.result
+        and c.types.plain(c.types.at(arguments, 0)) == types.unit_type
+}

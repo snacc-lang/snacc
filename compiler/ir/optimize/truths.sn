@@ -1,0 +1,174 @@
+pub(ir)
+
+use ir.build.flow
+use ir.build.insert
+use ir.form
+use ir.verifier
+use std.lists
+
+// Turns boolean diamonds back into values, and a count under a condition into a sum with it.
+pub truths := (f: &mut form.Form) {
+    first := f.ops.len()
+    mut before: List(int) = []
+    mut gone := List.repeat(False, f.blocks.len())
+    mut all := flow.Ways.none()
+    mut begins := gone.copy()
+    for l in &f.loops { begins[l.block] = True }
+    for b in f.order.copy() {
+        last := f.ops[f.blocks[b].to]
+        if last.what != form.Branch or last.b == last.c { continue }
+        (first_to, up) := leads(f, &begins, last.b)
+        (other, down) := leads(f, &begins, last.c)
+        // Where both ways meet, and the block that each comes from: a way may go there at once.
+        (to, from) := {
+            first_to >= 0 and first_to == other => (first_to, (yes = last.b, no = last.c))
+            first_to >= 0 and first_to == last.c => (first_to, (yes = last.b, no = b))
+            other >= 0 and other == last.b => (other, (yes = b, no = last.c))
+            continue
+        }
+        if f.blocks[to].phis.len() == 0
+                or (from.yes != b and from.no != b and up >= 0 and down >= 0) {
+            continue
+        }
+        // What each phi there gets, or nothing when one of them needs the branch.
+        mut given: List(Truth) = []
+        mut counted := False
+        for phi in &f.blocks[to].phis {
+            at := f.ops[phi].a
+            yes := f.links[at + flow.place(f, to, from.yes)]
+            no := f.links[at + flow.place(f, to, from.no)]
+            if (from.yes != b and up >= 0 and yes == up)
+                    or (from.no != b and down >= 0 and no == down) {
+                holds := yes == up
+                op := { holds => up, down }
+                if counted or f.ops[op].a != { holds => no, yes } { break }
+                counted = True
+                given.push!(Counts(op, holds))
+            } else if between(f, yes, no) is Some(one) {
+                given.push!(one)
+            }
+        }
+        // A count that nobody takes would still stop.
+        counts_at := (from.yes != b and up >= 0) or (from.no != b and down >= 0)
+        if given.len() < f.blocks[to].phis.len() or counted != counts_at { continue }
+        if all.uses.len() == 0 { all = flow.Ways.new(f) }
+        mut values: List(int) = []
+        for one in &given {
+            values.push!(one is {
+                Always(v) => v
+                When(holds) => value(f, last.a, holds, f.blocks[b].to, &mut before)
+                Counts(op, holds) => {
+                    truth := value(f, last.a, holds, f.blocks[b].to, &mut before)
+                    before.push!(f.blocks[b].to)
+                    summed(f, op, truth)
+                }
+            })
+        }
+        while all.uses.len() < f.ops.len() { all.uses.push!(0) }
+        // Others may go through the same side, and then it stays for them.
+        for side in [from.yes, from.no] {
+            if side == b { all.take!(f, to, b), continue }
+            all.take!(f, side, b)
+            if f.blocks[side].ways.len() == 0 { all.take!(f, to, side), gone[side] = True }
+        }
+        all.add!(f, to, b, &values)
+        f.ops[f.blocks[b].to] = form.Op(form.Jump, 0, 0, 0, to)
+    }
+    if all.uses.len() == 0 { return }
+    f.drop_blocks!(&gone)
+    f.prune!(&List.repeat(-1, f.ops.len()))
+    if before.len() > 0 { insert.insert(f, &before, first) }
+    f.close_loops!()
+    insert.settle(f)
+}
+// The same sum with 1 or 0 in place of the 1, which stops where the other one did. The one in the
+// side is gone.
+summed := (f: &mut form.Form, v: int, one: int) -> int {
+    op := f.ops[v]
+    out := op.what is {
+        form.Item => f.add!(form.Item, op.a, one, 1, 0)
+        _ => f.add!(op.what, op.a, one, op.c, op.n)
+    }
+    f.ops[out].at = op.at
+    f.ops[v] = form.Op(form.Nothing, 0, 0, 0, 0)
+    out
+}
+// The same on both sides, or 1 on one of them and 0 on the other: whether it is 1 when the branch
+// holds.
+Truth := Always(value: int) | When(holds: bool) | Counts(op: int, holds: bool)
+between := (f: &form.Form, yes: int, no: int) -> Option(Truth) {
+    yes == no => Some(Always(yes))
+    (f.number(yes)?, f.number(no)?) is {
+        (1, 0) => Some(When(True))
+        (0, 1) => Some(When(False))
+        (a, b) => { a == b => Some(Always(yes)), None }
+    }
+}
+// Where a block leads that does nothing, or -1, and the one count that it does instead, or -1.
+leads := (f: &form.Form, begins: &List(bool), side: int) -> (int, int) {
+    one := &f.blocks[side]
+    one.phis.len() > 0 or begins[side] or f.ops[one.to].what != form.Jump => (-1, -1)
+    mut count := -1
+    for v in one.from + 1..one.to {
+        if f.ops[v].what is form.Phi | form.Number | form.Unset | form.Nothing { continue }
+        if count >= 0 or one.ways.len() != 1 or not counts(f, v) { return (-1, -1) }
+        count = v
+    }
+    (f.ops[one.to].n, count)
+}
+// Whether this is one more or one less than a value.
+counts := (f: &form.Form, v: int) -> bool {
+    op := &f.ops[v]
+    op.what is {
+        form.Item => op.b < 0 and op.n == 1
+        form.AddChecked | form.SubtractChecked => f.number(op.b) == Some(1)
+        _ => False
+    }
+}
+// What was asked as 1 or 0, or the opposite of it. Anything but 0 holds, so what is no truth itself
+// is compared with that.
+value := (f: &mut form.Form, asked: int, holds: bool, at: int, before: &mut List(int)) -> int {
+    op := f.ops[asked]
+    op.what.decides() and holds => asked
+    if op.what.compares() {
+        before.push!(at)
+        return f.add!(op.what.opposite(), op.a, op.b, op.c, op.n)
+    }
+    before.push!(at)
+    nothing := f.add!(form.Number, 0, 0, 0, 0)
+    before.push!(at)
+    f.add!({ holds => form.Differs, form.Same }, asked, nothing, 0, 0)
+}
+
+// Which of a count and a branch are left after `if a < b { n += 1 }`, or `if a < b { n += 2 }`.
+counted := (by: int) -> (bool, bool) {
+    op := (what: form.What, a: int, b: int, c: int, n: int) -> form.Op { form.Op(what, a, b, c, n) }
+    ops := [
+        op(form.Start, 0, 0, 0, 0)
+        op(form.Given, 0, 0, 0, 0)
+        op(form.Given, 0, 0, 0, 1)
+        op(form.Less, 1, 2, 0, 0)
+        op(form.Branch, 3, 1, 2, 0)
+        op(form.Start, 0, 0, 0, 1)
+        op(form.Number, 0, 0, 0, by)
+        op(form.AddChecked, 1, 6, 0, 7)
+        op(form.Jump, 0, 0, 0, 3)
+        op(form.Start, 0, 0, 0, 2)
+        op(form.Jump, 0, 0, 0, 3)
+        op(form.Phi, 0, 2, 0, 3)
+        op(form.Start, 0, 0, 0, 3)
+        op(form.Leave, 2, 1, 0, 0)
+    ]
+    blocks := [
+        form.Block(0, 4, [], [], -1)
+        form.Block(5, 8, [0], [], -1)
+        form.Block(9, 10, [0], [], -1)
+        form.Block(12, 13, [1, 2], [11], -1)
+    ]
+    mut f := form.Form(ops, [7, 1, 11], blocks, [0, 1, 2, 3], [], [], 0, 2, [])
+    truths(&mut f)
+    if verifier.wrong(&f) is Some(what) { panic(what) }
+    (f.ops.any((one) { one.what == form.AddChecked }), f.ops.any((one) { one.what == form.Branch }))
+}
+test "a count under a condition is a sum with it, and no jump" { counted(1) == (True, False) }
+test "but not what adds more" { counted(2) == (True, True) }

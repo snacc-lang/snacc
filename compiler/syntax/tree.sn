@@ -1,0 +1,494 @@
+use std.lists
+use std.parallel
+use syntax.names
+use syntax.refusal
+use syntax.sign
+use syntax.source
+use syntax.tree.shift
+
+pub Span := (from: int, to: int) {
+    pub len := (&self) -> int { self.to - self.from }
+}
+
+pub How := Own | Takes | Reads | Changes
+
+// A program as numbered nodes. Huge is a number that only a u64 holds, and Float one with a point
+// or an exponent as an f64, both as the int with the same bits. An int is another node or a name, a
+// Span is a run of links. Node 0 is nothing.
+pub Kind :=
+    Number(int) |
+    Huge(int) |
+    Float(int) |
+    Character(int) |
+    Str(Span) |
+    StrPart(int) |
+    Name(int) |
+    Capital(int) |
+    Blank |
+    Block(Span) |
+    Skipped |
+    Tuple(Span) |
+    Items(Span) |
+    Function(parameters: Span, gives: int, body: int) |
+    Parameter(name: int, type: int, how: How) |
+    Field(of: int, name: int) |
+    Picked(of: int, by: int) |
+    Index(of: int, which: int) |
+    Call(of: int, items: Span) |
+    Try(int) |
+    Item(name: int, value: int) |
+    Neg(int) |
+    Early(int) |
+    Foreign(Span) |
+    Borrow(changes: bool, of: int) |
+    Operator(operator: sign.Sign, a: int, b: int) |
+    Range(from: int, to: int, closed: bool) |
+    And(int, int) |
+    Or(int, int) |
+    Not(int) |
+    Parens(int) |
+    Fits(value: int, pattern: int) |
+    Match(value: int, arms: Span) |
+    MatchArm(pattern: int, cond: int, value: int) |
+    Return(int) |
+    Break |
+    Continue |
+    Variable(name: int, type: int, value: int) |
+    Define(left: int, type: int, value: int, otherwise: int) |
+    Change(place: int, value: int) |
+    If(cond: int, body: int, other: int) |
+    Loop(cond: int, body: int) |
+    Each(left: int, over: int, body: int) |
+    Arm(cond: int, value: int) |
+    Bind(int) |
+    Literal(kind: sign.Sign, value: int) |
+    Shape(path: Span, items: Span, bare: bool) |
+    Ways(Span) |
+    Others |
+    NamedType(path: Span, items: Span, bare: bool) |
+    TupleType(Span) |
+    Arrow(parameters: Span, gives: int) |
+    ReferenceType(changes: bool, of: int) |
+    AnyType(int) |
+    Enum(Span) |
+    SelfType(How) |
+    Preset(type: int, value: int) |
+    Default(int) |
+    Use(path: Span, name: int) |
+    Uses(front: Span, all: Span) |
+    Pub(Span) |
+    Priv |
+    Test(name: int, body: int) |
+    Holds(int) |
+    TypeOf(name: int, of: Span, type: int, members: Span) |
+    Adds(path: Span, of: Span, members: Span) |
+    Interface(name: int, of: Span, members: Span) |
+    Member(name: int, type: int) |
+    Named(name: int, of: Span, type: int, value: int) |
+    TypeParameter(name: int, bounds: Span, other: int) |
+    ValueParameter(name: int, type: int, other: int) |
+    Unsaid |
+    Inferred(int) |
+    Nothing
+
+// `name` is what the file calls the module or the type that it uses, and Uses are several of them
+// in brackets. Preset is the type of a parameter or a field that can be left out, with the function
+// that gives its value then. Default is that function where it is called, by the number the checker
+// gave it. `other` is what a type parameter is when it is left out, or 0. Skipped is a block that
+// is not parsed yet, see `parser.skipped`. Unsaid is the type of a parameter that a function value
+// leaves to whoever wants it. Inferred is the type in front of a dot that is left out, by its
+// declaration, or -1 until the checker knows it. Foreign is all that a function from a C library
+// does, with the names of its parameters. Early is what stands behind an `@`, and Picked is `x.@f`.
+// `at` is what the node is about, like the dot of a part, and `span` all of it.
+pub Node := (kind: Kind, at: int, span: Span)
+
+// The values behind an `@` in front of a type, a variant or a field, and the node of that.
+pub Attributes := (of: int, values: Span)
+
+// The nodes that a tree has itself when it stands on another: a copy of `from..to` of that one, and
+// all from `nodes` on. `links` is how many links that one has.
+pub Window := (from: int = 0, to: int = 0x4000000000000000, nodes: int = 0, links: int = 0) {
+    // Its place among the own nodes, or -1.
+    pub place := (&self, e: int) -> int {
+        i := e - self.from
+        i >= 0 and e < self.to => i
+        e >= self.nodes => e - self.nodes + self.to - self.from
+        -1
+    }
+    number := (&self, i: int) -> int {
+        i < self.to - self.from => self.from + i
+        i - (self.to - self.from) + self.nodes
+    }
+}
+
+// What a tree is without its files and names.
+pub Rows := (strings: List(str), nodes: List(Node), links: List(int), ups: List(int))
+// What a tree over another one leaves: the nodes that it made, what they stand in, and what it made
+// of those of its window that it `changed`.
+pub Grown := (
+    window: Window
+    names: names.Names
+    nodes: List(Node)
+    links: List(int)
+    ups: List(int)
+    alone: List(int)
+    changed: List((int, Kind))
+)
+
+pub Tree := (
+    source: source.Source
+    names: names.Names
+    strings: List(str)
+    nodes: List(Node)
+    links: List(int)
+    attributes: List(Attributes)
+    priv ups: List(int) = []
+    priv own: List(int) = []
+    window: Window = Window()
+    priv below: Option(Rc(Rows)) = None
+    priv changed: List(int) = []
+) {
+    // One that has node 0 and nothing else, since a 0 in a node says that something is not there.
+    pub new := (source: source.Source, names: names.Names, strings: List(str)) -> Tree {
+        mut out := Tree(source, names, strings, [], [], [])
+        _ = out.add!(Nothing, 0, Span(0, 0))
+        out
+    }
+    // One for a file that is read alone and knows these names.
+    pub alone := (source: source.Source, under: Rc(names.Names), strings: List(str)) -> Tree {
+        Tree(source, names.Names.over(under), strings, [Node(Nothing, 0, Span(0, 0))], [0], [], [0])
+    }
+    pub add! := (&mut self, kind: Kind, at: int, span: Span) -> int {
+        self.nodes.push!(Node(kind, at, span))
+        self.ups.push!(0)
+        node := self.count() - 1
+        // A node is made after what is in it, so whoever is still without one belongs to the next
+        // that covers it.
+        while self.own.last() is Some(last) {
+            inside := self.node(last).span
+            if inside.from < span.from or inside.to > span.to { break }
+            self.ups[self.window.place(last)] = node
+            _ = self.own.pop!()
+        }
+        self.own.push!(node)
+        node
+    }
+
+    // Takes the node `e` out again, which was made last around `of`.
+    pub unwrap! := (&mut self, e: int, of: int) {
+        self.nodes[e].kind = Nothing
+        self.ups[of] = 0
+        self.own[self.own.len() - 1] = of
+    }
+
+    // All of this tree as one of its own, which `put!` brings back.
+    pub taken! := (&mut self) -> Tree {
+        Tree(
+            self.source.taken!()
+            replace(&mut self.names, names.Names.none())
+            replace(&mut self.strings, [])
+            replace(&mut self.nodes, [])
+            replace(&mut self.links, [])
+            replace(&mut self.attributes, [])
+            replace(&mut self.ups, [])
+            replace(&mut self.own, [])
+        )
+    }
+    pub put! := (&mut self, whole: Tree) {
+        Tree(files, all_names, strings, nodes, links, attributes, ups, alone, _, _, _) := whole
+        self.source.put!(files)
+        self.names = all_names
+        self.strings = strings
+        self.nodes = nodes
+        self.links = links
+        self.attributes = attributes
+        self.ups = ups
+        self.own = alone
+    }
+    // How much is there.
+    pub size := (&self) -> Size {
+        Size(
+            self.names.len()
+            self.strings.len()
+            self.nodes.len()
+            self.links.len()
+            self.attributes.len()
+            self.own.len()
+        )
+    }
+    // The same nodes under other files, whose names and strings begin with those of this one.
+    pub under := (&self, source: source.Source, names: names.Names, strings: List(str)) -> Tree {
+        Tree(
+            source
+            names
+            strings
+            self.nodes.copy()
+            self.links.copy()
+            self.attributes.copy()
+            self.ups.copy()
+            self.own.copy()
+        )
+    }
+    // Everything but the files, of a tree that was read alone. Its links begin with one that is
+    // none, so that an empty span stays as it is.
+    pub part := (self, held: int, items: Span) -> Part {
+        Tree(_, all_names, strings, nodes, all_links, attributes, ups, alone, _, _, _) := self
+        mut links := all_links
+        shift.mark(&mut links, &nodes)
+        Part(all_names, strings, held, nodes, links, attributes, ups, alone, items)
+    }
+    // Puts trees behind this one, and gives the items of each. All of them know the names and
+    // strings that are here.
+    pub join! := (&mut self, parts: &List(Part)) -> List(Span) {
+        known := self.names.len()
+        mut nodes := self.nodes.len() - 1
+        mut links := self.links.len() - 1
+        mut all: List(shift.Shift) = []
+        mut items: List(Span) = []
+        for one in parts {
+            by := shift.Shift(
+                nodes
+                links
+                known
+                self.names.merge!(&one.names, 0)
+                one.held
+                self.strings.len()
+            )
+            if one.strings.len() > one.held {
+                self.strings.extend_slice!(&one.strings, one.held, one.strings.len())
+            }
+            for of in &one.attributes {
+                self.attributes.push!(Attributes(by.node(of.of), by.span(of.values)))
+            }
+            for e in &one.own { self.own.push!(by.node(e)) }
+            items.push!(by.span(one.items))
+            all.push!(by)
+            nodes += one.nodes.len() - 1
+            links += one.links.len() - 1
+        }
+        mut numbers: List(int) = []
+        for i in 0..parts.len() { numbers.push!(i) }
+        parallel.extend(&mut self.nodes, &numbers, (i) { parts[i].nodes.len() - 1 }, (i, k) {
+            all[i].whole(&parts[i].nodes[k + 1])
+        })
+        parallel.extend(&mut self.ups, &numbers, (i) { parts[i].nodes.len() - 1 }, (i, k) {
+            all[i].node(parts[i].ups[k + 1])
+        })
+        parallel.extend(&mut self.links, &numbers, (i) { parts[i].links.len() - 1 }, (i, k) {
+            all[i].link(parts[i].links[k + 1])
+        })
+        items
+    }
+    // How many nodes stand in no other one yet.
+    pub open_nodes := (&self) -> int { self.own.len() }
+    // Moves what the node `by` is and has to the node `e`. `by` and all in it were made since there
+    // were `first` nodes, `open` of them in no other.
+    pub replace_node! := (&mut self, e: int, by: int, first: int, open: int) {
+        self.nodes[e].kind = self.nodes[by].kind
+        self.nodes[by].kind = Nothing
+        self.own.truncate!(open)
+        for i in first..by { if self.ups[i] == by { self.ups[i] = e } }
+    }
+
+    // Says what a node stands in that was read apart from it.
+    pub place! := (&mut self, e: int, inside: int) { self.ups[self.window.place(e)] = inside }
+    pub widen! := (&mut self, more: int) {
+        self.nodes.reserve!(more)
+        self.links.reserve!(more)
+        self.ups.reserve!(more)
+    }
+    // The node stands elsewhere: `by` says where each position is now.
+    pub move! := (&mut self, e: int, by: (int) -> int) {
+        Node(kind, at, span) := self.nodes[e]
+        self.nodes[e] = Node(kind, by(at), Span(by(span.from), by(span.to)))
+    }
+    // What stood in these nodes is there no more.
+    pub clear! := (&mut self, from: int, to: int) {
+        for i in from..to { self.nodes[i].kind = Nothing }
+    }
+
+    pub span! := (&mut self, items: &List(int)) -> Span {
+        from := self.window.links + self.links.len()
+        self.links.extend!(items)
+        Span(from, self.window.links + self.links.len())
+    }
+
+    pub node := (&self, e: int) -> &Node {
+        i := e - self.window.from
+        i >= 0 and e < self.window.to => &self.nodes[i]
+        behind := self.window.place(e)
+        behind >= 0 => &self.nodes[behind]
+        &self.rows().nodes[e]
+    }
+    pub list := (&self, span: Span) -> List(int) {
+        mut out: List(int) = []
+        for i in span.from..span.to { out.push!(self.link(i)) }
+        out
+    }
+    pub link := (&self, i: int) -> int {
+        i >= self.window.links => self.links[i - self.window.links]
+        self.rows().links[i]
+    }
+    pub text := (&self, i: int) -> str {
+        &self.below is Some(below) => below.value().strings[i]
+        self.strings[i]
+    }
+    pub set_kind! := (&mut self, e: int, kind: Kind) {
+        self.nodes[self.window.place(e)].kind = kind
+        if self.below is Some(_) and e < self.window.nodes { self.changed.push!(e) }
+    }
+    pub count := (&self) -> int {
+        &self.below is Some(_) => self.window.number(self.nodes.len())
+        self.nodes.len()
+    }
+    rows := (&self) -> &Rows {
+        &self.below is { Some(below) => below.value(), None => panic("no such node") }
+    }
+    // What others can stand on, which `raise!` brings back.
+    pub lower! := (&mut self) -> Rows {
+        Rows(
+            replace(&mut self.strings, [])
+            replace(&mut self.nodes, [])
+            replace(&mut self.links, [])
+            replace(&mut self.ups, [])
+        )
+    }
+    pub raise! := (&mut self, below: Rows) {
+        Rows(strings, nodes, links, ups) := below
+        self.strings = strings
+        self.nodes = nodes
+        self.links = links
+        self.ups = ups
+    }
+    pub over := (
+        below: &Rc(Rows)
+        source: source.Source
+        names: names.Names
+        from: int
+        to: int
+    ) -> Tree {
+        under := below.value()
+        Tree(
+            source
+            names
+            []
+            under.nodes.slice(from, to)
+            []
+            []
+            under.ups.slice(from, to)
+            []
+            Window(from, to, under.nodes.len(), under.links.len())
+            Some(below.copy())
+        )
+    }
+    pub release! := (&mut self) -> Grown {
+        self.below = None
+        self.names.release!()
+        nodes := replace(&mut self.nodes, [])
+        first := self.window.to - self.window.from
+        Grown(
+            self.window.copy()
+            replace(&mut self.names, names.Names.none())
+            nodes.skip(first)
+            replace(&mut self.links, [])
+            replace(&mut self.ups, []).skip(first)
+            replace(&mut self.own, [])
+            self.changed.map((e) { (e.copy(), nodes[self.window.place(e)].kind) })
+        )
+    }
+    // Takes what a tree over this one changed and what it has behind it. This one has grown since
+    // then, as `by` says.
+    pub adopt! := (&mut self, one: &Grown, by: &shift.Shift) {
+        // The links of a path are names.
+        mut named := List.repeat(False, one.links.len())
+        for (_, kind) in &one.changed { paths(kind, one.window.links, &mut named) }
+        for made in &one.nodes { paths(&made.kind, one.window.links, &mut named) }
+        for (e, kind) in &one.changed { self.nodes[e].kind = by.kind(kind) }
+        for i in 0..one.nodes.len() {
+            self.nodes.push!(by.whole(&one.nodes[i]))
+            self.ups.push!(by.node(one.ups[i]))
+        }
+        for i in 0..one.links.len() {
+            self.links.push!({ named[i] => by.name(one.links[i]), by.node(one.links[i]) })
+        }
+        for e in &one.alone { self.own.push!(by.node(e)) }
+    }
+
+    pub name := (&self, id: int) -> str { self.names.str(id) }
+
+    // What a refusal about a node points at: its name when it gives or asks for one, and else all
+    // of it.
+    pub mark := (&self, e: int) -> Span {
+        node := self.node(e)
+        node.kind is {
+            Field(_, _) | Picked(_, _) => Span(node.at + 1, node.span.to)
+            Named(name, _, _, _) | TypeOf(name, _, _, _) | Interface(name, _, _) | Member(name, _) |
+                Parameter(name, _, _) | TypeParameter(name, _, _) | ValueParameter(name, _, _) |
+                Variable(name, _, _) => self.word(node.span, self.name(name))
+            Adds(path, _, _) => self.word(node.span, self.name(self.link(path.to - 1)))
+            _ => node.span
+        }
+    }
+    // Where a word stands first in a span.
+    pub word := (&self, span: Span, name: str) -> Span {
+        word := { name == sign.negative => sign.Minus.spelled(), name }
+        self.source.reads(self.source.file_at(span.from), (file) { found(file, span, &word) })
+    }
+    // What a call is given, or the name after a dot.
+    pub tail := (&self, e: int) -> Span {
+        node := self.node(e)
+        node.kind is { Call(_, _) => Span(node.at, node.span.to), _ => self.mark(e) }
+    }
+    pub str := (&self, span: Span) -> str { self.source.slice(span.from, span.to) }
+    // The node that a node stands in, or 0.
+    pub around := (&self, e: int) -> int {
+        i := self.window.place(e)
+        i >= 0 => self.ups[i]
+        self.rows().ups[e]
+    }
+    pub bad := (&self, at: Span, code: str, what: str) -> refusal.Refusal {
+        refusal.Refusal(code, refusal.Cause(at, what, []), [])
+    }
+    pub refuse := (&self, r: refusal.Refusal) -> Never { self.source.refuse(r) }
+}
+paths := (kind: &Kind, first: int, named: &mut List(bool)) {
+    path := kind is { NamedType(s, _, _) | Shape(s, _, _) => s, _ => return }
+    for i in path.from..path.to { if i >= first { named[i - first] = True } }
+}
+found := (file: &source.File, span: Span, word: &str) -> Span {
+    mut at := span.from
+    while at + word.len() <= span.to {
+        if word.len() > 0 and file.see(at) != word[0] { at += 1, continue }
+        alone := (at == span.from or not joins(file.see(at - 1)))
+            and (at + word.len() == span.to or not joins(file.see(at + word.len())))
+        if alone and stands(file, at, word) { return Span(at, at + word.len()) }
+        at += 1
+    }
+    span
+}
+stands := (file: &source.File, at: int, word: &str) -> bool {
+    for i in 0..word.len() { if file.see(at + i) != word[i] { return False } }
+    True
+}
+// Whether a character can stand in a name.
+pub joins := (c: u8) -> bool {
+    (c >= 'a' and c <= 'z')
+        or (c >= 'A' and c <= 'Z')
+        or (c >= '0' and c <= '9')
+        or c == '_'
+        or c == '!'
+}
+pub Size := (names: int, strings: int, nodes: int, links: int, attributes: int, alone: int)
+// One file that was read alone, before `join!`.
+// `strings` begin with `held` of the program.
+pub Part := (
+    names: names.Names
+    strings: List(str)
+    held: int
+    nodes: List(Node)
+    links: List(int)
+    attributes: List(Attributes)
+    priv ups: List(int)
+    priv own: List(int)
+    items: Span
+)

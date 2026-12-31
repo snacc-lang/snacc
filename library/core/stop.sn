@@ -1,0 +1,310 @@
+use std.tasks.chain
+use std.tasks.threads
+// Panics and traces.
+@raw.Exit
+pub exit := (code: u8) -> Never {
+    if raw.threaded() { threads.turn() }
+    blocks.leave()
+    // C still has to write what it holds.
+    if raw.linked() { os.finish(code) }
+    while { os.exit_group(code) }
+}
+// Prints the message and a trace, then ends the program with 101.
+pub panic := (message: str) -> Never {
+    if raw.threaded() { threads.turn() }
+    eprint("panic: ")
+    die(message)
+}
+// A result of 64 bits is lost when it does not fit, a narrower one is still there.
+@raw.Overflow
+overflow(T) := () {
+    eprint("panic: integer overflow: result")
+    misfit(@T.name, " [number.result.overflow]")
+}
+@raw.Excess
+excess(From, To) := (n: int, most: int) {
+    eprint("panic: integer overflow: ")
+    value(n, most, From is u64)
+    misfit(@To.name, " [number.result.overflow]")
+}
+@raw.Misfit
+out_of_range(From, To) := (n: int, most: int) {
+    eprint("panic: number out of range: ")
+    value(n, most, From is u64)
+    misfit(@To.name, " [number.convert.range]")
+}
+misfit := (type: str, code: str) -> Never {
+    eprint(" does not fit `")
+    eprint(type)
+    eprint("`")
+    die(code)
+}
+// With `most` at -1 the number is unknown.
+value := (n: int, most: int, unsigned: bool) {
+    if raw.threaded() { threads.turn() }
+    if most == -1 { eprint("value"), return }
+    if n > 0 or not unsigned { eprint_int(n), return }
+    tens := bits.shr(n, 1) / 5
+    eprint_digits(-tens, 1)
+    eprint_digit(n -% tens *% 10)
+}
+@raw.Whole
+inexact := () { die("panic: float does not fit an integer [number.convert.whole]") }
+@raw.Other
+wrong_variant := () { die("panic: wrong variant [variant.field.other]") }
+@raw.Zero
+div_zero := () { die("panic: division by zero [number.divide.zero]") }
+// `len` or `bits` is -1 when unknown.
+@raw.Shift
+shift := (by: int, bits: int) {
+    if bits < 0 { die("panic: shift out of range [number.shift.range]") }
+    out_of_bounds_with(
+        "panic: shift by "
+        by
+        " out of range: "
+        bits
+        " bits [number.shift.range]"
+    )
+}
+@raw.Outside
+out_of_bounds := (at: int, len: int) {
+    if len < 0 { die("panic: index out of bounds [index.item.bounds]") }
+    out_of_bounds_with("panic: index ", at, " out of bounds: length ", len, " [index.item.bounds]")
+}
+bad_slice := (from: int, to: int, len: int) {
+    if from >= 0 and to <= len {
+        out_of_bounds_with("panic: slice start ", from, " is past end ", to, " [index.item.bounds]")
+    }
+    out_of_bounds({ from < 0 => from, to }, len)
+}
+out_of_bounds_with := (first: str, number: int, middle: str, most: int, last: str) -> Never {
+    if raw.threaded() { threads.turn() }
+    eprint(first)
+    eprint_int(number)
+    eprint(middle)
+    eprint_int(most)
+    die(last)
+}
+die := (message: str) -> Never {
+    if raw.threaded() { threads.turn() }
+    eprint(message)
+    trace()
+    exit(101)
+}
+// Ends the program from where there is no block: before there is a stack of our own, or in a
+// callback on a thread that C made. Takes the address of the message for that.
+@raw.NoLevel
+end_bare := (at: int, len: int) {
+    blocks.leave()
+    ewrite(at, len)
+    if raw.linked() { os.finish(101) }
+    while { os.exit_group(101) }
+}
+@raw.Say
+// The message of a panic stays on the terminal that it was before.
+eprint := (text: str) { blocks.leave(), ewrite(raw.word(raw.address(&text)), text.len()) }
+// Also run by the compiler at compile time.
+@raw.Write
+ewrite := (at: int, len: int) { _ = os.write(2, at, len) }
+// In groups of three from five digits on, as in a source.
+eprint_int := (n: int) {
+    if n < 0 { eprint("-") }
+    // The lowest number has none above 0.
+    less := { n < 0 => n, -n }
+    eprint_digits(less, { less > -10_000 => -100, 0 })
+}
+// `n` is not above 0, and `place` how many digits come behind, or far below 0 for no groups.
+eprint_digits := (n: int, place: int) {
+    if n <= -10 { eprint_digits(n / 10, place + 1) }
+    eprint_digit(-(n % 10))
+    if place > 0 and place % 3 == 0 { eprint("_") }
+}
+eprint_digit := (n: int) {
+    digits := "0123456789"
+    ewrite(raw.word(raw.address(&digits)) + n, 1)
+}
+
+// Stack trace; allocates nothing.
+@raw.Trace
+trace := () {
+    _ = walk(walk(0, 0), 0)
+    eprint("\n")
+    if raw.threaded() { others(raw.address(&blocks.program().circle)) }
+}
+// Those that wait for each other stand still, so their calls can be read from here.
+others := (head: int) {
+    for thread in chain.each(head) {
+        frame := blocks.of(thread).frame
+        eprint("while another task waits")
+        _ = walk(walk(0, frame), frame)
+        eprint("\n")
+    }
+}
+
+// Table cursor; format: generate/debug/sites/encoding.sn.
+Cursor := (at: int, end: int) {
+    // The next byte of the compiler's tables; `end` is not checked.
+    pub u8! := (&mut self) -> int {
+        c := raw.byte(self.at)
+        self.at += 1
+        c
+    }
+    // The next number of the tables, 7 bits in a byte, the lowest first; `end` is not checked.
+    pub varint! := (&mut self) -> int {
+        c := self.u8!()
+        c < 128 => c
+        c - 128 + self.varint!() * 128
+    }
+}
+// Entry `number`, 1-based, length-prefixed.
+nth := (from: int, number: int) -> Cursor {
+    mut piece := Cursor(from, from)
+    for _ in 0..number {
+        piece.at = piece.end
+        size := piece.varint!()
+        piece.end = piece.at + size
+    }
+    piece
+}
+section := (number: int) -> Cursor { nth(raw.sites(), number) }
+entry := (part: int, number: int) -> Cursor { nth(section(part).at, number) }
+
+// What was shown of a trace so far: `count` entries of `total`, or of any number for 0. The last
+// one is the place `last`, and came so many `times` in a row.
+Trail := (total: int, count: int = 0, last: int = -1, times: int = 0) {
+    // Whether an entry is among the first ten or the last five.
+    is_shown := (&self) -> bool {
+        self.total > 0 and (self.count <= 10 or self.count > self.total - 5)
+    }
+    end! := (&mut self) {
+        if self.times > 1 and self.is_shown() {
+            eprint(" (")
+            eprint_int(self.times)
+            eprint(" times)")
+        }
+    }
+    visit! := (&mut self, function: int, line: int, column: int) {
+        place := (function *% 0x10_0000 +% line) *% 0x1000 +% column
+        if place == self.last { self.times += 1, return }
+        self.end!()
+        self.last = place
+        self.times = 1
+        self.count += 1
+        site(self.count, self.total, function, line, column)
+    }
+}
+// What a frame adds behind one that returns to `before`: so many entries, and how often the last
+// place comes at its end.
+Seen := (back: int, before: int, entries: int, last: int, times: int)
+// Counts frames; prints them when `total` is set. `from` is 0 for this thread.
+walk := (total: int, from: int) -> int {
+    mut frame := { from == 0 => raw.frame(), from }
+    mut trail := Trail(total)
+    mut before := 0
+    // Cache for recursive frames.
+    mut known: Array(Seen, 64) = Array.repeat(Seen(0, 0, 0, 0, 0))
+    while frame != 0 {
+        back := raw.word(frame + 8)
+        frame = raw.word(frame)
+        one := known[bits.and(back, 63)]
+        same := one.back == back and one.before == before
+        behind := before
+        before = back
+        if same and one.entries == 0 { trail.times += one.times, continue }
+        if same
+                and (
+                    total == 0 or (trail.count > 10 and trail.count + one.entries <= total - 5)
+                ) {
+            trail.count += one.entries
+            trail.last = one.last
+            trail.times = one.times
+            continue
+        }
+        (count, times) := (trail.count, trail.times)
+        // Last block at or before `back`.
+        mut blocks := section(1)
+        mut rows := section(2)
+        mut at := 0
+        while blocks.at < blocks.end {
+            further := blocks.varint!()
+            next := { at == 0 => raw.limit() - further, at + further }
+            next > back => break
+            at = next
+            rows.at += blocks.varint!()
+        }
+        mut function := 0
+        mut line := 0
+        while rows.at < rows.end and at > 0 and at <= back {
+            first := rows.u8!()
+            if first < 240 {
+                mut column := first
+                if first > 208 {
+                    line = line + first - 221
+                    column = rows.varint!()
+                } else if first > 127 {
+                    line += 1
+                    column = first - 127
+                }
+                if at == back {
+                    trail.visit!(function, line, column)
+                    break
+                }
+                at = raw.next_return(at)
+                continue
+            }
+            few := bits.and(first, 7)
+            number := {
+                first == 252 => function + 1
+                first > 252 or few == 0 => rows.varint!()
+                few
+            }
+            if first < 248 {
+                if at == back {
+                    mut inner := entry(3, number)
+                    trail.visit!(inner.varint!(), inner.varint!(), inner.varint!())
+                }
+            } else if first < 252 {
+                for _ in 0..number { if at <= back { at = raw.next_return(at) } }
+            } else if first == 254 {
+                line = number
+            } else {
+                function = number
+                line = 0
+            }
+        }
+        entries := trail.count - count
+        known[bits.and(back, 63)] = Seen(
+            back
+            behind
+            entries
+            trail.last
+            trail.times - { entries == 0 => times, 0 }
+        )
+    }
+    trail.end!()
+    trail.count
+}
+// Prints first ten and last five frames.
+site := (count: int, total: int, function: int, line: int, column: int) {
+    if count > 10 and count <= total - 5 {
+        if count == 11 {
+            eprint("\n  and ")
+            eprint_int(total - 15)
+            eprint(" more")
+        }
+        return
+    }
+    if count > total { return }
+    eprint("\n  ")
+    mut name := entry(5, function)
+    eprint_piece(entry(4, name.varint!()))
+    start := name.varint!()
+    eprint(".sn:")
+    // An editor opens it by these.
+    eprint_digits(-(start + line + 1), -100)
+    eprint(":")
+    eprint_digits(-column, -100)
+    eprint(" in ")
+    eprint_piece(name)
+}
+eprint_piece := (piece: &Cursor) { ewrite(piece.at, piece.end - piece.at) }

@@ -1,0 +1,172 @@
+pub(generate)
+
+use check.check
+use check.types
+use generate.bodies.calls
+use generate.bodies.values
+use generate.generate
+use generate.inline.inline
+use generate.memory.frame
+use syntax.sign
+use syntax.tree
+
+// Whether working something out can show: by what it writes or changes, by a panic, or by a call
+// that is not known. Steps of a chain that cannot may run in any order.
+
+// A function written at a call, the parameter that gets it, and the types it stands under.
+pub Given := (id: int, value: int, names: tree.Span, arguments: tree.Span)
+
+// `fresh` are names that began with 0 or as an empty list. Counting in one of them cannot overflow,
+// and nobody else sees what is pushed to it.
+pub is_loud := (
+    g: &mut generate.Generator
+    e: int
+    given: &List(Given)
+    fresh: &List(int)
+) -> bool {
+    e == 0 => False
+    g.kind(e) is {
+        tree.Number(_) | tree.Huge(_) | tree.Float(_) | tree.Character(_) | tree.Name(_) |
+            tree.Capital(_) | tree.Blank | tree.Break | tree.Continue | tree.Nothing => False
+        tree.Str(parts) => {
+            if parts.len() == 1 { return False }
+            for i in parts.from..parts.to {
+                part := g.link(i)
+                if g.kind(part) is tree.StrPart(_) { continue }
+                if is_loud(g, part, given, fresh) or not is_plain_text(g, part) { return True }
+            }
+            False
+        }
+        tree.Parens(of) | tree.Not(of) | tree.Item(_, of) | tree.Borrow(False, of) |
+            tree.Return(of) | tree.Field(of, _) => is_loud(g, of, given, fresh)
+        tree.Neg(of) => not is_float(g, of) or is_loud(g, of, given, fresh)
+        tree.And(a, b) | tree.Or(a, b) | tree.Arm(a, b) =>
+            is_loud(g, a, given, fresh) or is_loud(g, b, given, fresh)
+        tree.If(a, b, c) => is_loud(g, a, given, fresh)
+            or is_loud(g, b, given, fresh)
+            or is_loud(g, c, given, fresh)
+        tree.Operator(operator, a, b) => {
+            // Of its own type an operator is a function, which can do anything.
+            fine := {
+                operator.compares() => is_scalar(g, a) and is_scalar(g, b)
+                is_float(g, a) => True
+                not is_scalar(g, a) => False
+                operator.wraps() => True
+                (operator == sign.Over or operator == sign.Rest) => is_positive(g, b)
+                False
+            }
+            not fine or is_loud(g, a, given, fresh) or is_loud(g, b, given, fresh)
+        }
+        tree.Tuple(all) | tree.Block(all) | tree.Items(all) => {
+            for i in all.from..all.to {
+                if is_loud(g, g.link(i), given, fresh) { return True }
+            }
+            False
+        }
+        tree.Variable(_, _, value) => is_loud(g, value, given, fresh)
+        tree.Define(left, _, value, otherwise) =>
+            otherwise != 0 or not g.kind(left) is tree.Bind(_) or is_loud(g, value, given, fresh)
+        tree.Change(place, value) => {
+            id := g.c.fact(place) is {
+                check.IsLocal(l) and g.kind(place) is tree.Name(_) => frame.last_of(g, l)
+                _ => return True
+            }
+            // Counting cannot overflow, and what is counted can still show.
+            added := g.kind(value) is {
+                tree.Operator(operator, to, by)
+                    and is_same(g, to, place)
+                    and fresh.has(&id)
+                    and is_wide(g, place)
+                    and operator == sign.Plus
+                    and is_small(g, by) => by
+                _ => value
+            }
+            is_loud(g, added, given, fresh)
+        }
+        tree.Call(of, items) => {
+            if is_own_push(g, e, fresh) {
+                return is_loud(g, g.link(items.from), given, fresh)
+            }
+            for i in items.from..items.to {
+                if is_loud(g, g.link(i), given, fresh) { return True }
+            }
+            g.kind(of) is {
+                tree.Name(_) and g.c.fact(of) is check.IsLocal(l) =>
+                    is_loud_call(g, frame.last_of(g, l), given)
+                tree.Field(base, name) and name == g.c.words.copy =>
+                    not is_plain_text(g, base) or is_loud(g, base, given, fresh)
+                tree.Field(base, name) and name == g.c.words.size and items.len() == 0 =>
+                    values.bare(g, base) != types.str_type or is_loud(g, base, given, fresh)
+                _ => True
+            }
+        }
+        _ => True
+    }
+}
+is_own_push := (g: &mut generate.Generator, e: int, fresh: &List(int)) -> bool {
+    tree.Call(of, items) := g.kind(e) else => False
+    tree.Field(base, _) := g.kind(of) else => False
+    g.c.fact(base) is check.IsLocal(l) => {
+        id := frame.last_of(g, l)
+        if items.len() != 1 or not fresh.has(&id) { return False }
+        to := calls.target(g, e)
+        inline.is_push(g, to.function)
+    }
+    False
+}
+is_loud_call := (g: &mut generate.Generator, id: int, given: &List(Given)) -> bool {
+    for one in given {
+        if one.id != id { continue }
+        tree.Function(_, _, body) := g.kind(one.value) else => return True
+        (names, arguments) := (g.names, g.arguments)
+        g.names = one.names
+        g.arguments = one.arguments
+        out := is_loud(g, body, &[], &[])
+        g.names = names
+        g.arguments = arguments
+        return out
+    }
+    True
+}
+// Whether both are the same name, as the two sides of `n += 1` are.
+pub is_same := (g: &mut generate.Generator, a: int, b: int) -> bool {
+    g.kind(a) is tree.Name(_)
+        and g.c.fact(a) is check.IsLocal(x)
+        and g.c.fact(b) is check.IsLocal(y)
+        and frame.last_of(g, x) == frame.last_of(g, y)
+}
+// Whether no list is long enough to overflow a counter of this type.
+is_wide := (g: &mut generate.Generator, e: int) -> bool {
+    type := values.bare(g, e)
+    type == types.int_type or type == types.u64_type
+}
+is_scalar := (g: &mut generate.Generator, e: int) -> bool {
+    type := values.bare(g, e)
+    g.c.types.is_scalar(type)
+}
+// A number, a flag or a string: copying it and writing it into a string run no code of the program.
+is_plain_text := (g: &mut generate.Generator, e: int) -> bool {
+    is_scalar(g, e) or values.bare(g, e) == types.str_type
+}
+is_float := (g: &mut generate.Generator, e: int) -> bool {
+    type := values.bare(g, e)
+    g.c.types.is_float(type)
+}
+is_positive := (g: &generate.Generator, e: int) -> bool {
+    g.kind(e) is tree.Number(n) and n > 0
+}
+// 0, 1 or a block that gives one of them: a list is too short to count past a number with that.
+is_small := (g: &generate.Generator, e: int) -> bool {
+    g.kind(e) is {
+        tree.Number(n) => n >= 0 and n <= 1
+        tree.Block(all) => {
+            for i in all.from..all.to {
+                line := g.link(i)
+                value := g.kind(line) is { tree.Arm(_, v) => v, _ => line }
+                if not is_small(g, value) { return False }
+            }
+            True
+        }
+        _ => False
+    }
+}

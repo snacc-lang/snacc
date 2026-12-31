@@ -1,0 +1,416 @@
+pub(ir)
+
+use ir.build.insert
+use ir.form
+use ir.lanes
+use std.lists
+use std.numbers
+
+// Bytes that are taken from other places. Where the machine has no instruction for that, places
+// that are known become the cheapest shape that gives them, and others are asked for one by one.
+// Where it has one, a rotation of lanes by whole bytes is that instruction.
+pub shuffles := (f: &mut form.Form) {
+    mut w := Work(f.ops.len(), [], uses(f))
+    for v in 0..w.first {
+        op := f.ops[v]
+        if op.what != form.Lanes { continue }
+        if f.looks == 0 {
+            if lanes.work(op.n) is lanes.Lookup { w.taken!(f, v) }
+        } else if lanes.work(op.n) is lanes.Or and op.c <= f.looks {
+            w.rotated!(f, v)
+        }
+    }
+    if w.before.len() == 0 { return }
+    insert.insert(f, &w.before, w.first)
+    insert.settle(f)
+}
+// The `looks` of a form, by what the machine has.
+pub widest := (has: (int, int) -> bool) -> int {
+    not has(lanes.code(lanes.Lookup, lanes.plain(1)), 16) => 0
+    // What has all of 32 bytes takes from within each half of them.
+    has(lanes.code(lanes.Add, lanes.plain(4)), 32) => 32
+    16
+}
+uses := (f: &form.Form) -> List(int) {
+    mut out := List.repeat(0, f.ops.len())
+    for v in 0..f.ops.len() { for i in 0..f.takes(v) { out[f.taken(v, i)] += 1 } }
+    out
+}
+// The bytes of 16 by their places: 16 stands for a zero.
+Places := Array(int, 16)
+zero := 16
+
+// `before` has for each operation that is added the one that it goes in front of.
+pub(ir) Work := (first: int, before: List(int), uses: List(int)) {
+    add! := (
+        &mut self
+        f: &mut form.Form
+        v: int
+        what: form.What
+        a: int
+        b: int
+        c: int
+        n: int
+    ) -> int {
+        self.before.push!(v)
+        f.add!(what, a, b, c, n)
+    }
+    number! := (&mut self, f: &mut form.Form, v: int, n: int) -> int {
+        self.add!(f, v, form.Number, 0, 0, 0, n)
+    }
+    lanewise! := (
+        &mut self
+        f: &mut form.Form
+        v: int
+        what: lanes.Work
+        size: int
+        a: int
+        b: int
+    ) -> int {
+        self.add!(f, v, form.Lanes, a, b, 16, lanes.code(what, lanes.plain(size)))
+    }
+    // Every lane of `a` up or down by some bytes.
+    shifted! := (
+        &mut self
+        f: &mut form.Form
+        v: int
+        what: lanes.Work
+        size: int
+        a: int
+        bytes: int
+    ) -> int {
+        by := self.number!(f, v, bytes * 8)
+        self.lanewise!(f, v, what, size, a, by)
+    }
+    words! := (&mut self, f: &mut form.Form, v: int, low: int, high: int) -> int {
+        (one, two) := (self.number!(f, v, low), self.number!(f, v, high))
+        self.add!(f, v, form.Join, one, two, 16, 0)
+    }
+    // `(x shl k).or(x shr (width - k))`, where `k` is a number of whole bytes.
+    rotated! := (&mut self, f: &mut form.Form, v: int) {
+        op := f.ops[v]
+        (one, two) := (whole(f, op.a), whole(f, op.b))
+        right_first := f.ops[one].what == form.Lanes and lanes.work(f.ops[one].n) is lanes.Shr
+        (up, down) := { right_first => (f.ops[two], f.ops[one]), (f.ops[one], f.ops[two]) }
+        if up.what != form.Lanes or down.what != form.Lanes { return }
+        if not lanes.work(up.n) is lanes.Shl or not lanes.work(down.n) is lanes.Shr { return }
+        size := lanes.kind(up.n).size
+        if size == 1 or lanes.kind(down.n).size != size or not alike(f, up.a, down.a) { return }
+        Some(left) := f.number(up.b) else => return
+        Some(right) := f.number(down.b) else => return
+        if left + right != size * 8 or left <= 0 or right <= 0 or bits.and(left, 7) != 0 { return }
+        by := left / 8
+        mut places: Places = Array.repeat(0)
+        for i in 0..16 { places[i] = i / size * size + (i % size + size - by) % size }
+        mut mask := self.words!(f, v, packed(&places, 0), packed(&places, 8))
+        if op.c > 16 { mask = self.add!(f, v, form.Join, mask, mask, op.c, 0) }
+        x := whole(f, up.a)
+        // It is looked at once more, so that it stays when the two shifts go.
+        if x < self.first { self.uses[x] += 1 }
+        f.change!(v, form.Lanes, x, mask, op.c, lanes.code(lanes.Lookup, lanes.plain(1)))
+        for half in [op.a, op.b] { self.dropped!(f, half) }
+    }
+    // Takes out what only the operation that was changed looked at.
+    dropped! := (&mut self, f: &mut form.Form, v: int) {
+        self.uses[v] -= 1
+        what := f.ops[v].what
+        if self.uses[v] > 0 or not what is form.Join | form.Low | form.Upper | form.Lanes { return }
+        for i in 0..f.takes(v) {
+            taken := f.taken(v, i)
+            if taken < self.first { self.dropped!(f, taken) }
+        }
+        f.change!(v, form.Nothing, 0, 0, 0, 0)
+    }
+    // A lookup on a machine without one.
+    taken! := (&mut self, f: &mut form.Form, v: int) {
+        op := f.ops[v]
+        known(f, op.b) is {
+            Some((low, high)) => self.shaped!(f, v, whole(f, op.a), &placed(low, high))
+            None => {
+                low := self.add!(f, v, form.Low, op.a, 0, 8, 0)
+                high := self.add!(f, v, form.Upper, op.a, 0, 8, 0)
+                first := self.add!(f, v, form.Low, op.b, 0, 8, 0)
+                second := self.add!(f, v, form.Upper, op.b, 0, 8, 0)
+                (one, two) := self.asked!(f, v, (low, high), (first, second))
+                f.change!(v, form.Join, one, two, 16, 0)
+            }
+        }
+    }
+    // The shapes in the order of what they cost: nothing, one operation, three, and three for each
+    // distance that some byte goes.
+    shaped! := (&mut self, f: &mut form.Form, v: int, x: int, places: &Places) {
+        if same(places, &spread((i) { i })) {
+            f.change!(v, form.Lanes, x, x, 16, lanes.code(lanes.Or, lanes.plain(8)))
+            return
+        }
+        for size in [1, 2, 4, 8] {
+            for what in [lanes.ZipLow, lanes.ZipHigh, lanes.UnzipEven, lanes.UnzipOdd] {
+                // Bytes and pairs of them have no unzip below v2.
+                short := size < 4 and what is lanes.UnzipEven | lanes.UnzipOdd
+                if short or not same(places, &mixed(what, size)) { continue }
+                f.change!(v, form.Lanes, x, x, 16, lanes.code(what, lanes.plain(size)))
+                return
+            }
+        }
+        for size in [2, 4, 8, 16] {
+            if same(places, &turned(size)) {
+                mut out := x
+                for lane in [2, 4, 8] {
+                    if lane <= size { out = self.rolled!(f, v, lane, lane / 2, out) }
+                }
+                if size == 16 { out = self.swapped!(f, v, out) }
+                f.change!(v, form.Lanes, out, out, 16, lanes.code(lanes.Or, lanes.plain(8)))
+                return
+            }
+        }
+        for size in [2, 4, 8] {
+            for by in 1..size {
+                if not same(places, &rolled(size, by)) { continue }
+                out := self.rolled!(f, v, size, by, x)
+                f.change!(v, form.Lanes, out, out, 16, lanes.code(lanes.Or, lanes.plain(8)))
+                return
+            }
+        }
+        self.moved!(f, v, x, places)
+    }
+    // Every lane of `size` bytes turned up by `by` of them.
+    rolled! := (&mut self, f: &mut form.Form, v: int, size: int, by: int, x: int) -> int {
+        up := self.shifted!(f, v, lanes.Shl, size, x, by)
+        down := self.shifted!(f, v, lanes.Shr, size, x, size - by)
+        self.lanewise!(f, v, lanes.Or, 8, up, down)
+    }
+    // The upper 8 bytes first.
+    swapped! := (&mut self, f: &mut form.Form, v: int, x: int) -> int {
+        upper := self.lanewise!(f, v, lanes.ZipHigh, 8, x, x)
+        self.lanewise!(f, v, lanes.ZipLow, 8, upper, x)
+    }
+    // Each half of 8 bytes is shifted as a whole, from its own place or from the other one, and the
+    // bytes that go that far are picked out of it.
+    moved! := (&mut self, f: &mut form.Form, v: int, x: int, places: &Places) {
+        mut other := -1
+        mut out := -1
+        for turned in 0..2 {
+            for far in -7..8 {
+                mut masks: Array(int, 2) = [0, 0]
+                for i in 0..16 {
+                    from := places[i]
+                    if from == zero
+                            or from / 8 != bits.and(i / 8 + turned, 1)
+                            or from % 8 - i % 8 != far {
+                        continue
+                    }
+                    masks[i / 8] = bits.or(masks[i / 8], bits.shl(255, (i % 8) * 8))
+                }
+                if masks[0] == 0 and masks[1] == 0 { continue }
+                if turned == 1 and other < 0 {
+                    other = self.swapped!(f, v, x)
+                }
+                mut one := { turned == 1 => other, x }
+                if far > 0 { one = self.shifted!(f, v, lanes.Shr, 8, one, far) }
+                if far < 0 { one = self.shifted!(f, v, lanes.Shl, 8, one, -far) }
+                mask := self.words!(f, v, masks[0], masks[1])
+                kept := self.lanewise!(f, v, lanes.And, 8, one, mask)
+                out = { out < 0 => kept, self.lanewise!(f, v, lanes.Or, 8, out, kept) }
+            }
+        }
+        if out < 0 { out = self.words!(f, v, 0, 0) }
+        f.change!(v, form.Lanes, out, out, 16, lanes.code(lanes.Or, lanes.plain(8)))
+    }
+    // Places that are only known when it runs: one byte after the other. `x` and `spots` are two
+    // words each, and so is what comes back.
+    pub(ir) asked! := (
+        &mut self
+        f: &mut form.Form
+        v: int
+        x: (int, int)
+        spots: (int, int)
+    ) -> (int, int) {
+        (low, high) := x
+        (first, second) := spots
+        both := self.add!(f, v, form.Differ, low, high, 0, 0)
+        mut halves: Array(int, 2) = [0, 0]
+        for half in 0..2 {
+            at := { half == 0 => first, second }
+            mut out := -1
+            for i in 0..8 {
+                one := self.byte!(f, v, at, i)
+                // The upper word where the bit for 8 is set.
+                three := self.number!(f, v, 3)
+                down := self.add!(f, v, form.ShiftRight, one, three, 0, 0)
+                unit := self.number!(f, v, 1)
+                eight := self.add!(f, v, form.Both, down, unit, 0, 0)
+                none := self.number!(f, v, 0)
+                upper := self.add!(f, v, form.Subtract, none, eight, 0, 0)
+                some := self.add!(f, v, form.Both, both, upper, 0, 0)
+                word := self.add!(f, v, form.Differ, low, some, 0, 0)
+                seven := self.number!(f, v, 7)
+                rest := self.add!(f, v, form.Both, one, seven, 0, 0)
+                by := self.add!(f, v, form.ShiftLeft, rest, three, 0, 0)
+                lowered := self.add!(f, v, form.ShiftRight, word, by, 0, 0)
+                byte := self.add!(f, v, form.Extend, lowered, 0, 0, 1)
+                most := self.number!(f, v, 128)
+                below := self.add!(f, v, form.Less, one, most, 0, 0)
+                asked := self.add!(f, v, form.Subtract, none, below, 0, 0)
+                mut kept := self.add!(f, v, form.Both, byte, asked, 0, 0)
+                if i > 0 {
+                    far := self.number!(f, v, i * 8)
+                    kept = self.add!(f, v, form.ShiftLeft, kept, far, 0, 0)
+                }
+                out = { out < 0 => kept, self.add!(f, v, form.Either, out, kept, 0, 0) }
+            }
+            halves[half] = out
+        }
+        (halves[0], halves[1])
+    }
+    byte! := (&mut self, f: &mut form.Form, v: int, word: int, i: int) -> int {
+        mut down := word
+        if i > 0 {
+            far := self.number!(f, v, i * 8)
+            down = self.add!(f, v, form.ShiftRight, word, far, 0, 0)
+        }
+        self.add!(f, v, form.Extend, down, 0, 0, 1)
+    }
+}
+// The two words of 16 bytes that are known before the program runs.
+known := (f: &form.Form, v: int) -> Option((int, int)) {
+    op := f.ops[v]
+    op.what == form.Join => Some((word(f, op.a)?, word(f, op.b)?))
+    op.what != form.Lanes => None
+    what := lanes.work(op.n)
+    not what is lanes.Min | lanes.AddSat | lanes.Add | lanes.Sub | lanes.ZipLow => None
+    size := lanes.kind(op.n).size
+    not what is lanes.ZipLow and size != 1 => None
+    (a, b) := (known(f, op.a)?, known(f, op.b)?)
+    mut out: Array(int, 2) = [0, 0]
+    for i in 0..16 {
+        one := {
+            what is lanes.ZipLow => {
+                at := i / (size * 2) * size + i % size
+                byte_of({ (i / size) % 2 == 0 => a, b }, at)
+            }
+            what is lanes.Min => numbers.min(byte_of(a, i), byte_of(b, i))
+            what is lanes.AddSat => numbers.min(byte_of(a, i) + byte_of(b, i), 255)
+            what is lanes.Add => bits.and(byte_of(a, i) + byte_of(b, i), 255)
+            bits.and(byte_of(a, i) - byte_of(b, i), 255)
+        }
+        out[i / 8] = bits.or(out[i / 8], bits.shl(one, (i % 8) * 8))
+    }
+    Some((out[0], out[1]))
+}
+// One word, which may be a half of 16 bytes that are known.
+word := (f: &form.Form, v: int) -> Option(int) {
+    op := f.ops[v]
+    op.what is {
+        form.Number => Some(op.n)
+        form.Low => {
+            (low, _) := known(f, op.a)?
+            Some(low)
+        }
+        form.Upper => {
+            (_, high) := known(f, op.a)?
+            Some(high)
+        }
+        _ => None
+    }
+}
+// Whether these are the same bytes: words are put together anew for each that takes them.
+alike := (f: &form.Form, a: int, b: int) -> bool {
+    (one, two) := (whole(f, a), whole(f, b))
+    one == two => True
+    (x, y) := (f.ops[one], f.ops[two])
+    x.what == form.Join and y.what == form.Join and alike(f, x.a, y.a) and alike(f, x.b, y.b)
+}
+// The value that words are the parts of, when they were only put together again.
+whole := (f: &form.Form, v: int) -> int {
+    op := f.ops[v]
+    op.what != form.Join => v
+    (low, high) := (f.ops[whole(f, op.a)], f.ops[whole(f, op.b)])
+    low.what == form.Low and high.what == form.Upper and low.a == high.a => whole(f, low.a)
+    v
+}
+byte_of := (words: (int, int), i: int) -> int {
+    (low, high) := words
+    bits.and(bits.shr({ i < 8 => low, high }, (i % 8) * 8), 255)
+}
+placed := (low: int, high: int) -> Places {
+    mut out: Places = Array.repeat(0)
+    for i in 0..16 {
+        byte := byte_of((low, high), i)
+        out[i] = { byte >= 128 => zero, bits.and(byte, 15) }
+    }
+    out
+}
+spread := (from: (int) -> int) -> Places {
+    mut out: Places = Array.repeat(0)
+    for i in 0..16 { out[i] = from(i) }
+    out
+}
+same := (a: &Places, b: &Places) -> bool {
+    for i in 0..16 { if a[i] != b[i] { return False } }
+    True
+}
+// What a zip or an unzip of a value with itself gives.
+mixed := (what: lanes.Work, size: int) -> Places {
+    count := 16 / size
+    spread((i) {
+        lane := i / size
+        from := what is {
+            lanes.ZipLow => lane / 2
+            lanes.ZipHigh => count / 2 + lane / 2
+            lanes.UnzipEven => (lane * 2) % count
+            _ => (lane * 2 + 1) % count
+        }
+        from * size + i % size
+    })
+}
+// Every lane turned up by some bytes.
+rolled := (size: int, by: int) -> Places {
+    spread((i) { i / size * size + (i % size + size - by) % size })
+}
+// The bytes of every lane in the other order.
+turned := (size: int) -> Places { spread((i) { i / size * size + size - 1 - i % size }) }
+packed := (places: &Places, from: int) -> int {
+    mut out := 0
+    for i in 0..8 { out = bits.or(out, bits.shl(places[from + i], i * 8)) }
+    out
+}
+
+// Sixteen bytes that are given, taken from known places, from others or rotated, on a machine that
+// takes `looks` bytes at once. Gives what the pass left of it.
+sample := (looks: int, known: bool, rotated: bool) -> List(form.What) {
+    op := (what: form.What, a: int, b: int, c: int, n: int) -> form.Op { form.Op(what, a, b, c, n) }
+    code := (what: lanes.Work, size: int) -> int { lanes.code(what, lanes.plain(size)) }
+    lookup := code(lanes.Lookup, 1)
+    last := {
+        rotated => [
+            op(form.Number, 0, 0, 0, 16)
+            op(form.Lanes, 1, 2, 16, code(lanes.Shl, 4))
+            op(form.Lanes, 1, 2, 16, code(lanes.Shr, 4))
+            op(form.Lanes, 3, 4, 16, code(lanes.Or, 4))
+        ]
+        known => [
+            op(form.Number, 0, 0, 0, 0x08090A0B0C0D0E0F)
+            op(form.Number, 0, 0, 0, 0x0001020304050607)
+            op(form.Join, 2, 3, 16, 0)
+            op(form.Lanes, 1, 4, 16, lookup)
+        ]
+        [op(form.Lanes, 1, 1, 16, lookup)]
+    }
+    mut ops := [op(form.Start, 0, 0, 0, 0), op(form.Given, 0, 0, 0, 0)]
+    ops.extend!(&last)
+    ops.push!(op(form.Leave, 0, 0, 0, 0))
+    to := ops.len() - 1
+    mut f := form.Form(ops, [], [form.Block(0, to, [], [], -1)], [0], [], [], 0, 1, [])
+    f.looks = looks
+    shuffles(&mut f)
+    f.ops.map((one) { one.what })
+}
+test "only places that are not known are asked for one by one" {
+    not sample(0, True, False).has(&form.Extend)
+    sample(0, False, False).has(&form.Extend)
+}
+test "a rotation is taken from places only where the machine has that" {
+    sample(16, True, True).len() < sample(0, True, True).len() + 2
+    sample(16, True, True).has(&form.Join)
+    not sample(0, True, True).has(&form.Join)
+}

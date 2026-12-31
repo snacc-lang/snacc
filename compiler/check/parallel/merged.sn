@@ -1,0 +1,203 @@
+pub(check)
+
+use check.bodies.variants
+use check.check
+use check.cover
+use check.cycles
+use check.definitions.extensions
+use check.parallel.renumbered
+use check.parallel.snapshot
+use check.types
+use std.lists
+use std.maps
+use std.parallel
+use syntax.tree
+use syntax.tree.shift
+
+// Puts what shards found behind what was known before them. What needs a table of the whole program
+// gets its number here, in the order of the shards. The rest is written on all cores.
+
+// How much there was before the shards.
+pub Size := (
+    types: int
+    runs: int
+    nodes: int
+    links: int
+    names: int
+    hidden: int
+    values: int
+    locals: int
+    cells: int
+) {
+    pub of := (c: &check.Checker) -> Size {
+        Size(
+            c.types.all.len()
+            c.types.links.len()
+            c.tree.nodes.len()
+            c.tree.links.len()
+            c.tree.names.len()
+            c.tree.names.hidden()
+            c.values.len()
+            c.locals.len()
+            c.cells.len()
+        )
+    }
+}
+// What a shard found out about its nodes.
+pub Rows := (
+    types: types.Rows
+    facts: List(check.Fact)
+    typed: List(int)
+    wanted: List(int)
+    locals: List(check.Local)
+)
+nothing := () -> Rows { Rows(types.Rows([], []), [], [], [], []) }
+// All that is left of the checker of a shard. Of its locals, values and cells it has only those
+// that it made itself, and of the locals before it those that it `lent`.
+pub Shard := (
+    tree: tree.Grown
+    rows: Rows
+    needs: renumbered.Needs
+    lent: List((int, check.Lent))
+    values: List(check.Value)
+    makers: maps.Map((int, int), int)
+    cells: List(cover.Cell)
+    isolated: maps.Set(int)
+    parts: maps.Map(int, variants.Part)
+    found: maps.Map(int, (name: int, whole: int))
+    pending: List(check.Used)
+    growth: cycles.Graph
+    extensions: extensions.Extensions
+) {
+    pub of := (from: check.Checker, size: &Size) -> Shard {
+        mut c := from
+        grown := c.release!()
+        needs := renumbered.Needs.of(&c, size)
+        mut lent: List((int, check.Lent)) = []
+        for i in 0..size.locals {
+            if c.locals[i].lent != check.Unlent { lent.push!((i, c.locals[i].lent)) }
+        }
+        rows := Rows(
+            c.types.lower!()
+            replace(&mut c.facts, [])
+            replace(&mut c.typed, [])
+            replace(&mut c.wanted, [])
+            c.locals.skip(size.locals)
+        )
+        Shard(
+            grown
+            rows
+            needs
+            lent
+            c.values.skip(size.values)
+            replace(&mut c.makers, maps.Map.new())
+            c.cells.skip(size.cells)
+            replace(&mut c.isolated, maps.Set.new())
+            replace(&mut c.parts, maps.Map.new())
+            replace(&mut c.found, maps.Map.new())
+            replace(&mut c.pending, [])
+            replace(&mut c.growth, cycles.Graph.new())
+            replace(&mut c.extensions, extensions.Extensions())
+        )
+    }
+}
+
+// `before` is what was known of the nodes. Each list of that and of the shards goes as soon as it
+// is in the one of the program.
+pub all := (c: &mut check.Checker, shards: List(Shard), before: snapshot.Known, size: &Size) {
+    mut known := before
+    mut moves: List(renumbered.Moves) = []
+    mut found: List(Rows) = []
+    mut pieces: List(Piece) = []
+    // The nodes that a shard made stand behind all others.
+    mut behind: List(Piece) = []
+    mut locals := 0
+    mut from := 0
+    mut left := shards
+    for shard in &mut left {
+        made := numbered(c, shard, size, locals)
+        moves.push!(made)
+        rows := replace(&mut shard.rows, nothing())
+        locals += rows.locals.len()
+        window := shard.tree.window.copy()
+        pieces.push!(Piece(-1, from, window.from, 0))
+        pieces.push!(Piece(found.len(), window.from, window.to, 0))
+        behind.push!(
+            Piece(found.len(), window.to - window.from, rows.facts.len(), window.to - window.from)
+        )
+        from = window.to
+        found.push!(rows)
+    }
+    pieces.push!(Piece(-1, from, size.nodes, 0))
+    pieces.extend!(&behind)
+    parallel.extend(&mut c.facts, &pieces, (p) { p.to - p.from }, (p, k) {
+        p.shard < 0 => known.facts[p.from + k]
+        moves[p.shard].fact(&found[p.shard].types, &found[p.shard].facts[p.first + k])
+    })
+    known.facts = []
+    for one in &mut found { one.facts = [] }
+    parallel.extend(&mut c.typed, &pieces, (p) { p.to - p.from }, (p, k) {
+        p.shard < 0 => known.typed[p.from + k]
+        moves[p.shard].type(&found[p.shard].types, found[p.shard].typed[p.first + k])
+    })
+    known.typed = []
+    for one in &mut found { one.typed = [] }
+    parallel.extend(&mut c.wanted, &pieces, (p) { p.to - p.from }, (p, k) {
+        p.shard < 0 => known.wanted[p.from + k]
+        moves[p.shard].type(&found[p.shard].types, found[p.shard].wanted[p.first + k])
+    })
+    known.wanted = []
+    for one in &mut found { one.wanted = [] }
+    mut numbers: List(int) = []
+    for i in 0..found.len() { numbers.push!(i) }
+    parallel.extend(&mut c.locals, &numbers, (i) { found[i].locals.len() }, (i, k) {
+        moves[i].moved(&found[i].types, &found[i].locals[k])
+    })
+}
+// Nodes `from..to`, whose rows start at `first` in the shard.
+Piece := (shard: int, from: int, to: int, first: int)
+
+// Everything but the rows and the locals.
+numbered := (c: &mut check.Checker, one: &Shard, size: &Size, locals: int) -> renumbered.Moves {
+    from := &one.rows.types
+    names := c.tree.names.merge!(&one.tree.names, 0)
+    down := c.tree.names.adopt!(&one.tree.names, size.hidden)
+    by := shift.Shift(
+        c.tree.nodes.len() - size.nodes
+        c.tree.links.len() - size.links
+        size.names
+        names
+        0
+        0
+        size.nodes
+        size.links
+        size.hidden
+        down
+    )
+    c.tree.adopt!(&one.tree, &by)
+    mut moves := renumbered.Moves.new(c, one, from, size, by, locals)
+    moves.number!(c, from, &one.needs)
+    moves.values!(c, one, from)
+    for (i, lent) in &one.lent { c.locals[i].lent = lent }
+    moves.add_cells(c, one, from)
+    for id in one.isolated.items() { _ = c.isolated.push!(moves.local(id)) }
+    for (name, part) in one.parts.pairs() {
+        made := part is {
+            variants.Variant(t) => variants.Variant(moves.type!(c, from, t))
+            variants.Field(t, type) =>
+                variants.Field(moves.type!(c, from, t), moves.type!(c, from, type))
+            other => other
+        }
+        c.parts.set!(moves.name(name), made)
+    }
+    for (name, there) in one.found.pairs() {
+        c.found.set!(
+            moves.name(name)
+            (name = moves.name(there.name), whole = moves.type!(c, from, there.whole))
+        )
+    }
+    extensions.join(c, &one.extensions)
+    moves.pending!(c, one, from)
+    moves.growth!(c, one, from)
+    moves
+}

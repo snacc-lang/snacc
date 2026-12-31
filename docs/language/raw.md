@@ -95,7 +95,7 @@ wait_right := (at: int) { while raw.fetch_add(at, 0) == 0 { } }
 It does not assume that a `&mut` is the only way to a place: two that lead there give what was written, in order. Whoever has the borrows may assume it, though, so `raw.point` must not make a second one that others see.
 
 ## --guard
-`snacc run --guard`, `build --guard` and `test --guard` make a program that checks each use of an address by `raw` before it happens: in your program, its packages, `core` and `std`. A wrong one is a [panic](../../compiler/codes/panic.md) that says which piece of memory it is about, where that was allocated, and where it was freed:
+`snacc run --guard`, `build --guard` and `test --guard` make a program that checks each use of an address by `raw` before it happens: in your program, its packages, `core` and `std`. A wrong one is a [panic](../../compiler/check/codes/panic.md) that says which piece of memory it is about, where that was allocated, and where it was freed:
 
 ```sh
 $ snacc run --guard .

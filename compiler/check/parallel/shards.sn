@@ -1,0 +1,105 @@
+pub(check)
+
+use check.bodies.bodies
+use check.bodies.places
+use check.check
+use check.parallel.merged
+use check.parallel.snapshot
+use std.parallel
+use std.sort
+use syntax.names
+use syntax.source
+use syntax.tree
+
+// Bodies are checked on all cores, a shard of them on each. A body reads what the heads of all
+// definitions say, and writes only about its own nodes and what it makes itself. So a shard stands
+// on what was known before, and what it found is moved behind that, in the order of the shards.
+
+// How many nodes a shard has at least. It is not a matter of the cores, since the numbers of the
+// types come from it.
+least := 16 * 1024
+
+// Gives whether it did. A mistake ends it, and the program is read again on one core: that says
+// which one is first.
+pub check_all := (c: &mut check.Checker) -> bool {
+    c.tree.source.speculation != source.Possible
+        or c.tree.source.asks is Some(_)
+        or c.tree.source.rest.from > 0
+        or c.tree.source.rest.leaves.len() > 0 => False
+    shards := split(c)
+    shards.len() < 2 => False
+    c.tree.source.speculation = source.Active
+    heads(c)
+    size := merged.Size.of(c)
+    mut words := Rc(replace(&mut c.tree.names, names.Names.none()))
+    mut rows := Rc(c.tree.lower!())
+    mut known := Rc(snapshot.Known(
+        replace(&mut c.facts, [])
+        replace(&mut c.typed, [])
+        replace(&mut c.wanted, [])
+    ))
+    all := checked(c, &shards, &size, &words, &rows, &known)
+    // The shards let go of them.
+    (Some(own_names), Some(own_rows), Some(own_known)) := (
+        words.swap!(names.Names.none())
+        rows.swap!(tree.Rows([], [], [], []))
+        known.swap!(snapshot.Known([], [], []))
+    ) else => panic(
+        "a shard keeps what it stands on"
+    )
+    c.tree.names = own_names
+    c.tree.raise!(own_rows)
+    merged.all(c, all, own_known, &size)
+    c.spelled = []
+    c.tree.source.speculation = source.Possible
+    True
+}
+checked := (
+    c: &check.Checker
+    shards: &List(tree.Span)
+    size: &merged.Size
+    words: &Rc(names.Names)
+    rows: &Rc(tree.Rows)
+    known: &Rc(snapshot.Known)
+) -> List(merged.Shard) {
+    below := snapshot.Snapshot.of(c)
+    parallel.map_or(
+        shards
+        (one, stop) {
+            mut out := below.checker(below.own(), stop, words, rows, known, one)
+            below.fill(&mut out)
+            bodies.turns(&mut out)
+            merged.Shard.of(out, size)
+        }
+        () { c.tree.source.restart() }
+    )
+}
+// The types of all values, which bodies ask for. A constant has its body checked for that.
+heads := (c: &mut check.Checker) {
+    for v in 0..c.values.len() {
+        if c.repeats.has(v) { continue }
+        _ = bodies.value_type(c, v)
+        if not c.kind(c.values[v].body) is tree.Function(_, _, _) { places.enter(c, v) }
+    }
+}
+// Runs of nodes that hold whole definitions, without those that wait.
+split := (c: &check.Checker) -> List(tree.Span) {
+    mut ends: List((int, bool)) = []
+    for v in 0..c.entered.values {
+        ends.push!((c.values[v].node, bodies.waits(c, c.values[v].file)))
+    }
+    for one in &c.types.declarations { ends.push!((one.node, bodies.waits(c, one.file))) }
+    for one in &c.additions { ends.push!((one.node, bodies.waits(c, one.where.file))) }
+    for one in &c.tests { ends.push!((one.node, bodies.waits(c, one.file))) }
+    mut out: List(tree.Span) = []
+    mut from := c.entered.own
+    mut to := from
+    for (end, waits) in ends.sorted_on((end) { (at, _) := end, at }) {
+        if end < from { continue }
+        if not waits { to = end + 1 }
+        if to > from and (waits or to - from >= least) { out.push!(tree.Span(from, to)) }
+        if waits or to - from >= least { from = end + 1, to = from }
+    }
+    if to > from { out.push!(tree.Span(from, to)) }
+    out
+}

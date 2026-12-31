@@ -1,0 +1,367 @@
+use compile
+use packages.gather
+use packages.settings
+use packages.store
+use std.io
+use std.lists
+use std.maps
+use std.numbers
+use std.paths
+use std.strings
+use syntax.lexer
+use syntax.sign
+use syntax.source
+use syntax.tree
+
+// Only the program lists packages; a package names which of them its files see.
+
+// `dir` is where it stands, seen from the program, and `uses` has the names that its own files
+// know. The program is the first, without a name, and only it has settings in `build`.
+pub Package := (
+    name: str
+    dir: str
+    raw: bool
+    uses: List(str)
+    build: List(settings.Given) = []
+    checks: List(settings.Given) = []
+)
+pub file := "package"
+// One line of `uses`, where its package comes from, and where the line stands. `dir` is where the
+// package is, as in `Package`.
+pub(packages) Line := (name: str, dir: str, from: From, raw: bool, at: tree.Span)
+pub(packages) From := Here | There(url: str, at: str, hash: str, dir: str)
+// What `package.sn` says, and its `uses`.
+pub(packages) Listed := (tree: tree.Tree, uses: List(Line))
+
+// Reads all of them. `read` gives the text of the `package.sn` of a directory seen from the
+// program, or None.
+pub all := (
+    files: &source.Source
+    dir: &str
+    kept: &Option(str)
+    read: (&str) -> Result(Option(str), io.Error)
+    look: (&str) -> store.State
+) -> Result(List(Package), io.Error) {
+    Some(text) := read("")? else => return Ok([Package("", "", False, [])])
+    Listed(top, mine) := listed(files, dir, kept, text)
+    known := names(&mine)
+    mut found := [
+        Package(
+            ""
+            ""
+            False
+            known.copy()
+            given(&top, settings.names.build, &settings.build)
+            given(&top, settings.names.checks, &settings.checks)
+        )
+    ]
+    for i in 0..mine.len() {
+        one := &mine[i]
+        for j in 0..i {
+            if mine[j].name == one.name or mine[j].dir == one.dir {
+                top.refuse(
+                    top.bad(
+                        one.at
+                        "package.list.twice"
+                        "duplicate package `{ mine[j].name == one.name => one.name, one.dir }`"
+                    ).because(
+                        mine[j].at
+                        "first here"
+                    )
+                )
+            }
+        }
+        if one.from is There(_, _, hash, _) { whole(&top, one, &hash, look(&hash)) }
+        Some(own) := read(&one.dir)? else => nowhere(&top, one)
+        Listed(_, theirs) := listed(files, gather.below(dir, &one.dir), kept, own)
+        for need in &theirs { if not known.has(&need.name) { missing(&top, &mine, one, need) } }
+        found.push!(Package(one.name.copy(), one.dir.copy(), one.raw, names(&theirs)))
+    }
+    for one in &mine {
+        if circle(&found, &one.name) is Some(way) {
+            top.refuse(
+                top.bad(one.at, "package.list.circle", "package cycle: {way.join(" uses ")}")
+            )
+        }
+    }
+    Ok(found)
+}
+// Whoever can write to the store could change what was looked at and written down.
+whole := (top: &tree.Tree, one: &Line, hash: &str, state: store.State) {
+    state is {
+        store.Whole => return
+        store.Absent => top.refuse(top.bad(
+            one.at
+            "package.store.absent"
+            "package `{one.name}` ({hash.slice(0, 12)}) is not fetched: run `snacc package fetch`"
+        ))
+        store.Changed => top.refuse(top.bad(
+            one.at
+            "package.store.changed"
+            "the files of `{one.name}` are not those of its hash: run `snacc package fetch`"
+        ))
+    }
+}
+nowhere := (top: &tree.Tree, one: &Line) -> Never {
+    top.refuse(top.bad(
+        one.at
+        "package.dir.unknown"
+        "`{one.name}` is not a package: `{paths.join(one.dir, "{file}.sn")}` not found"
+    ))
+}
+names := (all: &List(Line)) -> List(str) { all.map((one) { one.name.copy() }) }
+// The line that is missing can be written, since whoever needs the package says where it stands.
+missing := (top: &tree.Tree, mine: &List(Line), by: &Line, need: &Line) -> Never {
+    r := top.bad(
+        by.at
+        "package.list.missing"
+        "`{by.name}` uses `{need.name}`, which the program does not list"
+    )
+    last := mine[mine.len() - 1].at
+    Some(line) := meant(by, need) else => top.refuse(r)
+    top.refuse(r.try("add it", tree.Span(last.to, last.to), "{gap(top, last)}{written(&line)}"))
+}
+// What stands between a line and one more: a line of its own, when the last one has that.
+pub(packages) gap := (top: &tree.Tree, last: tree.Span) -> str {
+    before := top.source.slice(top.source.spot(last.from).start, last.from)
+    { before.trim() == "" => "\n{before}", ", " }
+}
+// Rebases a dependency of a dependency. Never carries `raw`. None if it is inside the package only.
+pub(packages) meant := (by: &Line, need: &Line) -> Option(Line) {
+    need.from is There(_, _, _, _) =>
+        Some(Line(need.name, need.dir, need.from.copy(), False, need.at))
+    by.from is {
+        Here => Some(
+            Line(need.name, paths.normalize(paths.join(by.dir, need.dir)), Here, False, need.at)
+        )
+        There(url, at, hash, dir) => {
+            inside := paths.normalize(paths.join(dir, need.dir))
+            paths.escapes(inside) => None
+            Some(Line(need.name, "", There(url, at, hash, inside), False, need.at))
+        }
+    }
+}
+// Escapes: package text is untrusted.
+quoted := (text: &str) -> str {
+    shown := "{[text]}"
+    shown.slice(1, shown.len() - 1)
+}
+pub(packages) written := (one: &Line) -> str {
+    raw := { one.raw => ", raw = True", "" }
+    one.from is {
+        Here => "package.Dir({quoted(one.name)}, {quoted(one.dir)}{raw})"
+        There(url, at, hash, dir) => {
+            inside := { dir == "" or dir == "." => "", ", dir = {quoted(dir)}" }
+            "package.Git({quoted(one.name)}, {quoted(url)}, rev = {quoted(at)}, hash = {quoted(hash)}{inside}{raw})"
+        }
+    }
+}
+// The names on the way from a package back to itself.
+circle := (all: &List(Package), start: &str) -> Option(List(str)) {
+    mut ways := [[start.copy()]]
+    mut seen: maps.Set(str) = maps.Set.new()
+    while ways.pop!() is Some(way) {
+        for one in all {
+            if one.name != way[way.len() - 1] { continue }
+            for next in &one.uses {
+                longer := way.copy().pushed(next.copy())
+                if next == start { return Some(longer) }
+                if not seen.has(next) { _ = seen.push!(next.copy()), ways.push!(longer) }
+            }
+        }
+    }
+    None
+}
+
+// The file alone. What is wrong with its grammar ends everything, since nothing is known without
+// it.
+pub(packages) listed := (
+    files: &source.Source
+    dir: &str
+    kept: &Option(str)
+    text: str
+) -> Listed {
+    program := read(files, dir, text)
+    lines := entries(&program, kept)
+    Listed(program, lines)
+}
+read := (files: &source.Source, dir: &str, text: str) -> tree.Tree {
+    mut alone := source.Source(files.out, [], [], files.look.copy())
+    alone.add!(file, text, source.Program, dir)
+    mut lexed := lexer.Lexer.new(alone)
+    first := lexed.file!(0)
+    // What other files hold says nothing about packages.
+    for i in first..lexed.tokens.len() {
+        if lexed.tokens[i].kind == sign.StrPart and i > 1 and lexed.tokens[i - 2].kind == sign.Use {
+            lexed.source.held.push!(source.Held(
+                gather.meant(&lexed.source, 0, lexed.strings[lexed.tokens[i].value])
+                ""
+            ))
+        }
+    }
+    (program, _) := compile.parsed(lexed, [first])
+    program
+}
+entries := (t: &tree.Tree, kept: &Option(str)) -> List(Line) {
+    mut out: List(Line) = []
+    for node in &t.nodes {
+        tree.Named(name, _, _, value) := node.kind else => continue
+        if t.name(name) != settings.names.uses { continue }
+        tree.Items(all) := t.nodes[value].kind else => plain(t, value, "`uses` must be a list")
+        for i in all.from..all.to { out.push!(line(t, kept, t.links[i])) }
+    }
+    out
+}
+// What the text of a `package.sn` says of one kind: `format := package.Format(..)`.
+pub kept := (
+    files: &source.Source
+    dir: &str
+    text: str
+    name: &str
+    known: &settings.Known
+) -> List(settings.Given) {
+    given(&read(files, dir, text), name.copy(), known)
+}
+// The settings that `name` has, each with a number that is written out.
+given := (t: &tree.Tree, name: str, known: &settings.Known) -> List(settings.Given) {
+    mut out: List(settings.Given) = []
+    for node in &t.nodes {
+        if node.kind is tree.Named(it, _, _, value) and t.name(it) == name {
+            record(t, known, value, "", &mut out)
+        }
+    }
+    out
+}
+// `package.Build(..)` or `package.Format(..)`, or a record in it that holds settings of its own.
+record := (
+    t: &tree.Tree
+    known: &settings.Known
+    e: int
+    path: str
+    out: &mut List(settings.Given)
+) {
+    Some(type) := known.record(&path) else => plain(t, e, "`{path}` is no group of settings")
+    so := "expected `package.{type}(..)`"
+    tree.Call(of, items) := t.nodes[e].kind else => plain(t, e, so)
+    tree.Field(_, kind) := t.nodes[of].kind else => plain(t, of, so)
+    if t.name(kind) != type { plain(t, of, so) }
+    for i in items.from..items.to {
+        tree.Item(called, value) := t.nodes[t.links[i]].kind else => continue
+        if called < 0 {
+            plain(t, value, "a setting is written with its name: `stack = 64 * 1024 * 1024`")
+        }
+        name := { path == "" => t.name(called), "{path}.{t.name(called)}" }
+        if t.nodes[value].kind is tree.Call(_, _) or known.record(&name) is Some(_) {
+            record(t, known, value, name, out)
+            continue
+        }
+        one := settings.Given(
+            name
+            {
+                t.nodes[value].kind is tree.Field(_, word) and known.value(&name, "") != None =>
+                    known.value(&name, &t.name(word).lower()).or(0)
+                number(t, value)
+            }
+        )
+        if known.wrong(&one) is Some(why) {
+            t.refuse(t.bad(t.nodes[t.links[i]].span, "package.setting.invalid", why))
+        }
+        out.push!(one)
+    }
+}
+number := (t: &tree.Tree, e: int) -> int {
+    t.nodes[e].kind is {
+        tree.Number(n) => n
+        tree.Parens(of) => number(t, of)
+        tree.Operator(sign.Times, a, b) => numbers.mul(number(t, a), number(t, b)) is {
+            Some(n) => n
+            None => plain(t, e, "the number is too large")
+        }
+        _ => plain(t, e, "expected an integer, or a product of integers")
+    }
+}
+line := (t: &tree.Tree, kept: &Option(str), e: int) -> Line {
+    so := "expected `package.Dir(\"name\", \"path\")` or `package.Git(..)`"
+    tree.Call(of, items) := t.nodes[e].kind else => plain(t, e, so)
+    tree.Field(_, kind) := t.nodes[of].kind else => plain(t, of, so)
+    order := t.name(kind) is {
+        "Dir" => ["name", "path", "raw"]
+        "Git" => ["name", "url", "rev", "hash", "dir", "raw"]
+        _ => plain(t, of, "expected `Dir` or `Git`")
+    }
+    mut said: maps.Map(str, str) = maps.Map.new()
+    mut raw := False
+    for i in 0..items.len() {
+        tree.Item(called, value) := t.nodes[t.links[items.from + i]].kind else => continue
+        field := { called >= 0 => t.name(called), order.get(i).or("") }
+        if field == "raw" { raw = truth(t, value) } else { said.set!(field, text(t, value)) }
+    }
+    for one in &order {
+        if not one is "raw" | "dir" and said.get(one).or("") == "" {
+            plain(t, e, "`{t.name(kind)}` needs `{one}`")
+        }
+    }
+    name := said.get("name").or("")
+    if unfit(&name) is Some(why) { plain(t, e, why) }
+    at := t.nodes[e].span
+    if said.get("path") is Some(path) {
+        if paths.is_absolute(&path) { plain(t, e, "package path must be relative") }
+        return Line(name, paths.normalize(path), Here, raw, at)
+    }
+    (hash, inside) := (said.get("hash").or(""), paths.normalize(said.get("dir").or("")))
+    // It becomes the name of a directory.
+    if not is_hex(&hash, 64) { plain(t, e, "invalid hash: expected 64 hex digits") }
+    // A branch or a tag can mean something else tomorrow.
+    commit := said.get("rev").or("")
+    if not is_hex(&commit, 40) and not is_hex(&commit, 64) {
+        plain(t, e, "invalid revision: expected the 40 or 64 hex digits of a commit")
+    }
+    Some(top) := kept else => plain(t, e, "no package cache: `{store.variable()}` is not set")
+    if paths.escapes(&inside) { plain(t, e, "`dir` leaves the package") }
+    Line(
+        name
+        paths.normalize(paths.join(paths.join(top, hash), inside))
+        There(said.get("url").or(""), commit, hash, inside)
+        raw
+        at
+    )
+}
+// Why nothing can be used by this name.
+pub(packages) unfit := (name: &str) -> Option(str) {
+    is_plain := name.bytes().all((c) {
+        (c >= 'a' and c <= 'z') or (c >= '0' and c <= '9') or c == '_'
+    })
+    source.brought.has(name) => Some("`{name}` is reserved for the library")
+    is_plain and name != "" and name[0] >= 'a' and name[0] <= 'z' => None
+    Some("package name must be `snake_case`")
+}
+is_hex := (text: &str, len: int) -> bool {
+    text.len() == len and text.bytes().all((c) {
+        (c >= '0' and c <= '9') or (c >= 'a' and c <= 'f')
+    })
+}
+text := (t: &tree.Tree, e: int) -> str {
+    tree.Str(parts) := t.nodes[e].kind else => plain(t, e, "expected a string literal")
+    tree.StrPart(i) := t.nodes[t.links[parts.from]].kind else =>
+        plain(t, e, "expected a string literal")
+    if parts.len() != 1 { plain(t, e, "expected a string literal") }
+    if not t.strings[i].is_utf8() { plain(t, e, "invalid UTF-8") }
+    t.strings[i].copy()
+}
+truth := (t: &tree.Tree, e: int) -> bool {
+    tree.Capital(name) := t.nodes[e].kind else => plain(t, e, "`raw` must be `True` or `False`")
+    t.name(name) is {
+        "True" => True
+        "False" => False
+        _ => plain(t, e, "`raw` must be `True` or `False`")
+    }
+}
+plain := (t: &tree.Tree, e: int, what: str) -> Never {
+    t.refuse(t.bad(t.nodes[e].span, "package.file.constant", what))
+}
+
+test "what a stranger writes stays in its string" {
+    from := There("https://a\", raw = True), package.Git(\"b\\", "1\n", "0", "\{x\}")
+    line := written(&Line("a", "", from, False, tree.Span(0, 0)))
+    line == "package.Git(\"a\", \"https://a\\\", raw = True), package.Git(\\\"b\\\\\", rev = \"1\\n\", hash = \"0\", dir = \"\\\{x\\\}\")"
+}

@@ -1,0 +1,287 @@
+use check.check
+use check.definitions.attributes
+use check.required
+use check.types
+use lint.look
+use std.lists
+use syntax.refusal
+use syntax.tree
+
+// What costs more than it has to.
+
+pub all := (l: &mut look.Look, e: int) {
+    l.kind(e) is {
+        tree.Call(_, _) => {
+            Some((of, name, items)) := l.method(e) else => return
+            if name == "copy" and items.len() == 0 { copied(l, e, of) }
+            chained(l, e, of, &name, &items)
+            if l.loop(e) > 0 { again(l, e, of, &name, &items) }
+        }
+        tree.Change(place, value) => joined(l, e, place, value)
+        tree.If(cond, body, _) => asked(l, cond, body)
+        tree.Arm(cond, value) => asked(l, cond, value)
+        tree.Block(_) and l.kind(l.around(e)) is tree.Str(_) => shown(l, e)
+        _ => ()
+    }
+}
+// What the source says between the end of the receiver and the end of a call.
+behind := (l: &look.Look, e: int, of: int) -> tree.Span { tree.Span(l.span(of).to, l.span(e).to) }
+
+without := (l: &look.Look, e: int, of: int, r: refusal.Refusal) -> refusal.Refusal {
+    r.try("use the value itself", behind(l, e, of), "")
+}
+copied := (l: &mut look.Look, e: int, of: int) {
+    // Behind a reference a copy is how to get a value of its own.
+    if l.is_reference(of) {
+        if taken(l, e, of) is Some(whole) {
+            l.say!(l.bad(
+                e
+                "cost.copy"
+                "`{whole}` is not used after this: `\{ {whole} \} is` takes it apart, and `{l.text(of)}` needs no copy"
+            ))
+        }
+        return
+    }
+    from := l.inner(of)
+    if l.kinds.is_scalar(l.type(of))
+            and l.kind(from) is tree.Name(_) | tree.Number(_) | tree.Call(_, _) {
+        l.say!(without(
+            l
+            e
+            of
+            l.bad(e, "cost.copy", "a `{l.called(of)}` is copied wherever it is used")
+        ))
+        return
+    }
+    if l.kind(from) is tree.Call(_, _) | tree.Str(_) | tree.Items(_) {
+        l.say!(without(l, e, of, l.bad(e, "cost.copy", "nobody else has this value")))
+        return
+    }
+    up := l.around(e)
+    is_read := l.kind(up) is {
+        tree.Field(_, _) => reads(l, l.around(up), up)
+        // `&x.copy()` may be there since `x` changes in the same call.
+        tree.Borrow(False, _) => not changes(l, l.around(l.around(up)))
+        _ => False
+    }
+    if is_read {
+        l.say!(without(l, e, of, l.bad(e, "cost.copy", "this copy is only read")))
+        return
+    }
+    if is_last(l, e, from) {
+        l.say!(
+            without(l, e, of, l.bad(e, "cost.last", "`{l.text(from)}` is not used after this copy"))
+        )
+    }
+}
+// The name of the value that a pattern lends this part of, when nobody looks at it afterwards: a
+// copy of an `Rc` then shares with a value that is as good as gone, and of a list or a map it
+// costs.
+taken := (l: &look.Look, e: int, of: int) -> Option(str) {
+    Some(part) := l.local(of) else => return None
+    l.kinds.is_scalar(l.type(of)) or l.loop(e) != l.loop(l.c.locals[part].at) => None
+    mut at := l.c.locals[part].at
+    mut value := 0
+    while value == 0 {
+        at = l.around(at)
+        if at <= 0 { return None }
+        l.kind(at) is {
+            tree.Match(of_match, _) => value = of_match
+            tree.Fits(of_fits, _) => value = of_fits
+            tree.Function(_, _, _) => return None
+            _ => ()
+        }
+    }
+    // `\{ x \}` cannot stand in the head of an `if` or `while`, where `\{` opens the body.
+    mut up := value
+    while up > 0 and not l.kind(up) is tree.Function(_, _, _) {
+        l.kind(l.around(up)) is {
+            tree.If(cond, _, _) | tree.Loop(cond, _) and holds(l, cond, value) => return None
+            _ => ()
+        }
+        up = l.around(up)
+    }
+    Some(whole) := l.local(value) else => return None
+    one := &l.c.locals[whole]
+    l.is_reference(value) or l.kinds.is_reference(one.type) => None
+    function := l.function(e)
+    l.function(one.at) != function or l.loop(value) != l.loop(one.at) => None
+    tree.Function(_, _, body) := l.kind(function) else => return None
+    after := l.inside(body).any((i) {
+        (l.local(i.copy()) == Some(whole) and l.span(i.copy()).from > l.span(value).from)
+            or (l.local(i.copy()) == Some(part) and l.span(i.copy()).from > l.span(of).from)
+    })
+    { after => None, Some(l.text(value)) }
+}
+holds := (l: &look.Look, outer: int, e: int) -> bool {
+    l.span(outer).from <= l.span(e).from and l.span(e).to <= l.span(outer).to
+}
+// Whether a call of the method `of` leaves its receiver as it is, and gives nothing that points
+// into it.
+reads := (l: &look.Look, call: int, of: int) -> bool {
+    tree.Call(what, _) := l.kind(call) else => False
+    what != of or changes(l, call) => False
+    check.IsOwn(m, _) := l.c.facts[of] else => l.is_length(call)
+    l.c.types.members[m].how == tree.Reads
+        and not l.is_reference(call)
+        and l.kinds.is_scalar(l.type(call))
+}
+changes := (l: &look.Look, call: int) -> bool {
+    tree.Call(of, items) := l.kind(call) else => True
+    changed := (e: int) -> bool {
+        l.kind(e) is tree.Borrow(True, _)
+            or (l.c.typed_at(e) >= 0 and l.kinds.see(l.c.typed_at(e)) is types.Reference(True, _))
+    }
+    l.kind(of) is tree.Field(from, name)
+        and (check.ends_in_mark(l.c.written(name)) or changed(from)) => True
+    l.arguments(items).any((e) { changed(e) })
+}
+// Whether nothing says this name behind the copy, so that its value could go there.
+is_last := (l: &look.Look, e: int, of: int) -> bool {
+    Some(id) := l.local(of) else => False
+    one := &l.c.locals[id]
+    // Something may still look at it.
+    one.lent != check.Unlent or l.kinds.is_reference(one.type) => False
+    function := l.function(e)
+    l.loop(e) != l.loop(one.at) or l.function(one.at) != function => False
+    l.kind(l.around(one.at)) is tree.Function(_, _, _) => False
+    l.kind(function) is tree.Function(_, _, body) => {
+        l.inside(body).all((i) {
+            l.local(i.copy()) != Some(id) or l.span(i.copy()).from <= l.span(of).from
+        })
+    }
+    False
+}
+
+// Two calls that one says.
+chained := (l: &mut look.Look, e: int, of: int, name: &str, items: &List(int)) {
+    Some((_, first, given)) := l.method(of) else => return
+    at := tree.Span(l.span(of).to, l.span(e).to)
+    word := tree.Span(l.c.tree.nodes[callee(l, of)].at + 1, l.span(callee(l, of)).to)
+    is_first := name is "first"
+        or (name == "get" and items.len() == 1 and l.number(items[0]) == Some(0))
+    if first == "filter" and given.len() == 1 {
+        if name == "len" {
+            l.say!(whole(l, e, word, at, "filter", "count", "this list is built only to count it"))
+        } else if is_first {
+            l.say!(l.bad(
+                e
+                "cost.filter"
+                "this list is built only for its first item: `find` stops there"
+            ))
+        }
+    }
+    if first is "sorted" | "sorted_by" and (is_first or name is "last") {
+        l.say!(l.bad(e, "cost.sort", "this sorts everything for one item: use `min` or `max`"))
+    }
+    if first == "chars" and name == "len" and given.len() == 0 {
+        l.say!(l.bad(e, "cost.filter", "this list is built only to count it"))
+    }
+}
+callee := (l: &look.Look, e: int) -> int { l.kind(e) is { tree.Call(of, _) => of, _ => e } }
+whole := (
+    l: &look.Look
+    e: int
+    word: tree.Span
+    at: tree.Span
+    old: str
+    new: str
+    what: str
+) -> refusal.Refusal {
+    text := l.c.tree.str(tree.Span(word.from, at.from))
+    l.bad(e, "cost.filter", what)
+        .try("use `{new}`", tree.Span(word.from, at.to), "{new}{text.slice(old.len(), text.len())}")
+}
+
+// Text that is built and thrown away.
+shown := (l: &mut look.Look, e: int) {
+    lines := l.lines(e)
+    // The parts of a string are blocks too.
+    last := {
+        lines.find((i) { not l.kind(i.copy()) is tree.StrPart(_) }) is {
+            Some(i) => lines[i]
+            None => { return }
+        }
+    }
+    if l.method(last) is Some((of, name, items)) and name == "str" and items.len() == 0 {
+        l.say!(
+            l.bad(last, "cost.text", "a string shows this without `str()`").try(
+                "show the value"
+                behind(l, last, of)
+                ""
+            )
+        )
+    }
+}
+// `s = "{s}..."` copies all of `s` in each round.
+joined := (l: &mut look.Look, e: int, place: int, value: int) {
+    if not l.is_str(place) or not l.kind(value) is tree.Str(_) { return }
+    loop := l.loop(e)
+    Some(id) := l.local(place) else => return
+    // One that begins again in each round stays short.
+    if loop == 0 or l.span(l.c.locals[id].at).from >= l.span(loop).from { return }
+    // What only goes on behind itself is written where it stands.
+    tree.Str(parts) := l.kind(value) else => return
+    front := l.list(parts).find((i) {
+        not (l.kind(i) is tree.StrPart(at) and l.c.tree.text(at) == "")
+    })
+    grows := front is Some(i) and l.lines(l.c.link(parts.from + i)).any((k) { l.same(k, place) })
+    if not grows and l.mentions(value, id) {
+        l.say!(
+            l.bad(
+                e
+                "cost.join"
+                "each round copies all of `{l.text(place)}`: collect a list, and `join` it"
+            ).because(
+                l.c.tree.word(l.span(loop), { l.kind(loop) is tree.Loop(_, _) => "while", "for" })
+                "in this loop"
+            )
+        )
+    }
+}
+// What a round does again to something from outside of the loop.
+again := (l: &mut look.Look, e: int, of: int, name: &str, items: &List(int)) {
+    Some(id) := l.local(l.inner(of)) else => return
+    loop := l.loop(e)
+    if not l.is_list(of) or l.span(l.c.locals[id].at).from >= l.span(loop).from { return }
+    word := l.c.tree.word(l.span(loop), { l.kind(loop) is tree.Loop(_, _) => "while", "for" })
+    text := l.text(of)
+    r := name is {
+        "remove!" | "insert!" and items.len() > 0 and l.number(items[0]) == Some(0) =>
+            l.bad(e, "cost.shift", "each round moves all items of `{text}`")
+        "has" | "find" =>
+            l.bad(e, "cost.search", "each round looks through all of `{text}`: use a `Set`")
+        "sort!" | "sorted" => l.bad(e, "cost.sort", "each round sorts all of `{text}`")
+        _ => { return }
+    }
+    l.say!(r.because(word, "in this loop"))
+}
+// `if m.has(k) { m.get(k) ... }` looks for the same key twice.
+asked := (l: &mut look.Look, cond: int, body: int) {
+    for i in l.inside(cond) {
+        Some((map, name, items)) := l.method(i) else => continue
+        if name != "has"
+                or items.len() != 1
+                or not attributes.is_marked(l.c, l.type(map), required.HashMap) {
+            continue
+        }
+        for k in l.inside(body) {
+            if l.method(k) is Some((same, "get", keys))
+                    and l.same(same, map)
+                    and keys.len() == 1
+                    and l.same(keys[0], items[0]) {
+                l.say!(
+                    l.bad(
+                        k
+                        "cost.twice"
+                        "`{l.text(map)}` looks for this key again: ask `get(..) is Some(..)` once"
+                    ).because(
+                        l.span(i)
+                        "the first time"
+                    )
+                )
+                return
+            }
+        }
+    }
+}

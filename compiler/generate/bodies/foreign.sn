@@ -1,0 +1,195 @@
+pub(generate)
+
+use check.cover
+use check.definitions.attributes
+use check.required
+use check.types
+use generate.bodies.calls
+use generate.bodies.values
+use generate.constants.known
+use generate.generate
+use generate.memory.frame
+use generate.memory.laying
+use generate.memory.sizes
+use generate.parallel.ready
+use generate.program.features
+use ir.step
+use machine.machine
+use std.lists
+use std.numbers
+use syntax.tree
+
+checked := use check.definitions.foreign
+
+// Calls of C libraries.
+
+// A function whose library and name are a constant, which may not be worked out yet. `file` and
+// `name` are where these two stand, and `called` what the function is called here.
+pub Import := (label: int, file: int, name: int, called: str)
+
+pub call := (g: &mut generate.Generator, e: int, items: tree.Span, type: int) {
+    if g.requests.on { g.requests.alone = True, frame.nothing(g, type), return }
+    features.start(g, features.Libraries)
+    // The words of a thread stand elsewhere then.
+    if not g.code.linked { g.code.linked = True, g.code.made = [] }
+    mut takes: List(step.Kind) = []
+    gives := kind(g, type)
+    // Where a record that it gives goes stands in front of all that it is given.
+    mut back := 0
+    if gives is step.Record(size, _) {
+        room := frame.placed(g, step.words_for(size))
+        back = frame.room(g, 1)
+        frame.address(g, generate.Slot(room))
+        g.emit!(step.Set, back)
+        g.push!()
+    }
+    for i in items.from..items.to {
+        tree.Item(_, value) := g.kind(g.link(i)) else => continue
+        given_type := g.real!(g.c.wanted_at(value))
+        if g.see(given_type) is types.Arrow(_, _) {
+            // The address is the first word of the function that it was given.
+            at := frame.find_spot(g, value)
+            frame.load(g, at.spot, types.int_type)
+            takes.push!(step.Whole(step.word))
+        } else {
+            takes.push!(kind(g, given_type))
+            if takes[takes.len() - 1] is step.Record(size, _) {
+                laid_out(g, value, given_type, size)
+            } else {
+                values.emit_value(g, value)
+            }
+        }
+        g.push!()
+    }
+    Some(one) := checked.library(&mut g.c, e) else => panic("a function of C without a library")
+    _ = attributes.type_of(&mut g.c, &one)
+    place := known.place(g, one.value)
+    generate.Fixed(at) := place.spot else => panic("the library of a function is no constant")
+    parts := cover.case_parts(&mut g.c.types, place.type, 0)
+    (file, name) := (sizes.before(g, parts, 0, 0), sizes.before(g, parts, 0, 1))
+    g.emit!(
+        step.CodeAddress
+        wanted(g, at + file, at + name, called(g, e))
+    )
+    g.emit!(step.GetAt, 0)
+    g.push!()
+    of := step.Signature(takes, gives.copy(), checked.named(&mut g.c, e))
+    words := of.words()
+    g.emit!(step.Foreign, g.code.foreign!(of))
+    g.depth -= words
+    // What C leaves above a small value can be anything.
+    gives is {
+        step.Record(_, _) => read(g, checked.plain(&mut g.c.types, type), back, 0)
+        step.Whole(n) and numbers.abs(n) < step.word => g.emit!(step.Extend, n)
+        step.Real(4) => g.emit!(step.Extend, 4)
+        _ => ()
+    }
+}
+// The address that C calls the function `v` by, as a value of the type that it has.
+pub given := (g: &mut generate.Generator, v: int, type: int) {
+    if g.requests.on { g.requests.alone = True, frame.nothing(g, type), return }
+    features.start(g, features.Libraries)
+    // A thread that C made has no block, and only where there are threads does each of the others
+    // have its own at hand.
+    features.start(g, features.Threads)
+    ready.value(g, v)
+    value := g.c.values[v]
+    callee := generate.Callee(value.body, value.of, tree.Span(0, 0))
+    boolean := g.c.types.plain(g.c.bool)
+    real := g.real!(type)
+    Some(of) := checked.signature(&mut g.c.types, boolean, real) else =>
+        panic("C cannot call this function")
+    message := "panic: a callback ran on a thread that C made [foreign.callback.thread]\n"
+    stranger := machine.Stranger(g.trap!(required.NoLevel), g.code.text!(message), message.len())
+    label := g.code.entered!(calls.label(g, callee), of, Some(stranger))
+    g.push_number!(0)
+    g.emit!(step.CodeAddress, label)
+    g.push!()
+}
+called := (g: &generate.Generator, e: int) -> str {
+    g.kind(checked.definition(&g.c, e)) is {
+        tree.Named(name, _, _, _) => g.c.word(name)
+        _ => panic("a function of C without a name")
+    }
+}
+// The address of a copy of the record at `value`, as C lays it out.
+laid_out := (g: &mut generate.Generator, value: int, type: int, size: int) {
+    room := frame.placed(g, step.words_for(size))
+    to := frame.room(g, 1)
+    frame.address(g, generate.Slot(room))
+    g.emit!(step.Set, to)
+    at := frame.follow(g, frame.find_spot(g, value), False)
+    write(g, generate.At(at.spot, checked.plain(&mut g.c.types, type)), to, 0)
+    frame.address(g, generate.Slot(room))
+}
+parts := (g: &mut generate.Generator, type: int) -> List((int, int)) {
+    mut fields: List(step.Field) = []
+    boolean := g.c.types.plain(g.c.bool)
+    Some(it) := checked.layout(&mut g.c.types, boolean, type, 0, &mut fields) else =>
+        panic("a record that C does not take")
+    it.parts.copy()
+}
+is_record := (g: &mut generate.Generator, type: int) -> bool { kind(g, type) is step.Record(_, _) }
+// Writes the record at `at` to where the address in `to` leads, `off` bytes further on.
+write := (g: &mut generate.Generator, at: generate.At, to: int, off: int) {
+    for (i, (type, from)) in parts(g, at.type).enumerate() {
+        one := laying.part(g, frame.opened(g, at), 0, i)
+        if is_record(g, type) {
+            write(g, generate.At(one.spot, type), to, off + from)
+        } else {
+            frame.load(g, one.spot, type)
+            frame.store(g, generate.Via(to, off + from), type)
+        }
+    }
+}
+// The record of this type that stands where the address in `of` leads, as a value.
+read := (g: &mut generate.Generator, type: int, of: int, off: int) {
+    start := laying.begin(g, type, 0)
+    for (part, from) in parts(g, type) {
+        if is_record(g, part) {
+            read(g, part, of, off + from)
+        } else {
+            frame.load(g, generate.Via(of, off + from), part)
+        }
+        g.words!(g.size!(part))
+    }
+    laying.end(g, type, 0, start)
+}
+kind := (g: &mut generate.Generator, type: int) -> step.Kind {
+    plain := checked.plain(&mut g.c.types, type)
+    boolean := g.c.types.plain(g.c.bool)
+    checked.kind(&mut g.c.types, boolean, plain) is {
+        Some(it) => it
+        None => panic("a value that C does not take")
+    }
+}
+wanted := (g: &mut generate.Generator, file: int, name: int, called: str) -> int {
+    for one in &g.foreigns { if one.file == file and one.called == called { return one.label } }
+    label := g.code.label!()
+    g.code.imports.push!(machine.Import("", called.copy(), label))
+    g.foreigns.push!(Import(label, file, name, called))
+    label
+}
+// Says where each comes from, when every constant is there.
+pub name := (g: &mut generate.Generator) {
+    for one in replace(&mut g.foreigns, []) {
+        Some(i) := g.code.imports.find((it) { it.label == one.label }) else => continue
+        g.code.imports[i].library = text(g, one.file)
+        name := text(g, one.name)
+        if name != "" { g.code.imports[i].name = name }
+    }
+}
+// The string that stands there: its length stands behind its address.
+text := (g: &generate.Generator, at: int) -> str {
+    from := word(g, at)
+    mut out: List(u8) = []
+    for i in 0..word(g, at + step.word) {
+        Some((byte, _)) := g.code.held(from + i, 1) else => panic("a string without its bytes")
+        out.push!(u8.truncate(byte))
+    }
+    str.from(&out)
+}
+word := (g: &generate.Generator, at: int) -> int {
+    Some((it, _)) := g.code.held(at, step.word) else => panic("a constant that is not there")
+    it
+}

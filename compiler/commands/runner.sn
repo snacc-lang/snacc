@@ -1,0 +1,249 @@
+use commands.make
+use commands.view.covered
+use commands.view.junit
+use commands.view.screen
+use compile
+use generate.program.coverage
+use packages.gather
+use packages.packages
+use std.ansi
+use std.cli
+use std.fs
+use std.io
+use std.layout
+use std.lists
+use std.numbers
+use std.paths
+use std.process
+use std.sort
+use std.strings
+use std.time
+use syntax.source
+
+// Runs the tests of a program, many at once, each in a process of its own.
+
+// What `snacc test` says about which tests run, how, and what is written of them.
+pub Limits := (
+    @cli.Value("NAME") @cli.Help("filter by name") only: Option(str)
+    @cli.Value("TIME") @cli.Help("time limit of each test")
+    timeout: cli.Duration = cli.Duration(60 * time.second)
+    @cli.Help("parallel tests (default: cores)") jobs: Option(cli.Positive)
+    @cli.Value("TIMES") @cli.Help("run each test so often, to find what fails by chance")
+    repeat: cli.Positive = cli.Positive(1)
+    @cli.Value("COUNT") @cli.Help("show the slowest tests") slowest: Option(cli.Positive)
+    @cli.OneOf("what") @cli.Help("list the tests, run none") @cli.Name("list") listing: bool
+    @cli.Help("output as JSON lines") json: bool
+    @cli.Value("FILE") @cli.Help("write a JUnit report") junit: Option(str)
+    @cli.OneOf("what") @cli.Help("show the lines and arms that ran") coverage: bool
+    @cli.Value("FILE") @cli.Help("write the coverage as LCOV") lcov: Option(str)
+)
+Test := (number: int, file: str, name: str)
+// One run of a test, why it failed, and the words of the coverage that it wrote.
+Outcome := (number: int, time: int, failure: Option(str), ran: List(u8))
+// All runs of a test. `time` is that of the longest, and `failure` what the first one that failed
+// said.
+pub Report := (file: str, name: str, runs: int, failed: int, time: int, failure: Option(str)) {
+    pub columns := () -> List(layout.Column) {
+        [layout.Column("time", layout.Right), layout.Column("test", cut = layout.End)]
+    }
+    pub row := (&self) -> layout.Row {
+        layout.Row(
+            [
+                layout.Cell(layout.duration(self.time), ansi.Amount)
+                layout.Cell(self.title(), ansi.Name)
+            ]
+            0
+        )
+    }
+    title := (&self) -> str { "{self.file}: {self.name}" }
+    add! := (&mut self, one: Outcome) {
+        self.runs += 1
+        self.time = numbers.max(self.time, one.time)
+        if one.failure is Some(why) {
+            self.failed += 1
+            if self.failure is None { self.failure = Some(why) }
+        }
+    }
+}
+Listed := (file: str, name: str) {
+    pub columns := () -> List(layout.Column) {
+        [layout.Column("file", cut = layout.Middle), layout.Column("test", cut = layout.Wrap)]
+    }
+    pub row := (&self) -> layout.Row {
+        layout.Row([layout.Cell(self.file.copy(), ansi.Place), layout.Cell(self.name.copy())], 0)
+    }
+}
+
+pub list := (
+    sys: &System
+    asked: &gather.Asked
+    only: &Option(str)
+    order: compile.Order
+    on: &screen.Screen
+) -> Result(int, str) {
+    (program, _, unused) := built(sys, asked, order)?
+    all := listed(&program, only.copy().or(""))?
+    on.table(&all.map((one) { Listed(one.file.copy(), one.name.copy()) }))
+    left_out(on, &unused)
+    Ok(0)
+}
+built := (
+    sys: &System
+    asked: &gather.Asked
+    order: compile.Order
+) -> Result((process.Program, List(coverage.Point), List(str)), str) {
+    made := compile.written(sys, asked, order)?
+    program := sys.process.from_bytes(asked.path, &made.code.image).map_err(gather.said)?
+    Ok((program, made.covered.points.copy(), unused(sys, &asked.path, &made.c.tree.source)?))
+}
+// The files of a directory that no `use` leads to, so none of their tests ran. A directory with an
+// entry file of its own is another program.
+unused := (sys: &System, path: &str, files: &source.Source) -> Result(List(str), str) {
+    path == "-" or gather.is_source(sys, path) => Ok([])
+    // Also those of a library that stands in this directory, as that of the compiler does.
+    used := files.files.filter((file) { file.package == "" }).map((file) { "{file.name}.sn" })
+    root := sys.fs.dir(path).map_err(gather.said)?
+    found := fs.walk(&root, ".", (entry) {
+        paths.name(&entry.name).starts_with(".")
+            or (entry.is_dir and (
+                root.has("{entry.name}/main.sn") or root.has("{entry.name}/{packages.file}.sn")
+            ))
+    }).map_err(
+        gather.said
+    )?
+    Ok(
+        found.files().map_err(gather.said)?.filter((name) {
+            name.ends_with(".sn") and name != "{packages.file}.sn" and not used.has(name)
+        }).sorted()
+    )
+}
+// Said in one line, however many there are.
+left_out := (on: &screen.Screen, unused: &List(str)) {
+    if unused.len() == 0 or on.json { return }
+    shown := unused.slice(0, numbers.min(unused.len(), named)).map((name) {
+        ansi.sanitize(name, one_line = True)
+    })
+    more := { unused.len() > named => " and {unused.len() - named} more", "" }
+    on.note("not used, so not tested: {shown.join(", ")}{more}")
+}
+// So many files are named, and the rest are counted.
+named := 3
+pub run := (
+    sys: &System
+    asked: &gather.Asked
+    limits: &Limits
+    order: compile.Order
+    on: &screen.Screen
+) -> Result(int, str) {
+    covers := order.cover
+    (program, points, unused) := built(sys, asked, order)?
+    all := listed(&program, limits.only.copy().or(""))?
+    limits.only is Some(part) and all.len() == 0 => Err("no test matches \"{part}\"")
+    mut reports := all.map((one) { Report(one.file.copy(), one.name.copy(), 0, 0, 0, None) })
+    // The runs of a test stand together, so a failure is told as soon as it can be.
+    mut runs: List((Test, int)) = []
+    for one in &all { for _ in 0..limits.repeat.value { runs.push!((one.copy(), runs.len())) } }
+    // Where each run leaves what ran of the points.
+    mut ran := List.repeat(False, points.len())
+    into := {
+        covers => Some(sys.fs.temp_dir(sys.env.temp()).map_err(gather.said)?)
+        None
+    }
+    // The directory is removed with whoever holds it, so it is only looked at.
+    mut records: Option(str) = None
+    if &into is Some(dir) { records = Some(dir.path()) }
+    board := on.progress()
+    bar := board.bar("", runs.len())
+    mut shown := 0
+    mut failed := 0
+    for result in sys.tasks.over(&runs, limits.jobs.map((it) { it.value }).or(sys.cores()), (run) {
+        (one, i) := run.copy()
+        record := records.map((dir) { paths.join(dir, i.str()) })
+        began := sys.clock.steady()
+        why := failure(&program, &one, limits.timeout.nanoseconds, &record)
+        took := sys.clock.steady() - began
+        words := record is { Some(path) and why == None => sys.fs.read(path).or([]), _ => [] }
+        Outcome(one.number, took, why, words)
+    }) {
+        number := result.number
+        // A word is one of 8 bytes, and only the lowest is ever set.
+        for i in 0..result.ran.len() / 8 { if result.ran[i * 8] != 0 { ran[i] = True } }
+        reports[number].add!(result)
+        // Failures come in the order of the tests, whichever ends first.
+        while shown < all.len() and reports[shown].runs == limits.repeat.value {
+            one := &reports[shown]
+            if one.failed > 0 { failed += 1 }
+            if on.json {
+                on.object(one)
+            } else if &one.failure is Some(why) {
+                board.clear()
+                often := { one.runs > 1 => "{one.failed} of {one.runs} runs", "" }
+                on.failed(one.title(), why, often)
+            }
+            shown += 1
+        }
+        if failed > 0 { bar.note(on.colors.red("{failed} failed")) }
+        bar.add()
+    }
+    board.clear()
+    if &limits.junit is Some(path) {
+        make.put_text(sys, path, &junit.print(&asked.path, &reports))?
+    }
+    if not on.json {
+        slowest := limits.slowest.map((it) { it.value }).or(0)
+        if slowest > 0 and reports.len() > 0 {
+            slow := reports.sorted_by((a, b) { a.time > b.time })
+            on.table(&slow.slice(0, numbers.min(slowest, slow.len())))
+            on.raw("\n")
+        }
+        left_out(on, &unused)
+        on.counted(all.len() - failed, failed)
+    }
+    if covers {
+        files := covered.files(&points, &ran)
+        if limits.coverage { covered.show(on, &files) }
+        if &limits.lcov is Some(path) {
+            make.put_text(sys, path, &covered.lcov(&points, &ran))?
+        }
+        // A test that fails ends before it says what ran.
+        if failed > 0 {
+            on.note("what only the failed tests ran is not counted")
+        }
+    }
+    Ok({ failed > 0 => 1, 0 })
+}
+// Those with `part` in their name.
+listed := (program: &process.Program, part: str) -> Result(List(Test), str) {
+    got := program.capture(&["--list"]).map_err(gather.said)?
+    got.code != 0 => Err("cannot list the tests: {got.stderr}")
+    parts := got.stdout.split("\x00")
+    mut out: List(Test) = []
+    for i in 0..parts.len() / 2 {
+        if parts[i * 2 + 1].has(part) {
+            out.push!(Test(out.len(), parts[i * 2], parts[i * 2 + 1]))
+        }
+    }
+    Ok(out)
+}
+failure := (
+    program: &process.Program
+    one: &Test
+    most: int
+    record: &Option(str)
+) -> Option(str) {
+    mut args := ["--exact", one.file.copy(), one.name.copy()]
+    if record is Some(path) { args.push!(path) }
+    got := program.capture(&args, process.Options(timeout = Some(most))) is {
+        Ok(it) => it
+        Err(error) and error.kind == io.TimedOut => return Some("no end after {time.brief(most)}")
+        Err(error) => return Some(error.str())
+    }
+    // A test that ends the process itself does not say so.
+    got.code == 0 and got.stderr.ends_with("\x00") => None
+    said := "{got.stdout}{got.stderr}"
+    said != "" => Some(said)
+    Some({
+        got.code > 128 => "killed by signal {got.code - 128}"
+        "ended the process with exit code {got.code}"
+    })
+}

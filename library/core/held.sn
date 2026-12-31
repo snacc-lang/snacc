@@ -1,0 +1,212 @@
+// What `snacc profile memory` counts while a program runs. There these stand in for `alloc`,
+// `free`, `remap` and `exit`, and the program begins with `held_begin`:
+// generate/program/counted.sn. In every other program nobody comes here. All of it is kept in
+// memory of its own, which is not counted.
+//
+// A site is a way that led to a request: the last `deep` ways back before it. It has what is held
+// of it now, and what was held at the peak. That is noted when the site changes for the first time
+// after a peak, so a request costs the same however many sites there are.
+deep := 16
+Sum := (bytes: int, count: int)
+// `hash` is that of the ways back, and `seen` how many peaks there had been when `peak` was noted.
+Site := (now: Sum, peak: Sum, seen: int, hash: int, ways: Array(int, deep))
+site_size := (6 + deep) * 8
+// A piece that was given out. At 0 there is none.
+Piece := (at: int, bytes: int, site: int)
+piece_size := 3 * 8
+
+// `path` is the address of the name of the file that `held_exit` writes, with a 0 behind it.
+held_begin := (path: int) {
+    all := blocks.counted()
+    all.path = path
+    all.pieces = blocks.Table(held_map(1024 * piece_size), 1024, 0)
+    all.sites = blocks.Table(held_map(1024 * site_size), 1024, 0)
+    all.places = held_map(2 * 1024 * 8)
+    all.on = True
+}
+@Inline(Never)
+held_alloc := (count: int) -> int {
+    at := alloc(count)
+    if blocks.counted().on { comes(at, usable(count), raw.frame()) }
+    at
+}
+// Forgotten before another thread can get the same place.
+held_free := (at: int, count: int) {
+    if blocks.counted().on { goes(at) }
+    free(at, count)
+}
+@Inline(Never)
+held_remap := (at: int, old: int, count: int) -> int {
+    moved := remap(at, old, count)
+    if moved > 0 and blocks.counted().on { goes(at), comes(moved, count, raw.frame()) }
+    moved
+}
+held_exit := (code: u8) -> Never { told(), exit(code) }
+
+comes := (at: int, bytes: int, frame: int) {
+    all := blocks.counted()
+    if bytes == 0 { return }
+    if raw.threaded() { lock.take(raw.address(&all.lock)) }
+    if (all.pieces.count + 1) * 2 > all.pieces.room { widen_pieces(all) }
+    site := site_of(all, frame)
+    piece := piece_at(all.pieces, at)
+    if piece.at == 0 { all.pieces.count += 1 } else { change(all, piece.site, -piece.bytes, -1) }
+    piece.at = at
+    piece.bytes = bytes
+    piece.site = site
+    change(all, site, bytes, 1)
+    if raw.threaded() { lock.give(raw.address(&all.lock)) }
+}
+goes := (at: int) {
+    all := blocks.counted()
+    if raw.threaded() { lock.take(raw.address(&all.lock)) }
+    piece := piece_at(all.pieces, at)
+    // What is older than the count is not in it.
+    if piece.at != 0 {
+        change(all, piece.site, -piece.bytes, -1)
+        close_gap(all.pieces, piece)
+        all.pieces.count -= 1
+    }
+    if raw.threaded() { lock.give(raw.address(&all.lock)) }
+}
+change := (all: &mut blocks.Counted, number: int, bytes: int, count: int) {
+    site := site_at(all.sites, number)
+    note_peak(all, site)
+    site.now.bytes += bytes
+    site.now.count += count
+    all.now += bytes
+    if all.now > all.most { all.most = all.now, all.peaks += 1 }
+}
+// A site that did not change since the last peak had then what it has now.
+note_peak := (all: &blocks.Counted, site: &mut Site) {
+    if site.seen < all.peaks {
+        site.peak.bytes = site.now.bytes
+        site.peak.count = site.now.count
+        site.seen = all.peaks
+    }
+}
+
+// The pieces stand by their addresses, each at the first free place from its own on. A table has a
+// power of two of places, of which at most half are taken.
+own_place := (table: blocks.Table, at: int) -> int {
+    bits.and(spread(bits.shr(at, 4)), table.room - 1)
+}
+nth_piece := (table: blocks.Table, i: int) -> &mut Piece { raw.point(table.at + i * piece_size) }
+piece_at := (table: blocks.Table, at: int) -> &mut Piece {
+    mut i := own_place(table, at)
+    while {
+        there := nth_piece(table, i).at
+        if there == 0 or there == at { break }
+        i = bits.and(i + 1, table.room - 1)
+    }
+    nth_piece(table, i)
+}
+// Those behind it move up as far as they may, so that a search still finds all of them.
+close_gap := (table: blocks.Table, gone: &mut Piece) {
+    last := table.room - 1
+    mut gap := (raw.address(gone) - table.at) / piece_size
+    mut i := gap
+    while {
+        i = bits.and(i + 1, last)
+        one := nth_piece(table, i)
+        if one.at == 0 { break }
+        if bits.and(i - own_place(table, one.at), last) >= bits.and(i - gap, last) {
+            transfer(raw.address(one), raw.address(nth_piece(table, gap)), piece_size)
+            gap = i
+        }
+    }
+    nth_piece(table, gap).at = 0
+}
+widen_pieces := (all: &mut blocks.Counted) {
+    before := all.pieces
+    all.pieces = blocks.Table(
+        held_map(before.room * 2 * piece_size)
+        before.room * 2
+        before.count
+    )
+    for i in 0..before.room {
+        one := nth_piece(before, i)
+        if one.at != 0 {
+            transfer(raw.address(one), raw.address(piece_at(all.pieces, one.at)), piece_size)
+        }
+    }
+    os.unmap(before.at, before.room * piece_size)
+}
+
+// Sites have numbers from 1 on. `places` finds them by their hashes, in twice as many places.
+site_at := (table: blocks.Table, number: int) -> &mut Site {
+    raw.point(table.at + (number - 1) * site_size)
+}
+site_of := (all: &mut blocks.Counted, from: int) -> int {
+    mut ways: Array(int, deep) = Array.repeat(0)
+    mut frame := from
+    mut hash := 0
+    mut i := 0
+    while frame != 0 and i < deep {
+        ways[i] = raw.word(frame + 8)
+        hash = spread(bits.xor(hash, ways[i]))
+        frame = raw.word(frame)
+        i += 1
+    }
+    if all.sites.count == all.sites.room { widen_sites(all) }
+    place := place_of(all, hash, raw.address(&ways))
+    number := raw.word(place)
+    number != 0 => number
+    all.sites.count += 1
+    raw.put(place, all.sites.count)
+    site := site_at(all.sites, all.sites.count)
+    site.hash = hash
+    transfer(raw.address(&ways), raw.address(&site.ways), deep * 8)
+    all.sites.count
+}
+// Where the number of the site with these ways back stands, or belongs.
+place_of := (all: &blocks.Counted, hash: int, ways: int) -> int {
+    last := all.sites.room * 2 - 1
+    mut i := bits.and(hash, last)
+    while {
+        place := all.places + i * 8
+        number := raw.word(place)
+        number == 0 => return place
+        site := site_at(all.sites, number)
+        site.hash == hash and alike(raw.address(&site.ways), ways, deep * 8) => return place
+        i = bits.and(i + 1, last)
+    }
+}
+widen_sites := (all: &mut blocks.Counted) {
+    before := all.sites
+    os.unmap(all.places, before.room * 2 * 8)
+    all.sites = blocks.Table(held_map(before.room * 2 * site_size), before.room * 2, before.count)
+    all.places = held_map(before.room * 4 * 8)
+    transfer(before.at, all.sites.at, before.count * site_size)
+    os.unmap(before.at, before.room * site_size)
+    for number in 1..before.count + 1 {
+        site := site_at(all.sites, number)
+        raw.put(place_of(all, site.hash, raw.address(&site.ways)), number)
+    }
+}
+held_map := (size: int) -> int { map_locked(raw.address(&blocks.counted().lock), size) }
+
+// Writes words into the file: how many ways back a site has, and for each site that held something
+// at the peak its bytes, how many pieces, and its ways back. Those are how far each is in front of
+// the memory of the program, or 0 for none.
+told := () {
+    all := blocks.counted()
+    if not all.on { return }
+    if raw.threaded() { lock.take(raw.address(&all.lock)) }
+    all.on = False
+    if raw.threaded() { lock.give(raw.address(&all.lock)) }
+    mut out := [deep]
+    for number in 1..all.sites.count + 1 {
+        site := site_at(all.sites, number)
+        note_peak(all, site)
+        if site.peak.count == 0 { continue }
+        out.push!(site.peak.bytes)
+        out.push!(site.peak.count)
+        for back in &site.ways { out.push!({ back == 0 => 0, raw.limit() - back }) }
+    }
+    files.open(&None, pointers.str_at(all.path), files.writing) is {
+        Ok(file) => _ = os.write(file.number, raw.word(raw.address(&out)), out.len() * 8)
+        // Then the one who asked finds no file.
+        Err(_) => ()
+    }
+}

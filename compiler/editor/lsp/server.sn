@@ -1,0 +1,306 @@
+pub(editor.lsp)
+
+use commands.incremental.session
+use commands.view.refused
+use editor.lsp.begin
+use editor.lsp.changes
+use editor.lsp.checking
+use editor.lsp.features.codes
+use editor.lsp.features.colors
+use editor.lsp.features.hierarchy
+use editor.lsp.features.layout
+use editor.lsp.features.lenses
+use editor.lsp.features.moves
+use editor.lsp.features.names
+use editor.lsp.features.outlines
+use editor.lsp.features.ranges
+use editor.lsp.features.renames
+use editor.lsp.judge
+use editor.lsp.places
+use editor.lsp.shapes
+use editor.lsp.wire
+use std.encoding.json
+use std.maps
+use std.process
+use std.strings
+
+// What an editor asks again after each change.
+asked_again := [
+    "textDocument/semanticTokens/full"
+    "textDocument/inlayHint"
+    "textDocument/documentHighlight"
+    "textDocument/codeLens"
+]
+// `names` has the open files and answers about them. `wrong` has the mistakes of each program that
+// the editor shows, `changed` the programs to look at, `folders` the directories that are open, and
+// `cancelled` the questions that nobody waits for any more. `watches` says whether the editor tells
+// of files that somebody else changes, once it is asked to. `running` is the check that nobody
+// waits for, and `shown` has the files where something else is wrong than the editor was told.
+// `session` holds the program that was checked last, so that only what changed is checked again,
+// and `heard` is what it said.
+// `asked` are the questions about mistakes, which wait for the check while others are answered, and
+// `testing` is a run of tests that somebody asked for.
+pub State := Waits | Serves | Ends
+// Without a `child` it is the session that looks for what is refused.
+pub Running := (root: str, child: Option(process.Child), until: int)
+pub Server := (
+    sys: &System
+    wire: wire.Wire
+    names: names.Names
+    session: session.Session
+    state: State = Waits
+    watches: bool = False
+    wrong: maps.Map(str, List(refused.Refused)) = maps.Map.new()
+    changed: maps.Set(str) = maps.Set.new()
+    folders: List(str) = []
+    cancelled: List(json.Value) = []
+    running: Option(Running) = None
+    heard: Option(Result(process.Captured, str)) = None
+    shown: maps.Set(str) = maps.Set.new()
+    asked: List((id: Option(json.Value), about: shapes.Asks)) = []
+    testing: Option(process.Child) = None
+) {
+    // One message. Gives the code to end with when it is the last one.
+    pub take! := (&mut self, message: str) -> Option(int) {
+        read: Result(shapes.Head, json.Error) = json.parse(message)
+        head := read is {
+            Ok(it) => it
+            Err(error) => {
+                whole: Result(json.Value, json.Error) = json.parse(message)
+                whole is {
+                    Ok(json.Object(all)) => self.refuse(
+                        &{ all.get("id") is { Some(id) => id.copy(), None => json.Null } }
+                        codes.no_request
+                        error.str()
+                    )
+                    _ => self.refuse(&json.Null, codes.no_json, error.str())
+                }
+                return None
+            }
+        }
+        // An answer to something that was asked from here has none.
+        method := head.method?
+        if method != "exit"
+                and (self.state is Ends or (self.state is Waits and method != "initialize")) {
+            if head.id is Some(id) {
+                self.refuse(
+                    id
+                    { self.state is Waits => codes.not_yet, codes.no_request }
+                    { self.state is Waits => "server not initialized", "server is shutting down" }
+                )
+            }
+            return None
+        }
+        if head.id is Some(id) and self.cancelled.has(id) {
+            self.refuse(id, codes.cancelled, "request cancelled")
+            return None
+        }
+        self.do!(method, &head.id, &head.params) is {
+            Ok(done) => done
+            Err(error) => {
+                if head.id is Some(id) {
+                    self.refuse(id, codes.misfit, "params: {error}")
+                } else {
+                    self.sys.stderr.print("{method}: params: {error}")
+                }
+                None
+            }
+        }
+    }
+    pub do! := (
+        &mut self
+        method: &str
+        id: &Option(json.Value)
+        params: &Option(json.Raw)
+    ) -> Result(Option(int), json.Error) {
+        method is {
+            "initialize" => {
+                asked: shapes.Begins = given(params)?
+                self.begin!(id, &asked)
+            }
+            "textDocument/didOpen" => {
+                asked: shapes.Opens = given(params)?
+                self.hold!(asked.document.uri, Some(asked.document.text))
+            }
+            "textDocument/didChange" => {
+                asked: shapes.Changed = given(params)?
+                self.change!(&asked)
+            }
+            "textDocument/didClose" => {
+                asked: shapes.About = given(params)?
+                self.hold!(asked.document.uri, None)
+            }
+            "textDocument/didSave" => {
+                asked: shapes.About = given(params)?
+                self.touch!(asked.document.uri, False)
+            }
+            "textDocument/formatting" => {
+                asked: shapes.About = given(params)?
+                self.answer(id, &self.formatted(asked.document.uri))
+            }
+            "textDocument/rangeFormatting" => {
+                asked: shapes.Asks = given(params)?
+                self.answer(
+                    id
+                    &self.formatted(asked.document.uri, Some(asked.range))
+                )
+            }
+            "textDocument/codeAction" => {
+                asked: shapes.Asks = given(params)?
+                self.asked.push!((id = id.copy(), about = asked))
+            }
+            "textDocument/documentSymbol" => {
+                asked: shapes.About = given(params)?
+                self.answer(id, &self.names.symbols!(asked.document))
+            }
+            "textDocument/semanticTokens/full" => {
+                asked: shapes.About = given(params)?
+                self.answer(id, &self.names.tokens!(asked.document))
+            }
+            "textDocument/inlayHint" => {
+                asked: shapes.Asks = given(params)?
+                self.answer(id, &self.names.hints!(&asked))
+            }
+            "textDocument/hover" => {
+                self.answer(id, &self.names.hover!(&given(params)?))
+            }
+            "textDocument/definition" => {
+                self.answer(id, &self.names.definition!(&given(params)?))
+            }
+            "textDocument/typeDefinition" => {
+                self.answer(id, &self.names.related!(&given(params)?, "--type"))
+            }
+            "textDocument/implementation" => {
+                self.answer(id, &self.names.related!(&given(params)?, "--implementations"))
+            }
+            "textDocument/foldingRange" => {
+                asked: shapes.About = given(params)?
+                self.answer(id, &self.names.folds!(asked.document))
+            }
+            "textDocument/selectionRange" => {
+                self.answer(id, &self.names.selections!(&given(params)?))
+            }
+            "textDocument/prepareCallHierarchy" => {
+                self.answer(id, &self.names.prepared_calls!(&given(params)?))
+            }
+            "callHierarchy/incomingCalls" => {
+                asked: shapes.Traces = given(params)?
+                self.answer(id, &self.names.callers!(&asked.item))
+            }
+            "callHierarchy/outgoingCalls" => {
+                asked: shapes.Traces = given(params)?
+                self.answer(id, &self.names.callees!(&asked.item))
+            }
+            "textDocument/codeLens" => {
+                asked: shapes.About = given(params)?
+                self.answer(id, &self.names.lenses!(asked.document))
+            }
+            "workspace/executeCommand" => {
+                asked: shapes.Executes = given(params)?
+                self.execute!(id, &asked)
+            }
+            "workspace/willRenameFiles" => {
+                asked: shapes.Moves = given(params)?
+                self.answer(id, &self.names.moved!(&asked.files))
+            }
+            "textDocument/references" => {
+                self.answer(id, &self.names.references!(&given(params)?))
+            }
+            "textDocument/documentHighlight" => {
+                self.answer(id, &self.names.highlights!(&given(params)?))
+            }
+            "textDocument/completion" => {
+                self.answer(id, &self.names.choices!(&given(params)?))
+            }
+            "textDocument/signatureHelp" => {
+                self.answer(id, &self.names.signature!(&given(params)?))
+            }
+            "textDocument/prepareRename" => {
+                self.told(id, &self.names.prepared!(&given(params)?))
+            }
+            "textDocument/rename" => {
+                self.told(id, &self.names.renamed!(&given(params)?))
+            }
+            "workspace/symbol" => {
+                asked: shapes.Seeks = given(params)?
+                roots := self.roots()
+                self.answer(id, &self.names.found!(&roots, asked.query))
+            }
+            "workspace/didChangeWatchedFiles" => {
+                asked: shapes.Happened = given(params)?
+                for one in &asked.changes { self.touch!(one.uri, True) }
+            }
+            "initialized" => {
+                if self.watches {
+                    self.wire.say(&shapes.Request(
+                        codes.version
+                        codes.watch
+                        "client/registerCapability"
+                        shapes.Registrations([shapes.Registration(
+                            codes.watch
+                            "workspace/didChangeWatchedFiles"
+                            shapes.Watchers([shapes.Watcher("**/*.sn")])
+                        )])
+                    ))
+                }
+            }
+            "shutdown" => {
+                self.settle!()
+                self.look!()
+                self.state = Ends
+                self.answer(id, &json.Null)
+            }
+            "exit" => return Ok(Some({ self.state is Ends => 0, 1 }))
+            _ => { if id is Some(it) { self.refuse(it, codes.unknown, "unknown method {method}") } }
+        }
+        Ok(None)
+    }
+    // What an editor asks again after each change is not worked out for a text that is gone.
+    pub outdated! := (&mut self, message: &str) -> bool {
+        Some(method) := method(message) else => return False
+        not asked_again.has(&method) => False
+        head: Result(shapes.Head, json.Error) = json.parse(message)
+        Ok(it) := head else => return False
+        Some(id) := &it.id else => return False
+        self.refuse(id, codes.stale, "content modified")
+        True
+    }
+    pub answer(T) := (&self, id: &Option(json.Value), result: &T) {
+        if id is Some(it) { self.wire.say(&shapes.Answer(codes.version, it.copy(), result)) }
+    }
+    pub told(T) := (&self, id: &Option(json.Value), done: &Result(T, str)) {
+        done is {
+            Ok(it) => self.answer(id, it)
+            Err(why) => { if id is Some(it) { self.refuse(it, codes.failed, why) } }
+        }
+    }
+    pub refuse := (&self, id: &json.Value, code: int, why: str) {
+        self.wire.say(&shapes.Refused(codes.version, id.copy(), shapes.Wrong(code, why)))
+    }
+    pub notify(T) := (&self, method: str, params: &T) {
+        self.wire.say(&shapes.Notice(codes.version, method, params))
+    }
+
+    // Nothing when there is no such file, and nothing to change when it is refused: what is wrong
+    // with it is shown already.
+    pub formatted := (
+        &self
+        uri: &str
+        within: Option(shapes.Range) = None
+    ) -> Option(List(shapes.Edit)) {
+        path := places.path(uri)?
+        text := self.names.texts().read(path)?
+        judge.asked(self.sys, &["format", "-", "--as", path], text) is Ok(got) and got.code == 0 =>
+            Some(layout.edits(text, got.stdout, within))
+        Some([])
+    }
+}
+pub method := (message: &str) -> Option(str) {
+    not message.has("textDocument/") => None
+    head: shapes.Head = json.parse(message).ok()?
+    head.method.copy()
+}
+// What a message is about, by its type.
+pub given(T) := (params: &Option(json.Raw)) -> Result(T, json.Error) {
+    params is { Some(it) => it.read(), None => json.parse("null") }
+}

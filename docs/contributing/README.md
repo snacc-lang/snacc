@@ -6,7 +6,7 @@ To change something, build the compiler, make the change with a case that shows 
 
 ```sh
 ./build                                                     # bin/snacc from the seed
-bin/snacc build compiler --library compiler --out bin/next  # one from your sources
+bin/snacc build compiler --library library --out bin/next  # one from your sources
 bin/snacc run tests --snacc bin/next                        # about 10,000 programs, a minute on many cores
 ```
 

@@ -1,0 +1,105 @@
+pub(editor.lsp, commands.watch)
+
+use commands.incremental
+use std.io
+use std.process
+use std.strings
+use syntax.source
+
+// What asks a check that stays, see `incremental.serve`. One process has the program as it was when
+// it was right last. When it cannot tell what a change means, another one checks from the start and
+// takes its place once the program is right. Until then the first one waits, for a change that is
+// taken back.
+
+// `text` is what it said and nobody took yet.
+Run := (stream: process.Stream, text: str = "") {
+    tell := (&self, input: &str) -> bool { io.write_str(&self.stream, "{input}\n") is Ok(_) }
+    // How a check ended and what it said, or None when it did not end within so many nanoseconds.
+    // `lives` when it can be asked again.
+    heard! := (&mut self, within: int) -> Result(
+        Option((lives: bool, got: process.Captured))
+        io.Error
+    ) {
+        while {
+            if self.text.cut_last(incremental.ended) is Some((text, code))
+                    and code.ends_with("\}\n") {
+                self.text = ""
+                number := int.parse(code.slice(0, code.len() - 2)).or(int(source.unsure))
+                return Ok(Some((lives = True, got = process.Captured(number, text, ""))))
+            }
+            if not self.stream.ready(within)? { return Ok(None) }
+            piece := self.stream.read(64 * 1024)?
+            if piece.len() == 0 {
+                code := self.stream.wait!()?
+                return Ok(Some((lives = False, got = process.Captured(code, self.text.copy(), ""))))
+            }
+            self.text = "{self.text}{str.from(&piece)}"
+        }
+    }
+}
+// `program` is this compiler, `args` are those of a check with `--stay`, and `asked` is the last
+// question. `waits` when `kept` still works on it or, with `stale`, on one before it that nobody
+// wants to know any more.
+pub Session := (
+    program: process.Program
+    args: List(str) = []
+    asked: str = ""
+    kept: Option(Run) = None
+    fresh: Option(Run) = None
+    waits: bool = False
+    stale: bool = False
+) {
+    // Asks what is wrong with a program and these open files, in place of what was asked before.
+    pub ask! := (&mut self, args: List(str), open: str) -> Result((), io.Error) {
+        if args != self.args { self.kept = None, self.waits = False }
+        self.args = args
+        self.asked = open
+        self.fresh = None
+        if self.waits { self.stale = True, return Ok(()) }
+        self.send!()
+    }
+    send! := (&mut self) -> Result((), io.Error) {
+        self.stale = False
+        self.waits = self.kept is Some(run) and run.tell(&self.asked)
+        { self.waits => Ok(()), self.begin!() }
+    }
+    // From the start, in a process of its own.
+    begin! := (&mut self) -> Result((), io.Error) {
+        how := process.Options(merged = True)
+        run := Run(self.program.stream(&self.args, how)?)
+        // One that ended already says why.
+        _ = run.tell(&self.asked)
+        self.fresh = Some(run)
+        Ok(())
+    }
+    // Forgets the program.
+    pub leave! := (&mut self) {
+        self.args = []
+        self.kept = None
+        self.fresh = None
+        self.waits = False
+    }
+    // What came of the last question, or None when that is not known within so many nanoseconds.
+    pub answer! := (&mut self, within: int) -> Result(Option(process.Captured), io.Error) {
+        begins := &mut self.fresh is {
+            Some(run) => run.heard!(within)?
+            None => None
+        }
+        if begins is Some((lives, got)) {
+            now := replace(&mut self.fresh, None)
+            if lives { self.kept = now }
+            return Ok(Some(got))
+        }
+        self.fresh is Some(_) => Ok(None)
+        heard := &mut self.kept is {
+            Some(run) => run.heard!(within)?
+            None => None
+        }
+        Some((lives, got)) := heard else => return Ok(None)
+        self.waits = False
+        if not lives { self.kept = None }
+        if self.stale { self.send!()?, return Ok(None) }
+        if not lives or got.code == source.unsure { self.begin!()?, return Ok(None) }
+        Ok(Some(got))
+    }
+}

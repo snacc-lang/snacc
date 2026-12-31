@@ -34,25 +34,25 @@ The texts are also here:
 
 | Page | About |
 |---|---|
-| [block](../../compiler/codes/block.md) | Blocks |
-| [borrow](../../compiler/codes/borrow.md) | Borrowing and dropping |
-| [call](../../compiler/codes/call.md) | Calls and fields |
-| [change](../../compiler/codes/change.md) | Changing and moving |
-| [checks/cost](../../compiler/codes/checks/cost.md) | Costs |
-| [checks/plain](../../compiler/codes/checks/plain.md) | Plainer forms |
-| [checks/risk](../../compiler/codes/checks/risk.md) | Risks |
-| [checks/suspect](../../compiler/codes/checks/suspect.md) | Suspect code |
-| [checks/unused](../../compiler/codes/checks/unused.md) | Unused things |
-| [grammar/definitions](../../compiler/codes/grammar/definitions.md) | How definitions are written |
-| [grammar/types](../../compiler/codes/grammar/types.md) | How types are written |
-| [grammar/values](../../compiler/codes/grammar/values.md) | How values are written |
-| [lexer](../../compiler/codes/lexer.md) | Characters and words |
-| [module](../../compiler/codes/module.md) | Modules and packages |
-| [name](../../compiler/codes/name.md) | Names |
-| [pattern](../../compiler/codes/pattern.md) | Patterns and matches |
-| [type/lists](../../compiler/codes/type/lists.md) | Lists, arrays and lanes |
-| [type/parameters](../../compiler/codes/type/parameters.md) | Type parameters and interfaces |
-| [type/values](../../compiler/codes/type/values.md) | Types of values |
+| [block](../../compiler/check/codes/block.md) | Blocks |
+| [borrow](../../compiler/check/codes/borrow.md) | Borrowing and dropping |
+| [call](../../compiler/check/codes/call.md) | Calls and fields |
+| [change](../../compiler/check/codes/change.md) | Changing and moving |
+| [checks/cost](../../compiler/check/codes/checks/cost.md) | Costs |
+| [checks/plain](../../compiler/check/codes/checks/plain.md) | Plainer forms |
+| [checks/risk](../../compiler/check/codes/checks/risk.md) | Risks |
+| [checks/suspect](../../compiler/check/codes/checks/suspect.md) | Suspect code |
+| [checks/unused](../../compiler/check/codes/checks/unused.md) | Unused things |
+| [grammar/definitions](../../compiler/check/codes/grammar/definitions.md) | How definitions are written |
+| [grammar/types](../../compiler/check/codes/grammar/types.md) | How types are written |
+| [grammar/values](../../compiler/check/codes/grammar/values.md) | How values are written |
+| [lexer](../../compiler/check/codes/lexer.md) | Characters and words |
+| [module](../../compiler/check/codes/module.md) | Modules and packages |
+| [name](../../compiler/check/codes/name.md) | Names |
+| [pattern](../../compiler/check/codes/pattern.md) | Patterns and matches |
+| [type/lists](../../compiler/check/codes/type/lists.md) | Lists, arrays and lanes |
+| [type/parameters](../../compiler/check/codes/type/parameters.md) | Type parameters and interfaces |
+| [type/values](../../compiler/check/codes/type/values.md) | Types of values |
 
 ## Panics
-A panic is for a mistake that shows only at run time. It prints the code and the calls that led there, and exits with 101. [core](../library/core.md#when-a-program-panics) shows what that looks like, and [panics](../../compiler/codes/panic.md) lists the codes.
+A panic is for a mistake that shows only at run time. It prints the code and the calls that led there, and exits with 101. [core](../library/core.md#when-a-program-panics) shows what that looks like, and [panics](../../compiler/check/codes/panic.md) lists the codes.

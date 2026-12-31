@@ -1,0 +1,415 @@
+use check.bodies.borrowing
+use check.bodies.lines
+use check.bodies.places
+use check.check
+use check.cycles
+use check.definitions.additions
+use check.definitions.attributes
+use check.definitions.circle
+use check.definitions.dropping
+use check.definitions.entries
+use check.definitions.functions
+use check.definitions.presets
+use check.explain.unsaid
+use check.names.names
+use check.parallel.recheck
+use check.parallel.shards
+use check.types
+use check.typing.arguments
+use check.typing.expansion
+use check.typing.making
+use check.typing.reading
+use check.typing.wishes
+use check.typing.worked
+use std.lists
+use std.numbers
+use syntax.parser.skipped
+use syntax.refusal
+use syntax.tree
+
+// The type of a definition of a file.
+pub value_type := (c: &mut check.Checker, v: int) -> int {
+    value := c.values[v]
+    value.state == check.Read => value.type
+    if value.state == check.Busy { circle.of(c, value.node) }
+    c.values[v].state = check.Busy
+    c.asking.push!(value.node)
+    t := c.kind(value.node) is {
+        tree.Named(_, of, written, body) => {
+            from := c.spelled.len()
+            rigid := entries.rigid(c, check.of_file(value.file), of, tree.Span(0, 0))
+            where := check.Where(value.file, value.of, rigid, -1)
+            c.kind(body) is {
+                tree.Function(_, _, _) => {
+                    whole := functions.signature(c, body, where)
+                    functions.mark(c, value.name, False, value.node)
+                    if c.spelled.len() > from {
+                        c.signatures.set!(v, c.spelled.slice(from, c.spelled.len()))
+                        c.spelled.truncate!(from)
+                    }
+                    { presets.is_default(c, body) => decided(c, v, whole, where), whole }
+                }
+                _ => {
+                    if of.len() > 0 {
+                        c.refuse(
+                            c.bad(
+                                value.node
+                                "grammar.definition.parameters"
+                                "only functions take type parameters"
+                            )
+                        )
+                    }
+                    want := { written > 0 => reading.read_type(c, written, where, False), -1 }
+                    check_whole(c, body, want, where, from)
+                }
+            }
+        }
+        _ => types.unit_type
+    }
+    _ = c.asking.pop!()
+    c.values[v].type = t
+    c.values[v].state = check.Read
+    c.checked += 1
+    t
+}
+
+// The type of a default, checked with its type parameters open: what it says of one is so for every
+// call that takes it, and what it leaves open is up to the call.
+decided := (c: &mut check.Checker, v: int, whole: int, where: check.Where) -> int {
+    before := c.types.waiting.len()
+    open := c.types.open_all!(where.types.len())
+    t := c.types.replace!(whole, where.names, open)
+    t == whole => whole
+    from := c.spelled.len()
+    if c.signatures.get(v) is Some(all) { c.spelled.extend!(&all.copy()) }
+    function_body(
+        c
+        c.values[v].body
+        t
+        where
+        from
+        Some(presets.Chosen(open, c.values[v].bounds, before))
+    )
+    c.types.plain(t)
+}
+
+// Finds the types of core that the language itself speaks of.
+pub(check) ready := (c: &mut check.Checker) {
+    c.bool = core_type(c, "bool")
+    c.option = core_declaration(c, "Option")
+    c.types.equal = core_declaration(c, "Eq")
+    c.order = core_declaration(c, "Ord")
+    c.types.enums = core_declaration(c, "Enum")
+    c.types.integers = core_declaration(c, "Integer")
+    c.types.real = core_declaration(c, "Float")
+    c.types.numbers = core_declaration(c, "Number")
+    c.result = core_declaration(c, "Result")
+    c.error = core_declaration(c, "Error")
+    c.simd = core_declaration(c, "Simd")
+    c.compiled = core_declaration(c, "Compiled")
+}
+core_declaration := (c: &mut check.Checker, name: str) -> int {
+    id := c.tree.names.id!(name)
+    entries.declaration_of(c, 0, id) is Some(d) => d
+    c.tree.source.refuse(refusal.Refusal(
+        "name.member.unknown"
+        refusal.Cause(tree.Span(0, 0), "`core` is missing `{name}`", [])
+        []
+    ))
+}
+pub(check) core_type := (c: &mut check.Checker, name: str) -> int {
+    d := core_declaration(c, name)
+    c.types.make!(types.Known(d, tree.Span(0, 0)))
+}
+
+// What nobody calls in a library that counts as checked waits until the generator needs it.
+pub waits := (c: &check.Checker, file: int) -> bool { c.tree.source.files[file].lazy }
+// Whether the function at this node was not looked at so far.
+pub is_due := (c: &check.Checker, file: int, function: int) -> bool {
+    waits(c, file) and not c.fact(function) is check.IsFunction(_, _)
+}
+// Checks the body of a function that waited, once.
+pub value := (c: &mut check.Checker, v: int) {
+    if not waits(c, c.values[v].file) { return }
+    if not c.fact(c.values[v].body) is check.IsFunction(_, _) { file_function(c, v) }
+}
+pub member := (c: &mut check.Checker, m: types.Member) {
+    if not waits(c, m.file) { return }
+    if c.fact(m.node) is check.IsFunction(_, _) { return }
+    none := tree.Span(0, 0)
+    from := c.spelled.len()
+    outer := entries.rigid(c, check.of_file(m.file), m.around, none)
+    inner := entries.rigid(c, check.Where(m.file, m.outer, outer, -1), m.bounds, none)
+    where := check.Where(
+        m.file
+        c.types.joined!(m.outer, m.of)
+        c.types.joined!(outer, inner)
+        c.types.replace!(m.me, m.outer, outer)
+    )
+    whole := functions.signature(c, m.node, where)
+    function_body(c, m.node, whole, where, from)
+}
+
+// Checks everything.
+pub check_all := (c: &mut check.Checker) {
+    if not shards.check_all(c) { turns(c) }
+    if not c.tree.source.whole!() { return }
+    conclude(c)
+}
+// What bodies that were checked still need before they are written. The library that the compiler
+// holds written is concluded here too, so that it cannot lack a step of a program.
+pub(check, packages.library.prelude) conclude := (c: &mut check.Checker) {
+    attributes.check_all(c)
+    expansion.refuse(c)
+    recheck.recheck_all(c)
+}
+// Whether the body at this node is checked here, in a turn of its own. `at` is all of its
+// definition.
+takes := (c: &mut check.Checker, body: int, at: int) -> bool {
+    c.base is Some(_) => c.tree.window.place(body) >= 0
+    &c.due is Some(due) and not due.has(&at) => False
+    c.tree.source.turn!(c.tree.node(at).span)
+}
+// Checks each body.
+pub(check) turns := (c: &mut check.Checker) {
+    for one in replace(&mut c.spelled, []) { if takes(c, one.at, one.at) { declared(c, one) } }
+    for v in 0..c.entered.values {
+        if not waits(c, c.values[v].file) and takes(c, c.values[v].body, c.values[v].node) {
+            file_function(c, v)
+        }
+    }
+    for d in 0..c.types.declarations.len() {
+        declaration := c.types.declarations[d]
+        if c.kind(declaration.node) is tree.TypeOf(_, of, _, members)
+                and declaration.shape != types.Alias
+                and not waits(c, declaration.file) {
+            rigid := entries.rigid(c, check.of_file(declaration.file), of, tree.Span(0, 0))
+            me := c.types.make!(types.Known(d, rigid))
+            // Said with the declaration.
+            c.spelled = []
+            check_members(
+                c
+                declaration.name
+                members
+                check.Where(declaration.file, declaration.of, rigid, me)
+            )
+        }
+    }
+    additions.check_bodies(c)
+    for one in c.tests.copy() { if takes(c, one.node, one.node) { tested(c, one.node, one.file) } }
+}
+// Checks the bounds of a type that stands in no body.
+declared := (c: &mut check.Checker, one: check.Spelled) {
+    before := enter_body(c, check.of_file(c.tree.source.file_at(c.tree.node(one.at).span.from)), -1)
+    c.spelled.push!(one)
+    leave_body(c, before, one.at)
+}
+pub(check) file_function := (c: &mut check.Checker, v: int) {
+    if c.repeats.has(v) { return }
+    from := c.spelled.len()
+    t := value_type(c, v)
+    // A default can be, together with its type.
+    if c.fact(c.values[v].body) is check.IsFunction(_, _) { return }
+    if c.signatures.get(v) is Some(all) { c.spelled.extend!(&all.copy()) }
+    value := c.values[v]
+    if c.kind(value.body) is tree.Function(_, _, _)
+            and c.kind(value.node) is tree.Named(_, of, _, _) {
+        before := c.defining
+        c.defining = cycles.Definition(value.body, -1, value.name)
+        function_body(
+            c
+            value.body
+            t
+            check.Where(
+                value.file
+                value.of
+                entries.rigid(c, check.of_file(value.file), of, tree.Span(0, 0))
+                -1
+            )
+            from
+        )
+        c.defining = before
+    }
+}
+// Checks what stands in a block of functions.
+pub(check) check_members := (
+    c: &mut check.Checker
+    name: int
+    members: tree.Span
+    where: check.Where
+) {
+    for i in members.from..members.to {
+        if c.kind(c.link(i)) is tree.Named(own, of, _, body) and takes(c, c.link(i), c.link(i)) {
+            c.defining = cycles.Definition(body, name, own)
+            from := c.spelled.len()
+            inner := functions.wider(
+                c
+                where
+                entries.parameter_names(c, of)
+                entries.rigid(c, where, of, tree.Span(0, 0))
+            )
+            whole := functions.signature(c, body, inner)
+            function_body(c, body, whole, inner, from)
+        }
+    }
+}
+// A test is checked like a block of its file that nothing calls.
+tested := (c: &mut check.Checker, at: int, file: int) {
+    tree.Test(_, body) := c.kind(at) else => return
+    none := tree.Span(0, 0)
+    before := enter_body(c, check.Where(file, none, none, -1), -1)
+    read_block(c, body)
+    _ = lines.block(c, body, types.unit_type, True)
+    leave_body(c, before, at)
+}
+
+// A fresh body, with nothing around it. Gives the body to go back to.
+enter_body := (c: &mut check.Checker, where: check.Where, gives: int) -> check.Body {
+    before := c.body
+    c.body = check.Body(
+        where
+        tree.Span(0, 0)
+        gives
+        0
+        0
+        c.scope.len()
+        c.rounds.len()
+        c.deferred.len()
+        c.wishes.len()
+        c.used.len()
+        c.nevers.len()
+        c.scope.len()
+        c.spelled.len()
+        c.types.waiting.len()
+    )
+    names.push(c)
+    before
+}
+// `at` is what the body is of.
+leave_body := (c: &mut check.Checker, before: check.Body, at: int) {
+    recheck.absent(c)
+    worked.called(c, at)
+    arguments.settle(c, c.body.spelled)
+    wishes.settle(c, True)
+    worked.called(c, at)
+    // What is still not known is refused first, unless nothing is ever in it. The others leave that
+    // out.
+    for i in c.body.deferred..c.deferred.len() {
+        if c.deferred[i].rule == check.Settled { settled(c, c.deferred[i].type, c.deferred[i].at) }
+    }
+    for i in c.body.deferred..c.deferred.len() {
+        one := c.deferred[i]
+        open := c.types.unclear!(one.type)
+        one.rule is {
+            check.Inside and c.types.see(one.type) is types.Reference(True, _) =>
+                c.refuse(c.bad(one.at, "borrow.reference.inside", check.stands_alone))
+            check.Owned and not open => borrowing.owned(c, one.type, one.at)
+            check.Alone and not open => dropping.alone(c, one.type, one.at)
+            _ => ()
+        }
+    }
+    c.deferred.truncate!(c.body.deferred)
+    expansion.body(c)
+    recheck.settle(c)
+    c.types.waiting.truncate!(c.body.waiting)
+    names.pop(c)
+    c.body = before
+}
+settled := (c: &mut check.Checker, t: int, e: int) {
+    if c.types.unclear!(t) { unsaid.type(c, e, t) }
+}
+// From `from` on `spelled` has the types of its head. The body of a
+// default says what is `chosen`.
+pub(check) function_body := (
+    c: &mut check.Checker
+    function: int
+    t: int
+    where: check.Where
+    from: int
+    chosen: Option(presets.Chosen) = None
+) {
+    gives := c.types.see(t) is { types.Arrow(_, g) => g, _ => t }
+    before := enter_body(c, where, gives)
+    c.body.spelled = from
+    if chosen is Some(it) { c.body.waiting = it.waiting }
+    arguments.settle(c, from)
+    // What a type is hashed by has a hash itself.
+    if c.kind(c.tree.around(function)) is tree.Named(name, _, _, _)
+            and name == c.words.hash
+            and where.me >= 0
+            and c.types.see(where.me) is types.Known(d, _)
+            and c.types.declarations[d].equals {
+        making.bound(c, gives, c.types.equal, function)
+    }
+    inside_function(c, function, t)
+    if chosen is Some(it) { presets.choose(c, function, where, it) }
+    leave_body(c, before, function)
+    c.checked += 1
+}
+// What stands behind an `@`: a body of its own, that can see what is known while compiling around
+// it.
+pub(check) early := (c: &mut check.Checker, e: int, want: int) -> int {
+    known := numbers.min(c.body.known, c.body.scope)
+    before := enter_body(c, c.body.where, -1)
+    c.body.known = known
+    got := places.read_place(c, e, want)
+    settled(c, got.type, e)
+    leave_body(c, before, e)
+    got.type
+}
+check_whole := (c: &mut check.Checker, e: int, want: int, where: check.Where, from: int) -> int {
+    before := enter_body(c, where, -1)
+    c.body.spelled = from
+    arguments.settle(c, from)
+    got := places.read_place(c, e, want)
+    settled(c, got.type, e)
+    leave_body(c, before, e)
+    got.type
+}
+// The nodes of a function: one is made after those that are in it, and those of a block that was
+// skipped at first stand elsewhere.
+pub nodes := (c: &mut check.Checker, function: int, body: int) -> List(tree.Span) {
+    read_block(c, body)
+    start := c.tree.node(function).span.from
+    mut from := function
+    while from > 0 and c.tree.node(from - 1).span.from >= start { from -= 1 }
+    behind := c.blocks.get(&body) is { Some(all) => all, None => tree.Span(0, 0) }
+    [tree.Span(from, function), behind]
+}
+// Parses a block that was skipped.
+read_block := (c: &mut check.Checker, block: int) {
+    if not c.kind(block) is tree.Skipped { return }
+    first := c.tree.count()
+    skipped.read(&mut c.tree, block)
+    c.blocks.set!(block, tree.Span(first, c.tree.count()))
+    while c.facts.len() < c.tree.nodes.len() {
+        c.facts.push!(check.Unsaid)
+        c.typed.push!(-1)
+        c.wanted.push!(-1)
+    }
+}
+// The parameters and the block of a function, in the body that is current.
+pub(check) inside_function := (c: &mut check.Checker, function: int, t: int) {
+    if c.kind(function) is tree.Function(parameters, _, block)
+            and c.types.see(t) is types.Arrow(all, gives) {
+        names.push(c)
+        mut out: List(int) = []
+        for i in 0..parameters.len() {
+            node := c.link(parameters.from + i)
+            if c.kind(node) is tree.Parameter(name, _, _) {
+                type := c.types.at(all, i)
+                out.push!(names.define(c, name, type, node, False, tree.Span(0, 0)))
+            }
+        }
+        c.set_fact!(function, check.IsFunction(c.types.span!(&out), tree.Span(0, 0)))
+        c.set_typed!(function, t)
+        read_block(c, block)
+        got := lines.block(c, block, gives, False)
+        last := c.kind(block) is {
+            tree.Block(inside) and inside.len() > 0 => c.link(inside.to - 1)
+            _ => function
+        }
+        borrowing.gives(c, got.type, got.borrowed, c.marks.len(), last, last)
+        names.pop(c)
+    }
+}

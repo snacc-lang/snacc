@@ -8,7 +8,7 @@ What is still missing:
 - one commit on which all five systems are green
 - installing by hand on a machine that never saw snacc, on each system. The suite does it already
 - an editor and `--watch` that work out only what changed
-- nothing open that the real programs in `programs/` ran into
+- nothing open that the real programs in `examples/` ran into
 
 The [changelog](../../CHANGELOG.md) has what is done. HTTP/3 comes along if it is ready by then, and does not hold the version up.
 

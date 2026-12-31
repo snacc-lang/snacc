@@ -1,0 +1,386 @@
+use ir.build.flow
+use ir.build.insert
+use ir.form
+use ir.loops.hoist
+use ir.optimize.ranges
+use ir.verifier
+use std.lists
+use std.maps
+
+// Loop versioning: a loop stands twice, and a test in front of it takes the one without bounds
+// checks when each index is surely inside. The other one is the loop as it was, so a check that
+// fails does so on the same round, with the same words.
+
+// Holds when `limit` + `more` + `n` is at most `room`, or when `room` is above `n` where there is
+// no limit. `more` can be -1 for nothing.
+Guard := (limit: int, more: int, n: int, room: int)
+// The checks that `guards` make needless, and each value that is used behind the loop, with the
+// block where it comes out.
+Plan := (
+    loop: int
+    stops: List(int)
+    guards: List(Guard)
+    out: List((value: int, block: int))
+)
+// One that takes the value `value` of a loop from outside of it, as its operand `i`.
+Use := (value: int, user: int, i: int, block: int)
+
+pub(ir) version := (f: &mut form.Form) {
+    if f.loops.len() == 0 { return }
+    fits := fitting(f)
+    if not fits.has(True) { return }
+    Some(known) := ranges.known(f) else => return
+    home := hoist.homes(f)
+    uses := accesses(f, &home, &fits)
+    order := flow.Order.new(f)
+    mut plans: List(Plan) = []
+    for l in 0..fits.len() {
+        if fits[l] and decide(f, &known, &order, &home, &uses, l) is Some(one) { plans.push!(one) }
+    }
+    if plans.len() == 0 { return }
+    mut c := Copy(f.ops.len(), [], List.repeat(-1, f.ops.len()))
+    for plan in &plans { c.twice!(f, plan, &uses) }
+    f.prune!(&List.repeat(-1, f.ops.len()))
+    insert.insert(f, &c.before, c.first)
+}
+
+// Loops with none in them and no call, that are short and check an index.
+longest := 48
+fitting := (f: &form.Form) -> List(bool) {
+    mut out := List.repeat(False, f.loops.len())
+    mut length := List.repeat(0, f.loops.len())
+    for b in &f.order {
+        loop := f.blocks[b].loop
+        if loop < 0 { continue }
+        for v in f.blocks[b].from..f.blocks[b].to + 1 {
+            what := f.ops[v].what
+            if not what is form.Nothing | form.Number | form.Unset | form.Phi | form.Start {
+                length[loop] += 1
+            }
+            if what is form.Call | form.CallValue | form.Switch { length[loop] = longest + 1 }
+            if what == form.Stop and f.ops[f.ops[v].a].what == form.Outside { out[loop] = True }
+        }
+    }
+    for l in 0..out.len() {
+        if length[l] > longest { out[l] = False }
+        around := f.loops[l].around
+        if around >= 0 { out[around] = False, length[around] = longest + 1 }
+    }
+    out
+}
+accesses := (f: &form.Form, home: &List(int), fits: &List(bool)) -> List(Use) {
+    mut out: List(Use) = []
+    look := (v: int, i: int, block: int) -> Option(Use) {
+        t := f.taken(v, i)
+        home[t] < 0 or f.ops[t].what is form.Number | form.Unset => None
+        loop := f.blocks[home[t]].loop
+        loop < 0 or not fits[loop] or f.blocks[block].loop == loop => None
+        Some(Use(t, v, i, block))
+    }
+    for b in &f.order {
+        for phi in &f.blocks[b].phis {
+            for i in 0..f.takes(phi) {
+                if look(phi, i, f.blocks[b].ways[i]) is Some(one) { out.push!(one) }
+            }
+        }
+        for v in f.blocks[b].from..f.blocks[b].to + 1 {
+            if f.ops[v].what != form.Phi {
+                for i in 0..f.takes(v) { if look(v, i, b) is Some(one) { out.push!(one) } }
+            }
+        }
+    }
+    out
+}
+
+decide := (
+    f: &form.Form
+    known: &ranges.Known
+    order: &flow.Order
+    home: &List(int)
+    uses: &List(Use)
+    loop: int
+) -> Option(Plan) {
+    mut plan := Plan(loop, [], [], [])
+    mut exits: List(int) = []
+    for b in &f.order {
+        if f.blocks[b].loop != loop { continue }
+        for v in f.blocks[b].from..f.blocks[b].to {
+            if f.ops[v].what != form.Stop { continue }
+            Some(guard) := condition(f, known, home, loop, b, f.ops[v].a) else => continue
+            plan.stops.push!(v)
+            if not plan.guards.has(guard) { plan.guards.push!(guard) }
+        }
+        for to in flow.next(f, b) {
+            if f.blocks[to].loop != loop and not exits.has(to) { exits.push!(to) }
+        }
+    }
+    plan.stops.len() == 0 => None
+    // A value of the loop that is used behind it comes out at one block, to which only the loop
+    // leads.
+    for it in uses {
+        if f.blocks[home[it.value]].loop != loop { continue }
+        Some(at) := exits.find((e) {
+            order.covers(order.places[e], order.places[it.block]) and f.blocks[e].ways.all((way) {
+                f.blocks[way].loop == loop
+            })
+        }) else => return None
+        one := (value = it.value, block = exits[at])
+        if not plan.out.has(one) { plan.out.push!(one) }
+    }
+    Some(plan)
+}
+// What has to hold before the loop so that this comparison never does in it.
+condition := (
+    f: &form.Form
+    known: &ranges.Known
+    home: &List(int)
+    loop: int
+    block: int
+    when: int
+) -> Option(Guard) {
+    (what, index, room) := (f.ops[when].what, f.ops[when].a, f.ops[when].b)
+    is_outside := (v: int) -> bool {
+        f.ops[v].what == form.Number or (home[v] >= 0 and f.blocks[home[v]].loop != loop)
+    }
+    what != form.Outside or home[when] != block or not is_outside(room) => None
+    span := known.at(index, block, when)
+    span.is_empty() or span.low < 0 => None
+    // Both parts of a sum are at least 0, so when it is too, it is the sum.
+    counted := (v: int) -> Option(int) {
+        known.at(v, block, when).low < 0 => None
+        known.limit(v, block, when, is_outside)
+    }
+    op := f.ops[index]
+    sum := op.what == form.AddChecked
+        or (op.what == form.Item and op.b >= 0 and op.c == 1 and op.n == 0)
+    counted(index) is Some(limit) => Some(Guard(limit, -1, 0, room))
+    op.what == form.Item and op.b < 0 and counted(op.a) is Some(limit) =>
+        Some(Guard(limit, -1, op.n, room))
+    sum
+        and is_outside(op.a)
+        and known.at(op.a, block, when).low >= 0
+        and counted(op.b) is Some(limit) => Some(Guard(limit, op.a, 0, room))
+    sum
+        and is_outside(op.b)
+        and known.at(op.b, block, when).low >= 0
+        and counted(op.a) is Some(limit) => Some(Guard(limit, op.b, 0, room))
+    form.near(span.high) => Some(Guard(-1, -1, span.high, room))
+    None
+}
+
+// What is added, as `insert` wants it, and for each value the one that has it behind its loop.
+Copy := (first: int, before: List(int), behind: List(int)) {
+    add! := (&mut self, f: &mut form.Form, op: form.Op, before: int) -> int {
+        f.ops.push!(op)
+        self.before.push!(before)
+        self.behind.push!(-1)
+        f.ops.len() - 1
+    }
+    twice! := (&mut self, f: &mut form.Form, plan: &Plan, uses: &List(Use)) {
+        loop := f.loops[plan.loop]
+        (head, from, behind) := (loop.block, f.blocks[loop.block].from, loop.to + 1)
+        entry := hoist.entry(f, plan.loop)
+        if entry < 0 or behind >= self.first or f.ops[f.blocks[entry].to].what == form.Switch {
+            return
+        }
+        mut inside: List(int) = []
+        for b in &f.order { if f.blocks[b].loop == plan.loop { inside.push!(b) } }
+
+        // The copy: first a place for each value and each block, and then what they take.
+        first := f.ops.len()
+        mut values: maps.Map(int, int) = maps.Map.new()
+        mut blocks: maps.Map(int, int) = maps.Map.new()
+        f.loops.push!(form.Loop(0, 0, 0, loop.around))
+        for b in &inside {
+            blocks.set!(b, f.blocks.len())
+            f.blocks.push!(form.Block(0, 0, [], [], f.loops.len() - 1))
+            for phi in f.blocks[b].phis.copy() {
+                at := self.add!(f, f.ops[phi], -1)
+                values.set!(phi, at)
+            }
+            for v in f.blocks[b].from..f.blocks[b].to + 1 {
+                if not f.ops[v].what is form.Phi | form.Nothing | form.Number | form.Unset {
+                    at := self.add!(f, f.ops[v], behind)
+                    values.set!(v, at)
+                }
+            }
+        }
+        value := (v: int) -> int { values.get(&v) is Some(it) => it, v }
+        block := (b: int) -> int { blocks.get(&b) is Some(it) => it, b }
+        for b in &inside {
+            to := block(b)
+            f.blocks[to].from = value(f.blocks[b].from)
+            f.blocks[to].to = value(f.blocks[b].to)
+            f.blocks[to].ways = f.blocks[b].ways.map((it) { block(it) })
+            f.blocks[to].phis = f.blocks[b].phis.map((it) { value(it) })
+        }
+        for at in first..f.ops.len() {
+            links := f.links.len()
+            if f.ops[at].what.is_row() {
+                for k in 0..f.takes(at) { v := value(f.taken(at, k)), f.links.push!(v) }
+                f.ops[at].a = links
+            } else {
+                count := f.takes(at)
+                if count > 0 { f.ops[at].a = value(f.ops[at].a) }
+                if count == 2 { f.ops[at].b = value(f.ops[at].b) }
+            }
+            f.ops[at].what is {
+                form.Phi | form.Jump | form.Start => f.ops[at].n = block(f.ops[at].n)
+                form.Branch => {
+                    f.ops[at].b = block(f.ops[at].b)
+                    f.ops[at].c = block(f.ops[at].c)
+                }
+                _ => ()
+            }
+        }
+        last := f.blocks[block(inside[inside.len() - 1])].to
+        f.loops[f.loops.len() - 1] = form.Loop(
+            block(head)
+            f.blocks[block(head)].from
+            last
+            loop.around
+        )
+        mut l := loop.around
+        while l >= 0 { if f.loops[l].to == loop.to { f.loops[l].to = last }, l = f.loops[l].around }
+
+        // Where the loop leads to, the copy does too.
+        for b in &inside {
+            for to in flow.next(f, b) {
+                if f.blocks[to].loop == plan.loop { continue }
+                at := flow.place(f, to, b)
+                f.blocks[to].ways.push!(block(b))
+                for phi in f.blocks[to].phis {
+                    links := f.links.len()
+                    for k in 0..f.takes(phi) { v := f.taken(phi, k), f.links.push!(v) }
+                    f.links.push!(value(f.links[links + at]))
+                    f.ops[phi].a = links
+                    f.ops[phi].b += 1
+                }
+            }
+        }
+        for one in &plan.out {
+            links := f.links.len()
+            for way in f.blocks[one.block].ways {
+                f.links.push!({ blocks.has(&way) => one.value, value(one.value) })
+            }
+            self.behind[one.value] = self.add!(
+                f
+                form.Op(
+                    form.Phi
+                    links
+                    f.blocks[one.block].ways.len()
+                    f.span(one.value)
+                    one.block
+                )
+                -1
+            )
+        }
+        for it in uses {
+            now := self.behind[it.value]
+            if not values.has(&it.value) { continue }
+            if f.ops[it.user].what.is_row() {
+                f.links[f.ops[it.user].a + it.i] = now
+            } else if it.i == 0 {
+                f.ops[it.user].a = now
+            } else {
+                f.ops[it.user].b = now
+            }
+        }
+        for one in &plan.out { f.blocks[one.block].phis.push!(self.behind[one.value]) }
+
+        // The test, in a block of its own.
+        front := f.blocks.len()
+        start := self.add!(f, form.Op(form.Start, 0, 0, 0, front), from)
+        mut holds := -1
+        for guard in &plan.guards {
+            one := self.guard!(f, guard, from)
+            holds = { holds < 0 => one, self.add!(f, form.Op(form.Both, holds, one, 0, 0), from) }
+        }
+        end := self.add!(f, form.Op(form.Branch, holds, head, block(head), 0), from)
+        f.blocks.push!(form.Block(start, end, [entry], [], loop.around))
+        flow.turn(f, entry, head, front)
+        for h in [head, block(head)] { at := flow.place(f, h, entry), f.blocks[h].ways[at] = front }
+        for stop in &plan.stops { f.ops[stop] = form.Op(form.Nothing, 0, 0, 0, 0) }
+        mut order: List(int) = []
+        for b in &f.order {
+            if b == head { order.push!(front) }
+            order.push!(b)
+            if b == inside[inside.len() - 1] { order.extend!(&inside.map((it) { block(it) })) }
+        }
+        f.order = order
+    }
+    pub now := (&self, v: int) -> int { v >= 0 and self.behind[v] >= 0 => self.behind[v], v }
+    guard! := (&mut self, f: &mut form.Form, guard: &Guard, before: int) -> int {
+        (limit, more, room) := (self.now(guard.limit), self.now(guard.more), self.now(guard.room))
+        if limit < 0 {
+            most := self.add!(f, form.Op(form.Number, 0, 0, 0, guard.n), before)
+            return self.add!(f, form.Op(form.Above, room, most, 0, 0), before)
+        }
+        left := {
+            more >= 0 => self.add!(f, form.Op(form.Subtract, room, more, 0, 0), before)
+            guard.n != 0 => self.add!(f, form.Op(form.Item, room, -1, 0, -guard.n), before)
+            room
+        }
+        self.add!(f, form.Op(form.AtMost, limit, left, 0, 0), before)
+    }
+}
+
+// Counts from 0 while it is below the first given word, adds what it loads from the third one, and
+// wants the count and `plus` below the second, where the sum is checked too. What is left is the
+// sum, and it keeps its check in both loops. With `calls` the loop does that too.
+sample := (plus: int, calls: bool) -> form.Form {
+    op := (what: form.What, a: int, b: int, c: int, n: int) -> form.Op { form.Op(what, a, b, c, n) }
+    ops := [
+        op(form.Start, 0, 0, 0, 0)
+        op(form.Given, 0, 0, 0, 0)
+        op(form.Given, 0, 0, 0, 1)
+        op(form.Given, 0, 0, 0, 2)
+        op(form.Number, 0, 0, 0, 0)
+        op(form.Number, 0, 0, 0, plus)
+        op(form.Jump, 0, 0, 0, 1)
+        op(form.Phi, 0, 2, 0, 1)
+        op(form.Phi, 2, 2, 0, 1)
+        op(form.Start, 0, 0, 0, 1)
+        op(form.Less, 7, 1, 0, 0)
+        op(form.Branch, 10, 2, 3, 0)
+        op(form.Start, 0, 0, 0, 2)
+        { plus < 0 => op(form.Item, 7, -1, 0, plus), op(form.AddChecked, 7, 5, 0, 8) }
+        op(form.Outside, 13, 2, 0, 0)
+        op(form.Stop, 14, 0, 0, 7)
+        op(form.Load, 3, 0, 1, 0)
+        op(form.Item, 8, 16, 1, 0)
+        { calls => op(form.Call, 4, 0, 0, 0), op(form.Nothing, 0, 0, 0, 0) }
+        op(form.Item, 7, -1, 0, 1)
+        op(form.Jump, 0, 0, 0, 1)
+        op(form.Start, 0, 0, 0, 3)
+        op(form.Leave, 4, 1, 0, 0)
+    ]
+    blocks := [
+        form.Block(0, 6, [], [], -1)
+        form.Block(9, 11, [0, 2], [7, 8], 0)
+        form.Block(12, 20, [1], [], 0)
+        form.Block(21, 22, [1], [], -1)
+    ]
+    form.Form(ops, [4, 19, 4, 17, 8], blocks, [0, 1, 2, 3], [form.Loop(1, 9, 20, -1)], [], 0, 1, [])
+}
+// How many checks each loop has, after that.
+checks := (plus: int, calls: bool) -> List(int) {
+    mut f := sample(plus, calls)
+    version(&mut f)
+    if verifier.wrong(&f) is Some(what) { panic("{what}\n{f}") }
+    mut out: List(int) = []
+    for l in &f.loops {
+        mut count := 0
+        for v in l.from..l.to { if f.ops[v].what is form.Stop | form.AddChecked { count += 1 } }
+        out.push!(count)
+    }
+    out
+}
+test "one loop without the check, and one with it" {
+    checks(0, False) == [1, 2]
+    checks(3, False) == [1, 2]
+}
+test "but not where the index can be below 0, or for a loop that calls" {
+    checks(-1, False) == [1]
+    checks(0, True) == [2]
+}

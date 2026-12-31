@@ -1,0 +1,500 @@
+use commands.view.refused
+use compile
+use editor.complete
+use editor.complete.reads
+use machine.target
+use packages.library
+use packages.library.prelude
+use packages.packages
+use std.ansi
+use std.fs
+use std.io
+use std.lists
+use std.maps
+use std.numbers
+use std.parallel
+use std.paths
+use std.sort
+use std.strings
+use syntax.privacy
+use syntax.refusal
+use syntax.sign
+use syntax.source.drawing
+use syntax.source.finding
+use syntax.tree
+
+// A file of the program. All files stand behind each other in one row of positions, and this one
+// from `from` on. `home` is the number of the file whose names it shares: its own, or 0 for a part
+// of core. `dir` is the directory in which it was found, and `lines` has where each line starts,
+// seen from the start of the file, once it is read and not `lazy`, see `starts`. `package` is the
+// one it belongs to, or "" for the program itself: `name` is the path in there, and `raw` says that
+// the program allows that package to reach the machine. Function bodies of a `lazy` one are read
+// when they are needed. `audience` is what the file says about itself, once it is parsed. `stood`
+// is where one was that `check.changed` gave another text, which put it behind all others.
+pub File := (
+    name: str
+    text: str
+    from: int
+    size: int
+    home: int
+    origin: Origin
+    dir: str
+    lines: List(int)
+    package: str
+    raw: bool
+    lazy: bool
+    audience: privacy.Audience
+    // The part that somebody typed, if the rest was put around it. Places are in it and count from
+    // its start.
+    typed: Option(tree.Span) = None
+    stood: Option(int) = None
+) {
+    // Whether it may reach the machine, which core may, and what `std` and an allowed package keep
+    // for themselves.
+    pub is_raw := (&self) -> bool {
+        (self.origin == Library and self.home == 0) or (self.raw and self.audience != privacy.All)
+    }
+    // Whether that file is part of this module: it stands below it.
+    pub beside := (&self, other: &File) -> bool { other.name.starts_with("{self.name}/") }
+    // A name that no other file of the program has.
+    pub called := (&self) -> str { inside(self.package, self.name) }
+    // What another file writes to use it.
+    pub used := (&self) -> str {
+        self.package != "" and self.name == packages.file => self.package.copy()
+        self.name.copy()
+    }
+    pub to := (&self) -> int { self.from + self.size }
+    // Whether its text is not here, see `source.texts`.
+    pub(syntax.source) is_packed := (&self) -> bool { self.text.len() < self.size }
+    pub see := (&self, at: int) -> u8 { self.text[at - self.from] }
+    // Where each line starts, seen from the start of the file.
+    pub starts := (&self) -> List(int) {
+        self.lines.len() > 0 => self.lines.copy()
+        lines(&self.text)
+    }
+    // Where the line of a position starts and ends.
+    pub line := (&self, at: int) -> tree.Span {
+        mut from := at
+        while from > self.from and self.see(from - 1) != '\n' { from -= 1 }
+        mut to := at
+        while to < self.to() and self.see(to) != '\n' { to += 1 }
+        tree.Span(from, to)
+    }
+    // How many lines stand before the typed ones.
+    pub above := (&self) -> int {
+        &self.typed is { Some(it) => self.line_number(it.from) - 1, None => 0 }
+    }
+    // The number of the line of a position, from 1 on.
+    line_number := (&self, at: int) -> int {
+        self.lines.len() > 0 => self.lines.search((at - self.from)) is {
+            Ok(i) => i + 1
+            Err(i) => i
+        }
+        mut out := 1
+        for i in 0..at - self.from { if self.text[i] == '\n' { out += 1 } }
+        out
+    }
+    pub slice := (&self, from: int, to: int) -> str {
+        self.text.slice(from - self.from, to - self.from)
+    }
+    // Whether a comment begins here.
+    pub remarks := (&self, at: int) -> bool {
+        at + 2 <= self.to() and self.slice(at, at + 2) == "//"
+    }
+    pub(syntax.source) position := (&self, line: int, column: int) -> Option(int) {
+        mut at := self.from + self.starts().get(line - 1)?
+        end := self.line(at).to
+        for _ in 1..column {
+            if at >= end { return None }
+            at += 1
+            while at < end and goes_on(self.see(at)) { at += 1 }
+        }
+        Some(at)
+    }
+    // A character of several bytes is one column.
+    pub(syntax.source) width := (&self, from: int, to: int) -> int {
+        mut out := 0
+        for i in from..to { if not goes_on(self.see(i)) { out += 1 } }
+        out
+    }
+}
+pub Origin := Program | Library
+// One without files that nobody hears of, where only files of the library come in.
+pub empty := () -> Source { Source(None, [], [], plain, lazy = True) }
+// Whether a byte belongs to the character that began before it.
+pub(syntax.source) goes_on := (c: u8) -> bool { c >= 128 and c < 192 }
+// A path in a package, as one of the whole program.
+pub inside := (package: &str, path: &str) -> str {
+    package == "" => path.copy()
+    "{package}:{path}"
+}
+pub lines := (text: &str) -> List(int) {
+    mut out := [0]
+    for i in 0..text.len() { if text[i] == '\n' { out.push!(i + 1) } }
+    out
+}
+// What the first name of a path says when it means the library, whatever stands in the directory of
+// a program.
+pub brought := ["core", "std"]
+// A file whose content a program holds as a string.
+pub Held := (path: str, text: str)
+// A place as a reader finds it. The line runs from `start` to `end` of the input.
+pub Spot := (file: int, line: int, column: int, start: int, end: int) {
+    pub same := (&self, other: &Spot) -> bool {
+        self.file == other.file and self.line == other.line
+    }
+}
+
+// How places are said: in which colors, whether with the directory in which a file was found, and
+// whether for a program. `width` is that of the terminal, or 0 where there is none.
+pub Look := (paint: ansi.Colors, dirs: bool, json: bool = False, width: int = 0)
+pub plain := Look(ansi.Colors(False), False)
+// How it goes on after a mistake. Each file that is parsed and then each body that is checked is a
+// turn, `at` these positions, and a mistake ends only the one that is `open`. Turns up to `from`
+// are left out, since `compile.again` starts over with the same files. `said` has the places of the
+// mistakes so far. Who asks for facts gets those of all that is right: `leaves` has the turns that
+// end with a mistake, and `tells` what is asked. In a copy of the program that checks what changed,
+// `last` is its last turn: a mistake before that says where it was and ends it with `split`, for
+// the copy that goes on. With `unsure` it ends so, since only a check from the start can tell.
+pub Rest := (
+    more: bool = False
+    from: int = 0
+    said: List(int) = []
+    turn: int = 0
+    open: bool = False
+    leaves: List(int) = []
+    tells: Option(Tells) = None
+    at: tree.Span = tree.Span(0, 0)
+    last: Option(int) = None
+    unsure: bool = False
+)
+pub unsure := u8(3)
+pub split := u8(4)
+pub Tells := (out: &io.Output, within: Option(str), at: Option(str), wants: Wants)
+pub Wants := Uses | Definitions | Type | Implementations
+most := 10
+// Whether bodies can be checked on several cores, are now, or were and one has a mistake.
+pub Speculation := Possible | Active | Failed
+// Where somebody types and wants to know what there is: `complete.sn` reads the program with a name
+// there that nobody can write, in one of its ways.
+pub Hole := (way: reads.Reading, kind: sign.Sign)
+pub nobody := "?"
+// `without` are the places of mistakes in front of it, which it reads over. `unused` are the
+// modules that this file could use and does not, and `call` is there when not all names are asked
+// for but what one call takes.
+pub Asks := (
+    at: int
+    way: int
+    without: List(int) = []
+    span: tree.Span = tree.Span(0, 0)
+    unused: List(str) = []
+    call: Option(Call) = None
+)
+// The name in front of the bracket, how many values stand in there before the place, and the name
+// in front of the one at the place, or "".
+pub Call := (name: str, before: int, named: str)
+// What is compiled, and who hears about it. `numbers` has that of each file by its package and its
+// name. With `lazy` the library counts as checked. `stop` is there where files are read on several
+// cores: a mistake ends that, and they are read one after the other. The first `known` files are
+// those of `library.prelude`, and the program starts with the file `first`. Without an `out` there
+// is nobody to hear of a mistake, and it is a panic. `disk` is there where the program is a
+// directory, and `system` is what it runs on.
+pub Source := (
+    out: Option(&io.Output)
+    files: List(File)
+    held: List(Held)
+    look: Look
+    rest: Rest = Rest()
+    asks: Option(Asks) = None
+    packages: List(packages.Package) = []
+    numbers: maps.Map((str, str), int) = maps.Map.new()
+    lazy: bool = False
+    stop: Option(&parallel.Stop) = None
+    known: int = 0
+    first: int = 0
+    speculation: Speculation = Possible
+    disk: Option(&fs.Dir) = None
+    system: str = target.system_name(target.host)
+    // The same files with their texts, where `files` are without.
+    texts: Option(Rc(List(File))) = None
+) {
+    pub print := (&self, text: str) {
+        self.out is { Some(out) => out.print(text, end = ""), None => panic(text) }
+    }
+    // How wide the terminal is that reads this, if one does.
+    pub room := (&self) -> Option(int) {
+        self.out is { Some(out) => out.dimensions().map((it) { it.width }), None => None }
+    }
+    // Whether the next turn has to be taken. It stands at these positions.
+    pub turn! := (&mut self, at: tree.Span) -> bool {
+        self.asks is Some(asks) => at.from <= asks.at and asks.at <= at.to
+        self.rest.turn += 1
+        self.rest.at = at
+        self.rest.open = True
+        self.rest.turn > self.rest.from and not self.rest.leaves.has(self.rest.turn)
+    }
+    // Whether everything was looked at, which what comes now needs. Whoever only wanted to say what
+    // else is wrong is done.
+    pub whole! := (&mut self) -> bool {
+        if self.asks is Some(_) { exit(0) }
+        if self.rest.from > 0 { exit(1) }
+        self.rest.open = False
+        self.rest.leaves.len() == 0
+    }
+    // The same files as a source of their own, which `put!` brings back.
+    pub taken! := (&mut self) -> Source {
+        Source(
+            self.out
+            replace(&mut self.files, [])
+            replace(&mut self.held, [])
+            self.look.copy()
+            self.rest.copy()
+            self.asks.copy()
+            replace(&mut self.packages, [])
+            replace(&mut self.numbers, maps.Map.new())
+            self.lazy
+            None
+            self.known
+            self.first
+            disk = self.disk
+            system = self.system.copy()
+        )
+    }
+    pub put! := (&mut self, whole: Source) {
+        Source(_, files, held, _, _, _, all_packages, numbers, _, _, _, _, _, _, _, _) := whole
+        self.files = files
+        self.held = held
+        self.packages = all_packages
+        self.numbers = numbers
+    }
+    pub asking := (&self, asks: Asks) -> Source { self.again(Rest(), Some(asks)) }
+    // The same files as they were when nothing was read of them.
+    again := (&self, rest: Rest, asks: Option(Asks)) -> Source {
+        mut out := self.copy()
+        out.rest = rest
+        out.asks = asks
+        if self.speculation == Active { out.speculation = Failed }
+        out
+    }
+    // The word around a position, or that position alone.
+    pub word := (&self, at: int) -> tree.Span {
+        self.reads(self.file_at(at), (file) {
+            mut from := at
+            while from > file.from and tree.joins(file.see(from - 1)) { from -= 1 }
+            mut to := at
+            while to < file.to() and tree.joins(file.see(to)) { to += 1 }
+            tree.Span(from, to)
+        })
+    }
+    // The word that somebody types.
+    pub touched := (&self) -> tree.Span {
+        self.asks is { Some(asks) => asks.span, None => tree.Span(0, 0) }
+    }
+    // The same files from the start, for what comes behind the turn that ended with a mistake.
+    rested := (&self, at: int) -> Source {
+        self.again(Rest(True, self.rest.turn, self.rest.said.copy().pushed(at)), None)
+    }
+    // Every file has a position of its own for its end.
+    pub add! := (&mut self, name: str, text: str, origin: Origin, dir: str, package: str = "") {
+        from := { self.files.len() == 0 => 0, self.files[self.files.len() - 1].to() + 1 }
+        home := {
+            origin == Library and (name == "core" or name.starts_with("core/")) => 0
+            self.files.len()
+        }
+        raw := {
+            package == "" => origin == Library
+            self.packages.any((one) { one.name == package and one.raw })
+        }
+        self.numbers.set!((package, name), self.files.len())
+        size := text.len()
+        self.files.push!(File(
+            name
+            text
+            from
+            size
+            home
+            origin
+            dir
+            []
+            package
+            raw
+            self.lazy and origin == Library
+            privacy.All
+        ))
+    }
+    // Whether its tests are those of the program. A library that stands in the same directory is
+    // part of it.
+    pub tests := (&self, number: int) -> bool {
+        file := &self.files[number]
+        // Who names one file of the library wants the tests of that one.
+        self.files[self.first].origin == Library => number == self.first
+        (file.origin == Program and file.package == "")
+            or (file.dir != "" and file.dir == self.files[self.first].dir)
+    }
+    // What the file `from` writes to use the file `to`: nobody reaches into another package.
+    pub said := (&self, from: int, to: int) -> str {
+        there := &self.files[to]
+        there.package == self.files[from].package => there.name.copy()
+        there.used()
+    }
+    // Where a package stands, seen from the program.
+    pub dir := (&self, package: &str) -> str {
+        for one in &self.packages { if one.name == package { return one.dir.copy() } }
+        ""
+    }
+    // The file of this name in a package, when it was read.
+    pub number := (&self, package: &str, name: &str) -> Option(int) {
+        self.numbers.get((package.copy(), name.copy())).map((i) { i })
+    }
+    // Which package and which path in it `use` means in a file: the library, one of the packages
+    // that its own package names, or a file next to it. What a package consists of is only seen
+    // through its `package.sn`, so a path into one is an Err.
+    pub seek := (&self, file: int, path: &str) -> Result((str, str), str) {
+        first := path.split("/")[0]
+        brought.has(&first) => Ok(("", library.standing(path, &self.system)))
+        own := &self.files[file].package
+        for one in &self.packages {
+            if one.name != own or not one.uses.has(&first) { continue }
+            return { first == path => Ok((first, packages.file.copy())), Err(first) }
+        }
+        Ok((own.copy(), path.copy()))
+    }
+    // Whether nothing but blanks stands in front of this on its line.
+    pub is_first := (&self, at: int) -> bool { self.slice(self.spot(at).start, at).trim() == "" }
+    pub str := (&self, path: &str) -> Option(str) {
+        for one in &self.held { if one.path == path { return Some(one.text) } }
+        not path.ends_with(".sn") => None
+        called := path.slice(0, path.len() - ".sn".len())
+        (package, name) := {
+            called.find(":") is Some(at) =>
+                (called.slice(0, at), called.slice(at + 1, called.len()))
+            ("", called)
+        }
+        self.number(&package, &name) is Some(i) and self.files[i].origin == Program =>
+            Some(self.files[i].text)
+        None
+    }
+    pub file_at := (&self, at: int) -> int { finding.file_at(&self.files, at) }
+    pub slice := (&self, from: int, to: int) -> str {
+        self.reads(self.file_at(from), (file) { file.slice(from, to) })
+    }
+    // What `by` makes of a file with its text, which is unpacked for that and not kept.
+    pub reads(T) := (&self, number: int, by: (&File) -> T) -> T {
+        file := { &self.texts is Some(all) => &all.value()[number], &self.files[number] }
+        not file.is_packed() => by(file)
+        mut whole := file.copy()
+        whole.text = unpacked(file)
+        by(&whole)
+    }
+    // Where the lines of a file start, and how many characters stand between two positions of it.
+    pub starts := (&self, number: int) -> List(int) {
+        self.files[number].is_packed() and number < self.known => prelude.starts(number)
+        self.reads(number, (file) { file.starts() })
+    }
+    pub width := (&self, number: int, from: int, to: int) -> int {
+        self.files[number].is_packed() and number < self.known and prelude.is_ascii(number) =>
+            to - from
+        self.reads(number, (file) { file.width(from, to) })
+    }
+    // Keeps the text of a file, for who reads much of it.
+    pub fill! := (&mut self, number: int) {
+        if self.files[number].is_packed() {
+            text := self.reads(number, (file) { file.text.copy() })
+            self.files[number].text = text
+        }
+    }
+    pub fill_all! := (&mut self) { for i in 0..self.files.len() { self.fill!(i) } }
+    // What is no mistake is said, and nothing ends.
+    pub remark := (&self, r: &refusal.Refusal, level: refused.Level, is_first: bool) {
+        if not is_first and not self.look.json { self.print("\n") }
+        self.print(self.told(r, level))
+    }
+    // Checks one body after the other.
+    pub restart := (&self) -> Never { compile.in_order(self.ordered()) }
+    // The same files from the start, for one core.
+    pub ordered := (&self) -> Source {
+        mut out := self.again(Rest(self.rest.more, tells = self.rest.tells.copy()), None)
+        out.speculation = Failed
+        out
+    }
+    pub refuse := (&self, r: refusal.Refusal) -> Never {
+        if self.stop is Some(stop) { stop.now() }
+        if self.rest.unsure { exit(unsure) }
+        if self.speculation == Active { self.restart() }
+        if self.asks is Some(asks) { complete.again(self, &asks, &r) }
+        // A file that cannot be read has names that nobody knows, so then there are no facts.
+        if self.rest.tells is Some(_)
+                and self.rest.open
+                and self.rest.turn >= self.entering()
+                and self.rest.leaves.len() < most {
+            compile.tell(self.again(
+                Rest(
+                    leaves = self.rest.leaves.copy().pushed(self.rest.turn)
+                    tells = self.rest.tells.copy()
+                )
+                None
+            ))
+        }
+        self.report(&r)
+        if self.rest.last is Some(last) {
+            if self.rest.turn >= last { exit(1) }
+            self.print("{self.rest.turn} {r.first.at.from}\n")
+            exit(split)
+        }
+        compile.again(self.rested(r.first.at.from))
+    }
+    // The turn in which names are entered. Each file that is not of the prelude is one before it.
+    entering := (&self) -> int { self.files.len() - self.known + 1 }
+    // Says what is wrong, and ends unless something can come behind it.
+    report := (&self, r: &refusal.Refusal) {
+        at := r.first.at.from
+        if not self.rest.said.has(at) {
+            if self.rest.said.len() > 0 and not self.look.json { self.print("\n") }
+            self.print(self.told(r, refused.Wrong))
+        }
+        if self.rest.more and self.rest.open {
+            if self.rest.said.len() + 1 < most { return }
+            if not self.look.json { self.print("\nstopped after {most} errors\n") }
+        }
+        exit(1)
+    }
+
+    pub spot := (&self, place: int) -> Spot {
+        number := self.file_at(place)
+        self.reads(number, (file) {
+            at := &file.typed is {
+                Some(it) => numbers.clamp(place, it.from, it.to)
+                None => place
+            }
+            line := file.line(at)
+            Spot(
+                number
+                file.line_number(at) - file.above()
+                file.width(line.from, at) + 1
+                line.from
+                line.to
+            )
+        })
+    }
+    pub path := (&self, spot: &Spot) -> str {
+        self.look.dirs => self.whole_path(spot.file)
+        self.called(spot)
+    }
+    pub(syntax.source) whole_path := (&self, number: int) -> str {
+        file := &self.files[number]
+        "{paths.join(file.dir, file.name)}.sn"
+    }
+    pub called := (&self, spot: &Spot) -> str { "{self.files[spot.file].called()}.sn" }
+    // What a program says about itself is the same wherever it was made.
+    pub fixed_place := (&self, spot: &Spot) -> str {
+        "{self.called(spot)}:{spot.line}:{spot.column}"
+    }
+    pub place := (&self, spot: &Spot) -> str { "{self.path(spot)}:{spot.line}:{spot.column}" }
+    pub(syntax.source) elsewhere := (&self, above: &Spot, spot: &Spot) -> str {
+        above.file == spot.file => ""
+        ", at {self.look.paint.paint(self.place(spot), ansi.Place)}"
+    }
+}
+unpacked := (file: &File) -> str {
+    library.text(&file.name) is { Some(text) => text, None => panic("{file.name} has no text") }
+}

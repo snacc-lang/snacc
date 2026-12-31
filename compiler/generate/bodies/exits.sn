@@ -1,0 +1,183 @@
+pub(generate)
+
+use check.types
+use generate.bodies.values
+use generate.debug.sites
+use generate.generate
+use generate.memory.frame
+use generate.memory.owners
+use ir.step
+use std.lists
+use std.maps
+use std.numbers
+
+// Cleanup ladders shared by exits to one target.
+
+// Where a way leads: on, as if nothing was left, out of the function, or to a label where the stack
+// is this deep.
+pub To := Here | Out | At(label: int, depth: int)
+// Where a return leads, and from which value on it drops what is owned and what is pushed. In a
+// function that is written out in place it leads behind that, `again` tells that a loop asks it for
+// each item, and `taken` that some return went there.
+pub Way := (to: To, owned: int, pushed: int, again: bool, taken: bool = False)
+pub outward := Way(Out, 0, 0, False)
+
+// As many values as this have to be left before a chain is less than dropping them.
+least := 2
+
+// Drops the value of `owned`, and `below` is the next link, or -1.
+pub Link := (slot: int, type: int, site: int, node: int, below: int)
+pub Chain := (
+    to: To
+    mark: int
+    size: int
+    depth: int
+    slots: int
+    links: List(Link)
+    labels: List(int)
+    known: maps.Map(Link, int)
+    path: List(int)
+    end: int
+)
+
+// Leaves with a value of this many words that was just worked out: drops everything owned since
+// `mark`, and everything pushed since `pushed`.
+pub leave := (g: &mut generate.Generator, mark: int, pushed: int, size: int, to: To) {
+    if to == Here { owners.leave(g, mark, pushed, size), return }
+    // What is on the stack is not the same on two ways.
+    mut above := g.owned.len()
+    if g.pushed.len() > pushed {
+        above = numbers.max(g.pushed[pushed].after, mark)
+    }
+    mut left := 0
+    for i in mark..above { if g.owned[i].type != types.unit_type { left += 1 } }
+    base := to is { At(_, depth) => depth, _ => 0 }
+    // More than a word stays on the stack, unless it leaves the function.
+    fits := size < 2 or to == Out or g.depth == base + size
+    if left < least or not fits {
+        owners.leave(g, mark, pushed, size)
+        go(g, size, to)
+        return
+    }
+    owners.leave(g, above, pushed, size)
+    held := to is {
+        Out => { if size > 1 { values.keep(g) }, { size == 1 => 1, 0 } }
+        _ => size
+    }
+    if held < 2 {
+        g.forget!(g.depth - base)
+        if held == 1 { g.push!() }
+    }
+    i := chain(g, to, mark, held)
+    link := drop_link(g, i, above)
+    g.emit!(step.Jump, g.exits[i].labels[link])
+}
+// Goes where a way leads, when nothing is left to drop.
+go := (g: &mut generate.Generator, size: int, to: To) {
+    to is {
+        Here => ()
+        Out => values.give(g)
+        At(label, depth) => {
+            // A return can stand in the middle of a value, with parts of it still below on the
+            // stack.
+            below := g.depth - depth - { size > 1 => size, 0 }
+            if size > 1 and below > 0 {
+                at := frame.kept(g, g.given)
+                g.forget!(below)
+                frame.load(g, at.spot, at.type)
+            } else {
+                g.forget!(below)
+            }
+            g.emit!(step.Jump, label)
+        }
+    }
+}
+chain := (g: &mut generate.Generator, to: To, mark: int, size: int) -> int {
+    for i in 0..g.exits.len() {
+        if g.exits[i].to == to and g.exits[i].mark == mark {
+            if g.slots > g.exits[i].slots { g.exits[i].slots = g.slots }
+            return i
+        }
+    }
+    end := g.label!()
+    g.exits.push!(Chain(to, mark, size, g.depth, g.slots, [], [], maps.Map.new(), [], end))
+    g.exits.len() - 1
+}
+// The link that drops the last value before `above`, and what is below it after that.
+drop_link := (g: &mut generate.Generator, i: int, above: int) -> int {
+    mark := g.exits[i].mark
+    while mark + g.exits[i].path.len() < above {
+        count := g.exits[i].path.len()
+        below := { count > 0 => g.exits[i].path[count - 1], -1 }
+        one := g.owned[mark + count]
+        last := {
+            one.type == types.unit_type => below
+            link := Link(one.slot, one.type, one.site, one.node, below)
+            g.exits[i].known.get(&link) is {
+                Some(number) => number
+                None => made(g, i, link)
+            }
+        }
+        g.exits[i].path.push!(last)
+    }
+    g.exits[i].path[above - mark - 1]
+}
+made := (g: &mut generate.Generator, i: int, link: Link) -> int {
+    label := g.label!()
+    chain := &mut g.exits[i]
+    chain.links.push!(link)
+    chain.labels.push!(label)
+    chain.known.set!(link, chain.links.len() - 1)
+    chain.links.len() - 1
+}
+// What is owned from here on is something else now.
+pub changed := (g: &mut generate.Generator, from: int) {
+    for one in &mut g.exits { one.path.truncate!({ from > one.mark => from - one.mark, 0 }) }
+}
+// Writes the chain for this place, if there is one. Whoever comes here on the straight way goes
+// past it.
+pub settle := (g: &mut generate.Generator, to: To) {
+    mut i := g.exits.len() - 1
+    while i >= 0 {
+        if same(g.exits[i].to, to) { write(g, g.exits.remove!(i)) }
+        i -= 1
+    }
+}
+write := (g: &mut generate.Generator, chain: Chain) {
+    (depth, slots, around) := (g.depth, g.slots, g.trail.around)
+    if chain.to is At(label, _) { g.emit!(step.Jump, label) }
+    // Dropping can need room of its own, and none of what is still owned on some way may be there.
+    if chain.slots > slots { g.slots = chain.slots }
+    for back in 0..chain.links.len() {
+        number := chain.links.len() - 1 - back
+        link := &chain.links[number]
+        g.depth = chain.depth
+        g.put_label!(chain.labels[number])
+        // On every way out it is dropped by the line that made it.
+        g.trail.around = sites.Around(link.node, around.function, link.site, True)
+        owners.drop_at(g, generate.At(generate.Slot(link.slot), link.type))
+        if link.below != number - 1 {
+            g.emit!(step.Jump, { link.below < 0 => chain.end, chain.labels[link.below] })
+        }
+    }
+    g.put_label!(chain.end)
+    g.depth = chain.depth
+    if chain.size == 1 { g.pop!() }
+    chain.to is {
+        Here => ()
+        Out => g.emit!(step.Leave, g.depth)
+        At(label, _) => g.emit!(step.Jump, label)
+    }
+    g.depth = depth
+    g.slots = slots
+    g.trail.around = around
+}
+same := (one: To, other: To) -> bool {
+    one is At(label, _) and other is At(there, _) => label == there
+    one == other
+}
+// The label that ways lead to, behind the chain that they share.
+pub put := (g: &mut generate.Generator, label: int) {
+    settle(g, At(label, g.depth))
+    g.put_label!(label)
+}

@@ -1,0 +1,386 @@
+pub(check)
+
+use check.bodies.bodies
+use check.bodies.borrowing
+use check.bodies.calls
+use check.bodies.lending
+use check.bodies.lines
+use check.bodies.moving
+use check.bodies.operators
+use check.bodies.patterns
+use check.bodies.places
+use check.bodies.siblings
+use check.check
+use check.definitions.entries
+use check.definitions.foreign
+use check.definitions.functions
+use check.definitions.presets
+use check.explain.meant
+use check.explain.why
+use check.names.names
+use check.parallel.recheck
+use check.types
+use check.typing.fits
+use check.typing.given
+use check.typing.inferred
+use check.typing.kinds
+use check.typing.making
+use check.typing.numbers
+use check.typing.wishes
+use syntax.tree
+
+// A condition. Its names land in the current scope.
+pub condition := (c: &mut check.Checker, e: int) {
+    c.kind(e) is {
+        tree.And(a, b) => {
+            condition(c, a)
+            before := c.body.moved
+            condition(c, b)
+            // b may not run.
+            c.body.moved = borrowing.both_moved(c, c.body.moved, before)
+            says(c, e, c.bool)
+        }
+        tree.Fits(value, n) and c.kind(value) is tree.Capital(_) => {
+            kinds.learn(c, value, n)
+            says(c, e, c.bool)
+        }
+        tree.Fits(value, pattern) => {
+            seen := patterns.looks(c, value)
+            cell := patterns.bind(c, pattern, seen.type, seen.how, seen.borrowed)
+            c.set_fact!(e, check.IsMatch(cell))
+            says(c, e, c.bool)
+        }
+        _ => { _ = places.look(c, e, c.bool) }
+    }
+}
+says := (c: &mut check.Checker, e: int, type: int) { c.set_typed!(e, type), c.set_wanted!(e, type) }
+closed := (c: &mut check.Checker, e: int) -> check.Got {
+    names.push(c)
+    condition(c, e)
+    names.pop(c)
+    c.plainly(c.bool)
+}
+// Everything that is not a place.
+pub compute := (c: &mut check.Checker, e: int, want: int) -> check.Got {
+    inferred.fill(c, e, want)
+    node := c.kind(e)
+    node is {
+        tree.Number(_) => c.plainly(types.int_type)
+        tree.Huge(_) => c.plainly(types.u64_type)
+        tree.Float(_) => c.plainly(types.f64_type)
+        tree.Character(_) => c.plainly(types.u8_type)
+        tree.Str(parts) => quote(c, parts)
+        tree.Blank => {
+            r := c.bad(e, "grammar.value.blank", "`_` is not a value")
+            c.refuse({
+                c.kind(c.tree.around(e)) is tree.Arm(_, other) => r.try(
+                    "put the fallback last, without `_ =>`"
+                    c.tree.node(c.tree.around(e)).span
+                    c.tree.str(c.tree.node(other).span)
+                )
+                r
+            })
+        }
+        tree.Block(_) => lines.block(c, e, want, True)
+        tree.And(_, _) | tree.Fits(_, _) => closed(c, e)
+        tree.Parens(a) | tree.Not(a) => closed(c, a)
+        tree.Or(a, b) => {
+            _ = closed(c, a)
+            before := c.body.moved
+            _ = closed(c, b)
+            c.body.moved = borrowing.both_moved(c, c.body.moved, before)
+            c.plainly(c.bool)
+        }
+        tree.Return(value) => returns(c, e, value)
+        tree.Break => {
+            if c.rounds.len() == c.body.loops {
+                c.refuse(c.bad(e, "loop.leave.outside", "outside of a loop"))
+            }
+            i := c.rounds.len() - 1
+            c.rounds[i].breaks = {
+                c.rounds[i].broke => borrowing.both_moved(c, c.rounds[i].breaks, c.body.moved)
+                c.body.moved
+            }
+            c.rounds[i].broke = True
+            c.plainly(types.never_type)
+        }
+        tree.Continue => {
+            if c.rounds.len() == c.body.loops {
+                c.refuse(c.bad(e, "loop.leave.outside", "outside of a loop"))
+            }
+            next_round(c)
+            c.plainly(types.never_type)
+        }
+        tree.Name(name) => named(c, e, name)
+        tree.Capital(name) =>
+            making.makes(c, e, c.body.where.file, name, tree.Span(0, 0), True, want)
+        tree.Function(_, _, _) => function_value(c, e, want)
+        tree.Items(items) => siblings.items(c, e, items, want)
+        tree.Tuple(items) => group(c, e, items, want)
+        tree.Range(_, _, _) =>
+            c.refuse(c.bad(e, "type.range.place", "a range is only allowed after `in`"))
+        tree.Borrow(changes, of) => lent_value(c, e, changes, of, want)
+        tree.Early(of) => c.plainly(bodies.early(c, of, want))
+        tree.Foreign(items) => foreign.call(c, e, items, want)
+        tree.Neg(a) => {
+            seen := places.peek(c, a, -1)
+            t := c.types.bare(seen.type)
+            c.types.is_number(t) => numbers.negate(c, e, a, t, want)
+            operators.type_operator(c, seen, c.words.negate, 0, a, e)
+        }
+        tree.Operator(operator, a, b) => operators.check_operator(c, e, operator, a, b)
+        tree.Index(_, _) | tree.Picked(_, _) => {
+            p := places.place(c, e)
+            if lending.part(c, e, &p) is Some(lent) { return lent }
+            if c.types.moves!(p.type) { moving.stays(c, p, e, e) }
+            check.Got(
+                p.type
+                { c.types.keeps!(p.type) => borrowing.kept_by(c, p), tree.Span(0, 0) }
+            )
+        }
+        tree.Field(of, name) => making.part(c, e, of, name, want)
+        tree.Call(of, items) => calls.call(c, e, of, items, want)
+        tree.Try(of) => calls.pass(c, e, of, want)
+        tree.Default(v) => presets.taken(c, e, v)
+        tree.Match(value, arms) and c.kind(value) is tree.Capital(_) =>
+            kinds.choose(c, e, value, arms, want)
+        tree.Match(value, arms) => patterns.choose(c, e, value, arms, want)
+        _ => c.refuse(c.bad(e, "grammar.value.missing", "expected a value"))
+    }
+}
+quote := (c: &mut check.Checker, parts: tree.Span) -> check.Got {
+    for i in parts.from..parts.to {
+        node := c.link(i)
+        if not c.kind(node) is tree.StrPart(_) {
+            if c.kind(node) is tree.Block(lines) and lines.len() == 0 {
+                c.refuse(c.bad(node, "block.value.missing", "empty `\{\}` in a string").try(
+                    "escape the braces"
+                    c.tree.node(node).span
+                    "\\\{\\\}"
+                ))
+            }
+            // It is only looked at: what stands in a string is still there after.
+            c.looks = node
+            got := places.looked(c, node, -1)
+            t := c.types.bare(got.type)
+            if c.types.is_open(t) { c.unclear(node) }
+            if c.types.is_never(t) {
+                c.refuse(
+                    c.bad(node, "block.line.unreachable", "this expression never returns a value")
+                )
+            }
+            fine := fits.fit_member(c, t, c.words.text) is {
+                Some(m) => {
+                    recheck.uses(c, m, t, tree.Span(0, 0), node)
+                    m.how == tree.Reads
+                        and c.types.see(m.type) is types.Arrow(parameters, gives)
+                        and parameters.len() == 0
+                        and c.types.plain(gives) == types.str_type
+                }
+                None => False
+            }
+            if not fine {
+                c.refuse(c.bad(
+                    node
+                    "type.string.shape"
+                    "cannot format `{c.show(t)}`: its `str` must be `(&self) -> str`"
+                ))
+            }
+        }
+    }
+    c.plainly(types.str_type)
+}
+returns := (c: &mut check.Checker, e: int, value: int) -> check.Got {
+    if c.body.gives < 0 {
+        c.refuse(c.bad(e, "grammar.return.outside", "`return` outside a function"))
+    }
+    if value > 0 {
+        got := places.read_place(c, value, c.body.gives)
+        borrowing.leaves(c, got.borrowed, c.body.floor + 1, e)
+    } else {
+        _ = fits.agree(c, types.unit_type, c.body.gives, e)
+    }
+    c.plainly(types.never_type)
+}
+// What moved in this round is needed again in the next one. What lost its borrow may be.
+pub next_round := (c: &mut check.Checker) {
+    n := c.rounds.len() - 1
+    round := c.rounds[n]
+    borrowing.again(c, round.again, round.depth, round.at)
+    lost := borrowing.ended(c, c.body.moved)
+    c.rounds[n].ended = borrowing.both_moved(c, round.ended, lost)
+    moved := c.body.moved
+    c.rounds[n].back = { round.came => borrowing.both_moved(c, round.back, moved), moved }
+    c.rounds[n].came = True
+    mut i := moved.from
+    while i < moved.to {
+        local := c.types.links[i]
+        if c.types.links[i + 1] >= 0
+                and c.locals[local].depth <= round.depth
+                and borrowing.moved_at(c, round.before, local) == -1 {
+            at := borrowing.node_of(c.types.links[i + 1])
+            r := c.bad(at, "move.loop.used", "`{c.word(c.locals[local].name)}` is moved in a loop")
+                .since(why.cause(c, c.locals[local].at, "declared outside the loop"))
+            c.refuse(why.copied(c, r, at, c.locals[local].type))
+        }
+        i += 2
+    }
+}
+named := (c: &mut check.Checker, e: int, name: int) -> check.Got {
+    if given.find(c, name) is Some(t) and given.type_of(c, t) is Some(of) {
+        c.set_fact!(e, check.IsGiven(t))
+        return c.plainly(of)
+    }
+    file := c.body.where.file
+    c.entry(file, name) is {
+        Some(check.Uses(f)) => c.plainly(c.types.make!(types.Module(f)))
+        Some(check.Defines(v)) => value_used(c, e, v)
+        _ => {
+            if entries.of_core(c, name) and c.entry(0, name) is Some(check.Defines(v)) {
+                return value_used(c, e, v)
+            }
+            meant.unknown(c, e, name)
+        }
+    }
+}
+pub value_used := (c: &mut check.Checker, e: int, v: int) -> check.Got {
+    t := bodies.value_type(c, v)
+    value := c.values[v]
+    value_with(c, e, v, t, wishes.fresh(c, value.of, value.bounds, check.of_file(value.file), e))
+}
+pub value_with := (
+    c: &mut check.Checker
+    e: int
+    v: int
+    t: int
+    arguments: tree.Span
+) -> check.Got {
+    foreign.used(c, e, v)
+    value := c.values[v]
+    c.set_fact!(e, check.IsValue(v, arguments))
+    if arguments.len() > 0 { c.used.push!(check.Used(-1, v, arguments, e)) }
+    c.plainly(c.types.replace!(t, value.of, arguments))
+}
+function_value := (c: &mut check.Checker, e: int, want: int) -> check.Got {
+    t := functions.signature(c, e, c.body.where, want)
+    before := c.body
+    first := c.captured.len()
+    c.body.gives = c.types.see(t) is { types.Arrow(_, gives) => gives, _ => t }
+    c.body.floor = c.marks.len()
+    c.body.level = before.level + 1
+    c.body.loops = c.rounds.len()
+    bodies.inside_function(c, e, t)
+    c.body = before
+    // The names around it stay borrowed for as long as the function lives.
+    // Some of them belong to a function further out, which has to know too.
+    mut borrowed := tree.Span(0, 0)
+    mut outer: List(int) = []
+    mut all: List(int) = []
+    while c.captured.len() > first {
+        id := c.captured.pop!().or(0)
+        if not all.has(&id) { all.push!(id) }
+        local := c.locals[id]
+        // It finds the name where that stands, so it cannot outlive the name, and it leaves what
+        // the name points at as it is.
+        c.lend!(check.Borrowed(
+            id
+            tree.Span(0, 0)
+            False
+            False
+            local.type
+            why.named_in(c, e, local.name)
+        ))
+        borrowed = c.types.merged!(borrowed, c.types.span!(&[c.borrows.len() - 1]))
+        p := places.follow(
+            c
+            check.Place(local.type, id, tree.Span(0, 0), False, check.Directly, tree.Span(0, 0))
+        )
+        borrowed = c.types.merged!(borrowed, borrowing.borrow(c, p, False, e))
+        if local.level < c.body.level { outer.push!(id) }
+    }
+    if all.len() > 0 and c.fact(e) is check.IsFunction(parameters, _) {
+        c.set_fact!(e, check.IsFunction(parameters, c.types.span!(&all)))
+    }
+    c.captured.extend!(&outer)
+    check.Got(t, borrowed)
+}
+
+group := (c: &mut check.Checker, e: int, items: tree.Span, want: int) -> check.Got {
+    wanted := {
+        want >= 0 => c.types.see(want) is {
+            types.Tuple(_, parts) and parts.len() == items.len() => parts
+            _ => tree.Span(0, 0)
+        }
+        tree.Span(0, 0)
+    }
+    mut out: List(int) = []
+    mut words: List(int) = []
+    mut borrowed := tree.Span(0, 0)
+    names.push(c)
+    for i in 0..items.len() {
+        if c.kind(c.link(items.from + i)) is tree.Item(name, value) {
+            got := {
+                wanted.len() > 0 => places.read_place(c, value, c.types.at(wanted, i))
+                places.part(c, value)
+            }
+            out.push!(got.type)
+            if name >= 0 { words.push!(name) }
+            borrowed = borrowing.waits(c, borrowed, got.borrowed, value)
+        }
+    }
+    names.pop(c)
+    all_names := c.types.span!(&words)
+    parts := c.types.span!(&out)
+    wishes.alone(c, parts, e)
+    c.set_fact!(e, check.IsMade(0, tree.Span(0, 0)))
+    check.Got(c.types.make!(types.Tuple(all_names, parts)), borrowed)
+}
+
+lent_value := (c: &mut check.Checker, e: int, changes: bool, of: int, want: int) -> check.Got {
+    if not changes and not places.is_place(c, of) and not of_a_value(c, of) {
+        wish := behind(c, want)
+        worked := compute(c, of, wish)
+        // What a call gives can be a reference itself, and then this is that one.
+        got := places.agreed(c, of, worked, { c.types.is_reference(worked.type) => -1, wish })
+        p := places.follow(
+            c
+            check.Place(got.type, -1, tree.Span(0, 0), False, check.Directly, got.borrowed)
+        )
+        // A constant of the whole program stays where it is, so nothing has to remember the loan.
+        return check.Got(
+            c.types.make!(types.Reference(False, p.type))
+            {
+                c.kind(of) is tree.Early(_) => got.borrowed
+                borrowing.borrow(c, p, False, e)
+            }
+        )
+    }
+    p := places.follow(c, places.place(c, of))
+    if p.root < 0 and changes {
+        c.refuse(c.bad(
+            e
+            "change.value.temporary"
+            "cannot lend a temporary value for changing: give it a name with `mut`"
+        ))
+    }
+    borrowed := borrowing.borrow(c, p, changes, e)
+    check.Got(c.types.make!(types.Reference(changes, p.type)), borrowed)
+}
+// What a value has to be whose reference is wanted here. Where a value is wanted that is copied
+// freely the reference is read, so it is that.
+behind := (c: &mut check.Checker, want: int) -> int {
+    want < 0 => -1
+    c.types.see(want) is {
+        types.Reference(_, inner) => inner
+        types.Open(_) => -1
+        _ => { c.types.moves!(want) => -1, want }
+    }
+}
+// Whether this is a part or an item of a value without a name, like `f(x).part`.
+of_a_value := (c: &mut check.Checker, e: int) -> bool {
+    c.kind(e) is {
+        tree.Index(_, _) => True
+        tree.Field(base, _) => places.parted(c, base)
+        _ => False
+    }
+}

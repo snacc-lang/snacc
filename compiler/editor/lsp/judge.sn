@@ -1,0 +1,238 @@
+pub(editor.lsp)
+
+use commands.view.refused
+use commands.view.screen
+use editor.lsp.places
+use editor.lsp.shapes
+use packages.gather
+use std.fs
+use std.maps
+use std.paths
+use std.process
+use std.strings
+use std.time
+
+// A subprocess, so a compiler crash costs one answer, not the session.
+
+pub longest := 20 * time.second
+// What is open in an editor: the texts by their path.
+pub Open := maps.Map(str, str)
+
+pub asked := (sys: &System, args: &List(str), input: str) -> Result(process.Captured, str) {
+    ended(started(sys, args, input)?)
+}
+started := (sys: &System, args: &List(str), input: str) -> Result(process.Child, str) {
+    program := sys.process.current().map_err(gather.said)?
+    program.start(args, process.Options(input, timeout = Some(longest))).map_err(gather.said)
+}
+pub ended := (child: process.Child) -> Result(process.Captured, str) {
+    mut it := child
+    it.wait!().map_err(gather.said)
+}
+
+// The program that a file belongs to: the closest directory above it that has a main.sn, or the
+// file alone. One that is only open counts too.
+pub root := (files: &fs.Dir, open: &Open, path: &str) -> str {
+    mut dir := paths.dir(path)
+    while {
+        if starts(files, open, dir) { return dir }
+        above := paths.dir(dir)
+        if above == dir or above == "" { return path.copy() }
+        dir = above
+    }
+}
+starts := (files: &fs.Dir, open: &Open, dir: &str) -> bool {
+    main := paths.join(dir, main)
+    open.has(&main) or files.has(main)
+}
+// Whether this still is a program: a directory that has a main.sn, or a file that belongs to no
+// other and is there.
+pub stands := (files: &fs.Dir, open: &Open, at: &str) -> bool {
+    starts(files, open, at) or (root(files, open, at) == at and (open.has(at) or files.has(at)))
+}
+pub main := "main.sn"
+core := "core.sn"
+package_file := "package.sn"
+
+// Asks about a program, with the open files in place of those that are saved. `library` is the one
+// in that directory, or the one that the compiler holds when it is "": reading it from a directory
+// takes ten times as long as a small program does.
+pub start := (
+    sys: &System
+    command: List(str)
+    root: &str
+    open: &Open
+    library: &str
+    more: &List(str)
+) -> Result(process.Child, str) {
+    (args, input) := question(sys, command, root, open, library, more)
+    started(sys, &args, input)
+}
+// The arguments for that, and what stands on the input.
+pub question := (
+    sys: &System
+    command: List(str)
+    root: &str
+    open: &Open
+    library: &str
+    more: &List(str)
+) -> (List(str), str) {
+    mut args := command
+    args.extend!(&[root.copy(), "--json", "--open"])
+    args.extend!(more)
+    own := holder(&sys.fs, root)
+    args.extend!(&of_library(own.or(library.copy())))
+    mut inside: maps.Map(str, str) = maps.Map.new()
+    for i in 0..open.len() {
+        Some(name) := within(root, open.keys()[i]) else => continue
+        if not belongs(&sys.fs, open, root, &open.keys()[i]) { continue }
+        if own is Some(_)
+                and (name == core or name.starts_with("core/") or name.starts_with("std/")) {
+            continue
+        }
+        inside.set!(name, open.values()[i].copy())
+    }
+    (args, screen.text(&inside))
+}
+// The tests of a program whose name holds `name`, as they are saved.
+pub tests := (
+    sys: &System
+    root: &str
+    name: &str
+    library: &str
+) -> Result(process.Child, str) {
+    mut args := ["test", root.copy(), "--only", name.copy()]
+    args.extend!(&of_library(holder(&sys.fs, root).or(library.copy())))
+    program := sys.process.current().map_err(gather.said)?
+    program.start(&args, process.Options(timeout = Some(patience))).map_err(gather.said)
+}
+patience := 5 * time.minute
+// The directory of the library that a program stands in, which it is made with. A file of the
+// library is a program of its own.
+holder := (files: &fs.Dir, root: &str) -> Option(str) {
+    mut dir := root.copy()
+    while {
+        if has_library(files, &dir) { return Some(dir) }
+        above := paths.dir(&dir)
+        if above == dir or above == "" { return None }
+        dir = above
+    }
+}
+has_library := (files: &fs.Dir, root: &str) -> bool {
+    files.has(paths.join(root, core))
+        and files.dir(paths.join(root, "core")) is Ok(_)
+        and files.dir(paths.join(root, "std")) is Ok(_)
+}
+// Only a question about a file of the library has to be told where that stands.
+pub needed := (library: &str, asked: &List(str)) -> str {
+    for one in asked {
+        if library != "" and within(library, one) is Some(_) { return library.copy() }
+    }
+    ""
+}
+of_library := (from: str) -> List(str) {
+    { from == "" => [], ["--library", from] }
+}
+// What it says of the library that it holds names no file that an editor could open, so the one
+// that stands there is put in its place.
+pub shelve := (at: &mut refused.Place, library: &str) {
+    file := &at.file
+    is_held := file == core or file.starts_with("core/") or file.starts_with("std/")
+    if is_held and library != "" { at.file = paths.join(library, file) }
+}
+// Whether an open file below a program is one of it. A directory in there that has a main.sn is
+// another program, unless it is a package too.
+belongs := (files: &fs.Dir, open: &Open, at: &str, path: &str) -> bool {
+    own := root(files, open, path)
+    package := paths.join(own, package_file)
+    own == at or files.has(package) or open.has(&package)
+}
+// What is wrong with a program, as `check` said it.
+pub mistakes := (got: &process.Captured, library: &str) -> Result(List(refused.Refused), str) {
+    got.code == 0 and got.stdout == "" => Ok([])
+    got.stdout == "" => Err(got.stderr.copy())
+    mut out := refused.read(&got.stdout)?
+    for one in &mut out {
+        shelve(&mut one.at, library)
+        for reason in &mut one.because { shelve(&mut reason.at, library) }
+        for help in &mut one.help { shelve(&mut help.at, library) }
+    }
+    Ok(out)
+}
+// The name of a file in a program, or nothing when it is none of it.
+pub within := (root: &str, path: &str) -> Option(str) {
+    root == path => Some(paths.name(path))
+    path.strip_prefix("{root}/")
+}
+
+// What an editor shows for it, by the file it is about.
+pub diagnostic := (r: &refused.Refused, texts: &Texts, by: &places.Encoding) -> shapes.Diagnostic {
+    mut related: List(shapes.Related) = []
+    mut message := r.what
+    reasons(&r.because, texts, by, &mut related, &mut message)
+    for help in &r.help { message = "{message}\ntry: {help.what}" }
+    is_unused := r.code.starts_with("unused.")
+    shapes.Diagnostic(
+        places.range(texts.of(r.at.file), r.at, by)
+        {
+            r.level is {
+                refused.Wrong => error
+                refused.Warned => { is_unused => hint, warning }
+                refused.Noted => hint
+            }
+        }
+        { is_unused => [unnecessary], [] }
+        r.code
+        "snacc"
+        message
+        related
+    )
+}
+// The numbers of the protocol. An editor shows in grey what is not necessary.
+error := 1
+warning := 2
+hint := 4
+unnecessary := 1
+reasons := (
+    all: &List(refused.Because)
+    texts: &Texts
+    by: &places.Encoding
+    out: &mut List(shapes.Related)
+    message: &mut str
+) {
+    for one in all {
+        // The library that the compiler holds is no file, so there is nowhere to go, and it only
+        // says where that is.
+        if paths.is_absolute(one.at.file) {
+            out.push!(shapes.Related(
+                shapes.Location(
+                    places.uri(one.at.file)
+                    places.range(texts.of(one.at.file), one.at, by)
+                )
+                one.what
+            ))
+        } else {
+            message = "{message}\n{one.what}, at {one.at.file}:{one.at.from.line}"
+        }
+        reasons(&one.because, texts, by, out, message)
+    }
+}
+// What stands in a file: as it is open, or else as it is saved.
+pub Texts := (files: &fs.Dir, open: &Open) {
+    // One that cannot be read is gone since, or was never saved. An editor asks about those too,
+    // and there is nothing to answer then.
+    pub read := (&self, path: &str) -> Option(str) {
+        self.open.get(path) is {
+            Some(text) => Some(text)
+            None => fs.read_str(self.files, path.copy()).ok()
+        }
+    }
+    // For counting the columns of a place in it. Where it is gone since, the place is as good as
+    // any.
+    pub of := (&self, path: &str) -> str { self.read(path).or("") }
+}
+
+test "a program is not compiled with the library that stands as files" {
+    needed("/cache/lib", &["--within", "/work/main.sn"]) == ""
+    needed("/cache/lib", &["--at", "/cache/lib/std/io.sn:1:1"]) == "/cache/lib"
+}

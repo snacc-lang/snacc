@@ -1,0 +1,156 @@
+pub(generate)
+
+use check.cover
+use check.types
+use generate.generate
+use ir.step
+use machine.machine
+use syntax.tree
+
+// How many bytes a value takes, and where its parts stand in it. A size is 0, 1, 2, 4 or a number
+// of whole words, so a value either fits into one load or is moved by words. What takes less than a
+// word is small.
+//
+// The number of the variant comes first, then the small parts from the narrow ones to the wide
+// ones, and then the others from the last to the first, so that making them in order puts them on
+// the stack the way they stand.
+
+// What a type with parts takes, and how much of that is the number of its variant.
+pub(generate) Content := (bytes: int, tag: int)
+// The parts of a variant behind a number of so many bytes.
+pub(generate) Row := (parts: tree.Span, tag: int)
+
+pub of := (g: &mut generate.Generator, type: int) -> int {
+    t := g.c.types.plain(type)
+    while g.sizes.len() <= t { g.sizes.push!(-1) }
+    if g.sizes[t] < 0 {
+        size := g.see(t) is {
+            types.Known(d, _) => {
+                d < types.str_declaration => scalar(g, t)
+                d == types.rc_declaration => step.word
+                d == types.str_declaration => 2 * step.word
+                d == types.list_declaration => 3 * step.word
+                d == types.array_declaration => {
+                    row := g.row_of!(t)
+                    step.words_for(row.count * row.stride) * step.word
+                }
+                g.boxed!(t) => step.word
+                inside(g, t).bytes
+            }
+            types.Tuple(_, _) => inside(g, t).bytes
+            types.Reference(_, _) => step.word
+            types.Arrow(_, _) | types.Any(_, _) => 2 * step.word
+            _ => 0
+        }
+        while g.sizes.len() <= t { g.sizes.push!(-1) }
+        g.sizes[t] = size
+    }
+    g.sizes[t]
+}
+scalar := (g: &generate.Generator, t: int) -> int {
+    g.c.types.width(t) is { Some(bytes) => { bytes < 0 => -bytes, bytes }, _ => step.word }
+}
+pub is_small := (bytes: int) -> bool { bytes > 0 and bytes < step.word }
+// The next size that a value can have.
+rounded := (bytes: int) -> int {
+    bytes <= 2 => bytes
+    bytes <= 4 => 4
+    step.words_for(bytes) * step.word
+}
+// The same for a type with parts, even when it is kept behind a pointer.
+pub inside := (g: &mut generate.Generator, t: int) -> Content {
+    while g.contents.len() <= t { g.contents.push!(Content(-1, 0)) }
+    g.contents[t].bytes >= 0 => g.contents[t]
+    tag := { g.is_either(t) => tag_of(g, t), 0 }
+    mut most := tag
+    for number in 0..cover.case_count(&mut g.c.types, t) {
+        parts := cover.case_parts(&mut g.c.types, t, number)
+        (_, bytes) := placed(g, parts, tag)
+        if bytes > most { most = bytes }
+    }
+    g.contents[t] = Content(rounded(most), tag)
+    g.contents[t]
+}
+// Whether it is a variant without parts, and nothing but its number.
+pub is_bare := (g: &mut generate.Generator, t: int) -> bool {
+    g.is_either(t) and not g.boxed!(t) and of(g, t) == inside(g, t).tag
+}
+// The number has a word for itself where nothing would fill the rest of it.
+tag_of := (g: &mut generate.Generator, t: int) -> int {
+    mut small := False
+    mut whole := False
+    count := cover.case_count(&mut g.c.types, t)
+    for number in 0..count {
+        for type in g.c.types.list(cover.case_parts(&mut g.c.types, t, number)) {
+            bytes := of(g, type)
+            if is_small(bytes) { small = True } else if bytes > 0 { whole = True }
+        }
+    }
+    whole and not small => step.word
+    count <= 0x100 => 1
+    count <= 0x10000 => 2
+    4
+}
+placed := (g: &mut generate.Generator, parts: tree.Span, tag: int) -> (List(int), int) {
+    mut out := List.repeat(0, parts.len())
+    mut at := tag
+    for width in [1, 2, 4] {
+        for i in 0..parts.len() {
+            if of(g, g.c.types.at(parts, i)) == width {
+                at = ((at + width - 1) / width) * width
+                out[i] = at
+                at += width
+            }
+        }
+    }
+    for back in 0..parts.len() {
+        i := parts.len() - 1 - back
+        bytes := of(g, g.c.types.at(parts, i))
+        if bytes >= step.word {
+            out[i] = step.words_for(at) * step.word
+            at = out[i] + bytes
+        }
+    }
+    (out, at)
+}
+// How many bytes stand in front of the part `i`, worked out once for all of them.
+pub before := (g: &mut generate.Generator, parts: tree.Span, tag: int, i: int) -> int {
+    row := Row(parts, tag)
+    g.below is Some(below) and below.places.get(&row) is Some(all) => all[i]
+    g.places.get(&row) is Some(all) => all[i]
+    (all, _) := placed(g, parts, tag)
+    out := all[i]
+    g.places.set!(row, all)
+    out
+}
+// Whether each part begins a word of its own.
+pub is_plain := (g: &mut generate.Generator, parts: tree.Span) -> bool {
+    for i in parts.from..parts.to { if is_small(of(g, g.c.types.links[i])) { return False } }
+    True
+}
+// The words of a value whose parts are known.
+pub words := (
+    g: &mut generate.Generator
+    type: int
+    number: int
+    all: &List(machine.Data)
+) -> machine.Data {
+    content := inside(g, type)
+    parts := cover.case_parts(&mut g.c.types, type, number)
+    mut out := machine.Data(List.repeat(0, step.words_for(content.bytes)))
+    if content.tag > 0 { out.words[0] = number }
+    for i in 0..parts.len() {
+        at := before(g, parts, content.tag, i)
+        (to, shift) := (at / step.word, (at % step.word) * 8)
+        for one in &all[i].places { out.places.push!(to + one) }
+        for one in &all[i].pointers { out.pointers.push!(machine.Pointer(to + one.at, one.label)) }
+        bytes := of(g, g.c.types.at(parts, i))
+        if is_small(bytes) {
+            out.words[to] = bits
+                .or(out.words[to], bits.shl(step.cut(all[i].words[0], bytes), shift))
+        } else {
+            for k in 0..all[i].words.len() { out.words[to + k] = all[i].words[k] }
+        }
+    }
+    out
+}

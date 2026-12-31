@@ -1,0 +1,368 @@
+pub(syntax.parser)
+
+use syntax.parser
+use syntax.parser.lines
+use syntax.parser.using
+use syntax.parser.values
+use syntax.parser.written
+use syntax.sign
+use syntax.tree
+
+// Files.
+pub file_item := (p: &mut parser.Parser) -> int {
+    at := p.at()
+    first := p.tree.source.files[p.tree.source.file_at(at)].from == at
+    before := written.marks(p)
+    // Alone on the first line it is about the file.
+    first and before.len() == 1 and p.now() is sign.Line | sign.End => before[0]
+    item := defined(p)
+    if before.len() > 0
+            and p.kind(before[before.len() - 1]) is tree.Pub(_)
+            and not p.kind(item) is tree.Named(_, _, _, _) | tree.TypeOf(_, _, _, _) |
+                    tree.Interface(_, _, _) {
+        p.tree.refuse(p.tree.bad(
+            p.tree.nodes[before[before.len() - 1]].span
+            "grammar.visibility.place"
+            "`pub` goes in front of a definition or a method"
+        ))
+    }
+    written.attach(p, item, &before)
+}
+defined := (p: &mut parser.Parser) -> int {
+    at := p.at()
+    p.eat!(sign.Use) => using.item(p, at, tree.Span(0, 0))
+    p.now() is sign.Small | sign.Big
+        and p.ahead(1) == sign.Becomes
+        and p.ahead(2) == sign.Use
+        and p.ahead(3) != sign.Str => using.named(p)
+    p.eat!(sign.Test) => test_item(p, at)
+    p.now() == sign.Big => type_of(p, at)
+    p.now() == sign.Small and p.ahead(1) == sign.Dot => adds(p, at)
+    named(p)
+}
+
+test_item := (p: &mut parser.Parser, at: int) -> int {
+    named_at := p.at()
+    if not p.eat!(sign.Str) {
+        p.refuse(p.bad("grammar.test.name", "expected a test name string after `test`"))
+    }
+    name := values.quoted(p, named_at)
+    plain := p.kind(name) is tree.Str(parts)
+        and parts.len() == 1
+        and p.kind(p.tree.links[parts.from]) is tree.StrPart(_)
+    if not plain {
+        p.tree.refuse(p.tree.bad(
+            p.tree.nodes[name].span
+            "grammar.test.name"
+            "a test name cannot contain `\{ \}`"
+        ))
+    }
+    body := lines.block(p)
+    asserts(p, body)
+    p.add!(tree.Test(name, body), at)
+}
+// Marks the lines of a test that have to hold: its own, and those of the ifs and loops in it.
+pub asserts := (p: &mut parser.Parser, e: int) {
+    p.kind(e) is {
+        tree.If(_, body, other) => { asserts(p, body), if other > 0 { asserts(p, other) } }
+        tree.Loop(_, body) | tree.Each(_, _, body) => asserts(p, body)
+        tree.Block(all) => {
+            for i in all.from..all.to {
+                line := p.tree.links[i]
+                p.kind(line) is {
+                    tree.If(_, _, _) | tree.Loop(_, _) | tree.Each(_, _, _) => asserts(p, line)
+                    tree.Arm(_, _) | tree.Define(_, _, _, _) | tree.Variable(_, _, _) |
+                        tree.Change(_, _) => ()
+                    _ => p.tree.links[i] = p.add_at!(tree.Holds(line), line)
+                }
+            }
+        }
+        _ => ()
+    }
+}
+
+type_of := (p: &mut parser.Parser, at: int) -> int {
+    name := written.used(p, p.next!())
+    of := parameters_of(p)
+    p.eat!(sign.OpenBlock) => added(p, at, [name], of)
+    _ = p.need!(sign.Becomes)
+    typed(p, at, name, of)
+}
+// What stands behind the `:=` of a type.
+typed := (p: &mut parser.Parser, at: int, name: int, of: tree.Span) -> int {
+    in_order(p, of)
+    if p.eat!(sign.Interface) {
+        _ = p.need!(sign.OpenBlock)
+        return p.add!(tree.Interface(name, of, p.many!(sign.CloseBlock, parser.FaceMember)), at)
+    }
+    closed := p.at()
+    hides := p.eat!(sign.Priv)
+    now := p.now()
+    if now is sign.Number | sign.Huge | sign.Character or now == sign.Str or now == sign.OpenList {
+        p.tree.refuse(p.tree.bad(
+            tree.Span(at, at + p.tree.name(name).len())
+            "name.definition.case"
+            "value `{p.tree.name(name)}` must be lower case"
+        ))
+    }
+    type := written.type(p, False)
+    if hides { written.hide(p, type, closed) }
+    // With a body behind it, it is a function and no name for the type of one.
+    if p.kind(type) is tree.Arrow(_, _) and p.now() == sign.OpenBlock {
+        p.tree.refuse(p.tree.bad(
+            tree.Span(at, at + p.tree.name(name).len())
+            "name.definition.case"
+            "function `{p.tree.name(name)}` must be lower case"
+        ))
+    }
+    members := {
+        p.eat!(sign.OpenBlock) => p.many!(sign.CloseBlock, parser.Definition)
+        tree.Span(0, 0)
+    }
+    p.add!(tree.TypeOf(name, of, type, members), at)
+}
+
+// Methods for a type that is defined elsewhere: its name and a block.
+adds := (p: &mut parser.Parser, at: int) -> int {
+    mut path := [p.next!().value]
+    while p.eat!(sign.Dot) {
+        if p.now() == sign.Big { path.push!(p.next!().value), break }
+        path.push!(p.need!(sign.Small).value)
+    }
+    of := parameters_of(p)
+    _ = p.need!(sign.OpenBlock)
+    added(p, at, path, of)
+}
+added := (p: &mut parser.Parser, at: int, path: List(int), of: tree.Span) -> int {
+    inferred(p, of)
+    members := p.many!(sign.CloseBlock, parser.Definition)
+    p.add!(tree.Adds(p.tree.span!(&path), of, members), at)
+}
+
+pub face_member := (p: &mut parser.Parser) -> int {
+    before := written.attributes(p)
+    at := p.at()
+    follows(p)
+    name := member_name(p)
+    _ = p.need!(sign.Colon)
+    member := p.add!(tree.Member(name, written.type(p, True)), at)
+    written.attach(p, member, &before)
+}
+
+named := (p: &mut parser.Parser) -> int {
+    at := p.at()
+    if p.now() == sign.Mut {
+        p.refuse(p.bad("grammar.definition.mutable", "`mut` is not allowed at top level"))
+    }
+    if p.now() != sign.Small {
+        p.refuse(p.bad("grammar.definition.missing", "expected a definition"))
+    }
+    valued(p, at, written.used(p, p.next!()))
+}
+// A word of the language stands after a dot like any other, so a type can have a function of that
+// name.
+pub member := (p: &mut parser.Parser) -> int {
+    before := written.marks(p)
+    at := p.at()
+    follows(p)
+    if p.now() != sign.Small and not word_named(p) and not is_operator(p) {
+        p.refuse(p.bad("grammar.definition.missing", "expected a definition"))
+    }
+    name := member_name(p)
+    written.attach(p, valued(p, at, name), &before)
+}
+word_named := (p: &parser.Parser) -> bool {
+    p.now().is_word() and p.ahead(1) is sign.Becomes | sign.Colon | sign.Open
+}
+// An operator is defined by its sign.
+is_operator := (p: &parser.Parser) -> bool {
+    p.now().is_operator() and p.ahead(1) is sign.Becomes | sign.Colon
+}
+// Whether only one value stands in the brackets behind `- :=`.
+is_negative := (p: &parser.Parser) -> bool {
+    p.now() != sign.Minus or p.ahead(2) != sign.Open => False
+    mut n := 3
+    while not p.ahead(n) is sign.Comma | sign.Close | sign.End { n += 1 }
+    p.ahead(n) == sign.Close
+}
+// The comparisons that nobody defines, since they follow from another one.
+follows := (p: &parser.Parser) {
+    if not p.ahead(1) is sign.Becomes | sign.Colon { return }
+    from := p.now() is {
+        sign.More | sign.AtLeast | sign.AtMost => sign.Less
+        sign.Differs => sign.Same
+        _ => return
+    }
+    p.refuse(p.bad(
+        "grammar.operator.derived"
+        "`{p.now().spelled()}` follows from `{from.spelled()}`: define that"
+    ))
+}
+member_name := (p: &mut parser.Parser) -> int {
+    if is_operator(p) {
+        name := { is_negative(p) => sign.negative, p.now().spelled() }
+        _ = p.next!()
+        return p.tree.names.id!(name)
+    }
+    { word_named(p) => p.next!().value, written.used(p, p.need!(sign.Small)) }
+}
+valued := (p: &mut parser.Parser, at: int, name: int) -> int {
+    of := parameters_of(p)
+    p.eat!(sign.OpenBlock) => added(p, at, [name], of)
+    type := { p.eat!(sign.Colon) => declared(p), 0 }
+    if type > 0 and p.kind(type) is tree.Function(_, _, _) {
+        inferred(p, of)
+        return p.add!(tree.Named(name, of, 0, type), at)
+    }
+    sets := { type > 0 => sign.Equals, sign.Becomes }
+    if type > 0 { lines.typed_sign(p) }
+    if p.now() != sets {
+        p.refuse({
+            p.now() == sign.Equals => p.bad("grammar.definition.sign", "use `:=` to define")
+                .try("write it so", p.here(), ":=")
+            p.bad("grammar.definition.missing", "expected a definition")
+        })
+    }
+    _ = p.next!()
+    type == 0 and variants_ahead(p) => typed(p, at, name, of)
+    inferred(p, of)
+    value := values.expression(p)
+    if p.kind(value) is tree.Early(inner) {
+        span := p.tree.nodes[value].span
+        p.tree.refuse(
+            p.tree.bad(
+                span
+                "compile.mark.needless"
+                "top-level values are always evaluated at compile time"
+            ).try("remove `@`", span, p.tree.str(p.tree.nodes[inner].span))
+        )
+    }
+    p.add!(tree.Named(name, of, type, value), at)
+}
+
+// The type of a value that has one written out. With no value behind it, the type of a function
+// declares one from a C library.
+declared := (p: &mut parser.Parser) -> int {
+    at := p.at()
+    before := p.tree.attributes.len()
+    p.now() != sign.Open => written.type(p, False)
+    first := written.single(p, False)
+    p.now() != sign.Arrow => written.further(p, first, at)
+    type := written.further(p, first, at)
+    p.now() == sign.Equals => type
+    tree.TupleType(items) := p.kind(first) else => return type
+    tree.Arrow(_, gives) := p.kind(type) else => return type
+    mut parameters: List(int) = []
+    mut names: List(int) = []
+    for i in items.from..items.to {
+        item := p.tree.links[i]
+        tree.Item(name, of) := p.kind(item) else => continue
+        if name < 0 {
+            p.tree.refuse(p.tree.bad(
+                p.tree.nodes[item].span
+                "grammar.parameter.name"
+                "a parameter needs a name: `name: Type`"
+            ))
+        }
+        parameter := p.add_at!(tree.Parameter(name, of, tree.Own), item)
+        for k in before..p.tree.attributes.len() {
+            if p.tree.attributes[k].of == item { p.tree.attributes[k].of = parameter }
+        }
+        parameters.push!(parameter)
+        names.push!(p.add_at!(tree.Item(-1, p.add_at!(tree.Name(name), item)), item))
+    }
+    call := p.add_at!(tree.Foreign(p.tree.span!(&names)), type)
+    block := p.add_at!(tree.Block(p.tree.span!(&[call])), type)
+    p.add_at!(tree.Function(p.tree.span!(&parameters), gives, block), type)
+}
+
+// Whether variants of a type follow and not a value: a capital name, perhaps with a tuple, and a
+// bar.
+variants_ahead := (p: &parser.Parser) -> bool {
+    p.now() != sign.Big => False
+    mut i := p.i + 1
+    if p.tokens[i].kind == sign.Open {
+        mut depth := 0
+        while p.tokens[i].kind != sign.End {
+            if p.tokens[i].kind == sign.Open { depth += 1 }
+            if p.tokens[i].kind == sign.Close { depth -= 1 }
+            i += 1
+            depth == 0 => break
+        }
+    }
+    p.tokens[i].kind == sign.Bar
+}
+parameters_of := (p: &mut parser.Parser) -> tree.Span {
+    p.eat!(sign.Open) => p.many!(sign.Close, parser.TypeName)
+    tree.Span(0, 0)
+}
+pub type_parameter := (p: &mut parser.Parser) -> int {
+    at := p.at()
+    if p.now() == sign.Small {
+        name := p.next!().value
+        if not p.eat!(sign.Colon) {
+            p.tree.refuse(p.tree.bad(
+                p.since(at)
+                "grammar.parameter.case"
+                "type parameters are capitalized, value parameters need a type: `{p.tree.name(name)}: int`"
+            ))
+        }
+        of := written.type(p, False)
+        return p.add!(
+            tree.ValueParameter(name, of, { p.eat!(sign.Equals) => written.type(p, False), 0 })
+            at
+        )
+    }
+    name := p.need!(sign.Big).value
+    bounds := { p.eat!(sign.Colon) => parse_bounds(p), tree.Span(0, 0) }
+    p.add!(
+        tree.TypeParameter(name, bounds, { p.eat!(sign.Equals) => written.type(p, False), 0 })
+        at
+    )
+}
+// What is left out is the last of them, so a default stands behind those without one.
+in_order := (p: &parser.Parser, of: tree.Span) {
+    mut before := 0
+    for i in of.from..of.to {
+        one := p.tree.links[i]
+        (name, other) := p.kind(one) is {
+            tree.TypeParameter(word, _, it) | tree.ValueParameter(word, _, it) => (word, it)
+            _ => continue
+        }
+        if other == 0 and before > 0 {
+            p.tree.refuse(
+                p.tree.bad(
+                    p.tree.nodes[one].span
+                    "grammar.default.order"
+                    "`{p.tree.name(name)}` without a default follows one with a default"
+                ).because(p.tree.nodes[before].span, "has a default")
+            )
+        }
+        if other > 0 { before = one }
+    }
+}
+// The type parameters of a function are inferred.
+inferred := (p: &parser.Parser, of: tree.Span) {
+    for i in of.from..of.to {
+        if p.kind(p.tree.links[i]) is tree.TypeParameter(name, _, other) |
+            tree.ValueParameter(name, _, other)
+                and other > 0 {
+            p.tree.refuse(p.tree.bad(
+                p.tree.nodes[other].span
+                "grammar.default.inferred"
+                "inferred parameter `{p.tree.name(name)}` cannot have a default"
+            ))
+        }
+    }
+}
+// What a type parameter has to fit: one interface or several.
+parse_bounds := (p: &mut parser.Parser) -> tree.Span {
+    mut out := [bound(p)]
+    while p.eat!(sign.Plus) { out.push!(bound(p)) }
+    p.tree.span!(&out)
+}
+bound := (p: &mut parser.Parser) -> int {
+    now := p.now()
+    now == sign.Big or now == sign.Small => written.single(p, False)
+    p.refuse(p.bad("grammar.interface.missing", "expected an interface, found {p.found()}"))
+}

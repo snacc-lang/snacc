@@ -1,0 +1,489 @@
+use check.check
+use check.definitions.additions
+use check.definitions.aliases
+use check.definitions.circle
+use check.definitions.entries
+use check.definitions.functions
+use check.definitions.presets
+use check.explain.meant
+use check.names.clashes
+use check.names.private
+use check.names.visible
+use check.types
+use check.typing.given
+use std.maps
+use syntax.privacy
+use syntax.tree
+
+// Reading types. `bare` also takes an interface, and a type whose parameters are left open.
+pub(check) read_type := (c: &mut check.Checker, n: int, where: check.Where, bare: bool) -> int {
+    c.kind(n) is {
+        tree.ReferenceType(changes, of) => {
+            t := part(c, of, where)
+            c.types.make!(types.Reference(changes, t))
+        }
+        tree.TupleType(items) => group_type(c, n, items, where)
+        tree.Arrow(parameters, gives) => {
+            all := type_all(c, parameters, where, False)
+            t := read_result(c, gives, where)
+            c.types.make!(types.Arrow(all, t))
+        }
+        tree.AnyType(of) => {
+            face(c, of, where) is {
+                Some(t) => t
+                None => c.refuse(c.bad(n, "type.any.interface", "`any` needs an interface"))
+            }
+        }
+        tree.NamedType(path, items, no_items) =>
+            named_type(c, n, path, items, no_items, where, bare)
+        tree.Preset(_, _) => c.refuse(c.bad(
+            n
+            "grammar.default.place"
+            "defaults are only allowed on fields and on parameters of named functions"
+        ))
+        tree.Number(_) | tree.Huge(_) | tree.Float(_) | tree.Neg(_) | tree.Operator(_, _, _) =>
+            c.refuse(c.bad(n, "grammar.type.missing", "expected a type, found a number"))
+        _ => c.refuse(c.bad(n, "grammar.type.missing", "expected a type"))
+    }
+}
+// An interface with what it is asked for, as the type `any` of it.
+pub(check) face := (c: &mut check.Checker, n: int, where: check.Where) -> Option(int) {
+    types.Known(d, arguments) := c.types.see(read_type(c, n, where, True)) else => None
+    declaration := c.types.declarations[d]
+    declaration.shape != types.Interface => None
+    all := left_out(c, d, arguments)
+    if all.len() != declaration.of.len() { counted(c, n, d) }
+    Some(c.types.make!(types.Any(d, all)))
+}
+pub(check) faces := (c: &mut check.Checker, bounds: tree.Span, where: check.Where) -> tree.Span {
+    mut out: List(int) = []
+    for i in bounds.from..bounds.to {
+        n := c.link(i)
+        face(c, n, where) is {
+            Some(t) => out.push!(t)
+            None => c.refuse(
+                c.bad(n, "type.interface.expected", "`{called(c, n)}` is not an interface")
+            )
+        }
+    }
+    all := c.types.span!(&out)
+    clashes.refuse(c, bounds, all)
+    all
+}
+called := (c: &check.Checker, n: int) -> str {
+    c.kind(n) is { tree.NamedType(path, _, _) => c.word(c.link(path.to - 1)), _ => "this" }
+}
+// The declaration whose parameters this one has: of `C := B` they are those of `B`.
+real := (c: &check.Checker, d: int) -> int {
+    declaration := &c.types.declarations[d]
+    declaration.shape == types.Alias
+        and c.types.see(declaration.alias) is types.Known(it, own)
+        and own.len() == 0 => it
+    d
+}
+// How many type parameters have no default.
+least := (c: &check.Checker, d: int) -> int {
+    mut out := 0
+    of := entries.type_parameters(c, real(c, d))
+    for i in of.from..of.to { if c.preset_of(c.link(i)) == 0 { out += 1 } }
+    out
+}
+counted := (c: &check.Checker, n: int, d: int) -> Never {
+    declaration := c.types.declarations[d]
+    count := declaration.of.len()
+    c.refuse(c.bad(
+        n
+        "type.parameter.count"
+        "`{c.word(declaration.name)}` takes { count == 0 => "no type parameters", "{ least(c, d) < count => "at least ", "" }{check.counted(least(c, d), "type parameter")}" }"
+    ))
+}
+// The type that a function gives. Only this can be `Never`, since there is no value of it.
+pub(check) read_result := (c: &mut check.Checker, n: int, where: check.Where) -> int {
+    c.kind(n) is tree.NamedType(path, _, True)
+        and path.len() == 1
+        and entries.declaration_of(c, where.file, c.link(path.from)) is Some(d)
+        and d == types.never_declaration => types.never_type
+    read_type(c, n, where, False)
+}
+// The type of something inside another type.
+part := (c: &mut check.Checker, n: int, where: check.Where) -> int {
+    t := read_type(c, n, where, False)
+    if c.types.see(t) is types.Reference(True, _) {
+        c.refuse(c.bad(n, "borrow.reference.inside", check.stands_alone))
+    }
+    t
+}
+pub(check) type_all := (
+    c: &mut check.Checker
+    items: tree.Span
+    where: check.Where
+    inside: bool
+) -> tree.Span {
+    mut out: List(int) = []
+    for i in items.from..items.to {
+        node := c.kind(c.link(i)) is { tree.Item(_, type) => type, _ => c.link(i) }
+        out.push!({ inside => part(c, node, where), read_type(c, node, where, False) })
+    }
+    c.types.span!(&out)
+}
+item_names := (c: &mut check.Checker, items: tree.Span, e: int) -> tree.Span {
+    mut out: List(int) = []
+    for i in items.from..items.to {
+        if c.kind(c.link(i)) is tree.Item(name, _) and name >= 0 { out.push!(name) }
+    }
+    if out.len() > 0 and out.len() != items.len() {
+        c.refuse(c.bad(e, "tuple.field.names", "name all tuple fields or none"))
+    }
+    mut seen: maps.Set(int) = maps.Set.new()
+    for name in &out {
+        if seen.has(name) {
+            c.refuse(c.bad(e, "tuple.field.twice", "duplicate field `{c.word(name)}`"))
+        }
+        _ = seen.push!(name)
+    }
+    all := c.types.span!(&out)
+    c.types.index!(all)
+}
+// `(int)` is `int`, as `(1)` is `1`.
+group_type := (c: &mut check.Checker, n: int, items: tree.Span, where: check.Where) -> int {
+    all_names := item_names(c, items, n)
+    parts := type_all(c, items, where, True)
+    parts.len() == 1 and all_names.len() == 0 => c.types.at(parts, 0)
+    c.types.make!(types.Tuple(all_names, parts))
+}
+pub(check) named_type := (
+    c: &mut check.Checker
+    n: int
+    path: tree.Span
+    items: tree.Span
+    no_items: bool
+    where: check.Where
+    bare: bool
+) -> int {
+    name := c.link(path.to - 1)
+    home := module_at(c, path, where.file, n)
+    if not yours(c, where.file, home, name) { private.name(c, n, home, name) }
+    if home == where.file and no_items {
+        i := c.types.find(where.names, name)
+        if i >= 0 {
+            t := c.types.at(where.types, i)
+            if given.type_of(c, t) is Some(of) {
+                c.refuse(
+                    c.bad(n, "type.value.found", "expected a type, found a value of `{c.show(of)}`")
+                )
+            }
+            return t
+        }
+        if name == c.words.me and where.me >= 0 { return where.me }
+    }
+    if name == c.words.blank {
+        c.refuse(
+            c.bad(n, "type.test.blank", "`_` is only allowed in a type test, as in `T is List(_)`")
+        )
+    }
+    found := {
+        home == where.file => entries.declaration_of(c, home, name)
+        c.entry(home, name) is { Some(check.Kinds(d)) => Some(d), _ => None }
+    }
+    Some(d) := found else => meant.capital(c, n, name, "type", home)
+    if d == types.never_declaration {
+        c.refuse(c.bad(n, "grammar.type.never", "`Never` is only a return type"))
+    }
+    shape(c, d)
+    filled := filled_in(c, d, items, where)
+    count := c.types.declarations[d].of.len()
+    arguments := {
+        filled.len() < count and not (bare and no_items) => left_out(c, d, filled)
+        filled
+    }
+    if arguments.len() != count and not (bare and no_items) { counted(c, n, d) }
+    if c.types.declarations[d].shape == types.Interface and not bare {
+        c.refuse(c.bad(
+            n
+            "type.interface.place"
+            "interface `{c.word(name)}` is not a type here: write `any {c.word(name)}`"
+        ))
+    }
+    if c.types.declarations[d].shape == types.Alias
+            and c.types.see(c.types.declarations[d].alias) is types.Known(real, own) {
+        all := { arguments.len() > 0 => arguments, own }
+        if c.types.declarations[real].shape == types.Interface and not bare {
+            c.refuse(c.bad(
+                n
+                "type.interface.place"
+                "interface `{c.word(name)}` is not a type here: write `any {c.word(name)}`"
+            ))
+        }
+        if c.about is None
+                and arguments.len() == count
+                and c.types.declarations[real].bounds.len() > 0 {
+            c.spelled.push!(check.Spelled(real, all, n))
+        }
+        return c.types.make!(types.Known(real, all))
+    }
+    aliases.called(c, d, arguments) is Some(t) => t
+    if c.about is None and arguments.len() == count and c.types.declarations[d].bounds.len() > 0 {
+        c.spelled.push!(check.Spelled(d, arguments, n))
+    }
+    if d == types.array_declaration or d == c.simd { given.length(c, n, d, arguments) }
+    c.types.make!(types.Known(d, arguments))
+}
+// What the type parameters are that are not given, as far as something is written for them.
+left_out := (c: &mut check.Checker, alias: int, first: tree.Span) -> tree.Span {
+    d := real(c, alias)
+    of := entries.type_parameters(c, d)
+    mut out := c.types.list(first)
+    for i in first.len()..of.len() {
+        other := c.preset_of(c.link(of.from + i))
+        if other == 0 { break }
+        where := those_before(c, d, &out)
+        out.push!(parameter(c, d, i, other, where, &out))
+    }
+    c.types.span!(&out)
+}
+// What stands in the brackets behind the name of a type, each as its parameter wants it.
+filled_in := (c: &mut check.Checker, d: int, items: tree.Span, where: check.Where) -> tree.Span {
+    mut out: List(int) = []
+    for i in 0..items.len() {
+        node := c.link(items.from + i)
+        inner := c.kind(node) is { tree.Item(_, type) => type, _ => node }
+        out.push!(parameter(c, d, i, inner, where, &out))
+    }
+    c.types.span!(&out)
+}
+parameter := (
+    c: &mut check.Checker
+    d: int
+    i: int
+    n: int
+    where: check.Where
+    before: &List(int)
+) -> int {
+    real := declared(c, d)
+    of := entries.type_parameters(c, real)
+    i < of.len() and c.kind(c.link(of.from + i)) is tree.ValueParameter(_, type, _) => {
+        around := those_before(c, real, before)
+        wanted := given.bound(c, type, around)
+        given.argument(c, n, wanted, where)
+    }
+    part(c, n, where)
+}
+// The type of the parameter `i` of a declaration when that is a value.
+pub(check) value_type := (c: &mut check.Checker, d: int, i: int) -> Option(int) {
+    real := declared(c, d)
+    of := entries.type_parameters(c, real)
+    i < of.len() and c.kind(c.link(of.from + i)) is tree.ValueParameter(_, type, _) => {
+        // One that depends on a parameter before it is only known together with that.
+        mut before: List(int) = []
+        for _ in 0..i { before.push!(types.int_type) }
+        Some(given.bound(c, type, those_before(c, real, &before)))
+    }
+    None
+}
+// The type that an alias stands for.
+declared := (c: &check.Checker, d: int) -> int {
+    c.types.declarations[d].shape == types.Alias
+        and c.types.see(c.types.declarations[d].alias) is types.Known(it, _) => it
+    d
+}
+// The parameters of a type as those that are read already stand for them.
+those_before := (c: &mut check.Checker, d: int, before: &List(int)) -> check.Where {
+    declaration := c.types.declarations[d]
+    so_far := c.types.span!(before)
+    first := c.types.span!(
+        &c.types.list(tree.Span(declaration.of.from, declaration.of.from + before.len()))
+    )
+    check.Where(declaration.file, first, so_far, -1)
+}
+pub(check) module_at := (c: &check.Checker, path: tree.Span, file: int, e: int) -> int {
+    mut home := file
+    for i in path.from..path.to - 1 {
+        c.entry(home, c.link(i)) is {
+            Some(check.Uses(_)) and i > path.from => c.refuse(
+                c.bad(
+                    e
+                    "name.import.private"
+                    "`{c.word(c.link(i - 1))}` does not re-export its imports"
+                )
+            )
+            Some(check.Uses(f)) => home = f
+            _ and check.big(c.written(c.link(i))) => c.refuse(
+                c.bad(e, "name.module.type", "`{c.word(c.link(i))}` is a type, not a module")
+            )
+            _ => c.refuse(c.bad(e, "name.module.unknown", "`{c.word(c.link(i))}` is not a module"))
+        }
+    }
+    home
+}
+
+// Finds out what kind of type a declaration is, without looking at its parts.
+pub(check) shape := (c: &mut check.Checker, d: int) {
+    // Nearly everyone who asks comes later.
+    if not c.types.declarations[d].shape is types.Busy | types.Unread { return }
+    declaration := c.types.declarations[d]
+    if declaration.shape == types.Busy { circle.of(c, declaration.node) }
+    c.kind(declaration.node) is {
+        tree.TypeOf(_, of, type, members) => {
+            c.kind(type) is {
+                tree.Enum(_) => c.types.declarations[d].shape = types.Enum
+                tree.TupleType(_) => c.types.declarations[d].shape = types.Record
+                tree.Arrow(_, _) => aliases.signature(c, d, of, type, members)
+                _ => {
+                    if members.len() > 0 or of.len() > 0 {
+                        c.refuse(c.bad(
+                            declaration.node
+                            "grammar.method.type"
+                            {
+                                members.len() > 0 =>
+                                    "a type alias takes no methods here: put them in a block, `{c.word(declaration.name)} \{ .. \}`"
+                                "a type alias cannot have type parameters"
+                            }
+                        ))
+                    }
+                    c.types.declarations[d].shape = types.Busy
+                    c.asking.push!(declaration.node)
+                    t := read_type(c, type, check.of_file(declaration.file), True)
+                    _ = c.asking.pop!()
+                    c.types.see(t) is {
+                        types.Arrow(_, _) => ()
+                        types.Known(real, arguments) => {
+                            if arguments.len() == 0 {
+                                c.types.declarations[d].of = c.types.declarations[real].of
+                            }
+                        }
+                        _ => c.refuse(c.bad(
+                            declaration.node
+                            "grammar.type.empty"
+                            "a type needs fields or variants"
+                        ))
+                    }
+                    c.types.declarations[d].alias = t
+                    c.types.declarations[d].shape = types.Alias
+                    c.types.declarations[d].ready = True
+                }
+            }
+        }
+        _ => c.types.declarations[d].shape = types.Interface
+    }
+}
+
+// Works out what a declaration holds and does, once.
+pub(check) fill := (c: &mut check.Checker, d: int) {
+    shape(c, d)
+    if c.types.declarations[d].ready { return }
+    declaration := c.types.declarations[d]
+    c.types.declarations[d].ready = True
+    if c.kind(declaration.node) is tree.Interface(_, of, members) {
+        rigid := entries.rigid(c, check.of_file(declaration.file), of, tree.Span(0, 0))
+        self_face := c.types.make!(types.Any(d, rigid))
+        me := c.types.make!(types.Rigid(c.words.me, c.types.span!(&[self_face]), False, False))
+        functions.fill_face(c, d, members, check.Where(declaration.file, declaration.of, rigid, me))
+        return
+    }
+    mut own: maps.Map(int, types.Member) = maps.Map.new()
+    if c.kind(declaration.node) is tree.TypeOf(_, of, type, members) {
+        rigid := entries.rigid(c, check.of_file(declaration.file), of, tree.Span(0, 0))
+        me := c.types.make!(types.Known(d, rigid))
+        where := check.Where(declaration.file, declaration.of, rigid, me)
+        fill_cases(c, d, type, where)
+        functions.fill_members(c, d, of, members, where, &mut own)
+    }
+    additions.fill(c, d, &mut own)
+    visible.right(c, d, &own)
+}
+fill_cases := (c: &mut check.Checker, d: int, type: int, where: check.Where) {
+    mut out: List(types.Case) = []
+    c.kind(type) is {
+        tree.TupleType(items) => {
+            if items.len() == 0 {
+                c.refuse(
+                    c.bad(
+                        c.types.declarations[d].node
+                        "grammar.type.empty"
+                        "a struct needs a field"
+                    )
+                )
+            }
+            all_names := item_names(c, items, type)
+            parts := fields(c, items, where)
+            out.push!(types.Case(c.types.declarations[d].name, all_names, parts, False))
+        }
+        tree.Enum(kinds) => {
+            for i in kinds.from..kinds.to {
+                if c.kind(c.link(i)) is tree.NamedType(path, items, no_items) {
+                    all_names := item_names(c, items, c.link(i))
+                    parts := fields(c, items, where)
+                    out.push!(types.Case(c.link(path.from), all_names, parts, no_items))
+                }
+            }
+        }
+        _ => ()
+    }
+    from := c.types.cases.len()
+    for one in out { c.types.cases.push!(one) }
+    c.types.declarations[d].cases = tree.Span(from, c.types.cases.len())
+}
+fields := (c: &mut check.Checker, items: tree.Span, where: check.Where) -> tree.Span {
+    mut out: List(int) = []
+    for i in items.from..items.to {
+        (_, type) := presets.part(c, c.link(i))
+        out.push!(part(c, presets.bare(c, type), where))
+    }
+    c.types.span!(&out)
+}
+// Whether a file may name what another one defines, a method of a type, and a field of one. Core
+// makes the System out of what other files keep for themselves.
+pub(check) yours := (c: &check.Checker, reader: int, file: int, name: int) -> bool {
+    reader == file or reader == 0 => True
+    not is_lent(c, file, name) and reaches(c, reader, file, &named(c, file, name))
+}
+pub(check) calls := (c: &check.Checker, reader: int, m: &types.Member) -> bool {
+    reader == m.file or reader == 0 or m.own == types.everybody => True
+    // One of an interface has no function.
+    m.node <= 0 or reaches(c, reader, m.file, &c.views.audiences[m.audience])
+}
+pub reads := (c: &check.Checker, reader: int, d: int, name: int) -> bool {
+    reader == c.types.declarations[d].file or reader == 0 => True
+    not c.views.fields.has((d, name))
+}
+// Whether a file has something under this name for itself alone.
+pub keeps := (c: &check.Checker, file: int, name: int) -> bool {
+    named(c, file, name) == privacy.Only([])
+}
+// Who sees what a file has under this name.
+pub named := (c: &check.Checker, file: int, name: int) -> privacy.Audience {
+    c.heads.get(file, name) is {
+        Some(i) => c.views.audiences[c.views.names[i]].copy()
+        None => privacy.All
+    }
+}
+// The number of who sees a definition or a method that is entered now, apart from its own file.
+pub audience := (c: &check.Checker, node: int) -> int {
+    // What the language itself brings stands in no file.
+    node <= 0 => 0
+    c.views.nodes.get(&node) is Some(one) => one
+    1
+}
+// A module that `pub` names is one of the same package.
+reaches := (c: &check.Checker, reader: int, file: int, audience: &privacy.Audience) -> bool {
+    audience == privacy.All => True
+    files := &c.tree.source.files
+    reader > 0 and audience.is_raw() and files[reader].is_raw() => True
+    reader > 0
+        and files[reader].package == files[file].package
+        and files[reader].origin == files[file].origin
+        and audience.has(&files[reader].name)
+}
+// Whether this file has the type from another one. It is there for this file alone.
+pub(check) is_lent := (c: &check.Checker, file: int, name: int) -> bool {
+    c.entry(file, name) is Some(check.Kinds(d)) and c.types.declarations[d].file != file
+}
+// The first part that another file keeps for itself, or -1.
+pub(check) hidden := (c: &check.Checker, d: int, all_names: tree.Span) -> int {
+    for i in all_names.from..all_names.to {
+        if not reads(c, c.body.where.file, d, c.types.links[i]) {
+            return c.types.links[i]
+        }
+    }
+    -1
+}

@@ -70,7 +70,7 @@ snacc run hello
 
 It can also make programs for Windows and macOS. To run snacc itself there, wait for the first release, which comes with ready-made downloads for all of them.
 
-From here, the [tour](docs/tour.md) shows the language in ten short examples, and [editors](docs/tools/editors.md) has the setup for VS Code, Neovim and Helix. For something bigger to read, have a look at [`programs/`](programs): a search tool, a file server and a disk usage viewer.
+From here, the [tour](docs/tour.md) shows the language in ten short examples, and [editors](docs/tools/editors.md) has the setup for VS Code, Neovim and Helix. For something bigger to read, have a look at [`examples/`](examples): a search tool, a file server and a disk usage viewer.
 
 ## Still young
 

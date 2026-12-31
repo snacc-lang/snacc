@@ -1,0 +1,278 @@
+use harness.cases
+use harness.judge
+use harness.sources
+use random.chance.choices
+use random.chance.search
+use random.chance.shrink
+use random.edits.changes
+use std.encoding.json
+use std.fs
+use std.io
+use std.lists
+use std.maps
+use std.paths
+use std.process
+use std.strings
+
+// Changes real programs at random, and asks after each change what is wrong: a check that stays,
+// which works out only what the change means, and one from the start. Both have to say the same:
+// `docs/decisions/incremental.md`.
+
+// What the suite tries, from the first seed on.
+count := 48
+// The seeds of one round of a search.
+size := 32
+// How many changes one seed makes at most.
+most := 24
+
+// A program that is changed: where it stands, whether it is made with the library here, and its
+// files.
+Program := (name: str, library: bool, files: List(cases.File))
+// `known` is how many answers came from what was known.
+Judged := (steps: int, known: int, failure: Option(str), trace: shrink.Trace)
+
+pub right := (by: &judge.Judge) -> Result((), str) {
+    (steps, known) := tried(by, &small(by)?, 0, count)?
+    // Many of the changes stay in a body, so a session that begins anew each time is wrong too.
+    known * 4 < steps and process.system != "windows" =>
+        Err("only {known} of {steps} answers came from what was known")
+    Ok(())
+}
+pub searched := (by: &judge.Judge, seed: int, seconds: int) -> Result(str, str) {
+    mut all := small(by)?
+    all.push!(whole(by, "compiler", True)?)
+    done := search.until(&by.sys, seed, seconds, size, (from) { tried(by, &all, from, size) })?
+    mut steps := 0
+    mut known := 0
+    for (a, b) in &done.all { steps += a, known += b }
+    Ok("{done.said}, {steps} changes, {known} of them from what was known")
+}
+// A compiler that does not ask what else a change means has to be found out.
+pub noticed := (by: &judge.Judge) -> Result((), str) {
+    asks := "if not touched.alike(&touch, &after) \{ seen = True \}"
+    mut files := sources.compiler(&by.sys.fs).map_err(describe)?
+    mut found := 0
+    for file in &mut files {
+        if file.name != "check/parallel/changed" { continue }
+        found += file.text.count(asks)
+        file = cases.File(file.name, file.text.replace(asks, "_ = after"))
+    }
+    found != 1 => Err("{found} places ask what a method touches, and one is right")
+    image := by.built(&files)?.stdout.bytes()
+    snacc := by.sys.process.from_bytes("snacc", &image).map_err(describe)?
+    blind := judge.Judge(by.sys, snacc, by.path, by.time, by.memory)
+    program := Program("pair", False, [cases.File("main.sn", pair)])
+    _ = tried(by, &[program.copy()], 0, count)?
+    tried(&blind, &[program], 0, count) is Ok(_) => Err("nobody notices that a rule is left out")
+    Ok(())
+}
+// `add!` is right as long as `first` borrows nothing but `one`.
+pair :=
+    "Pair := (one: List(int), two: List(int)) \{\n    first := (&self) -> &List(int) \{ &self.one \}\n    add! := (&mut self) \{\n        all := self.first()\n        self.two.push!(all.len())\n        self.two.push!(all.len())\n    \}\n\}\nmain := () -> int \{\n    mut it := Pair([1], [2])\n    it.add!()\n    it.two.len()\n\}\n"
+describe(E: Error) := (e: E) -> str { e.str() }
+
+// Programs of a few files, and the cases of the suite.
+small := (by: &judge.Judge) -> Result(List(Program), str) {
+    mut all: List(Program) = []
+    dir := by.sys.fs.dir(cases.suite).map_err(describe)?
+    for file in dir.list(".").map_err(describe)? {
+        if not file.name.ends_with(".test") { continue }
+        text := fs.read_str(&dir, file.name).map_err(describe)?
+        for one in cases.read(file.name, &text)? {
+            if one.files.len() < 2 or one.refused is Some(_) { continue }
+            all.push!(Program(
+                one.name.copy()
+                False
+                one.files.map((it) {
+                    cases.File(
+                        { it.name.has(".") => it.name.copy(), "{it.name}.sn" }
+                        it.text.copy()
+                    )
+                })
+            ))
+        }
+    }
+    // As often as all of those.
+    mut out: List(Program) = []
+    for name in ["nibble", "forage", "cheeks", "pantry"] {
+        one := whole(by, "examples/{name}", False)?
+        for _ in 0..all.len() / 4 + 1 { out.push!(one.copy()) }
+    }
+    out.extend!(&all)
+    Ok(out)
+}
+whole := (by: &judge.Judge, dir: str, library: bool) -> Result(Program, str) {
+    mut out: List(cases.File) = []
+    for path in fs.walk(&by.sys.fs, dir).map_err(describe)?.files().map_err(describe)? {
+        text := fs.read_str(&by.sys.fs, "{dir}/{path}").map_err(describe)?
+        out.push!(cases.File(path, text))
+    }
+    Ok(Program(dir, library, out))
+}
+
+// How many changes these seeds made and how many of them were answered from what was known, or the
+// fewest changes that show a difference.
+tried := (
+    by: &judge.Judge
+    programs: &List(Program)
+    from: int
+    many: int
+) -> Result((int, int), str) {
+    all := search.beside(&by.sys, many, (i) {
+        judged(by, programs, choices.Choices.new(from + i))
+    })
+    mut steps := 0
+    mut known := 0
+    for i in 0..many {
+        one := all[i].copy()?
+        if one.failure is Some(_) {
+            small := shrink.shrunk(one.trace.copy(), (some) { same(by, programs, some) })?
+            last := judged(by, programs, choices.Choices.replay(small.taken.copy()))?
+            return Err("seed {from + i}: {last.failure.or("it comes and goes")}")
+        }
+        steps += one.steps
+        known += one.known
+    }
+    Ok((steps, known))
+}
+same := (
+    by: &judge.Judge
+    programs: &List(Program)
+    all: &List(List(int))
+) -> Result(Option((at: int, made: shrink.Trace)), str) {
+    done := search.beside(&by.sys, all.len(), (i) {
+        judged(by, programs, choices.Choices.replay(all[i].copy()))
+    })
+    for at in 0..done.len() {
+        one := done[at].copy()?
+        if one.failure is Some(_) { return Ok(Some((at = at, made = one.trace.copy()))) }
+    }
+    Ok(None)
+}
+judged := (
+    by: &judge.Judge
+    programs: &List(Program)
+    given: choices.Choices
+) -> Result(Judged, str) {
+    mut dice := given
+    program := &programs[dice.below!(programs.len())]
+    // The texts come from an editor, or somebody saved them.
+    is_open := dice.below!(2) == 1
+    kept := by.sys.fs.temp_dir("bin").map_err(describe)?
+    top := paths.join(kept.path(), "p")
+    mut now := program.files.copy()
+    sources.write(&by.sys.fs, &now, top).map_err(describe)?
+    // The compiler finds the library beside it.
+    shelf := paths.join(kept.path(), judge.library)
+    if program.library {
+        sources.write(&by.sys.fs, &whole(by, judge.library, False)?.files, shelf).map_err(describe)?
+    }
+    mut asked := Asked(by, top, { program.library => Some(shelf), None }, None)
+    mut good := now.copy()
+    mut done: List(str) = []
+    mut known := 0
+    mut failure: Option(str) = None
+    _ = asked.stays!(&open(&now, is_open))?
+    while done.len() < most and dice.more!(12) {
+        // Mostly somebody takes back what is wrong before he goes on.
+        what := {
+            now != good and dice.below!(3) > 0 => { now = good.copy(), "all is as it was" }
+            changes.change(&mut now, &mut dice)
+        }
+        done.push!(what)
+        if not is_open { save(by, top, &now)? }
+        input := open(&now, is_open)
+        (mine, is_known) := asked.stays!(&input)?
+        if is_known { known += 1 }
+        theirs := asked.anew(&input)?
+        if theirs.code == 0 { good = now.copy() }
+        if mine.code != theirs.code or mine.stdout != theirs.stdout {
+            failure = Some(
+                "{program.name}: {done.join(", ")}\n=== it says with {mine.code}\n{mine.stdout}=== and from the start with {theirs.code}\n{theirs.stdout}"
+            )
+            break
+        }
+    }
+    Ok(Judged(done.len(), known, failure, shrink.Trace(dice.taken.copy(), dice.spans.copy())))
+}
+open := (files: &List(cases.File), is_open: bool) -> str {
+    mut out: maps.Map(str, str) = maps.Map.new()
+    if is_open {
+        for one in files {
+            if one.name.ends_with(".sn") { out.set!(one.name.copy(), one.text.copy()) }
+        }
+    }
+    json.print(&out).or("\{\}")
+}
+// Only what is another one now is written.
+save := (by: &judge.Judge, top: str, files: &List(cases.File)) -> Result((), str) {
+    dir := by.sys.fs.dir(top).map_err(describe)?
+    for path in fs.walk(&dir, ".").map_err(describe)?.files().map_err(describe)? {
+        if not files.any((one) { one.name == path }) { dir.remove(path).map_err(describe)? }
+    }
+    for one in files {
+        if fs.read_str(&dir, one.name).ok() != Some(one.text.copy()) {
+            sources.write(&dir, &[one.copy()], ".").map_err(describe)?
+        }
+    }
+    Ok(())
+}
+
+// Asks both ways about the program in a directory.
+Asked := (by: &judge.Judge, top: str, library: Option(str), held: Option(process.Stream)) {
+    args := (&self, more: List(str)) -> List(str) {
+        mut out := ["check", self.top.copy(), "--errors", "--json"]
+        out.extend!(&more)
+        if &self.library is Some(dir) { out.extend!(&["--library", dir]) }
+        out
+    }
+    anew := (&self, input: &str) -> Result(process.Captured, str) {
+        self.by.snacc.capture(
+            &self.args(["--open"])
+            process.Options(
+                stdin = input.copy()
+                merged = True
+                timeout = Some(self.by.time)
+            )
+        ).map_err(describe)
+    }
+    // With whether it knew the answer. What it cannot tell is asked of another one, which holds
+    // the program from then on if that is right.
+    stays! := (&mut self, input: &str) -> Result((process.Captured, bool), str) {
+        if &self.held is Some(run) {
+            got := answer(run, input)?
+            if got.code == 3 {
+                // It has to go on with what it knows.
+                again := answer(run, input)?
+                if again.code != 3 { return Err("it says something else when asked again") }
+            } else {
+                return Ok((got, True))
+            }
+        }
+        mut fresh := self.by.snacc.stream(
+            &self.args(["--stay"])
+            process.Options(merged = True)
+        ).map_err(describe)?
+        got := answer(&fresh, input)?
+        if got.code == 0 {
+            self.held = Some(fresh)
+            return Ok((got, False))
+        }
+        // One that is wrong ends, with that code.
+        Ok((process.Captured(fresh.wait!().map_err(describe)?, got.stdout, ""), False))
+    }
+}
+// What comes back up to the line that ends an answer, or up to the end with -1.
+answer := (run: &process.Stream, input: &str) -> Result(process.Captured, str) {
+    io.write_str(run, "{input}\n").map_err(describe)?
+    mut text := ""
+    while {
+        if text.cut_last("\{\"done\":") is Some((said, code)) and code.ends_with("\}\n") {
+            number := int.parse(code.slice(0, code.len() - 2)).ok_or("no code: {code}")?
+            return Ok(process.Captured(number, said, ""))
+        }
+        piece := run.read(64 * 1024).map_err(describe)?
+        if piece.len() == 0 { return Ok(process.Captured(-1, text, "")) }
+        text = "{text}{str.from(&piece)}"
+    }
+}

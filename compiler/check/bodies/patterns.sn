@@ -1,0 +1,470 @@
+pub(check)
+
+use check.bodies.borrowing
+use check.bodies.places
+use check.bodies.siblings
+use check.bodies.values
+use check.check
+use check.cover
+use check.definitions.dropping
+use check.definitions.entries
+use check.explain.gaps
+use check.explain.meant
+use check.explain.near
+use check.explain.offers
+use check.explain.why
+use check.names.names
+use check.names.naming
+use check.names.private
+use check.types
+use check.typing.fits
+use check.typing.making
+use check.typing.reading
+use std.strings
+use syntax.sign
+use syntax.tree
+
+// Looking inside. `how` says what happens to the value: it is taken, stays, or may be changed.
+pub looks := (c: &mut check.Checker, value: int) -> check.Seen {
+    c.kind(value) is tree.Borrow(changes, of) and (changes or places.is_place(c, of)) => {
+        p := places.follow(c, places.place(c, of))
+        borrowed := borrowing.borrow(c, p, changes, value)
+        c.set_wanted!(value, p.type)
+        check.Seen(c.types.plain(p.type), { changes => check.Changed, check.Kept }, borrowed)
+    }
+    places.is_place(c, value) => {
+        p := places.follow(c, places.place(c, value))
+        borrowed := borrowing.borrow(c, p, False, value)
+        c.set_wanted!(value, p.type)
+        check.Seen(c.types.plain(p.type), check.Kept, borrowed)
+    }
+    got := places.read_place(c, value, -1)
+    check.Seen(c.types.bare(got.type), how_of(c, got.type), got.borrowed)
+}
+pub how_of := (c: &check.Checker, type: int) -> check.How {
+    c.types.is_reference(type) => check.Kept
+    check.Taken
+}
+pub add_cell := (c: &mut check.Checker, cell: cover.Cell) -> int {
+    c.cells.push!(cell)
+    c.cells.len() - 1
+}
+
+// Binds the names of a pattern and gives the cell that says what it fits.
+pub bind := (
+    c: &mut check.Checker
+    p: int
+    type: int
+    start: check.How
+    borrowed: tree.Span
+) -> int {
+    mut t := c.types.plain(type)
+    mut how := start
+    none := tree.Span(0, 0)
+    c.kind(p) is {
+        tree.Blank => return 0
+        tree.Bind(name) => {
+            if how == check.Changed and not c.types.is_reference(t) {
+                t = c.types.make!(types.Reference(True, t))
+            }
+            if how == check.Kept and c.types.moves!(t) {
+                t = c.types.make!(types.Reference(False, t))
+            }
+            id := names.define(c, name, t, p, False, { c.types.keeps!(t) => borrowed, none })
+            return add_cell(c, cover.Bound(id))
+        }
+        _ => ()
+    }
+    while c.types.see(t) is types.Reference(_, of) {
+        how = check.Kept
+        t = c.types.plain(of)
+    }
+    c.kind(p) is {
+        tree.Literal(kind, value) => literal(c, p, kind, value, t)
+        tree.Range(from, to, closed) => within(c, p, from, to, closed, t)
+        tree.Ways(ways) => joined_ways(c, p, ways, t, how, borrowed)
+        tree.Tuple(items) => {
+            if c.types.is_open(t) {
+                // How many there are is only known from the value.
+                if is_open(c, items) { c.unclear(p) }
+                parts := c.types.open_all!(items.len())
+                t = fits.agree(c, c.types.make!(types.Tuple(none, parts)), t, p)
+            }
+            c.types.see(t) is {
+                types.Tuple(words, parts) => bind_parts(c, p, 0, words, parts, items, how, borrowed)
+                _ => {
+                    r := c.bad(p, "type.tuple.expected", "expected a tuple, found `{c.show(t)}`")
+                    at := c.tree.node(p).span
+                    holds := c.types.see(t) is {
+                        types.Known(d, _) and d == c.option => "Some"
+                        types.Known(d, _) and d == c.result => "Ok"
+                        _ => ""
+                    }
+                    c.refuse({
+                        holds != "" => r.try("match the variant", at, "{holds}({c.tree.str(at)})")
+                        r
+                    })
+                }
+            }
+        }
+        tree.Shape(path, items, bare) => {
+            name := c.link(path.to - 1)
+            if offers.is_asked(c, name) and c.types.see(t) is types.Known(d, _) {
+                offers.variants(c, d)
+            }
+            maker := made(c, p, path, t)
+            if path.len() > 1 and c.types.see(t) is types.Known(d, _) and maker.declaration != d {
+                meant_variant(c, p, d, name)
+            }
+            c.set_fact!(p, check.IsCase(maker.declaration, maker.number))
+            declaration := c.types.declarations[maker.declaration]
+            if how == check.Taken and declaration.drops and items.len() > 0 {
+                c.refuse(dropping.once(
+                    c
+                    t
+                    c.bad(
+                        p
+                        "drop.pattern.apart"
+                        "cannot destructure `{c.word(declaration.name)}`: it has `drop!`"
+                    )
+                ))
+            }
+            unknowns := c.types.open_all!(declaration.of.len())
+            _ = fits.agree(c, c.types.make!(types.Known(maker.declaration, unknowns)), t, p)
+            one := c.types.cases[declaration.cases.from + maker.number]
+            if one.bare {
+                if not bare {
+                    c.refuse(c.bad(p, "pattern.field.count", "`{c.word(name)}` has no fields"))
+                }
+                return add_cell(c, cover.Taken(maker.number, none))
+            }
+            if bare {
+                c.refuse(
+                    c.bad(
+                        p
+                        "pattern.field.count"
+                        "missing fields: `{c.word(name)}` has {check.counted(one.types.len(), "field")}{making.named(c, one.names)}"
+                    ).try(
+                        "ignore them"
+                        c.tree.node(p).span
+                        "{c.tree.str(c.tree.node(p).span)}({ one.types.len() == 1 => "_", ".." })"
+                    )
+                )
+            }
+            for i in 0..items.len() {
+                if i < one.names.len()
+                        and c.kind(c.link(items.from + i)) is tree.Item(called, inner) {
+                    part := { called < 0 => c.types.at(one.names, i), called }
+                    // Passing over a part without its name takes nothing out.
+                    if not reading.reads(c, c.body.where.file, maker.declaration, part)
+                            and (called >= 0 or not c.kind(inner) is tree.Blank | tree.Others) {
+                        private.part(
+                            c
+                            c.link(items.from + i)
+                            maker.declaration
+                            part
+                            { called >= 0 => "", "destructure" }
+                        )
+                    }
+                }
+            }
+            bind_parts(
+                c
+                p
+                maker.number
+                one.names
+                c.types.replace_all!(one.types, declaration.of, unknowns)
+                items
+                how
+                borrowed
+            )
+        }
+        _ => 0
+    }
+}
+// A module can have a type and a variant of one name, as `Heading` of `markdown`, and with the
+// module in front it is the type.
+meant_variant := (c: &mut check.Checker, p: int, d: int, name: int) {
+    if naming.variant(c, d, name) is None { return }
+    span := c.tree.node(p).span
+    text := c.tree.str(span)
+    word := c.word(name)
+    Some(at) := text.find(".{word}") else => return
+    c.refuse(
+        c.bad(
+            p
+            "type.value.mismatch"
+            "expected a variant of `{c.word(c.types.declarations[d].name)}`, found the type `{word}`"
+        ).try(
+            "leave out what stands in front"
+            span
+            text.slice(at + 1, text.len())
+        )
+    )
+}
+// The variant that a pattern names.
+made := (c: &mut check.Checker, p: int, path: tree.Span, type: int) -> check.Maker {
+    name := c.link(path.to - 1)
+    here := c.body.where.file
+    // What is matched says its type already, so its variant needs nothing in front.
+    path.len() == 1
+        and c.types.see(type) is types.Known(d, _)
+        and naming.variant(c, d, name) is Some(maker)
+        and reading.yours(c, here, c.types.declarations[d].file, name) => maker
+    if naming.holder(c, path, here, p) is Some(d) {
+        if not reading.yours(c, here, c.types.declarations[d].file, name) {
+            private.name(c, p, c.types.declarations[d].file, name)
+        }
+        return naming.made(c, d, name, p)
+    }
+    file := reading.module_at(c, path, here, p)
+    if not reading.yours(c, here, file, name) { private.name(c, p, file, name) }
+    entries.owner(c, file, name, file == here) is {
+        Some(maker) => maker
+        None => meant.capital(c, p, name, "type or variant", file, type)
+    }
+}
+literal := (c: &mut check.Checker, p: int, kind: sign.Sign, value: int, t: int) -> int {
+    kind == sign.Str => {
+        _ = fits.agree(c, types.str_type, t, p)
+        add_cell(c, cover.Text(c.tree.names.id!(c.tree.text(value))))
+    }
+    number(c, p, kind, value, t)
+    at := cover.order(&c.types, t, value)
+    add_cell(c, cover.Within(at, at))
+}
+// Every integer from one to another.
+within := (c: &mut check.Checker, p: int, from: int, to: int, closed: bool, t: int) -> int {
+    tree.Literal(low, first) := c.kind(from) else => return 0
+    tree.Literal(high, end) := c.kind(to) else => return 0
+    number(c, from, low, first, t)
+    if high == sign.Huge { number(c, to, high, end, t) }
+    (least, most) := (cover.order(&c.types, t, first), cover.order(&c.types, t, end))
+    if least > most or (least == most and not closed) {
+        c.refuse(c.bad(p, "pattern.range.empty", "nothing is in this range"))
+    }
+    // An end that is left out can be one more than the type has.
+    last := { closed => end, end -% 1 }
+    number(c, to, { high != sign.Huge => high, last < 0 => high, sign.Number }, last, t)
+    add_cell(c, cover.Within(least, cover.order(&c.types, t, last)))
+}
+number := (c: &mut check.Checker, p: int, kind: sign.Sign, value: int, t: int) {
+    if c.types.integer(t) is Some(integer) {
+        fine := { kind == sign.Huge => integer.fills() and not integer.signed, integer.has(value) }
+        if not fine { c.refuse(c.bad(p, "lexer.number.range", integer.reach())) }
+    } else {
+        _ = fits.agree(
+            c
+            {
+                kind is {
+                    sign.Number => types.int_type
+                    sign.Huge => types.u64_type
+                    _ => types.u8_type
+                }
+            }
+            t
+            p
+        )
+    }
+}
+// Whether `..` stands behind the parts, for all others.
+is_open := (c: &check.Checker, items: tree.Span) -> bool {
+    items.len() > 0
+        and c.kind(c.link(items.to - 1)) is tree.Item(_, last)
+        and c.kind(last) is tree.Others
+}
+bind_parts := (
+    c: &mut check.Checker
+    p: int
+    number: int
+    words: tree.Span
+    kinds: tree.Span
+    items: tree.Span
+    how: check.How
+    borrowed: tree.Span
+) -> int {
+    open := is_open(c, items)
+    given := { open => items.len() - 1, items.len() }
+    if given > kinds.len() or (given < kinds.len() and not open) {
+        r := c.bad(
+            p
+            "pattern.field.count"
+            "pattern needs {check.counted(kinds.len(), "field")}, found {given}"
+        )
+        end := c.tree.node(p).span.to - 1
+        c.refuse({
+            given < kinds.len() => r.try("ignore the others", tree.Span(end, end), ", ..")
+            r
+        })
+    }
+    if open and given == kinds.len() {
+        c.refuse(c.bad(c.link(items.to - 1), "pattern.field.count", "no field is left for `..`"))
+    }
+    mut out := List.repeat({ open => 0, -1 }, kinds.len())
+    mut taken := List.repeat(False, kinds.len())
+    for i in 0..given {
+        if c.kind(c.link(items.from + i)) is tree.Item(name, inner) {
+            part := { name < 0 => i, c.types.find(words, name) }
+            if part < 0 {
+                here := c.bad(
+                    c.link(items.from + i)
+                    "field.name.unknown"
+                    "no field `{c.word(name)}`"
+                )
+                c.refuse(near.help(
+                    here
+                    c.tree.word(c.tree.node(c.link(items.from + i)).span, c.word(name))
+                    c.word(name)
+                    &near.words(c, words)
+                ))
+            }
+            if taken[part] {
+                c.refuse(c.bad(c.link(items.from + i), "tuple.field.twice", "duplicate field"))
+            }
+            taken[part] = True
+            out[part] = bind(c, inner, c.types.at(kinds, part), how, borrowed)
+        }
+    }
+    add_cell(c, cover.Taken(number, c.types.span!(&out)))
+}
+joined_ways := (
+    c: &mut check.Checker
+    p: int
+    ways: tree.Span
+    t: int
+    how: check.How
+    borrowed: tree.Span
+) -> int {
+    mut cells: List(int) = []
+    mut first: List(int) = []
+    mut others: List(int) = []
+    for i in ways.from..ways.to {
+        names.push(c)
+        cells.push!(bind(c, c.link(i), t, how, borrowed))
+        from := c.marks[c.marks.len() - 1]
+        mut mine: List(int) = []
+        mine.extend_slice!(&c.scope, from, c.scope.len())
+        names.pop(c)
+        if i == ways.from {
+            first = mine
+        } else {
+            if mine.len() != first.len() {
+                c.refuse(c.bad(p, "pattern.choice.names", "alternatives must bind the same names"))
+            }
+            for m in mine {
+                mut match := -1
+                for f in first { if c.locals[f].name == c.locals[m].name { match = f } }
+                if match < 0 {
+                    c.refuse(
+                        c.bad(
+                            c.locals[m].at
+                            "pattern.choice.names"
+                            "alternatives must bind the same names: the first has no `{c.word(c.locals[m].name)}`"
+                        ).since(
+                            why.cause(c, c.link(ways.from), "first pattern")
+                        )
+                    )
+                }
+                _ = fits.agree(c, c.locals[m].type, c.locals[match].type, p)
+                others.push!(m)
+            }
+        }
+    }
+    for f in first {
+        local := c.locals[f]
+        id := names.define(c, local.name, local.type, p, False, local.borrowed)
+        c.locals[f].same = id
+        for o in others { if c.locals[o].name == local.name { c.locals[o].same = id } }
+    }
+    add_cell(c, cover.Joined(c.types.span!(&cells)))
+}
+
+// Finds the first match that, with those above it, leaves nothing for this one.
+covered := (
+    c: &mut check.Checker
+    rows: &List(tree.Span)
+    arms: tree.Span
+    node: int
+    type: int
+) -> Never {
+    cell := c.fact(node) is { check.IsMatch(n) => n, _ => 0 }
+    mut some: List(tree.Span) = []
+    mut number := 0
+    mut left := cover.work
+    r := c.bad(node, "match.arm.unreachable", "unreachable arm")
+    for i in arms.from..arms.to {
+        if c.kind(c.link(i)) is tree.MatchArm(_, cond, _) and cond == 0 and number < rows.len() {
+            some.push!(rows[number])
+            number += 1
+            if cover.covers(&mut c.types, &c.cells, &some, cell, type, &mut left) {
+                c.refuse(r.since(why.cause(
+                    c
+                    c.link(i)
+                    { number == 1 => "already covered here", "already covered by the arms above" }
+                )))
+            }
+        }
+    }
+    c.refuse(r)
+}
+
+pub choose := (c: &mut check.Checker, e: int, value: int, arms: tree.Span, want: int) -> check.Got {
+    if arms.len() == 0 { c.refuse(c.bad(e, "match.arm.missing", "empty match")) }
+    seen := looks(c, value)
+    mut above := cover.Above.new()
+    mut each := siblings.Arms.new(c, want)
+    for i in arms.from..arms.to {
+        node := c.link(i)
+        tree.MatchArm(pattern, cond, result) := c.kind(node) else => continue
+        each.enter!(c)
+        cell := bind(c, pattern, seen.type, seen.how, seen.borrowed)
+        c.set_fact!(node, check.IsMatch(cell))
+        known := above.cover!(&mut c.types, &c.cells, cell, seen.type)
+        if above.left < 0 { gaps.large(c, e) }
+        if known { covered(c, &above.rows, arms, node, seen.type) }
+        if cond > 0 {
+            choice_test(c, cond, seen.borrowed)
+            each.tested!(c)
+        } else {
+            above.add!(&mut c.types, &c.cells, cell)
+        }
+        each.leave!(c, result, node)
+    }
+    out := each.finish!(c)
+    left := cover.missing(
+        &mut c.types
+        &mut c.cells
+        &above.rows
+        seen.type
+        gaps.most
+        &mut above.left
+    )
+    if above.left < 0 { gaps.large(c, e) }
+    if left.values.len() > 0 { gaps.refuse(c, value, arms, seen.type, &left) }
+    out
+}
+// The test of a match. When it fails the matches below look at the same value, so that stays as it
+// is.
+choice_test := (c: &mut check.Checker, cond: int, borrowed: tree.Span) {
+    first := c.marks[c.marks.len() - 1]
+    last := c.scope.len()
+    names.hidden(c, borrowed)
+    held := c.locals.len() - 1
+    values.condition(c, cond)
+    c.locals[held].borrowed = tree.Span(0, 0)
+    for i in first..last {
+        moved := borrowing.moved_at(c, c.body.moved, c.scope[i])
+        if moved >= 0 {
+            c.refuse(why.copied(
+                c
+                c.bad(
+                    moved
+                    "move.pattern.borrowed"
+                    "cannot move `{c.word(c.locals[c.scope[i]].name)}` in a test that may fail"
+                )
+                moved
+                c.locals[c.scope[i]].type
+            ))
+        }
+    }
+}

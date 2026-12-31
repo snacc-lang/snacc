@@ -1,0 +1,334 @@
+pub(check)
+
+use check.bodies.borrowing
+use check.bodies.loops
+use check.bodies.places
+use check.bodies.values
+use check.check
+use check.explain.near
+use check.explain.offers
+use check.explain.why
+use check.names.names
+use check.names.private
+use check.types
+use check.typing.fits
+use check.typing.kinds
+use check.typing.making
+use check.typing.reading
+use check.typing.wishes
+use syntax.tree
+
+// What a type is made of: `for v in @T.variants { for f in @v.fields { x.@f } }`. Such a loop is
+// written out once for each, so in a round `f` is one field and has one type. The body is checked
+// once, with a type of its own for that.
+
+// What a name of such a loop is: a variant of a type, a field of a variant and the type of that
+// field, or a function of a module.
+pub Part := Variant(of: int) | Field(of: int, type: int) | Function
+
+// The type parameter, the variant or the field that this names, or -1.
+pub named := (c: &check.Checker, e: int) -> int {
+    c.kind(e) is {
+        tree.Capital(_) => kinds.parameter(c, e)
+        tree.Name(name) => {
+            id := names.find_known(c, name)
+            id < 0 => -1
+            part_of(c, c.locals[id].type) is { Some(_) => c.locals[id].type, None => -1 }
+        }
+        _ => -1
+    }
+}
+// Who is asked for something of this name: one of those, or a type that is written there. What such
+// a type has itself goes first.
+pub asked := (c: &mut check.Checker, e: int, name: int) -> int {
+    known := named(c, e)
+    known < 0 and name == c.words.functions and module(c, e) is Some(t) => t
+    known >= 0
+        or not (
+            name == c.words.variants
+                or name == c.words.attribute
+                or name == c.words.name
+                or name == c.words.drops
+        ) => known
+    d := making.type_named(c, e)
+    d < 0 or c.types.find_member(d, name) is Some(_) => -1
+    called := c.word(c.types.declarations[d].name)
+    if c.types.declarations[d].of.len() > 0 {
+        c.refuse(c.bad(
+            e
+            "type.parameter.count"
+            "missing type arguments for `{called}`: as in `{called}(int)`, or ask `T.{c.word(name)}`"
+        ))
+    }
+    c.types.make!(types.Known(d, tree.Span(0, 0)))
+}
+// The type of a module that is asked for its functions. When it has one of that name, that one is
+// meant.
+module := (c: &mut check.Checker, e: int) -> Option(int) {
+    file := places.module(c, e)
+    file < 0 or c.entry(file, c.words.functions) is Some(_) => None
+    Some(c.types.make!(types.Module(file)))
+}
+is_module := (c: &check.Checker, t: int) -> bool { c.types.see(t) is types.Module(_) }
+pub part_of := (c: &check.Checker, t: int) -> Option(Part) {
+    t < 0 => None
+    types.Rigid(name, _, _, _) := c.types.see(t) else => None
+    c.parts.get(name).map((part) { part.copy() })
+}
+// What can be asked of them besides their loops.
+pub value := (c: &mut check.Checker, e: int, t: int, name: int) -> check.Got {
+    if offers.is_asked(c, name) and part_of(c, t) is None { offers.of_parameter(c, t) }
+    if name == c.words.sealed and part_of(c, t) is Some(Variant(_)) {
+        c.set_fact!(e, check.IsSealed(t))
+        return c.plainly(c.bool)
+    }
+    if bound(c, t, name) is Some(m) {
+        if not reading.calls(c, c.body.where.file, &m) { private.part(c, e, m.own, name, "") }
+        if m.how != tree.Own {
+            c.refuse(
+                c.bad(e, "field.method.place", "`{c.word(name)}` is a method: call it on a value")
+            )
+        }
+        c.set_fact!(e, check.IsOf(t, name, tree.Span(0, 0)))
+        return c.plainly(m.type)
+    }
+    if name == c.words.drops and part_of(c, t) is None {
+        c.set_fact!(e, check.IsDrops(t))
+        return c.plainly(c.bool)
+    }
+    if name != c.words.name {
+        // Every integer has the same functions of its own, so what `int` has says what T has. For
+        // floats that is `f64`.
+        like := { c.types.is_float(t) => types.f64_type, types.int_type }
+        reading.fill(c, like)
+        if c.types.is_number(t)
+                and c.types.find_member(like, name) is Some(i)
+                and c.types.members[i].how == tree.Own {
+            m := c.types.members[i]
+            own := wishes.fresh(c, m.of, m.bounds, check.of_file(m.file), e)
+            c.set_fact!(e, check.IsOf(t, name, own))
+            type := c.types.replace!(m.type, m.of, own)
+            return c.plainly(c.types.swap!(type, like, t))
+        }
+        lacks(c, e, t, name)
+    }
+    c.set_fact!(e, check.IsNamed(t))
+    c.plainly(types.str_type)
+}
+// What the interfaces that bound a type parameter say of it. It goes before what can be asked of
+// every type, as what a type has itself does.
+bound := (c: &mut check.Checker, t: int, name: int) -> Option(types.Member) {
+    not c.types.see(t) is types.Rigid(_, _, _, _) or part_of(c, t) is Some(_) => None
+    fits.own_member(c, t, name)
+}
+lacks := (c: &mut check.Checker, e: int, t: int, name: int) -> Never {
+    has := part_of(c, t) is {
+        Some(Variant(_)) =>
+            "a variant has `name`, `attr()`, `sealed`, `fields`, `has(&value)` and `new(..)`"
+        Some(Field(_, _)) =>
+            "a field has `name`, `attr()` and `default()`; its value is `value.@field`"
+        Some(Function) => "a function has `name`, `attr()` and `value()`"
+        None => c.types.see(t) is {
+            types.Module(_) =>
+                "a module has `functions`, for a loop: `for f in @{c.tree.str(c.tree.node({ c.kind(e) is tree.Field(of, _) => of, e }).span)}.functions`"
+            types.Rigid(_, bounds, _, _) and bounds.len() > 0 and not c.types.is_number(t) =>
+                "a type parameter has `name`, `attr()`, `drops`, `variants` and the associated functions of {why.faces(c, bounds)}"
+            _ => "a type parameter has `name`, `attr()`, `drops` and `variants`"
+        }
+    }
+    at := c.kind(e) is { tree.Field(of, _) => of, _ => e }
+    r := c.bad(e, "field.name.unknown", "no member `{c.word(name)}`").since(why.cause(c, at, has))
+    c.refuse(near.help(r, c.tree.tail(e), c.word(name), &said(c, t)))
+}
+// The names that the bounds of a type parameter have without self.
+said := (c: &mut check.Checker, t: int) -> List(str) {
+    mut out: List(str) = []
+    types.Rigid(_, bounds, _, _) := c.types.see(t) else => out
+    for i in bounds.from..bounds.to {
+        types.Any(d, _) := c.types.see(c.types.links[i]) else => continue
+        reading.fill(c, d)
+        all := c.types.declarations[d].members
+        for j in all.from..all.to {
+            if c.types.members[j].how == tree.Own { out.push!(c.word(c.types.members[j].called)) }
+        }
+    }
+    out
+}
+
+// The head of a loop over the parts of a type, or None when it goes through something else.
+pub over := (c: &mut check.Checker, e: int) -> Option((int, int)) {
+    tree.Early(inner) := c.kind(e) else => None
+    all(c, inner)
+}
+// `T.variants` or `v.fields`, or None when this is something else.
+all := (c: &mut check.Checker, e: int) -> Option((int, int)) {
+    tree.Field(of, name) := c.kind(e) else => None
+    t := asked(c, of, name)
+    t < 0 or bound(c, t, name) is Some(_) => None
+    Some((t, name))
+}
+counted := (c: &mut check.Checker, e: int) -> Option((int, int)) {
+    Some((t, name)) := all(c, e) else => None
+    fits := part_of(c, t) is {
+        None => name == { is_module(c, t) => c.words.functions, c.words.variants }
+        Some(Variant(_)) => name == c.words.fields
+        _ => False
+    }
+    { fits => Some((t, name)), None }
+}
+// Defines the name of a round in the scope that is current.
+pub enter := (c: &mut check.Checker, e: int, left: int, head: int, asked: (int, int)) {
+    (t, name) := asked
+    none := tree.Span(0, 0)
+    word := c.kind(left) is {
+        tree.Bind(own) => own
+        tree.Blank => c.words.blank
+        _ => c.refuse(c.bad(left, "grammar.pattern.invalid", "expected a name, not a pattern"))
+    }
+    mut own: List(int) = []
+    id := c.tree.names.fresh!(c.word(word))
+    own.push!(id)
+    part_of(c, t) is {
+        None and is_module(c, t) => { c.parts.set!(id, Function) }
+        None and name == c.words.variants => { c.parts.set!(id, Variant(t)) }
+        Some(Variant(of)) and name == c.words.fields => {
+            inner := c.tree.names.fresh!("type of {c.word(word)}")
+            own.push!(inner)
+            type := c.types.make!(
+                types.Rigid(inner, none, c.types.refers!(of), c.types.unique!(of))
+            )
+            c.parts.set!(id, Field(t, type))
+        }
+        _ => lacks(c, c.kind(head) is { tree.Early(inner) => inner, _ => head }, t, name)
+    }
+    new := c.types.span!(&own)
+    c.learned.push!(
+        kinds.Learned(c.marks.len(), -1, types.Nothing, c.body.where, new, c.types.all.len(), e)
+    )
+    c.set_fact!(e, check.IsEach(t, new))
+    _ = names.define(c, word, c.types.make!(types.Rigid(id, none, False, False)), left, False, none)
+}
+
+// Whether a function of this name is one of a type parameter, a variant or a field.
+pub answers := (c: &mut check.Checker, base: int, name: int) -> bool {
+    counted(c, base) is Some(_) => name == c.words.size
+    t := asked(c, base, name)
+    t < 0 or bound(c, t, name) is Some(_) => False
+    name == c.words.attribute => True
+    part_of(c, t) is Some(_)
+}
+// What is asked for: whoever reads it says so by what is done with it.
+some := (c: &mut check.Checker, e: int) -> int {
+    type := c.types.open!()
+    c.defer!(check.Settled, type, e)
+    type
+}
+option := (c: &mut check.Checker, of: int) -> check.Got {
+    span := c.types.span!(&[of])
+    c.plainly(c.types.make!(types.Known(c.option, span)))
+}
+
+// `v.has(&x)` and `v.new(for f in @v.fields { ... })`.
+pub call := (
+    c: &mut check.Checker
+    e: int
+    of: int
+    base: int
+    name: int
+    items: tree.Span
+) -> check.Got {
+    if counted(c, base) is Some((of_type, _)) {
+        if items.len() > 0 { c.refuse(c.bad(e, "call.argument.count", "`len` takes no arguments")) }
+        c.set_fact!(e, check.IsCount(of_type))
+        return c.plainly(types.int_type)
+    }
+    t := asked(c, base, name)
+    if name == c.words.attribute
+            or (name == c.words.default and part_of(c, t) is Some(Field(_, _))) {
+        if items.len() > 0 {
+            c.refuse(c.bad(e, "call.argument.count", "`{c.word(name)}` takes no arguments"))
+        }
+        c.set_fact!(e, { name == c.words.default => check.IsDefault(t), check.IsAttribute(t) })
+        type := {
+            part_of(c, t) is Some(Field(_, type)) and name == c.words.default => type
+            some(c, e)
+        }
+        return option(c, type)
+    }
+    if name == c.words.value and part_of(c, t) is Some(Function) {
+        if items.len() > 0 {
+            c.refuse(c.bad(e, "call.argument.count", "`value` takes no arguments"))
+        }
+        c.set_fact!(e, check.IsTaken(t))
+        type := some(c, e)
+        return option(c, type)
+    }
+    Some(Variant(whole)) := part_of(c, t) else => lacks(c, of, t, name)
+    name == c.words.has => {
+        if items.len() != 1 {
+            c.refuse(
+                c.bad(e, "call.argument.count", "`has` takes 1 argument, `&x`, found {items.len()}")
+            )
+        }
+        tree.Item(_, value) := c.kind(c.link(items.from)) else => c.plainly(c.bool)
+        _ = places.read_place(c, value, c.types.make!(types.Reference(False, whole)))
+        c.set_fact!(e, check.IsHas(t))
+        c.plainly(c.bool)
+    }
+    if name != c.words.new { lacks(c, of, t, name) }
+    wanted :=
+        "`new` takes every field: `new(for f in @{c.kind(of) is { tree.Field(_, _) => c.tree.str(c.tree.node(base).span), _ => "v" }}.fields \{ .. \})`"
+    if items.len() != 1 { c.refuse(c.bad(e, "call.argument.count", wanted)) }
+    tree.Item(_, each) := c.kind(c.link(items.from)) else => c.plainly(whole)
+    tree.Each(left, head, body) := c.kind(each) else =>
+        c.refuse(c.bad(e, "call.argument.count", wanted))
+    asked := over(c, head) is {
+        Some((v, word)) and v == t and word == c.words.fields => (v, word)
+        _ => c.refuse(c.bad(head, "call.argument.count", wanted))
+    }
+    names.push(c)
+    enter(c, each, left, head, asked)
+    before := c.body.moved
+    field := c.types.at(c.fact(each) is { check.IsEach(_, new) => new, _ => tree.Span(0, 0) }, 0)
+    type := c.parts.get(field) is { Some(Field(_, one)) => one, _ => types.unit_type }
+    got := places.read_place(c, body, type)
+    borrowing.leaves(c, got.borrowed, c.marks.len(), each)
+    if not c.types.is_never(got.type) {
+        none := tree.Span(0, 0)
+        c.rounds.push!(loops.Round(before, c.marks.len() - 1, none, False, none, each))
+        values.next_round(c)
+        if loops.loses(c, before) is Some(local) { borrowing.usable(c, local, body) }
+        _ = c.rounds.pop!()
+    }
+    names.pop(c)
+    c.set_fact!(e, check.IsBuilt(t))
+    check.Got(whole, got.borrowed)
+}
+
+// `x.@f`: the field of x that f says.
+pub field := (c: &mut check.Checker, base: check.Place, e: int, by: int) -> check.Place {
+    t := named(c, by)
+    if t < 0 {
+        c.refuse(c.bad(by, "type.reflection.field", "`.@` needs a field from `for f in @v.fields`"))
+    }
+    Some(Field(variant, type)) := part_of(c, t) else =>
+        c.refuse(c.bad(by, "type.reflection.field", "expected a field"))
+    whole := part_of(c, variant) is { Some(Variant(of)) => of, _ => types.unit_type }
+    p := places.follow(c, base)
+    if not c.types.unite!(p.type, whole) {
+        c.refuse(c.bad(
+            e
+            "type.reflection.field"
+            "`{c.tree.str(c.tree.node(by).span)}` is a field of `{c.show(whole)}`, not of `{c.show(p.type)}`"
+        ))
+    }
+    c.set_fact!(e, check.IsPicked(t))
+    check.Place(
+        type
+        p.root
+        places.longer(c, p.path, borrowing.some_field)
+        p.can
+        p.through
+        p.given
+    )
+}

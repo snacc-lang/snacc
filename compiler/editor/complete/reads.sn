@@ -1,0 +1,259 @@
+use std.strings
+use syntax.lexer
+use syntax.sign
+use syntax.source
+use syntax.tree
+
+// The tokens of a file in which somebody types.
+
+// Recovery levels, each dropping more text.
+pub Reading := Whole | Behind(Ending) | Alone
+// What still has to follow when the rest is left out: the block of a function, what an arm gives,
+// or what a name with a type is.
+pub Ending := Nothing | Body | Result | Given
+
+// Puts a name that nobody has where somebody types, in place of the word that stands there, and
+// gives where that is.
+pub(editor.complete) shape := (
+    lexed: &mut lexer.Lexer
+    first: int
+    asks: &source.Asks
+    how: &source.Hole
+) -> tree.Span {
+    at := asks.at
+    file := lexed.source.file_at(at)
+    mut all: List(lexer.Token) = []
+    all.extend_slice!(&lexed.tokens, first, lexed.tokens.len())
+    lexed.tokens.truncate!(first)
+    if is_said(&lexed.source, &all, at) { exit(0) }
+    span := touched(&lexed.source, &all, at)
+    for mistake in asks.without { all = less(&lexed.source.files[file], &all, mistake, span) }
+    hole := lexer.Token(how.kind, lexed.names.id!(source.nobody), span)
+    // What has no width closes something that is not closed yet, and stands behind.
+    mut before: List(lexer.Token) = []
+    mut after: List(lexer.Token) = []
+    for one in &all {
+        if one.span.to <= span.from and one.span.from < span.from and one.kind != sign.End {
+            before.push!(one)
+        } else if one.span.from >= span.to {
+            after.push!(one)
+        }
+    }
+    before.push!(hole)
+    // Where nothing stood behind a dot, the line went on in the next one.
+    next := after[0]
+    ends := next.kind != sign.Line
+        and not next.kind.continues()
+        and lexed.source.slice(span.to, next.span.from).has("\n")
+    if how.way == Whole {
+        if ends { before.push!(mark(sign.Line, at)) }
+    } else {
+        start := opening(&lexed.source.files[file], &before)
+        if how.way == Alone { before = alone(&before, start) }
+        if how.way == Behind(Result) {
+            for kind in [sign.Then, sign.Open, sign.Close] { before.push!(mark(kind, at)) }
+        }
+        if how.way == Behind(Given) {
+            for kind in [sign.Equals, sign.Open, sign.Close] { before.push!(mark(kind, at)) }
+        }
+        before.extend!(&closers(lexed, &before, start, at))
+        if how.way == Behind(Body) {
+            for kind in [sign.OpenBlock, sign.CloseBlock] { before.push!(mark(kind, at)) }
+        }
+        before.push!(mark(sign.Line, at))
+        mut rest: List(lexer.Token) = []
+        for one in &after {
+            if rest.len() > 0 or one.kind == sign.End or begins(&lexed.source.files[file], one) {
+                rest.push!(one)
+            }
+        }
+        after = rest
+    }
+    lexed.tokens.extend!(&before)
+    lexed.tokens.extend!(&after)
+    span
+}
+mark := (kind: sign.Sign, at: int) -> lexer.Token { lexer.Token(kind, 0, tree.Span(at, at)) }
+// Whether a place is in a comment, or in a string and in none of its blocks. Only words of a person
+// stand there.
+is_said := (files: &source.Source, all: &List(lexer.Token), at: int) -> bool {
+    mut before := files.spot(at).start
+    for i in 0..all.len() {
+        one := &all[i].span
+        if one.to <= at and one.to > before { before = one.to }
+        if all[i].kind != sign.StrPart or i == 0 { continue }
+        // Behind a block that nothing closes yet, `at` is still in it.
+        front := &all[i - 1].span
+        if front.from < front.to and front.to <= at and at <= one.from { return True }
+    }
+    files.slice(before, at).has("//")
+}
+// The word that a place is in or next to, or the place alone.
+touched := (files: &source.Source, all: &List(lexer.Token), at: int) -> tree.Span {
+    for one in all {
+        if one.span.from <= at
+                and at <= one.span.to
+                and one.span.from < one.span.to
+                and one.kind != sign.StrPart
+                and lexer.Class.of(files.slice(one.span.from, one.span.to)[0]).starts_word() {
+            return one.span
+        }
+    }
+    tree.Span(at, at)
+}
+// Where the definition begins that a place is in: at the last line that begins with no space and
+// closes nothing. It goes back from there, since a file is long and few places are asked about.
+pub(editor.complete) definition := (file: &source.File, at: int) -> int {
+    mut from := file.line(at).from
+    while from > file.from and not heads(file, from) { from = file.line(from - 1).from }
+    from
+}
+// Whether a definition begins here, which is asked about every token.
+heads := (file: &source.File, at: int) -> bool {
+    at < file.to()
+        and (at == file.from or file.see(at - 1) == '\n')
+        and lexer.Class.of(file.see(at)).starts_word()
+}
+begins := (file: &source.File, one: &lexer.Token) -> bool {
+    (one.span.from == file.from or heads(file, one.span.from)) and one.kind != sign.Line
+}
+opening := (file: &source.File, all: &List(lexer.Token)) -> int {
+    mut i := all.len() - 1
+    while i > 0 and not begins(file, all[i]) { i -= 1 }
+    i
+}
+// The tokens without the line, or without the whole definition when that is another one, that has a
+// mistake.
+less := (
+    file: &source.File
+    all: &List(lexer.Token)
+    mistake: int
+    hole: tree.Span
+) -> List(lexer.Token) {
+    from := definition(file, mistake)
+    mut out: List(lexer.Token) = []
+    if from != definition(file, hole.from) {
+        mut to := from + 1
+        while to < file.to() and not heads(file, to) { to += 1 }
+        for one in all {
+            if one.kind == sign.End or one.span.from < from or one.span.from >= to {
+                out.push!(one)
+            }
+        }
+        return out
+    }
+    mut i := 0
+    while i < all.len() - 1 and all[i].span.to <= mistake { i += 1 }
+    line := line_start(all, i, 0)
+    mut end := i
+    mut depth := 0
+    while all[end].kind != sign.End {
+        kind := &all[end].kind
+        if depth == 0 and end > i and (kind == sign.Line or kind == sign.Comma or closes(kind)) {
+            break
+        }
+        if closing(kind) is Some(_) { depth += 1 } else if closes(kind) and depth > 0 { depth -= 1 }
+        end += 1
+    }
+    // What somebody types stays.
+    all[line].span.from <= hole.from and hole.from <= all[end].span.from => all.copy()
+    for k in 0..all.len() {
+        if k < line or k > end or (k == end and closes(all[k].kind)) { out.push!(all[k]) }
+    }
+    out
+}
+pub(editor.complete) closing := (one: &sign.Sign) -> Option(sign.Sign) {
+    one is {
+        sign.Open => Some(sign.Close)
+        sign.OpenList => Some(sign.CloseList)
+        sign.OpenBlock => Some(sign.CloseBlock)
+        sign.Str => Some(sign.Unquote)
+        _ => None
+    }
+}
+pub(editor.complete) closes := (one: &sign.Sign) -> bool {
+    one is sign.Close | sign.CloseList | sign.CloseBlock | sign.Unquote
+}
+// What closes all that is open at the end.
+closers := (
+    lexed: &mut lexer.Lexer
+    all: &List(lexer.Token)
+    start: int
+    at: int
+) -> List(lexer.Token) {
+    mut open: List(sign.Sign) = []
+    for i in start..all.len() {
+        if closing(all[i].kind) is Some(by) {
+            open.push!(by)
+        } else if closes(all[i].kind) {
+            _ = open.pop!()
+        }
+    }
+    mut out: List(lexer.Token) = []
+    while open.pop!() is Some(by) {
+        // Behind the last block of a string stands a piece of it, which is empty here.
+        if by == sign.Unquote {
+            lexed.strings.push!("")
+            out.push!(lexer.Token(sign.StrPart, lexed.strings.len() - 1, tree.Span(at, at)))
+        }
+        out.push!(mark(by, at))
+    }
+    out
+}
+// The value that ends the tokens, as a line of the block that it stands in.
+alone := (all: &List(lexer.Token), start: int) -> List(lexer.Token) {
+    mut value := all.len() - 1
+    while value > start + 1 and all[value - 1].kind == sign.Dot {
+        value = front(all, value - 2, start)
+    }
+    line := line_start(all, value, start)
+    mut out: List(lexer.Token) = []
+    for i in 0..all.len() { if i < line or i >= value { out.push!(all[i]) } }
+    out
+}
+// Where the line of a block begins that a token is in. What is open there is a list of values, and
+// its commas are none of the block.
+line_start := (all: &List(lexer.Token), at: int, start: int) -> int {
+    mut line := at
+    mut comma := -1
+    mut depth := 0
+    while line > start {
+        kind := all[line - 1].kind
+        if depth == 0 and (kind == sign.Line or kind == sign.OpenBlock) { break }
+        if closes(kind) {
+            depth += 1
+        } else if closing(kind) is Some(_) {
+            if depth > 0 { depth -= 1 } else { comma = -1 }
+        } else if kind == sign.Comma and depth == 0 and comma < 0 {
+            comma = line
+        }
+        line -= 1
+    }
+    { comma >= 0 => comma, line }
+}
+// Where the value begins that ends with this token.
+front := (all: &List(lexer.Token), last: int, start: int) -> int {
+    mut i := last
+    while i > start {
+        kind := all[i].kind
+        if kind == sign.Question { i -= 1, continue }
+        if kind == sign.Unquote { while i > start and all[i].kind != sign.Str { i -= 1 }, break }
+        if not closes(kind) { break }
+        mut depth := 1
+        while depth > 0 and i > start {
+            i -= 1
+            if closes(all[i].kind) {
+                depth += 1
+            } else if closing(all[i].kind) is Some(_) {
+                depth -= 1
+            }
+        }
+        // A call or an item stands right behind what it is of.
+        if i > start and all[i - 1].span.to == all[i].span.from and not all[i - 1].kind.goes_on() {
+            i -= 1
+        } else {
+            break
+        }
+    }
+    i
+}

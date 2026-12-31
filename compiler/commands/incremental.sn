@@ -1,0 +1,202 @@
+use check.check
+use check.definitions.start
+use check.names.modules
+use check.parallel.changed
+use commands.view.screen
+use compile
+use packages.gather
+use packages.gather.given
+use packages.packages
+use std.fs
+use std.io
+use std.lists
+use std.paths
+use std.process
+use std.strings
+use syntax.source
+
+// A checked program that stays in memory and answers for other texts of its files. Each answer is
+// worked out in a copy of the process, which has all that is known, takes the new texts and ends.
+// So what is known stays as it was, whatever the copy does with it: a mistake ends the copy as it
+// ends any compiler, and nothing adds up over many edits.
+
+// How many nodes a copy adds in place, which is those of some thousand lines.
+room := 64 * 1024
+// Ends each answer, with the code that `snacc check --errors` ends with, or `source.unsure`.
+pub ended := "\{\"done\":"
+done := (on: &screen.Screen, code: int) { on.raw("{ended}{code}\}\n") }
+
+// A file as it stands on the disk, by its size and its time, or that it is not there. A directory
+// that a program holds is as it was when it has as many files and those are the same.
+Stamp := Option((int, int))
+stamp := (files: &fs.Dir, path: &str) -> Stamp {
+    path.ends_with("/") => Some((fs.walk(files, path.copy()).ok()?.files().ok()?.len(), 0))
+    files.stat(path).ok().map((it) { (it.size, it.modified) })
+}
+// `place` is where it stands. `number` is that of a file of the program, and -1 for one that is
+// held as a string or would mean another program if it were there.
+Watched := (place: str, name: str, number: int, stamp: Stamp)
+// `open` are the texts that it was checked with in place of those on the disk.
+Base := (
+    late: List(List(int))
+    open: List(source.Held)
+    watched: List(Watched)
+) {
+    // Finds out where all of it stands.
+    look! := (&mut self, c: &check.Checker, sys: &System) {
+        files := &c.tree.source
+        for i in files.known..files.files.len() {
+            file := &files.files[i]
+            name := "{file.name}.sn"
+            within := paths.normalize(paths.join(files.dir(&file.package), name))
+            place := paths.join(file.dir, name)
+            is_open := self.held(&within) is Some(_)
+            // One that changed since it was read is looked at with the first question.
+            is_read := is_open or fs.read_str(&sys.fs, place).ok() == Some(file.text.copy())
+            self.watch!(sys, place, within, i)
+            if not is_read { self.watched[self.watched.len() - 1].stamp = None }
+        }
+        top := &files.files[files.first].dir
+        for one in &files.held {
+            // Of another package it stands behind the name of that one.
+            (package, path) := one.path.cut(":").or(("", one.path.copy()))
+            within := paths.normalize(paths.join(files.dir(&package), path))
+            slash := { path.ends_with("/") => "/", "" }
+            self.watch!(sys, "{paths.join(top, within)}{slash}", "\"{within}\"")
+        }
+        // Files that are none of the program, and would change what it is.
+        mut others := ["main.sn", "{packages.file}.sn"]
+        for one in &files.packages {
+            others.push!(paths.join(one.dir, "{packages.file}.sn"))
+            for name in &one.uses { others.push!(paths.join(one.dir, "{name}.sn")) }
+        }
+        for one in others {
+            place := paths.join(top, one)
+            if not self.watched.any((it) { it.place == place }) { self.watch!(sys, place, one) }
+        }
+        for place in modules.unused(c, &c.items) { self.watch!(sys, place, "") }
+    }
+    watch! := (&mut self, sys: &System, place: str, name: str, number: int = -1) {
+        self.watched.push!(Watched(place, name, number, stamp(&sys.fs, &place)))
+    }
+    held := (&self, name: &str) -> Option(str) {
+        for one in &self.open { if one.path == name { return Some(one.text.copy()) } }
+        None
+    }
+    // The files that have another text than when they were checked, or None when something else is
+    // not as it was.
+    changes := (
+        &self
+        c: &check.Checker
+        sys: &System
+        open: &List(source.Held)
+    ) -> Option(List(changed.Change)) {
+        // The files that are open come first in a program.
+        open.map((one) { one.path.copy() }) != self.open.map((one) { one.path.copy() }) => None
+        mut out: List(changed.Change) = []
+        for one in &self.watched {
+            text := {
+                open.find((it) { it.path == one.name }) is Some(i) => open[i].text.copy()
+                stamp(&sys.fs, &one.place) == one.stamp => continue
+                one.number < 0 => return None
+                fs.read_str(&sys.fs, one.place).ok()?
+            }
+            is_same := {
+                one.number < 0 => self.held(&one.name) == Some(text.copy())
+                c.tree.source.files[one.number].text == text
+            }
+            if is_same { continue }
+            // One that says something about packages is read before any other.
+            if one.number < 0 or paths.name(&one.name) == "{packages.file}.sn" { return None }
+            out.push!(changed.Change(one.number, text))
+        }
+        Some(out)
+    }
+    // Says what is wrong with these texts. Each mistake ends the copy that found it, and the next
+    // one goes on behind it, as `compile.again` does in a check from the start.
+    answer := (
+        &self
+        c: &mut check.Checker
+        sys: &System
+        on: &screen.Screen
+        open: &List(source.Held)
+    ) -> Result(int, str) {
+        Some(changes) := self.changes(c, sys, open) else => return Ok(int(source.unsure))
+        changes.len() == 0 => Ok(0)
+        mut from := 0
+        mut places: List(int) = []
+        mut said := ""
+        while {
+            child := sys.process.fork().map_err(gather.said)?
+            if child is None { self.go_on(c, &changes, from, places) }
+            mut running := child.expect("the copy has ended")
+            got := running.wait!().map_err(gather.said)?
+            text := { c.tree.source.look.json => got.stdout, got.stderr }
+            if got.code == source.split {
+                (before, last) := text.trim().cut_last("\n").or(("", text.trim()))
+                (turn, at) := last.cut(" ").expect("a turn and a place")
+                said = "{said}{before}\n"
+                from = int.parse(turn).expect("a turn")
+                places.push!(int.parse(at).expect("a place"))
+                continue
+            }
+            // One that broke off says that when it is checked from the start.
+            if got.code != 0 and got.code != 1 { return Ok(int(source.unsure)) }
+            on.raw("{said}{text}")
+            return Ok({ places.len() > 0 => 1, got.code })
+        }
+    }
+    // What the copy does, behind the turns up to `from`.
+    go_on := (
+        &self
+        c: &mut check.Checker
+        changes: &List(changed.Change)
+        from: int
+        places: List(int)
+    ) -> Never {
+        c.tree.source.rest.more = True
+        c.tree.source.rest.from = from
+        c.tree.source.rest.said = places
+        changed.again(c, &self.late, changes)
+        start.right(c)
+        start.wanted(c)
+        exit(0)
+    }
+}
+
+// The next line of the input. `came` is what stands behind the last one.
+line := (sys: &System, came: &mut str) -> Result(Option(str), io.Error) {
+    while {
+        if came.cut("\n") is Some((one, rest)) { came = rest, return Ok(Some(one)) }
+        piece := sys.stdin.read(64 * 1024)?
+        if piece.len() == 0 { return Ok(None) }
+        came = "{came}{str.from(&piece)}"
+    }
+}
+// Checks a program with the files of the first line of the input open, and then with those of each
+// one that comes. A program with a mistake ends it: only one that is right has something to go on
+// from.
+pub serve := (
+    sys: &System
+    from: &gather.Asked
+    way: gather.Way
+    on: &screen.Screen
+) -> Result(int, str) {
+    mut came := ""
+    Some(text) := line(sys, &mut came).map_err(gather.said)? else => Ok(0)
+    open := given.opened(&text)?
+    mut around := way
+    around.added = open.copy()
+    mut checker := compile.sound(sys, from, around)?
+    mut base := Base(changed.late(&checker), open, [])
+    base.look!(&checker, sys)
+    done(on, 0)
+    checker.widen!(room)
+    // A copy of a process is what Windows does not have, so there each check is from the start.
+    process.system == "windows" => Ok(0)
+    while line(sys, &mut came).map_err(gather.said)? is Some(next) {
+        now := given.opened(&next)?
+        done(on, base.answer(&mut checker, sys, on, &now)?)
+    }
+    Ok(0)
+}

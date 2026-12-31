@@ -1,0 +1,333 @@
+use ir.step
+use machine.body
+use machine.executable.elf
+use machine.executable.elf.linked
+use machine.executable.macho
+use machine.executable.pe
+use machine.executable.pieces
+use machine.levels
+use machine.machine
+use machine.target
+use machine.waves
+use std.encoding.binary
+use std.lists
+use std.maps
+use std.numbers
+
+// The finished program: a header, the strings, the code. How the file of a system looks is in `elf`
+// and `pe`.
+
+// Pages can be larger. This is the least that every system takes.
+pub page := 4096
+// The address of the first byte of the file, and the size of its headers.
+pub(machine) layout := (of: target.Target) -> (int, int) {
+    target.system(of) is {
+        target.Linux => (elf.base, elf.head)
+        target.Windows => (pe.base, pe.head)
+        target.Macos => (macho.base, macho.head(of))
+    }
+}
+header := (code: &mut machine.Code) {
+    if code.bare { for _ in 0..code.head { code.image.push!(0) }, return }
+    code.system is {
+        target.Linux => elf.header(&mut code.image, code.machine.number, code.space)
+        target.Windows => pe.header(&mut code.image, code.stack)
+        target.Macos => for _ in 0..code.head { code.image.push!(0) }
+    }
+}
+// Nothing comes behind it.
+pub close := (code: &mut machine.Code) {
+    code.system is {
+        target.Linux => if code.linked { linked.close(code) }
+        target.Windows => pe.close(&mut code.image)
+        target.Macos => macho.close(code)
+    }
+}
+enter := (code: &mut machine.Code, label: int) {
+    at := code.address(label)
+    if code.bare { code.start = at, return }
+    code.system is {
+        target.Linux => { elf.enter(&mut code.image, at), code.start = at }
+        target.Windows => pe.enter(code, at)
+        target.Macos => code.start = at
+    }
+}
+
+// Pages have at most so many bytes on any system.
+largest := 64 * 1024
+// Nothing of a program stands below, so that no address of it is a small number.
+pub least := elf.base
+// Where the addresses of the program end that are none of its globals. What it asks for at run time
+// stands behind.
+pub limit := (of: target.System) -> int {
+    of == target.Windows => pe.base + machine.free - least
+    machine.free
+}
+// Whether a program with so many bytes in its file has room for them and for its globals.
+pub clears := (code: &machine.Code, size: int) -> bool {
+    code.base + numbers.round_up(size, largest) <= code.limit()
+        and (code.layout != target.Windows or pe.begins(code) >= least)
+}
+
+pub(machine) read := (from: &List(u8), at: int) -> int { binary.read(from, at) }
+pub little := (out: &mut List(u8), value: int, count: int) {
+    if count == 8 { binary.push(out, value), return }
+    if count == 4 { binary.push(out, u32.truncate(value)), return }
+    mut left := value
+    for _ in 0..count {
+        out.push!(u8.truncate(left))
+        left = bits.shr(left, 8)
+    }
+}
+pub patch := (out: &mut List(u8), at: int, value: int, count: int) {
+    if count == 8 { binary.put(out, at, value), return }
+    if count == 4 { binary.put(out, at, u32.truncate(value)), return }
+    mut left := value
+    for i in 0..count {
+        out[at + i] = u8.truncate(left)
+        left = bits.shr(left, 8)
+    }
+}
+
+// Makes the machine code of these functions, which `finish` then only puts in its place.
+pub prepare := (code: &mut machine.Code, numbers: List(int), threaded: bool) {
+    choose(code, threaded)
+    begin(code)
+    waves.make(code, numbers.filter((i) { not is_made(code, i) }))
+}
+// From here on it is kept for a debugger what the bytes are. The machine code that is there already
+// does not say it, so it is made again: first and at once as before, since what a function keeps in
+// which register depends on what was there when it was made.
+pub follow := (code: &mut machine.Code) {
+    mut numbers: List(int) = []
+    for i in 0..code.functions.len() { if is_made(code, i) { numbers.push!(i) } }
+    code.debug = True
+    code.made = []
+    prepare(code, numbers, code.threaded)
+}
+is_made := (code: &machine.Code, i: int) -> bool { code.made.get(i) is Some(Some(_)) }
+// A program with threads has other machine code.
+choose := (code: &mut machine.Code, threaded: bool) {
+    if code.threaded != threaded { code.threaded = threaded, code.made = [] }
+}
+begin := (code: &mut machine.Code) {
+    while code.made.len() < code.functions.len() { code.made.push!(None) }
+    code.ruined.extend!(&List.repeat(code.machine.ruined, code.labels - code.ruined.len()))
+    while code.checks.len() < code.labels { code.checks.push!(-1) }
+    while code.numbers.len() < code.labels {
+        code.numbers.push!(-1)
+        code.shapes.push!(step.Shape(0, False, 0))
+    }
+}
+
+pub finish := (code: &mut machine.Code) {
+    mut firsts: List(int) = []
+    for i in 0..code.functions.len() { if code.functions[i].first { firsts.push!(i) } }
+    choose(code, threaded(code))
+    levels.split(code)
+    // Most of them are known, so few have to be looked for one after the other.
+    mut numbers: List(int) = []
+    for i in 0..code.functions.len() {
+        one := &code.functions[i]
+        // Copies are found where something goes to them.
+        if one.live and not one.levels is step.Copy(_, _) { numbers.push!(i) }
+    }
+    for one in &code.pointers { numbers.extend!(&waves.numbered(code, &[one.label])) }
+    for one in &code.entries { numbers.extend!(&waves.numbered(code, &one.reached())) }
+    begin(code)
+    waves.make_all(code, numbers)
+    levels.fold(code)
+    pieces.settle(code, &firsts)
+    begun := put(code, &firsts, &List.repeat(False, code.functions.len()), False)
+    if code.system == target.Linux and code.linked { linked.begin(code) }
+    // What nobody comes to is left out.
+    for i in 0..code.functions.len() { code.functions[i].live = begun[i] }
+}
+// A program of its own that begins with the function `label`, of what is there already. In each
+// pair of `instead` the second function takes the place of the first, and it gives nothing when
+// that would ruin registers that callers count on, or when all of it reaches the memory. Those in
+// `closed` become `stop`, which never comes back.
+pub apart := (
+    code: &mut machine.Code
+    label: int
+    instead: &List((int, int))
+    closed: &List(int)
+    stop: int
+) -> Option((image: List(u8), marks: List(int))) {
+    calls := code.calls.len()
+    mut skipped: List(bool) = []
+    for i in 0..code.functions.len() { skipped.push!(not is_made(code, i)) }
+    for (old, _) in instead { if code.numbers[old] >= 0 { skipped[code.numbers[old]] = True } }
+    for old in closed { if code.numbers[old] >= 0 { skipped[code.numbers[old]] = True } }
+    (space, texts, imports) := (code.space, code.texts.len(), code.imports.copy())
+    mut labels := [code.numbers[label], code.numbers[stop]]
+    for (_, new) in instead { labels.push!(code.numbers[new]) }
+    _ = put(code, &labels, &skipped, True)
+    enter(code, label)
+    mut whole := True
+    for (old, new) in instead {
+        code.marks[old] = code.marks[new]
+        if compatible(code, old, new) { continue }
+        // Then everything is worked out step by step, which is right and takes ten times as long.
+        if code.verify { panic("a function of core/early.sn ruins more than it gives") }
+        whole = False
+    }
+    for old in closed { code.marks[old] = code.marks[stop] }
+    settle(code)
+    if not clears(code, code.image.len()) { whole = False }
+    // Nobody calls C while compiling, so the loader has nothing to do.
+    if code.system != target.Linux { close(code) }
+    if code.bare { code.image = elf.wrapped(code) }
+    // As if nobody had been here.
+    for number in &code.order { code.calls[number].back = 0 }
+    code.calls.truncate!(calls)
+    code.order = []
+    code.placed = []
+    code.space = space
+    code.texts.truncate!(texts)
+    code.imports = imports
+    out := (image = replace(&mut code.image, []), marks = replace(&mut code.marks, []))
+    { whole => Some(out), None }
+}
+// Whether `new` ruins nothing that those who call `old` count on.
+compatible := (code: &machine.Code, old: int, new: int) -> bool {
+    kept := {
+        code.numbers[old] >= 0 and code.made.get(code.numbers[old]) is Some(Some(made)) =>
+            made.ruined
+        code.machine.ruined
+    }
+    bits.and(code.ruined[new], bits.not(kept)) == 0
+}
+// Without `keeps` the machine code moves out of `code.made`.
+put := (
+    code: &mut machine.Code
+    firsts: &List(int)
+    skipped: &List(bool)
+    keeps: bool
+) -> List(bool) {
+    // What starts a program for Linux that calls C.
+    starter := { code.system == target.Linux => linked.needed(code), None }
+    begin(code)
+    code.marks = List.repeat(0, code.labels)
+    code.rows = []
+    code.locals = []
+    code.frames = []
+    // Tables are words of the program like others, so that its code is nothing but code.
+    while code.texts.len() % step.word != 0 { code.texts.push!(0) }
+    for table in &code.tables {
+        code.marks[table.label] = code.head + code.texts.len()
+        for _ in 0..table.entries.len() * step.word { code.texts.push!(0) }
+    }
+    aligned := { target.moves(code.target) => macho.page(code.target), code.machine.aligned }
+    while code.texts.len() % aligned != 0 { code.texts.push!(0) }
+    header(code)
+    code.image.extend!(&code.texts)
+    mut begun := skipped.copy()
+    for i in firsts { function(code, i, &mut begun, keeps) }
+    for one in code.pointers.copy() { place_label(code, one.label, &mut begun, keeps) }
+    for one in code.entries.copy() {
+        for to in &one.reached() { place_label(code, to, &mut begun, keeps) }
+    }
+    for one in code.entries.copy() {
+        code.marks[one.label] = code.image.len()
+        target.entered(code, &one)
+    }
+    levels.write(code, &begun)
+    // What only stood in code that nobody comes to is not asked for, and the system may lack it.
+    mut asked: maps.Set(int) = maps.Set.new()
+    for fix in &code.fixes { _ = asked.push!(fix.label) }
+    if starter is Some(label) { _ = asked.push!(label) }
+    code.imports = code.imports.filter((one) { asked.has(&one.label) })
+    code.system is {
+        target.Windows => pe.imports(code)
+        // A word at the end of the memory for each, which whoever loads the program fills.
+        target.Linux | target.Macos => {
+            for one in code.imports.copy() { code.marks[one.label] = code.room!(1) - code.base }
+        }
+    }
+    for one in code.passes {
+        code.marks[one.label] = code.image.len()
+        target.pass_on(code.cpu, &mut code.image, one.offset)
+    }
+    for table in code.tables {
+        for (i, label) in table.entries.enumerate() {
+            patch(
+                &mut code.image
+                code.marks[table.label] + i * step.word
+                code.address(label)
+                step.word
+            )
+        }
+    }
+    for one in code.pointers {
+        patch(&mut code.image, one.at - code.base, code.address(one.label), step.word)
+    }
+    begun
+}
+// Whether there can be more threads than one: the program starts one, or C can call it from one.
+threaded := (code: &machine.Code) -> bool {
+    for one in &code.functions { if one.live and starts(one) { return True } }
+    code.entries.any((one) { one.stranger != None })
+}
+starts := (f: &step.Function) -> bool {
+    for i in 0..f.kinds.len() {
+        if f.kinds[i] == step.Kernel and f.values[i] == step.start_thread { return True }
+    }
+    False
+}
+// The last address of what is loaded is known when nothing more comes.
+pub settle := (code: &mut machine.Code) {
+    for fix in code.fixes {
+        target.mend(code.cpu, &mut code.image, code.base, fix, code.marks[fix.label])
+    }
+    code.fixes = []
+    if code.bare { return }
+    code.system is {
+        target.Linux => elf.settle(&mut code.image)
+        target.Windows => pe.settle(code)
+        target.Macos => ()
+    }
+}
+// Writes a function behind all that it calls.
+function := (code: &mut machine.Code, i: int, begun: &mut List(bool), keeps: bool) {
+    if begun[i] { return }
+    begun[i] = True
+    Some(taken) := replace(&mut code.made[i], None) else =>
+        panic("a function without its machine code")
+    mut made := taken
+    for label in &made.asked { place_label(code, label, begun, keeps) }
+    label := code.functions[i].label
+    node := code.functions[i].node
+    code.ruined[label] = code.loses(&code.functions[i], made.ruined)
+    if node > 0 {
+        level := code.functions[i].levels is { step.Copy(_, it) => Some(it), _ => None }
+        code.placed.push!(machine.Placed(node, made.held, made.all, level))
+    }
+    made.body.ready!()
+    target.idle(code.cpu, &mut code.image, body.filling(code.image.len(), made.body.aligned))
+    code.marks[label] = code.image.len()
+    if code.functions[i].first { enter(code, label) }
+    made.body.write!(code)
+    if keeps { code.made[i] = Some(made) }
+}
+place_label := (code: &mut machine.Code, label: int, begun: &mut List(bool), keeps: bool) {
+    number := code.numbers.get(label).or(-1)
+    if number >= 0 { function(code, number, begun, keeps), return }
+    for i in 0..code.tables.len() {
+        if code.tables[i].label != label { continue }
+        for one in code.tables[i].entries.copy() { place_label(code, one, begun, keeps) }
+    }
+    for one in code.copies(label) { place_label(code, one, begun, keeps) }
+}
+
+test "a program ends where its addresses do, with the rest of its last page" {
+    for of in [target.X86Linux, target.X86Windows] {
+        mut code := machine.Code.new(of, 0, 0)
+        room := code.limit() - code.base
+        clears(&code, room) and clears(&code, room - largest + 1)
+        not clears(&code, room + 1)
+        // Only on Windows the globals have an end.
+        code.space = machine.free
+        clears(&code, 1) == (of != target.X86Windows)
+    }
+}

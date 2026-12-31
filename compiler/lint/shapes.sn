@@ -1,0 +1,184 @@
+use check.check
+use check.types
+use lint.look
+use std.lists
+use syntax.sign
+use syntax.tree
+
+// Whole matches and loops that a function of the library says.
+
+// `value is { Some(x) => x, None => 0 }` and its relatives.
+pub matched := (l: &mut look.Look, e: int, value: int, arms: &List(int)) {
+    if arms.len() != 2 { return }
+    d := l.declaration(value)
+    if d != l.c.option and d != l.c.result { return }
+    mut full: Option((name: str, value: int)) = None
+    mut none: Option((name: str, value: int)) = None
+    for arm in arms {
+        tree.MatchArm(pattern, 0, gives) := l.kind(arm) else => return
+        tree.Shape(path, items, _) := l.kind(pattern) else => return
+        what := l.c.word(l.c.link(path.to - 1))
+        parts := l.list(items)
+        name := {
+            parts.len() != 1 => ""
+            l.kind(parts[0]) is { tree.Item(_, of) => l.text(of), _ => l.text(parts[0]) }
+        }
+        what is {
+            "Some" | "Ok" => full = Some((name = name, value = gives))
+            "None" | "Err" => none = Some((name = name, value = gives))
+            _ => { return }
+        }
+    }
+    Some((name, given)) := full else => return
+    Some((error, other)) := none else => return
+    is_same := l.text(given) == name
+    if is_same and leaves_with(l, other, &error) {
+        l.say!(
+            l.bad(e, "plain.try", "`?` gives back what is none by itself").try(
+                "use `?`"
+                l.span(e)
+                "{l.text(value)}?"
+            )
+        )
+        return
+    }
+    if is_same
+            and not l.is_reference(value)
+            and l.text(other) != error
+            and (l.is_literal(other) or l.kind(other) is tree.Name(_) | tree.Items(_)) {
+        l.say!(l.bad(e, "plain.fallback", "`or` says this").try(
+            "use `or`"
+            l.span(e)
+            "{l.text(value)}.or({l.text(other)})"
+        ))
+        return
+    }
+    if wraps(l, given, { d == l.c.option => "Some", "Ok" }) is Some(inside) and l.text(other) == {
+        d == l.c.option => "None"
+        "Err({error})"
+    } {
+        mapped(l, e, value, "map", (name = name, value = inside))
+    } else if d == l.c.result
+            and l.text(given) == "Ok({name})"
+            and wraps(l, other, "Err") is Some(inside) {
+        mapped(l, e, value, "map_err", (name = error, value = inside))
+    }
+}
+// What stands in `Some(..)`.
+wraps := (l: &look.Look, e: int, name: str) -> Option(int) {
+    tree.Call(of, items) := l.kind(e) else => None
+    l.text(of) != name => None
+    l.arguments(items).get(0)
+}
+mapped := (l: &mut look.Look, e: int, value: int, by: str, given: (name: str, value: int)) {
+    // A function changes nothing outside of it, and leaves only itself.
+    if l.inside(given.value).any((i) { reaches_out(l, i.copy()) }) { return }
+    r := l.bad(e, "plain.map", "`{by}` says this")
+    // What stands behind a reference comes out as a copy.
+    text := {
+        l.text(given.value) == given.name => "{given.name}.copy()"
+        l.text(given.value)
+    }
+    l.say!({
+        l.is_reference(value) => r
+        r.try(
+            "use `{by}`"
+            l.span(e)
+            "{l.text(value)}.{by}(({given.name}) \{ {text} \})"
+        )
+    })
+}
+reaches_out := (l: &look.Look, e: int) -> bool {
+    l.kind(e) is {
+        tree.Return(_) | tree.Break | tree.Continue | tree.Try(_) | tree.Early(_) => True
+        tree.Change(_, _) | tree.Borrow(True, _) => True
+        tree.Field(_, name) => check.ends_in_mark(l.c.written(name))
+        // What it lends for changing goes on to others.
+        tree.Name(_) =>
+            l.local(e) is Some(id) and l.kinds.see(l.c.locals[id].type) is types.Reference(True, _)
+        _ => False
+    }
+}
+// `None => return None`, or `Err(error) => return Err(error)`.
+leaves_with := (l: &look.Look, e: int, error: &str) -> bool {
+    line := { l.lines(e) is { all and all.len() == 1 => all[0], _ => e } }
+    tree.Return(value) := l.kind(line) else => False
+    value == 0 => False
+    l.text(value) == "None" or (error != "" and l.text(value) == "Err({error})")
+}
+// `{ a < b => a, b }`.
+pub extreme := (l: &mut look.Look, at: tree.Span, cond: int, one: int, other: int) {
+    tree.Operator(operator, a, b) := l.kind(l.inner(cond)) else => return
+    if l.is_core(one)
+            or not operator is sign.Less | sign.More | sign.AtMost | sign.AtLeast
+            or not l.is_integer(a)
+            or not l.is_pure(cond) {
+        return
+    }
+    is_first := l.same(a, one) and l.same(b, other)
+    if not is_first and not (l.same(a, other) and l.same(b, one)) { return }
+    name := { is_first == (operator is sign.Less | sign.AtMost) => "min", "max" }
+    l.say!(
+        l.c.tree.bad(at, "plain.extreme", "`numbers.{name}` says this").try(
+            "use `numbers.{name}`"
+            at
+            "numbers.{name}({l.text(a)}, {l.text(b)})"
+        )
+    )
+}
+// `for i in 0..xs.len()` where every `i` stands in `xs[i]`.
+pub each := (l: &mut look.Look, left: int, over: int, body: int) {
+    tree.Bind(_) := l.kind(left) else => return
+    tree.Range(from, to, False) := l.kind(over) else => return
+    Some((list, _, _)) := l.method(to) else => return
+    if not l.is_length(to) { return }
+    if l.number(from) != Some(0) or not l.is_list(list) or not l.is_pure(list) { return }
+    name := l.text(left)
+    mut root := list
+    while l.kind(root) is tree.Field(of, _) | tree.Index(of, _) { root = of }
+    owner := l.local(root) is { Some(id) and is_changing(l, id) => Some(id), _ => None }
+    mut count := 0
+    for i in l.inside(body) {
+        if not l.kind(i) is tree.Name(_) { continue }
+        if l.text(i) == name {
+            up := l.around(i)
+            is_item := l.kind(up) is tree.Index(of, which) and which == i and l.same(of, list)
+            if not is_item or not is_read(l, up) { return }
+            count += 1
+        } else if l.local(i) is Some(id) and Some(id) == owner and not in_item(l, i, list) {
+            // Something in here may change it, or what the list is a part of.
+            return
+        }
+    }
+    if count > 0 {
+        l.say!(l.bad(
+            over
+            "plain.each"
+            "this loop only reads the items: `for item in {{ l.is_reference(list) => "", "&" }}{l.text(list)}`"
+        ))
+    }
+}
+is_changing := (l: &look.Look, id: int) -> bool {
+    one := &l.c.locals[id]
+    one.changes or l.kinds.see(one.type) is types.Reference(True, _)
+}
+// Whether this name is the front of `list[i]`.
+in_item := (l: &look.Look, e: int, list: int) -> bool {
+    mut at := e
+    while l.kind(l.around(at)) is tree.Field(_, _) { at = l.around(at) }
+    l.same(at, list) and l.kind(l.around(at)) is tree.Index(of, _) and of == at
+}
+is_read := (l: &look.Look, item: int) -> bool {
+    mut at := item
+    while {
+        up := l.around(at)
+        l.kind(up) is {
+            tree.Field(_, name) => { if check.ends_in_mark(l.c.written(name)) { return False } }
+            tree.Index(of, _) and of == at => ()
+            tree.Borrow(True, _) => { return False }
+            tree.Change(place, _) => { return place != at }
+            _ => { return True }
+        }
+        at = up
+    }
+}

@@ -1,0 +1,286 @@
+pub(editor.lsp)
+
+use check.facts
+use check.facts.said
+use commands.view.refused
+use editor.lsp.judge
+use editor.lsp.places
+use editor.lsp.shapes
+use std.encoding.json
+use std.maps
+use std.paths
+use std.strings
+
+// What an editor asks about names. `snacc query names` answers all of it, also of the functions
+// that are right in a program that is not.
+
+// `library` is the directory where the library stands as files, or "". `last` is the program that
+// was asked about before: what stands in the library is seen from there. `kept` are the answers
+// since something changed, `facts` those about names as they were read, `pages` the files, and
+// `checked` what is wrong. `moves` says whether an answer can rename a file.
+pub Names := (
+    sys: &System
+    open: judge.Open
+    by: places.Encoding
+    library: str = ""
+    last: str = ""
+    checked: maps.Map(str, List(refused.Refused)) = maps.Map.new()
+    priv kept: maps.Map(str, str) = maps.Map.new()
+    priv facts: maps.Map(str, Rc(List(said.Fact))) = maps.Map.new()
+    priv pages: maps.Map(str, Rc(places.Page)) = maps.Map.new()
+    moves: bool = False
+) {
+    pub of := (sys: &System, open: judge.Open, by: places.Encoding, library: str) -> Names {
+        Names(sys, open, by, library)
+    }
+    // Something is another one than before.
+    pub forget! := (&mut self) {
+        self.checked.clear!()
+        self.kept.clear!()
+        self.facts.clear!()
+        self.pages.clear!()
+    }
+    pub texts := (&self) -> judge.Texts { judge.Texts(&self.sys.fs, &self.open) }
+    pub page! := (&mut self, path: &str) -> Rc(places.Page) {
+        self.pages.get(path) is Some(it) => it.copy()
+        out := Rc(places.Page.of(self.texts().of(path)))
+        self.pages.set!(path.copy(), out.copy())
+        out
+    }
+    pub range! := (&mut self, at: &refused.Place) -> shapes.Range {
+        self.page!(&at.file).value().range(at, self.by)
+    }
+    pub diagnostic := (&self, one: &refused.Refused) -> shapes.Diagnostic {
+        judge.diagnostic(one, &self.texts(), &self.by)
+    }
+    // Whether a file is one of the library, which nobody changes here.
+    pub is_library := (&self, path: &str) -> bool {
+        self.library != "" and judge.within(self.library, path) is Some(_)
+    }
+    pub root := (&self, path: &str) -> str {
+        self.is_library(path) => self.last.copy()
+        judge.root(&self.sys.fs, &self.open, path)
+    }
+
+    // What the compiler says of a program, a line for each thing, or nothing when it cannot.
+    said!(T) := (&mut self, root: &str, command: List(str), more: List(str)) -> Option(List(T)) {
+        mut out: List(T) = []
+        for line in &self.lines!(root, command, more)? {
+            read: Result(T, json.Error) = json.parse(line)
+            Ok(one) := read else => return None
+            out.push!(one)
+        }
+        Some(out)
+    }
+    // What is asked again is not worked out again.
+    lines! := (&mut self, root: &str, command: List(str), more: List(str)) -> Option(List(str)) {
+        root == "" => None
+        key := "{command.join(" ")} {root} {more.join(" ")}"
+        self.kept.get(&key) is Some(it) => Some(it.lines())
+        library := judge.needed(&self.library, &more)
+        Ok(child) := judge.start(self.sys, command, root, &self.open, &library, &more) else =>
+            return None
+        Ok(got) := judge.ended(child) else => return None
+        got.code != 0 => None
+        self.kept.set!(key, got.stdout.copy())
+        Some(got.stdout.lines())
+    }
+    // What is asked for is an option with the name of the file, and what stands behind that.
+    asked!(T) := (
+        &mut self
+        path: &str
+        command: List(str)
+        option: str
+        behind: str = ""
+    ) -> Option(List(T)) {
+        root := self.root(path)
+        // All of the path, since a file of the program can be called like one of the library.
+        self.last = root
+        self.said!(&root, command, [option, "{path}{behind}"])
+    }
+    // Names of a program, read once.
+    pub facts! := (&mut self, root: &str, more: List(str)) -> Option(Rc(List(said.Fact))) {
+        key := "{root} {more.join(" ")}"
+        self.facts.get(&key) is Some(it) => Some(it.copy())
+        read: List(said.Fact) = self.said!(root, ["query", "names"], more)?
+        out := Rc(self.shelved(read))
+        self.facts.set!(key, out.copy())
+        Some(out)
+    }
+    // All names of a file.
+    pub inside! := (&mut self, path: &str) -> Option(Rc(List(said.Fact))) {
+        self.last = self.root(path)
+        root := self.last.copy()
+        self.facts!(&root, ["--within", path.copy()])
+    }
+    // What is wrong with a program.
+    pub mistakes! := (&mut self, root: &str) -> Result(List(refused.Refused), str) {
+        self.checked.get(root) is Some(it) => Ok(it.copy())
+        out := judge.mistakes(
+            &judge.ended(judge.start(self.sys, ["check"], root, &self.open, "", &[])?)?
+            &self.library
+        )?
+        self.checked.set!(root.copy(), out.copy())
+        Ok(out)
+    }
+    // Every name of the program that means the same as the one at a place.
+    pub same! := (&mut self, asked: &shapes.Points) -> Option(List(said.Fact)) {
+        self.alike!(places.path(asked.document.uri)?, self.place!(asked)?)
+    }
+    pub alike! := (&mut self, path: &str, place: str) -> Option(List(said.Fact)) {
+        read: List(said.Fact) = self.asked!(path, ["query", "names"], "--at", place)?
+        Some(self.shelved(read))
+    }
+    // What the library holds is found where it stands as files.
+    shelved := (&self, all: List(said.Fact)) -> List(said.Fact) {
+        mut out := all
+        for one in &mut out {
+            shelve_in(&mut one.from, &self.library)
+            shelve_in(&mut one.whole, &self.library)
+        }
+        out
+    }
+    // Where an editor means, as it stands behind the name of the file.
+    place! := (&mut self, asked: &shapes.Points) -> Option(str) {
+        line := self.page!(&places.path(asked.document.uri)?).value().line(asked.position.row())
+        Some(":{asked.position.row()}:{places.column(line, asked.position.character, self.by)}")
+    }
+    // The name where the editor asks. At the end of one that is the next, if another one begins
+    // there.
+    pub here! := (&mut self, asked: &shapes.Points) -> Option(said.Fact) {
+        all := self.inside!(places.path(asked.document.uri)?)?
+        mut out: Option(said.Fact) = None
+        for one in all.value() {
+            if one.at.from.line != asked.position.row() { continue }
+            range := self.range!(&one.at)
+            if range.start.character <= asked.position.character
+                    and asked.position.character <= range.end.character {
+                out = Some(one.copy())
+            }
+        }
+        out
+    }
+    // Where it stands, when that is a file: a library that the compiler holds has none.
+    pub location! := (&mut self, at: &refused.Place) -> Option(shapes.Location) {
+        paths.is_absolute(&at.file) => Some(shapes.Location(places.uri(at.file), self.range!(at)))
+        None
+    }
+
+    pub hover! := (&mut self, asked: &shapes.Points) -> Option(shapes.Hover) {
+        one := self.here!(asked)?
+        Some(shapes.Hover(
+            shapes.Markup(
+                "markdown"
+                "```snacc\n{one.says}\n```{ one.doc == "" => "", "\n{one.doc}" }"
+            )
+            self.range!(&one.at)
+        ))
+    }
+    pub definition! := (&mut self, asked: &shapes.Points) -> Option(shapes.Location) {
+        from := self.here!(asked)?.from?
+        self.location!(&from)
+    }
+    // Where the type of a name is defined, or what fits an interface.
+    pub related! := (
+        &mut self
+        asked: &shapes.Points
+        option: str
+    ) -> Option(List(shapes.Location)) {
+        path := places.path(asked.document.uri)?
+        place := self.place!(asked)?
+        self.last = self.root(&path)
+        root := self.last.copy()
+        all := self.facts!(&root, ["--at", "{path}{place}", option])?
+        mut out: List(shapes.Location) = []
+        for one in all.value() { if self.location!(&one.at) is Some(it) { out.push!(it) } }
+        Some(out)
+    }
+    pub references! := (&mut self, asked: &shapes.Points) -> Option(List(shapes.Location)) {
+        mut out: List(shapes.Location) = []
+        for one in self.same!(asked)? {
+            if not asked.context.declaration and one.from == Some(one.at) { continue }
+            if self.location!(&one.at) is Some(it) { out.push!(it) }
+        }
+        Some(out)
+    }
+    pub highlights! := (&mut self, asked: &shapes.Points) -> Option(List(shapes.Highlight)) {
+        here := self.here!(asked)?
+        all := self.inside!(places.path(asked.document.uri)?)?
+        mut out: List(shapes.Highlight) = []
+        for one in all.value() {
+            if one.at == here.at or (one.from == here.from and one.from != None) {
+                out.push!(shapes.Highlight(self.range!(&one.at)))
+            }
+        }
+        Some(out)
+    }
+    // What can stand where somebody types. It is asked for while the program is not right.
+    pub choices! := (&mut self, asked: &shapes.Points) -> Option(List(shapes.Choice)) {
+        path := places.path(asked.document.uri)?
+        place := self.place!(asked)?
+        all: List(said.Offer) = self.asked!(path, ["query", "complete"], "--at", place)?
+        mut out: List(shapes.Choice) = []
+        for i in 0..all.len() {
+            one := &all[i]
+            mut also: List(shapes.Edit) = []
+            for help in &one.also { also.push!(shapes.Edit(self.range!(&help.at), help.write)) }
+            // The nearest first, as they came.
+            out.push!(shapes.Choice(
+                one.name
+                choice(one.what)
+                one.says
+                one.doc
+                shapes.Edit(self.range!(&one.at), one.name)
+                i.str().pad_start(wide, "0")
+                also
+            ))
+        }
+        Some(out)
+    }
+    // What the call takes that somebody types in, and which of it comes next.
+    pub signature! := (&mut self, asked: &shapes.Points) -> Option(shapes.Signatures) {
+        path := places.path(asked.document.uri)?
+        place := self.place!(asked)?
+        all: List(said.Called) = self.asked!(path, ["query", "call"], "--at", place)?
+        one := all.get(0)?
+        mut parameters: List(shapes.Parameter) = []
+        // They stand in the same order there, behind the name.
+        mut from := one.name.len()
+        for text in &one.takes {
+            from += one.says.slice(from, one.says.len()).find(text)?
+            to := from + text.len()
+            parameters.push!(shapes.Parameter((
+                places.width(one.says.slice(0, from), self.by)
+                places.width(one.says.slice(0, to), self.by)
+            )))
+            from = to
+        }
+        Some(shapes.Signatures(
+            [shapes.Signature(one.says, shapes.Markup("markdown", one.doc), parameters)]
+            0
+            one.next
+        ))
+    }
+}
+wide := 5
+// The numbers of the protocol.
+choice := (what: &facts.What) -> int {
+    what is {
+        facts.Method => 2
+        facts.Function => 3
+        facts.Field => 5
+        facts.Local | facts.Parameter => 6
+        facts.Interface => 8
+        facts.Module => 9
+        facts.Variant => 20
+        facts.Value => 21
+        facts.Type => 22
+        facts.TypeParameter => 25
+    }
+}
+shelve_in := (at: &mut Option(refused.Place), library: &str) {
+    Some(found) := at else => return
+    mut it := found
+    judge.shelve(&mut it, library)
+    at = Some(it)
+}

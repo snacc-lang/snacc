@@ -1,0 +1,460 @@
+pub(ir)
+
+use ir.form
+use ir.lanes
+use ir.loops.choices
+use ir.loops.overflows
+use ir.loops.rounds
+use ir.step
+use std.lists
+use std.maps
+use std.numbers
+
+// The operations of a loop, each for all items of a round at once.
+
+// The bytes of one round.
+pub(ir) wide := 16
+// What a lane is, seen as a word: the lane with zeros above, or with its sign.
+pub(ir) zeros := 1
+pub(ir) signs := 2
+
+// What one round keeps in `here`, and what it begins with when that is lanes.
+pub(ir) Kept := (one: rounds.Carry, here: int, first: int)
+// The new blocks, as `ids` and `blocks` have them.
+pub(ir) part := (guard = 0, fail = 1, front = 2, top = 3, body = 4, out = 5, meet = 6, keep = 7)
+// What is made for one loop. `lane` has for a value of the loop the value of 16 bytes that holds it
+// for all items of a round, `bits` what that is as a word, `mask` for a comparison its lanes, and
+// `address` for an address that goes with the counter the list and the bytes in front.
+pub(ir) Wide := (
+    shape: rounds.Shape
+    size: int
+    blocks: List(List(int))
+    ids: List(int)
+    phis: List(int)
+    lane: maps.Map(int, int)
+    bits: maps.Map(int, int)
+    mask: maps.Map(int, int)
+    address: maps.Map(int, (base: int, n: int))
+    holds: int
+    at: int
+    bases: List(int)
+    stored: List(int)
+    offset: bool
+    // A choice of one of two begins with a value from outside, which has to say what its lanes are.
+    begins: maps.Map(int, int)
+    // The lanes that have their highest bit set where a sum does not fit.
+    overflows: List(int)
+    // The stores of a round, and whether it loads something after one of them.
+    stores: List(int)
+    late: bool
+) {
+    pub(ir) new := (f: &form.Form, shape: &rounds.Shape) -> Wide {
+        mut ids: List(int) = []
+        // The guard, the way around, the front, the head, the body, the way out and where they
+        // meet.
+        for i in 0..8 { ids.push!(f.blocks.len() + i) }
+        Wide(
+            shape.copy()
+            0
+            List.repeat([], 8)
+            ids
+            []
+            maps.Map.new()
+            maps.Map.new()
+            maps.Map.new()
+            maps.Map.new()
+            -1
+            -1
+            []
+            []
+            False
+            maps.Map.new()
+            []
+            []
+            False
+        )
+    }
+    pub(ir) add := (f: &mut form.Form, what: form.What, a: int, b: int, c: int, n: int) -> int {
+        f.ops.push!(form.Op(what, a, b, c, n))
+        f.ops.len() - 1
+    }
+    put! := (&mut self, block: int, v: int) -> int {
+        self.blocks[block].push!(v)
+        v
+    }
+    pub(ir) in_guard! := (
+        &mut self
+        f: &mut form.Form
+        what: form.What
+        a: int
+        b: int
+        c: int
+        n: int
+    ) -> int {
+        self.put!(part.guard, Wide.add(f, what, a, b, c, n))
+    }
+    pub(ir) in_front! := (
+        &mut self
+        f: &mut form.Form
+        what: form.What
+        a: int
+        b: int
+        c: int
+        n: int
+    ) -> int {
+        self.put!(part.front, Wide.add(f, what, a, b, c, n))
+    }
+    pub(ir) in_body! := (
+        &mut self
+        f: &mut form.Form
+        what: form.What
+        a: int
+        b: int
+        c: int
+        n: int
+    ) -> int {
+        self.put!(part.body, Wide.add(f, what, a, b, c, n))
+    }
+    pub(ir) in_out! := (
+        &mut self
+        f: &mut form.Form
+        what: form.What
+        a: int
+        b: int
+        c: int
+        n: int
+    ) -> int {
+        self.put!(part.out, Wide.add(f, what, a, b, c, n))
+    }
+    pub(ir) number! := (&mut self, f: &mut form.Form, n: int) -> int {
+        self.in_guard!(f, form.Number, 0, 0, 0, n)
+    }
+    // What has to hold for the new loop to run.
+    pub(ir) must! := (&mut self, f: &mut form.Form, when: int) {
+        self.holds = {
+            self.holds < 0 => when
+            self.in_guard!(f, form.Both, self.holds, when, 0, 0)
+        }
+    }
+    pub(ir) work! := (&mut self, f: &mut form.Form, what: lanes.Work, a: int, b: int) -> int {
+        self.in_body!(f, form.Lanes, a, b, wide, lanes.code(what, lanes.plain(self.size)))
+    }
+    // The same word in every lane.
+    pub(ir) splat! := (&mut self, f: &mut form.Form, word: int) -> int {
+        one := {
+            self.size == step.word => word
+            {
+                low := self.in_front!(f, form.Extend, word, 0, 0, self.size)
+                times := self.in_front!(f, form.Number, 0, 0, 0, lanes.ones(self.size))
+                self.in_front!(f, form.Multiply, low, times, 0, 0)
+            }
+        }
+        self.in_front!(f, form.Join, one, one, wide, 0)
+    }
+    pub(ir) constant! := (&mut self, f: &mut form.Form, n: int) -> int {
+        v := self.in_front!(f, form.Number, 0, 0, 0, n)
+        self.splat!(f, v)
+    }
+    pub(ir) fits := (&self, n: int) -> int {
+        self.size == step.word => zeros + signs
+        half := bits.shl(1, self.size * 8 - 1)
+        { n >= 0 and n < half * 2 => zeros, 0 } + { n >= -half and n < half => signs, 0 }
+    }
+    // The lanes of a value: of one that the loop made, or of one from outside in every lane.
+    pub(ir) of! := (&mut self, f: &mut form.Form, home: &List(int), v: int) -> Option(int) {
+        self.lane.get(&v) is Some(it) => Some(it)
+        not rounds.invariant(f, home, self.shape.loop, v) => None
+        one := {
+            f.number(v) is Some(n) => {
+                self.bits.set!(v, self.fits(n))
+                self.constant!(f, n)
+            }
+            {
+                self.bits.set!(v, { self.size == step.word => zeros + signs, 0 })
+                self.splat!(f, v)
+            }
+        }
+        self.lane.set!(v, one)
+        Some(one)
+    }
+    // Whether a lane can be known to be that word, by what made it or by a question before the
+    // loop.
+    pub(ir) can := (&self, f: &form.Form, home: &List(int), v: int, wanted: int) -> bool {
+        self.begins.get(&v) is Some(first) => self.can(f, home, first, wanted)
+        bits.and(self.bits.get(&v).or(0), wanted) != 0
+            or (f.number(v) is None and rounds.invariant(f, home, self.shape.loop, v))
+    }
+    // Asks it before the loop, for a word from outside of it.
+    pub(ir) sense! := (&mut self, f: &mut form.Form, v: int, wanted: int) {
+        if self.begins.get(&v) is Some(first) {
+            self.sense!(f, first, wanted)
+            self.bits.set!(v, wanted)
+            return
+        }
+        if bits.and(self.bits.get(&v).or(0), wanted) != 0 { return }
+        cut := self.in_guard!(f, form.Extend, v, 0, 0, { wanted == zeros => self.size, -self.size })
+        same := self.in_guard!(f, form.Same, cut, v, 0, 0)
+        self.must!(f, same)
+        self.bits.set!(v, bits.or(self.bits.get(&v).or(0), wanted))
+    }
+    pub(ir) not! := (&mut self, f: &mut form.Form, v: int) -> int {
+        every := self.constant!(f, -1)
+        self.work!(f, lanes.Xor, v, every)
+    }
+    // The bytes of each half of these lanes, added up.
+    pub(ir) summed! := (&mut self, f: &mut form.Form, of: int) -> int {
+        zero := self.constant!(f, 0)
+        code := lanes.code(lanes.Sums, lanes.plain(1))
+        self.in_body!(f, form.Lanes, of, zero, wide, code)
+    }
+    select! := (&mut self, f: &mut form.Form, when: int, yes: int, no: int) -> int {
+        both := self.work!(f, lanes.Xor, yes, no)
+        some := self.work!(f, lanes.And, both, when)
+        self.work!(f, lanes.Xor, no, some)
+    }
+    // One operation of the loop for all lanes, or nothing when it cannot be done like that.
+    take! := (&mut self, f: &mut form.Form, home: &List(int), v: int) -> Option(()) {
+        op := f.ops[v].copy()
+        if op.what is form.Item
+                and op.b == self.shape.counter
+                and op.c == self.size
+                and rounds.invariant(f, home, self.shape.loop, op.a) {
+            self.address.set!(v, (base = op.a, n = op.n))
+            return Some(())
+        }
+        if op.what == form.Load {
+            if numbers.abs(op.c) != self.size { return None }
+            if self.stores.len() > 0 { self.late = True }
+            (made, offset) := self.reach!(f, op.a, op.n)?
+            self.lane.set!(v, self.in_body!(f, form.LoadLanes, made, 0, wide, offset))
+            self.bits.set!(
+                v
+                { self.size == step.word => zeros + signs, op.c > 0 => zeros, signs }
+            )
+            return Some(())
+        }
+        if op.what == form.Store {
+            if numbers.abs(op.c) != self.size { return None }
+            value := self.of!(f, home, op.b)?
+            base := self.address.get(&op.a)?.base
+            (made, offset) := self.reach!(f, op.a, op.n)?
+            self.stores.push!(self.in_body!(f, form.StoreLanes, made, value, wide, offset))
+            self.stored.push!(base)
+            return Some(())
+        }
+        if op.what.compares() {
+            made := choices.compared(&mut self, f, home, &op)?
+            self.mask.set!(v, made)
+            return Some(())
+        }
+        op.what == form.Stop => overflows.asked(&mut self, f, home, &op)
+        (made, kind) := op.what is {
+            // A sum of words that stops when it does not fit: the overflow is kept, and the old
+            // loop takes the round.
+            form.AddChecked | form.SubtractChecked => {
+                if self.size != step.word { return None }
+                subtracts := op.what == form.SubtractChecked
+                (a, b) := (self.of!(f, home, op.a)?, self.of!(f, home, op.b)?)
+                made := self.work!(f, { subtracts => lanes.Sub, lanes.Add }, a, b)
+                overflows.noted(&mut self, f, a, b, made, subtracts, True)
+                (made, zeros + signs)
+            }
+            form.AddFloat | form.SubtractFloat | form.MultiplyFloat | form.DivideFloat => {
+                if op.n != self.size { return None }
+                (a, b) := (self.of!(f, home, op.a)?, self.of!(f, home, op.b)?)
+                what := op.what is {
+                    form.AddFloat => lanes.Add
+                    form.SubtractFloat => lanes.Sub
+                    form.MultiplyFloat => lanes.Mul
+                    _ => lanes.Div
+                }
+                type := lanes.real(self.size)
+                (self.in_body!(f, form.Lanes, a, b, wide, lanes.code(what, type)), 0)
+            }
+            form.Extend => {
+                a := self.of!(f, home, op.a)?
+                had := self.bits.get(&op.a).or(0)
+                want := { op.n > 0 => zeros, signs }
+                far := numbers.abs(op.n)
+                far == self.size => (a, { self.size == step.word => zeros + signs, want })
+                far > self.size and bits.and(had, want) != 0 => (a, had)
+                return None
+            }
+            form.Item => {
+                op.b >= 0 and op.c != 1 => return None
+                mut a := self.of!(f, home, op.a)?
+                if op.b >= 0 { b := self.of!(f, home, op.b)?, a = self.work!(f, lanes.Add, a, b) }
+                if op.n != 0 {
+                    more := self.constant!(f, op.n)
+                    a = self.work!(f, lanes.Add, a, more)
+                }
+                (a, 0)
+            }
+            form.Subtract | form.Both | form.Either | form.Differ => {
+                (a, b) := (self.of!(f, home, op.a)?, self.of!(f, home, op.b)?)
+                (x, y) := (self.bits.get(&op.a).or(0), self.bits.get(&op.b).or(0))
+                op.what is {
+                    form.Subtract => (self.work!(f, lanes.Sub, a, b), 0)
+                    form.Both => (
+                        self.work!(f, lanes.And, a, b)
+                        bits.or(bits.and(x, y), bits.and(bits.or(x, y), zeros))
+                    )
+                    form.Either => (self.work!(f, lanes.Or, a, b), bits.and(x, y))
+                    _ => (self.work!(f, lanes.Xor, a, b), bits.and(x, y))
+                }
+            }
+            form.ShiftLeft | form.ShiftRight => {
+                far := f.number(op.b)?
+                self.size == 1 or far < 0 or far >= self.size * 8 => return None
+                down := op.what == form.ShiftRight
+                down and bits.and(self.bits.get(&op.a).or(0), zeros) == 0 => return None
+                a := self.of!(f, home, op.a)?
+                by := self.in_front!(f, form.Number, 0, 0, 0, far)
+                what := { down => lanes.Shr, lanes.Shl }
+                (self.work!(f, what, a, by), { down => zeros, 0 })
+            }
+            _ => return None
+        }
+        self.lane.set!(v, made)
+        self.bits.set!(v, kind)
+        Some(())
+    }
+    // The address of the first item of a round, and what is added to it.
+    reach! := (&mut self, f: &mut form.Form, address: int, more: int) -> Option((int, int)) {
+        one := self.address.get(&address)?
+        if not self.bases.has(&one.base) { self.bases.push!(one.base) }
+        offset := one.n + more
+        if offset != 0 { self.offset = True }
+        made := self.in_body!(f, form.Item, one.base, self.at, self.size, 0)
+        Some((made, offset))
+    }
+    pub(ir) phi! := (&mut self, f: &mut form.Form, block: int, width: int) -> int {
+        v := Wide.add(f, form.Phi, 0, 0, width, self.ids[block])
+        self.phis.push!(v)
+        v
+    }
+    pub(ir) give! := (&mut self, f: &mut form.Form, phi: int, one: int, other: int) {
+        f.ops[phi].a = f.links.len()
+        f.ops[phi].b = 2
+        f.links.push!(one)
+        f.links.push!(other)
+    }
+    // The rounds of the new loop: what they carry and how many items each takes, or nothing.
+    pub(ir) build! := (
+        &mut self
+        f: &mut form.Form
+        home: &List(int)
+        uses: &List(int)
+    ) -> Option((List(Kept), int)) {
+        shape := self.shape.copy()
+        self.size = rounds.width(&shape, f)?
+        count := wide / self.size
+        for i in 0..8 {
+            v := Wide.add(f, form.Start, 0, 0, 0, self.ids[i])
+            self.blocks[i].push!(v)
+        }
+        // What a question in the loop asks of nobody else.
+        mut asked: maps.Set(int) = maps.Set.new()
+        for v in f.blocks[shape.body].from..f.blocks[shape.body].to {
+            if f.ops[v].what != form.Stop or uses[f.ops[v].a] != 1 { continue }
+            when := f.ops[v].a
+            _ = asked.push!(when)
+            if f.ops[when].what == form.Differs {
+                cut := f.ops[when].a
+                if f.ops[cut].what == form.Extend and uses[cut] == 1 { _ = asked.push!(cut) }
+            }
+        }
+        self.at = self.phi!(f, 3, 0)
+        mut carried: List(Kept) = []
+        for phi in f.blocks[shape.head].phis.copy() {
+            if phi == shape.counter { continue }
+            one := rounds.carry(&shape, f, self.size, uses, phi)?
+            if one.by == form.AddChecked {
+                here := self.phi!(f, 3, wide)
+                carried.push!(Kept(one, here, self.constant!(f, 0)))
+                continue
+            }
+            if one.by == form.Extend {
+                here := self.phi!(f, 3, 0)
+                carried.push!(Kept(one, here, -1))
+                continue
+            }
+            here := self.phi!(f, 3, wide)
+            self.lane.set!(phi, here)
+            // A choice of one of two begins with the first value in every lane, a sum with nothing,
+            // and what keeps bits with all of them.
+            begin := {
+                one.by == form.Branch => {
+                    if f.number(one.first) is Some(n) {
+                        self.bits.set!(phi, self.fits(n))
+                        self.bits.set!(one.first, self.fits(n))
+                    } else {
+                        self.begins.set!(phi, one.first)
+                    }
+                    self.splat!(f, one.first)
+                }
+                self.constant!(f, { one.by == form.Both => -1, 0 })
+            }
+            carried.push!(Kept(one, here, begin))
+        }
+        for b in [shape.body, shape.after, shape.then, shape.other] {
+            if b < 0 or b == shape.join { continue }
+            for v in f.blocks[b].from + 1..f.blocks[b].to {
+                what := f.ops[v].what
+                if what is form.Nothing | form.Number | form.Unset | form.Phi or v == shape.step {
+                    continue
+                }
+                // What the loop only makes for itself to count.
+                if uses[v] == 0 and not what.acts() { continue }
+                if asked.has(&v) or carried.any((it) {
+                    (it.one.item >= 0 and v == it.one.next)
+                        or (it.one.item < 0 and it.one.by == form.AddChecked and steps(
+                            &shape
+                            f
+                            &it.one
+                            v
+                        ))
+                }) {
+                    continue
+                }
+                if b != shape.body and b != shape.after and (what.acts() or what == form.Load) {
+                    return None
+                }
+                self.take!(f, home, v)?
+            }
+        }
+        if shape.join >= 0 {
+            when := self.mask.get(&shape.asked)?
+            for phi in f.blocks[shape.join].phis.copy() {
+                if carried.any((it) { it.one.by == form.AddChecked and it.one.next == phi }) {
+                    continue
+                }
+                (yes, no) := (
+                    rounds.on(&shape, f, phi, shape.then)
+                    rounds.on(&shape, f, phi, shape.other)
+                )
+                (a, b) := (self.of!(f, home, yes)?, self.of!(f, home, no)?)
+                made := {
+                    choices.picked(&mut self, f, yes, no, a, b) is Some(one) => one
+                    self.select!(f, when, a, b)
+                }
+                self.lane.set!(phi, made)
+                self.bits.set!(phi, bits.and(self.bits.get(&yes).or(0), self.bits.get(&no).or(0)))
+            }
+            for v in f.blocks[shape.join].from + 1..f.blocks[shape.join].to {
+                what := f.ops[v].what
+                if what is form.Nothing | form.Number | form.Unset | form.Phi or v == shape.step {
+                    continue
+                }
+                if uses[v] == 0 and not what.acts() { continue }
+                self.take!(f, home, v)?
+            }
+        }
+        Some((carried, count))
+    }
+}
+// Whether an operation is the step of a count.
+steps := (s: &rounds.Shape, f: &form.Form, one: &rounds.Carry, v: int) -> bool {
+    (yes, no) := (rounds.on(s, f, one.next, s.then), rounds.on(s, f, one.next, s.other))
+    v == { one.turned => no, yes }
+}

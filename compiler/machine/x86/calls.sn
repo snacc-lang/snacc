@@ -1,0 +1,169 @@
+pub(machine.x86)
+
+use ir.step
+use machine.body
+use machine.calls
+use machine.machine
+use machine.operands
+use machine.target
+use machine.x86
+use machine.x86.bytes
+use machine.x86.filling
+use machine.x86.sha
+use std.lists
+
+push_value := (w: &mut operands.Work, v: int) {
+    seat := w.seat!(v)
+    seat is {
+        operands.In(r) => w.body.push!(r)
+        operands.At(p) => w.body.at_plain!(0xFF, 6, p)
+        operands.Is(n) and operands.fits_half(n) => {
+            w.body.byte!({ bytes.fits_byte(n) => 0x6A, 0x68 })
+            if bytes.fits_byte(n) { w.body.byte!(n) } else { w.body.half!(n) }
+        }
+        operands.Stands(at) => { w.body.byte!(0x68), w.body.aim!(at) }
+        _ => { w.fill!(x86.spare, seat), w.body.push!(x86.spare) }
+    }
+}
+// The offset of the first of these words when they stand in the frame one behind the other.
+row := (w: &mut operands.Work, from: int, count: int) -> Option(int) {
+    mut first := 0
+    for i in 0..count {
+        seat := w.seat!(w.f.links[from + i])
+        operands.At(p) := seat else => return None
+        if p.base != bytes.frame or p.index >= 0 { return None }
+        if i == 0 { first = p.off } else if p.off != first + i * step.word { return None }
+    }
+    Some(first)
+}
+many := 9
+pub push := (w: &mut operands.Work, from: int, count: int) {
+    if count >= many and row(w, from, count) is Some(off) {
+        again := w.body.spot!()
+        w.body.number!(x86.spare, count)
+        w.body.here!(again)
+        w.body.at_plain!(0xFF, 6, body.Place(bytes.frame, x86.spare, step.word, off - step.word))
+        w.body.two!(0xFF, 1, x86.spare)
+        w.body.go!(bytes.differs, again)
+        return
+    }
+    for i in 0..count {
+        push_value(w, w.f.links[from + count - 1 - i])
+        w.body.frame!(machine.Pushed(i + 1))
+    }
+}
+
+kernel_order := [9, 8, 10, 2, 6, 7, 0]
+copy := [1, 7, 6]
+set_fs := 0x1002
+pub kernel := (w: &mut operands.Work, v: int) {
+    which := w.f.ops[v].n
+    if w.body.has_libraries() and which == step.set_thread {
+        calls.all_to(w, v, &[6])
+        thread(w, 0x89, 6, x86.result)
+        w.put!(v, x86.result)
+        return
+    }
+    if which == step.foreign or (w.body.has_libraries() and which == step.start_thread) {
+        foreign(w, v)
+        return
+    }
+    if which == step.fetch_add {
+        calls.all_to(w, v, &[x86.result, x86.count])
+        w.body.all!([0xF0, 0x48, 0x0F, 0xC1, 0x01])
+    }
+    if which == step.compare_swap {
+        calls.all_to(w, v, &[x86.rest, x86.result, x86.count])
+        w.body.all!([0xF0, 0x48, 0x0F, 0xB1, 0x11])
+    }
+    if which == step.start_thread {
+        calls.all_to(w, v, &[8, 9, 6])
+        w.body.number!(7, step.clone_flags)
+        w.body.number!(x86.result, 56)
+        // The new thread has no frame before its first, and calls what r9 leads to. It never comes
+        // back.
+        w.body.all!([0x0F, 0x05, 0x48, 0x85, 0xC0, 0x75, 0x07])
+        w.body.frame!(machine.Outermost)
+        w.body.all!([0x31, 0xED, 0x41, 0xFF, 0xD1, 0x0F, 0x0B])
+        w.body.frame!(machine.Resumed)
+    }
+    if which == step.set_thread {
+        calls.all_to(w, v, &[6])
+        w.body.number!(7, set_fs)
+        w.body.number!(x86.result, 158)
+        w.body.all!([0x0F, 0x05])
+    }
+    if which == step.system { calls.all_to(w, v, &kernel_order), w.body.all!([0x0F, 0x05]) }
+    w.put!(v, x86.result)
+}
+pub copy_bytes := (w: &mut operands.Work, v: int) {
+    calls.all_to(w, v, &copy)
+    w.body.all!([0xF3, 0xA4])
+}
+// The values in the registers that `x86.sha` names, the last one first.
+pub sha256_blocks := (w: &mut operands.Work, v: int) {
+    calls.all_to(w, v, &[6, 1, 2, 7])
+    sha.compress(w)
+}
+// An instruction on the word that has the address of the block of this thread, where a C library
+// keeps `fs` or `gs` for itself. On Linux it is the last one before what `fs` leads to, which the
+// loader gives each thread (`machine.elf`). `by` is free for where it stands.
+pub thread := (w: &mut operands.Work, code: int, register: int, by: int) {
+    if w.body.system == target.Linux {
+        w.body.all!([0x64, { register < 8 => 0x48, 0x4C }, code, 0x04 + (register % 8) * 8, 0x25])
+        w.body.half!(-step.word)
+        return
+    }
+    slot(w, by)
+    at_slot(w, code, register, by)
+}
+// How far behind `gs` it stands, and an instruction on what stands there.
+slot := (w: &mut operands.Work, to: int) {
+    w.body.all!([{ to < 8 => 0x48, 0x4C }, 0x8B, 0x04 + (to % 8) * 8, 0x25])
+    w.body.half!(machine.slot)
+}
+at_slot := (w: &mut operands.Work, code: int, register: int, by: int) {
+    w.body.byte!(0x65)
+    w.body.at!(code, register, body.Place(by, -1, 1, 0))
+}
+
+// How a system calls and is called: `given` are the registers of the first words, and behind `room`
+// bytes of the stack come the others. `kept` is what a function gives back as it was beside rbp and
+// what every function here keeps anyway, and so are the floats from `reals` on. `turned` puts the
+// four words of the system where a function here takes them: rdi, rsi, rdx, and the last one in
+// rax.
+pub Convention := (given: List(int), room: int, kept: List(int), reals: int, turned: List(int))
+// mov rsi, rdx; mov rdi, rcx; mov rdx, r8; mov rax, r9
+windows := Convention([1, 2, 8, 9], 32, [3, 6, 7, 12, 13, 14, 15], 6, [
+    0x48, 0x89, 0xD6, 0x48, 0x89, 0xCF, 0x4C, 0x89, 0xC2, 0x4C, 0x89, 0xC8
+])
+// System V. mov rax, rcx
+common := Convention([7, 6, 2, 1, 8, 9], 0, [3, 12, 13, 14, 15], 16, [0x48, 0x89, 0xC8])
+pub convention := (system: target.System) -> &Convention {
+    { system == target.Windows => &windows, &common }
+}
+foreign_words := 12
+foreign := (w: &mut operands.Work, v: int) {
+    // What was pushed last comes first.
+    calls.all_to(w, v, &[x86.rest, 6, x86.result])
+    how := convention(w.body.system)
+    // mov r11, rsp; and rsp, -16; push r11; push r11
+    w.body.all!([0x49, 0x89, 0xE3, 0x48, 0x83, 0xE4, 0xF0, 0x41, 0x53, 0x41, 0x53])
+    word := (i: int) -> body.Place { body.Place(6, -1, 1, i * step.word) }
+    behind := foreign_words - how.given.len()
+    for i in 1..behind + 1 { w.body.at_plain!(0xFF, 6, word(foreign_words - i)) }
+    // rsi says where the words are, so it is the last.
+    for (i, to) in how.given.enumerate() { if to != 6 { w.body.at!(0x8B, to, word(i)) } }
+    // A function with any number of values reads in al how many floats it gets: mov r11, rax; xor
+    // eax, eax
+    w.body.all!([0x49, 0x89, 0xC3, 0x31, 0xC0])
+    if how.given.find((to) { to == 6 }) is Some(i) { w.body.at!(0x8B, 6, word(i)) }
+    if how.room > 0 { w.body.with_number!(5, bytes.stack, how.room) }
+    if w.body.vex() { w.body.bytes.extend!(&x86.vzeroupper) }
+    // call r11
+    w.body.all!([0x41, 0xFF, 0xD3])
+    w.body.with_number!(0, bytes.stack, how.room + behind * step.word)
+    // pop rsp
+    w.body.byte!(0x5C)
+    w.put!(v, x86.result)
+}

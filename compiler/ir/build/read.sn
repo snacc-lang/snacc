@@ -1,0 +1,440 @@
+use ir.build.build
+use ir.build.changes
+use ir.build.insert
+use ir.build.names
+use ir.build.scan
+use ir.form
+use ir.lanes.shuffles
+use ir.lanes.split
+use ir.optimize.direct
+use ir.optimize.escape
+use ir.step
+use std.lists
+use std.numbers
+
+// Builds the form of a function out of its steps. `has` says which work on lanes the machine has
+// for so many bytes, and `held` what stands at an address of the program itself, for a width of
+// bytes.
+pub built := (
+    f: &step.Function
+    calls: &List(step.Called)
+    shapes: &List(step.Shape)
+    foreigns: &List(step.Signature)
+    all: &List(step.Shown)
+    checks: &List(int)
+    registers: int
+    has: (int, int) -> bool
+    held: (int, int) -> Option((int, bool))
+    threaded: bool
+) -> form.Form {
+    mut seen := scan.scan(f, calls, shapes, foreigns, all)
+    // What a debugger reads has its place in memory all the time.
+    for one in &f.variables {
+        seen.show!(scan.of_frame(f, one.at + (one.words - 1) * step.word), one.words)
+    }
+    offsets := addressed(f, &seen, registers)
+    areas := rooms(f, &seen, &offsets)
+    places := f.variables.map((one) { offsets[scan.of_frame(f, one.at)] })
+    mut words := 0
+    for at in offsets { if at < -words * step.word { words = -at / step.word } }
+    blocks := List.repeat(-1, seen.places.len())
+    // There are about as many operations as steps, and growing to that would copy them again.
+    mut ops: List(form.Op) = []
+    ops.reserve!(f.kinds.len())
+    empty := form.Form(
+        ops
+        []
+        []
+        []
+        []
+        []
+        words
+        form.quickly(f.shape.takes + { f.shape.quick => 1, 0 }, registers)
+        []
+    )
+    mut b := build.Builder(
+        empty
+        names.Names.new(replace(&mut seen.changes, changes.Changes.none()))
+        seen
+        blocks
+        0
+        False
+        0
+        -1
+        0
+        scan.of_stack(f, 0)
+        -1
+        -1
+        step.word
+        offsets
+        has
+        held
+        threaded
+    )
+    // One for each label, one behind each jump out of one, and the first.
+    most := 2 * b.blocks.len() + 1
+    b.names.reserve!(most)
+    b.f.blocks.reserve!(most)
+    b.f.order.reserve!(most)
+    enter(&mut b, f)
+    mut line := 0
+    for i in 0..f.kinds.len() {
+        kind := f.kinds[i]
+        b.names.now = i
+        // An operation knows its line by its number among those of the function, from 1 on.
+        while line < f.lines.len() and f.lines[line].step <= i {
+            line += 1
+            b.f.now = { f.lines[line - 1].at == 0 => 0, line }
+        }
+        if kind == step.Label {
+            if b.scan.depths[i] >= 0 { b.label!(f.values[i]) }
+        } else if b.live {
+            do(&mut b, f, calls, shapes, foreigns, all, checks, i, kind, f.values[i])
+        }
+    }
+    if b.live { b.end!(form.Dead, 0, 0, 0, 0) }
+    build.Builder(out, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, taken) := b
+    mut done := out
+    done.now = 0
+    // A store that nothing loads is still read by a debugger.
+    done.private = {
+        f.variables.len() > 0 => []
+        escape.private(&done, &areas, (n) { calls[n].captures })
+    }
+    done.places = places
+    done.looks = shuffles.widest(has)
+    done.picks = split.picks(has)
+    if f.variables.len() == 0 { done.rooms = areas.copy() }
+    if taken.len() > 0 {
+        owned := escape.owned(&done, &areas, (n) { calls[n].captures })
+        direct.direct(&mut done, &taken, &owned, (n) { shapes[calls[n].label].gives })
+    }
+    for op in &mut done.ops { if op.what == form.Stop and calls[op.n].shape.takes > 0 { op.b = 1 } }
+    insert.settle(&mut done)
+    done
+}
+// The rooms that something has an address of, where they stand.
+rooms := (f: &step.Function, seen: &scan.Scan, offsets: &List(int)) -> List(form.Area) {
+    mut out: List(form.Area) = []
+    for room in &f.rooms {
+        w := scan.of_frame(f, room.at)
+        if room.count > 0 and w < offsets.len() and seen.shown[w] and offsets[w] != 0 {
+            out.push!(form.Area(offsets[w], room.count * step.word))
+        }
+    }
+    out
+}
+// Where the words stand that have an address. What the caller left on the stack stays there when
+// all of its room does.
+addressed := (f: &step.Function, seen: &scan.Scan, registers: int) -> List(int) {
+    mut out: List(int) = []
+    first := scan.gives + f.shape.gives
+    quick := form.quickly(f.shape.takes + { f.shape.quick => 1, 0 }, registers) - {
+        f.shape.quick => 1
+        0
+    }
+    mut below := 0
+    for w in 0..seen.shown.len() {
+        mut at := 0
+        if w >= first and seen.shown[w] {
+            j := f.shape.takes - 1 - (w - first - f.most - f.singles)
+            if not f.seen and j >= 0 and j < f.shape.takes and stays(seen, j, quick) {
+                at = step.given + (j - quick) * step.word
+            } else {
+                below += 1
+                at = -below * step.word
+            }
+        }
+        out.push!(at)
+    }
+    out
+}
+stays := (seen: &scan.Scan, j: int, quick: int) -> bool {
+    at := step.given + j * step.word
+    around := seen.rooms.around(at)
+    around.len() == 0 => j >= quick
+    around.all((room: &step.Room) -> bool { room.at >= step.given + quick * step.word })
+}
+enter := (b: &mut build.Builder, f: &step.Function) {
+    block := b.block!()
+    b.begin!(block, -1)
+    around := b.f.add!(form.Around, 0, 0, 0, 0)
+    b.set!(1, around)
+    if f.shape.gives > form.returned { b.gift = b.f.add!(form.Gift, 0, 0, 0, 0) }
+    before := { f.shape.quick => 1, 0 }
+    if f.shape.quick { value := b.f.add!(form.Given, 0, 0, 0, 0), b.set!(0, value) }
+    for j in 0..f.shape.takes {
+        w := scan.of_frame(f, step.given + j * step.word)
+        stays := b.offsets[w] > 0
+        if not stays { value := b.f.add!(form.Given, 0, 0, 0, j + before), b.set!(w, value) }
+    }
+}
+
+// A word of the frame, or of what the function gives, which a large one has in memory of the
+// caller.
+get := (b: &mut build.Builder, f: &step.Function, at: int) -> int {
+    past := at - step.given - f.shape.takes * step.word
+    b.gift >= 0 and past >= 0 => b.load!(b.gift, past)
+    b.get!(scan.of_frame(f, at))
+}
+set := (b: &mut build.Builder, f: &step.Function, at: int, value: int) {
+    past := at - step.given - f.shape.takes * step.word
+    if b.gift >= 0 and past >= 0 {
+        b.store!(b.gift, value, past)
+    } else {
+        b.set!(scan.of_frame(f, at), value)
+    }
+}
+address := (b: &mut build.Builder, f: &step.Function, at: int) -> int {
+    past := at - step.given - f.shape.takes * step.word
+    b.gift >= 0 and past >= 0 => b.plus!(b.gift, past)
+    // A value without words has a place too, and there is nothing to see.
+    offset := {
+        (past >= 0 and past < f.shape.gives * step.word) or b.scan.rooms.has(at) =>
+            b.offsets[scan.of_frame(f, at)]
+        0
+    }
+    b.constant!(form.Frame, offset)
+}
+
+do := (
+    b: &mut build.Builder
+    f: &step.Function
+    calls: &List(step.Called)
+    shapes: &List(step.Shape)
+    foreigns: &List(step.Signature)
+    all: &List(step.Shown)
+    checks: &List(int)
+    i: int
+    kind: step.Step
+    n: int
+) {
+    kind is {
+        step.Imm => { v := b.number!(n), b.set!(0, v) }
+        step.Static => { v := b.static!(n), b.set!(0, v) }
+        step.SetOther => { v := b.number!(n), b.set!(1, v) }
+        step.Get => { v := get(b, f, n), b.set!(0, v) }
+        step.GetOther => { v := get(b, f, n), b.set!(1, v) }
+        step.GetThird => { v := get(b, f, n), b.set!(2, v) }
+        step.Set => { v := b.value!(), set(b, f, n, v) }
+        step.SetFrameOther => { v := b.other!(), set(b, f, n, v) }
+        step.ClearFrame => { v := b.number!(0), set(b, f, n, v) }
+        step.SetAround => { v := b.other!(), set(b, f, -step.word, v) }
+        step.FrameAddress => { v := address(b, f, n), b.set!(0, v) }
+        step.Move => { v := b.value!(), b.set!(1, v) }
+        step.Load => { at := b.static!(n), v := b.load!(at, 0), b.set!(0, v) }
+        step.Store => { at := b.static!(n), v := b.value!(), b.store!(at, v, 0) }
+        step.Push => { v := b.value!(), b.push!(v) }
+        step.PushOther => { v := b.other!(), b.push!(v) }
+        step.PushFrame => { v := get(b, f, n), b.push!(v) }
+        step.PushAt => { at := b.value!(), v := b.load!(at, n), b.push!(v) }
+        step.PushAround => { v := b.f.add!(form.Pointer, 0, 0, 0, 0), b.push!(v) }
+        step.Pop => { v := b.pop!(), b.set!(0, v) }
+        step.PopOther => { v := b.pop!(), b.set!(1, v) }
+        step.PopFrame => { v := b.pop!(), set(b, f, n, v) }
+        step.PopAt => { v := b.pop!(), at := b.value!(), b.store!(at, v, n) }
+        step.Drop => b.shrink!(n / step.word)
+        step.Reserve => {
+            for _ in 0..n / step.word { v := b.constant!(form.Unset, 0), b.push!(v) }
+        }
+        step.PushWords => {
+            from := b.value!()
+            b.grow!(n)
+            to := b.address!(b.top)
+            _ = b.f.add!(form.CopyWords, from, to, 0, n)
+        }
+        // Nothing was put there yet.
+        step.CopyWords
+            and i > 1
+            and f.kinds[i - 2] == step.Reserve
+            and f.kinds[i - 1] == step.FrameAddress
+            and f.values[i - 2] == n * step.word => ()
+        step.CopyWords => {
+            to := b.value!()
+            from := b.address!(b.top)
+            copy := b.f.add!(form.CopyWords, from, to, 0, n)
+            if f.kinds[i + 1] == step.Drop and f.values[i + 1] == n * step.word {
+                b.taken.push!(copy)
+            }
+        }
+        step.GetStack => { v := b.read_stack!(b.under(n / step.word)), b.set!(1, v) }
+        step.Here => {
+            v := {
+                all[n].count > 0 => b.address!(b.under(all[n].up))
+                b.f.add!(form.Top, 0, 0, 0, 0)
+            }
+            b.set!(0, v)
+        }
+        step.ReadWord => { at := b.value!(), v := b.load!(at, 0), b.set!(0, v) }
+        step.GetAt => { at := b.value!(), v := b.load!(at, n), b.set!(0, v) }
+        step.OtherAt => { at := b.other!(), v := b.load!(at, n), b.set!(1, v) }
+        step.PutWord | step.PutAt => { at := b.value!(), v := b.other!(), b.store!(at, v, n) }
+        step.PutThrough => { at := b.other!(), v := b.value!(), b.store!(at, v, n) }
+        step.PutThird => { at := b.get!(2), v := b.other!(), b.store!(at, v, n) }
+        step.PutOne => { at := b.value!(), v := b.number!(1), b.store!(at, v, 0) }
+        step.CountText => {
+            v := b.other!()
+            _ = b.f.add!(form.OwnText, v, 0, { b.threaded => 1, 0 }, 0)
+        }
+        step.CountShared => {
+            v := b.value!()
+            _ = b.f.add!(form.Bump, v, 1, { b.threaded => 1, 0 }, -step.word)
+        }
+        step.LessOne => { v := b.less_one!(), b.set!(0, v) }
+        step.Plus => { a := b.value!(), v := b.plus!(a, n), b.set!(0, v) }
+        step.Scale => {
+            a := b.value!()
+            by := b.number!(n)
+            v := b.f.add!(form.Multiply, a, by, 0, 0)
+            b.set!(0, v)
+        }
+        step.Add => {
+            by := b.value!()
+            a := b.other!()
+            v := b.f.add!(form.Item, a, by, 1, 0)
+            b.set!(0, v)
+        }
+        step.ItemAddress => {
+            by := b.value!()
+            a := b.other!()
+            // Only an item of a list is asked for this way: the load is that of its buffer.
+            if b.f.ops[a].what == form.Load { b.f.ops[a].b = 1 }
+            v := b.f.add!(form.Item, a, by, numbers.abs(n), 0)
+            // Below 0: what stands there is a number.
+            b.f.ops[v].number = n < 0
+            b.set!(0, v)
+        }
+        step.Subtract => b.two!(form.Subtract, 0)
+        step.Multiply => b.two!(form.Multiply, 0)
+        step.High => b.two!(form.High, 0)
+        step.Divide => b.divide!(form.Divide, 0)
+        step.Rest => b.divide!(form.Rest, 0)
+        step.DivideUnsigned => b.divide!(form.DivideUnsigned, 0)
+        step.RestUnsigned => b.divide!(form.RestUnsigned, 0)
+        step.AddUnsigned => b.unsigned!(form.Item, checks[n])
+        step.SubtractUnsigned => b.unsigned!(form.Subtract, checks[n])
+        step.MultiplyUnsigned => b.unsigned!(form.Multiply, checks[n])
+        step.Narrow => b.width = n
+        step.Extend => { a := b.value!(), v := b.extend!(a, n), b.set!(0, v) }
+        step.Strays => { a := b.value!(), v := b.strays!(a, n), b.set!(1, v) }
+        step.Exceeds => {
+            a := b.value!()
+            most := b.number!(n)
+            v := b.f.add!(form.Above, a, most, 0, 0)
+            b.set!(1, v)
+        }
+        step.StopOther => { when := b.other!(), b.stops!(when, checks[n]) }
+        step.Both => b.two!(form.Both, 0)
+        step.Either => b.two!(form.Either, 0)
+        step.Differ => b.two!(form.Differ, 0)
+        step.ShiftLeft => b.two!(form.ShiftLeft, 0)
+        step.ShiftRight => b.two!(form.ShiftRight, 0)
+        step.Flip => b.one!(form.Flip)
+        step.Leading => b.one!(form.Leading)
+        step.Trailing => b.one!(form.Trailing)
+        step.Opaque => b.one!(form.Opaque)
+        step.AddFloat => b.two!(form.AddFloat, n)
+        step.SubtractFloat => b.two!(form.SubtractFloat, n)
+        step.MultiplyFloat => b.two!(form.MultiplyFloat, n)
+        step.DivideFloat => b.two!(form.DivideFloat, n)
+        step.SameFloat => b.two!(form.SameFloat, n)
+        step.LessFloat => b.two!(form.LessFloat, n)
+        step.AtMostFloat => b.two!(form.AtMostFloat, n)
+        step.RootFloat => {
+            a := b.value!()
+            v := b.f.add!(form.RootFloat, a, 0, 0, n)
+            b.set!(0, v)
+        }
+        step.MakeFloat => {
+            a := b.value!()
+            v := b.f.add!(form.MakeFloat, a, 0, 0, n)
+            b.set!(0, v)
+        }
+        step.CutFloat => { a := b.value!(), v := b.f.add!(form.CutFloat, a, 0, 0, n), b.set!(0, v) }
+        step.TurnFloat => {
+            a := b.value!()
+            v := b.f.add!(form.TurnFloat, a, 0, 0, n)
+            b.set!(0, v)
+        }
+        step.Lanes => lanes(b, n, 2)
+        step.WideLanes => lanes(b, n, 4)
+        step.HasLevel => { v := b.f.add!(form.HasLevel, 0, 0, 0, 0), b.set!(0, v) }
+        step.HasAes => { v := b.f.add!(form.HasAes, 0, 0, 0, 0), b.set!(0, v) }
+        step.HasSha => { v := b.f.add!(form.HasSha, 0, 0, 0, 0), b.set!(0, v) }
+        step.Sha256Blocks => { _ = b.takes!(form.Sha256Blocks, 4, 0) }
+        step.Invert => b.invert!()
+        step.Same => b.two!(form.Same, 0)
+        step.Less => b.two!({ n == 0 => form.Less, form.Inside }, 0)
+        step.AtMost => b.two!({ n == 0 => form.AtMost, form.NotAbove }, 0)
+        step.More => b.two!({ n == 0 => form.More, form.Above }, 0)
+        step.AtLeast => b.two!({ n == 0 => form.AtLeast, form.Outside }, 0)
+        step.AddChecked => b.two!(form.AddChecked, checks[n])
+        step.SubtractChecked => b.two!(form.SubtractChecked, checks[n])
+        step.MultiplyChecked => b.two!(form.MultiplyChecked, checks[n])
+        step.DivideChecked => b.divide!(form.DivideChecked, checks[n])
+        step.RestChecked => b.divide!(form.RestChecked, 0)
+        step.NegateChecked => {
+            a := b.value!()
+            v := b.f.add!(form.NegateChecked, a, 0, 0, checks[n])
+            b.set!(0, v)
+        }
+        step.ZeroChecked => { a := b.other!(), b.stop!(form.Same, a, 0, checks[n]) }
+        step.ShiftChecked => {
+            a := b.other!()
+            most := step.bits_of(b.narrow!()) - 1
+            b.stop!(form.Above, a, most, checks[n])
+        }
+        step.CompareFrame => b.compared = get(b, f, n)
+        step.CompareAt => { at := b.other!(), b.compared = b.load!(at, n) }
+        step.JumpOutside => b.outside!(b.compared, n, i, { b.scan.place(n) < 0 => checks[n], -1 })
+        step.JumpZero => b.zero!(n, i)
+        step.Jump => b.jump!(n, i)
+        step.Call => b.call!(form.Call, n, shapes[calls[n].label])
+        step.CallValue => b.call!(form.CallValue, n, calls[n].shape)
+        step.CodeAddress => { v := b.constant!(form.Code, n), b.set!(0, v) }
+        step.FramePointer => { v := b.f.add!(form.Pointer, 0, 0, 0, 0), b.set!(0, v) }
+        step.NextReturn => {
+            a := b.value!()
+            v := b.f.add!(form.NextReturn, a, 0, 0, 0)
+            b.set!(0, v)
+        }
+        step.Kernel => { v := b.takes!(form.Kernel, step.asked[n], n), b.set!(0, v) }
+        step.Foreign => {
+            b.f.foreigns.push!(foreigns[n].copy())
+            v := b.takes!(form.Foreign, foreigns[n].words(), b.f.foreigns.len() - 1)
+            b.set!(0, v)
+        }
+        step.Thread => {
+            v := { b.threaded => b.f.add!(form.Thread, 0, 0, 0, 0), b.static!(n) }
+            b.set!(0, v)
+        }
+        step.Threaded => { v := b.number!({ b.threaded => 1, 0 }), b.set!(0, v) }
+        step.CopyBytes => { _ = b.takes!(form.CopyBytes, 3, 0) }
+        step.Onto => { a := b.value!(), _ = b.f.add!(form.Onto, a, 0, 0, 0) }
+        step.Leave => leave(b, f)
+        step.Unreached => b.end!(form.Dead, 0, 0, 0, 0)
+        step.Enter | step.Label => ()
+    }
+}
+// Work on two values of so many words, the first word of each on top.
+lanes := (b: &mut build.Builder, n: int, count: int) {
+    other := row(b, count)
+    one := row(b, count)
+    made := split.work(b, n, &one, &other)
+    for back in 0..count { b.push!(made[count - 1 - back]) }
+}
+row := (b: &mut build.Builder, count: int) -> split.Row {
+    mut out: split.Row = []
+    for _ in 0..count { out.push!(b.pop!()) }
+    out
+}
+leave := (b: &mut build.Builder, f: &step.Function) {
+    mut all: List(int) = []
+    if f.shape.gives == 1 {
+        all.push!(b.value!())
+    } else if f.shape.gives <= form.returned {
+        for i in 0..f.shape.gives { all.push!(b.get!(scan.gives + i)) }
+    }
+    links := b.span!(&all)
+    b.end!(form.Leave, links, all.len(), 0, 0)
+}

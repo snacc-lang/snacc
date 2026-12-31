@@ -1,0 +1,303 @@
+use ir.form
+use std.lists
+
+// A function as the evaluator runs it: a row of steps, each with the slots that it reads and the
+// one that it writes.
+
+// Move: a slot into another. Item: a + n, and Scaled: a + b * c + n. Load and Store go to such an
+// address too, which has no b when that is -1; `size` is the width, and what is stored is the slot
+// `to`. Goes on at the step n: Jump. At b or c when it holds or not: IfTrue. When the slots a and
+// `to` are the same, or a is less, with or without a sign: IfSame, IfLess, IfBelow. Within: makes
+// the call n when a is not below b, and tells it both. Stop: when a holds, and tells it the slot b
+// and that in c, one more with 1 in `to`, or nothing with -1 in b. Rest: whatever `what` does with
+// a and b.
+pub Do :=
+    Move | Item | Scaled | Frame | Load | Store | Jump | IfTrue | IfSame | IfLess | IfBelow |
+    Switch | Within | Stop | Call | CallValue | Gained | Leave | Rest
+pub Step := (do: Do, what: form.What, to: int, a: int, b: int, c: int, n: int, size: int)
+// A frame has a slot for each of the `given` words that count, then for the `numbers`, which are
+// copied there, then for the values.
+pub Code := (
+    steps: List(Step)
+    links: List(int)
+    tables: List(List(int))
+    given: int
+    numbers: List(int)
+    slots: int
+    words: int
+    quick: int
+)
+// What a stop is told that does not know what was compared.
+pub(interpreter) unknown := -2
+
+pub read := (f: &form.Form) -> Code {
+    mut out := Reader(
+        Code([], [], [], 0, [], 0, f.words, f.quick)
+        List.repeat(-1, f.ops.len())
+        List.repeat(0, f.ops.len())
+        List.repeat(-1, f.blocks.len())
+        []
+    )
+    out.places!(f)
+    out.counts!(f)
+    for i in 0..f.order.len() { out.block!(f, f.order[i], f.order.get(i + 1).or(-1)) }
+    out.settle!(f)
+    Reader(done, _, _, _, _) := out
+    done
+}
+// A way into a block, by the step that takes it and its field: 0 for `n`, 1 for `b`, 2 for `c`, and
+// those of a table behind that.
+Way := (step: int, field: int, from: int, to: int)
+// `uses` counts who reads each value from its slot. A value never changes while it can be read, so
+// what is used once can also be worked out there.
+Reader := (code: Code, slots: List(int), uses: List(int), begins: List(int), ways: List(Way)) {
+    slot! := (&mut self) -> int { self.code.slots += 1, self.code.slots - 1 }
+    step! := (
+        &mut self
+        do: Do
+        what: form.What
+        to: int
+        a: int
+        b: int
+        c: int
+        n: int
+        size: int = 0
+    ) {
+        self.code.steps.push!(Step(do, what, to, a, b, c, n, size))
+    }
+    places! := (&mut self, f: &form.Form) {
+        for op in &f.ops {
+            if op.what == form.Given and op.n >= self.code.given { self.code.given = op.n + 1 }
+        }
+        for v in 0..f.ops.len() {
+            op := f.ops[v]
+            if op.what == form.Given {
+                self.slots[v] = op.n
+            } else if op.what is form.Number | form.Static | form.Unset {
+                self.slots[v] = self.code.given + self.code.numbers.len()
+                self.code.numbers.push!(op.n)
+            }
+        }
+        self.code.slots = self.code.given + self.code.numbers.len()
+        for v in 0..f.ops.len() { if self.slots[v] < 0 { self.slots[v] = self.slot!() } }
+    }
+    counts! := (&mut self, f: &form.Form) {
+        for block in f.order {
+            for v in f.blocks[block].from..f.blocks[block].to + 1 { self.reads!(f, v) }
+            for v in f.blocks[block].phis { self.reads!(f, v) }
+        }
+        // What is worked out where it is used needs no step of its own.
+        for block in f.order {
+            for v in f.blocks[block].from..f.blocks[block].to + 1 {
+                op := f.ops[v]
+                if (op.what is form.Load | form.Store and self.folds(f, op.a))
+                        or (op.what is form.Branch and self.compared(f, op.a))
+                        or (op.what is form.Stop and self.bound(f, v) != None) {
+                    self.uses[op.a] = 0
+                }
+            }
+        }
+    }
+    reads! := (&mut self, f: &form.Form, v: int) {
+        f.count(v, &mut self.uses)
+    }
+    folds := (&self, f: &form.Form, v: int) -> bool {
+        f.ops[v].what == form.Item and self.uses[v] <= 1
+    }
+    compared := (&self, f: &form.Form, v: int) -> bool {
+        f.ops[v].what.compares() and self.uses[v] <= 1
+    }
+    // What a stop compares, when it is only about a place in a list.
+    bound := (&self, f: &form.Form, v: int) -> Option((int, int)) {
+        op := f.ops[v]
+        op.b == 0 or not self.compared(f, op.a) => None
+        f.told(v) is Some((first, limit, more)) and not more and limit >= 0 =>
+            Some((self.slots[first], self.slots[limit]))
+        None
+    }
+    block! := (&mut self, f: &form.Form, number: int, next: int) {
+        self.begins[number] = self.code.steps.len()
+        for v in f.blocks[number].from..f.blocks[number].to + 1 { self.op!(f, number, v, next) }
+    }
+    op! := (&mut self, f: &form.Form, block: int, v: int, next: int) {
+        op := f.ops[v]
+        op.what is {
+            form.Nothing | form.Unset | form.Number | form.Static | form.Phi | form.Start |
+                form.Given => ()
+            form.Jump => {
+                self.moves!(self.phis(f, block, op.n))
+                if op.n != next {
+                    self.ways.push!(Way(self.code.steps.len(), 0, -1, op.n))
+                    self.step!(Jump, op.what, 0, 0, 0, 0, 0)
+                }
+            }
+            form.Branch => self.branch!(f, block, op)
+            form.Switch => {
+                for i in 0..f.tables[op.n].len() {
+                    self.ways.push!(Way(self.code.steps.len(), 3 + i, block, f.tables[op.n][i]))
+                }
+                self.step!(Switch, op.what, 0, self.slots[op.a], 0, 0, self.code.tables.len())
+                self.code.tables.push!(f.tables[op.n].copy())
+            }
+            form.Stop => {
+                if self.bound(f, v) is Some((first, limit)) {
+                    self.step!(Within, op.what, 0, first, limit, 0, op.n)
+                    return
+                }
+                (b, c, more) := {
+                    op.b == 0 => (-1, 0, 0)
+                    f.told(v) is Some((first, limit, more)) => (
+                        self.slots[first]
+                        { limit < 0 => -1, self.slots[limit] }
+                        { more => 1, 0 }
+                    )
+                    (unknown, 0, 0)
+                }
+                self.step!(Stop, op.what, more, self.slots[op.a], b, c, op.n)
+            }
+            form.Item => {
+                if self.uses[v] == 0 { return }
+                self.step!(
+                    { op.b < 0 => Item, Scaled }
+                    op.what
+                    self.slots[v]
+                    self.slots[op.a]
+                    { op.b < 0 => -1, self.slots[op.b] }
+                    op.c
+                    op.n
+                )
+            }
+            form.Load | form.Store => {
+                (what, to) := {
+                    op.what == form.Load => (Load, self.slots[v])
+                    (Store, self.slots[op.b])
+                }
+                at := f.ops[op.a]
+                if self.folds(f, op.a) {
+                    self.step!(
+                        what
+                        op.what
+                        to
+                        self.slots[at.a]
+                        { at.b < 0 => -1, self.slots[at.b] }
+                        at.c
+                        at.n + op.n
+                        op.c
+                    )
+                } else {
+                    self.step!(what, op.what, to, self.slots[op.a], -1, 0, op.n, op.c)
+                }
+            }
+            _ => {
+                if op.what.compares() and self.uses[v] == 0 { return }
+                first := {
+                    op.what.is_row() => self.row!(f, op)
+                    op.what.has_first() and op.what != form.Gained => self.slots[op.a]
+                    op.a
+                }
+                second := { op.what.has_second() and op.b >= 0 => self.slots[op.b], op.b }
+                do := op.what is {
+                    form.Frame => Frame
+                    form.Call => Call
+                    form.CallValue => CallValue
+                    form.Gained => Gained
+                    form.Leave => Leave
+                    _ => Rest
+                }
+                self.step!(do, op.what, self.slots[v], first, second, op.c, op.n)
+            }
+        }
+    }
+    branch! := (&mut self, f: &form.Form, block: int, op: form.Op) {
+        here := self.code.steps.len()
+        when := f.ops[op.a]
+        // The comparison, whether its values are turned around, and whether it is the opposite.
+        (do, turned, not_so) := {
+            not self.compared(f, op.a) => (IfTrue, False, False)
+            when.what is {
+                form.Same => (IfSame, False, False)
+                form.Differs => (IfSame, False, True)
+                form.Less => (IfLess, False, False)
+                form.AtLeast => (IfLess, False, True)
+                form.More => (IfLess, True, False)
+                form.AtMost => (IfLess, True, True)
+                form.Inside => (IfBelow, False, False)
+                form.Outside => (IfBelow, False, True)
+                form.Above => (IfBelow, True, False)
+                _ => (IfBelow, True, True)
+            }
+        }
+        (yes, no) := { not_so => (2, 1), (1, 2) }
+        self.ways.extend!(&[Way(here, yes, block, op.b), Way(here, no, block, op.c)])
+        if do == IfTrue { self.step!(do, op.what, 0, self.slots[op.a], 0, 0, 0), return }
+        (a, b) := { turned => (when.b, when.a), (when.a, when.b) }
+        self.step!(do, op.what, self.slots[b], self.slots[a], 0, 0, 0)
+    }
+    row! := (&mut self, f: &form.Form, op: form.Op) -> int {
+        for i in op.a..op.a + op.b { self.code.links.push!(self.slots[f.links[i]]) }
+        self.code.links.len() - op.b
+    }
+    // Now every block has its place. A way into one with phis goes through their moves first, and
+    // has done that when it comes from no block.
+    settle! := (&mut self, f: &form.Form) {
+        for way in self.ways.copy() {
+            moves := { way.from < 0 => [], self.phis(f, way.from, way.to) }
+            to := {
+                moves.len() == 0 => self.begins[way.to]
+                start := self.code.steps.len()
+                self.moves!(moves)
+                self.step!(Jump, form.Jump, 0, 0, 0, 0, self.begins[way.to])
+                start
+            }
+            way.field is {
+                0 => self.code.steps[way.step].n = to
+                1 => self.code.steps[way.step].b = to
+                2 => self.code.steps[way.step].c = to
+                _ => {
+                    table := self.code.steps[way.step].n
+                    self.code.tables[table][way.field - 3] = to
+                }
+            }
+        }
+    }
+    // What the phis of a block take on the way from another.
+    phis := (&self, f: &form.Form, from: int, to: int) -> List(Transfer) {
+        block := &f.blocks[to]
+        mut moves: List(Transfer) = []
+        block.phis.len() == 0 => moves
+        mut number := 0
+        while block.ways[number] != from { number += 1 }
+        for phi in block.phis {
+            move := Transfer(self.slots[phi], self.slots[f.links[f.ops[phi].a + number]])
+            if move.to != move.from { moves.push!(move) }
+        }
+        moves
+    }
+    // All as if at once: one whose place another still reads waits, and a circle goes through a
+    // slot of its own.
+    moves! := (&mut self, all: List(Transfer)) {
+        mut left := all
+        while left.len() > 0 {
+            mut done := 0
+            while done < left.len() and left.any((one) { one.from == left[done].to }) { done += 1 }
+            if done < left.len() {
+                move := left.remove!(done)
+                self.step!(Move, form.Phi, move.to, move.from, 0, 0, 0)
+                continue
+            }
+            kept := self.slot!()
+            taken := left[0].to
+            self.step!(Move, form.Phi, kept, taken, 0, 0, 0)
+            for i in 0..left.len() { if left[i].from == taken { left[i].from = kept } }
+        }
+    }
+}
+Transfer := (to: int, from: int)
+
+test "moves in a circle" {
+    mut out := Reader(Code([], [], [], 0, [], 3, 0, 0), [], [], [], [])
+    out.moves!([Transfer(0, 1), Transfer(1, 0), Transfer(2, 1)])
+    mut values := [10, 20, 30, 0]
+    for one in &out.code.steps { values[one.to] = values[one.a] }
+    values.slice(0, 3) == [20, 10, 20]
+}

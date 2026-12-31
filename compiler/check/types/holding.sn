@@ -1,0 +1,266 @@
+use check.types
+use std.maps
+use std.numbers
+use syntax.tree
+
+// What has items that are reached by a number: a list and an array.
+pub item_of := (store: &types.Types, t: int) -> Option(int) {
+    store.see(t) is types.Known(d, arguments)
+        and (d == types.list_declaration or d == types.array_declaration) =>
+            Some(store.at(arguments, 0))
+    None
+}
+
+// The types a value of this declaration holds, with these arguments.
+pub(check.types) inside := (
+    store: &mut types.Types
+    declaration: int
+    arguments: tree.Span
+) -> tree.Span {
+    d := store.declarations[declaration]
+    mut out: List(int) = []
+    for i in d.cases.from..d.cases.to {
+        all := store.cases[i].types
+        for j in all.from..all.to { out.push!(store.replace!(store.links[j], d.of, arguments)) }
+    }
+    store.span!(&out)
+}
+
+reaches := (store: &types.Types, declaration: int, goal: int, seen: &mut List(int)) -> bool {
+    seen.has(declaration) => False
+    seen.push!(declaration)
+    cases := store.declarations[declaration].cases
+    for i in cases.from..cases.to {
+        if any_reaches(store, store.cases[i].types, goal, seen) { return True }
+    }
+    False
+}
+pub any_reaches := (store: &types.Types, all: tree.Span, goal: int, seen: &mut List(int)) -> bool {
+    for i in all.from..all.to {
+        found := store.see(store.links[i]) is {
+            types.Known(d, arguments) => d == goal
+                or any_reaches(store, arguments, goal, seen)
+                or reaches(store, d, goal, seen)
+            types.Tuple(_, parts) => any_reaches(store, parts, goal, seen)
+            _ => False
+        }
+        if found { return True }
+    }
+    False
+}
+
+// Finds which declarations contain themselves, for this one and all below it, with the algorithm of
+// Tarjan.
+pub(check.types) find_cycles := (store: &mut types.Types, declaration: int) {
+    mut walk := Walk(maps.Map.new(), [])
+    _ = walk.visit!(store, declaration)
+}
+// `order` numbers the visited declarations, and `open` holds those whose component is not complete
+// yet.
+Walk := (order: maps.Map(int, int), open: List(int)) {
+    // Gives the lowest number that can be reached from here.
+    visit! := (&mut self, store: &mut types.Types, d: int) -> int {
+        own := self.order.len()
+        self.order.set!(d, own)
+        self.open.push!(d)
+        cases := store.declarations[d].cases
+        if d > types.str_declaration and cases.len() == 0 {
+            panic("a declaration is asked whether it contains itself before it is read")
+        }
+        mut below: List(int) = []
+        for i in cases.from..cases.to { mentioned(store, store.cases[i].types, &mut below) }
+        mut low := own
+        mut itself := False
+        for to in below {
+            if to == d { itself = True }
+            if store.declarations[to].loops >= 0 { continue }
+            low = numbers.min(
+                low
+                { self.order.get(&to) is Some(number) => number, self.visit!(store, to) }
+            )
+        }
+        if low == own {
+            alone := self.open[self.open.len() - 1] == d
+            while self.open.pop!() is Some(one) {
+                store.declarations[one].loops = { itself or not alone => 1, 0 }
+                if one == d { break }
+            }
+        }
+        low
+    }
+}
+// The declarations that stand in these types.
+mentioned := (store: &types.Types, all: tree.Span, out: &mut List(int)) {
+    for i in all.from..all.to {
+        store.see(store.links[i]) is {
+            types.Known(d, arguments) => { out.push!(d), mentioned(store, arguments, out) }
+            types.Tuple(_, parts) => mentioned(store, parts, out)
+            _ => ()
+        }
+    }
+}
+
+pub(check.types) find_holds := (store: &mut types.Types, t: int, question: types.Question) -> bool {
+    now := store.plain(t)
+    // A type that is still open may change, so nothing is kept for it.
+    known := answer(store, now, question)
+    bits.and(known, asked) != 0 => bits.and(known, yes) != 0
+    mut seen: List(int) = []
+    out := holds_in(store, now, question, &mut seen)
+    for one in seen {
+        store.answers[one] = bits
+            .and(store.answers[one], bits.not(bits.shl(looking, place(question))))
+    }
+    // Where nothing was found, nothing is in any of them. Otherwise only those on the way to it are
+    // known, and `holds_in` has kept them.
+    if not out { for one in seen { keep(store, one, question, False) } }
+    keep(store, now, question, out)
+    out
+}
+// What was found out before about a question, if anything.
+pub recall := (store: &types.Types, t: int, question: types.Question) -> Option(bool) {
+    known := answer(store, t, question)
+    bits.and(known, asked) == 0 => None
+    Some(bits.and(known, yes) != 0)
+}
+pub keep := (store: &mut types.Types, t: int, question: types.Question, holds: bool) {
+    if bits.and(store.marks[t], types.has_open) == 0 {
+        store.answers[t] = bits.or(
+            store.answers[t]
+            bits.shl({ holds => bits.or(asked, yes), asked }, place(question))
+        )
+    }
+}
+// Three bits for every question: whether it was asked, what the answer is, and whether somebody is
+// looking for it right now.
+asked := 1
+yes := 2
+looking := 4
+place := (question: types.Question) -> int { bits.tag(&question) * 3 }
+answer := (store: &types.Types, t: int, question: types.Question) -> int {
+    bits.shr(store.answers[t], place(question))
+}
+// `seen` are the types looked into already. There are only so many, since none holds ever larger
+// ones, and W(W(x)) is two of them.
+holds_in := (
+    store: &mut types.Types
+    t: int
+    question: types.Question
+    seen: &mut List(int)
+) -> bool {
+    now := store.plain(t)
+    type := store.see(now)
+    // A parameter that is a value holds nothing, whichever it is.
+    type is types.Rigid(_, bounds, _, _)
+        and bounds.len() == 1
+        and not store.see(store.links[bounds.from]) is types.Any(_, _) => False
+    here := (question, type) is {
+        (types.Rounded, types.Known(_, _)) => store.is_float(now)
+        (types.Rounded, types.Rigid(_, bounds, _, _)) =>
+            store.numeric(bounds) and not store.bound_to(bounds, store.integers)
+        // Nobody knows what a type parameter is, but a number is copied, whichever it is.
+        (types.Moving, types.Rigid(_, bounds, _, _)) => not store.numeric(bounds)
+        (types.Moving, types.Any(_, _) | types.Open(_)) => True
+        (types.Moving, types.Known(d, _)) => d == types.list_declaration
+            or d == types.rc_declaration
+            or store.declarations[d].drops
+            or store.boxed!(d)
+        (types.Owning, types.Any(_, _)) => True
+        (types.Owning, types.Known(d, _)) => d == types.list_declaration
+            or d == types.rc_declaration
+            or d == types.str_declaration
+            or store.boxed!(d)
+        (types.Keeping, types.Reference(_, _) | types.Arrow(_, _) | types.Open(_)) => True
+        (types.Referring, types.Reference(_, _) | types.Arrow(_, _)) => True
+        (types.Keeping | types.Referring | types.Leading, types.Rigid(_, _, holds, _)) => holds
+        (types.Holding, types.Rigid(_, _, holds, unique)) => holds or unique
+        (types.Single, types.Rigid(_, _, _, unique)) => unique
+        (types.Watching, types.Rigid(_, _, holds, unique)) => holds and unique
+        (types.Watching, types.Known(d, _)) =>
+            store.declarations[d].runs and find_holds(store, now, types.Keeping)
+        (types.Single | types.Reaching, types.Known(d, _)) => store.declarations[d].drops
+        (types.Reaching, types.Arrow(_, _) | types.Any(_, _)) => True
+        (types.Reaching, types.Reference(_, of)) => holds_in(store, of, question, seen)
+        (types.Naming, types.Rigid(_, _, _, _)) => True
+        (types.Naming, types.Reference(_, of)) => holds_in(store, of, question, seen)
+        // Another question, so what was looked into for this one does not count.
+        (types.Leading, types.Reference(_, of)) => find_holds(store, of, types.Naming)
+        (types.Making, types.Arrow(_, _) | types.Any(_, _)) => True
+        (types.Making, types.Rigid(_, bounds, _, _)) => bounds.len() > 0
+        (types.Making, types.Reference(_, of)) => holds_in(store, of, question, seen)
+        (types.Unknown, types.Open(_)) => True
+        (types.Pointing, types.Reference(_, _)) => True
+        (types.Unequal, types.Arrow(_, _) | types.Any(_, _)) => True
+        (types.Unequal, types.Rigid(_, bounds, _, _)) =>
+            not (store.bound_to(bounds, store.equal) or store.numeric(bounds))
+        _ => False
+    }
+    here => True
+    type is {
+        // Copying one of several owners copies nothing.
+        types.Known(d, _) and question == types.Single and d == types.rc_declaration => False
+        // Each is looked into once: a tower of pairs has two to the n ways down.
+        types.Known(_, _) | types.Tuple(_, _) => {
+            known := answer(store, now, question)
+            if bits.and(known, asked) != 0 { return bits.and(known, yes) != 0 }
+            if bits.and(known, looking) != 0 { return False }
+            store.answers[now] = bits.or(store.answers[now], bits.shl(looking, place(question)))
+            seen.push!(now)
+            out := within(store, type, question, seen)
+            if out { keep(store, now, question, True) }
+            out
+        }
+        _ => False
+    }
+}
+// Whether one of the types in this one holds it.
+within := (
+    store: &mut types.Types
+    type: types.Type
+    question: types.Question
+    seen: &mut List(int)
+) -> bool {
+    type is {
+        // It says itself what is equal, about whatever its type parameters stand for.
+        types.Known(d, arguments)
+            and (question == types.Unequal or question == types.Rounded)
+            and store.declarations[d].equals => given(store, d, arguments, question, seen)
+        types.Known(d, arguments) => {
+            parts := inside(store, d, arguments)
+            // Copying it copies its fields: `Own(T)` with nothing but an `Rc(T)` in it is not bound
+            // to what `T` is.
+            is_told := question == types.Single and store.declarations[d].cases.len() > 0
+            (not is_told and given(store, d, arguments, question, seen))
+                or any_holds(store, parts, question, seen)
+        }
+        types.Tuple(_, parts) => any_holds(store, parts, question, seen)
+        _ => False
+    }
+}
+// Whether something that fills in a type holds it. A value holds nothing, also while it is not
+// known which one it is.
+given := (
+    store: &mut types.Types
+    d: int
+    arguments: tree.Span
+    question: types.Question
+    seen: &mut List(int)
+) -> bool {
+    values := { question == types.Unknown => 0, store.declarations[d].values }
+    for i in 0..arguments.len() {
+        if bits.and(values, bits.shl(1, i)) == 0
+                and holds_in(store, store.at(arguments, i), question, seen) {
+            return True
+        }
+    }
+    False
+}
+any_holds := (
+    store: &mut types.Types
+    all: tree.Span
+    question: types.Question
+    seen: &mut List(int)
+) -> bool {
+    for i in all.from..all.to { if holds_in(store, store.links[i], question, seen) { return True } }
+    False
+}

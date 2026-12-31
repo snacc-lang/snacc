@@ -1,0 +1,390 @@
+pub(generate)
+
+use check.check
+use check.required
+use check.types
+use generate.bodies.values
+use generate.constants.known
+use generate.debug.sites
+use generate.generate
+use generate.memory.laying
+use generate.memory.owners
+use generate.memory.parts
+use generate.memory.rows
+use generate.parallel.requests
+use ir.step
+use syntax.tree
+
+// Room for a value. One word gets a number, and its place when the function is done.
+pub room := (g: &mut generate.Generator, count: int) -> int {
+    count != 1 => placed(g, count)
+    at := step.single(g.singles)
+    g.singles += 1
+    g.rooms.push!(step.Room(at, 1))
+    at
+}
+pub placed := (g: &mut generate.Generator, count: int) -> int {
+    g.slots += count
+    if g.slots > step.largest / step.word {
+        sites.refuse(
+            g
+            g.c.bad(
+                g.trail.around.node
+                "type.stack.size"
+                "stack frame exceeds {step.largest / 0x100000} MB: use a `List`"
+            )
+        )
+    }
+    if g.slots > g.most { g.most = g.slots }
+    g.rooms.push!(step.Room(g.slots * -step.word, count))
+    g.slots * -step.word
+}
+// From here on a loop is shorter than one instruction for each word, and hardly slower.
+many := 16
+// Takes words from the stack to where the pointer in rax says, which stays there.
+pub off := (g: &mut generate.Generator, size: int) {
+    if size > many {
+        g.emit!(step.CopyWords, size)
+        g.emit!(step.Drop, size * step.word)
+    } else {
+        for i in 0..size { g.emit!(step.PopAt, i * step.word) }
+    }
+    g.depth -= size
+}
+// All words 0, which owns nothing. An array of what never owns anything has no value yet.
+pub blank := (g: &mut generate.Generator, type: int) {
+    size := g.size!(type)
+    plain := g.see(type) is {
+        types.Known(d, _) and d == types.array_declaration => {
+            row := g.row_of!(type)
+            g.c.types.is_scalar(row.item)
+        }
+        _ => False
+    }
+    if plain and size > many {
+        g.reserve!(size)
+    } else if size == 1 {
+        g.number!(0)
+    } else if size > many {
+        load(g, generate.Fixed(requests.room(g, size)), type)
+    } else {
+        for _ in 0..size { g.push_number!(0) }
+    }
+}
+// Stands for a value in a function that is written once more.
+pub nothing := (g: &mut generate.Generator, type: int) {
+    size := g.size!(type)
+    if size == 1 { g.number!(0) } else { g.reserve!(size) }
+}
+pub load := (g: &mut generate.Generator, spot: generate.Spot, type: int) {
+    size := g.size!(type)
+    if size == 1 {
+        width := g.width!(type)
+        read(g, spot, width)
+    } else if size > many {
+        address(g, spot)
+        g.emit!(step.PushWords, size)
+        g.depth += size
+    } else if size > 1 {
+        from := spot is {
+            generate.Slot(at) => at
+            generate.Fixed(at) => { g.code.static!(at), 0 }
+            generate.Via(slot, more) => { g.emit!(step.Get, slot), more }
+            generate.Far(more) => more
+            generate.Inside(_, _) => panic(in_one)
+        }
+        how := { spot is generate.Slot(_) => step.PushFrame, step.PushAt }
+        for i in 0..size { g.emit!(how, from + (size - 1 - i) * step.word) }
+        g.depth += size
+    }
+}
+pub in_one := "a part of one word cannot take several"
+// Reads one word, or as much of it as belongs to the value.
+pub read := (g: &mut generate.Generator, spot: generate.Spot, width: int) {
+    spot is {
+        generate.Slot(at) => {
+            g.emit!(step.Get, at)
+            // Whoever has the address writes only as much as is its own, and leaves the sign that
+            // stands before it.
+            if width < 0 { g.emit!(step.Extend, width) }
+        }
+        generate.Inside(at, add) => {
+            g.emit!(step.Get, at)
+            if add > 0 { g.emit!(step.SetOther, add * 8), g.emit!(step.ShiftRight, 0) }
+            if width < 0 or add + width < step.word { g.emit!(step.Extend, width) }
+        }
+        generate.Fixed(at) and width == step.word => g.emit!(step.Load, at)
+        // It may share its word.
+        generate.Fixed(at) => { g.code.static!(at), narrow(g, width), g.emit!(step.GetAt, 0) }
+        generate.Via(slot, more) => {
+            g.emit!(step.Get, slot)
+            narrow(g, width)
+            g.emit!(step.GetAt, more)
+        }
+        generate.Far(more) => { narrow(g, width), g.emit!(step.GetAt, more) }
+    }
+}
+// Puts the value between the others that share its word.
+into := (g: &mut generate.Generator, at: int, add: int, width: int) {
+    many := step.bits_of(width)
+    g.emit!(step.Extend, many / 8)
+    if add > 0 { g.emit!(step.SetOther, add * 8), g.emit!(step.ShiftLeft, 0) }
+    new := room(g, 1)
+    g.emit!(step.Set, new)
+    g.number!(bits.not(bits.shl(bits.shl(1, many) - 1, add * 8)))
+    g.emit!(step.Move, 0)
+    g.emit!(step.Get, at)
+    g.emit!(step.Both, 0)
+    g.emit!(step.GetOther, new)
+    g.emit!(step.Either, 0)
+    g.emit!(step.Set, at)
+}
+// The next load or store is of so many bytes.
+pub narrow := (g: &mut generate.Generator, width: int) {
+    if width != step.word { g.emit!(step.Narrow, width) }
+}
+pub store := (g: &mut generate.Generator, spot: generate.Spot, type: int) {
+    size := g.size!(type)
+    if size == 1 {
+        width := g.width!(type)
+        spot is {
+            generate.Slot(at) => g.emit!(step.Set, at)
+            generate.Inside(at, add) => into(g, at, add, width)
+            generate.Fixed(at) and width == step.word => g.emit!(step.Store, at)
+            generate.Fixed(at) => {
+                g.push!()
+                g.code.static!(at)
+                g.pop_other!()
+                narrow(g, width)
+                g.emit!(step.PutAt, 0)
+            }
+            generate.Via(slot, more) => {
+                g.emit!(step.GetOther, slot)
+                narrow(g, width)
+                g.emit!(step.PutThrough, more)
+            }
+            generate.Far(more) => { g.pop_other!(), narrow(g, width), g.emit!(step.PutAt, more) }
+        }
+    } else if size > many {
+        address(g, spot)
+        off(g, size)
+    } else if size > 1 {
+        to := spot is {
+            generate.Slot(at) => at
+            generate.Fixed(at) => { g.code.static!(at), 0 }
+            generate.Via(slot, more) => { g.emit!(step.Get, slot), more }
+            generate.Far(more) => more
+            generate.Inside(_, _) => panic(in_one)
+        }
+        how := { spot is generate.Slot(_) => step.PopFrame, step.PopAt }
+        for i in 0..size { g.emit!(how, to + i * step.word) }
+        g.depth -= size
+    }
+}
+pub address := (g: &mut generate.Generator, spot: generate.Spot) {
+    spot is {
+        generate.Slot(at) => g.emit!(step.FrameAddress, at)
+        generate.Inside(at, add) => {
+            g.emit!(step.FrameAddress, at)
+            if add != 0 { g.emit!(step.Plus, add) }
+        }
+        generate.Fixed(at) => g.code.static!(at)
+        generate.Via(slot, more) => {
+            g.emit!(step.Get, slot)
+            if more != 0 { g.emit!(step.Plus, more) }
+        }
+        generate.Far(more) => { if more != 0 { g.emit!(step.Plus, more) } }
+    }
+}
+pub moved_by := (spot: generate.Spot, bytes: int) -> generate.Spot {
+    spot is {
+        generate.Slot(at) => generate.Slot(at + bytes)
+        generate.Inside(at, add) => generate.Inside(at, add + bytes)
+        generate.Fixed(at) => generate.Fixed(at + bytes)
+        generate.Via(slot, more) => generate.Via(slot, more + bytes)
+        generate.Far(more) => generate.Far(more + bytes)
+    }
+}
+// Where the pointer at this spot points.
+pub behind := (g: &mut generate.Generator, spot: generate.Spot) -> generate.Spot {
+    spot is generate.Slot(at) => generate.Via(at, 0)
+    load(g, spot, types.int_type)
+    generate.Far(0)
+}
+// The same place, reachable after rax has changed.
+pub steady := (g: &mut generate.Generator, at: generate.At) -> generate.At {
+    at.spot is generate.Far(more) => {
+        slot := room(g, 1)
+        g.emit!(step.Set, slot)
+        generate.At(generate.Via(slot, more), at.type)
+    }
+    at
+}
+// Keeps a value that was just worked out in the frame.
+pub kept := (g: &mut generate.Generator, type: int) -> generate.At {
+    slot := room(g, g.size!(type))
+    store(g, generate.Slot(slot), type)
+    generate.At(generate.Slot(slot), type)
+}
+// The same, for a value that nothing else owns.
+pub held := (g: &mut generate.Generator, type: int) -> generate.At {
+    at := kept(g, type)
+    if at.spot is generate.Slot(slot) { owners.own(g, slot, type, False) }
+    at
+}
+
+pub follow := (g: &mut generate.Generator, start: generate.At, shared: bool) -> generate.At {
+    mut at := start
+    while {
+        g.see(at.type) is {
+            types.Reference(_, of) => at = generate.At(behind(g, at.spot), g.c.types.plain(of))
+            types.Known(d, arguments) and shared and d == types.rc_declaration =>
+                at = generate.At(behind(g, at.spot), g.c.types.plain(g.c.types.at(arguments, 0)))
+            _ => return at
+        }
+    }
+}
+// Follows as far as the checker did. With a type parameter that is less far than its type would
+// allow.
+pub follow_to := (g: &mut generate.Generator, start: generate.At, type: int) -> generate.At {
+    mut at := start
+    while at.type != type {
+        g.see(at.type) is {
+            types.Reference(_, of) => at = generate.At(behind(g, at.spot), g.c.types.plain(of))
+            _ => return at
+        }
+    }
+    at
+}
+// The parts of a value that is kept behind a pointer.
+pub opened := (g: &mut generate.Generator, at: generate.At) -> generate.At {
+    g.boxed!(at.type) => generate.At(behind(g, at.spot), at.type)
+    at
+}
+
+// Which nodes are places.
+pub is_spot := (g: &generate.Generator, e: int) -> bool {
+    g.kind(e) is {
+        tree.Name(_) => g.c.fact(e) is {
+            check.IsLocal(_) => True
+            check.IsValue(v, _) => not g.is_function(v)
+            _ => False
+        }
+        tree.Field(_, _) => g.c.fact(e) is {
+            check.Unsaid => True
+            check.IsValue(v, _) => not g.is_function(v)
+            _ => False
+        }
+        tree.Index(_, _) | tree.Picked(_, _) => True
+        _ => False
+    }
+}
+
+pub find_spot := (g: &mut generate.Generator, e: int) -> generate.At {
+    before := g.trail.around.node
+    g.trail.around.node = e
+    at := found(g, e)
+    g.trail.around.node = before
+    at
+}
+found := (g: &mut generate.Generator, e: int) -> generate.At {
+    g.kind(e) is {
+        tree.Name(_) | tree.Field(_, _)
+            and g.c.fact(e) is check.IsValue(v, _)
+            and not g.is_function(v) => known.place(g, v)
+        tree.Name(_) and g.c.fact(e) is check.IsLocal(id) => find_local(g, id)
+        tree.Field(of, name) and g.c.fact(e) is check.Unsaid => {
+            base := follow(g, find_spot(g, of), False)
+            part(g, base, name)
+        }
+        tree.Index(of, which) => index(g, of, which)
+        tree.Picked(of, _) and g.c.fact(e) is check.IsPicked(part) => {
+            base := follow(g, find_spot(g, of), False)
+            parts.field(g, base, part)
+        }
+        _ => {
+            type := values.computed(g, e)
+            held(g, type)
+        }
+    }
+}
+pub find_local := (g: &mut generate.Generator, first: int) -> generate.At {
+    id := last_of(g, first)
+    local := g.c.local(id).copy()
+    type := g.real!(local.type)
+    up := g.spots.up(id)
+    up <= 0 => generate.At(g.spots.at(id), type)
+    // A name of a function around: its frame is one pointer up for every step out.
+    g.emit!(step.Get, -step.word)
+    for _ in 1..up { g.emit!(step.GetAt, -step.word) }
+    at := g.spots.at(id) is { generate.Slot(n) => n, _ => 0 }
+    generate.At(generate.Far(at), type)
+}
+pub last_of := (g: &generate.Generator, first: int) -> int {
+    mut id := first
+    while g.c.local(id).same >= 0 { id = g.c.local(id).same }
+    id
+}
+pub part := (g: &mut generate.Generator, base: generate.At, name: int) -> generate.At {
+    at := opened(g, base)
+    words := g.see(at.type) is {
+        types.Tuple(some, _) => some
+        types.Known(d, _) => g.c.types.cases[g.c.types.declarations[d].cases.from].names
+        _ => tree.Span(0, 0)
+    }
+    laying.part(g, at, 0, g.c.types.find(words, name))
+}
+index := (g: &mut generate.Generator, of: int, which: int) -> generate.At {
+    base := follow(g, find_spot(g, of), False)
+    g.row!(base.type) is Some(row) => rows.index(g, base, row, which)
+    item := g.see(base.type) is {
+        types.Known(d, arguments) and d == types.list_declaration =>
+            g.c.types.plain(g.c.types.at(arguments, 0))
+        _ => types.u8_type
+    }
+    outside := sites.check(g, required.Outside)
+    base.spot is {
+        generate.Slot(at) => {
+            values.emit_value(g, which)
+            g.emit!(step.CompareFrame, at + step.word)
+            g.emit!(step.JumpOutside, outside)
+            g.emit!(step.GetOther, at)
+        }
+        generate.Via(slot, more) => {
+            values.emit_value(g, which)
+            g.emit!(step.GetOther, slot)
+            g.emit!(step.CompareAt, more + step.word)
+            g.emit!(step.JumpOutside, outside)
+            g.emit!(step.OtherAt, more)
+        }
+        _ => {
+            address(g, base.spot)
+            g.push!()
+            values.emit_value(g, which)
+            g.pop_other!()
+            g.emit!(step.CompareAt, step.word)
+            g.emit!(step.JumpOutside, outside)
+            g.emit!(step.OtherAt, 0)
+        }
+    }
+    emit_item(g, item, True)
+    generate.At(generate.Far(0), item)
+}
+is_raw := (g: &generate.Generator) -> bool {
+    files := &g.c.tree.source
+    files.files[files.file_at(g.c.tree.node(g.trail.around.node).span.from)].is_raw()
+}
+// From a number in rax and the first item in rcx to the address of the item.
+pub emit_item := (g: &mut generate.Generator, item: int, listed: bool) {
+    stride := g.stride!(item)
+    // What a machine multiplies by while it adds.
+    if stride is 1 | 2 | 4 | 8 {
+        // Below 0 for a number in a list: a store to it changes no list's length or place. What a
+        // raw file does may break that.
+        number := listed and g.c.types.width(item) is Some(_) and not is_raw(g)
+        g.emit!(step.ItemAddress, { number => -stride, stride })
+    } else {
+        g.emit!(step.Scale, stride)
+        g.emit!(step.ItemAddress, 1)
+    }
+}

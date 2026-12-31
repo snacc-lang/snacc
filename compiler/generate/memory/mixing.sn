@@ -1,0 +1,414 @@
+pub(generate)
+
+use check.types
+use generate.bodies.values
+use generate.debug.sites
+use generate.generate
+use generate.memory.elementwise
+use generate.memory.frame
+use generate.memory.rows
+use ir.lanes
+use ir.step
+use std.numbers
+
+// Shuffles, 16 bytes at a time.
+
+// Sixteen bytes of a value in the frame: where its first word stands, and how many words it has.
+Row := (slot: int, size: int)
+// The work on the `i`th sixteen bytes of one and the `k`th of the other, into two words of the
+// frame.
+pairwise := (
+    g: &mut generate.Generator
+    work: lanes.Work
+    type: int
+    one: Row
+    i: int
+    other: Row
+    k: int
+) -> int {
+    elementwise.pair(g, one.slot, i * 2, one.size)
+    elementwise.pair(g, other.slot, k * 2, other.size)
+    elementwise.work_on(g, lanes.code(work, type))
+    out := frame.placed(g, 2)
+    for n in 0..2 { g.emit!(step.PopFrame, out + n * step.word) }
+    g.depth -= 2
+    out
+}
+copied := (g: &mut generate.Generator, from: int, to: int) {
+    g.emit!(step.Get, from)
+    g.emit!(step.Set, to)
+}
+number := (g: &mut generate.Generator, n: int) -> int {
+    out := frame.placed(g, 2)
+    for i in 0..2 { g.number!(n), g.emit!(step.Set, out + i * step.word) }
+    out
+}
+// So many bytes of a word from this one on, with nothing above them.
+part := (g: &mut generate.Generator, slot: int, from: int, bytes: int, to: int) {
+    g.emit!(step.Get, slot)
+    if from > 0 { g.emit!(step.SetOther, from * 8), g.emit!(step.ShiftRight, 0) }
+    if bytes < step.word { narrow(g, bytes) }
+    g.emit!(step.Set, to)
+}
+// Fewer bytes than a word can be 1, 2 or 4.
+narrow := (g: &mut generate.Generator, bytes: int) { g.emit!(step.Extend, bytes) }
+load := (g: &mut generate.Generator, slot: int, type: int) {
+    frame.load(g, generate.Slot(slot), type)
+}
+
+// One lane of each in turn, from the lower or the upper halves.
+pub zip := (g: &mut generate.Generator, work: lanes.Work, a: int, b: int, type: int) {
+    row := elementwise.lane(g, type)
+    size := g.size!(type)
+    one := Row(elementwise.kept(g, a, type), size)
+    other := Row(elementwise.kept(g, b, type), size)
+    lane := lanes.plain(row.stride)
+    upper := work is lanes.ZipHigh
+    bytes := row.count * row.stride
+    out := frame.placed(g, size)
+    if size == 1 {
+        both := pairwise(g, lanes.ZipLow, lane, one, 0, other, 0)
+        if bytes == step.word {
+            copied(g, both + { upper => step.word, 0 }, out)
+        } else {
+            part(g, both, { upper => bytes, 0 }, bytes, out)
+        }
+    } else {
+        blocks := size / 2
+        for i in 0..blocks {
+            from := i + { upper => blocks, 0 }
+            made := pairwise(
+                g
+                { from % 2 == 0 => lanes.ZipLow, lanes.ZipHigh }
+                lane
+                one
+                from / 2
+                other
+                from / 2
+            )
+            for n in 0..2 { copied(g, made + n * step.word, out + (i * 2 + n) * step.word) }
+        }
+    }
+    load(g, out, type)
+}
+// Every other lane of the first and then of the second.
+pub unzip := (g: &mut generate.Generator, work: lanes.Work, a: int, b: int, type: int) {
+    row := elementwise.lane(g, type)
+    size := g.size!(type)
+    one := elementwise.kept(g, a, type)
+    other := elementwise.kept(g, b, type)
+    bytes := row.count * row.stride
+    // Both in a row, so that the second begins right behind the first.
+    all := Row(frame.placed(g, size * 2), size * 2)
+    for i in 0..size {
+        copied(g, one + i * step.word, all.slot + i * step.word)
+        copied(g, other + i * step.word, all.slot + (size + i) * step.word)
+    }
+    if bytes < step.word {
+        part(g, one, 0, bytes, all.slot)
+        g.emit!(step.Get, other)
+        g.emit!(step.SetOther, bytes * 8)
+        g.emit!(step.ShiftLeft, 0)
+        g.emit!(step.GetOther, all.slot)
+        g.emit!(step.Either, 0)
+        g.emit!(step.Set, all.slot)
+    }
+    out := frame.placed(g, size)
+    lane := lanes.plain(row.stride)
+    if size == 1 {
+        made := pairwise(g, work, lane, all, 0, all, 0)
+        part(g, made, 0, bytes, out)
+    } else {
+        for i in 0..size / 2 {
+            made := pairwise(g, work, lane, all, i * 2, all, i * 2 + 1)
+            for n in 0..2 { copied(g, made + n * step.word, out + (i * 2 + n) * step.word) }
+        }
+    }
+    load(g, out, type)
+}
+
+// The lanes with these numbers, each a byte, and 0 for a number that no lane has.
+pub at := (g: &mut generate.Generator, a: int, spots: int, type: int) {
+    from := g.real!(g.c.wanted_at(a))
+    row := elementwise.lane(g, from)
+    asked := elementwise.lane(g, type)
+    size := g.size!(from)
+    mut one := Row(elementwise.kept(g, a, from), size)
+    // What stands behind fewer lanes than a word has room for is anything.
+    if row.count * row.stride < step.word {
+        only := frame.placed(g, 1)
+        part(g, one.slot, 0, row.count * row.stride, only)
+        one = Row(only, 1)
+    }
+    spots_type := g.real!(g.c.wanted_at(spots))
+    spot_row := Row(elementwise.kept(g, spots, spots_type), g.size!(spots_type))
+    stride := row.stride
+    byte := lanes.plain(1)
+    word := lanes.plain(step.word)
+    // A number that is too large is the first one behind the lanes, so that no byte goes around.
+    most := Row(number(g, lanes.spread(numbers.min(row.count, 255), 1)), 2)
+    first := Row(number(g, firsts(stride)), 2)
+    out := frame.placed(g, g.size!(type))
+    each := 16 / stride
+    for i in 0..(asked.count + each - 1) / each {
+        mut where := Row(pairwise(g, lanes.Min, byte, spot_row, i / stride, most, 0), 2)
+        if stride > 1 {
+            // The numbers for these lanes stand in one part of the sixteen, which goes to the
+            // front.
+            begin := (i % stride) * each
+            if begin > 0 {
+                front := frame.placed(g, 2)
+                part(
+                    g
+                    where.slot + begin / step.word * step.word
+                    begin % step.word
+                    numbers.min(each, step.word)
+                    front
+                )
+                where = Row(front, 1)
+            }
+            mut wide := 1
+            while wide < stride {
+                where = Row(pairwise(g, lanes.ZipLow, lanes.plain(wide), where, 0, where, 0), 2)
+                wide *= 2
+            }
+            // Times the size of a lane, and on to each of its bytes.
+            mut times := 1
+            while times < stride {
+                where = Row(pairwise(g, lanes.Add, byte, where, 0, where, 0), 2)
+                times *= 2
+            }
+            where = Row(pairwise(g, lanes.Add, byte, where, 0, first, 0), 2)
+        }
+        mut found := out
+        for k in 0..(size + 1) / 2 {
+            here := {
+                k == 0 => where
+                Row(
+                    pairwise(
+                        g
+                        lanes.Sub
+                        byte
+                        where
+                        0
+                        Row(number(g, lanes.spread(k * 16, 1)), 2)
+                        0
+                    )
+                    2
+                )
+            }
+            // What is above 15 gets its top bit, and what is below keeps its low four.
+            sure := Row(
+                pairwise(
+                    g
+                    lanes.AddSat
+                    byte
+                    here
+                    0
+                    Row(number(g, lanes.spread(0x70, 1)), 2)
+                    0
+                )
+                2
+            )
+            got := pairwise(g, lanes.Lookup, byte, one, k, sure, 0)
+            found = { k == 0 => got, pairwise(g, lanes.Or, word, Row(found, 2), 0, Row(got, 2), 0) }
+        }
+        for n in 0..2 {
+            left := asked.count * stride - (i * 2 + n) * step.word
+            if left > 0 {
+                part(
+                    g
+                    found + n * step.word
+                    0
+                    numbers.min(left, step.word)
+                    out + (i * 2 + n) * step.word
+                )
+            }
+        }
+    }
+    load(g, out, type)
+}
+// The number of each byte in a lane of this size.
+firsts := (stride: int) -> int {
+    mut out := 0
+    for i in 0..step.word { out = bits.or(out, bits.shl(i % stride, i * 8)) }
+    out
+}
+
+// The same bits as lanes of another type, which have to be as large together. Lanes stand one
+// behind the other, the lowest byte first, so there is nothing to do.
+pub bits_of := (g: &mut generate.Generator, a: int, type: int) {
+    row := elementwise.lane(g, g.real!(g.c.wanted_at(a)))
+    to := elementwise.lane(g, type)
+    if row.stride * row.count != to.stride * to.count {
+        sites.refuse(
+            g
+            g.c.bad(
+                g.trail.around.node
+                "type.lane.width"
+                "lanes of {row.count} `{g.c.show(row.item)}` and {to.count} `{g.c.show(to.item)}` differ in size"
+            )
+        )
+    }
+    values.emit_value(g, a)
+}
+// Lane casts.
+pub convert := (g: &mut generate.Generator, a: int, type: int) {
+    from := g.real!(g.c.wanted_at(a))
+    row := elementwise.lane(g, from)
+    to := elementwise.lane(g, type)
+    slot := elementwise.kept(g, a, from)
+    (real, whole) := (g.c.types.float(row.item) is Some(_), g.c.types.float(to.item) is None)
+    if not real and whole {
+        load(g, resized(g, slot, row.item, row.stride, row.count, to.stride), type)
+        return
+    }
+    if not real and row.stride <= to.stride {
+        same := resized(g, slot, row.item, row.stride, row.count, to.stride)
+        // One without a sign that was made wider fits one with a sign.
+        kind := { row.stride == to.stride => row.item, lanes.signed(to.stride) }
+        load(g, each(g, lanes.Make, kind, same, g.size!(type)), type)
+        return
+    }
+    if real and whole and row.stride == 4 and to.stride <= 4 {
+        load(
+            g
+            resized(
+                g
+                each(g, lanes.Cut, row.item, slot, g.size!(from))
+                types.int_type
+                4
+                row.count
+                to.stride
+            )
+            type
+        )
+        return
+    }
+    load(g, lanewise(g, slot, &row, &to, real, whole), type)
+}
+each := (g: &mut generate.Generator, work: lanes.Work, type: int, slot: int, size: int) -> int {
+    out := frame.placed(g, { size == 1 => 2, size })
+    row := Row(slot, size)
+    for i in 0..(size + 1) / 2 {
+        made := pairwise(g, work, type, row, i, row, i)
+        for n in 0..2 {
+            if i * 2 + n < size { copied(g, made + n * step.word, out + (i * 2 + n) * step.word) }
+        }
+    }
+    out
+}
+// Integers with twice as much room or half of it, until they are as large as they should be.
+resized := (
+    g: &mut generate.Generator
+    slot: int
+    type: int
+    stride: int
+    count: int
+    want: int
+) -> int {
+    mut row := Row(slot, (stride * count + step.word - 1) / step.word)
+    mut now := stride
+    signed := g.c.types.integer(type) is Some(one) and one.signed
+    while now < want {
+        size := (now * 2 * count + step.word - 1) / step.word
+        none := Row(number(g, 0), 2)
+        out := frame.placed(g, { size == 1 => 2, size })
+        for i in 0..(row.size + 1) / 2 {
+            above := {
+                signed => Row(pairwise(g, lanes.Lt, lanes.signed(now), row, i, none, 0), 2)
+                none
+            }
+            for half in [0, 1] {
+                if i * 4 + half * 2 >= size { break }
+                made := pairwise(
+                    g
+                    { half == 0 => lanes.ZipLow, lanes.ZipHigh }
+                    lanes.plain(now)
+                    row
+                    i
+                    above
+                    0
+                )
+                for n in 0..2 {
+                    if i * 4 + half * 2 + n < size {
+                        copied(g, made + n * step.word, out + (i * 4 + half * 2 + n) * step.word)
+                    }
+                }
+            }
+        }
+        row = Row(out, size)
+        now *= 2
+    }
+    while now > want {
+        now /= 2
+        bytes := now * count
+        size := (bytes + step.word - 1) / step.word
+        out := frame.placed(g, { size == 1 => 2, size })
+        for i in 0..(size + 1) / 2 {
+            made := pairwise(
+                g
+                lanes.UnzipEven
+                lanes.plain(now)
+                row
+                i * 2
+                { row.size > i * 4 + 2 => row, Row(number(g, 0), 2) }
+                { row.size > i * 4 + 2 => i * 2 + 1, 0 }
+            )
+            for n in 0..2 {
+                if i * 2 + n < size {
+                    part(
+                        g
+                        made + n * step.word
+                        0
+                        numbers.min(bytes, step.word)
+                        out + (i * 2 + n) * step.word
+                    )
+                }
+            }
+        }
+        row = Row(out, size)
+    }
+    row.slot
+}
+// One lane after the other, for what no machine does side by side.
+lanewise := (
+    g: &mut generate.Generator
+    slot: int
+    row: &rows.Row
+    to: &rows.Row
+    real: bool
+    whole: bool
+) -> int {
+    size := (to.count * to.stride + step.word - 1) / step.word
+    out := frame.placed(g, size)
+    signed := g.c.types.integer({ real => to.item, row.item }) is Some(one) and one.signed
+    for i in 0..size { g.number!(0), g.emit!(step.Set, out + i * step.word) }
+    for i in 0..row.count {
+        (from, there) := (i * row.stride, i * to.stride)
+        g.emit!(step.Get, slot + from / step.word * step.word)
+        if from % step.word > 0 {
+            g.emit!(step.SetOther, (from % step.word) * 8)
+            g.emit!(step.ShiftRight, 0)
+        }
+        if row.stride < step.word {
+            g.emit!(step.Extend, { real => row.stride, g.width!(row.item) })
+        }
+        if real and whole {
+            g.emit!(step.CutFloat, row.stride)
+        } else if real {
+            if row.stride != to.stride { g.emit!(step.TurnFloat, row.stride) }
+        } else {
+            g.emit!(step.MakeFloat, { signed or row.stride < step.word => to.stride, -to.stride })
+        }
+        if to.stride < step.word { g.emit!(step.Extend, to.stride) }
+        if there % step.word > 0 {
+            g.emit!(step.SetOther, (there % step.word) * 8)
+            g.emit!(step.ShiftLeft, 0)
+        }
+        g.emit!(step.GetOther, out + there / step.word * step.word)
+        g.emit!(step.Either, 0)
+        g.emit!(step.Set, out + there / step.word * step.word)
+    }
+    out
+}

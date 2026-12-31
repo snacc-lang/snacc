@@ -1,0 +1,354 @@
+pub(generate)
+
+use check.check
+use check.cover
+use check.explain.origin
+use check.types
+use check.typing.fits
+use generate.bodies.calls
+use generate.bodies.exits
+use generate.bodies.floating
+use generate.bodies.foreign
+use generate.bodies.integral
+use generate.bodies.kinds
+use generate.bodies.lines
+use generate.bodies.operators
+use generate.bodies.patterns
+use generate.bodies.texts
+use generate.constants.comptime
+use generate.constants.isolation
+use generate.constants.known
+use generate.debug.sites
+use generate.generate
+use generate.memory.boxes
+use generate.memory.frame
+use generate.memory.laying
+use generate.memory.owners
+use generate.memory.parts
+use generate.program.asserts
+use ir.step
+use syntax.tree
+
+pub emit_value := (g: &mut generate.Generator, e: int) {
+    before := g.trail.around.node
+    g.trail.around.node = e
+    worked(g, e)
+    g.trail.around.node = before
+}
+worked := (g: &mut generate.Generator, e: int) {
+    raw := g.real!(g.c.typed_at(e))
+    want := g.real!(g.c.wanted_at(e))
+    if operators.constant(g, e) is Some(n) {
+        g.number!(n)
+        boxes.adapt(g, raw, want)
+        return
+    }
+    if frame.is_spot(g, e) {
+        at := down(g, frame.find_spot(g, e), want)
+        owners.take(g, at)
+        boxes.adapt(g, at.type, want)
+        return
+    }
+    out := computed(g, e)
+    if raw == types.never_type {
+        g.emit!(step.Unreached, 0)
+        size := g.size!(want)
+        if size > 1 { g.depth += size }
+        return
+    }
+    if g.is_reference(raw) and not g.is_reference(want) {
+        of := g.see(raw) is { types.Reference(_, t) => g.c.types.plain(t), _ => raw }
+        at := down(g, generate.At(generate.Far(0), of), want)
+        owners.take(g, at)
+        boxes.adapt(g, at.type, want)
+    } else {
+        boxes.adapt(g, out, want)
+    }
+}
+// Works out what is no place, and gives the type of what is there then.
+pub computed := (g: &mut generate.Generator, e: int) -> int {
+    raw := g.real!(g.c.typed_at(e))
+    out := value_type(g, e)
+    emit_raw(g, e, raw)
+    if out != raw { boxes.read(g, raw, out) }
+    out
+}
+// What a call gives when it would be read at once, for whoever looks into it before anything can
+// change: then only what gets a name is copied.
+pub unread := (g: &mut generate.Generator, e: int) -> Option(generate.At) {
+    not g.kind(e) is tree.Call(_, _) | tree.Try(_) => None
+    raw := g.real!(g.c.typed_at(e))
+    type := value_type(g, e)
+    type == raw or type != g.real!(g.c.wanted_at(e)) or operators.constant(g, e) is Some(_) => None
+    before := g.trail.around.node
+    g.trail.around.node = e
+    emit_raw(g, e, raw)
+    g.trail.around.node = before
+    Some(frame.held(g, raw))
+}
+// In an `Option` a reference to something that is copied is read at once, unless the reference is
+// wanted.
+value_type := (g: &mut generate.Generator, e: int) -> int {
+    raw := g.real!(g.c.typed_at(e))
+    Some((_, to)) := fits.looked(&mut g.c, raw) else => raw
+    {
+        g.kind(e) is tree.Call(_, _) | tree.Try(_) and g.real!(g.c.wanted_at(e)) != raw =>
+            g.c.types.known!(g.c.option, &[to])
+        raw
+    }
+}
+// Reads references until no more stand in front than are wanted.
+pub down := (g: &mut generate.Generator, start: generate.At, want: int) -> generate.At {
+    mut at := start
+    while references(g, at.type) > references(g, want) {
+        types.Reference(_, of) := g.see(at.type) else => break
+        at = generate.At(frame.behind(g, at.spot), g.c.types.plain(of))
+    }
+    at
+}
+references := (g: &generate.Generator, type: int) -> int {
+    g.see(type) is types.Reference(_, of) => 1 + references(g, of)
+    0
+}
+emit_raw := (g: &mut generate.Generator, e: int, type: int) {
+    g.kind(e) is {
+        tree.Number(n) | tree.Huge(n) | tree.Float(n) | tree.Character(n) => {
+            word := floating.word(g, e, n)
+            g.number!(word)
+        }
+        tree.Str(parts) => texts.quote(g, parts)
+        tree.Block(_) => lines.block(g, e, g.owned.len())
+        tree.And(_, _) | tree.Or(_, _) | tree.Not(_) | tree.Fits(_, _) | tree.Parens(_) => {
+            fail := g.label!()
+            done := g.label!()
+            mark := g.owned.len()
+            nest := owners.maybe(g)
+            patterns.condition(g, e, fail, mark)
+            owners.end(g, mark, 0)
+            g.nest = nest
+            g.number!(1)
+            g.emit!(step.Jump, done)
+            g.put_label!(fail)
+            g.number!(0)
+            g.put_label!(done)
+        }
+        tree.Return(value) => {
+            before := g.depth
+            way := g.way
+            g.way.taken = True
+            if value > 0 {
+                owners.value_out(g, value, way.owned, way.pushed, way.to)
+            } else {
+                exits.leave(g, way.owned, way.pushed, 0, way.to)
+            }
+            g.depth = before
+        }
+        tree.Break => go(g, True)
+        tree.Continue => go(g, False)
+        tree.Name(_) | tree.Capital(_) | tree.Field(_, _) => said(g, e, type)
+        tree.Function(_, _, _) => {
+            label := g.label!()
+            g.inner.push!(generate.Inner(
+                e
+                label
+                g.spots.level() + 1
+                g.names
+                g.arguments
+                sites.Around(0, g.trail.around.function, -1, g.trail.around.fixed)
+                g.spots.said()
+            ))
+            if g.c.fact(e) is check.IsFunction(_, captured) and captured.len() > 0 {
+                g.emit!(step.PushAround, 0)
+                g.depth += 1
+            } else {
+                g.push_number!(0)
+            }
+            g.emit!(step.CodeAddress, label)
+            g.push!()
+        }
+        tree.Items(items) => texts.emit_items(g, items, type)
+        tree.Tuple(items) => make(g, type, 0, tree.Span(0, 0), items)
+        tree.Borrow(_, of) => {
+            at := {
+                frame.is_spot(g, of) => frame.find_spot(g, of)
+                // Lent where it stands.
+                g.c.kind(of) is tree.Early(inner) => comptime.place(g, of, inner)
+                { emit_value(g, of), frame.held(g, g.real!(g.c.wanted_at(of))) }
+            }
+            target := g.see(type) is {
+                types.Reference(_, inner) => g.c.types.plain(inner)
+                _ => type
+            }
+            frame.address(g, frame.follow_to(g, at, target).spot)
+        }
+        tree.Early(of) => calls.copy(g, comptime.place(g, e, of))
+        tree.Foreign(items) => foreign.call(g, e, items, type)
+        tree.Neg(a) => {
+            t := bare(g, a)
+            if floating.kind_of(g, type) is Some(kind) {
+                emit_value(g, a)
+                floating.negate(g, kind)
+            } else if g.c.types.integer(type) is Some(kind) and g.c.types.integer(t) is Some(_) {
+                emit_value(g, a)
+                integral.negate(g, kind)
+            } else {
+                operators.operator_call(g, t, g.c.words.negate, a, 0)
+            }
+        }
+        tree.Operator(operator, a, b) => operators.emit_operator(g, operator, a, b)
+        tree.Call(of, items) => calls.call(g, e, of, items, type)
+        tree.Try(of) => pass(g, of)
+        tree.Match(value, arms) and g.kind(value) is tree.Capital(_) => kinds.choose(g, arms, type)
+        tree.Match(value, arms) => patterns.choose(g, value, arms, type)
+        tree.Holds(assertion) => asserts.emit_holds(g, e, assertion)
+        _ => ()
+    }
+}
+pub bare := (g: &mut generate.Generator, e: int) -> int {
+    mut t := value_type(g, e)
+    while {
+        g.see(t) is {
+            types.Reference(_, of) => t = g.c.types.plain(of)
+            _ => return t
+        }
+    }
+}
+go := (g: &mut generate.Generator, out: bool) {
+    (to, level, owned, pushed) := {
+        around := &g.loops[g.loops.len() - 1]
+        ({ out => around.out, around.again }, around.depth, around.owned, around.pushed)
+    }
+    before := g.depth
+    exits.leave(g, owned, pushed, 0, exits.At(to, level))
+    g.depth = before
+}
+// More than a word goes to the place that the caller has for it.
+pub keep := (g: &mut generate.Generator) { frame.store(g, generate.Slot(g.result), g.given) }
+// Hands the value that was just worked out to the caller.
+pub give := (g: &mut generate.Generator) {
+    if g.size!(g.given) > 1 { keep(g) }
+    // What is still on the stack here has to go before the registers come back.
+    g.emit!(step.Leave, g.depth)
+}
+// A function that sees no names around it, as a value.
+pub function := (g: &mut generate.Generator, callee: generate.Callee) {
+    g.push_number!(0)
+    g.emit!(step.CodeAddress, calls.label(g, callee))
+    g.push!()
+}
+// A name that is not a place: a function or a variant without parts.
+said := (g: &mut generate.Generator, e: int, type: int) {
+    g.c.fact(e) is {
+        check.IsNamed(of) => parts.named(g, of)
+        check.IsGiven(t) => g.number!(known.given(g, t))
+        check.IsSealed(of) => g.number!({ parts.sealed(g, of) => 1, 0 })
+        check.IsDrops(of) => g.number!({ parts.drops(g, of) => 1, 0 })
+        check.IsMade(number, _) => make(g, type, number, tree.Span(0, 0), tree.Span(0, 0))
+        check.IsCallback(v) => foreign.given(g, v, type)
+        check.IsValue(_, _) | check.IsOwn(_, _) | check.IsOf(_, _, _) => {
+            callee := calls.find_callee(g, e)
+            isolation.alone(g, e, callee.function)
+            function(g, callee)
+        }
+        _ => g.c.refuse(g.c.bad(e, "type.function.builtin", "a builtin can only be called"))
+    }
+}
+
+pub make := (
+    g: &mut generate.Generator
+    type: int
+    number: int
+    order: tree.Span
+    items: tree.Span
+) {
+    start := laying.begin(g, type, number)
+    _ = push_items(g, items, order, False)
+    laying.end(g, type, number, start)
+}
+// Works out values as written and leaves them as the function or type wants them.
+// Gives how many words the last one has.
+pub push_items := (
+    g: &mut generate.Generator
+    items: tree.Span
+    order: tree.Span
+    own_first: bool
+) -> int {
+    mut straight := not (own_first and items.len() > 1)
+    for i in 0..order.len() { if g.c.types.at(order, i) != i { straight = False } }
+    mut kept: List(generate.At) = []
+    mut last := 0
+    pushed := g.pushed.len()
+    for i in 0..items.len() {
+        if g.kind(g.link(items.from + i)) is tree.Item(_, value) {
+            emit_value(g, value)
+            type := g.real!(g.c.wanted_at(value))
+            if straight {
+                last = g.size!(type)
+                g.words!(last)
+                if owners.owns(g, type) {
+                    g.pushed.push!(generate.Pushed(g.depth, type, g.owned.len()))
+                }
+            } else {
+                kept.push!(frame.held(g, type))
+            }
+        }
+    }
+    texts.used(g, pushed)
+    if not straight {
+        for i in 0..items.len() {
+            part := { own_first => { i + 1 == items.len() => 0, i + 1 }, i }
+            j := { order.len() == 0 => part, g.c.types.find(order, part) }
+            at := kept[j]
+            frame.load(g, at.spot, at.type)
+            last = g.size!(at.type)
+            g.words!(last)
+            if owners.owns(g, at.type) and at.spot is generate.Slot(slot) { owners.disown(g, slot) }
+        }
+    }
+    last
+}
+pass := (g: &mut generate.Generator, of: int) {
+    type := bare(g, of)
+    emit_value(g, of)
+    wanted := g.real!(g.c.wanted_at(of))
+    // Both ways take all that is in a value of its own, so nothing is left to drop. What stands
+    // behind a reference stays.
+    whole := not g.is_reference(wanted)
+    at := {
+        whole => frame.kept(g, wanted)
+        frame.steady(g, frame.follow(g, frame.held(g, wanted), False))
+    }
+    good := g.label!()
+    laying.tag(g, at)
+    g.emit!(step.JumpZero, good)
+    if origin.in_test(&g.c, of) { asserts.lost(g, of, at) } else { hand_on(g, type, at, whole) }
+    g.put_label!(good)
+    part := laying.part(g, generate.At(at.spot, type), 0, 0)
+    pass_part(g, part, whole)
+}
+hand_on := (g: &mut generate.Generator, type: int, at: generate.At, whole: bool) {
+    // The failure leaves the function, as the type that the function gives.
+    before := g.depth
+    parts := cover.case_parts(&mut g.c.types, type, 1)
+    gives := g.given
+    wants := cover.case_parts(&mut g.c.types, gives, 1)
+    _ = laying.begin(g, gives, 1)
+    if parts.len() > 0 {
+        lost := laying.part(g, generate.At(at.spot, type), 1, 0)
+        failure := lost.type
+        goes_out := g.c.types.plain(g.c.types.at(wants, 0))
+        pass_part(g, lost, whole)
+        if goes_out == failure {
+            g.words!(g.size!(failure))
+        } else {
+            boxes.adapt(g, failure, goes_out)
+        }
+    }
+    laying.end(g, gives, 1, before)
+    exits.leave(g, g.way.owned, g.way.pushed, g.size!(gives), g.way.to)
+    g.way.taken = True
+    g.depth = before
+}
+pass_part := (g: &mut generate.Generator, part: generate.At, whole: bool) {
+    if whole { frame.load(g, part.spot, part.type) } else { owners.take(g, part) }
+}

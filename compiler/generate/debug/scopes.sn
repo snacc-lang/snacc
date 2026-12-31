@@ -1,0 +1,190 @@
+pub(generate)
+
+use generate.debug.dwarf
+use generate.debug.layouts
+use generate.debug.named
+use generate.generate
+use machine.executable.image
+use machine.machine
+use std.lists
+use std.maps
+
+// The tree of one function for a debugger: what is written out in it, and the variables, each seen
+// in the bytes of the rows that see it. Code that was moved away from the rest makes a second
+// entry.
+
+// A call that is written out: which function that goes to, and where it stands.
+Call := (function: int, at: int)
+// Those around the code of a row, the outermost first.
+around := (g: &generate.Generator, row: &machine.Row) -> List(Call) {
+    mut out: List(Call) = []
+    mut function := row.function
+    mut outer := row.outer
+    while outer >= 0 {
+        site := &g.trail.sites[outer]
+        out.push!(Call(function, site.at))
+        function = site.function
+        outer = site.outer
+    }
+    out.reversed()
+}
+// The variables that the code of a row sees, the first one first.
+seen := (g: &generate.Generator, row: &machine.Row) -> List(int) {
+    mut out: List(int) = []
+    mut at := row.seen
+    while at >= 0 { out.push!(at), at = g.code.locals[at].outer }
+    out.reversed()
+}
+// What the places where a function is written out share, and where each stands for them: behind the
+// four bytes of the length of the unit.
+pub abstracts := (
+    g: &mut generate.Generator
+    out: &mut List(u8)
+    files: &mut dwarf.Files
+) -> maps.Map(int, int) {
+    mut found: maps.Map(int, int) = maps.Map.new()
+    for i in 0..g.code.rows.len() {
+        row := g.code.rows[i]
+        for call in &around(g, &row) {
+            if found.has(&call.function) { continue }
+            found.set!(call.function, out.len() + 4)
+            dwarf.unsigned(out, 4)
+            dwarf.text(out, &named.inside(g, call.function))
+            dwarf.text(out, &named.function(g, call.function))
+            (file, line, _) := files.spot!(g, g.c.tree.node(call.function).at)
+            dwarf.unsigned(out, file)
+            dwarf.unsigned(out, line)
+            // Said to be written out.
+            out.push!(1)
+        }
+    }
+    found
+}
+// One level of the tree below a function.
+Item := Inlined(Call) | Block(int)
+// One that is not yet closed, its first byte, and where its length goes.
+Open := (item: Item, from: int, patch: int)
+
+// What stands below a function: its parameters, and then what the rows say.
+pub written := (
+    g: &mut generate.Generator
+    out: &mut List(u8)
+    files: &mut dwarf.Files
+    shared: &maps.Map(int, int)
+    types: &mut layouts.Layouts
+    one: &dwarf.Function
+    next: &mut int
+) {
+    parameters(g, out, types, one, next.copy())
+    mut open: List(Open) = []
+    while next < g.code.rows.len() and g.code.rows[next].at < one.at + one.size {
+        row := g.code.rows[next]
+        next += 1
+        if row.at < one.at { continue }
+        calls := around(g, &row)
+        locals := seen(g, &row)
+        mut chain: List(Item) = []
+        for depth in 0..calls.len() + 1 {
+            for i in &locals {
+                local := &g.code.locals[i]
+                if local.depth == depth and not local.parameter { chain.push!(Block(i)) }
+            }
+            if depth < calls.len() { chain.push!(Inlined(calls[depth])) }
+        }
+        mut same := 0
+        while same < open.len() and same < chain.len() and open[same].item == chain[same] {
+            same += 1
+        }
+        close(out, &mut open, same, row.at)
+        mut depth := 0
+        for i in 0..chain.len() {
+            item := chain[i]
+            if item is Inlined(_) { depth += 1 }
+            if i < same { continue }
+            item is {
+                Inlined(call) => {
+                    dwarf.unsigned(out, 5)
+                    image.little(out, shared.get(&call.function).or(0), 4)
+                    image.little(out, g.code.base + row.at, 8)
+                    open.push!(Open(item, row.at, out.len()))
+                    image.little(out, 0, 4)
+                    (file, line, column) := files.spot!(g, call.at)
+                    dwarf.unsigned(out, file)
+                    dwarf.unsigned(out, line)
+                    dwarf.unsigned(out, column)
+                    for k in &locals {
+                        local := &g.code.locals[k]
+                        if local.parameter and local.depth == depth {
+                            entry(g, out, types, k)
+                        }
+                    }
+                }
+                Block(k) => {
+                    dwarf.unsigned(out, 8)
+                    image.little(out, g.code.base + row.at, 8)
+                    open.push!(Open(item, row.at, out.len()))
+                    image.little(out, 0, 4)
+                    entry(g, out, types, k)
+                }
+            }
+        }
+    }
+    close(out, &mut open, 0, one.at + one.size)
+}
+// Those of the function itself are seen all over it.
+parameters := (
+    g: &mut generate.Generator
+    out: &mut List(u8)
+    types: &mut layouts.Layouts
+    one: &dwarf.Function
+    from: int
+) {
+    mut next := from
+    mut done: maps.Set(int) = maps.Set.new()
+    while next < g.code.rows.len() and g.code.rows[next].at < one.at + one.size {
+        row := g.code.rows[next]
+        next += 1
+        if row.at < one.at { continue }
+        for i in seen(g, &row) {
+            local := &g.code.locals[i]
+            if local.parameter and local.depth == 0 and done.push!(i) { entry(g, out, types, i) }
+        }
+    }
+}
+// The address of the first row that sees all parameters, by then they are in the frame, or -1.
+pub settled := (g: &generate.Generator, one: &dwarf.Function, from: int) -> int {
+    mut next := from
+    mut most := 0
+    mut out := -1
+    while next < g.code.rows.len() and g.code.rows[next].at < one.at + one.size {
+        row := g.code.rows[next]
+        next += 1
+        if row.at < one.at { continue }
+        mut count := 0
+        for i in seen(g, &row) {
+            local := &g.code.locals[i]
+            if local.parameter and local.depth == 0 { count += 1 }
+        }
+        if count > most { most = count, out = row.at }
+    }
+    out
+}
+// Where the address of the frame of the caller stands from the frame pointer.
+above := 16
+entry := (g: &mut generate.Generator, out: &mut List(u8), types: &mut layouts.Layouts, i: int) {
+    local := g.code.locals[i]
+    dwarf.unsigned(out, { local.parameter => 6, 7 })
+    dwarf.text(out, &g.c.word(local.name))
+    types.refer!(out, local.type)
+    mut where: List(u8) = [0x91]
+    dwarf.signed(&mut where, local.at - above)
+    dwarf.unsigned(out, where.len())
+    out.extend!(&where)
+}
+close := (out: &mut List(u8), open: &mut List(Open), keep: int, at: int) {
+    while open.len() > keep {
+        Some(last) := open.pop!() else => break
+        image.patch(out, last.patch, at - last.from, 4)
+        out.push!(0)
+    }
+}

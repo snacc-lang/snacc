@@ -1,0 +1,295 @@
+use check.check
+use check.definitions.entries
+use check.facts
+use check.types
+use packages.packages
+use packages.settings
+use std.maps
+use std.paths
+use syntax.tree
+
+// Where in the tree something is defined.
+
+// What a node sees around it. `given` are the names that a loop over parts or a test of a type can
+// give a meaning, so that no other one has to be looked for.
+pub(check.facts) Ups := (given: maps.Set(int)) {
+    // Of the nodes from this one on.
+    pub(check.facts) new := (c: &check.Checker, from: int) -> Ups {
+        all := &c.tree.nodes
+        mut names: maps.Set(int) = maps.Set.new()
+        // What a node stands in comes behind it, so from the end each one knows already whether
+        // that is a test.
+        mut tests := List.repeat(False, all.len() - from)
+        for back in 1..all.len() - from + 1 {
+            i := all.len() - back
+            around := c.tree.around(i)
+            tests[i - from] = c.facts[i] is check.IsKind(_, _, _)
+                or (around >= from and tests[around - from])
+            all[i].kind is {
+                tree.Each(left, _, _)
+                    and c.facts[i] is check.IsEach(_, _)
+                    and c.kind(left) is tree.Bind(own) => _ = names.push!(own)
+                tree.NamedType(path, _, _) and tests[i - from] and path.len() == 1 =>
+                    _ = names.push!(c.link(path.from))
+                _ => ()
+            }
+        }
+        Ups(names)
+    }
+    // The node that gives a name its meaning while compiling, or 0: a loop over the parts of a
+    // type, or a test of what a type is.
+    pub(check.facts) early := (&self, c: &check.Checker, node: int, name: int) -> int {
+        not self.given.has(name) => 0
+        mut at := c.tree.around(node)
+        mut top := node
+        while at > 0 {
+            top = at
+            if c.kind(at) is tree.Each(left, _, _)
+                    and c.facts[at] is check.IsEach(_, _)
+                    and c.kind(left) is tree.Bind(own)
+                    and own == name {
+                return left
+            }
+            at = c.tree.around(at)
+        }
+        // The first one in the closest test before it.
+        mut i := node
+        mut found := 0
+        from := c.tree.nodes[top].span.from
+        while i > 0 and c.tree.nodes[i].span.from >= from {
+            if c.kind(i) is tree.NamedType(path, _, _)
+                    and path.len() == 1
+                    and c.link(path.from) == name
+                    and self.tests(c, i) {
+                found = i
+            } else if found > 0 and c.kind(i) is tree.Function(_, _, _) {
+                return found
+            }
+            i -= 1
+        }
+        found
+    }
+    tests := (&self, c: &check.Checker, node: int) -> bool {
+        mut at := node
+        while at > 0 {
+            if c.facts[at] is check.IsKind(_, _, _) { return True }
+            at = c.tree.around(at)
+        }
+        False
+    }
+    // The type parameter of this name that a node sees, or 0.
+    pub(check.facts) parameter := (&self, c: &check.Checker, node: int, name: int) -> int {
+        mut at := node
+        while at > 0 {
+            of := c.kind(at) is {
+                tree.Named(_, of, _, _) | tree.TypeOf(_, of, _, _) | tree.Adds(_, of, _) |
+                    tree.Interface(_, of, _) => of
+                _ => tree.Span(0, 0)
+            }
+            for i in of.from..of.to { if c.word_of(c.link(i)) == name { return c.link(i) } }
+            at = c.tree.around(at)
+        }
+        0
+    }
+}
+// The definition of a function that belongs to a type or an interface, or 0.
+pub of_member := (c: &check.Checker, m: &types.Member) -> int {
+    m.node > 0 => { c.kind(m.node) is tree.Function(_, _, _) => c.tree.around(m.node), m.node }
+    m.own < 0 => 0
+    tree.Interface(_, _, all) := c.kind(c.types.declarations[m.own].node) else => return 0
+    for i in all.from..all.to {
+        if c.kind(c.link(i)) is tree.Member(name, _) and name == m.called { return c.link(i) }
+    }
+    0
+}
+pub(check.facts) known := (node: int) -> facts.From { node > 0 => facts.Node(node), facts.Nowhere }
+
+// Where the name stands that a node defines or asks for.
+pub(check.facts) name := (c: &check.Checker, node: int) -> tree.Span {
+    span := c.tree.nodes[node].span
+    c.kind(node) is {
+        tree.Item(name, _) => { name < 0 => tree.Span(0, 0), c.tree.word(span, c.word(name)) }
+        tree.NamedType(path, _, _) => c.tree.word(span, c.word(c.link(path.to - 1)))
+        _ => c.tree.mark(node)
+    }
+}
+
+shape := (c: &check.Checker, node: int) -> int {
+    c.kind(node) is { tree.TypeOf(_, _, type, _) => type, _ => 0 }
+}
+// The variants and the fields of a type, by the node that defines it.
+pub parts := (c: &check.Checker, node: int) -> List(int) {
+    mut out: List(int) = []
+    c.kind(shape(c, node)) is {
+        tree.TupleType(items) => { for i in items.from..items.to { out.push!(c.link(i)) } }
+        tree.Enum(kinds) => {
+            for i in kinds.from..kinds.to {
+                out.push!(c.link(i))
+                if c.kind(c.link(i)) is tree.NamedType(_, items, _) {
+                    for j in items.from..items.to { out.push!(c.link(j)) }
+                }
+            }
+        }
+        _ => ()
+    }
+    out
+}
+// The node of a variant. A type with fields alone is its own.
+pub variant := (c: &check.Checker, d: int, number: int) -> int {
+    node := c.types.declarations[d].node
+    c.kind(shape(c, node)) is { tree.Enum(kinds) => c.link(kinds.from + number), _ => node }
+}
+
+// The number of the file that a file knows under this name, or -1.
+pub(check.facts) module := (c: &check.Checker, file: int, name: int) -> int {
+    c.entry(file, name) is { Some(check.Uses(other)) => other, _ => -1 }
+}
+// The same for what stands in front of a dot. A name of a function can hide that of a module.
+pub(check.facts) ahead := (c: &check.Checker, file: int, e: int) -> int {
+    c.kind(e) is tree.Name(name) and c.facts[e] is check.Unsaid => module(c, file, name)
+    -1
+}
+// The type that a name of a file stands for, or -1.
+pub(check.facts) type := (c: &check.Checker, file: int, name: int) -> int {
+    file < 0 => -1
+    entries.declaration_of(c, file, name).or(-1)
+}
+// The same for what stands in front of a dot.
+pub(check.facts) typed := (c: &check.Checker, file: int, e: int) -> int {
+    c.kind(e) is {
+        tree.Capital(name) => type(c, file, name)
+        tree.Inferred(d) => d
+        tree.Field(base, name) => type(c, ahead(c, file, base), name)
+        _ => -1
+    }
+}
+// The node of the variant of a type that has this name, or 0.
+pub(check.facts) case := (c: &check.Checker, d: int, name: int) -> int {
+    tree.Enum(kinds) := c.kind(shape(c, c.types.declarations[entries.unalias(c, d)].node)) else => 0
+    for i in kinds.from..kinds.to {
+        if c.kind(c.link(i)) is tree.NamedType(path, _, _) and c.link(path.from) == name {
+            return c.link(i)
+        }
+    }
+    0
+}
+// The fields of what a capital name of a file makes.
+made := (c: &check.Checker, file: int, name: int) -> tree.Span {
+    none := tree.Span(0, 0)
+    file < 0 => none
+    found := { c.entry(file, name) is Some(it) => Some(it), c.entry(0, name) }
+    node := found is {
+        Some(check.Kinds(d)) => c.types.declarations[entries.unalias(c, d)].node
+        Some(check.Makes(d, number)) => variant(c, d, number)
+        _ => return none
+    }
+    fields(c, node)
+}
+pub(check.facts) fields := (c: &check.Checker, node: int) -> tree.Span {
+    none := tree.Span(0, 0)
+    c.kind(node) is {
+        tree.NamedType(_, items, _) => items
+        _ => c.kind(shape(c, node)) is { tree.TupleType(items) => items, _ => none }
+    }
+}
+// What whoever is called asks for.
+pub(check.facts) asked := (c: &check.Checker, e: int, of: int, file: int) -> tree.Span {
+    c.facts[of] is {
+        check.IsValue(v, _) => parameters(c, c.values[v].body)
+        check.IsOwn(m, _) => parameters(c, c.types.members[m].node)
+        _ => c.kind(of) is {
+            tree.Capital(name) => made(c, file, name)
+            tree.Inferred(d) and d >= 0 => fields(c, c.types.declarations[d].node)
+            tree.Field(base, name) => {
+                other := ahead(c, file, base)
+                d := typed(c, file, base)
+                if d >= 0 and check.big(c.written(name)) { return fields(c, case(c, d, name)) }
+                if other >= 0 { return made(c, other, name) }
+                member(c, e, base) is {
+                    Some(m) => parameters(c, c.types.members[m].node)
+                    None => tree.Span(0, 0)
+                }
+            }
+            _ => tree.Span(0, 0)
+        }
+    }
+}
+// The function of a value that is called at `e`.
+pub(check.facts) member := (c: &check.Checker, e: int, base: int) -> Option(int) {
+    check.IsDot(name, _, _) := c.facts[e] else => None
+    c.typed[base] < 0 => None
+    of_type(c, c.typed[base], name)
+}
+pub(check.facts) of_type := (c: &check.Checker, type: int, name: int) -> Option(int) {
+    c.types.see(c.types.bare(type)) is {
+        types.Known(d, _) | types.Any(d, _) and c.types.find_member(d, name) is Some(m) =>
+            return Some(m)
+        types.Rigid(_, bounds, _, _) => {
+            for i in bounds.from..bounds.to {
+                if c.types.see(c.types.links[i]) is types.Any(d, _)
+                        and c.types.find_member(d, name) is Some(m) {
+                    return Some(m)
+                }
+            }
+        }
+        _ => ()
+    }
+    c.types.find_member(types.everybody, name)
+}
+parameters := (c: &check.Checker, node: int) -> tree.Span {
+    node > 0 and c.kind(node) is tree.Function(all, _, _) => all
+    tree.Span(0, 0)
+}
+
+// Whether nobody wrote the type of what a node defines: a `:=` in a function or a file, a part of a
+// pattern, what a loop goes over, or a parameter that leaves it to whoever wants the function.
+pub(check.facts) is_untold := (c: &check.Checker, node: int) -> bool {
+    mut at := node
+    while at > 0 {
+        c.kind(at) is {
+            tree.Named(_, _, type, value) =>
+                return type == 0 and not c.kind(value) is tree.Function(_, _, _)
+            tree.Variable(_, type, value) | tree.Define(_, type, value, _) =>
+                return type == 0 and not c.kind(value) is tree.Function(_, _, _)
+            tree.Parameter(_, type, _) => return type > 0 and c.kind(type) == tree.Unsaid
+            tree.Bind(_) | tree.Item(_, _) | tree.Tuple(_) | tree.Shape(_, _, _) | tree.Name(_) =>
+                at = c.tree.around(at)
+            tree.Each(_, _, _) | tree.MatchArm(_, _, _) | tree.Fits(_, _) | tree.Ways(_) =>
+                return True
+            _ => return False
+        }
+    }
+    False
+}
+// Whether the language finds what a node defines by its name, and would go on without a word if it
+// had another one: the `main` of a program, and what a comparison, a string or the end of a value
+// calls when it is there.
+pub(check.facts) is_kept := (c: &check.Checker, what: &facts.What, node: int) -> bool {
+    w := &c.words
+    tree.Named(name, _, _, _) := c.kind(node) else => return False
+    what is {
+        facts.Function => name == w.main
+            and c.tree.source.file_at(c.tree.nodes[node].span.from) == c.tree.source.first
+        facts.Method => [w.equal, w.hash, w.drop, w.text].has(&name)
+        facts.Value => {
+            file := c.tree.source.file_at(c.tree.nodes[node].span.from)
+            paths.name(c.tree.source.files[file].name) == packages.file
+                and settings.asked.has(&c.word(name))
+        }
+        _ => False
+    }
+}
+// What a call of this gives values for: the parameters without `self`, or the fields. Of a type
+// parameter list where a type is meant.
+pub(check.facts) taken := (c: &check.Checker, node: int, is_type: bool) -> List(int) {
+    all := c.kind(node) is {
+        tree.TypeOf(_, of, _, _) | tree.Interface(_, of, _) and is_type => of
+        tree.Named(_, _, _, value) => parameters(c, value)
+        _ => fields(c, node)
+    }
+    mut out: List(int) = []
+    for i in all.from..all.to {
+        if not c.kind(c.link(i)) is tree.Parameter(_, 0, _) { out.push!(c.link(i)) }
+    }
+    out
+}

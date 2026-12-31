@@ -1,0 +1,381 @@
+use check.check
+use check.definitions.attributes
+use check.required
+use check.types
+use lint.chains
+use lint.look
+use lint.ranges
+use std.lists
+use std.maps
+use std.strings
+use syntax.sign
+use syntax.tree
+
+// What the language allows, and nobody means.
+
+pub all := (l: &mut look.Look, e: int) {
+    l.kind(e) is {
+        tree.Operator(operator, a, b) and look.written(l, e, operator) => {
+            twice(l, e, operator, a, b)
+            zero(l, e, operator, a, b)
+            ranges.compared(l, e, operator, a, b)
+        }
+        tree.And(_, _) | tree.Or(_, _) => chains.joined(l, e)
+        tree.If(_, _, _) => chains.asked(l, e)
+        tree.Block(lines) => {
+            all := l.list(lines)
+            chains.arms(l, &all)
+            swapped(l, &all)
+        }
+        tree.Loop(_, _) => rounds(l, e)
+        tree.Each(left, over, body) => {
+            rounds(l, e)
+            shrunk(l, left, over, body)
+        }
+        tree.Range(a, b, closed) => empty(l, e, a, b, closed)
+        tree.Change(place, value) => {
+            if l.same(place, value) and l.is_pure(place) {
+                l.say!(l.bad(e, "suspect.set", "`{l.text(place)}` is set to itself"))
+            }
+        }
+        tree.Index(of, which) => index(l, e, of, which)
+        tree.Call(of, items) => {
+            all := l.arguments(items)
+            crossed(l, of, items)
+            converted(l, e, &all)
+            library(l, e, of, &all)
+            keyed(l, e, of, &all)
+        }
+        tree.Function(_, _, body) => endless(l, e, body)
+        _ => ()
+    }
+}
+// One of the two is most likely another name.
+twice := (l: &mut look.Look, e: int, operator: sign.Sign, a: int, b: int) {
+    answers := operator.compares() or operator is sign.Minus | sign.Over | sign.Rest
+    if not answers or not l.same(a, b) or l.is_literal(a) or not l.is_pure(a) { return }
+    // Only what is not a number differs from itself.
+    if l.is_float(a) or l.kinds.see(l.type(a)) is types.Rigid(_, _, _, _) { return }
+    l.say!(l.bad(e, "suspect.same", "both sides of `{operator.spelled()}` are `{l.text(a)}`"))
+}
+zero := (l: &mut look.Look, e: int, operator: sign.Sign, a: int, b: int) {
+    if not l.is_integer(a) { return }
+    what := {
+        operator == sign.Times and (l.number(a) == Some(0) or l.number(b) == Some(0)) =>
+            "this is always 0"
+        operator is sign.Over | sign.Rest and l.number(b) == Some(0) => "this divides by 0"
+        operator == sign.Rest and l.number(b) == Some(1) => "the remainder of 1 is always 0"
+        operator == sign.Over and l.number(a) == Some(0) => "this is always 0"
+        return
+    }
+    l.say!(l.bad(e, "suspect.zero", what))
+}
+// `a = b, b = a` loses the first of them.
+swapped := (l: &mut look.Look, lines: &List(int)) {
+    for i in 1..lines.len() {
+        tree.Change(a, b) := l.kind(lines[i - 1]) else => continue
+        tree.Change(c, d) := l.kind(lines[i]) else => continue
+        if l.same(a, d) and l.same(b, c) and not l.same(a, b) {
+            l.say!(
+                l.bad(lines[i], "suspect.swap", "`{l.text(d)}` is `{l.text(c)}` already").because(
+                    l.span(lines[i - 1])
+                    "since this line"
+                )
+            )
+        }
+    }
+}
+empty := (l: &mut look.Look, e: int, a: int, b: int, closed: bool) {
+    is_empty := {
+        l.number(a) is Some(from) and l.number(b) is Some(to) =>
+            from > to or (from == to and not closed)
+        not closed and l.number(b) == Some(0) and l.is_length(a)
+    }
+    if is_empty { l.say!(l.bad(e, "suspect.empty", "this range is empty")) }
+}
+index := (l: &mut look.Look, e: int, of: int, which: int) {
+    is_end := l.method(l.inner(which)) is Some((from, name, _))
+        and name == "len"
+        and l.same(from, of)
+    if is_end {
+        l.say!(
+            l.bad(e, "suspect.index", "the last item is at `{l.text(which)} - 1`").try(
+                "use the last one"
+                l.span(which)
+                "{l.text(which)} - 1"
+                guess = True
+            )
+        )
+    } else if l.number(which) is Some(n) and n < 0 {
+        l.say!(l.bad(e, "suspect.index", "no list has an item at `{n}`"))
+    }
+}
+
+rounds := (l: &mut look.Look, e: int) {
+    body := l.kind(e) is {
+        tree.Loop(_, body) => body
+        // One over the parts of a type is written out.
+        tree.Each(_, over, body) and not l.c.facts[e] is check.IsEach(_, _) => {
+            // To leave one with a `drop!` does something, such as to stop the other tasks.
+            d := l.declaration(over)
+            if d >= 0 and l.kinds.declarations[d].drops { return }
+            body
+        }
+        _ => { return }
+    }
+    lines := l.lines(body)
+    Some(at) := lines.find((line) {
+        l.leaves(line.copy()) and not l.kind(line.copy()) is tree.Continue
+    }) else => {
+        waits(l, e, body)
+        return
+    }
+    // A `continue` goes on before it gets there.
+    if l.inside(body).any((i) { l.kind(i.copy()) is tree.Continue and l.loop(i.copy()) == e }) {
+        return
+    }
+    l.say!(
+        l.bad(lines[at], "suspect.once", "the loop ends here in its first round").because(
+            l.c.tree.word(l.span(e), { l.kind(e) is tree.Loop(_, _) => "while", "for" })
+            "this loop"
+        )
+    )
+}
+// Nothing in the loop changes what it waits for.
+waits := (l: &mut look.Look, e: int, body: int) {
+    tree.Loop(cond, _) := l.kind(e) else => return
+    if not l.is_pure(cond) { return }
+    mut names: List(int) = []
+    for i in l.inside(cond) { if l.local(i) is Some(id) { names.push!(id) } }
+    if names.len() == 0 { return }
+    for i in l.inside(body) {
+        l.kind(i) is {
+            tree.Break | tree.Return(_) | tree.Try(_) => { return }
+            // Any call may end the program, or change what is behind a reference.
+            tree.Call(of, _) => {
+                is_plain := l.kind(of) is tree.Field(_, name)
+                    and not check.ends_in_mark(l.c.written(name))
+                    and not l.leaves(i)
+                if not is_plain or names.any((id) {
+                    l.mentions(i, id) and l.kinds.is_reference(l.c.locals[id].type)
+                }) {
+                    return
+                }
+            }
+            tree.Change(place, _) => {
+                for k in l.inside(place) { if l.local(k) is Some(id) and names.has(&id) { return } }
+            }
+            _ => ()
+        }
+    }
+    l.say!(l.bad(cond, "suspect.endless", "nothing in this loop changes `{l.text(cond)}`"))
+}
+// A function that calls itself before it asks anything.
+endless := (l: &mut look.Look, e: int, body: int) {
+    tree.Named(name, _, _, _) := l.kind(l.around(e)) else => return
+    for line in l.lines(body) {
+        if l.kind(line) is tree.Arm(_, _) or l.leaves(line) { return }
+        for i in l.inside(line) {
+            l.kind(i) is {
+                tree.If(_, _, _) | tree.Match(_, _) | tree.Function(_, _, _) | tree.Loop(_, _) |
+                        tree.Each(_, _, _) | tree.Arm(_, _) | tree.And(_, _) | tree.Or(_, _) |
+                        tree.Try(_) | tree.Return(_) => {
+                    return
+                }
+                _ => ()
+            }
+        }
+        for i in l.inside(line) {
+            if l.kind(i) is tree.Call(of, _)
+                    and l.c.facts[of] is check.IsValue(v, _)
+                    and l.c.values[v].body == e {
+                l.say!(l.bad(i, "suspect.endless", "`{l.c.word(name)}` calls itself without end"))
+                return
+            }
+        }
+    }
+}
+// `for i in 0..xs.len()` asks for the length once, and taking an item out moves those behind it.
+shrunk := (l: &mut look.Look, left: int, over: int, body: int) {
+    tree.Range(first, last, _) := l.kind(over) else => return
+    if l.number(first) != Some(0) { return }
+    Some((list, name, _)) := l.method(last) else => return
+    if name != "len" { return }
+    if not l.is_list(list) { return }
+    index := l.text(left)
+    inside := l.inside(body)
+    // One that leaves after it has found its item is right, and so is one that adds again.
+    if inside.any((i) {
+        l.kind(i.copy()) is tree.Break | tree.Return(_)
+            or changes(l, i.copy(), list, &["push!", "insert!", "extend!"])
+    }) {
+        return
+    }
+    if not inside.any((i) {
+        l.kind(i.copy()) is tree.Index(of, which) and l.same(of, list) and l.text(which) == index
+    }) {
+        return
+    }
+    for i in inside {
+        if changes(l, i, list, &["remove!", "pop!", "truncate!"]) {
+            l.say!(
+                l.bad(i, "suspect.shrink", "the loop goes on to the length that the list had")
+                    .because(l.span(over), "asked for once, here")
+            )
+            return
+        }
+    }
+}
+changes := (l: &look.Look, e: int, list: int, names: &List(str)) -> bool {
+    Some((of, name, _)) := l.method(e) else => False
+    names.has(&name) and l.same(of, list)
+}
+// `scale(height, width)` for `scale := (width, height)`.
+crossed := (l: &mut look.Look, of: int, items: tree.Span) {
+    all := l.list(items)
+    if all.len() < 2 { return }
+    mut names: List(str) = []
+    for i in &all {
+        names.push!({
+            l.kind(i) is tree.Item(-1, value) and l.kind(value) is tree.Name(name) => l.c.word(name)
+            ""
+        })
+    }
+    // A name of one letter says nothing about what it is.
+    if names.count((name) { name.len() > 1 }) < 2 { return }
+    parameters := l.parameters(of)
+    for i in 0..all.len() {
+        for j in i + 1..all.len() {
+            if j >= parameters.len() or names[i].len() < 2 or names[j].len() < 2 { continue }
+            if names[i] == parameters[j].name
+                    and names[j] == parameters[i].name
+                    and names[i] != names[j] {
+                l.say!(
+                    l.bad(
+                        all[i]
+                        "suspect.swapped"
+                        "`{names[i]}` is given for `{parameters[i].name}`, and `{names[j]}` for `{parameters[j].name}`"
+                    )
+                )
+            }
+        }
+    }
+}
+// Arithmetic that is made wider, or a float, when it is too late.
+converted := (l: &mut look.Look, e: int, all: &List(int)) {
+    if all.len() != 1 { return }
+    tree.Operator(operator, a, b) := l.kind(l.inner(all[0])) else => return
+    Some(from) := l.kinds.integer(l.type(all[0])) else => return
+    if l.is_float(e) and operator == sign.Over and l.number(b) == None {
+        l.say!(
+            l.bad(
+                all[0]
+                "suspect.division"
+                "this division is cut to an integer before it becomes a float"
+            ).try(
+                "divide floats"
+                l.span(e)
+                "{l.shown(e)}({l.text(a)}) / {l.shown(e)}({l.text(b)})"
+                guess = True
+            )
+        )
+        return
+    }
+    Some(to) := l.kinds.integer(l.type(e)) else => return
+    if operator is sign.Plus | sign.Times and to.size > from.size and l.number(b) == None {
+        l.say!(
+            l.bad(
+                all[0]
+                "suspect.widen"
+                "this can overflow `{from.name}` before it becomes `{to.name}`"
+            ).try(
+                "widen first"
+                l.span(e)
+                "{to.name}({l.text(a)}) {operator.spelled()} {to.name}({l.text(b)})"
+                guess = True
+            )
+        )
+    }
+}
+// `Map.from(&[("a", 1), ("a", 2)])`.
+keyed := (l: &mut look.Look, e: int, of: int, all: &List(int)) {
+    tree.Field(_, name) := l.kind(of) else => return
+    if all.len() != 1 or l.c.word(name) != "from" { return }
+    is_set := attributes.is_marked(l.c, l.type(e), required.HashSet)
+    if not is_set and not attributes.is_marked(l.c, l.type(e), required.HashMap) { return }
+    given := l.kind(all[0]) is { tree.Borrow(_, inside) => inside, _ => all[0] }
+    tree.Items(items) := l.kind(given) else => return
+    mut seen: maps.Map(str, int) = maps.Map.new()
+    for item in l.list(items) {
+        key := {
+            is_set => item
+            l.kind(item) is tree.Tuple(parts)
+                and parts.len() > 0
+                and l.kind(l.c.link(parts.from)) is tree.Item(_, first) => first
+            continue
+        }
+        if not l.is_literal(key) { continue }
+        text := l.text(key)
+        if seen.get(&text) is Some(before) {
+            l.say!(l.bad(key, "suspect.key", "`{text}` is a key already").because(
+                l.span(before)
+                "first here"
+            ))
+        } else {
+            seen.set!(text, key)
+        }
+    }
+}
+// Functions whose arguments say that they cannot be meant.
+library := (l: &mut look.Look, e: int, of: int, all: &List(int)) {
+    tree.Field(from, name) := l.kind(of) else => return
+    text(l, e, from, l.c.word(name), all)
+    tree.Name(module) := l.kind(from) else => return
+    "{l.c.word(module)}.{l.c.word(name)}" is {
+        "bits.shl" | "bits.shr" and all.len() == 2 => {
+            Some(by) := l.number(all[1]) else => return
+            Some(word) := l.kinds.integer(l.type(all[0])) else => return
+            if by < 0 or by >= word.bits() {
+                l.say!(l.bad(all[1], "suspect.shift", "`{word.name}` has {word.bits()} bits"))
+            }
+        }
+        "paths.join" and all.len() == 2 => {
+            if l.string(all[1]) is Some(text) and text.starts_with("/") {
+                l.say!(l.bad(
+                    all[1]
+                    "suspect.path"
+                    "an absolute path takes the place of `{l.text(all[0])}`"
+                ))
+            }
+        }
+        "numbers.clamp" and all.len() == 3 => {
+            if l.number(all[1]) is Some(low) and l.number(all[2]) is Some(high) and low > high {
+                l.say!(l.bad(e, "suspect.clamp", "the lower bound {low} is above {high}"))
+            }
+        }
+        "numbers.min" | "numbers.max" => {
+            ranges.clamped(l, e, all)
+            if all.len() == 2 and l.same(all[0], all[1]) and l.is_pure(all[0]) {
+                l.say!(l.bad(e, "suspect.same", "both of them are `{l.text(all[0])}`"))
+            }
+        }
+        _ => ()
+    }
+}
+// Every text starts with nothing, ends with it and has it, and `replace(x, x)` changes nothing.
+text := (l: &mut look.Look, e: int, of: int, name: str, all: &List(int)) {
+    if not l.is_str(of) { return }
+    // What is left out stands behind nothing that was written.
+    given := { all.len() < 2 or l.span(all[1]).from <= l.span(all[0]).from => 1, all.len() }
+    if name is "starts_with" | "ends_with" | "has" and given == 1 {
+        // A test may well ask for what is always so.
+        if l.string(all[0]) == Some("") and not l.in_test(e) {
+            l.say!(l.bad(e, "suspect.always", "this is always `True`: every text has `\"\"`"))
+        }
+    } else if name == "replace"
+            and all.len() == 2
+            and l.same(all[0], all[1])
+            and l.is_pure(all[0]) {
+        l.say!(l.bad(e, "suspect.same", "`{l.text(all[0])}` is replaced by itself"))
+    }
+}

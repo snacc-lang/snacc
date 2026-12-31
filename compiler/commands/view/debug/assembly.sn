@@ -1,0 +1,110 @@
+use commands.make
+use commands.view.debug.functions
+use generate.generate
+use machine.target
+use packages.gather
+use std.ansi
+use std.layout
+use std.maps
+use std.numbers
+use std.paths
+use std.process
+use std.strings
+use syntax.source.highlight
+
+// The machine code of functions with the lines that it is from, read by the `objdump` of the
+// system. The addresses of the lines are our own, so any of them does.
+
+pub Function := (function: str, bytes: int, parts: List(Part)) {
+    pub line := (&self, paint: &ansi.Colors, _: int) -> str {
+        mut out := [
+            "{paint.paint(self.function, ansi.Name)}  {paint.paint(layout.bytes(self.bytes), ansi.Amount)}"
+        ]
+        for part in &self.parts {
+            if part.place != "" {
+                source := highlight.line(paint, &ansi.sanitize(part.source))
+                out.push!("  {paint.paint(part.place, ansi.Place)}  {source}")
+            }
+            for one in &part.code {
+                (name, rest) := one.text.cut(" ").or((one.text.copy(), ""))
+                gap := { rest == "" => "", " ".repeat(8 - name.len()) }
+                out.push!(
+                    "    {paint.dim(one.at)}  {paint.paint(name, ansi.Name)}{gap} {rest}".trim_end()
+                )
+            }
+        }
+        out.push!("")
+        out.join("\n")
+    }
+}
+// What one line became, up to where the next begins. `place` is empty for what no line is about.
+pub Part := (place: str, source: str, code: List(Instruction))
+pub Instruction := (at: str, text: str)
+
+pub taken := (
+    sys: &System
+    g: &generate.Generator
+    all: &List(functions.One)
+) -> Result(List(Function), str) {
+    (tool, name) := found(sys)?
+    dir := sys.fs.temp_dir(sys.env.temp()).map_err(gather.said)?
+    path := paths.join(dir.path(), "program")
+    make.put(sys, path, &g.code.image)?
+    starts := g.code.starts()
+    mut out: List(Function) = []
+    for one in all {
+        from := g.code.address(one.label)
+        size := g.code.length(&starts, one.label)
+        mut args := [
+            "-d"
+            "--no-show-raw-insn"
+            "--start-address={from}"
+            "--stop-address={from + size}"
+        ]
+        if g.code.cpu == target.X86 { args.extend!(&["-M", "intel"]) }
+        args.push!(path.copy())
+        got := tool.capture(&args).map_err(gather.said)?
+        got.code != 0 => return Err("{name}: exit code {got.code}: {got.stderr.trim()}")
+        out.push!(Function(one.name.copy(), size, parts(g, &got.stdout, from, size)?))
+    }
+    Ok(out)
+}
+// That of LLVM knows every machine, the other one often only its own.
+found := (sys: &System) -> Result((process.Program, str), str) {
+    for name in ["llvm-objdump", "objdump"] {
+        if sys.process.program(name) is Ok(it) { return Ok((it, name.copy())) }
+    }
+    Err("objdump not found: install llvm or binutils")
+}
+// Lines like `  4020e6:  push   rbp`, and others that are about sections and names.
+parts := (g: &generate.Generator, text: &str, from: int, size: int) -> Result(List(Part), str) {
+    mut lines: maps.Map(int, int) = maps.Map.new()
+    for row in &g.code.rows {
+        at := g.code.base + row.at
+        if at >= from and at < from + size { lines.set!(at, row.line) }
+    }
+    mut out: List(Part) = []
+    mut last := ""
+    for line in text.lines() {
+        Some((head, code)) := line.cut(":") else => continue
+        written := head.trim()
+        read: Option(int) = numbers.parse(written, 16)
+        Some(at) := read else => continue
+        if at < from or at >= from + size { continue }
+        if lines.get(&at) is Some(place) {
+            spot := g.c.tree.source.spot(place)
+            shown := "{g.c.tree.source.path(&spot)}:{spot.line}"
+            if shown != last or out.len() == 0 {
+                source := g.c.tree.source.slice(spot.start, spot.end).trim()
+                out.push!(Part(shown, source, []))
+                last = shown
+            }
+        } else if out.len() == 0 {
+            out.push!(Part("", "", []))
+        }
+        // One space between the name and what it takes, and no comment of the tool.
+        words := code.replace("\t", " ").words()
+        out[out.len() - 1].code.push!(Instruction(written, words.join(" ")))
+    }
+    Ok(out)
+}

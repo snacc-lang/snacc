@@ -1,0 +1,136 @@
+pub(check)
+
+use check.bodies.borrowing
+use check.bodies.places
+use check.check
+use check.explain.why
+use check.types
+use check.typing.fits
+use syntax.tree
+
+// Where a `&` is wanted, what is copied freely is lent without one: `x` stands for `&x` there. It
+// is the other side of reading a reference where a value is wanted, and for such a value nobody can
+// tell the two apart. From here on the tree has the `&`, so nothing behind the checker knows of
+// this.
+
+// Before anything is known of it: a name or a part of one, and what is surely no reference.
+pub before := (c: &mut check.Checker, e: int, want: int) -> bool {
+    // What moves is no number and no string, and the refusal says so of the value as it stands
+    // there.
+    types.Reference(_, to) := c.types.see(want) else => False
+    c.types.moves!(to) and not c.types.unclear!(to) => False
+    // Where a type parameter is still open, what stands here says it: `behind` lends what is made
+    // here, when its type is known.
+    c.types.unclear!(to) and not places.is_place(c, e) => False
+    lends := {
+        places.is_place(c, e) => { p := places.place(c, e), fits.is_free(c, p.type) }
+        makes(c, e)
+    }
+    if lends { _ = borrow(c, e) }
+    lends
+}
+// Whether a value is made here. Where only one of several ways makes one, that one would be gone
+// behind its line, so the picked value is lent as a whole.
+makes := (c: &check.Checker, e: int) -> bool {
+    c.kind(e) is {
+        tree.Number(_) | tree.Huge(_) | tree.Float(_) | tree.Character(_) | tree.Str(_) |
+            tree.Neg(_) | tree.Not(_) | tree.And(_, _) | tree.Or(_, _) | tree.Fits(_, _) => True
+        tree.Parens(_) | tree.Operator(_, _, _) | tree.Tuple(_) | tree.Items(_) | tree.Early(_) =>
+            True
+        tree.Block(lines) => {
+            for i in lines.from..lines.to {
+                gives := c.kind(c.link(i)) is {
+                    tree.Arm(_, value) => value
+                    _ and i == lines.to - 1 => c.link(i)
+                    _ => continue
+                }
+                if makes(c, gives) { return True }
+            }
+            False
+        }
+        tree.Match(_, arms) => {
+            for i in arms.from..arms.to {
+                if c.kind(c.link(i)) is tree.MatchArm(_, _, value) and makes(c, value) {
+                    return True
+                }
+            }
+            False
+        }
+        _ => False
+    }
+}
+// Whether the checker put the `&` there: then what it lends was made a node after it.
+pub put := (c: &check.Checker, e: int) -> bool { c.kind(e) is tree.Borrow(_, of) and of > e }
+// What a call gave, or a part of that, or a variant without fields.
+pub behind := (c: &mut check.Checker, e: int, got: check.Got, is_said: bool) -> Option(check.Got) {
+    // Where the type is said, a value that does not fit is refused as the one it is.
+    not (
+        (not is_said and makes(c, e))
+            or c.kind(e) is tree.Call(_, _) | tree.Try(_) | tree.Name(_) | tree.Capital(_) |
+                tree.Field(_, _) | tree.Index(_, _) | tree.Picked(_, _)
+    )
+        or c.types.is_never(got.type)
+        or not fits.is_free(c, got.type) => None
+    _ = places.agreed(c, e, got, -1)
+    _ = put_behind(c, e)
+    Some(check.Got(
+        c.types.make!(types.Reference(False, got.type))
+        borrowing.lent_out(
+            c
+            check.Place(got.type, -1, tree.Span(0, 0), False, check.Directly, got.borrowed)
+            False
+            e
+        )
+    ))
+}
+// The right side of an operator whose function reads it through a reference. It was looked at
+// already, whatever it is, and `want` is that reference.
+pub side := (c: &mut check.Checker, e: int, want: int) {
+    of := put_behind(c, e)
+    // One that is a reference is lent on, not read.
+    if not places.is_place(c, of) and c.types.is_reference(c.typed_at(of)) {
+        c.set_wanted!(of, c.typed_at(of))
+    }
+    c.set_typed!(e, want)
+    c.set_wanted!(e, want)
+}
+// The same as `borrow` where the value was checked already.
+put_behind := (c: &mut check.Checker, e: int) -> int {
+    of := borrow(c, e)
+    c.set_fact!(of, c.fact(e))
+    c.set_typed!(of, c.typed_at(e))
+    c.set_wanted!(of, c.wanted_at(e))
+    c.set_fact!(e, check.Unsaid)
+    of
+}
+// Puts a `&` in front, and gives what stands behind it now.
+borrow := (c: &mut check.Checker, e: int) -> int {
+    of := c.node!(c.kind(e), e)
+    c.tree.set_kind!(e, tree.Borrow(False, of))
+    of
+}
+// A `drop!` of what `holder` has could look at something that goes before it.
+pub sooner := (c: &check.Checker, one: check.Borrowed, holder: int, e: int) -> Never {
+    (lent, keeps) := (why.word(c, one.root), why.word(c, holder))
+    c.refuse(
+        c.bad(
+            e
+            "borrow.value.outlives"
+            "{lent} is dropped before {keeps}, whose `drop!` may use it: declare {lent} first"
+        )
+            .since(why.cause(c, c.locals[holder].at, "{keeps} declared here"))
+            .since(why.cause(c, c.locals[one.root].at, "{lent} declared after it"))
+    )
+}
+// A part of what a call gave stays where it is when it is only looked at.
+pub part := (c: &mut check.Checker, e: int, p: &check.Place) -> Option(check.Got) {
+    // The field of a value that was made here can move out of it.
+    moves_out := p.through == check.Directly and c.kind(e) is tree.Field(_, _)
+    c.looks != e or p.root >= 0 or moves_out or not c.types.moves!(p.type) => None
+    _ = put_behind(c, e)
+    given := {
+        p.through == check.Directly => places.lent_value(c, check.Got(p.type, p.given), e)
+        p.given
+    }
+    Some(check.Got(c.types.make!(types.Reference(False, p.type)), given))
+}

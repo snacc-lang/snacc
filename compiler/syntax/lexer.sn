@@ -1,0 +1,425 @@
+use std.lists
+use std.strings
+use syntax.lexer.bodies
+use syntax.lexer.foreign
+use syntax.lexer.numbers
+use syntax.names
+use syntax.refusal
+use syntax.sign
+use syntax.source
+use syntax.tree
+
+pub Token := (kind: sign.Sign, value: int, span: tree.Span)
+
+pub(syntax.lexer) digit := (c: u8) -> bool { c >= '0' and c <= '9' }
+pub capital := (c: u8) -> bool { c >= 'A' and c <= 'Z' }
+// What a token that starts with a byte can be.
+pub Class := Space | Newline | Digit | Capital | Little | Under | Quote | Tick | Slash | Mark {
+    pub of := (c: u8) -> Class {
+        digit(c) => Digit
+        capital(c) => Capital
+        c >= 'a' and c <= 'z' => Little
+        c is {
+            ' ' | '\t' | '\x0D' => Space
+            '\n' => Newline
+            '_' => Under
+            '"' => Quote
+            '\'' => Tick
+            '/' => Slash
+            _ => Mark
+        }
+    }
+    pub starts_word := (&self) -> bool { self is Capital | Little | Under }
+    pub(syntax.lexer) in_word := (&self) -> bool { self is Digit | Capital | Little | Under }
+}
+
+pub hex := (c: u8) -> int {
+    digit(c) => c - '0'
+    c >= 'a' and c <= 'f' => c - 'a' + 10
+    c >= 'A' and c <= 'F' => c - 'A' + 10
+    16
+}
+
+// The class of each byte.
+classes := {
+    mut out: List(Class) = []
+    for c in 0..256 { out.push!(Class.of(u8(c))) }
+    out
+}
+// The first symbol that starts with each byte.
+symbols := sign.starts()
+
+// The words and signs of a piece of a program that was read before, each with what it is. A new
+// line separates like a comma.
+pub words := (text: &str) -> List((kind: sign.Sign, word: str)) {
+    mut read := Lexer.new(source.empty())
+    read.source.add!("piece", text.copy(), source.Program, "")
+    _ = read.file!(0)
+    mut out: List((kind: sign.Sign, word: str)) = []
+    for one in &read.tokens {
+        kind := { one.kind == sign.Line => sign.Comma, one.kind.copy() }
+        word := kind is {
+            sign.Small | sign.Big => read.names.str(one.value)
+            sign.StrPart => read.strings[one.value].copy()
+            _ => one.value.str()
+        }
+        out.push!((kind = kind, word = word))
+    }
+    out
+}
+
+// How deep a program goes into itself. Who reads it calls itself for each level, and so does all
+// that comes after and looks at the tree, some of it again for every level above. Far more than
+// anybody writes, and little enough for the stack and for that.
+pub levels := 256
+pub too_deep := "more than {levels} levels inside each other"
+
+// The reserved words are named before any other, so their numbers are their places. `input` is the
+// text of the file at `base`. `lazy` skips function bodies.
+pub Lexer := (
+    source: source.Source
+    input: str
+    base: int
+    names: names.Names
+    strings: List(str)
+    tokens: List(Token)
+    at: int
+    end: int
+    brace: int = -1
+    lazy: bool = False
+    // The strings that the reader is inside of.
+    deep: int = 0
+) {
+    pub new := (given: source.Source) -> Lexer {
+        mut all := names.Names.new()
+        for w in sign.reserved { _ = all.id!(w.text) }
+        Lexer.over(given, all, [])
+    }
+    // One that goes on with these names and strings.
+    pub over := (given: source.Source, all: names.Names, strings: List(str)) -> Lexer {
+        Lexer(given, "", 0, all, strings, [], 0, 0)
+    }
+
+    // `from` is where the mistake starts. It goes up to where the reader is.
+    pub(syntax.lexer) bad := (&self, from: int, code: str, what: str) -> refusal.Refusal {
+        refusal.Refusal(
+            code
+            refusal.Cause(tree.Span(from, { self.at > from => self.at, from + 1 }), what, [])
+            []
+        )
+    }
+    pub(syntax.lexer) refuse := (&self, r: refusal.Refusal) -> Never { self.source.refuse(r) }
+    pub(syntax.lexer) see := (&self, ahead: int) -> u8 {
+        self.at + ahead < self.end => self.input[self.at + ahead - self.base]
+        0
+    }
+    pub(syntax.lexer) class := (&self) -> Class {
+        self.at < self.end => classes[self.input[self.at - self.base]]
+        Newline
+    }
+    // The token ends where the reader is.
+    pub(syntax.lexer) add! := (&mut self, kind: sign.Sign, value: int, from: int) {
+        if self.tokens.len() > 0
+                and self.tokens[self.tokens.len() - 1].kind == sign.Line
+                and kind.continues()
+                and not self.begins(kind) {
+            _ = self.tokens.pop!()
+        }
+        self.tokens.push!(Token(kind, value, tree.Span(from, self.at)))
+    }
+
+    // `.Variant` begins an item, and `.method` goes on. `and := ` and `+ := ` on a line of their
+    // own define something of that name.
+    begins := (&self, kind: sign.Sign) -> bool {
+        kind == sign.Dot => self.see(0) >= 'A' and self.see(0) <= 'Z'
+        not (kind.is_operator() or kind is sign.And | sign.Or | sign.Is | sign.In) => False
+        mut ahead := 0
+        while self.see(ahead) == ' ' { ahead += 1 }
+        self.see(ahead) == ':'
+    }
+
+    // Whether nothing but a `)` follows. A `..` there stands for all other parts, and is no range.
+    closes := (&self) -> bool {
+        mut ahead := 0
+        while self.see(ahead) == ' ' or self.see(ahead) == '\n' { ahead += 1 }
+        self.see(ahead) == ')'
+    }
+
+    // Reads one file up to its end and gives where its tokens start.
+    pub file! := (&mut self, number: int) -> int {
+        first := self.tokens.len()
+        if not self.source.files[number].lazy {
+            self.source.files[number].lines = source.lines(&self.source.files[number].text)
+        }
+        self.enter!(number, self.source.files[number].from, self.source.files[number].to())
+        self.lazy = self.source.files[number].lazy
+        // A refusal quotes the source, and whoever reads that has to be able to.
+        if self.source.files[number].origin == source.Program and not self.input.is_utf8() {
+            self.unreadable(number)
+        }
+        while self.at < self.end { self.token!(first) }
+        self.finish!()
+        first
+    }
+    // Reads a block that was skipped.
+    pub block! := (&mut self, span: tree.Span) {
+        self.enter!(self.source.file_at(span.from), span.from, span.to)
+        while self.at < self.end { self.token!(0) }
+        self.finish!()
+    }
+    // The token behind each `use`, from there on.
+    pub uses := (&self, from: int) -> List(int) {
+        mut out: List(int) = []
+        for i in from..self.tokens.len() { if self.tokens[i].kind == sign.Use { out.push!(i + 1) } }
+        out
+    }
+    enter! := (&mut self, number: int, from: int, to: int) {
+        self.source.fill!(number)
+        self.input = self.source.files[number].text
+        self.base = self.source.files[number].from
+        self.at = from
+        self.end = to
+    }
+    // So many that the parser can look ahead.
+    finish! := (&mut self) { for _ in 0..5 { self.add!(sign.End, 0, self.end) } }
+
+    token! := (&mut self, first: int) {
+        self.class() is {
+            Newline => {
+                if self.tokens.len() > first
+                        and not self.tokens[self.tokens.len() - 1].kind.goes_on() {
+                    self.add!(sign.Line, 0, self.at)
+                }
+                self.at += 1
+            }
+            Space => {
+                mut i := self.at + 1 - self.base
+                while i < self.input.len() and self.input[i] == ' ' { i += 1 }
+                self.at = self.base + i
+            }
+            Slash and self.see(1) == '/' => {
+                mut i := self.at - self.base
+                size := self.input.len()
+                while i < size and self.input[i] != '\n' { i += 1 }
+                self.at = self.base + i
+            }
+            Digit => numbers.read(self)
+            Capital | Little | Under => self.word!()
+            Tick => self.character!()
+            Quote => self.quote!()
+            Slash | Mark => self.symbol!(self.see(0))
+        }
+    }
+
+    word! := (&mut self) {
+        from := self.at
+        begin := from - self.base
+        size := self.input.len()
+        mut to := begin
+        while to < size and self.input[to] == '_' { to += 1 }
+        is_big := to < size and capital(self.input[to])
+        mut hash := names.started(to - begin)
+        mut wrong := False
+        while to < size {
+            c := self.input[to]
+            class := classes[c]
+            if not class.in_word() { break }
+            if class is { Capital => not is_big, Under => is_big, _ => False } { wrong = True }
+            hash = names.mixed(hash, c)
+            to += 1
+        }
+        if to < size
+                and self.input[to] == '!'
+                and not (to + 1 < size and self.input[to + 1] == '=') {
+            hash = names.mixed(hash, '!')
+            to += 1
+            if is_big { wrong = True }
+        }
+        self.at = self.base + to
+        if wrong {
+            wrong_name := self.input.slice(begin, to)
+            r := self.bad(from, "name.definition.case", "names are `CamelCase` or `snake_case`")
+            // Capitals with small letters mean a type.
+            write := {
+                is_big and wrong_name.bytes().any((c) { 'a' <= c and c <= 'z' }) =>
+                    names.camel(&wrong_name)
+                names.snake(&wrong_name)
+            }
+            self.refuse(r.try(
+                "did you mean `{write}`?"
+                tree.Span(from, from + to - begin)
+                write
+                guess = True
+            ))
+        }
+        name := self.names.found!(&self.input, begin, to, hash)
+        self.add!(
+            {
+                name < sign.reserved.len() => sign.reserved[name].sign
+                is_big => sign.Big
+                sign.Small
+            }
+            name
+            from
+        )
+    }
+
+    character! := (&mut self) {
+        from := self.at
+        self.at += 1
+        c := self.see(0)
+        if self.at >= self.end or c == '\n' or c == '\'' { self.no_byte!(from) }
+        value := { c == '\\' => self.escape!(), { self.at += 1, c } }
+        if self.see(0) != '\'' { self.no_byte!(from) }
+        self.at += 1
+        self.add!(sign.Character, value, from)
+    }
+
+    // All that stands up to the other quote is what is wrong.
+    no_byte! := (&mut self, from: int) -> Never {
+        while self.at < self.end and self.see(0) != '\n' and self.see(0) != '\'' { self.at += 1 }
+        size := self.at - from - 1
+        if self.see(0) == '\'' { self.at += 1 }
+        self.refuse(self.bad(
+            from
+            "lexer.character.size"
+            "character literal must be one byte{ size > 1 => ", found {size}: use a string", "" }"
+        ))
+    }
+
+    escape! := (&mut self) -> u8 {
+        c := self.see(1)
+        if c == 'x' {
+            high := hex(self.see(2))
+            low := hex(self.see(3))
+            if high > 15 or low > 15 {
+                self.refuse(self.bad(self.at, "lexer.escape.digits", "`\\x` needs two hex digits"))
+            }
+            self.at += 4
+            return u8(high * 16 + low)
+        }
+        value: u8 = c is {
+            'n' => 10
+            'r' => 13
+            't' => 9
+            '"' | '\'' | '\\' | '\{' | '\}' => c
+            _ => {
+                r := self.bad(
+                    self.at
+                    "lexer.escape.unknown"
+                    "unknown escape; valid: \\n \\t \\r \\\" \\' \\\\ \\\{ \\\} \\xNN"
+                )
+                zero := tree.Span(self.at, self.at + 2)
+                self.refuse({ c == '0' => r.try("a zero byte", zero, "\\x00"), r })
+            }
+        }
+        self.at += 2
+        value
+    }
+
+    // A string becomes a quote, pieces with the blocks between them, and an unquote.
+    quote! := (&mut self) {
+        from := self.at
+        self.at += 1
+        self.add!(sign.Str, 0, from)
+        mut run: List(u8) = []
+        while {
+            c := self.see(0)
+            if self.at >= self.end or c == '\n' {
+                if self.brace >= 0 { foreign.brace(self, self.brace) }
+                // Where somebody types, a string that is not closed yet ends with its line.
+                if self.source.asks is Some(_) {
+                    self.piece!(&run)
+                    self.add!(sign.Unquote, 0, self.at)
+                    return
+                }
+                self.refuse(self.bad(from, "lexer.string.unclosed", "unterminated string"))
+            }
+            c == '"' => break
+            if c == '\\' { run.push!(self.escape!()), continue }
+            if c == '}' { foreign.brace(self, self.at) }
+            if c == '{' {
+                self.piece!(&run)
+                run = []
+                self.inside!(from)
+                continue
+            }
+            run.push!(c)
+            self.at += 1
+        }
+        self.piece!(&run)
+        self.at += 1
+        self.add!(sign.Unquote, 0, self.at - 1)
+    }
+
+    piece! := (&mut self, run: &List(u8)) {
+        self.strings.push!(str.from(run))
+        self.add!(sign.StrPart, self.strings.len() - 1, self.at)
+    }
+
+    // From here to the last quote with a backslash before the brace that closes.
+    quoted := (&self) -> tree.Span {
+        mut ahead := 0
+        mut to := self.at
+        while not self.see(ahead) is 0 | '\n' | '}' {
+            if self.see(ahead) == '\\' and self.see(ahead + 1) == '"' { to = self.at + ahead + 2 }
+            ahead += 1
+        }
+        tree.Span(self.at, to)
+    }
+    // The block between two pieces of a string.
+    inside! := (&mut self, from: int) {
+        open := self.at
+        before := replace(&mut self.brace, open)
+        first := self.tokens.len()
+        self.deep += 1
+        if self.deep > levels { self.refuse(self.bad(open, "grammar.depth.limit", too_deep)) }
+        mut depth := 0
+        while {
+            // No value has one, so the brace was meant as a character.
+            // Right behind the brace it is JSON, and further in the quotes of a string.
+            if self.see(0) == '\\' and self.see(1) == '"' and self.tokens.len() > first + 1 {
+                self.refuse(
+                    self.bad(
+                        self.at
+                        "lexer.string.quote"
+                        "do not escape quotes inside `\{ \}`"
+                    ).try(
+                        "leave the \\ out"
+                        self.quoted()
+                        self.source.slice(self.at, self.quoted().to).replace("\\\"", "\"")
+                    )
+                )
+            }
+            if self.see(0) == '\\' { foreign.brace(self, open) }
+            if self.at >= self.end or self.see(0) == '\n' {
+                if self.source.asks is Some(_) {
+                    for _ in 0..depth { self.add!(sign.CloseBlock, 0, self.at) }
+                    self.deep -= 1
+                    self.brace = before
+                    return
+                }
+                self.refuse(self.bad(from, "lexer.string.unclosed", "unterminated string"))
+            }
+            count := self.tokens.len()
+            self.token!(count)
+            if self.tokens.len() == count { continue }
+            kind := self.tokens[self.tokens.len() - 1].kind
+            if kind == sign.OpenBlock { depth += 1 }
+            if kind == sign.CloseBlock { depth -= 1 }
+            depth == 0 => break
+        }
+        self.deep -= 1
+        self.brace = before
+    }
+
+    symbol! := (&mut self, c: u8) {
+        from := self.at
+        Some(number) := sign.symbol(symbols[c], c, self.see(1), self.see(2)) else =>
+            self.refuse(self.foreign(c, self.bad(from, "lexer.symbol.unknown", "unknown symbol")))
+        found := &sign.symbols[number]
+        self.at = from + found.text.len()
+        self.add!({ found.sign == sign.UpTo and self.closes() => sign.Others, found.sign }, 0, from)
+        if self.lazy and found.sign == sign.OpenBlock { bodies.skip(self, from) }
+    }
+}

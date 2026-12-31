@@ -1,0 +1,431 @@
+pub(generate)
+
+use check.check
+use check.definitions.extensions
+use check.required
+use check.types
+use check.typing.fits
+use events
+use generate.bodies.calls
+use generate.bodies.exits
+use generate.bodies.lines
+use generate.bodies.passing
+use generate.bodies.patterns
+use generate.bodies.values
+use generate.debug.sites
+use generate.generate
+use generate.inline.counts
+use generate.inline.fuse
+use generate.inline.lent
+use generate.inline.told
+use generate.inline.weight
+use generate.memory.frame
+use generate.memory.owners
+use generate.program.needs
+use std.numbers
+use syntax.tree
+
+// Inlining. One that is written out as a whole has to be about as short as the call itself, which
+// takes a move for every word that goes there and back. The setting `inline` says how short without
+// those moves, and this is the most that they add.
+moves := 9
+longest := (g: &generate.Generator) -> int { g.build.inline + moves }
+// A word that goes there or back is put down and taken up again. This is the most that they add at
+// a call, however many there are.
+each := 2
+carried := 32
+// One that is only called at a single place costs nothing there but what is written once anyway.
+alone := 60
+limit := (g: &generate.Generator) -> int { numbers.max(alone, longest(g)) }
+// What one call writes out may bring so many times the longest function along, all that is inside
+// of it together. Each function that calls the next one several times multiplies what is written,
+// however short they are.
+brings := 4
+looped := 24
+// What a loop does for each item is worth more room, but not what that calls in turn.
+often := 30
+
+// Writes out here what this call goes to, if that is worth it. It is for the one that it is given,
+// and there is no other way to call one that was lent.
+pub written_out := (g: &mut generate.Generator, e: int) -> bool {
+    fuse.takes(g, e) => True
+    callee := calls.target(g, e)
+    fed := fuse.plan(g, e, callee)
+    mut lends := lent.given(g, e, callee)
+    if fed is Some(_) { fuse.lend_all(g, e, &mut lends) }
+    called := callee.function > 0 and lent.is_called(g, e)
+    if lends.len() == 0 and not called and fed is None {
+        if not short(g, e, callee) { return False }
+    } else if g.record.on() {
+        g.record.see!(e, g.writing, events.WrittenOut(callee.function, False))
+    }
+    all := passing.arguments(g, e, &lends, fed)
+    write(g, e, callee, &all)
+    True
+}
+short := (g: &mut generate.Generator, e: int, callee: generate.Callee) -> bool {
+    // Only a name that is written stands at a place of its own: an operator does not say which
+    // function it calls.
+    mut fits := allowed(g, callee)
+    // In a loop a function that calls nothing saves a call on every round.
+    if g.loops.len() > 0 and callee.function > 0 and weight.is_leaf(g, callee.function) {
+        fits = numbers.max(looped, fits)
+    }
+    most := {
+        g.way.again => numbers.max(often, allowed(g, callee))
+        fits + written(g, e)
+    }
+    mut why := { g.build.inline == 0 => Some(events.Asked), against(g, callee, most) }
+    if why is Some(events.Long(_, _)) and counts.is_alone(g, callee.function) {
+        why = against(g, callee, limit(g))
+    }
+    if why is Some(events.Around) and is_repeated(g, callee) { why = None }
+    if g.record.on() and (callee.function > 0 or open(g, e)) {
+        g.record.see!(e, g.writing, why is {
+            None =>
+                events.WrittenOut(callee.function, told.of(g, callee.function) == Some(told.Always))
+            Some(reason) => events.Called(callee.function, reason)
+        })
+    }
+    why == None
+}
+// A number that is written as an argument is no move, and what the function does with it is worked
+// out now.
+written := (g: &generate.Generator, e: int) -> int {
+    mut out := 0
+    if g.kind(e) is tree.Call(_, items) {
+        for i in items.from..items.to {
+            if g.kind(g.link(i)) is tree.Item(_, value) and is_number(g, value) { out += saved }
+        }
+    }
+    out
+}
+saved := 3
+// A number, or the name of a parameter that got one and never changes.
+pub is_number := (g: &generate.Generator, value: int) -> bool {
+    g.kind(value) is {
+        tree.Number(_) => True
+        // What is made of numbers is one too.
+        tree.Neg(of) | tree.Parens(of) => is_number(g, of)
+        tree.Operator(_, a, b) => is_number(g, a) and is_number(g, b)
+        tree.Name(_) and g.c.fact(value) is check.IsLocal(id) => not g.c.local(id).changes
+            and g.spots.at(id) is generate.Slot(slot)
+            and g.numbers.has(&slot)
+        _ => False
+    }
+}
+allowed := (g: &mut generate.Generator, callee: generate.Callee) -> int {
+    callee.function == 0 or g.requests.alone => g.build.inline
+    mut words := g.size!(result(g, callee))
+    parameters := passing.parameters_of(g, callee.function)
+    for i in parameters.from..parameters.to {
+        size := g.size!(
+            g.c.types.replace!(g.c.local(g.c.types.links[i]).type, callee.names, callee.arguments)
+        )
+        if size > 1 { words += size }
+    }
+    g.build.inline + numbers.min({ words > 1 => each * words, 0 }, carried)
+}
+// Whether only the running program knows which function this call goes to.
+open := (g: &mut generate.Generator, e: int) -> bool {
+    tree.Call(of, _) := g.kind(e) else => False
+    g.c.fact(e) is {
+        check.IsCall(_) => not (g.c.fact(of) is check.IsNative(_))
+        check.IsDot(_, _, _) and g.kind(of) is tree.Field(base, _) =>
+            g.see(values.bare(g, base)) is types.Any(_, _)
+        _ => False
+    }
+}
+inlinable := (g: &mut generate.Generator, callee: generate.Callee) -> bool {
+    against(g, callee, longest(g)) == None
+}
+// What speaks against writing it out, if anything does.
+against := (
+    g: &mut generate.Generator
+    callee: generate.Callee
+    most: int
+) -> Option(events.Reason) {
+    generate.Callee(function, _, _) := callee
+    // A worker cannot write out what was not looked at yet.
+    function == 0 or g.requests.alone => Some(events.Unknown)
+    if told.of(g, function) == Some(told.Always) and not told.is_chosen(g, function) {
+        if not is_around(g, function) { return None }
+        told.ends(g, function, g.trail.around.node)
+        return Some(events.Around)
+    }
+    unfit(g, callee) is Some(why) => Some(why)
+    heft := weight.of(g, function, limit(g))
+    heft >= weight.never => Some(events.Branched)
+    heft >= weight.enough => Some(events.Longer(limit(g)))
+    heft > most and not is_push(g, function) => Some(events.Long(heft, most))
+    g.inside.len() > 0 and g.grown + heft > brings * limit(g) => Some(events.Deep)
+    None
+}
+// A short function that calls itself is written out in itself once. Then it makes about a third of
+// its calls when each makes two, and not half as deep.
+is_repeated := (g: &mut generate.Generator, callee: generate.Callee) -> bool {
+    generate.Callee(function, _, _) := callee
+    function == g.writing
+        and g.inside.len() == 0
+        and told.of(g, function) != Some(told.Always)
+        and not lent.leaves(g, function)
+        and weight.of(g, function, limit(g)) <= longest(g)
+        and unfit(g, callee, round = True) == None
+}
+is_around := (g: &generate.Generator, function: int) -> bool {
+    function == g.writing or g.inside.has(&function)
+}
+// What makes it impossible, however short it is, unless `@Inline(Always)` asks for it.
+pub unfit := (
+    g: &mut generate.Generator
+    callee: generate.Callee
+    round: bool = False
+) -> Option(events.Reason) {
+    generate.Callee(function, words, arguments) := callee
+    is_around(g, function) and not round => Some(events.Around)
+    told.of(g, function) == Some(told.Never) => Some(events.Told)
+    told.is_chosen(g, function) => Some(events.Levelled)
+    parameters := passing.parameters_of(g, function)
+    for i in parameters.from..parameters.to {
+        if owners.owns(
+            g
+            g.c.types.replace!(g.c.local(g.c.types.links[i]).type, words, arguments)
+        ) {
+            return Some(events.Owner)
+        }
+    }
+    // What the last line gives has to be what the function gives, since nothing stands between them
+    // here.
+    body := g.kind(function) is { tree.Function(_, _, b) => b, _ => 0 }
+    g.c.types.replace!(g.c.typed_at(body), words, arguments) == result(g, callee) => None
+    Some(events.Turned)
+}
+// One more item for a list mostly finds room, and then it is a few instructions of which a call
+// would be the most.
+pub is_push := (g: &generate.Generator, function: int) -> bool {
+    g.kind(needs.node(g, required.ListPushed)) is tree.Named(_, _, _, value) and value == function
+}
+// What it gives, by its own type parameters: those of the function around the call can have the
+// same names.
+result := (g: &mut generate.Generator, callee: generate.Callee) -> int {
+    whole := g.c.types.replace!(g.c.typed_at(callee.function), callee.names, callee.arguments)
+    g.see(whole) is { types.Arrow(_, gives) => g.c.types.plain(gives), _ => whole }
+}
+Before := (
+    names: tree.Span
+    arguments: tree.Span
+    around: sites.Around
+    given: int
+    way: exits.Way
+    grown: int
+)
+// Inside the function, its own type parameters hold.
+enter := (g: &mut generate.Generator, e: int, callee: generate.Callee) -> Before {
+    before := Before(
+        g.names
+        g.arguments
+        sites.within(g, e, callee.function)
+        g.given
+        g.way
+        g.grown
+    )
+    g.names = callee.names
+    g.arguments = callee.arguments
+    heft := weight.of(g, callee.function, limit(g))
+    g.grown = { g.inside.len() == 0 or heft >= weight.enough => 0, g.grown + heft }
+    g.inside.push!(callee.function)
+    g.inlined.push!((e, callee.arguments))
+    before
+}
+back := (g: &mut generate.Generator, before: Before) {
+    _ = g.inside.pop!()
+    _ = g.inlined.pop!()
+    g.names = before.names
+    g.arguments = before.arguments
+    g.trail.around = before.around
+    g.given = before.given
+    g.way = before.way
+    if g.grown < before.grown { g.grown = before.grown }
+}
+// The body drops what it is given, like a function. What was worked out for the call besides that
+// stays until the line around it is done. Gives where that begins which the body owns.
+hand_over := (
+    g: &mut generate.Generator
+    callee: generate.Callee
+    places: &List(passing.Place)
+) -> int {
+    mark := g.owned.len()
+    parameters := passing.parameters_of(g, callee.function)
+    for i in 0..parameters.len() {
+        passing.Stands(slot) := places[i] else => continue
+        type := g.c.types.replace!(
+            g.c.local(g.c.types.at(parameters, i)).type
+            callee.names
+            callee.arguments
+        )
+        if owners.owns(g, type) { owners.disown(g, slot), owners.own(g, slot, type, True) }
+    }
+    mark
+}
+// Writes the body out, with where each of its values stands.
+pub write := (
+    g: &mut generate.Generator
+    e: int
+    callee: generate.Callee
+    places: &List(passing.Place)
+    again: bool = False
+) {
+    owner := lent.around(g, callee.function)
+    lends := g.lent.len()
+    // What is written here sees neither the loops that are fed around it nor their pushes.
+    fused := replace(&mut g.fusing, fuse.State())
+    // Before the names of this one are there.
+    fuse.feed(g, callee.function, places)
+    outer := { is_around(g, callee.function) => Some(g.spots.said()), None }
+    passing.bind(g, callee.function, places)
+    mark := hand_over(g, callee, places)
+    before := enter(g, e, callee)
+    // What has no name belongs to the function that it is written in.
+    if owner is Some(around) and g.trail.around.function == 0 {
+        g.trail.around = sites.Around(0, around.function, g.trail.around.outer, around.fixed)
+    }
+    seen := g.code.seen
+    parameters := passing.parameters_of(g, callee.function)
+    for i in 0..parameters.len() {
+        if places[i] is passing.Stands(_) { g.declare!(g.c.types.at(parameters, i), True) }
+    }
+    end := g.label!()
+    start := g.depth
+    g.given = result(g, callee)
+    g.way = exits.Way(exits.At(end, start), mark, g.pushed.len(), again)
+    if g.kind(callee.function) is tree.Function(_, _, body) { lines.block(g, body, mark) }
+    if g.way.taken { exits.put(g, end) }
+    patterns.settle(g, start, g.given)
+    g.code.seen = seen
+    back(g, before)
+    g.lent.truncate!(lends)
+    g.fusing = fused
+    if outer is Some(said) { g.spots.resume!(&said) }
+}
+// A function of a value at `at` that a loop asks again and again, when it is short enough.
+pub again := (g: &mut generate.Generator, at: generate.At, name: int) -> bool {
+    Some(m) := extensions.member(&mut g.c, at.type, name) else => return False
+    g.build.inline == 0
+        or m.node == 0
+        or m.how == tree.Takes
+        or g.see(at.type) is types.Any(_, _) => False
+    callee := calls.find_member(g, at.type, m, tree.Span(0, 0))
+    why := against(g, callee, alone)
+    if g.record.on() {
+        g.record.see!(g.trail.around.node, g.writing, why is {
+            None => events.WrittenOut(callee.function, False)
+            Some(reason) => events.Called(callee.function, reason)
+        })
+    }
+    why != None => False
+    write(
+        g
+        g.trail.around.node
+        callee
+        &[passing.Stands(passing.receiver(g, at, False))]
+        again = True
+    )
+    True
+}
+pub fits_here := (g: &mut generate.Generator, callee: generate.Callee) -> bool {
+    g.build.inline > 0 and against(g, callee, allowed(g, callee)) == None
+}
+
+// Whether a call only says where something stands, like `kind(e)` for `self.nodes[e].kind`. Then it
+// can be looked at there, without a copy.
+looks := (g: &mut generate.Generator, e: int) -> bool {
+    frame.is_spot(g, e) => {
+        (have, want) := (g.real!(g.c.typed_at(e)), g.real!(g.c.wanted_at(e)))
+        not fits.turns(&g.c, g.c.types.bare(have), want)
+    }
+    callee := calls.target(g, e)
+    // What is looked at where it stands would not be counted.
+    g.covered.on()
+        or not inlinable(g, callee)
+        or unfit(g, callee) is Some(_)
+        or lent.is_passed(g, e) => False
+    line := only(g, callee.function)
+    // Whoever looks there has no way out of the function.
+    line < 0 or lent.leaves(g, callee.function) => False
+    before := enter(g, e, callee)
+    out := looks(g, line)
+    back(g, before)
+    out
+}
+only := (g: &generate.Generator, function: int) -> int {
+    g.kind(function) is tree.Function(_, _, body)
+        and g.kind(body) is tree.Block(all)
+        and all.len() == 1 => g.link(all.from)
+    -1
+}
+seen := (g: &mut generate.Generator, e: int) -> generate.At {
+    frame.is_spot(g, e) => {
+        at := frame.find_spot(g, e)
+        values.down(g, at, g.real!(g.c.wanted_at(e)))
+    }
+    callee := calls.target(g, e)
+    all := passing.arguments(g, e, &[])
+    passing.bind(g, callee.function, &all)
+    before := enter(g, e, callee)
+    out := seen(g, only(g, callee.function))
+    back(g, before)
+    out
+}
+// Where the value of this call stands. Only for one that is looked at before anything can change.
+pub place := (g: &mut generate.Generator, e: int) -> Option(generate.At) {
+    is_call := g.kind(e) is tree.Call(_, _)
+    not is_call
+        or g.is_reference(g.real!(g.c.wanted_at(e)))
+        or g.real!(g.c.typed_at(e)) != g.real!(g.c.wanted_at(e))
+        or not looks(g, e) => None
+    Some(seen(g, e))
+}
+// Whether working this out leaves everything as it was.
+pub is_quiet := (g: &mut generate.Generator, e: int) -> bool {
+    g.kind(e) is {
+        tree.Number(_) | tree.Huge(_) | tree.Float(_) | tree.Character(_) | tree.Name(_) |
+            tree.Capital(_) | tree.Early(_) | tree.Borrow(False, _) => True
+        tree.Str(parts) => parts.len() == 1
+        tree.Field(of, _) | tree.Neg(of) | tree.Not(of) | tree.Parens(of) | tree.Fits(of, _) |
+            tree.Item(_, of) => is_quiet(g, of)
+        tree.Index(a, b) | tree.And(a, b) | tree.Or(a, b) => is_quiet(g, a) and is_quiet(g, b)
+        tree.Operator(operator, a, b) => {
+            counts := g.c.types.is_scalar(values.bare(g, a))
+            // The operators that a type brings are functions, and those that only compare change
+            // nothing.
+            (operator.compares() or counts) and is_quiet(g, a) and is_quiet(g, b)
+        }
+        tree.Call(_, items) and g.c.fact(e) is check.Converts => is_quiet(g, g.link(items.from))
+        tree.Call(of, items) => {
+            // Only a function whose name says so changes its first argument. Any other could, when
+            // it is given a `&mut`.
+            for i in items.from..items.to {
+                node := g.link(i)
+                if g.kind(node) is tree.Item(_, value) {
+                    t := g.real!(g.c.typed_at(value))
+                    if g.see(t) is types.Reference(True, _)
+                            or g.see(t) is types.Any(_, _)
+                            or not is_quiet(g, value) {
+                        return False
+                    }
+                }
+            }
+            g.kind(of) is {
+                tree.Field(base, name) => {
+                    check.ends_in_mark(g.c.word(name)) => False
+                    g.c.fact(of) is check.IsValue(_, _) => True
+                    is_quiet(g, base)
+                }
+                tree.Name(name) =>
+                    g.c.fact(of) is check.IsValue(_, _) and not check.ends_in_mark(g.c.word(name))
+                _ => False
+            }
+        }
+        _ => False
+    }
+}

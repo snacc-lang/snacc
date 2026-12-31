@@ -1,0 +1,250 @@
+pub(syntax.parser)
+
+use syntax.lexer
+use syntax.names
+use syntax.parser
+use syntax.parser.patterns
+use syntax.parser.values
+use syntax.sign
+use syntax.tree
+
+// The attributes in front of something: values behind an `@`, each on a line of its own or not.
+pub attributes := (p: &mut parser.Parser) -> List(int) {
+    mut out: List(int) = []
+    while p.eat!(sign.Early) { out.push!(values.prefix(p)), p.lines!() }
+    out
+}
+// The same in front of a definition, where `pub` stands last.
+pub marks := (p: &mut parser.Parser) -> List(int) {
+    mut out := attributes(p)
+    at := p.at()
+    if p.now() == sign.Priv {
+        p.refuse(p.bad("grammar.visibility.place", "definitions are private without `pub`"))
+    }
+    if p.eat!(sign.Pub) {
+        all := { p.eat!(sign.Open) => p.many!(sign.Close, parser.Module), tree.Span(0, 0) }
+        if all.len() == 0 and p.tokens[p.i - 1].kind == sign.Close {
+            p.tree.refuse(
+                p.tree.bad(p.since(at), "grammar.visibility.module", "`pub()` names no module")
+            )
+        }
+        out.push!(p.add!(tree.Pub(all), at))
+    }
+    out
+}
+// The path of a module, `check.facts`.
+pub module := (p: &mut parser.Parser) -> int {
+    at := p.at()
+    mut out := p.add!(tree.Name(p.need!(sign.Small).value), at)
+    outer := p.chain!()
+    while p.eat!(sign.Dot) {
+        p.link!()
+        out = p.add!(tree.Field(out, p.need!(sign.Small).value), at)
+    }
+    p.chained!(outer)
+    out
+}
+// Hides every field of a type, `priv` in front of its brackets.
+pub hide := (p: &mut parser.Parser, type: int, at: int) {
+    items := p.kind(type) is {
+        tree.TupleType(items) => items
+        _ => p.tree.refuse(
+            p.tree.bad(
+                p.since(at)
+                "grammar.visibility.place"
+                "`priv` hides fields: `priv (n: int)`"
+            )
+        )
+    }
+    for i in items.from..items.to { _ = attach(p, p.tree.links[i], &[p.add!(tree.Priv, at)]) }
+}
+pub attach := (p: &mut parser.Parser, of: int, all: &List(int)) -> int {
+    if all.len() > 0 {
+        span := p.tree.span!(all)
+        p.tree.attributes.push!(tree.Attributes(of, span))
+    }
+    of
+}
+
+// The name of a definition or a field.
+pub(syntax.parser) used := (p: &mut parser.Parser, token: lexer.Token) -> int {
+    called(p, token.span, token.value)
+    token.value
+}
+// `_` in front says that nobody uses it, which is for local names and parameters.
+called := (p: &mut parser.Parser, at: tree.Span, of: int) {
+    name := p.tree.name(of)
+    if name == sign.receiver {
+        p.tree.refuse(
+            p.tree.bad(at, "name.self.place", "`{name}` is only the first parameter of a method")
+        )
+    }
+    if names.is_unused(name) {
+        p.tree.refuse(
+            p.tree.bad(
+                at
+                "name.definition.underscore"
+                "`_` is for local names that are not used"
+            ).try(
+                "drop it: without `pub`, only this file sees the name"
+                at
+                name.slice(1, name.len())
+            )
+        )
+    }
+}
+// Types. `own` allows the self of an interface.
+pub type := (p: &mut parser.Parser, own: bool) -> int {
+    at := p.at()
+    before := attributes(p)
+    first := single(p, own)
+    _ = attach(p, first, &before)
+    further(p, first, at)
+}
+// What goes on behind the first type: what a function gives, or another variant.
+pub(syntax.parser) further := (p: &mut parser.Parser, first: int, at: int) -> int {
+    if p.eat!(sign.Arrow) {
+        Some(items) := types_in(p, first) else =>
+            p.tree.refuse(p.tree.bad(p.since(at), "grammar.type.function", "write `(int) -> int`"))
+        mut parameters: List(int) = []
+        for i in items.from..items.to {
+            if p.kind(p.tree.links[i]) is tree.Item(_, value) { parameters.push!(value) }
+        }
+        given := p.tree.span!(&parameters)
+        p.down!()
+        gives := type(p, False)
+        p.up!()
+        return p.add!(tree.Arrow(given, gives), at)
+    }
+    if p.now() != sign.Bar {
+        if types_in(p, first) is Some(items)
+                and items.len() == 1
+                and p.kind(p.tree.links[items.from]) is tree.Item(name, value)
+                and name < 0 {
+            return value
+        }
+        return first
+    }
+    mut kinds := [first]
+    while p.eat!(sign.Bar) {
+        p.lines!()
+        more := attributes(p)
+        one := single(p, False)
+        kinds.push!(attach(p, one, &more))
+    }
+    for k in kinds {
+        span := p.tree.nodes[k].span
+        p.kind(k) is {
+            tree.NamedType(path, _, _) and path.len() == 1 =>
+                called(p, span, p.tree.links[path.from])
+            _ => p.tree.refuse(p.tree.bad(span, "grammar.variant.missing", "expected a variant"))
+        }
+    }
+    p.add!(tree.Enum(p.tree.span!(&kinds)), at)
+}
+types_in := (p: &parser.Parser, e: int) -> Option(tree.Span) {
+    p.kind(e) is { tree.TupleType(items) => Some(items), _ => None }
+}
+
+pub single := (p: &mut parser.Parser, own: bool) -> int {
+    p.down!()
+    out := one_field(p, own)
+    p.up!()
+    out
+}
+one_field := (p: &mut parser.Parser, own: bool) -> int {
+    at := p.at()
+    now := p.now()
+    own and p.is_self(0) => { _ = p.next!(), p.add!(tree.SelfType(tree.Takes), at) }
+    if p.eat!(sign.Borrow) {
+        changes := p.eat!(sign.Mut)
+        if own and p.is_self(0) {
+            _ = p.next!()
+            return p.add!(tree.SelfType({ changes => tree.Changes, tree.Reads }), at)
+        }
+        return p.add!(tree.ReferenceType(changes, single(p, False)), at)
+    }
+    // A value between types, `Mod(7)`. The checker knows whether one is wanted.
+    reckons(p) => values.sum(p)
+    p.eat!(sign.Any) => p.add!(tree.AnyType(single(p, False)), at)
+    if now == sign.Big or now == sign.Small {
+        path := patterns.type_path(p)
+        bare := p.now() != sign.Open
+        items := { bare => tree.Span(0, 0), type_items(p, False) }
+        return p.add!(tree.NamedType(path, items, bare), at)
+    }
+    if p.eat!(sign.Blank) {
+        // Only a test of a type leaves one open. The checker refuses it elsewhere, like any name
+        // that is not there.
+        path := p.tree.span!(&[p.tree.names.id!("_")])
+        return p.add!(tree.NamedType(path, tree.Span(0, 0), True), at)
+    }
+    now == sign.Open => p.add!(tree.TupleType(type_items(p, own)), at)
+    // `{x:?}` and `{x:>8}` are formats elsewhere.
+    if p.i > 0
+            and p.tokens[p.i - 1].kind == sign.Colon
+            and p.open.len() > 0
+            and p.open[p.open.len() - 1] > 0
+            and p.tokens[p.open[p.open.len() - 1] - 1].kind is sign.Str | sign.StrPart {
+        p.refuse(p.bad("grammar.string.format", "no format specifiers; use `x.str().pad_start(8)`"))
+    }
+    p.refuse(p.bad("grammar.type.missing", "expected a type, found {p.found()}"))
+}
+// Whether a value stands here that is worked out or a number: `w * h`, `(w + 1) * 2`, `7`. A call
+// cannot stay, and the checker says why.
+reckons := (p: &parser.Parser) -> bool {
+    mut at := 0
+    while p.ahead(at) == sign.Open { at += 1 }
+    opened := at
+    p.ahead(at) is sign.Number | sign.Huge | sign.Minus => True
+    p.ahead(at) != sign.Small => False
+    at += 1
+    while p.ahead(at) == sign.Dot and p.ahead(at + 1) == sign.Small { at += 2 }
+    if p.ahead(at) == sign.Open { at = behind(p, at) }
+    first := at
+    while p.ahead(at) == sign.Close and at - first < opened { at += 1 }
+    p.ahead(at).reckons()
+}
+// What follows the bracket that opens here.
+behind := (p: &parser.Parser, from: int) -> int {
+    mut at := from
+    mut deep := 0
+    while p.ahead(at) != sign.End {
+        if p.ahead(at) == sign.Open { deep += 1 }
+        if p.ahead(at) == sign.Close { deep -= 1 }
+        at += 1
+        if deep == 0 { break }
+    }
+    at
+}
+type_items := (p: &mut parser.Parser, own: bool) -> tree.Span {
+    _ = p.need!(sign.Open)
+    p.many!(sign.Close, { own => parser.OwnTypeItem, parser.TypeItem })
+}
+pub type_item := (p: &mut parser.Parser, own: bool) -> int {
+    mut before := attributes(p)
+    if p.now() == sign.Pub {
+        p.refuse(p.bad("grammar.visibility.place", "fields are as visible as their type"))
+    }
+    closed := p.at()
+    if p.eat!(sign.Priv) { before.push!(p.add!(tree.Priv, closed)) }
+    at := p.at()
+    mut name := -1
+    if p.now() == sign.Small and p.ahead(1) == sign.Colon {
+        name = used(p, p.next!())
+        _ = p.next!()
+    }
+    kind := type(p, own)
+    item := p.add!(tree.Item(name, { name >= 0 and not own => preset(p, kind), kind }), at)
+    attach(p, item, &before)
+}
+// What follows a type is the value for when nothing is given.
+pub preset := (p: &mut parser.Parser, type: int) -> int {
+    at := p.at()
+    not p.eat!(sign.Equals) => type
+    value := values.expression(p)
+    line := p.tree.span!(&[value])
+    block := p.add_at!(tree.Block(line), value)
+    none := tree.Span(0, 0)
+    p.add!(tree.Preset(type, p.add_at!(tree.Function(none, type, block), value)), at)
+}

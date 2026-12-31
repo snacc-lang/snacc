@@ -1,0 +1,352 @@
+pub(check)
+
+use check.bodies.siblings
+use check.bodies.values
+use check.check
+use check.definitions.dropping
+use check.definitions.entries
+use check.definitions.functions
+use check.explain.gaps
+use check.explain.why
+use check.types
+use check.types.covering
+use check.types.joining
+use check.typing.arguments
+use check.typing.expansion
+use check.typing.fits
+use check.typing.reading
+use check.typing.wishes
+use std.maps
+use syntax.tree
+
+// What stands for a type parameter: `T is List(I)`. The code around it is checked once, for any T.
+// Where the test holds, T is that type.
+
+// Something learned about a type parameter, until the scope with this depth ends: what it was
+// before, and how many types there were. `new` are the type parameters that only this scope knows.
+pub Learned := (
+    depth: int
+    type: int
+    before: types.Type
+    where: check.Where
+    new: tree.Span
+    count: int
+    at: int
+)
+
+// The type parameter that this names, as it stands in the function, or -1.
+pub parameter := (c: &check.Checker, e: int) -> int {
+    c.kind(e) is tree.Capital(name) => {
+        i := c.types.find(c.body.where.names, name)
+        i < 0 => -1
+        c.types.at(c.body.where.types, i)
+    }
+    -1
+}
+asked := (c: &check.Checker, e: int) -> int {
+    t := parameter(c, e)
+    if t < 0 { c.refuse(c.bad(e, "type.test.parameter", "expected a type parameter before `is`")) }
+    t
+}
+
+// Takes the test for true, in the scope that is current.
+pub learn := (c: &mut check.Checker, value: int, n: int) {
+    t := asked(c, value)
+    settle(c)
+    if c.kind(n) is tree.NamedType(path, _, _) and is_face(c, path) {
+        Some(face) := reading.face(c, n, c.body.where) else => return
+        now := c.types.plain(t)
+        if c.types.see(now) is types.Rigid(name, bounds, holds, unique) {
+            all := c.types.joined!(bounds, c.types.span!(&[face]))
+            put(c, now, types.Rigid(name, all, holds, unique), n)
+        }
+        return face_learned(c, n, t, face)
+    }
+    mut found: List(New) = []
+    mut own: List(int) = []
+    mut made: List(int) = []
+    unknown(c, n, &mut found)
+    mut new_names: List(int) = []
+    for New(name, of) in found {
+        id := c.tree.names.fresh!(c.word(name))
+        new_names.push!(name)
+        own.push!(id)
+        made.push!(c.types.make!(of is {
+            Some(type) => types.Rigid(id, c.types.span!(&[type]), False, False)
+            None => types.Rigid(id, tree.Span(0, 0), c.types.refers!(t), c.types.unique!(t))
+        }))
+    }
+    before := c.body.where
+    new := c.types.span!(&own)
+    if new.len() > 0 {
+        c.learned.push!(
+            Learned(c.marks.len(), -1, types.Nothing, before, new, c.types.all.len(), n)
+        )
+    }
+    c.body.where = functions.wider(c, before, c.types.span!(&new_names), c.types.span!(&made))
+    type := reading.read_type(c, n, c.body.where, False)
+    if keeps_one(c, type, new) {
+        r := c.bad(
+            n
+            "type.assert.unique"
+            "cannot test for `{c.show(type)}`: {dropping.reason(c, type)}"
+        )
+        c.refuse(dropping.once(c, type, r))
+    }
+    if not same(c, t, type, new, n) {
+        c.refuse(c.bad(
+            n
+            "match.arm.unreachable"
+            "`{c.word(called(c, value))}` is `{c.show(t)}` here, never `{c.show(type)}`"
+        ))
+    }
+    c.set_fact!(n, check.IsKind(t, type, new))
+    if c.types.all[t] is types.Open(_) and c.learned.len() > 0 {
+        for one in &c.learned {
+            if one.type == t and one.before is types.Rigid(name, _, _, _) {
+                for i in new.from..new.to {
+                    c.found.set!(c.types.links[i], (name = name, whole = type))
+                }
+            }
+        }
+    }
+}
+// Whether the test `first` holds for all that `then` is about.
+holds_for := (c: &mut check.Checker, first: int, then: int) -> bool {
+    (c.fact(first), c.fact(then)) is {
+        (check.IsKind(_, wanted, new), check.IsKind(_, type, _)) => {
+            mut found := List.repeat(-1, new.len())
+            covering.covers(&c.types, wanted, type, new, &mut found)
+        }
+        (check.IsFace(_, a), check.IsFace(_, b)) => c.types.plain(a) == c.types.plain(b)
+        (check.IsFace(_, face), check.IsKind(_, type, _)) => {
+            types.Any(d, arguments) := c.types.see(face) else => False
+            not c.types.any(type, (one) { c.types.all[one] is types.Rigid(_, _, _, _) })
+                and not c.types.unique!(type)
+                and fits.able(c, type, d, arguments)
+        }
+        _ => False
+    }
+}
+// Whether there is only one of each value of a type. That is so for every right, and no test may
+// turn what was given for reading into more.
+keeps_one := (c: &mut check.Checker, type: int, new: tree.Span) -> bool {
+    plain := List.repeat(types.int_type, new.len())
+    span := c.types.span!(&plain)
+    bare := c.types.replace!(type, new, span)
+    c.types.unique!(bare)
+}
+face_learned := (c: &mut check.Checker, n: int, t: int, face: int) {
+    c.set_fact!(n, check.IsFace(t, face))
+}
+called := (c: &check.Checker, e: int) -> int {
+    c.kind(e) is { tree.Capital(name) => name, _ => c.words.blank }
+}
+is_face := (c: &mut check.Checker, path: tree.Span) -> bool {
+    Some(home) := home_of(c, path) else => False
+    Some(d) := declared(c, home, c.link(path.to - 1)) else => False
+    reading.shape(c, d)
+    c.types.declarations[d].shape == types.Interface
+}
+// The file that has the name at the end of a path.
+home_of := (c: &check.Checker, path: tree.Span) -> Option(int) {
+    mut home := c.body.where.file
+    for i in path.from..path.to - 1 {
+        if c.entry(home, c.link(i)) is Some(check.Uses(f)) { home = f } else { return None }
+    }
+    Some(home)
+}
+declared := (c: &mut check.Checker, home: int, name: int) -> Option(int) {
+    home == c.body.where.file => entries.declaration_of(c, home, name)
+    c.entry(home, name) is { Some(check.Kinds(d)) => Some(d), _ => None }
+}
+// A name that only the test knows, and its type when it stands for a value: the length of an array.
+New := (name: int, of: Option(int))
+// The names in a type that nothing here has. They stand for whatever is there. The type itself is
+// not one of them, since then every type would do.
+unknown := (c: &mut check.Checker, n: int, out: &mut List(New)) {
+    c.kind(n) is {
+        tree.NamedType(path, items, _) => {
+            d := home_of(c, path) is {
+                Some(file) => declared(c, file, c.link(path.to - 1))
+                None => None
+            }
+            for i in 0..items.len() {
+                of := d is { Some(it) => reading.value_type(c, it, i), None => None }
+                inside(c, c.link(items.from + i), of, out)
+            }
+        }
+        tree.TupleType(items) => {
+            for i in items.from..items.to { inside(c, c.link(i), None, out) }
+        }
+        tree.Arrow(parameters, gives) => {
+            for i in parameters.from..parameters.to { inside(c, c.link(i), None, out) }
+            inside(c, gives, None, out)
+        }
+        tree.ReferenceType(_, of) => inside(c, of, None, out)
+        _ => ()
+    }
+}
+inside := (c: &mut check.Checker, node: int, of: Option(int), out: &mut List(New)) {
+    n := c.kind(node) is { tree.Item(_, type) => type, _ => node }
+    if c.kind(n) is tree.NamedType(path, items, _) and path.len() == 1 and items.len() == 0 {
+        name := c.link(path.from)
+        if name == c.words.blank {
+            // Each `_` is a type of its own, that nobody can name.
+            own := c.tree.names.fresh!("_")
+            fresh := c.tree.span!(&[own])
+            c.tree.set_kind!(n, tree.NamedType(fresh, items, True))
+            out.push!(New(own, of))
+            return
+        }
+        // A body that is checked once more has them already.
+        if c.word(name) == c.word(c.words.blank) { out.push!(New(name, of)), return }
+        file := c.body.where.file
+        known := c.types.find(c.body.where.names, name) >= 0
+            or entries.declaration_of(c, file, name) is Some(_)
+            or c.entry(file, name) is Some(_)
+        if known or check.big(c.written(name)) == (of is Some(_)) or name == c.words.me { return }
+        for one in out { if one.name == name { return } }
+        out.push!(New(name, of))
+        return
+    }
+    unknown(c, n, out)
+}
+
+// Makes two types one where the test holds. Gives False when that can never be.
+same := (c: &mut check.Checker, some: int, other: int, new: tree.Span, n: int) -> bool {
+    a := c.types.plain(some)
+    b := c.types.plain(other)
+    a == b => True
+    (c.types.all[a], c.types.all[b]) is {
+        (_, types.Rigid(name, _, _, _)) and c.types.find(new, name) >= 0 => {
+            put(c, b, types.Open(a), n)
+            True
+        }
+        (types.Rigid(name, _, _, _), _) => {
+            expansion.mentions(c, b, name) => False
+            put(c, a, types.Open(b), n)
+            True
+        }
+        (_, types.Rigid(name, _, _, _)) => {
+            expansion.mentions(c, a, name) => False
+            put(c, b, types.Open(a), n)
+            True
+        }
+        _ => {
+            Some(both) := joining.match(&c.types, a, b) else => False
+            for i in 0..both.a.all.len() {
+                if not same(c, c.types.at(both.a.all, i), c.types.at(both.b.all, i), new, n) {
+                    return False
+                }
+            }
+            both.a.last < 0 or same(c, both.a.last, both.b.last, new, n)
+        }
+    }
+}
+put := (c: &mut check.Checker, t: int, now: types.Type, n: int) {
+    c.learned.push!(Learned(
+        c.marks.len()
+        t
+        c.types.all[t]
+        c.body.where
+        tree.Span(0, 0)
+        c.types.all.len()
+        n
+    ))
+    if c.types.all[t] is types.Rigid(name, _, _, _) and now is types.Open(_) {
+        c.types.learned.push!((type = t, name = name))
+    }
+    c.types.all[t] = now
+    doubt(c)
+}
+// What was found out about types may not hold any more.
+doubt := (c: &mut check.Checker) {
+    for i in 0..c.types.answers.len() { c.types.answers[i] = 0 }
+    c.granted = maps.Set.new()
+    c.known = maps.Set.new()
+}
+// What was written so far is judged by what is known where it stands.
+settle := (c: &mut check.Checker) {
+    arguments.settle(c, c.body.spelled)
+    wishes.settle(c, False)
+}
+// The scope that is current ends, and with it what was learned there.
+pub forget := (c: &mut check.Checker) {
+    depth := c.marks.len()
+    if not (c.learned.get(c.learned.len() - 1) is Some(last) and last.depth == depth) { return }
+    settle(c)
+    while c.learned.pop!() is Some(one) {
+        if one.depth < depth { c.learned.push!(one), break }
+        if one.type >= 0 {
+            if c.types.all[one.type] is types.Open(_) { _ = c.types.learned.pop!() }
+            c.types.all[one.type] = one.before
+        }
+        c.body.where = one.where
+        stay(c, one.new, one.count, one.at)
+    }
+    doubt(c)
+}
+// Refuses a type that was open before the scope and now speaks of what only the scope knows.
+stay := (c: &check.Checker, new: tree.Span, count: int, at: int) {
+    if new.len() == 0 { return }
+    for i in 0..count {
+        types.Open(to) := c.types.all[i] else => continue
+        if to < 0 { continue }
+        for j in new.from..new.to {
+            if expansion.mentions(c, to, c.types.links[j]) {
+                c.refuse(
+                    c.bad(
+                        at
+                        "type.scope.leaves"
+                        "type `{c.word(c.types.links[j])}` escapes its arm"
+                    )
+                )
+            }
+        }
+    }
+}
+
+// `T is { ... }`.
+pub choose := (c: &mut check.Checker, e: int, value: int, arms: tree.Span, want: int) -> check.Got {
+    t := asked(c, value)
+    mut all := 0
+    mut each := siblings.Arms.new(c, want)
+    // The arms in front that hold whenever their type does.
+    mut before: List((pattern: int, arm: int)) = []
+    for i in arms.from..arms.to {
+        node := c.link(i)
+        tree.MatchArm(n, cond, result) := c.kind(node) else => continue
+        if all > 0 {
+            c.refuse(c.bad(node, "match.arm.unreachable", "unreachable arm").since(
+                why.cause(c, all, "already covered here")
+            ))
+        }
+        each.enter!(c)
+        if c.kind(n) is tree.Blank {
+            if cond == 0 { all = node }
+        } else {
+            learn(c, value, n)
+            for one in &before {
+                if holds_for(c, one.pattern, n) {
+                    c.refuse(c.bad(node, "match.arm.unreachable", "unreachable arm").since(
+                        why.cause(c, one.arm, "already covered here")
+                    ))
+                }
+            }
+            if cond == 0 { before.push!((pattern = n, arm = node)) }
+        }
+        if cond > 0 { values.condition(c, cond), each.tested!(c) }
+        each.leave!(c, result, node)
+    }
+    out := each.finish!(c)
+    if all == 0 {
+        c.refuse(gaps.added(
+            c
+            c.bad(e, "match.arm.missing", "not covered: every other type for `{c.show(t)}`")
+            arms
+            "_"
+        ))
+    }
+    out
+}

@@ -50,6 +50,25 @@ These hold for all code in snacc. A name that others see is read far from where 
 | `parse` and `print` | from a string to a value, and back | `decode`, `deserialize`, `encode`, `serialize` |
 | `str` | shows it to people | `string`, `text`, `format` |
 
+## Where things are
+| Directory | What is in it |
+|---|---|
+| `compiler/` | the compiler, by the stages of its work. `main.sn` reads the command, `compile.sn` has the stages in order, and `events.sn` is what they tell of themselves |
+| `compiler/syntax/` | sources, tokens, parser, tree, the layout of `snacc format`, refusals as values |
+| `compiler/check/` | names, types and borrows: `definitions/`, `names/`, `typing/`, `bodies/`. `explain/` says why something is refused, `parallel/` runs on all cores, `codes/` has a page for each code |
+| `compiler/lint/` | what `snacc check` says of a program that is right |
+| `compiler/generate/` | from the tree to steps: `bodies/`, `memory/`, `constants/`, `inline/`, `parallel/`, `debug/`, `program/` |
+| `compiler/ir/` | the middle form in SSA and its passes: `build/`, `optimize/`, `loops/`, `lanes/`, `registers/` |
+| `compiler/machine/` | from the form to machine code: `x86/` and `arm/`, and the files of each system in `executable/` |
+| `compiler/interpreter/` | what runs while compiling |
+| `compiler/packages/` | finds the files of a program: its directory, its packages, the library |
+| `compiler/commands/` | the commands, and what they show in `view/` |
+| `compiler/editor/` | `snacc lsp` and completion |
+| `library/` | `core` and `std` |
+| `tests/` | `cases/` by hand, `random/` programs, `whole/` for what no case shows, `vectors/` of others, `rules/` for this page, `harness/` runs them: [the suite](../../tests/README.md) |
+| `bench/` | the same programs in `snacc/`, `c/` and `rust/`, and `std/` for the library |
+| `examples/`, `editors/`, `release/` | real programs, files for editors, what makes a release and the first compiler in `release/seed/` |
+
 ## Structure
 - **[gate]** A file of snacc has at most 500 lines, one of Markdown at most 160. Only the changelog may be longer.
 - **[gate]** The compiler has at most 8 MB on every system. `snacc run release` refuses a larger one.
@@ -63,10 +82,10 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[gate]** A public name of `core` and `std` has a comment in front of it that says what its name and types do not. Definitions of one line that follow each other share one.
 - **[gate]** A public file of `std` begins with what it is for, with an empty line behind it: `snacc doc` lists it with that.
 - **[gate]** Each public function of a module of `std` has an example below a heading with the name of that module, in a block marked `test`, or in a program with its `output` below.
-- **[gate]** Only `target.sn` and the directory of a machine use it. Everything else speaks in the steps of `step.sn`, and asks `target`.
+- **[gate]** Only `machine/target.sn` and the directory of a machine use it. Everything else speaks in the steps of `step.sn`, and asks `target`.
 - **[gate]** In `core` and `std` only the files of `std/os/linux`, `std/os/windows` and `std/os/macos` know a system. Everything else uses `std.os`, `std.os.files` and so on.
 - Files that belong together share a directory, never a prefix: `std/floats/log.sn`, not `std/floats_log.sn`.
-- **[review]** A large type keeps its parts and its smallest functions. The rest stands in a directory of the same name, one file for each concern: `check.sn` and `check/`.
+- **[review]** A large type keeps its parts and its smallest functions. The rest stands in a directory of the same name, one file for each concern: `parser.sn` and `parser/`. A stage of the compiler is a directory, and its main file stands in it: `check/check.sn`.
 - **[review]** Inline until the third caller. One home for each fact.
 
 ## Changes
@@ -86,11 +105,11 @@ These hold for all code in snacc. A name that others see is read far from where 
 ## Tests
 - **[gate]** Every word of another language that `parser/habits.sn` knows has a case in `newcomers.test`.
 - **[gate]** Only `view/screen.sn` prints what a command says.
-- **[gate]** Every rule of the gate has a control that breaks it on purpose. They stand together in `tests/rules.sn`.
+- **[gate]** Every rule of the gate has a control that breaks it on purpose. They stand together in `tests/rules/rules.sn`.
 - **[gate]** Every check in [the list of checks](../tools/checks/all.md) has a case that it finds, and one that looks alike and that it leaves alone. The page has every check that `--list` has, with the same words.
-- **[gate]** Every code of `compiler/codes/` has a case, and what each refusal says is recorded word for word in `tests/suite/said.txt`. `--accept` takes the new words, and the diff is read.
+- **[gate]** Every code of `compiler/check/codes/` has a case, and what each refusal says is recorded word for word in `tests/cases/said.txt`. `--accept` takes the new words, and the diff is read.
 - **[review]** The whole gate takes under a minute and little memory. What grows without a limit is a bug of the test.
-- **[gate]** No job of the suite takes longer than 100 builds of the compiler, made then and there, or 20 s where that is more: `tests/budget.sn`.
+- **[gate]** No job of the suite takes longer than 100 builds of the compiler, made then and there, or 20 s where that is more: `tests/harness/budget.sn`.
 
 ## Prose
 - **[gate]** No dash but the hyphen and no arrow, outside code.

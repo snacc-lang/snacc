@@ -1,0 +1,174 @@
+use commands.view.screen
+use compile
+use machine.target
+use packages.gather
+use packages.settings
+use packages.store
+use std.ansi
+use std.cli
+use std.fs
+use std.hash.xxh64
+use std.io
+use std.layout
+use std.lists
+use std.paths
+use std.strings
+use syntax.format
+
+// Each returns the exit code or an error.
+pub build := (
+    sys: &System
+    asked: &gather.Asked
+    out: Option(str)
+    order: compile.Order
+    on: &screen.Screen
+) -> Result(int, str) {
+    from := &asked.path
+    is_windows := target.system(order.target) == target.Windows
+    order.debug and target.system(order.target) != target.Linux =>
+        Err("--debug: not supported for {target.name(order.target)}")
+    made := compile.written(sys, asked, order)?
+    image := &made.code.image
+    // From the input a program goes to the output, like with any other filter.
+    from == "-" and out == None => {
+        sys.stdout.is_tty() => Err("refusing to write a binary to a terminal: use --out")
+        sys.stdout.write(image).map_err(gather.said)?
+        Ok(0)
+    }
+    path := out is { Some(it) => it, None => "{beside(sys, from)?}{ is_windows => ".exe", "" }" }
+    sys.fs.dir(path) is Ok(_) => Err("{path}: {io.IsDir}")
+    path.ends_with(".sn") => Err("{path}: refusing to overwrite a source file")
+    put(sys, path, image)?
+    mut facts := [layout.bytes(image.len())]
+    facts.extend!(&on.spent())
+    on.done("built", path, facts)
+    Ok(0)
+}
+// Written whole, then renamed.
+pub put := (sys: &System, path: &str, image: &List(u8)) -> Result((), str) {
+    file := fresh(sys, path) is {
+        Ok(it) => it
+        Err(error) and error.kind == io.NotFound =>
+            return Err("{paths.dir(path)}: no such directory")
+        Err(error) => return Err("{path}: {error.kind}")
+    }
+    if filled(sys, &file, path, image) is Err(error) {
+        _ = sys.fs.remove(file.path())
+        return Err("{path}: {error.kind}")
+    }
+    Ok(())
+}
+// A report beside what is said, for another program.
+pub put_text := (sys: &System, path: &str, text: &str) -> Result((), str) {
+    sys.fs.write_atomic(path, &text.bytes()).map_err(gather.said)
+}
+filled := (sys: &System, file: &fs.File, path: &str, image: &List(u8)) -> Result((), io.Error) {
+    file.write(image)?
+    file.set_executable()?
+    sys.fs.rename(file.path(), path)
+}
+// A fresh temporary beside the path.
+fresh := (sys: &System, path: &str) -> Result(fs.File, io.Error) {
+    while {
+        made := sys.fs.open("{path}.{sys.random.seed()}.new", fs.New)
+        made is Err(error) and error.kind == io.Exists => continue
+        return made
+    }
+}
+// Default output path.
+beside := (sys: &System, from: &str) -> Result(str, str) {
+    is_file := gather.is_source(sys, from)
+    is_file and paths.name(from) != "main.sn" => Ok(paths.without_ext(from))
+    dir := { is_file => paths.dir(from), from }
+    here := sys.cwd().map_err(gather.said)?
+    name := paths.name(paths.normalize(paths.join(here, dir)))
+    Ok(paths.normalize(paths.join(dir, { name == "" => "program", name })))
+}
+// What a program is given of what stands behind its path: the first `--` only says that it begins.
+pub words := (with: &List(str)) -> List(str) {
+    with.slice({ with.get(0) is Some("--") => 1, 0 }, with.len())
+}
+// Starts a program without leaving a file.
+pub run := (
+    sys: &System
+    asked: &gather.Asked
+    with: &List(str)
+    order: compile.Order
+) -> Result(int, str) {
+    made := compile.written(sys, asked, order)?
+    program := sys.process.from_bytes(asked.path, &made.code.image).map_err(gather.said)?
+    program.run(with).map_err(gather.said)
+}
+// Runs a program that measures, with the times of its last run to compare with. They stand where
+// the system keeps such things for a user, under the path of the program, so nothing appears beside
+// the sources.
+pub bench := (
+    sys: &System
+    asked: &gather.Asked
+    with: &List(str)
+    order: compile.Order
+) -> Result(int, str) {
+    mut given: List(str) = []
+    if times(sys, &asked.path)? is Some(file) { given = ["--keep", file] }
+    given.extend!(with)
+    run(sys, asked, &given, order)
+}
+times := (sys: &System, from: &str) -> Result(Option(str), str) {
+    Some(packages) := store.place(&sys.env) else => return Ok(None)
+    here := sys.cwd().map_err(gather.said)?
+    path := paths.normalize(paths.join(here, from))
+    dir := paths.join(paths.dir(&packages), "bench")
+    fs.make_dirs(&sys.fs, &dir).map_err(gather.said)?
+    Ok(Some(paths.join(dir, "{xxh64.of(&path.bytes())}.json")))
+}
+// With `check` it only says which files would change, and then there is something wrong.
+// `as` is the file that the input belongs to. With `check` or `diff` nothing is written.
+pub Laying := (check: bool, diff: bool, as: Option(str))
+pub lay_out := (
+    sys: &System
+    paths_given: &List(str)
+    how: &Laying
+    typed: &List(settings.Given)
+    on: &screen.Screen
+) -> Result(int, str) {
+    mut wrong := 0
+    how.as is Some(_) and not paths_given.has("-") => Err("--as: only with -")
+    asked := { paths_given.len() == 0 => ["."], paths_given.copy() }
+    pages := format.pages(sys, &asked, typed, &how.as, on.color)?
+    if pages.len() == 0 { on.note("no source files in {asked.join(" ")}") }
+    for page in &pages {
+        if page.file == "-" and not how.check and not how.diff {
+            on.raw(page.new)
+            continue
+        }
+        page.is_right() => continue
+        wrong += 1
+        if how.diff {
+            on.difference(page.path, page.old, page.new)
+        } else if how.check {
+            on.raw("{ansi.sanitize(page.path)}\n")
+        } else {
+            page.save(sys).map_err(gather.said)?
+            on.done("formatted", page.path)
+        }
+    }
+    if wrong == 0 and pages.len() > 0 {
+        on.fine("nothing to format in", paths_given.join(" "), [])
+    }
+    Ok({ (how.check or how.diff) and wrong > 0 => 1, 0 })
+}
+pub new := (sys: &System, path: &str, on: &screen.Screen) -> Result(int, str) {
+    path == "" => Err("missing directory name")
+    name := paths.name(paths.normalize(path))
+    above := paths.dir(paths.normalize(path))
+    if above != "" { fs.make_dirs(&sys.fs, above).map_err(gather.said)? }
+    sys.fs.make_dir(path).map_err(gather.said)?
+    fs.write_str(&sys.fs, paths.join(path, "main.sn"), first).map_err(gather.said)?
+    // The program that `build` puts there is not source.
+    fs.write_str(&sys.fs, paths.join(path, ".gitignore"), "/{name}\n").map_err(gather.said)?
+    on.done("created", path)
+    on.branches(&["main.sn", ".gitignore"])
+    on.next(&"snacc run { path.starts_with("-") => "./", "" }{cli.quoted(path)}")
+    Ok(0)
+}
+first := use "first.txt"

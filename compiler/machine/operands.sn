@@ -1,0 +1,330 @@
+use ir.build.flow
+use ir.form
+use ir.registers.allocate
+use ir.registers.lives
+use machine.body
+use machine.machine
+use machine.target
+use std.lists
+use std.maps
+
+// Operand kinds.
+pub Seat :=
+        In(int) |
+        Real(int) |
+        At(body.Place) |
+        Is(int) |
+        Lies(body.Place) |
+        Says(int) |
+        Stands(int) |
+        Wide(int, int) |
+        Span(body.Place, int) {
+    // The two halves of such a one, which are words when it has 16 bytes.
+    pub low := (&self) -> Seat {
+        self is {
+            Wide(x, size) => { size > least => Wide(x, size / 2), Real(x) }
+            Span(p, size) => at(p, size / 2)
+            _ => panic("no lanes")
+        }
+    }
+    pub high := (&self) -> Seat {
+        self is {
+            Span(p, size) => at(&body.Place(p.base, p.index, p.scale, p.off + size / 2), size / 2)
+            _ => panic("no lanes in memory")
+        }
+    }
+}
+least := 16
+at := (p: &body.Place, size: int) -> Seat { size < least => At(p), Span(p, size) }
+
+// A function on its way to bytes. Of the calls of its checks, in `stubs`, so many are `written`.
+// The first spare register still has the value `known` from the operation before, or none for -1.
+// `pushed` words stand on the stack for a call that is written now. `touched` are the registers
+// that the operation wrote so far.
+pub Work := (
+    f: form.Form
+    l: lives.Lives
+    homes: allocate.Homes
+    machine: machine.Machine
+    body: body.Body
+    stubs: List(Stub)
+    spots: maps.Map((int, int), int)
+    written: int
+    known: int
+    pushed: int
+    ways: flow.Places
+    touched: Touched
+    // Where in the source what is written now is from.
+    line: int = 0
+    // Where a check goes while there is no frame to make its call from, or -1.
+    other: int = -1
+    // The registers that are written in front of the frame.
+    early: int = 0
+) {
+    // The place of the stub with this call. There is one of each that is told the same, so what
+    // comes after it jumps back to it.
+    stub! := (&mut self, call: int, stop: int) -> int {
+        self.spots.get((call, stop)) is Some(spot) => spot
+        spot := self.body.spot!()
+        self.stubs.push!(Stub(call, spot, stop, self.line))
+        self.spots.set!((call, stop), spot)
+        spot
+    }
+    // Goes to the call behind a check when this holds.
+    pub check! := (&mut self, when: int, call: int, stop: int = -1) {
+        // Where there is no frame yet, the way with one fails the same check.
+        if self.other >= 0 { self.body.go!(when, self.other), return }
+        spot := self.stub!(call, stop)
+        self.body.go!(when, spot)
+    }
+    pub in_frame := (&self, off: int) -> body.Place { body.Place(self.machine.frame, -1, 1, off) }
+    pub(machine) seated := (&self, home: int) -> Seat {
+        allocate.in_register(home) => In(allocate.register(home))
+        allocate.is_real(home) => Real(allocate.register(home) - allocate.real_register)
+        At(self.in_frame(home))
+    }
+    pub seat! := (&mut self, v: int) -> Seat {
+        op := self.f.ops[v]
+        op.what is {
+            form.Number => Is(op.n)
+            form.Unset => Is(0)
+            form.Frame => Lies(self.in_frame(op.n))
+            form.Code => Says(op.n)
+            form.Static => Stands(op.n)
+            form.Load and self.l.folded[v] => At(self.place!(op.a, op.n))
+            _ => self.home(v)
+        }
+    }
+    pub home := (&self, v: int) -> Seat {
+        self.touched.read(allocate.register(self.homes.homes[v]))
+        at := self.seated(self.homes.homes[v])
+        size := self.f.span(v)
+        size == 0 => at
+        resized(&at, size)
+    }
+    // Where the result is worked out: its register, or the spare one on the way to its place in
+    // memory.
+    pub goal := (&self, v: int) -> int {
+        home := self.homes.homes[v]
+        { allocate.in_register(home) => allocate.register(home), self.machine.spare }
+    }
+    // The result is in this register. On the way to memory it stays in the spare one, so the next
+    // operation need not load it.
+    pub put! := (&mut self, v: int, from: int) {
+        self.settle!(self.homes.homes[v], In(from))
+        self.known = {
+            from == self.machine.spare and allocate.register(self.homes.homes[v]) < 0 => v
+            -1
+        }
+    }
+
+    // A register that holds the value. One from memory comes into the spare that is given.
+    pub register! := (&mut self, v: int, spare: int) -> int {
+        first := spare == self.machine.spare
+        if first and v == self.known { self.touched.add!(spare), return spare }
+        seat := self.seat!(v)
+        seat is In(r) => return r
+        if not self.reads(seat, allocate.of(spare)) { self.touched.read(spare) }
+        self.load!(spare, seat)
+        // What a folded one reads can be another by the next time.
+        if first { self.known = { self.l.folded[v] => -1, v } }
+        spare
+    }
+    // Fills a spare register. The other one is free again when it only said where to read.
+    load! := (&mut self, spare: int, seat: &Seat) {
+        target.fill(self, spare, seat)
+        if not self.touched.checked { return }
+        for r in [self.machine.spare, self.machine.second] {
+            if r != spare and self.reads(seat, allocate.of(r)) { self.touched.free!(r) }
+        }
+    }
+    // The place in memory that is n behind what this value says. It uses the first spare register
+    // when a part of it is not in one.
+    pub place! := (&mut self, v: int, n: int) -> body.Place {
+        op := self.f.ops[v]
+        op.what == form.Frame => self.in_frame(op.n + n)
+        op.what == form.Static and target.names(self.body.cpu) => body.Place(-1, -1, 1, op.n + n)
+        op.what == form.Item and self.l.folded[v] => self.item!(op, n)
+        body.Place(self.register!(v, self.machine.spare), -1, 1, n)
+    }
+    // Whether the first spare register has after an operation what it had before.
+    pub(machine) keeps := (&self, v: int) -> bool {
+        op := &self.f.ops[v]
+        op.what is {
+            form.Store | form.Bump => True
+            form.Load => self.l.folded[v] or not self.home(v) is At(_)
+            _ => op.what.stands_nowhere() or self.l.folded[v]
+        }
+    }
+    pub item! := (&mut self, op: &form.Op, n: int) -> body.Place {
+        op.b < 0 => self.place!(op.a, op.n + n)
+        other := self.f.ops[op.b]
+        other.what == form.Number and fits_half(other.n) and fits_half(op.n + n + other.n * op.c) =>
+            self.place!(op.a, op.n + n + other.n * op.c)
+        first := self.f.ops[op.a]
+        base := {
+            first.what == form.Frame => self.in_frame(first.n + op.n + n)
+            body.Place(self.register!(op.a, self.machine.spare), -1, 1, op.n + n)
+        }
+        index := self.register!(op.b, self.machine.second)
+        whole := body.Place(base.base, index, op.c, base.off)
+        index != self.machine.second => whole
+        self.load!(self.machine.spare, Lies(whole))
+        self.known = -1
+        body.Place(self.machine.spare, -1, 1, 0)
+    }
+
+    // Several values go to their homes as if at once. `spare` is used when they go around in a
+    // circle: a register that none of them goes to or is read from.
+    pub move! := (&mut self, all: List(Move), spare: int) {
+        mut left := all
+        if self.touched.checked and left.any((one) {
+            one.to == allocate.of(spare) or self.reads(one.from, allocate.of(spare))
+        }) {
+            panic("register {spare} is not free to put something aside")
+        }
+        while left.len() > 0 {
+            mut done := False
+            mut i := 0
+            while i < left.len() {
+                if self.is_free(&left, i) {
+                    self.settle!(left[i].to, left[i].from)
+                    last := left.pop!()
+                    if i < left.len() and last is Some(other) { left[i] = other }
+                    done = True
+                } else {
+                    i += 1
+                }
+            }
+            if not done {
+                // What stands where the first one goes is put aside.
+                to := left[0].to
+                aside := self.aside(&left, to, spare)
+                self.put_aside!(aside, to)
+                for j in 0..left.len() {
+                    if self.reads(left[j].from, to) {
+                        left[j].from = instead(left[j].from, allocate.register(to), aside)
+                    }
+                }
+            }
+        }
+    }
+    is_free := (&self, all: &List(Move), i: int) -> bool {
+        for j in 0..all.len() { if j != i and self.reads(all[j].from, all[i].to) { return False } }
+        True
+    }
+    // Where to put what stands where a move goes: whoever reads it says how much of it there is.
+    aside := (&self, all: &List(Move), to: int, spare: int) -> Seat {
+        for one in all {
+            if self.reads(one.from, to) {
+                return one.from is {
+                    Wide(_, size) | Span(_, size) => Wide(aside_real, size)
+                    Real(_) => Real(aside_real)
+                    _ => self.seated(allocate.of(spare))
+                }
+            }
+        }
+        self.seated(allocate.of(spare))
+    }
+    put_aside! := (&mut self, aside: &Seat, to: int) {
+        aside is {
+            Wide(x, size) => {
+                from := resized(&self.seated(to), size)
+                target.fill_wide(self, x, from)
+            }
+            Real(x) => { from := self.seated(to), target.fill_real(self, x, from) }
+            In(r) => { from := self.seated(to), target.fill(self, r, from) }
+            _ => panic("nothing is put aside there")
+        }
+    }
+    // Whether this is read from the register or the word that is that home.
+    pub reads := (&self, seat: &Seat, home: int) -> bool {
+        r := allocate.register(home)
+        here := (p: &body.Place) -> bool {
+            p.uses(r) or (p.base == self.machine.frame and p.index < 0 and p.off == home)
+        }
+        seat is {
+            In(other) => r == other
+            Real(x) | Wide(x, _) => r == x + allocate.real_register
+            Span(p, _) | At(p) => here(p)
+            Lies(p) => p.uses(r)
+            _ => False
+        }
+    }
+    pub settle! := (&mut self, to: int, from: &Seat) {
+        if to == allocate.nowhere { return }
+        r := allocate.register(to)
+        if from is Wide(_, size) | Span(_, size) {
+            if allocate.is_real(to) {
+                target.fill_wide(self, r - allocate.real_register, from)
+                return
+            }
+            x := { from is Wide(x, _) => x, spare_real }
+            target.fill_wide(self, x, from)
+            target.store_wide(self, self.in_frame(to), x, size)
+            return
+        }
+        if allocate.in_register(to) {
+            target.fill(self, r, from)
+        } else if allocate.is_real(to) {
+            target.fill_real(self, r - allocate.real_register, from)
+        } else {
+            target.store(self, self.in_frame(to), from, self.machine.spare)
+        }
+    }
+}
+// What was read from a register, or by way of it, now that `aside` has what stood there.
+instead := (from: &Seat, r: int, aside: &Seat) -> Seat {
+    (from, aside) is {
+        (At(p), In(other)) and p.uses(r) => At(p.moved(r, other))
+        (Lies(p), In(other)) and p.uses(r) => Lies(p.moved(r, other))
+        (Span(p, size), In(other)) and p.uses(r) => Span(p.moved(r, other), size)
+        _ => aside.copy()
+    }
+}
+// The registers that an operation wrote. With `checked` nothing may read what stood in them before.
+pub Touched := (checked: bool, all: int = 0) {
+    pub(machine) begin! := (&mut self) { self.all = 0 }
+    pub add! := (&mut self, r: int) { self.all = bits.or(self.all, allocate.bit(r)) }
+    free! := (&mut self, r: int) { self.all = bits.and(self.all, bits.not(allocate.bit(r))) }
+    pub has := (&self, r: int) -> bool { r >= 0 and bits.and(self.all, allocate.bit(r)) != 0 }
+    pub read := (&self, r: int) {
+        if self.checked and self.has(r) { panic("register {r} is needed after it was written") }
+    }
+}
+// The same place for a value of so many bytes.
+resized := (at: &Seat, size: int) -> Seat {
+    at is { Real(x) => Wide(x, size), At(p) => Span(p, size), _ => at }
+}
+// The registers for floats that hold nothing from one operation to the next: one for what goes from
+// memory to memory, one for what is put aside.
+spare_real := 0
+aside_real := 1
+// The number of the last one among all registers.
+pub(machine) aside := allocate.real_register + aside_real
+// The call behind a check, and where it is written.
+// `stop` is the operation when the call is told what it compared, or -1.
+pub Stub := (call: int, spot: int, stop: int, line: int)
+pub Move := (to: int, from: Seat)
+// Into four bytes with a sign, which is as far as one instruction reaches.
+pub fits_half := (n: int) -> bool { n >= -0x80000000 and n <= 0x7FFFFFFF }
+// Whether this can be read where it stands, without being worked out.
+pub stands := (seat: &Seat) -> bool { seat is In(_) | At(_) }
+
+test "what is read by way of a register that was put aside is read by way of the other one" {
+    place := body.Place(2, 6, 8, 16)
+    instead(At(place), 2, In(10)) == At(body.Place(10, 6, 8, 16))
+    instead(Lies(place), 6, In(10)) == Lies(body.Place(2, 10, 8, 16))
+    instead(In(2), 2, In(10)) == In(10)
+    instead(In(2), 2, Real(aside_real)) == Real(aside_real)
+}
+test "a register is known to be written until the next operation" {
+    mut one := Touched(True)
+    one.add!(10)
+    one.has(10) and not one.has(11) and not one.has(-1)
+    one.add!(11)
+    one.free!(11)
+    one.has(10) and not one.has(11)
+    one.begin!()
+    not one.has(10)
+}

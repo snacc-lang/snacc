@@ -1,0 +1,260 @@
+pub(generate, packages.library.prelude)
+
+use check.definitions.extensions
+use check.required
+use check.types
+use generate.bodies.calls
+use generate.constants.comptime
+use generate.debug.sites
+use generate.generate
+use generate.inline.reach
+use generate.memory.boxes
+use generate.memory.cleanup
+use generate.memory.frame
+use generate.memory.owners
+use generate.parallel.requests
+use generate.program.entry
+use generate.program.features
+use ir.step
+use machine.machine
+use syntax.lexer
+use syntax.tree
+
+// `around` is the job that asked for it, or -1, `at` the node where, and `depth` how many instances
+// of generic code lead to it, itself among them. `written` are the calls that were written out
+// around `at`, in `through`.
+pub Job := (
+    work: generate.Work
+    label: int
+    names: tree.Span
+    arguments: tree.Span
+    around: int
+    at: int
+    depth: int
+    written: tree.Span
+)
+pub wants := (
+    g: &mut generate.Generator
+    work: generate.Work
+    names: tree.Span
+    arguments: tree.Span
+) -> int {
+    one := generate.Piece(work, arguments)
+    g.requests.on => requests.wanted(g, &one, names)
+    if g.known.get(one) is Some(l) { needed(g, l), return l }
+    label := g.label!()
+    g.known.set!(one, label)
+    g.early.jobs.set!(label, g.jobs.len())
+    mut depth := { g.job >= 0 => g.jobs[g.job].depth, 0 }
+    if arguments.len() > 0 { depth += 1 }
+    g.jobs.push!(Job(work, label, names, arguments, g.job, g.trail.around.node, depth, written(g)))
+    needed(g, label)
+    if depth > deepest {
+        sites.refuse(
+            g
+            g.c.bad(
+                g.trail.around.node
+                "type.instance.depth"
+                "generic instantiation exceeds depth {deepest}"
+            )
+        )
+    }
+    label
+}
+// Keeps the calls that are written out here, for a refusal inside what they ask for.
+written := (g: &mut generate.Generator) -> tree.Span {
+    from := g.through.len()
+    for (node, arguments) in &g.inlined {
+        if arguments.len() > 0 { g.through.push!((node, arguments.copy())) }
+    }
+    tree.Span(from, g.through.len())
+}
+// Records that this function needs another one, or those of a table.
+pub needed := (g: &mut generate.Generator, label: int) {
+    if not g.record.on() { return }
+    if g.requests.on {
+        requests.add(g, requests.Needed(label, g.trail.around.node), 0)
+        return
+    }
+    if g.early.jobs.get(&label) is Some(job) {
+        g.record.need!(g.job, job, g.trail.around.node)
+        return
+    }
+    for one in g.code.tables.copy() {
+        if one.label == label { for entry in one.entries { needed(g, entry) } }
+    }
+}
+deepest := 4 * lexer.levels
+// The functions behind an `any`: how to copy the value and how to drop it, then those of the
+// interface in order. `calls.slot` says where each is.
+pub table := (g: &mut generate.Generator, type: int, face: int) -> int {
+    // Whoever has the table needs what is in it.
+    if g.faces.get((type, face)) is Some(l) { needed(g, l), return l }
+    if g.requests.on {
+        there := { g.below is Some(below) => below.faces.get((type, face)).map((l) { l }), None }
+        if there is Some(l) { needed(g, l), return l }
+        g.requests.alone = True
+        return 0
+    }
+    none := tree.Span(0, 0)
+    mut entries := [
+        wants(g, generate.BoxOf(type), none, none)
+        wants(g, generate.DropBox(type), none, none)
+    ]
+    members := g.c.types.declarations[face].members
+    for i in members.from..members.to {
+        name := g.c.types.members[i].name
+        entries.push!(row(g, type, name))
+    }
+    label := g.label!()
+    g.faces.set!((type, face), label)
+    g.code.tables.push!(machine.Table(label, entries))
+    label
+}
+row := (g: &mut generate.Generator, type: int, name: int) -> int {
+    Some(m) := extensions.member(&mut g.c, type, name) else =>
+        panic("{g.c.show(type)} has no {g.c.word(name)} for its interface")
+    m.how == tree.Takes => wants(g, generate.TakenOut(type, name), tree.Span(0, 0), tree.Span(0, 0))
+    if g.see(type) is types.Any(d, _) and m.own != types.everybody {
+        number := g.c.types.find_member(d, name) is { Some(i) => calls.slot(g, d, i), None => 0 }
+        return wants(g, generate.PassOn(number), tree.Span(0, 0), tree.Span(0, 0))
+    }
+    calls.member_label(g, type, m, tree.Span(0, 0))
+}
+
+// One function, from its label to its end, unless somebody needed it before.
+pub write := (g: &mut generate.Generator, job: Job) {
+    if g.early.brought.has(job.label) and not features.renews(g, job.label) { return }
+    write_now(g, job)
+}
+pub write_now := (g: &mut generate.Generator, job: Job) {
+    for one in g.early.writing { if one == job.label { comptime.circle(g) } }
+    g.early.writing.push!(job.label)
+    (functions, calls) := (g.code.functions.len(), g.code.calls.len())
+    g.job = g.early.jobs.get(job.label).or(-1)
+    g.spots.begin!(&[], 0)
+    emit(g, job)
+    _ = g.early.writing.pop!()
+    mut brought := comptime.Brought([], [])
+    for i in functions..g.code.functions.len() {
+        brought.labels.push!(g.code.functions[i].label)
+        brought.labels.extend!(&reach.addresses(g, &g.code.functions[i]))
+    }
+    for i in calls..g.code.calls.len() { brought.calls.push!(i) }
+    g.early.brought.set!(job.label, brought)
+}
+pub emit := (g: &mut generate.Generator, job: Job) {
+    g.names = job.names
+    g.arguments = job.arguments
+    sites.unwritten(g)
+    job.work is {
+        generate.Body(function) => {
+            g.function!(function, job.label)
+            insides(g)
+        }
+        generate.CopyOf(type) => {
+            g.open!(job.label, 0, type)
+            at := g.received!()
+            cleanup.copy_parts(g, frame.opened(g, generate.At(generate.Via(at, 0), type)))
+            g.close!()
+        }
+        generate.BoxOf(type) => {
+            g.open!(job.label, 0, types.int_type)
+            at := g.received!()
+            size := g.size!(type)
+            calls.copy(g, generate.At(generate.Via(at, 0), type))
+            g.words!(size)
+            boxes.box(g, size)
+            g.close!()
+        }
+        generate.EqualOf(a, b) => {
+            g.open!(job.label, 1, types.int_type)
+            other := g.received!()
+            cleanup.same_parts(
+                g
+                frame.steady(g, frame.opened(g, generate.At(generate.Via(step.given, 0), a)))
+                frame.steady(g, frame.opened(g, generate.At(generate.Via(other, 0), b)))
+            )
+            g.close!()
+        }
+        generate.HashOf(type) => {
+            g.open!(job.label, 0, types.int_type)
+            at := g.received!()
+            cleanup.hash_parts(
+                g
+                frame.steady(g, frame.opened(g, generate.At(generate.Via(at, 0), type)))
+            )
+            g.close!()
+        }
+        generate.Early(of) => comptime.write(g, job.label, of)
+        generate.Around(main) => entry.around(g, main, job.label)
+        generate.TakenOut(type, name) => take_out(g, type, name, job.label)
+        generate.DropOf(type) => {
+            g.open!(job.label, 0, types.unit_type)
+            slot := g.received!()
+            cleanup.drop_parts(g, generate.At(generate.Via(slot, 0), type))
+            g.close!()
+        }
+        generate.DropBox(type) => {
+            g.open!(job.label, 0, types.unit_type)
+            at := g.received!()
+            owners.drop_at(g, generate.At(generate.Via(at, 0), type))
+            g.emit!(step.Get, at)
+            free(g, boxes.room_for(g.size!(type)))
+            g.close!()
+        }
+        generate.KeepOf(type) => {
+            g.open!(job.label, 0, types.unit_type)
+            slot := g.received!()
+            cleanup.count_parts(g, generate.At(generate.Via(slot, 0), type))
+            g.close!()
+        }
+        generate.PassOn(number) =>
+            g.code.passes.push!(machine.PassOn(job.label, number * step.word))
+    }
+}
+// Functions written inside come right after the one around them, while the slots of the names they
+// use are known.
+pub insides := (g: &mut generate.Generator) {
+    mut i := 0
+    while i < g.inner.len() {
+        one := g.inner[i].copy()
+        g.names = one.names
+        g.arguments = one.arguments
+        g.spots.begin!(&one.frame, one.level)
+        g.trail.around = one.around
+        g.function!(one.function, one.label)
+        i += 1
+    }
+    g.inner = []
+}
+// Hands the value behind an `any` to a function that takes the value itself.
+take_out := (g: &mut generate.Generator, type: int, name: int, label: int) {
+    Some(m) := extensions.member(&mut g.c, type, name) else => return
+    (parameters, gives) := {
+        g.see(m.type) is {
+            types.Arrow(all, result) => (g.sum!(all), result)
+            _ => (0, types.unit_type)
+        }
+    }
+    g.open!(label, parameters, gives)
+    at := g.received!()
+    size := g.size!(gives)
+    g.given = g.c.types.plain(gives)
+    g.reserve!({ size > 1 => size, 0 })
+    for i in 0..parameters { g.emit!(step.PushFrame, (parameters - i + 1) * step.word) }
+    g.depth += parameters
+    calls.receive(g, generate.At(generate.Via(at, 0), type), name, tree.Span(0, 0))
+    // What was in the box now belongs to the function, the box itself is done.
+    if size == 1 { g.push!() }
+    g.emit!(step.Get, at)
+    free(g, boxes.room_for(g.size!(type)))
+    if size == 1 { g.pop!() }
+    g.close!()
+}
+// Gives back memory of this size, whose address is in rax.
+pub free := (g: &mut generate.Generator, size: int) {
+    g.push!()
+    g.push_number!(size)
+    g.send!(g.trap!(required.Free), 2, True)
+}

@@ -1,0 +1,140 @@
+use harness.cases
+use harness.judge
+use std.process
+use std.strings
+
+// What the code of a function has to look like.
+
+// A short way out of a function stands in front of the registers that the long way saves.
+short_way := [
+    "@Inline(Never)"
+    "far := (n: int) -> int \{ n <= 0 => 0, far(n - 1) + n \}"
+    "@Inline(Never)"
+    "room := (all: &List(int), more: int) -> int \{"
+    "    all.len() + more <= 8 => return 0"
+    "    (a, b, c) := (far(all[0]), far(all[1]), far(more))"
+    "    a + b + c + far(a + b) + far(b + c)"
+    "\}"
+    "main := (sys: System) \{ sys.stdout.print(\"\{room(&[1, 2], sys.args().len())\}\") \}"
+]
+// Two writes into one item, which ask once where the list is and how long it is.
+writes := [
+    "B := (x: int, y: int)"
+    "@Inline(Never)"
+    "room := (all: &mut List(B), i: int) \{"
+    "    all[i].x += 1"
+    "    all[i].y += 2"
+    "\}"
+    "main := (sys: System) \{"
+    "    mut all := [B(1, 2)]"
+    "    room(&mut all, 0)"
+    "    sys.stdout.print(\"\{all[0].y\}\")"
+    "\}"
+]
+pub short := (by: &judge.Judge) -> Result((), str) {
+    code(by, short_way.join("\n"), "a short way out", spares)
+}
+spares := (out: &str) -> Result((), str) {
+    // Saved on the long way only, which is behind the first `ret`.
+    way := out.split(" ret\n")[0].copy()
+    out.has("push     rbx") and not way.has("rbx") => Ok(())
+    Err("`room` saves no register, or does so on the short way:\n{out}")
+}
+pub header := (by: &judge.Judge) -> Result((), str) {
+    out := shown(by, writes.join("\n"), "form")?
+    // The place and the length of the list, and the two words that change.
+    out.split(" = Load ").len() == 5 => Ok(())
+    Err("`room` loads something twice:\n{out}")
+}
+// The bits of a mask are taken by the machine, 16 lanes at once.
+pub masks := (by: &judge.Judge) -> Result((), str) {
+    text := [
+        "@Inline(Never)"
+        "room := (all: &Simd(u8, 16)) -> u64 \{ all.eq(Simd.splat(10)).bits() \}"
+        "main := (sys: System) \{"
+        "    all: Simd(u8, 16) = Simd.splat(u8(sys.args().len()))"
+        "    sys.stdout.print(\"\{room(&all)\}\")"
+        "\}"
+    ]
+    code(by, text.join("\n"), "the bits of a mask", packed)
+}
+packed := (out: &str) -> Result((), str) {
+    out.has("pmovmskb") => Ok(())
+    Err("the bits of a mask are worked out lane by lane:\n{out}")
+}
+// Judges the instructions of `room`. They are those of x86, which the `objdump` of another CPU may
+// not know.
+code := (
+    by: &judge.Judge
+    text: str
+    what: str
+    right: (&str) -> Result((), str)
+) -> Result((), str) {
+    shown(by, text, "assembly") is {
+        Ok(out) => right(&out)
+        Err(why) and process.arch != "x86_64" and why.has("can't disassemble") => {
+            by.sys.stderr.print("frames: this objdump knows no x86, so {what} is not judged")
+            Ok(())
+        }
+        Err(why) => Err(why)
+    }
+}
+shown := (by: &judge.Judge, text: str, stage: str) -> Result(str, str) {
+    got := by.make(&[cases.File("main", text)], "", [], [
+        "debug", stage, "--target", "x86_64-linux", "--function", "main.room"
+    ])?
+    got.code != 0 => Err(got.stderr)
+    Ok(got.stdout)
+}
+
+alone := (text: str) -> List(cases.File) { [cases.File("main", text)] }
+// Loops over items side by side as people write them. What other passes make of them has to stay
+// what runs on lanes.
+side_by_side := [
+    "counted := (xs: &List(u8)) -> int \{ mut o := 0, for x in xs \{ if x == 3 \{ o += 1 \} \}, o \}"
+    "least := (xs: &List(u8)) -> u8 \{ mut o: u8 = 255, for x in xs \{ if x < o \{ o = x \} \}, o \}"
+    "added := (xs: &List(u8)) -> int \{ mut o := 0, for x in xs \{ o += int(x) \}, o \}"
+    "main := (sys: System) \{"
+    "    all := sys.args()[0].bytes()"
+    "    sys.stdout.print(\"\{counted(&all)\} \{least(&all)\} \{added(&all)\}\")"
+    "\}"
+]
+pub lanes := (by: &judge.Judge) -> Result((), str) {
+    for name in ["counted", "least", "added"] {
+        got := by.make(&alone(side_by_side.join("\n")), "", [], [
+            "debug", "form", "--target", "x86_64-linux", "--function", "main.{name}"
+        ])?
+        if not got.stdout.has("= LoadLanes") {
+            return Err("`{name}` takes one item at a time:\n{got.stdout}{got.stderr}")
+        }
+    }
+    Ok(())
+}
+// A call of these takes the lanes through memory, and at `v3` waits for the upper halves.
+halves :=
+    "@Inline(Never)\nhalves := (bytes: Simd(u8, 16)) -> u16 \{\n    wide: Simd(u16, 16) = bytes.truncate()\n    low: Simd(u16, 8) = wide.extract(8)\n    both: Simd(u16, 16) = low.join(low)\n    both.sum()\n\}\nmain := (sys: System) -> int \{ int(halves(Simd.splat(u8(sys.args().len())))) \}\n"
+pub narrowed := (by: &judge.Judge) -> Result((), str) {
+    got := by.make(&alone(halves), "", ["--function", "halves"], ["debug", "why"])?
+    got.stdout.count("as `@Inline(Always)` asks") == 4 => Ok(())
+    Err("a lane function stays a call: {got.stdout}{got.stderr}")
+}
+// Bytes stored one at a time and loaded as lanes make the load wait for them.
+picked :=
+    "@Inline(Never)\npicked := (i: int) -> u8 \{\n    all: Array(u8, 8) = [7, 6, 5, 4, 3, 2, 1, 0]\n    all[i]\n\}\nmain := (sys: System) -> int \{ int(picked(sys.args().len())) \}\n"
+pub worded := (by: &judge.Judge) -> Result((), str) {
+    got := by.make(&alone(picked), "", ["--function", "picked"], ["debug", "form"])?
+    got.stdout.count("= Store") == 1 => Ok(())
+    Err("the numbers are stored one at a time: {got.stdout}{got.stderr}")
+}
+// One function that is written out, with many that are inside of it.
+nested := () -> str {
+    mut out :=
+        "@Inline(Always)\nhalves := (x: Simd(u64, 2), by: int) -> Simd(u64, 2) \{ x.shr(by).or(x.shl(by)) \}\n@Inline(Always)\nall := (x: Simd(u64, 2)) -> u64 \{\n    mut a := x\n"
+    for i in 1..25 { out = "{out}    a = halves(a, {i})\n" }
+    "{out}    a.lanes[0]\n\}\n@Inline(Never)\nmixed := (x: Simd(u64, 2)) -> u64 \{ all(x) \}\nmain := (sys: System) -> int \{ int(mixed(Simd.splat(u64(sys.args().len())))) \}\n"
+}
+pub deeply := (by: &judge.Judge) -> Result((), str) {
+    got := by.make(&alone(nested()), "", ["--function", "mixed"], ["debug", "why"])?
+    got.stdout.count("is called, since too much") == 0 => Ok(())
+    Err("a lane operation stays a call: {got.stdout}{got.stderr}")
+}
