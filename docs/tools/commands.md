@@ -38,7 +38,7 @@ snacc format .     # format the source files
 
 `--guard` on `run`, `build` and `test` checks every use of an address by [`raw`](../language/raw.md#--guard), and says where the memory was allocated and freed.
 
-`-w` or `--watch` on `run`, `build`, `check` and `test` does the command again when a file of the package changes. For `run` put it before the path: `snacc run --watch .`. A change of a file that is no source counts only once the command has finished, since the program may have written it. A mistake is said first and nothing is built. `run` ends the old program and all that it started before the new one begins. `test` runs every test each time, since one can reach the outside through C or `raw`, and those that failed last first.
+`-w` or `--watch` on `run`, `build`, `check` and `test` does the command again when a file of the package changes. For `run` put it before the path: `snacc run --watch .`. A change of a file that is no source counts only once the command has finished, since the program may have written it; `run` and `test` then begin again when the program holds that file with `use`. A mistake is said first and nothing is built. `run` ends the old program and all that it started before the new one begins. `test` runs every test each time, since one can reach the outside through C or `raw`, and those that failed last first.
 
 Programs use the `core` and `std` built into `snacc`. To change the library, write a copy with `snacc util library` and use it with `--library DIR`.
 

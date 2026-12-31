@@ -2,6 +2,7 @@ use commands.fuzzing.corpus
 use commands.fuzzing.task
 use commands.runner
 use commands.view.screen
+use commands.watch
 use compile
 use packages.gather
 use std.fs
@@ -105,7 +106,8 @@ Work := (
     gave := (&self, got: &Result(process.Captured, io.Error), name: &str) -> Option(Gave) {
         answer := self.answer(name)?
         answer.state == task.Done => Some(Kept(answer))
-        answer.all.len() > 0 => Some(Fails(answer, is_late(got), said_of(got)))
+        said := besides(answer.state, got)
+        answer.all.len() > 0 => Some(Fails(answer, is_late(got), said))
         None
     }
     slice := (&self, one: &Property, seed: int, long: int, name: str) -> Gave {
@@ -174,8 +176,10 @@ Work := (
                 // One that ends with 0 holds now, and did not before.
                 alone := self.asks(one, &asked, name, self.limit + start)
                 alone is Ok(done) and done.code == 0 and slow => return Ok(None)
-                alone is Ok(done) and done.code == 0 =>
-                    "it failed once with cases = {value}, and not when that was tried again\n{before}"
+                alone is Ok(done) and done.code == 0 => {
+                    more := { before == "" => "", "\n{before}" }
+                    "it failed once with cases = {value}, and not when that was tried again{more}"
+                }
                 return Ok(None)
             }
         }
@@ -251,6 +255,11 @@ is_late := (got: &Result(process.Captured, io.Error)) -> bool {
 said_of := (got: &Result(process.Captured, io.Error)) -> str {
     got is { Ok(it) => said(it), Err(why) => why.str() }
 }
+// What the process of a search said, beside the value that it found. One that found it has nothing
+// to add, and how it ended says nothing.
+besides := (state: task.State, got: &Result(process.Captured, io.Error)) -> str {
+    { state == task.Differs => "", said_of(got) }
+}
 // A process gets this much memory, and has this long to start.
 room := 1024 * 1024 * 1024
 start := 2 * time.second
@@ -275,6 +284,8 @@ pub run := (
 ) -> Result(int, str) {
     limits.lcov is Some(_) => Err("--fuzz conflicts with --lcov")
     limits.repeat.value > 1 => Err("--fuzz conflicts with --repeat")
+    // Before the search, which would be for nothing otherwise.
+    if limits.corpus is Some(dir) { fs.make_dirs(&sys.fs, &dir).map_err(gather.io_text)? }
     runner.Built(program, _, unused) := runner.compiled(sys, asked, order, &None)?
     all := runner.listed(&program, limits)?
     limits.only is Some(part) and all.len() == 0 => Err("no test matches \"{part}\"")
@@ -291,20 +302,25 @@ pub run := (
             one.found = corpus.read(&sys.fs, &dir, &one.owner.file, &one.owner.name, one.number)?
         }
     }
-    began := sys.clock.steady()
+    // Caught from here on, so that what was found is kept and `temp` goes.
+    caught := sys.signals.catch(&watch.ending()).map_err(gather.io_text)?
+    mut ended := None
+    // How long slices ran. Making a failure simpler comes on top, or it would take the turns of
+    // the other properties.
     mut searched := 0
-    slice := numbers.clamp(
-        long * jobs / (numbers.max(properties.len(), 1) * rounds)
-        shortest
-        longest
-    )
+    // Never multiplied by all of `long`, which can be years.
+    share := long / (numbers.max(properties.len(), 1) * rounds)
+    slice := numbers.clamp(numbers.min(share, longest) * jobs, shortest, longest)
     board := on.progress()
     bar := board.bar("", long / time.second)
     while {
-        left := long - (sys.clock.steady() - began)
+        if caught.wait(Some(0)) is Ok(signal) { ended = Some(128 + watch.number(&signal)) }
+        if ended != None { break }
+        left := long - searched
         turns := next(&properties, jobs)
-        if left <= 0 or turns.len() == 0 { break }
-        bar.set((long - left) / time.second)
+        // Each has one turn, or it would pass without a search.
+        if turns.len() == 0 or (left <= 0 and properties[turns[0]].spent > 0) { break }
+        bar.set(numbers.min(searched, long) / time.second)
         for i in &turns { properties[i].spent += 1 }
         // Each turn of a property has a seed of its own.
         slots := List.generate(turns.len(), (n) {
@@ -341,16 +357,21 @@ pub run := (
     }
     if on.json { for one in &reports { on.object(one) } }
     code := runner.finished(sys, asked, limits, on, &reports, &unused)?
-    on.json => Ok(code)
+    on.json => Ok(ended.or(code))
     mut tries := 0
     mut places := 0
     for one in &properties { tries += one.tries, places += one.places }
     what := { properties.len() == 1 => "property", "properties" }
-    speed := tries * time.second / numbers.max(searched, 1)
+    word := { places == 1 => "place", "places" }
+    speed := rate(tries, searched)
     on.note(
-        "{properties.len()} {what}, {tries} values, {speed} per second, {places} places reached"
+        "{properties.len()} {what}, {tries} values, {speed} per second, {places} {word} reached"
     )
-    Ok(code)
+    Ok(ended.or(code))
+}
+// How many a second. Some hours of values times a second in nanoseconds is more than an `int`.
+rate := (tries: int, took: int) -> int {
+    int((f64(tries) * f64(time.second) / f64(numbers.max(took, 1))).floor())
 }
 // Which properties are searched now, those first that were searched least. One takes several turns
 // when there are fewer than processes.
@@ -361,4 +382,15 @@ next := (all: &List(Property), jobs: int) -> List(int) {
     mut out: List(int) = []
     while open.len() > 0 and out.len() < jobs { out.push!(open[out.len() % open.len()]) }
     out
+}
+
+test "the rate of a search of hours" {
+    rate(500, time.second / 2) == 1000
+    rate(20_000_000_000, 2 * time.hour) == 2_777_777
+}
+
+test "a value that was found has nothing beside it" {
+    ended := Ok(process.Captured(0, "", ""))
+    besides(task.Differs, &ended) == ""
+    besides(task.Trying, &Ok(process.Captured(139, "panic", ""))) == "panic"
 }

@@ -6,7 +6,9 @@ use std.os
 use std.os.calls
 use std.os.signals
 use std.pointers
+use std.process.catching
 use std.process.environment
+use std.tasks.blocks
 
 // Child processes of macOS. One outlives a program that is killed: nothing here ends it then.
 
@@ -27,18 +29,30 @@ pub spawn := (path: &str, with: &environment.Spawn) -> Result(int, io.Kind) {
     failed(
         calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "posix_spawn_file_actions_init"), does)
     )?
-    child: Array(int, 1) = [0]
+    mut child: Array(int, 1) = [0]
     ready := prepared(at, does, with)
     done := {
-        ready is Ok(_) => failed(calls.ask(
-            raw.imported("/usr/lib/libSystem.B.dylib", "posix_spawn")
-            raw.address(&child)
-            pointers.address(&name)
-            does
-            at
-            args.at()
-            vars.at()
-        ))
+        ready is Ok(_) => {
+            // Gives the error itself, and asks for no memory.
+            starts := () -> int {
+                calls.short(calls.ask(
+                    raw.imported("/usr/lib/libSystem.B.dylib", "posix_spawn")
+                    raw.address(&child)
+                    pointers.address(&name)
+                    does
+                    at
+                    args.at()
+                    vars.at()
+                ))
+            }
+            {
+                with.terminal => seated(with.streams[0], starts) is {
+                    Ok(own) => { child[0] = own, Ok(()) }
+                    Err(why) => Err(why)
+                }
+                calls.check_unit(-starts())
+            }
+        }
         ready.copy()
     }
     _ = calls.ask(
@@ -48,6 +62,44 @@ pub spawn := (path: &str, with: &environment.Spawn) -> Result(int, io.Kind) {
     _ = calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "posix_spawnattr_destroy"), at)
     done?
     Ok(child[0])
+}
+// Has a copy of this program begin a session at this terminal and become what `starts` starts.
+// POSIX_SPAWN_SETSID does not do that: the system opens the files before it begins the session, so
+// the terminal belongs to nobody, and no key reaches the program as a signal.
+seated := (terminal: int, starts: () -> int) -> Result(int, io.Kind) {
+    (from, to) := os.pipe()?
+    child := begun(terminal, starts, to)?
+    // The end of the pipe closes when the other program runs.
+    mut told: List(u8) = []
+    _ = os.read(&mut told, from.number, 1)?
+    told.len() == 0 => Ok(child)
+    _ = os.wait(child)
+    Err(calls.kind(int(told[0])))
+}
+begun := (terminal: int, starts: () -> int, to: os.Handle) -> Result(int, io.Kind) {
+    child := fork(&[])?
+    if child == 0 {
+        // Other threads may have held the locks of the allocator: nothing here asks for memory.
+        // Until the other program runs, a signal would be told to this one.
+        for number in 1..blocks.signals {
+            if catching.is_caught(number) { signals.restore(number, 0) }
+        }
+        _ = calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "setsid"))
+        // TIOCSCTTY.
+        mut why := calls.done(calls.ask(
+            raw.imported("/usr/lib/libSystem.B.dylib", "ioctl")
+            terminal
+            0x2000_7461
+            0
+            named = 2
+        ))
+        // It comes back only when that failed.
+        if why == 0 { why = -starts() }
+        told: Array(int, 1) = [-why]
+        signals.tell(to.number, raw.address(&told))
+        while { os.exit_group(127) }
+    }
+    Ok(child)
 }
 // Goes on twice from here: gives the child, or 0 in the copy, which has these streams.
 pub fork := (streams: &List(int)) -> Result(int, io.Kind) {
@@ -70,7 +122,7 @@ failed := (word: int) -> Result((), io.Kind) { calls.check_unit(-calls.short(wor
 prepared := (at: int, does: int, with: &environment.Spawn) -> Result((), io.Kind) {
     // SIGPIPE does again what it does at first. POSIX_SPAWN_CLOEXEC_DEFAULT closes all that is not
     // named here, and POSIX_SPAWN_SETSIGDEF. With POSIX_SPAWN_SETPGROUP it leads a group of its
-    // own.
+    // own, and with POSIX_SPAWN_SETEXEC it takes the place of whoever starts it.
     signals: Array(int, 1) = [0x1000]
     failed(calls.ask(
         raw.imported("/usr/lib/libSystem.B.dylib", "posix_spawnattr_setsigdefault")
@@ -80,36 +132,8 @@ prepared := (at: int, does: int, with: &environment.Spawn) -> Result((), io.Kind
     failed(calls.ask(
         raw.imported("/usr/lib/libSystem.B.dylib", "posix_spawnattr_setflags")
         at
-        0x4004 + { with.grouped => 2, with.terminal => 0x400, 0 }
+        0x4004 + { with.grouped => 2, with.terminal => 0x40, 0 }
     ))?
-    if with.terminal {
-        // POSIX_SPAWN_SETSID above. A terminal is taken by opening it in the new session.
-        name := calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "ttyname"), with.streams[0])
-        failed(calls.ask(
-            raw.imported("/usr/lib/libSystem.B.dylib", "posix_spawn_file_actions_addopen")
-            does
-            0
-            name
-            2
-            0
-        ))?
-        for i in 1..3 {
-            failed(calls.ask(
-                raw.imported("/usr/lib/libSystem.B.dylib", "posix_spawn_file_actions_adddup2")
-                does
-                0
-                i
-            ))?
-        }
-        if &with.dir is Some(dir) {
-            failed(calls.ask(
-                raw.imported("/usr/lib/libSystem.B.dylib", "posix_spawn_file_actions_addfchdir_np")
-                does
-                dir.number
-            ))?
-        }
-        return Ok(())
-    }
     for i in 0..3 {
         from := with.streams.get(i).or(i)
         if from == i {

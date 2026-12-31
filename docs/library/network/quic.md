@@ -73,7 +73,7 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 
 ## Somebody has to wait
 
-**The connections of a socket have no thread of their own.** A task that waits for a stream, a client or a handshake also reads for all others on that socket, answers, and resends what got lost. A server that waits for clients always does. A program with only a client that computes for long stays silent to the other side.
+**The connections of a socket have no thread of their own.** A task that waits for a stream, a client or a handshake also reads for all others on that socket, answers, and resends what got lost. A `write` takes in what has already come. A server that waits for clients always does. A program with only a client that computes for long stays silent to the other side.
 
 ## Errors and limits
 

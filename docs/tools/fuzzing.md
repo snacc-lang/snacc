@@ -68,10 +68,12 @@ A test first runs as always. When that fails, its properties are not searched.
 
 | Option | Does |
 |---|---|
-| `--fuzz TIME` | how long to search, for all properties together: `30s`, `10m` |
+| `--fuzz TIME` | how long to search, for all properties together: `30s`, `10m`. Each has one turn at least |
 | `--corpus DIR` | goes on with the values in this directory, and keeps them there at the end |
 | `--only NAME` | searches the tests whose name contains that |
 | `--jobs COUNT` | how many processes search at once, one for each core by default |
+
+Ctrl-C ends the search early: what was found is said and kept, as at the end of its time.
 
 Nothing is written without `--corpus`. The directory has a text file for each property, `FILE/NAME.NUMBER`, with a line of numbers for each value. They are the choices of a value, so they stop making sense when its type changes. For values that matter, use `cases`.
 
