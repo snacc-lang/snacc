@@ -1,6 +1,6 @@
 # Examples
 
-Programs to run, read and take apart. The ones in `small/` are a single file of at most 60 lines each, and the ones in `large/` are real tools of 1,000 lines and more.
+Programs to run, read and take apart. The ones in `small/` are a single file of at most 60 lines each, and the ones in `large/` are real tools of about 900 lines and more.
 
 If snacc is new to you, start with `greet.sn` and go down the first table, it gets a little harder with each row. The [tour](../docs/tour.md) shows the language itself in ten short pieces, and the [guide](../docs/guide/README.md) has short answers for everyday tasks.
 

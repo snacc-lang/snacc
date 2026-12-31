@@ -45,6 +45,7 @@ Only `main` gets the one `System`, and nobody can make or copy it. Everything ou
 | `clock`, `random` | time, and what nobody can know before | [std.time](../library/time/time.md#stdtime), [std.random](../library/numbers/random.md) |
 | `process`, `env` | other programs, and the settings of the shell | [std.process](../library/system/process.md#stdprocess) |
 | `signals` | what asks this program to end, such as Ctrl-C | [std.process](../library/system/process.md#signals-to-this-program) |
+| `tasks` | many things that wait, at once | [std.tasks](../library/concurrency/tasks.md) |
 
 It also has these functions:
 

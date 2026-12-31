@@ -39,8 +39,12 @@ The texts are also here:
 | [call](../../compiler/check/codes/call.md) | Calls and fields |
 | [change](../../compiler/check/codes/change.md) | Changing and moving |
 | [checks/cost](../../compiler/check/codes/checks/cost.md) | Costs |
+| [checks/docs](../../compiler/check/codes/checks/docs.md) | Documentation |
+| [checks/hand](../../compiler/check/codes/checks/hand.md) | Written by hand |
+| [checks/limits](../../compiler/check/codes/checks/limits.md) | Limits |
 | [checks/plain](../../compiler/check/codes/checks/plain.md) | Plainer forms |
 | [checks/risk](../../compiler/check/codes/checks/risk.md) | Risks |
+| [checks/rules](../../compiler/check/codes/checks/rules.md) | Checks of the package |
 | [checks/suspect](../../compiler/check/codes/checks/suspect.md) | Suspect code |
 | [checks/unused](../../compiler/check/codes/checks/unused.md) | Unused things |
 | [grammar/definitions](../../compiler/check/codes/grammar/definitions.md) | How definitions are written |
@@ -50,6 +54,7 @@ The texts are also here:
 | [module](../../compiler/check/codes/module.md) | Modules and packages |
 | [name](../../compiler/check/codes/name.md) | Names |
 | [pattern](../../compiler/check/codes/pattern.md) | Patterns and matches |
+| [type/interfaces](../../compiler/check/codes/type/interfaces.md) | Interfaces |
 | [type/lists](../../compiler/check/codes/type/lists.md) | Lists, arrays and lanes |
 | [type/parameters](../../compiler/check/codes/type/parameters.md) | Type parameters and interfaces |
 | [type/values](../../compiler/check/codes/type/values.md) | Types of values |

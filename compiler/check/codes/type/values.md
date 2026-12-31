@@ -116,14 +116,6 @@ Every value of this type would need another one first, so there is none.
 Chain := (next: Chain)
 ```
 
-## `type.string.shape`
-A value has a `str` that a string cannot use.
-
-```
-Dot := (x: int) { str := (&self) -> int { self.x } }
-f := () -> str { "{Dot(1)}" }
-```
-
 ## `type.function.made`
 The name of the type of a function makes no value. A function or a closure is one.
 

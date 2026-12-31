@@ -55,6 +55,10 @@ A `Program` is the right to start that one. A `Child` or `Stream` that is droppe
 
 A `Stream` is an `io.Reader` and an `io.Writer`, and also has `signal`. `ready(within)` says whether reading would not wait, now or within so many nanoseconds. `close_stdin!()` closes its stdin. `wait!()` does that too, discards the rest of the output and returns the exit code.
 
+`stop!(within)` asks it to end, ends it when it still runs after so many nanoseconds, and returns the exit code.
+
+For a program that may never end, or say more than fits into memory, `limited(most, silence)` makes a `process.Limited` of the stream: at most so many bytes, and never so many nanoseconds without one. `next!()` waits 50 ms at most and gives `Bytes(all)`, `Quiet` for nothing yet, `Done`, or `TooMuch` or `TooSilent` when it was stopped. `moved!()` begins the silence again, `wait!()` gives the exit code, and `stop!()` ends it.
+
 **A pipe holds 64 KB, so writing more than that without reading can deadlock**, until `how.timeout` makes it `io.TimedOut`. `capture` cannot deadlock, since it uses files in memory.
 
 ```parts

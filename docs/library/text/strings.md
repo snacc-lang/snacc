@@ -23,6 +23,7 @@
 | `rune(at: int)`, `str.from_rune(code: int)` | `Option(int)`, the code point of the character there; `Option(str)`, the character with that code point |
 | `chars()`, `count_chars()` | `List(str)` of the characters, and their number. A byte that is not UTF-8 counts as one |
 | `is_utf8()` | `bool`. A string can hold any bytes |
+| `snake()`, `camel()` | `str`, a name as `my_var`, or as `myVar`. `camel` keeps the first letter |
 | `distance(other: &str)` | `int`, how many characters have to change |
 | `nearest(of: &List(str))` | `Option(str)`, the one that was probably meant: at most one character in three differs. Of equally close ones you get the first |
 
@@ -124,6 +125,7 @@ test "lanes of another width" {
     bytes: Simd(u8, 16) = word.bits()
     bytes.lanes[0] == 1 and bytes.lanes[3] == 4 and bytes.lanes[4] == 1
 }
+test "names" { "HTTPServer".snake() == "http_server" and "my_var".camel() == "myVar" }
 test "typing mistakes" {
     "lenght".distance("length") == 1
     "lenght".nearest(&["width", "length"]) == Some("length")

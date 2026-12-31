@@ -331,6 +331,28 @@ pub Stream := priv (run: Child, to: Option(os.Handle), from: os.Handle, terminal
     // Closes its stdin.
     pub close_stdin! := (&mut self) { self.to = None }
     pub signal := (&self, which: Signal) -> Result((), io.Error) { self.run.signal(which) }
+    // Asks it to end, so that it can end what it started, and ends it when it is still there after
+    // so many nanoseconds. What it still says is lost.
+    pub stop! := (&mut self, within: int) -> Result(int, io.Error) {
+        self.signal(Terminate)?
+        until := waits.after(within)
+        while os.clock(True) < until {
+            if self.run.poll!()? is Some(code) { return Ok(code) }
+            // It cannot end while it waits for room in the pipe.
+            if self.ready(moment)? and self.read(64 * 1024)?.len() == 0 {
+                ended := environment.wait_until(self.run.child, &Some(until))
+                _ = io.about(&self.run.name, ended)?
+                break
+            }
+        }
+        if self.run.poll!()? is None { self.signal(Kill)? }
+        // Something that it started can still have the pipe, so nobody waits for the end of that.
+        self.run.status!()
+    }
+    // For a program that nobody trusts to end, or to say only what fits into memory.
+    pub limited := (self, most: int, silence: int) -> Limited {
+        Limited(self, most, silence, 0, os.clock(True))
+    }
     // Closes its stdin, discards its output and returns the exit code.
     pub wait! := (&mut self) -> Result(int, io.Error) {
         self.close_stdin!()
@@ -364,3 +386,29 @@ cut := (child: int) -> Result(int, io.Kind) {
 }
 // The exit code, 128 + signal if killed, and all that was written.
 pub Captured := (code: int, stdout: str, stderr: str)
+moment := 50 * 1_000_000
+// How long a program over its limits has to end by itself.
+farewell := 2_000_000_000
+// What a program says next: bytes, nothing for now, or that it is done. One that said more than it
+// may, or nothing for too long, was stopped.
+pub Heard := Bytes(List(u8)) | Quiet | Done | TooMuch | TooSilent
+// A stream with an end: so many bytes, and so many nanoseconds without one.
+pub Limited := priv (stream: Stream, most: int, silence: int, got: int, since: int) {
+    // Waits a moment at most, so that whoever reads can look at something else in between.
+    pub next! := (&mut self) -> Result(Heard, io.Error) {
+        if self.stream.ready(moment)? {
+            piece := self.stream.read(64 * 1024)?
+            piece.len() == 0 => return Ok(Done)
+            self.got += piece.len()
+            self.since = os.clock(True)
+            self.got > self.most => { _ = self.stop!()?, return Ok(TooMuch) }
+            return Ok(Bytes(piece))
+        }
+        os.clock(True) - self.since > self.silence => { _ = self.stop!()?, Ok(TooSilent) }
+        Ok(Quiet)
+    }
+    // It gets somewhere without a word, so its silence begins again.
+    pub moved! := (&mut self) { self.since = os.clock(True) }
+    pub wait! := (&mut self) -> Result(int, io.Error) { self.stream.wait!() }
+    pub stop! := (&mut self) -> Result(int, io.Error) { self.stream.stop!(farewell) }
+}

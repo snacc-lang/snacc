@@ -55,7 +55,7 @@ dim := (pixels: Simd(u8, 16), by: u8) -> Simd(u8, 16) { pixels.shr(1).saturating
 | `m.select(a, b)` | each lane from `a` where it holds, and from `b` where not |
 | `m.any()`, `m.all()`, `m.count()`, `m.first()`, `m.last()` | how many lanes hold, and the first and the last that does, as an `Option(int)` |
 | `m.and(other)`, `m.or(other)`, `m.xor(other)`, `m.not()` | another mask |
-| `m.list()`, `Mask.from(all)` | an `Array(bool, n)`, and back |
+| `m.array()`, `Mask.from(all)` | an `Array(bool, n)`, and back |
 | `m.bits()` | a `u64` with a bit for each lane, the lowest for the first. For 64 lanes at most |
 
 ## Rearranging lanes

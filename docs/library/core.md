@@ -12,6 +12,7 @@ These names come from `core`, and every file sees them without `use`. For anythi
 | `Result(T = (), E = any Error) := Ok(T) \| Err(E)` | something that may fail, and why: [errors](../language/errors.md) |
 | `Rc(T)` | a value with several owners |
 | `System` | what `main` is given |
+| `Shown`, `Keyed(K)`, `Next(T)`, `Dropped` | interfaces that [the language calls](../language/interfaces.md#what-the-language-calls) |
 | `Ord` | interface: `<: (&self, &Self) -> bool` |
 | `Eq` | interface without functions: every type that `==` can compare fits it |
 | `Enum` | interface without functions: every type of variants fits it |

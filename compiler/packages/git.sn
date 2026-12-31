@@ -1,5 +1,4 @@
 use packages.fit
-use packages.git.run
 use packages.store
 use std.crypto.sha1
 use std.crypto.sha2
@@ -35,6 +34,8 @@ always := [
 nowhere := "/dev/null"
 // More than any repository of source sends for one commit.
 sent := 128 * 1024 * 1024
+// More than any list of files or tags.
+told := 64 * 1024 * 1024
 // How long an answer can take in seconds, unless the settings of git have `http.lowSpeedTime`.
 silence := 120
 // Whether this names something on another machine: `https://host/x` or `host:x`. A path never does,
@@ -105,9 +106,9 @@ pub Git := priv (
         Ok(done.stdout.trim())
     }
     // For what a stranger decides how long it is.
-    runs := (&self, args: &List(str), patience: int) -> Result(run.Run) {
+    runs := (&self, args: &List(str), patience: int) -> Result(Talk) {
         stream := self.program.stream(&with(args), self.how(True))?
-        Ok(run.Run.new(stream, self.clock, "git {args[0]}", patience))
+        Ok(Talk(stream.limited(told, patience * time.second), args[0].copy(), patience))
     }
     // The seconds after which the settings of the user give a server up.
     patience := (&self) -> int {
@@ -123,9 +124,9 @@ pub Git := priv (
         mut it := self.runs(&args, silence)?
         mut all := fit.Files.new()
         while it.more!()? is Some(piece) {
-            if all.take!(&piece) is Some(why) { it.stop!(), return Err(why) }
+            if all.take!(&piece) is Some(why) { _ = it.from.stop!()?, return Err(why) }
         }
-        it.code!()? != 0 => Err(failed(&args, &str.from(&all.rest)))
+        it.from.wait!()? != 0 => Err(failed(&args, &str.from(&all.rest)))
         Ok(replace(&mut all.all, []))
     }
     // Those of a directory in the last commit, and the paths there that are not as they are in it.
@@ -141,6 +142,21 @@ pub Git := priv (
             if path != "" and not known.has(&path) { _ = out.push!(path) }
         }
         Ok((files, out.items().copy()))
+    }
+}
+// A command of git that asks a server, or lists what a stranger made.
+Talk := (from: process.Limited, what: str, patience: int) {
+    // What it says next, which is nothing for now or bytes, and None at its end.
+    more! := (&mut self) -> Result(Option(List(u8))) {
+        self.from.next!()? is {
+            Bytes(piece) => Ok(Some(piece))
+            Quiet => Ok(Some([]))
+            Done => Ok(None)
+            TooMuch => Err("git {self.what}: it says more than {told / (1024 * 1024)} MB")
+            TooSilent => Err(
+                "git {self.what}: no answer for {self.patience} second{ self.patience == 1 => "", "s" }"
+            )
+        }
     }
 }
 with := (args: &List(str)) -> List(str) {
@@ -190,7 +206,7 @@ pub tags := (sys: &System, url: &str) -> Result(List(Tag)) {
     mut said: List(u8) = []
     while it.more!()? is Some(piece) { said.extend!(&piece) }
     text := str.from(&said)
-    it.code!()? != 0 => Err(failed(&args, &text))
+    it.from.wait!()? != 0 => Err(failed(&args, &text))
     for line in text.lines() {
         // What ssh has to say stands between them.
         Some((commit, ref)) := line.cut("\t") else => continue
@@ -255,15 +271,18 @@ into := (sys: &System, dir: &str, url: &str, wanted: &str, inside: &str) -> Resu
         mut it := git.runs(&args, patience)?
         mut said: List(u8) = []
         mut size := 0
-        while it.more!(size)? is Some(piece) {
+        while it.more!()? is Some(piece) {
             said.extend!(&piece)
+            before := size
             size = weight(&sys.fs, dir)
+            // Git says nothing while it writes.
+            if size != before { it.from.moved!() }
             if size > sent {
-                it.stop!()
+                _ = it.from.stop!()?
                 return Err(large)
             }
         }
-        code := it.code!()?
+        code := it.from.wait!()?
         // The last of it can have come since.
         weight(&sys.fs, dir) > sent => Err(large)
         Ok((code == 0, str.from(&said)))

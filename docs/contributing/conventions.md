@@ -123,6 +123,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[gate]** No dash but the hyphen and no arrow, outside code.
 - **[review]** Plain sentences, the answer first. A comment says why, and only where the code cannot.
 - **[gate]** Names that were given up do not come back, and no page points to notes that are not in this repository.
+- **[gate]** A code that a page names exists, `language/refusals.md` links every page of codes, and the pages about commands name no option that is not there.
 - **[review]** Pages are for people who use or change snacc. What only those who work on it now can understand stays out.
 
 ## Commits

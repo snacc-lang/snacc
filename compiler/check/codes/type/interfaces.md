@@ -10,6 +10,13 @@ Point := (x: int)
 main := () { _ = f(&Point(1)) }
 ```
 
+## `type.interface.shape`
+The language calls `str` and `<` of a type by itself, so they look as [core](../../../../docs/library/core.md) says.
+
+```
+Dot := (x: int) { str := (&self) -> int { self.x } }
+```
+
 ## `type.interface.clash`
 Two bounds give one name to different functions, so no type fits.
 

@@ -50,16 +50,16 @@ main := () { }
 - Numbers have these functions too, except `%` of floats and the wrapping ones, so an interface can ask for them: `Add := interface { +: (self, Self) -> Self }`.
 
 ## Targets and CPU levels
-The compiler writes programs for Linux on two machines, `x86_64-linux` and `aarch64-linux`. `snacc build --target aarch64-linux` makes a program for the other one, and any `snacc` can make both. Without `--target` it builds for the machine it runs on.
+The compiler writes programs for Linux (`x86_64-linux`, `aarch64-linux`, and both with `-musl`), Windows (`x86_64-windows`) and macOS (`x86_64-macos`, `aarch64-macos`). `snacc build --target aarch64-linux` makes a program for another one, and any `snacc` can make all of them. Without `--target` it builds for the machine it runs on.
 
 `--level` lets a program use what newer CPUs have. The default is what every CPU of the target has.
 
 | Target | Level | What it adds |
 |---|---|---|
-| `x86_64-linux` | `v1` | the default |
+| `x86_64-...` | `v1` | the default |
 | | `v2` | SSE4.2, POPCNT |
 | | `v3` | AVX2, BMI2: `Simd` works on 32 bytes at once |
-| `aarch64-linux` | `v8` | the only one |
+| `aarch64-...` | `v8` | the only one |
 
 The levels are those of the x86-64 psABI. A program asks the CPU at start, and exits with 101 and `machine.level.missing` when the CPU lacks something of its level. One function can also have a copy for each level, and then the CPU chooses: [`@PerLevel`](lanes.md#for-each-level).
 

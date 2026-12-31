@@ -43,7 +43,7 @@ words  9.81 µs   ±0.9%  -12.4%
 
 - `time` is the median of many samples.
 - `spread` is how far a sample is from it, also as a median, so a few slow samples do not matter.
-- A change counts when it is more than three times the spread and more than 1%.
+- A change counts when it is more than three times the spread and at least 1%.
 - Compare runs from the same machine with nothing else running. A busy one makes everything slower, and the numbers cannot tell.
 
 `bench.measure(&sys, &case, nanoseconds)` returns the `bench.Sample` of one case, with `time` and `spread` in picoseconds.

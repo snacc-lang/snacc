@@ -20,9 +20,37 @@ total := (shapes: &List(any Area)) -> int {
 ```
 
 ## Which types fit
-A type fits when it has the functions of the interface. You don't declare anything. Functions that a file [adds to a type](types.md#adding-functions-to-an-existing-type) count too, where that file is used.
+A type fits when it has the functions of the interface. You don't have to declare it. When you do, with `is` behind the type, a mistake is refused right there and not where somebody uses it:
+
+```
+Area := interface { area: (&self) -> int }
+Square := (side: int) is Area + Shown {
+    area := (&self) -> int { self.side * self.side }
+    str := (&self) -> str { "{self.side} by {self.side}" }
+}
+
+Circle := (radius: int) { area := (&self) -> int { 3 * self.radius * self.radius } }
+Circle is Area
+```
+
+The second form is for a type that exists already, also one of another file. A claim changes nothing else.
+
+Functions that a file [adds to a type](types.md#adding-functions-to-an-existing-type) count too, where that file is used.
 
 An interface can be defined in another file, like any type: `T: shapes.Area`. There is no inheritance. To reuse a type, hold one as a field.
+
+## What the language calls
+Some functions of a type are called by the language itself. Each stands in an interface of [core](../library/core.md):
+
+| Interface | Function | Called by |
+|---|---|---|
+| `Shown` | `str` | `"{value}"`, also for a value inside of another one |
+| `Keyed(K)` | `==`, `hash` | `==`, and a map or a set that looks for a key |
+| `Ord` | `<` | `<`, `>`, `<=`, `>=`, sorting |
+| `Next(T)` | `next!` | `for`, once a round |
+| `Dropped` | `drop!` | the end of a value |
+
+`str`, `==`, `hash`, `<` and `drop!` must look as they do there, even without a claim. Every value has a `str`, so a type that claims `Shown` must have one of its own.
 
 ## `any`
 `any Area` holds a value of any type that fits. A value becomes one wherever an `any` is expected.

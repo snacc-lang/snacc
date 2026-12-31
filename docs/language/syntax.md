@@ -96,13 +96,14 @@ use         = "use" used | name ":=" "use" name ("." name)*
 used        = name ("." name)* ("." Name | "." "(" used,* ")")?
 test        = "test" string block
 init        = ":=" expr | ":" type "=" expr
-adds        = (name ".")* (Name | name) params_of? members
-typedef     = (Name | name) params_of? ":=" (interface | "priv"? type members?)
+adds        = (name ".")* (Name | name) params_of? (claims members? | members)
+typedef     = (Name | name) params_of? ":=" (interface | "priv"? type claims? members?)
 named       = name params_of? (init | ":" type)
 params_of   = "(" (Name (":" bound ("+" bound)*)? ("=" type)?),* ")"
 bound       = (name ".")* Name ("(" type,* ")")?
 members     = "{" (attribute* pub? (name | word | sign) params_of? ":=" function),* "}"
 interface   = "interface" "{" ((name | word | sign) ":" type),* "}"
+claims      = "is" bound ("+" bound)*
 sign        = "+" | "-" | "*" | "/" | "%" | "+%" | "-%" | "*%" | "<" | "=="
 
 block       = "{" line,* "}"

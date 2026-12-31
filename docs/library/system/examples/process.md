@@ -16,6 +16,7 @@ main := (sys: System) -> Result((), io.Error) {
         sys.stdout.print("{caught.wait()?}")
         return Ok(())
     }
+    if sys.args() == ["chats"] { while { sys.stdout.print("again") } }
     if sys.args() == ["alone"] {
         sys.stdout.print("{sys.env.get("ONLY").or("")} {sys.env.get("PATH") is None}")
         return Ok(())
@@ -70,6 +71,21 @@ main := (sys: System) -> Result((), io.Error) {
     sys.stdout.print("{drawn}")
     wanted := { process.system == "windows" => ("", 143), ("Terminate", 0) }
     sys.stdout.print("{(said, asked.wait!()?) == wanted}")
+    // One that would never end, up to so many bytes.
+    mut chat := sys.process.current()?.stream(&["chats"])?.limited(100_000, 5 * time.second)
+    chat.moved!()
+    mut is_done := False
+    while not is_done {
+        chat.next!()? is {
+            process.Bytes(_) | process.Quiet => ()
+            process.TooMuch => { sys.stdout.print("too much"), is_done = True }
+            process.Done | process.TooSilent => { is_done = True }
+        }
+    }
+    // One that is asked to end, and is ended when it does not listen.
+    mut last := sys.process.current()?.stream(&["waits"])?
+    _ = last.read(100)?
+    sys.stdout.print("{last.stop!(10 * time.second)? == { process.system == "windows" => 143, 0 }}")
     Ok(())
 }
 ```
@@ -88,5 +104,7 @@ True
 True
 True True True
 True
+True
+too much
 True
 ```

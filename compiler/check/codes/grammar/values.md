@@ -50,6 +50,18 @@ f := () -> int { _ }
 a := return 1
 ```
 
+## `grammar.condition.match`
+A `{ }` behind `is` holds the arms of a match, so no block follows the condition.
+
+```
+f := (n: int) {
+    if n is {
+        0 => return
+        _ => ()
+    }
+}
+```
+
 ## `grammar.condition.missing`
 A condition is missing.
 

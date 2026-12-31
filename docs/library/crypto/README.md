@@ -40,6 +40,13 @@ Keys, hashes, sealed messages, key agreement and signatures, all in ordinary sna
 | `std.crypto.mldsa` | ML-DSA, FIPS 204: quantum-safe signatures |
 | `std.crypto.slhdsa` | SLH-DSA, FIPS 205: signatures that only need a good hash |
 | `std.crypto.constant` | [comparing, choosing and wiping](constant.md) without leaking through timing |
+| `std.crypto.sha1` | SHA-1, broken, [only for old protocols](hashes.md#stdcryptosha1) |
+| `std.crypto.x448`, `std.crypto.ed448` | [X448 and Ed448](curve448.md), RFC 7748 and RFC 8032 |
+| `std.crypto.ecdh`, `std.crypto.ecdsa` | [P-256, P-384 and P-521](curves.md) |
+| `std.crypto.rsa` | [RSA signatures](rsa.md), RFC 8017 |
+| `std.crypto.hpke` | [encrypting to a public key](hpke.md), RFC 9180 |
+| `std.crypto.tls` | [TLS](../network/tls.md), RFC 9846 |
+| `std.crypto.x509`, `std.crypto.pem` | [certificates and PEM](../network/x509.md) |
 
 Also here: [`std.secret`](secret.md) to keep secrets out of logs.
 
@@ -63,4 +70,4 @@ This holds for these functions, on Linux, on x86-64 and ARM, for the secrets tri
 
 ## What is not here
 
-MD5, which is broken. SHA-1 is broken too and only there for [old protocols](hashes.md). For P-256 and other curves see [curves](curves.md), for RSA [rsa](rsa.md), and for TLS [tls](../network/tls.md).
+MD5, which is broken.
