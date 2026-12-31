@@ -26,7 +26,11 @@ static bool continues(TSLexer *lexer) {
     switch (c) {
         case '.':
             lexer->advance(lexer, false);
-            return !(lexer->lookahead >= 'A' && lexer->lookahead <= 'Z');
+            if (lexer->lookahead != '.') return !(lexer->lookahead >= 'A' && lexer->lookahead <= 'Z');
+            // `..` in front of a `)` stands for all other parts, and is no range.
+            lexer->advance(lexer, false);
+            while (is_space(lexer->lookahead)) lexer->advance(lexer, false);
+            return lexer->lookahead != ')';
         case '|': case '?': case ':': case '>': return true;
         case '+': case '*': case '%': case '<': case '=':
             lexer->advance(lexer, false);

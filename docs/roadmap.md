@@ -37,9 +37,9 @@ Has to be in it:
 | Every public name of `core` and `std` has a sentence, and `docs.missing` keeps it so | done |
 | `release.yml` and the installers take `-alpha.N` and `-rc.N` | done |
 | Installing on a machine that never saw snacc, on each system | tested in the suite, not yet by hand |
-| Three real programs, the first one `forage`, a `grep` that is measured against `ripgrep` | open |
+| Three real programs: `forage`, `pantry` and `cheeks` | written, and the alpha asks that nothing they ran into is open |
 
-Comes if it is ready by then, and does not hold it up: QUIC and HTTP/3.
+QUIC is done. HTTP/3 comes if it is ready by then, and does not hold the version up.
 
 The repository opens with the first alpha, and bugs are reported there from then on.
 

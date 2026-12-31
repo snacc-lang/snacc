@@ -113,7 +113,7 @@ Both take these, and the server also `origins`:
 | `most` | how many bytes a message can have, 1,048,576 |
 | `idle` | after so long without a word the other side is asked whether it is there, and after the same time again it is gone. 30 seconds |
 | `protocols` | those that this side speaks, the best one first |
-| `origins` | the pages that may use it, such as `["https://example.org"]`, and no others. **When nothing is said only those of the host that the request names can**, since a browser sends the cookies along whoever asks |
+| `origins` | the pages that may use it, such as `["https://example.org"]`, and no others. **When nothing is said only those of the host that the request names can, and on TLS only when they came over TLS**, since a browser sends the cookies along whoever asks |
 
 | On a `Socket` | |
 |---|---|

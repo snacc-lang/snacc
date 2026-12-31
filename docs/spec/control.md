@@ -56,6 +56,8 @@ describe := (n: Option(int)) -> str {
 }
 ```
 
+- `0..10` fits the integers from 0 up to 9, and `'a'..='z'` those up to `'z'` itself. Ranges that leave nothing out cover a type, so a `u8` needs no `_` behind `0..128` and `128..=255`.
+- `..` behind the parts says that the others do not matter: `Point(y = b, ..)`, `(first, ..)`. Without it a pattern names all of them, so that a new field shows wherever one is taken apart.
 - `|` joins patterns that bind the same names. `and` adds a condition.
 - After `=>` can also stand a line that has no value: `None => best = 0`, `Some(n) => if n > best { best = n }`. The same holds for every arm.
 - A small name is always new, and a capital name is always an existing variant or type. To compare with an existing value, use `==`.
@@ -84,6 +86,8 @@ count := (n: int) -> int {
 ```
 
 **`for` goes through something, `while` goes on as long as its condition holds.** Without a condition it goes on until something leaves it.
+
+`0..n` ends before `n`, and `0..=n` with it.
 
 `for x in y` goes through a list, a string, a range, or any value with `next: (&mut self) -> Option(T)`. Its left side is like that of `:=`, so `for (a, b) in pairs` takes each item apart. The pattern has to fit every item: a loop skips nothing. `break` ends the innermost loop and `continue` starts its next round. A loop has no value.
 

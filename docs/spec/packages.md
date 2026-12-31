@@ -6,8 +6,8 @@ A package is an *acorn*: a directory with an `acorn.sn`. That file is what other
 use json.reader
 use json.writer
 
-Token := reader.Token
-write := writer.write
+pub Token := reader.Token
+pub write := writer.write
 ```
 
 Whoever uses the package writes `use json`, and then `json.Token` and `json.write`. A block that adds functions to a type of others stands in `acorn.sn` itself, or it stays inside.

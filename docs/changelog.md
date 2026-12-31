@@ -3,11 +3,13 @@
 ## 0.1.0-alpha.1, not released yet
 The first version.
 
+- A WebSocket server panicked on a huge length, and QUIC let answers pile up without end. Both close the connection now. No text shows the bytes of a secret.
 - `==`, `hash`, `<` and `str` of a type that others see need `pub`: [modules](spec/modules.md).
 - `pub(..)` refuses a name that is no module.
 - A type without a value, and an arm of `T is` that is never taken, are refused.
 - `Ok(x) := r else => r` gives back `r` as it was. It gave memory that was freed when `r` holds a list.
 
+- Patterns take ranges, `0..10` and `'a'..='z'`, and `..` for the parts that do not matter: `Point(y = b, ..)`. `..=` works in `for` as well: [control](spec/control.md).
 - `--guard` for `run`, `build` and `test` finds memory that `raw` or C uses wrongly, and says where it was allocated and freed: [raw](spec/raw.md#--guard).
 - One executable of about 5 MB with the compiler, the library, the formatter, the test runner, the package commands and the language server in it. It compiles itself from its own sources.
 - Runs on and writes programs for `x86_64-linux` and `aarch64-linux`. CI runs the suite on real machines for `x86_64-windows`, `aarch64-macos` and, with Rosetta, `x86_64-macos`.
@@ -18,10 +20,16 @@ The first version.
 - Sums stand in types, `Array(int, w * h)`, and constants of a file that are worked out, `size := 4 * 1024`: [generics](spec/generics.md#sums).
 - Small fields share words: three `u8` take 4 bytes, and a variant without parts one.
 - The language is in [spec](spec/README.md), and the [tour](tour.md) is the short way in.
+- `std.quic` is QUIC version 1 with a client and a server, and `sys.net` has UDP and Unix sockets beside TCP: [QUIC](spec/quic.md), [sockets](spec/sockets.md).
+- `sys.tasks.queue` hands items from some tasks to others: [concurrency](spec/concurrency.md#tasksqueue).
+- Three programs written in snacc stand in `programs/`: `forage` searches as ripgrep does, `pantry` serves a directory over HTTP, `cheeks` shows what fills a disk.
+- `snacc doc --html` gives `std`, `std.crypto` and other directories of modules a page, finds a code by its code in the address, and says every link of a guide that leads nowhere at once.
 - `std.compress` for gzip, zlib, deflate and Zstandard, with dictionaries and `compress.Packer` for many small texts, and `std.hash` with CRC-32, Adler-32, XXH64 and XXH3: [encoding](spec/encoding.md).
-- JSON, hex, Base64 and binary stand together in `std.encoding`. `std.encoding.binary` reads and writes integers in bytes, in either order.
+- JSON, hex, Base64 and binary stand together in `std.encoding`. `std.encoding.binary` reads and writes integers in bytes, in either order; `get` gives `None` for what is cut off.
 - `std.encoding.toml` reads and writes TOML 1.0 as JSON is, and `std.encoding.csv` reads rows and records from any reader: [TOML](spec/toml.md), [CSV](spec/csv.md).
 - `snacc test --coverage` says which lines and arms the tests ran, and `--lcov FILE` writes that for tools: [tests](spec/testing.md#coverage). `snacc debug profile --flame FILE` draws a [flame graph](commands.md#flame-graphs).
+- `gdb` and `perf` show the functions that are written out where they are called, as frames of their own. `debug profile` marks them `(inlined)`, and `--stack` keeps more of deep recursions.
+- `debug size` and the symbols call a constant by its name, not by the place of its value.
 - `snacc debug memory PATH` shows which calls hold the memory [when a program holds the most](commands.md#memory).
 - `std.uuid` has versions 4 and 7, and `std.version` semantic versions and requirements like `>=1.2, <2`.
 - `std.paths.glob` and `std.paths.ignore` match globs and `.gitignore` rules in linear time: [globs](spec/globs.md). They take the place of `paths.matches`.

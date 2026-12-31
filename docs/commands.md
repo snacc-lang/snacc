@@ -65,7 +65,7 @@ The [editors](editors.md) use these. All take `--json`.
 | `snacc debug why PATH` | inlining and register allocation |
 | `snacc debug size PATH` | code size |
 | `snacc debug assembly PATH` | machine code beside its source. `--function NAME` for one. It needs `objdump` |
-| `snacc debug profile PATH` | profile with `perf`. `--flame FILE` writes a [flame graph](#flame-graphs) |
+| `snacc debug profile PATH` | profile with `perf`: the 20 functions with the most, `--all` shows every one. `--flame FILE` writes a [flame graph](#flame-graphs) |
 | `snacc debug memory PATH` | which calls hold the memory [when the program holds the most](#memory) |
 | `snacc debug time PATH` | time of each compiler stage. With `--json`, `beside` says how many functions were written on several cores, and how many of them twice |
 | `snacc debug constants PATH` | how each constant was worked out: by a program, or by the slower evaluator and why |
@@ -76,7 +76,7 @@ The [editors](editors.md) use these. All take `--json`.
 ### Flame graphs
 `snacc debug profile --flame flame.svg PATH` writes one SVG file that any browser shows, in light or dark. Each frame is a function, as wide as its share of the cycles, on the one that called it. The pointer over it says its name and shares, and the search of the browser finds names. It has no script, so nothing zooms. What follows the path is for the program, so the option stands before it.
 
-`perf` follows the calls by the DWARF that `--debug` writes, with 8 KB of the stack for each sample: a recursion deeper than that, or than 127 frames, loses its lower part. A function that is written out in place is part of its caller, since the DWARF does not have it yet. Where `perf` may not look at a program, its own message says what to change.
+`perf` follows the calls by the DWARF that `--debug` writes, so a function that is written out where it is called has a frame of its own, and the table calls it `(inlined)`. Of each sample 8 KB of the stack are kept, `--stack` sets up to 64. A sample that had more stands under a frame `(cut)`, and the command says how much that is. Where `perf` may not look at a program, its own message says what to change.
 
 ### Memory
 `snacc debug memory PATH -- ARGS` runs the program and shows what it held at the moment when it held the most: for each call that asked for memory the bytes, their share, how many pieces they are, and the functions around it. A call in the library counts for the one in your program that led there. `--all` shows every row, and `--json` gives them as lines.

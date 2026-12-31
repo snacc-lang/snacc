@@ -100,7 +100,7 @@ cases       = "{" (pattern ("and" either)? "=>" result),* "}"
 kinds       = "{" ((type | "_") ("and" either)? "=>" result),* "}"
 result      = place becomes expr | expr
 becomes     = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "+%=" | "-%=" | "*%="
-range       = sum (".." sum)?
+range       = sum ((".." | "..=") sum)?
 sum         = product (("+" | "-" | "+%" | "-%") product)*
 product     = prefix (("*" | "*%" | "/") prefix)* | prefix "%" prefix
 prefix      = ("-" | "@" | "&" "mut"?) prefix | postfix
@@ -112,8 +112,9 @@ function    = params ("->" type)? block
 params      = "(" ("&"? "mut"? "self" | name (":" type ("=" expr)?)?),* ")"
 
 pattern     = one ("|" one)*
-one         = name | "_" | "-"? number | character | string | (name ".")* (Name ".")? Name patterns? | patterns
-patterns    = "(" ((name "=")? pattern),* ")"
+one         = name | "_" | number_of ((".." | "..=") number_of)? | string | (name ".")* (Name ".")? Name patterns? | patterns
+number_of   = "-"? number | character
+patterns    = "(" ((name "=")? pattern),* ".."? ")"
 type        = attribute* variant ("|" attribute* variant)+ | types "->" type | single
 single      = "&" "mut"? single | "any" single | (name ".")* (Name | name) types? | types | sum
 types       = "(" (attribute* (type | name ":" type ("=" expr)?)),* ")"

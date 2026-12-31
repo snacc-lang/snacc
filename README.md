@@ -15,7 +15,13 @@ main := (sys: System) {
 
 ## Install
 
-From 0.1.0-alpha.1 on, each release has a script that fetches the compiler for your machine, checks its hash and puts it into `~/.local/bin` (`%LOCALAPPDATA%\snacc` on Windows):
+```sh
+git clone https://github.com/snacc-lang/snacc
+cd snacc && ./build            # makes bin/snacc
+cp bin/snacc ~/.local/bin/     # or anywhere on your PATH
+```
+
+From 0.1.0-alpha.1 on (not out yet), each release also has a script that fetches the compiler for your machine, checks its hash and puts it into `~/.local/bin` (`%LOCALAPPDATA%\snacc` on Windows):
 
 ```sh
 curl -fsSL https://github.com/snacc-lang/snacc/releases/download/v0.1.0-alpha.1/install.sh | sh
@@ -26,7 +32,6 @@ On Windows it's `install.ps1`, from the same place. By hand: take `snacc-VERSION
 ## Try it
 
 ```sh
-./build          # or from source: makes bin/snacc, put it on your PATH
 snacc new hello  # a directory with a program and a test
 snacc run hello  # compiles it and runs it
 ```
@@ -41,7 +46,9 @@ It's one file. The standard library is in there too (as source), so there's noth
 
 ## The language
 
-New here? Start with the [tour](docs/tour.md), it takes you from nothing to modules and tests. The spec is in [`docs/spec`](docs/spec/README.md). It's short, start with [philosophy](docs/spec/philosophy.md). [library](docs/spec/library.md) lists everything that is there before you write anything, [std](docs/spec/std.md) what you can ask for. Every command is in [commands](docs/commands.md). There are bigger programs in `programs/` and `bench/`, and the compiler itself is in `compiler/`.
+New here? [start](docs/start.md) installs it and reads your first error, the [tour](docs/tour.md) is the language in ten short examples, and the [cookbook](docs/cookbook/README.md) has files, command lines, JSON, HTTP, processes, tests and C. The spec is in [`docs/spec`](docs/spec/README.md), start with [philosophy](docs/spec/philosophy.md). [library](docs/spec/library.md) lists everything that is there before you write anything, [std](docs/spec/std.md) what you can ask for. Every command is in [commands](docs/commands.md).
+
+In `programs/` there are three real ones: [forage](programs/forage/README.md) (ripgrep, but in snacc), [pantry](programs/pantry/README.md) (serves a directory over HTTP) and [cheeks](programs/cheeks/README.md) (what fills your disk).
 
 It's young, and the language still changes.
 

@@ -1,6 +1,7 @@
 pub(generate)
 
 use generate
+use generate.named
 use machine
 use machine.image
 use source
@@ -8,7 +9,8 @@ use std.lists
 use std.maps
 use target
 
-// What a debugger reads, as DWARF 5 has it: the functions, which bytes are of which line, and how
+// What a debugger reads, as DWARF 5 has it: the functions and what is written out in them, which
+// bytes are of which line, and how
 // to get from a frame to that of the caller. A path stays as it was given and none is absolute, so
 // a program is the same wherever it is made.
 
@@ -94,6 +96,10 @@ of_code := 0x18
 of_2 := 0x05
 unit := 0x11
 subprogram := 0x2E
+written_out := 0x1D
+of_4 := 0x06
+of_flag := 0x0B
+of_reference := 0x13
 name := 0x03
 low := 0x11
 high := 0x12
@@ -111,20 +117,39 @@ shapes := () -> List(u8) {
         (0x10, of_offset)
     ])
     // Name, first and last byte, where its frame is.
-    shape(&mut out, 2, subprogram, False, &[
+    shape(&mut out, 2, subprogram, True, &[
         (name, of_text)
         (low, of_address)
         (high, of_8)
         (0x40, of_code)
     ])
     // The same with the file and line that it is defined at.
-    shape(&mut out, 3, subprogram, False, &[
+    shape(&mut out, 3, subprogram, True, &[
         (name, of_text)
         (low, of_address)
         (high, of_8)
         (0x40, of_code)
         (0x3A, of_number)
         (0x3B, of_number)
+    ])
+    // One that is written out somewhere: name, the name of its symbol, by which `perf` calls it,
+    // file, line, and that it is.
+    shape(&mut out, 4, subprogram, False, &[
+        (name, of_text)
+        (0x6E, of_text)
+        (0x3A, of_number)
+        (0x3B, of_number)
+        (0x20, of_flag)
+    ])
+    // Where it is written out: which one, first and last byte, and the file, line and column of
+    // the call.
+    shape(&mut out, 5, written_out, True, &[
+        (0x31, of_reference)
+        (low, of_address)
+        (high, of_4)
+        (0x58, of_number)
+        (0x59, of_number)
+        (0x57, of_number)
     ])
     out.push!(0)
     out
@@ -160,6 +185,8 @@ functions := (
     image.little(&mut out, g.code.base + begin, 8)
     image.little(&mut out, end - begin, 8)
     image.little(&mut out, 0, 4)
+    shared := abstracts(g, &mut out, files)
+    mut next := 0
     for one in all {
         unsigned(&mut out, { one.line == 0 => 2, 3 })
         text(&mut out, one.name)
@@ -173,9 +200,97 @@ functions := (
             unsigned(&mut out, file)
             unsigned(&mut out, line)
         }
+        inlined(g, &mut out, files, &shared, one, &mut next)
+        out.push!(0)
     }
     out.push!(0)
     sized(&out)
+}
+
+// A call that is written out: which function that goes to, and where it stands.
+Call := (function: int, at: int)
+// Those around the code of a row, the outermost first.
+around := (g: &generate.Generator, row: &machine.Row) -> List(Call) {
+    mut out: List(Call) = []
+    mut function := row.function
+    mut outer := row.outer
+    while outer >= 0 {
+        site := &g.trail.sites[outer]
+        out.push!(Call(function, site.at))
+        function = site.function
+        outer = site.outer
+    }
+    out.reversed()
+}
+// What the places where a function is written out share, and where each stands for them: behind the
+// four bytes of the length of the unit.
+abstracts := (
+    g: &mut generate.Generator
+    out: &mut List(u8)
+    files: &mut Files
+) -> maps.Map(int, int) {
+    mut found: maps.Map(int, int) = maps.Map.new()
+    for i in 0..g.code.rows.len() {
+        row := g.code.rows[i]
+        for call in &around(g, &row) {
+            if found.has(&call.function) { continue }
+            found.set!(call.function, out.len() + 4)
+            unsigned(out, 4)
+            text(out, &named.inside(g, call.function))
+            text(out, &named.function(g, call.function))
+            (file, line, _) := files.spot!(g, g.c.tree.node(call.function).at)
+            unsigned(out, file)
+            unsigned(out, line)
+            // Said to be written out.
+            out.push!(1)
+        }
+    }
+    found
+}
+// One that is not yet closed: the call, its first byte, and where its length goes.
+Open := (call: Call, from: int, patch: int)
+// The tree of what is written out in one function, from the rows of its bytes. Code that was moved
+// away from the rest of its call makes a second entry for it.
+inlined := (
+    g: &mut generate.Generator
+    out: &mut List(u8)
+    files: &mut Files
+    shared: &maps.Map(int, int)
+    one: &Function
+    next: &mut int
+) {
+    mut open: List(Open) = []
+    while next < g.code.rows.len() and g.code.rows[next].at < one.at + one.size {
+        row := g.code.rows[next]
+        next += 1
+        if row.at < one.at { continue }
+        chain := around(g, &row)
+        mut same := 0
+        while same < open.len() and same < chain.len() and open[same].call == chain[same] {
+            same += 1
+        }
+        close(out, &mut open, same, row.at)
+        for i in same..chain.len() {
+            call := chain[i]
+            unsigned(out, 5)
+            image.little(out, shared.get(&call.function).or(0), 4)
+            image.little(out, g.code.base + row.at, 8)
+            open.push!(Open(call, row.at, out.len()))
+            image.little(out, 0, 4)
+            (file, line, column) := files.spot!(g, call.at)
+            unsigned(out, file)
+            unsigned(out, line)
+            unsigned(out, column)
+        }
+    }
+    close(out, &mut open, 0, one.at + one.size)
+}
+close := (out: &mut List(u8), open: &mut List(Open), keep: int, at: int) {
+    while open.len() > keep {
+        Some(last) := open.pop!() else => break
+        image.patch(out, last.patch, at - last.from, 4)
+        out.push!(0)
+    }
 }
 
 // Opcodes of a line program.

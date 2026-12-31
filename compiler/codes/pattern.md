@@ -7,6 +7,13 @@ The number of parts is wrong.
 f := (o: Option(int)) -> bool { o is Some }
 ```
 
+## `pattern.range.empty`
+The range ends before it begins.
+
+```
+f := (n: int) -> bool { n is 9..5 }
+```
+
 ## `pattern.choice.names`
 Patterns joined with `|` bind different names.
 

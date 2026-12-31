@@ -12,4 +12,9 @@ test "a length in front of what follows" {
     binary.put(&mut out, 0, u32(1))
     out == [1, 0, 0, 0]
 }
+test "what may be cut off" {
+    short: List(u8) = [1, 2, 3]
+    length: Option(u32) = binary.get(&short, 0)
+    length == None
+}
 ```

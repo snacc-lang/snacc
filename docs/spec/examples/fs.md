@@ -28,6 +28,10 @@ test "files" {
 test "directories" {
     dir := testing.dir([("src/main.sn", "")])
     fs.make_dirs(&dir, "docs/spec")?
+    // As `mkdir -p`, which is fine with what is there.
+    fs.make_dirs(&dir, ".")?
+    dir.rename("src/main.sn", "none/main.sn") is Err(why) and why.what == "none/main.sn"
+    dir.rename("none", "other") is Err(why) and why.what == "none"
     dir.make_dir("tests")?
     dir.list(".")?.map((one) { one.name.copy() }) == ["docs", "src", "tests"]
     fs.walk(&dir, "src")?.files()? == ["main.sn"]

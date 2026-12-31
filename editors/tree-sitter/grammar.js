@@ -118,6 +118,7 @@ module.exports = grammar({
       binary($, level.or, choice('or', 'and')),
       binary($, level.compare, choice('==', '!=', '<', '<=', '>', '>=')),
       binary($, level.range, '..'),
+      binary($, level.range, '..='),
       binary($, level.sum, choice('+', '-', '+%', '-%')),
       binary($, level.product, choice('*', '/', '%', '*%')),
     ),
@@ -135,7 +136,7 @@ module.exports = grammar({
     index: $ => prec(level.postfix, seq(field('of', $._value), '[', field('at', $._value), optional($._line), ']')),
     call: $ => prec(level.postfix, seq(field('function', $._value), field('arguments', $.tuple))),
     try: $ => prec(level.postfix, seq($._value, '?')),
-    tuple: $ => seq('(', many($, choice($._value, $.item, $.for)), ')'),
+    tuple: $ => seq('(', many($, choice($._value, $.item, $.for, $.others)), ')'),
     item: $ => seq(field('name', $.name), '=', field('value', $._value)),
     list: $ => seq('[', many($, $._value), ']'),
     function: $ => prec.dynamic(1, seq(field('parameters', $.parameters), optional(seq('->', field('gives', $._type))), field('body', $.block))),
@@ -155,12 +156,14 @@ module.exports = grammar({
     inside: $ => seq(token.immediate('{'), many($, $._line_of_block), '}'),
 
     // Patterns.
-    _pattern: $ => choice($.binding, $.blank, $.literal_pattern, $.shape, $.tuple_pattern),
+    _pattern: $ => choice($.binding, $.blank, $.literal_pattern, $.range_pattern, $.shape, $.tuple_pattern),
     ways: $ => prec.left(seq($._pattern, repeat1(seq('|', $._pattern)))),
     binding: $ => $.name,
     literal_pattern: $ => choice(seq(optional('-'), $.number), $.character, $.string),
+    range_pattern: $ => prec(level.range, seq($.literal_pattern, choice('..', '..='), $.literal_pattern)),
+    others: _ => '..',
     shape: $ => prec.right(seq(repeat(seq(alias($.name, $.module), '.')), optional(seq(field('type', $.capital), '.')), $.capital, optional($.tuple_pattern))),
-    tuple_pattern: $ => seq('(', many($, choice($._pattern, $.ways, $.item_pattern, alias($._worked, $.binary))), ')'),
+    tuple_pattern: $ => seq('(', many($, choice($._pattern, $.ways, $.item_pattern, $.others, alias($._worked, $.binary))), ')'),
     item_pattern: $ => seq(field('name', $.name), '=', choice($._pattern, $.ways)),
 
     // Types.

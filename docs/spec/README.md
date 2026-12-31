@@ -1,6 +1,6 @@
 # The snacc language
 
-The [tour](../tour.md) is the way in. How it is used from a shell is in [commands](../commands.md). The compiler in `compiler/` is written in it and compiles itself.
+[Start](../start.md) with installing and a first program, then the [tour](../tour.md) and the [cookbook](../cookbook/README.md). How it is used from a shell is in [commands](../commands.md). The compiler in `compiler/` is written in it and compiles itself.
 
 | File | Answers |
 |---|---|
