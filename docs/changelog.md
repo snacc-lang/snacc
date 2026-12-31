@@ -15,12 +15,13 @@ The first version.
 - `Ok(x) := r else => r` gives back `r` as it was. It gave memory that was freed when `r` holds a list.
 - `get` of a list of references gives an `Option` of one reference. It gave a reference to a reference, which no `or` could take.
 - A number behind a `&mut` is read where a `T` or a part of a tuple is wanted, a `!` method runs on what a call lends by `&mut`, `&[]` can be a parameter's default, a panic names a number that is known while compiling, a refusal inside a generic function names every caller up to the one that chose the types, and every type that can be written can be shown.
-- `snacc lsp` folds, selects by syntax, shows who calls a function and the parameter in front of a value, runs a test from a line above it, and takes changes in parts. Completion offers a file that may use `raw` the modules that are kept for those: [editors](editors.md).
 - A block that is a value counts once toward the 256 levels, `y := r` with a `&mut` says where it is refused how to copy, and two bounds that give one name to different functions are refused where they are written.
 - `&@f()` lends the constant where it stands, so it can be given out and nothing is copied. An `if` at the end of a line stopped the compiler.
+- `snacc lsp` folds, selects by syntax, shows who calls a function and the parameter in front of a value, runs a test from a line above it, takes changes in parts, and says mistakes before the checks have run, which `check --errors` does alone. It answers ten times sooner for a small program, and completion deep in a file no longer takes seconds. Completion offers a file that may use `raw` the modules that are kept for those: [editors](editors.md).
 
-- A function gives back up to six words in registers, so most `Result`s no longer go through memory, and `any` and `all` of a mask are faster.
 - A plain build ignored `@Inline` and `@PerLevel` marks of the library in the functions that the compiler holds ready, such as those of strings.
+- Writing into the items of a list no longer loads the list and checks the index anew each time, and a function that mostly returns early saves no registers on that way.
+- A function gives back up to six words in registers, so most `Result`s no longer go through memory, and `any`, `all` and `first` of a mask are faster.
 - Patterns take ranges, `0..10` and `'a'..='z'`, and `..` for the parts that do not matter: `Point(y = b, ..)`. `..=` works in `for` as well: [control](spec/control.md).
 - `x is Some(n) else => ..` is refused with the definition to write instead.
 - `programs/nibble` reads, filters and prints JSON with most of the language of jq.
@@ -30,6 +31,7 @@ The first version.
 - Runs on and writes programs for `x86_64-linux` and `aarch64-linux`. CI runs the suite on real machines for `x86_64-windows`, `aarch64-macos` and, with Rosetta, `x86_64-macos`.
 - A choice between two values is taken without a jump (`cmov`, `csel`), and showing a number in a string no longer keeps its variable in memory: loops of either kind run up to 4 times as fast.
 - A function with a name, or kept in a name, that is given to `map`, `count` and their kin is written out there like one written at the call, and `count` no longer jumps on what it is told.
+- `if c { n += 1 }` is a sum without a jump, `swap!` and short arithmetic in loops are written out, and a comparison of floats is followed by its jump at once.
 - Short functions that call themselves are written out in themselves once, and answers that need no frame leave before there is one: recursion takes about two thirds of the time.
 - A loop that only reads a list through a reference checks it once and not in every round, and a loop over items side by side takes 16 bytes a round where it sums with `+%`, counts, or finds the least or the most.
 - `sort!` of integers goes by their bytes, about ten times as fast on random ones, and memory that one size of piece gave back serves another.

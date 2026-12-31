@@ -1,0 +1,260 @@
+pub(std.crypto)
+
+use std.crypto.secrets
+use std.crypto.tls
+use std.crypto.tls.alert
+use std.crypto.tls.client
+use std.crypto.tls.exchange
+use std.crypto.tls.extensions
+use std.crypto.tls.messages
+use std.crypto.tls.records
+use std.crypto.tls.server
+use std.crypto.tls.signing
+use std.crypto.tls.steps
+use std.crypto.tls.streams
+use std.crypto.tls.suites
+use std.crypto.tls.talks
+use std.crypto.x509
+use std.date
+use std.io
+use std.lists
+use std.numbers
+use std.tasks.monitor
+use std.testing
+
+// What a server that means harm can say to our client. Each ends in an error that says what is
+// wrong, without a panic and without a wait that has no end.
+
+// A client that has said hello, the hello, and what our own server answers.
+greeted := (
+    to: &client.Options
+    at: &server.Options
+) -> Result((client.Client, List(u8), List(List(u8))), steps.Fault) {
+    mut one := client.Client.new(to, &talks.Dice(1))
+    mut two := server.Server.new(at)
+    mut first_said := said(&mut one.steps)
+    hello := first_said.remove!(0)
+    two.take!(&hello, &talks.Dice(2))?
+    Ok((one, hello, said(&mut two.steps)))
+}
+said := (all: &mut List(steps.Step)) -> List(List(u8)) {
+    mut out: List(List(u8)) = []
+    all.reverse!()
+    while all.pop!() is Some(step) {
+        if step is steps.Send(_, message) { out.push!(message.copy()) }
+    }
+    out
+}
+// The alert with which the client, who has said hello, refuses the answer.
+refused := (to: &client.Options, answer: &List(u8)) -> Option(alert.Alert) {
+    mut one := client.Client.new(to, &talks.Dice(1))
+    one.take!(answer, &talks.Dice(3)) is Err(steps.Protocol(why)) => Some(why)
+    None
+}
+test "a server of another version" {
+    roots := x509.Roots.from(&talks.root())?
+    own := signing.Identity.load(&talks.server_chain(), &talks.server_key())?
+    to := talks.wants(&roots, None)
+    (_, _, answers) := greeted(&to, &talks.gives(&own, None))?
+    good := messages.ServerHello.read(&answers[0])?
+    // RFC 9846, 4.3.1: only the version that was offered may be chosen.
+    for version in [[u8(3), 3], [3, 5], [0x7F, 0x1C], [3, 0]] {
+        mut bad := good.copy()
+        for one in &mut bad.extensions {
+            if one.kind == extensions.versions { one.content = version.copy() }
+        }
+        refused(&to, &bad.write()) == Some(alert.IllegalParameter)
+    }
+    // One of TLS 1.2 or older, to a client that takes nothing older than 1.3.
+    mut old := good.copy()
+    old.extensions = []
+    refused(&to, &old.write()) == Some(alert.ProtocolVersion)
+    mut field := answers[0].copy()
+    field[5] = 4
+    refused(&to, &field) == Some(alert.ProtocolVersion)
+}
+// A request for another hello, with a key of the group of this number.
+again := (session: &List(u8), group: Option(u8)) -> List(u8) {
+    mut all := [extensions.Extension(extensions.versions, [3, 4])]
+    if group is Some(code) {
+        all.push!(extensions.Extension(extensions.key_share, [0, code]))
+    }
+    messages.ServerHello(messages.retrying(), session.copy(), 0x1301, all).write()
+}
+test "a server that asks and asks for another hello" {
+    roots := x509.Roots.from(&talks.root())?
+    mut to := talks.wants(&roots, None)
+    to.groups = [exchange.X25519, exchange.P256, exchange.P384]
+    mut one := client.Client.new(&to, &talks.Dice(1))
+    mut spoken := said(&mut one.steps)
+    hello := spoken.remove!(0)
+    session := messages.ClientHello.read(&hello)?.session.copy()
+    // RFC 9846, 4.2.4: P-384 was offered without a key, so that is what it can be asked for.
+    second := again(&session, Some(0x18))
+    one.take!(&second, &talks.Dice(3)) is Ok(_)
+    one.take!(&second, &talks.Dice(3)) is Err(steps.Protocol(alert.UnexpectedMessage))
+    // Nothing to change, a key that it has, a group that was not offered, and one nobody knows.
+    for group in [None, Some(u8(0x1D)), Some(0x19), Some(0x99)] {
+        refused(&to, &again(&session, group)) == Some(alert.IllegalParameter)
+    }
+}
+// A CertificateVerify and the rest never come: the client stops at the list of certificates.
+shown := (to: &client.Options, list: &List(u8)) -> Result((), steps.Fault) {
+    own := signing.Identity.load(&talks.server_chain(), &talks.server_key())
+    Some(identity) := own else => return steps.broken(alert.InternalError)
+    (left, _, answers) := greeted(to, &talks.gives(&identity, None))?
+    mut one := left
+    one.take!(&answers[0], &talks.Dice(3))?
+    one.take!(&answers[1], &talks.Dice(3))?
+    one.take!(list, &talks.Dice(3))
+}
+// The certificate message with the first entry of `message` this many times.
+repeated := (message: &List(u8), count: int) -> List(u8) {
+    // Behind the head of the message stand the context, then the length of the list.
+    entry := message.slice(8, message.len())
+    mut list: List(u8) = []
+    for _ in 0..count { list.extend!(&entry) }
+    mut content: List(u8) = [0]
+    for shift in [65_536, 256, 1] { content.push!(u8((list.len() / shift) % 256)) }
+    content.extend!(&list)
+    messages.framed(messages.certificate, &content)
+}
+test "certificates that do not do" {
+    roots := x509.Roots.from(&talks.root())?
+    others := x509.Roots.from(&talks.server_chain())?
+    own := signing.Identity.load(&talks.server_chain(), &talks.server_key())?
+    mut to := talks.wants(&roots, None)
+    (_, _, answers) := greeted(&to, &talks.gives(&own, None))?
+    list := answers[2].copy()
+    shown(&to, &list) is Ok(_)
+    to.name = "example.com"
+    shown(&to, &list) is Err(steps.Certificate(x509.WrongName))
+    to = talks.wants(&roots, None)
+    to.at = date.parse("2200-01-01T00:00:00Z")?
+    shown(&to, &list) is Err(steps.Certificate(x509.Expired))
+    // Many times the same one: there is no way to a root, and finding that out ends soon.
+    strangers := x509.Roots.from(&talks.client_chain())?
+    to = talks.wants(&strangers, None)
+    shown(&to, &repeated(&list, 500)) is Err(steps.Certificate(x509.Untrusted))
+    // No certificate at all, RFC 9846, 4.5.1.3.
+    to = talks.wants(&others, None)
+    shown(&to, &messages.framed(messages.certificate, &[0, 0, 0, 0])) is Err(
+        steps.Protocol(alert.DecodeError)
+    )
+}
+// A server that says these bytes and then ends, or says them again and again.
+Says := (all: List(u8), is_endless: bool, at: monitor.Shared(int)) {
+    new := (all: List(u8), is_endless: bool = False) -> Says {
+        Says(all, is_endless, monitor.new(0))
+    }
+    read := (&self, most: int) -> Result(List(u8), io.Error) {
+        at := self.at.get()
+        if at == self.all.len() {
+            if not self.is_endless { return Ok([]) }
+            self.at.change((it) { it = 0 })
+            return self.read(most)
+        }
+        end := numbers.min(at + most, self.all.len())
+        self.at.change((it) { it = end })
+        Ok(self.all.slice(at, end))
+    }
+    write := (&self, _bytes: &List(u8)) -> Result((), io.Error) { Ok(()) }
+    set_timeout := (&self, _read: Option(int), _write: Option(int)) -> Result((), io.Error) {
+        Ok(())
+    }
+    timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { Ok((None, None)) }
+}
+record := (kind: u8, body: &List(u8)) -> List(u8) {
+    mut out := [kind, 3, 3, u8(body.len() / 256), u8(body.len() % 256)]
+    out.extend!(body)
+    out
+}
+// What the caller of `connect` reads of it.
+answered := (says: Says) -> str {
+    roots := x509.Roots.from(&talks.root()).expect("roots")
+    clock := testing.clock(0)
+    dice := talks.Dice(1)
+    to := tls.Client(&roots, &dice, &clock)
+    to.connect(says, "example.org") is { Ok(_) => "connected", Err(why) => why.str() }
+}
+test "what comes in place of a hello" {
+    broke := "the other side broke the protocol: "
+    for code in 0..256 {
+        why := alert.Alert.from(code)
+        got := answered(Says.new(record(21, &[2, u8(code)])))
+        why is {
+            // A warning; then nothing more comes.
+            alert.UserCanceled => got == "tls: changed or cut on the way"
+            _ => got == "the other side refused: {why}"
+        }
+    }
+    for body in [[u8(2)], [2, 40, 0]] {
+        answered(Says.new(record(21, &body))) == "{broke}a message is malformed"
+    }
+    answered(Says.new("HTTP/1.1 400 Bad Request\r\n".bytes()))
+        == "{broke}a message that does not belong here"
+    // RFC 9846, 5.1: a record that is not sealed holds 16 KB at most.
+    answered(Says.new([22, 3, 3, 0x40, 1])) == "{broke}a record is too long"
+    // One of the largest size is taken, and judged by what is in it.
+    mut largest := messages.framed(messages.server_hello, &List.repeat(0, records.most - 4))
+    answered(Says.new(record(22, &largest))) == "{broke}the version is not supported"
+    // A message that no handshake has room for.
+    answered(Says.new(record(22, &[2, 0xFF, 0xFF, 0xFF]))) == "{broke}a value is not allowed"
+    // What says nothing, over and over.
+    for one in [record(20, &[1]), record(21, &[1, 90]), record(22, &[])] {
+        answered(Says.new(one, is_endless = True)) == "{broke}a message that does not belong here"
+    }
+    answered(Says.new([])) == "tls: changed or cut on the way"
+}
+traffic := () -> suites.Traffic {
+    suites.Traffic.of(suites.ChaCha20, secrets.Bytes(List.repeat(5, 32)))
+}
+// A record that is sealed, with this inside: the text, its kind, and no zeros.
+sealed := (key: &mut suites.Traffic, kind: u8, text: List(u8)) -> List(u8) {
+    mut inner := text
+    inner.push!(kind)
+    size := inner.len() + suites.tag
+    head := [u8(23), 3, 3, u8(size / 256), u8(size % 256)]
+    mut out := head.copy()
+    out.extend!(&key.seal!(&inner, &head))
+    out
+}
+// A stream that stands behind its handshake, and reads this.
+after := (says: Says) -> streams.Stream(Says) {
+    mut into := records.Incoming.new()
+    into.traffic = Some(traffic())
+    mut from := records.Outgoing.new()
+    from.traffic = Some(traffic())
+    known := streams.Known("example.org", [], None, 0, suites.V13, False, False, None)
+    streams.over(says, (into, from), known)
+}
+// What the first read gets, out of records that the server seals.
+first := (records_of: List((u8, List(u8)))) -> Result(List(u8), io.Kind) {
+    mut key := traffic()
+    mut says: List(u8) = []
+    for (kind, text) in &records_of { says.extend!(&sealed(&mut key, kind, text.copy())) }
+    after(Says.new(says)).read(100_000).map_err((error) { error.kind.copy() })
+}
+test "what comes after the handshake" {
+    full := List.repeat(u8(7), records.most)
+    first([(23, full.copy())]) == Ok(full.copy())
+    // RFC 9846, 5.4: one byte more is one too many.
+    first([(23, List.repeat(7, records.most + 1))]) == Err(io.Corrupt)
+    first([(23, List.repeat(7, records.most + 256))]) == Err(io.Corrupt)
+    for code in 0..256 {
+        why := alert.Alert.from(code)
+        got := first([(21, [2, u8(code)]), (23, [1])])
+        why is {
+            alert.CloseNotify => got == Ok([])
+            alert.UserCanceled => got == Ok([1])
+            _ => got == Err(io.Alert(why.str()))
+        }
+    }
+    // Messages that bring nothing for the reader end after a few of them, and so do requests.
+    ticket := messages.framed(messages.key_update, &[2])
+    first([(22, ticket)]) == Err(io.Corrupt)
+    // A hello once more.
+    first([(22, messages.framed(messages.server_hello, &[]))]) == Err(io.Corrupt)
+    first([(22, messages.framed(messages.request, &[0, 0, 0]))]) == Err(io.Corrupt)
+    first([(20, [1])]) == Err(io.Corrupt)
+}

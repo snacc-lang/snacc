@@ -11,7 +11,7 @@ Programs use the `core` and `std` built into `snacc`. `--library DIR` takes them
 | `snacc bench PATH [ARGUMENT...]` | measure a program that calls [`std.bench`](spec/bench.md), and say what changed since its last run |
 | `snacc eval EXPRESSION` | run an expression and print its value. The usual modules of `std` are there, and `--use MODULE` adds one. `sys` is the system |
 | `snacc nutshell` | run one expression after the other, with colors, completion and a history: [below](#nutshell) |
-| `snacc check PATH` | report errors, and what the [checks](spec/checks.md) find: `--list` has them all, `--only` picks some, `--fix` applies unambiguous suggestions, `--strict` fails on notes too, and `--target` checks for another system |
+| `snacc check PATH` | report errors, and what the [checks](spec/checks.md) find: `--list` has them all, `--only` picks some, `--fix` applies unambiguous suggestions, `--strict` fails on notes too, `--errors` says only what is refused, which is sooner, and `--target` checks for another system |
 | `snacc test PATH` | run tests. `--only NAME` filters, `--list` runs none, `--timeout TIME` limits each, `--repeat TIMES` finds those that fail by chance, `--coverage` says [what they ran](spec/testing.md#coverage) and `--lcov FILE` writes that for tools, `--slowest COUNT` shows where the time goes, and `--junit FILE` writes a report for CI |
 | `snacc build PATH` | compile. `--out FILE`, `--target TARGET`, `--level LEVEL`, `--tests` for the test binary, `--debug` with the lines, names and frames that `gdb`, `lldb` and `perf` read |
 | `snacc format PATH` | format source files, `--check` only lists them |
