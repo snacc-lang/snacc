@@ -1,6 +1,7 @@
 pub(std.crypto)
 
 use std.crypto.words
+use std.numbers
 use std.pointers
 
 // AES and the sums by the instructions of the CPU, only where `blocks.has_aes` says that it has
@@ -72,6 +73,7 @@ counted := (from: Array(u32, 4), big: bool, i: int) -> Block {
     ])
     Block([joined(from[0] +% n, from[1]), joined(from[2], from[3])])
 }
+@PerLevel
 mixed := (keys: &List(u64), from: Array(u32, 4), big: bool, source: int, to: int, count: int) {
     rounds := keys.len() / 2 - 1
     begin: Block = Simd.load(keys, 0)
@@ -113,16 +115,9 @@ mixed := (keys: &List(u64), from: Array(u32, 4), big: bool, source: int, to: int
 
 // The sums of both are POLYVAL, RFC 8452, whose key for GHASH is x times that of GHASH.
 
-// A product of 256 bits, and the parts of it that Karatsuba adds.
+// A product of 256 bits, and the parts of it that Karatsuba adds. Products can be added before
+// they are reduced, once for all of them.
 Product := (low: Block, middle: Block, high: Block) {
-    @Inline(Always)
-    plus := (self, other: Product) -> Product {
-        Product(
-            self.low.xor(other.low)
-            self.middle.xor(other.middle)
-            self.high.xor(other.high)
-        )
-    }
     // Modulo x^128 + x^127 + x^126 + x^121 + 1, and divided by x^128.
     @Inline(Always)
     reduced := (self) -> Block {
@@ -152,24 +147,42 @@ product := (x: Block, y: Block) -> Product {
     middle := low_product(summed(x), summed(y))
     Product(low_product(x, y), middle, high_product(x, y))
 }
-// The first four powers of a key, two words for each.
+// How many blocks are multiplied before one reduction, and so how many powers there are.
+beside := 8
+// The first eight powers of a key, two words for each.
 pub powers := (low: u64, high: u64) -> List(u64) {
-    mut out := List.repeat(u64(0), 8)
+    mut out := List.repeat(u64(0), beside * 2)
     key := Block([low, high])
     mut last := key
-    for i in 0..4 {
+    for i in 0..beside {
         last.store(&mut out, i * 2)
         last = product(last, key).reduced()
     }
     out
 }
+// The bytes of 16 in the other order, all at once.
+@Inline(Always)
+turned := (x: Block) -> Block {
+    a := halves(x, 8, 0x00FF_00FF_00FF_00FF)
+    b := halves(a, 16, 0x0000_FFFF_0000_FFFF)
+    swapped(b.shr(32).or(b.shl(32)))
+}
+// Each two pieces of `by` bits change places; `low` has the lower ones.
+@Inline(Always)
+halves := (x: Block, by: int, low: u64) -> Block {
+    mask := Simd.splat(low)
+    x.shr(by).and(mask).or(x.and(mask).shl(by))
+}
 @Inline(Always)
 read := (address: int, big: bool) -> Block {
     x := at(address)
-    big => Block([words.turned(x.lanes[1]), words.turned(x.lanes[0])])
+    big => turned(x)
     x
 }
 // The sum with `count` bytes more, a multiple of 16. `big`: a block begins with its highest byte.
+// Up to eight blocks are multiplied by the powers from the highest down, the first with the sum
+// added to it, which is as much as one block after the other with the key.
+@PerLevel
 pub added := (
     powers: &List(u64)
     before: Array(u64, 2)
@@ -179,24 +192,24 @@ pub added := (
 ) -> Array(u64, 2) {
     if count > bytes.len() or count % 16 != 0 { panic("{count} bytes are not there in blocks") }
     from := pointers.address(bytes)
-    one: Block = Simd.load(powers, 0)
-    two: Block = Simd.load(powers, 2)
-    three: Block = Simd.load(powers, 4)
-    four: Block = Simd.load(powers, 6)
     mut sum := Block(before)
     mut done := 0
-    while done + 64 <= count {
-        sum = product(sum.xor(read(from + done, big)), four).plus(
-            product(read(from + done + 16, big), three)
-        )
-            .plus(product(read(from + done + 32, big), two))
-            .plus(product(read(from + done + 48, big), one))
-            .reduced()
-        done += 64
-    }
     while done < count {
-        sum = product(sum.xor(read(from + done, big)), one).reduced()
-        done += 16
+        many := numbers.min((count - done) / 16, beside)
+        mut low := Block([0, 0])
+        mut middle := low
+        mut high := low
+        mut first := sum
+        for i in 0..many {
+            x := read(from + done + i * 16, big).xor(first)
+            power: Block = Simd.load(powers, (many - 1 - i) * 2)
+            low = low.xor(low_product(x, power))
+            middle = middle.xor(low_product(summed(x), summed(power)))
+            high = high.xor(high_product(x, power))
+            first = Block([0, 0])
+        }
+        sum = Product(low, middle, high).reduced()
+        done += many * 16
     }
     sum.lanes
 }

@@ -12,6 +12,8 @@ test "integers" {
     numbers.abs(-3) == 3
     numbers.pow(2, 10) == 1024
     numbers.gcd(12, 18) == 6
+    numbers.div_ceil(17, 8) == 3
+    numbers.round_up(13, 8) == 16
 }
 test "bits" {
     numbers.count_ones(u8(0b1011)) == 3

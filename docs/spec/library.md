@@ -57,7 +57,7 @@ panic: index 7 out of bounds: length 3 [index.item.bounds]
 
 The first place is the operation that panicked, then each call that led there, up to `main`. A call whose function is written out where it is called is still listed. What happens inside `core` is not: the first place is the one that called it. Of more than fifteen places the first ten and the last five are listed, with the number of the others between them.
 
-`xs.get(i)` is an `Option(&T)`, which is [read](references.md#references) as an `Option(T)` when `T` is copied freely. `t.slice(from, to)` runs up to, not including, `to`, and panics outside the string. It copies its bytes, so a small piece never keeps a large string in memory.
+`xs.get(i)` is an `Option(&T)`, which is [read](references.md#references) as an `Option(T)` when `T` is copied freely. `t.slice(from, to)` runs up to, not including, `to`, and panics outside the string. It copies its bytes, unless that is all of the string or none of it, so a small piece never keeps a large string in memory.
 
 `bits` works on the bits of any integer, and gives the same type: `and`, `or`, `xor`, `not`, `shl` and `shr`, which fills with zeros. A shift below 0, or by as many bits as there are, panics.
 

@@ -80,12 +80,12 @@ Everybody on the way can read which name a client asks for. With Encrypted Clien
 | `Protocol(why)` | it sent what it may not, and was told so |
 | `EchRefused(bytes)` | the server has other keys to hide the name, see above |
 
-After the handshake all errors are an `io.Error`. **An end that nobody announced is `io.Corrupt` and never an end**, or somebody in between could cut a message short. So is a record that was changed. After one of these nothing more can be read.
+After the handshake all errors are an `io.Error`. **An end that nobody announced is `io.Corrupt` and never an end**, or somebody in between could cut a message short. So is a record that was changed. **What the other side did not like is `io.Alert(why)`** on the next read: in TLS 1.3 a client without a certificate that the server asks for hears of it there. After one of these nothing more can be read.
 
 ## What is used
 - **Keys**: X25519 together with ML-KEM-768, which a quantum computer does not break either. For those that do not have it, X25519, P-256 and P-384. Each connection has keys of its own, so whoever steals the key of a certificate cannot read what was said before.
 - **Records**: AES-GCM first where the CPU has instructions for it, else ChaCha20-Poly1305. A server goes by its own order.
-- **Signatures**: Ed25519, Ed448, ECDSA over P-256, P-384 and P-521, and RSA with PSS.
+- **Signatures**: Ed25519, Ed448, ECDSA over P-256, P-384 and P-521, and RSA with PSS, with keys of `rsaEncryption` and of `rsassaPss`.
 - **Nothing here turns a check off.** A test gives `Roots.from` with a certificate of its own.
 
 Whether a certificate was revoked [is not asked](x509.md).

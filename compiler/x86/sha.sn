@@ -1,0 +1,120 @@
+pub(x86)
+
+use machine.body
+use machine.seats
+use x86.bytes
+
+// SHA-256 with the instructions of the CPU. They are older than AVX and have no form for it, so
+// they are written out here and not through `bytes.Vector`.
+//
+// Takes `rdi` the eight words of the state, `rdx` the blocks, `rcx` how many and `rsi` the 64
+// constants. xmm0 has a word of the message with its constant, which `sha256rnds2` takes without
+// saying. xmm1 and xmm2 are the state as that wants it, ABEF and CDGH. xmm3 to xmm6 are the last
+// 16 words, xmm7 is spare, xmm8 turns the bytes of a word round, xmm9 and xmm10 keep the state.
+x0 := 0
+abef := 1
+cdgh := 2
+early := 3
+spare := 7
+turn := 8
+kept := 9
+state := 7
+from := 2
+rounds := 6
+pub compress := (w: &mut seats.Work) {
+    out := &mut w.body
+    (again, done) := (out.spot!(), out.spot!())
+    // vzeroupper, so that these cost nothing extra beside 32 bytes at once.
+    if out.vex() { out.all!([0xC5, 0xF8, 0x77]) }
+    // test rcx, rcx
+    out.all!([0x48, 0x85, 0xC9])
+    out.go!(bytes.equal, done)
+    load(out, abef, state, 0)
+    load(out, cdgh, state, 16)
+    shuffled(out, abef, abef, 0xB1)
+    shuffled(out, cdgh, cdgh, 0x1B)
+    copy(out, spare, abef)
+    aligned(out, abef, cdgh, 8)
+    blended(out, cdgh, spare)
+    out.number!(0, 0x0405060700010203)
+    // movq xmm8, rax
+    out.all!([0x66, 0x4C, 0x0F, 0x6E, 0xC0])
+    out.number!(0, 0x0C0D0E0F08090A0B)
+    // pinsrq xmm8, rax, 1
+    out.all!([0x66, 0x4C, 0x0F, 0x3A, 0x22, 0xC0, 1])
+    out.here!(again)
+    copy(out, kept, abef)
+    copy(out, kept + 1, cdgh)
+    for group in 0..16 { four(out, group) }
+    added(out, abef, kept)
+    added(out, cdgh, kept + 1)
+    // add rdx, 64; dec rcx
+    out.all!([0x48, 0x83, 0xC2, 64, 0x48, 0xFF, 0xC9])
+    out.go!(bytes.differs, again)
+    shuffled(out, abef, abef, 0x1B)
+    shuffled(out, cdgh, cdgh, 0xB1)
+    copy(out, spare, abef)
+    blended(out, abef, cdgh)
+    aligned(out, cdgh, spare, 8)
+    store(out, abef, state, 0)
+    store(out, cdgh, state, 16)
+    out.here!(done)
+}
+// Four of the 64 rounds. From the fifth group on, the four words are made of the 16 before them.
+four := (out: &mut body.Body, group: int) {
+    word := (back: int) -> int { early + (group + back) % 4 }
+    now := word(0)
+    if group < 4 {
+        load(out, now, from, 16 * group)
+        // pshufb
+        both(out, [0x0F, 0x38, 0x00], now, turn)
+    } else {
+        // sha256msg1, then the four words from 7 back, then sha256msg2.
+        both(out, [0x0F, 0x38, 0xCC], now, word(1), front = 0)
+        copy(out, spare, word(3))
+        aligned(out, spare, word(2), 4)
+        added(out, now, spare)
+        both(out, [0x0F, 0x38, 0xCD], now, word(3), front = 0)
+    }
+    load(out, x0, rounds, 16 * group)
+    added(out, x0, now)
+    two(out, cdgh, abef)
+    shuffled(out, x0, x0, 0x0E)
+    two(out, abef, cdgh)
+}
+// sha256rnds2: two rounds.
+two := (out: &mut body.Body, to: int, other: int) {
+    both(out, [0x0F, 0x38, 0xCB], to, other, front = 0)
+}
+// An instruction on two registers.
+both := (out: &mut body.Body, code: List(int), to: int, x: int, front: int = 0x66) {
+    if front != 0 { out.byte!(front) }
+    if to >= 8 or x >= 8 { out.byte!(0x40 + to / 8 * 4 + x / 8) }
+    out.all!(code)
+    out.byte!(0xC0 + (to % 8) * 8 + x % 8)
+}
+// An instruction on a register and what stands `far` behind where another one leads, which is one
+// of the low eight and needs no byte of its own for that.
+memory := (out: &mut body.Body, code: int, to: int, base: int, far: int) {
+    out.byte!(0xF3)
+    if to >= 8 { out.byte!(0x44) }
+    out.all!([0x0F, code, 0x80 + (to % 8) * 8 + base])
+    out.half!(far)
+}
+// movdqu, movdqu back, movdqa, pshufd, palignr, pblendw of the upper four, paddd.
+load := (out: &mut body.Body, to: int, base: int, far: int) { memory(out, 0x6F, to, base, far) }
+store := (out: &mut body.Body, x: int, base: int, far: int) { memory(out, 0x7F, x, base, far) }
+copy := (out: &mut body.Body, to: int, x: int) { both(out, [0x0F, 0x6F], to, x) }
+shuffled := (out: &mut body.Body, to: int, x: int, how: int) {
+    both(out, [0x0F, 0x70], to, x)
+    out.byte!(how)
+}
+aligned := (out: &mut body.Body, to: int, x: int, by: int) {
+    both(out, [0x0F, 0x3A, 0x0F], to, x)
+    out.byte!(by)
+}
+blended := (out: &mut body.Body, to: int, x: int) {
+    both(out, [0x0F, 0x3A, 0x0E], to, x)
+    out.byte!(0xF0)
+}
+added := (out: &mut body.Body, to: int, x: int) { both(out, [0x0F, 0xFE], to, x) }

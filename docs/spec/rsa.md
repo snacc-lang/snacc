@@ -15,6 +15,7 @@ Signatures of RSA, RFC 8017, for certificates and for keys that are already ther
 `hash` is `rsa.Hash.Sha256`, `Sha384` or `Sha512`. PSS uses it for everything, the mask too.
 
 - `from_der` gives `None` for a modulus below 2048 or above 8192 bits, an even exponent or one below 3 or above 32 bits, a key with more than two primes, primes whose lengths differ by too many bits, or primes that do not fit with what belongs to them. The private exponent itself is not looked at, since the primes have their own.
+- A key of `rsassaPss`, `openssl genpkey -algorithm RSA-PSS`, is read too. It signs and verifies with PSS only, and with one hash when it names one: then `sign` with another one panics. One that asks for a salt longer than its hash, or for SHA-1, is `None`.
 - `sign` checks what it made before it gives it away. A signature that went wrong on the way gives the primes away, so then it is a panic.
 - A signature is `False` for whoever wrote its padding in any other way than the one right form.
 

@@ -31,7 +31,9 @@ pub derive(n: int) := (secret: &List(u8), context: &str) -> keys.Key(n) {
 pub Hasher := priv (
     key: Array(u32, 8)
     flags: u32
-    // The left halves that wait for their right one, the largest first.
+    // The left halves that wait for their right one, the largest first. With nothing held and
+    // chunks behind, the last two are the halves of the last eight, not yet joined: whether their
+    // parent is the root depends on what comes.
     left: List(Array(u32, 8))
     // How many chunks are behind the one that is held.
     count: u64
@@ -56,6 +58,13 @@ pub Hasher := priv (
     }
     // More of what is hashed.
     pub push! := (&mut self, bytes: &List(u8)) {
+        if bytes.len() == 0 { return }
+        if self.held.len() == 0 and self.count > 0 {
+            // More comes, so the two that waited are joined as any others.
+            right := self.taken!()
+            self.count -= 4
+            self.join!(right, 2)
+        }
         mut at := 0
         // What fills the chunk that has begun. The last bytes always wait: they may be the root.
         if self.held.len() > 0 {
@@ -67,7 +76,7 @@ pub Hasher := priv (
         }
         while bytes.len() - at > tree.chunk {
             // Eight that make a tree of their own.
-            if self.count % 8 == 0 and bytes.len() - at > 8 * tree.chunk {
+            if self.count % 8 == 0 and bytes.len() - at >= 8 * tree.chunk {
                 all: Array(Simd(u32, 8), 8) = tree.chunks(
                     bytes
                     at
@@ -75,10 +84,16 @@ pub Hasher := priv (
                     self.count
                     self.flags
                 )
-                value := tree.eighth(&all, &self.key, self.flags)
-                self.join!(value, 3)
                 at += 8 * tree.chunk
-                continue
+                if at < bytes.len() {
+                    self.join!(tree.eighth(&all, &self.key, self.flags), 3)
+                    continue
+                }
+                (first, second) := tree.quarters(&all, &self.key, self.flags)
+                self.join!(first, 2)
+                self.left.push!(second)
+                self.count +%= 4
+                return
             }
             secrets.extend(&mut self.held, bytes, at, at + tree.chunk, tree.chunk)
             self.close!()
@@ -92,9 +107,14 @@ pub Hasher := priv (
     }
     // As many bytes as are asked for. Fewer are the beginning of more.
     pub bytes := (&self, size: int) -> List(u8) {
-        mut node := self.last()
-        for i in 0..self.left.len() {
-            left := &self.left[self.left.len() - 1 - i]
+        waits := self.held.len() == 0 and self.count > 0
+        rest := self.left.len() - { waits => 2, 0 }
+        mut node := {
+            waits => tree.joined(&self.left[rest], &self.left[rest + 1], &self.key, self.flags)
+            self.last()
+        }
+        for i in 0..rest {
+            left := &self.left[rest - 1 - i]
             node = tree.joined(left, &node.value(), &self.key, self.flags)
         }
         node.flags = bits.or(node.flags, tree.root)
@@ -170,4 +190,31 @@ eight := (bytes: &List(u8)) -> Array(u32, 8) {
         out[i * 2 + 1] = u32.truncate(bits.shr(word, 32))
     }
     out
+}
+
+test "the last eight chunks at once are the same as one by one" {
+    mut bytes: List(u8) = []
+    for i in 0..24 * tree.chunk + 1 { bytes.push!(u8.truncate(i % 251)) }
+    // In pieces of one chunk, nothing is ever done eight at a time.
+    single := (size: int) -> Digest(32) {
+        mut sum := Hasher.new()
+        mut at := 0
+        while at < size {
+            more := numbers.min(tree.chunk, size - at)
+            sum.push!(&bytes.slice(at, at + more))
+            at += more
+        }
+        sum.finish()
+    }
+    for chunks in [8, 16, 24] {
+        size := chunks * tree.chunk
+        of(&bytes.slice(0, size)) == single(size)
+        // Nothing and then more, behind the two that wait.
+        mut sum := Hasher.new()
+        sum.push!(&bytes.slice(0, size))
+        sum.push!(&[])
+        sum.finish() == single(size)
+        sum.push!(&bytes.slice(size, size + 1))
+        sum.finish() == single(size + 1)
+    }
 }

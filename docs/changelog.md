@@ -3,9 +3,12 @@
 ## 0.1.0-alpha.1, not released yet
 The first version.
 
+- `words` and short pieces of a string are faster, and a piece that is all of its string takes no memory: [why](decisions/pieces.md).
 - `repeat` of a short string is twice as fast on x86_64, and sorting records faster. `snacc run bench` times the programs against Rust too: [why](decisions/rust.md).
+- `std`: lane masks (`any`, `first`, `last`, `bits`), the bit functions of `std.numbers` and `std.encoding.binary` are two to four times as fast. New are `numbers.div_ceil` and `numbers.round_up`.
 - A WebSocket server panicked on a huge length, and QUIC let answers pile up without end. Both close the connection now. No text shows the bytes of a secret.
 - Every program with `cli.args` completes in Bash, Zsh, fish and Nushell with `COMPLETE=SHELL`. `std.cli` also has `Delimiter`, `Requires`, `cli.Size`, and help that fits a narrow terminal: [cli](spec/cli.md). `snacc test` names the files that no `use` leads to. A line of an error that is wider than the terminal is cut around its marks.
+- TLS takes RSA keys of `rsassaPss` with their limits, ignores the old version field of a hello and ECH when it has no keys for it, and a refusal by an alert is read with its name.
 - `==`, `hash`, `<` and `str` of a type that others see need `pub`: [modules](spec/modules.md).
 - `pub(..)` refuses a name that is no module.
 - A type without a value, and an arm of `T is` that is never taken, are refused.
@@ -39,7 +42,7 @@ The first version.
 - `std.http` serves a directory with ranges, `etag` and packing, has events, logins, CORS, rate limits and a log line, and its client retries, keeps cookies, saves to files and goes through a proxy: [site](spec/site.md). `compress.Encoder` packs what comes in pieces, and a listener has `close`.
 - JSON, hex, Base64 and binary stand together in `std.encoding`. `std.encoding.binary` reads and writes integers in bytes, in either order; `get` gives `None` for what is cut off.
 - `std.compress` for gzip, zlib, deflate and Zstandard, with dictionaries and `compress.Packer` for many small texts, and `std.hash` with CRC-32, CRC-32C, CRC-64, Adler-32, XXH64 and XXH3: [encoding](spec/encoding.md).
-- Reading hex and Base64 is 7 to 30 times as fast and writing them 2 to 8 times, Adler-32 2 to 4 times, AES-GCM and ChaCha20-Poly1305 take a third less time, and a short CRC-32 no longer asks the CPU each time.
+- Reading hex and Base64 is 7 to 30 times as fast and writing them 2 to 8 times, Adler-32 2 to 4 times, AES-GCM takes half the time and ChaCha20-Poly1305 a third less, BLAKE3 of 16 KiB a third of the time, signing with P-256 a quarter less, and a short CRC-32 no longer asks the CPU each time.
 - `std.encoding.toml` reads and writes TOML 1.0 as JSON is, and `std.encoding.csv` reads rows and records from any reader: [TOML](spec/toml.md), [CSV](spec/csv.md).
 - `snacc test --coverage` says which lines and arms the tests ran, and `--lcov FILE` writes that for tools: [tests](spec/testing.md#coverage). `snacc debug profile --flame FILE` draws a [flame graph](commands.md#flame-graphs).
 - `gdb` and `perf` show the functions that are written out where they are called, as frames of their own. `debug profile` marks them `(inlined)`, and `--stack` keeps more of deep recursions.

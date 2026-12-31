@@ -76,7 +76,7 @@ An `f32` goes into an `f64` by itself. An integer that is no literal does not, s
 `a.total_cmp(&b)` is -1, 0 or 1 in a total order, in which every float has one place: `-inf`, the numbers with `-0.0` before `0.0`, `inf`, and the NaN last. That is what sorting floats needs: `xs.sorted_by((a, b) { a.total_cmp(b) < 0 })`.
 
 ## str
-`str` is a read-only run of bytes, normally UTF-8. It never changes, so copying one copies no bytes; `t.slice(from, to)` copies what it gives, so a small piece never keeps a large string.
+`str` is a read-only run of bytes, normally UTF-8. It never changes, so copying one copies no bytes; `t.slice(from, to)` copies what it gives, unless that is all of `t` or nothing, so a small piece never keeps a large string.
 
 `t.len()`, `t[i]` and `t.slice` count bytes, so a slice can cut a character of several: `"héé".slice(0, 2)` is `h` and half of an `é`. What reads text by characters is in `std.strings`: `chars()`, `count_chars()` and `is_utf8()`.
 

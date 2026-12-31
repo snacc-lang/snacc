@@ -107,6 +107,7 @@ A command line read into a type, with the help and the completion of shells made
 | `min(a, b)`, `max(a, b)` | one of them, for every kind of number. As for [lanes](lanes.md): of floats, `b` where one is a NaN or both are a zero, so `max(x, 0.0)` drops a NaN in `x` and `max(0.0, x)` keeps it |
 | `clamp(n, low, high)` | `n`, or the end that it is beyond. A NaN stays one, and a range with a NaN as an end panics |
 | `abs(n)`, `pow(base, times: int)`, `gcd(a, b)` | an integer. What does not fit panics |
+| `div_ceil(a, by)`, `round_up(n, of)` | `a / by` rounded up, and the first multiple of `of` that is not below `n`, for numbers from 0 on |
 | `mul_wide(a: u64, b: u64)`, `swap_bytes(n)` | both words of a product, `(high, low)`, and the bytes of an integer the other way round |
 | `count_ones(n)`, `leading_zeros(n)`, `trailing_zeros(n)`, `rotate_left(n, by: int)`, `rotate_right(n, by: int)` | bits of an integer. Zero has as many zeros as its type has bits |
 | `add(a, b)`, `sub(a, b)`, `mul(a, b)` | `Option(T)`, None when it does not fit, for sizes that somebody else gives |
