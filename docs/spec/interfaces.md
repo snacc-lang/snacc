@@ -102,6 +102,6 @@ collect(T, I: Source(T)) := (from: I) -> List(T) {
 
 A type parameter of a type or an interface can have a default too: `Result(T = (), E = any Error)`. Those without one stand first. The type parameters of a function are inferred, so they have none.
 
-Two interfaces of one bound can name the same function. That is one function, since a type has every name once, so a type fits both or neither.
+Two interfaces of one bound can name the same function. That is one function, since a type has every name once. Where no function could be both, the bound is refused.
 
 There is no inheritance. To reuse a type, hold one as a field.

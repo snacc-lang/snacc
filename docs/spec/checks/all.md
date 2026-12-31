@@ -76,7 +76,10 @@ Nearly all of these come with what to write instead.
 | `plain.fallback` | | a match that `or` says |
 | `plain.try` | | a match that `?` says |
 | `plain.map` | | a match that `map` says |
-| `plain.extreme` | | a comparison that `numbers.min` or `numbers.max` says |
+| `plain.extreme` | | a comparison that `numbers.min`, `max` or `clamp` says |
+| `plain.loop` | | a loop that a function of the library says |
+| `plain.bytes` | | an integer that is put together byte by byte |
+| `plain.swap` | | two items of a list that change places through a name |
 | `plain.each` | | a loop over the indexes of a list that only reads its items |
 | `plain.parens` | | parentheses that change nothing |
 | `plain.default` | off | an argument that is the default |

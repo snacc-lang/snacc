@@ -21,5 +21,7 @@ test "calendar" {
     date.is_leap(2024)
     date.days_in(2023, 2) == 28
     date.Date(2024, 1, 1) < date.Date(2024, 1, 2)
+    date.Date(2026, 1, 31).plus(months = 1) == date.Date(2026, 2, 28)
+    date.Date(2026, 1, 1).days_until(&date.Date(2026, 3, 1)) == 59
 }
 ```

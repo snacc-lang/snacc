@@ -25,6 +25,7 @@ place := (line: &str) -> Option(regex.Match) { pair.captures(line)?.span(2) }
 test "groups" {
     pair.groups() == 3
     pair.group("value") == Some(2)
+    pair.name(2) == Some("value") and pair.name(0) == None
     value("n=42") == Some("42")
     key("n=42") == Some("n")
     place("n=42") == Some(regex.Match(2, 4))

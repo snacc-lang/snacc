@@ -49,6 +49,7 @@ build := acorn.Build(inline = 40, stack = 64 * 1024 * 1024)
 | `stack` | 1G | bytes of stack for the program and for each thread |
 | `eval.steps` | 300_000_000 | how many steps a value may take at compile time |
 | `eval.memory` | 256M | how many bytes it may take |
+| `debug.variables` | 0 | 1 lets a debugger show [parameters and locals](../commands.md#variables) of what `--debug` builds |
 
 A value is an integer or a product of integers. For one build, `--set stack=64M` goes before `acorn.sn`, with K, M and G for 1024 and its powers. `snacc debug settings` lists all of them with where each comes from. What a dependency sets is ignored. `checks := acorn.Checks(..)` in the same file chooses what [`snacc check`](checks.md) says.
 

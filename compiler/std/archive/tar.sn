@@ -1,4 +1,5 @@
 use std.archive
+use std.io
 use std.lists
 use std.numbers
 use std.strings
@@ -46,29 +47,154 @@ pub read := (src: &List(u8)) -> Result(List(archive.Entry), archive.Error) {
             continue
         }
         if flag == 'g' { continue }
-        head := data - block
-        mut name := extra.name.or(named(src, head))
-        kind := {
-            flag == '0' or flag == 0 or flag == '7' => archive.File
-            flag == '5' => archive.Dir
-            flag == '2' => archive.Symlink
-            flag == '1' => archive.Link
-            return Err(archive.Unsupported("an entry of type {flag}"))
-        }
-        if kind == archive.Dir { name = name.trim_end("/") }
-        modified := extra.modified.or(number(src, head + 136, 12)?)
-        most := int.max() / time.second
-        out.push!(archive.Entry(
-            archive.safe(name)?
-            { kind == archive.File => src.slice(data, data + size), [] }
-            kind
-            extra.target.or(field(src, head + 157, 100))
-            Some(number(src, head + 100, 8)?)
-            numbers.clamp(modified, -most, most) * time.second
-        ))
+        mut entry := described(src, data - block, &extra)?
+        if entry.kind == archive.File { entry.bytes = src.slice(data, data + size) }
+        out.push!(entry)
         extra = Extra()
     }
     Ok(out)
+}
+
+// What the header at `head` says, without the bytes.
+described := (src: &List(u8), head: int, extra: &Extra) -> Result(archive.Entry, archive.Error) {
+    flag := src[head + 156]
+    mut name := extra.name.or(named(src, head))
+    kind := {
+        flag == '0' or flag == 0 or flag == '7' => archive.File
+        flag == '5' => archive.Dir
+        flag == '2' => archive.Symlink
+        flag == '1' => archive.Link
+        return Err(archive.Unsupported("an entry of type {flag}"))
+    }
+    if kind == archive.Dir { name = name.trim_end("/") }
+    modified := extra.modified.or(number(src, head + 136, 12)?)
+    most := int.max() / time.second
+    Ok(archive.Entry(
+        archive.safe(name)?
+        []
+        kind
+        extra.target.or(field(src, head + 157, 100))
+        Some(number(src, head + 100, 8)?)
+        numbers.clamp(modified, -most, most) * time.second
+    ))
+}
+// The most that records about one entry can take.
+records_most := 1024 * 1024
+// Reads an archive member by member from what need not fit in memory.
+pub Reader(R: io.Reader) := priv (from: R, unread: int, pad: int, done: bool)
+Reader(R: io.Reader) {
+    // Starts at the first member.
+    pub new := (from: R) -> Reader(R) { Reader(from, 0, 0, False) }
+    // The next member, `None` behind the last one. Its `bytes` are empty: `read!` gives them. What
+    // was not read of the one before is left out.
+    pub next! := (&mut self) -> Result(Option(archive.Entry), archive.Error) {
+        self.done => Ok(None)
+        self.skip!(self.unread + self.pad)?
+        self.unread = 0
+        self.pad = 0
+        mut extra := Extra()
+        while {
+            head := archive.fill(&self.from, block)?
+            if head.len() == 0 {
+                self.done = True
+                return Ok(None)
+            }
+            if head.len() < block { return Err(archive.Truncated) }
+            if zeros(&head, 0) {
+                self.done = True
+                return Ok(None)
+            }
+            if not sums(&head, 0) {
+                return Err(archive.Corrupt("a header with a wrong checksum"))
+            }
+            flag := head[156]
+            size := extra.size.or(number(&head, 124, 12)?)
+            if size < 0 or size > int.max() - block { return Err(archive.Truncated) }
+            over := (block - size % block) % block
+            if flag == 'x' or flag == 'L' or flag == 'K' {
+                if size > records_most { return Err(archive.TooLarge(records_most)) }
+                data := archive.fill(&self.from, size)?
+                if data.len() < size { return Err(archive.Truncated) }
+                self.skip!(over)?
+                if flag == 'x' { records(&data, &mut extra)? }
+                if flag == 'L' { extra.name = Some(field(&data, 0, size)) }
+                if flag == 'K' { extra.target = Some(field(&data, 0, size)) }
+                continue
+            }
+            if flag == 'g' {
+                self.skip!(size + over)?
+                continue
+            }
+            entry := described(&head, 0, &extra)?
+            self.unread = { entry.kind == archive.File => size, 0 }
+            self.pad = size - self.unread + over
+            return Ok(Some(entry))
+        }
+    }
+    // How many bytes of this member are still to be read.
+    pub left := (&self) -> int { self.unread }
+    // Up to `most` bytes of the member that `next!` gave, empty at its end.
+    pub read! := (&mut self, most: int) -> Result(List(u8), archive.Error) {
+        count := numbers.min(most, self.unread)
+        count <= 0 => Ok([])
+        got := self.from.read(count).map_err(archive.Stream)?
+        if got.len() == 0 { return Err(archive.Truncated) }
+        self.unread -= got.len()
+        Ok(got)
+    }
+    skip! := (&mut self, count: int) -> Result((), archive.Error) {
+        mut to_go := count
+        while to_go > 0 {
+            got := self.from.read(numbers.min(to_go, 64 * 1024)).map_err(archive.Stream)?
+            if got.len() == 0 { return Err(archive.Truncated) }
+            to_go -= got.len()
+        }
+        Ok(())
+    }
+}
+
+// Writes an archive member by member to what takes it, so that none of it is held.
+pub Writer(W: io.Writer) := priv (to: W, left: int, pad: int)
+Writer(W: io.Writer) {
+    // Nothing is written yet.
+    pub new := (to: W) -> Writer(W) { Writer(to, 0, 0) }
+    // What it writes to.
+    pub sink := (&self) -> &W { &self.to }
+    // A whole member, with the bytes that it has.
+    pub push! := (&mut self, entry: &archive.Entry) -> Result((), archive.Error) {
+        size := { entry.kind == archive.File => entry.bytes.len(), 0 }
+        self.begin!(entry, size)?
+        size == 0 => Ok(())
+        self.write!(&entry.bytes)
+    }
+    // The header of a member whose `size` bytes come by `write!`; its `bytes` are not looked at.
+    // Only a file has some.
+    pub begin! := (&mut self, entry: &archive.Entry, size: int) -> Result((), archive.Error) {
+        if self.left > 0 { panic("{self.left} bytes of the member before are missing") }
+        if size < 0 or (size > 0 and entry.kind != archive.File) {
+            panic("{entry.name} cannot have {size} bytes")
+        }
+        mut out: List(u8) = []
+        lead(&mut out, entry, size)
+        self.left = size
+        self.pad = (block - size % block) % block
+        self.to.write(&out).map_err(archive.Stream)
+    }
+    // The next bytes of the member that `begin!` named; more than it said panic.
+    pub write! := (&mut self, bytes: &List(u8)) -> Result((), archive.Error) {
+        if bytes.len() > self.left { panic("more bytes than the member has") }
+        self.to.write(bytes).map_err(archive.Stream)?
+        self.left -= bytes.len()
+        if self.left == 0 and self.pad > 0 {
+            self.to.write(&List.repeat(0, self.pad)).map_err(archive.Stream)?
+        }
+        Ok(())
+    }
+    // The end of the archive, without which it is cut short.
+    pub finish! := (&mut self) -> Result((), archive.Error) {
+        if self.left > 0 { panic("{self.left} bytes of the last member are missing") }
+        self.to.write(&List.repeat(0, 2 * block)).map_err(archive.Stream)
+    }
 }
 
 // An archive of these. Names and targets of more than 100 bytes and times before 1970 go into pax
@@ -76,24 +202,8 @@ pub read := (src: &List(u8)) -> Result(List(archive.Entry), archive.Error) {
 pub write := (entries: &List(archive.Entry)) -> List(u8) {
     mut out: List(u8) = []
     for entry in entries {
-        flag: u8 = entry.kind is { File => '0', Dir => '5', Symlink => '2', Link => '1' }
-        name := { entry.kind == archive.Dir => "{entry.name.trim_end("/")}/", entry.name.copy() }
         size := { entry.kind == archive.File => entry.bytes.len(), 0 }
-        mut modified := entry.modified / time.second
-        mut said: List(u8) = []
-        if name.len() > 100 { record(&mut said, "path", &name) }
-        if entry.target.len() > 100 { record(&mut said, "linkpath", &entry.target) }
-        if modified < 0 {
-            record(&mut said, "mtime", &modified.str())
-            modified = 0
-        }
-        if said.len() > 0 {
-            header(&mut out, "pax", 'x', said.len(), 0x1A4, 0, "")
-            out.extend!(&said)
-            pad(&mut out)
-        }
-        mode := entry.permissions()
-        header(&mut out, &name, flag, size, mode, modified, &entry.target)
+        lead(&mut out, entry, size)
         if size > 0 { out.extend!(&entry.bytes) }
         pad(&mut out)
     }
@@ -101,6 +211,27 @@ pub write := (entries: &List(archive.Entry)) -> List(u8) {
     out
 }
 
+// What stands before the bytes of a member: records, if it needs some, and the header.
+lead := (out: &mut List(u8), entry: &archive.Entry, size: int) {
+    flag: u8 = entry.kind is { File => '0', Dir => '5', Symlink => '2', Link => '1' }
+    name := { entry.kind == archive.Dir => "{entry.name.trim_end("/")}/", entry.name.copy() }
+    mut modified := entry.modified / time.second
+    mut said: List(u8) = []
+    if name.len() > 100 { record(&mut said, "path", &name) }
+    if entry.target.len() > 100 { record(&mut said, "linkpath", &entry.target) }
+    // Base 256 holds it too, but not every reader knows that.
+    if size >= bits.shl(1, 33) { record(&mut said, "size", &size.str()) }
+    if modified < 0 {
+        record(&mut said, "mtime", &modified.str())
+        modified = 0
+    }
+    if said.len() > 0 {
+        header(out, "pax", 'x', said.len(), 0x1A4, 0, "")
+        out.extend!(&said)
+        pad(out)
+    }
+    header(out, &name, flag, size, entry.permissions(), modified, &entry.target)
+}
 pad := (out: &mut List(u8)) {
     over := out.len() % block
     if over != 0 { out.extend!(&List.repeat(0, block - over)) }

@@ -1,0 +1,267 @@
+use builtins
+use get
+use names
+use ops
+use run
+use std.lists
+use std.maps
+use std.strings
+use tree
+use value
+
+// Most filters give exactly one result for each input. Those are worked out without handing on.
+
+// Which nodes give exactly one result. A definition may call itself, so everything is taken to
+// until something says otherwise.
+pub marked := (p: &tree.Program) -> List(bool) {
+    mut out := List.repeat(True, p.nodes.len())
+    // Whether every call gives this parameter something with one result.
+    mut given: List(List(bool)) = []
+    for def in &p.defs { given.push!(List.repeat(True, def.arity)) }
+    mut changed := True
+    while changed {
+        changed = False
+        for id in 0..p.nodes.len() {
+            if &p.nodes[id] is Call(def, _, args) {
+                for (at, arg) in args.enumerate() {
+                    if not out[arg] and given[def][at] { given[def][at] = False, changed = True }
+                }
+            }
+            if not out[id] { continue }
+            yes := {
+                p.nodes[id] is {
+                    Identity => True
+                    Lit(_) => True
+                    Var(_) => True
+                    Loc(_) => True
+                    Apply(_) => True
+                    Collect(_) => True
+                    Field(base, _, forgiving) => not forgiving and out[base]
+                    Index(base, key, forgiving) => not forgiving and out[base] and out[key]
+                    Pipe(a, b) => out[a] and out[b]
+                    Bind(source, _, body) => out[source] and out[body]
+                    Binary(_, a, b) => out[a] and out[b]
+                    Neg(a) => out[a]
+                    Object(keys, items) => keys.all((k) { out[k] }) and items.all((v) { out[v] })
+                    Interp(parts, _) => parts.all((part) { out[part] })
+                    If(a, b, d) => out[a] and out[b] and (d < 0 or out[d])
+                    Reduce(_, _, initial, _) => out[initial]
+                    Param(_, def, at) => given[def][at]
+                    Call(def, _, args) => out[p.defs[def].body] and args.all((arg) { out[arg] })
+                    Builtin(which, args) => names.is_single(&which) and args.all((arg) { out[arg] })
+                    _ => False
+                }
+            }
+            if not yes { out[id] = False, changed = True }
+        }
+    }
+    out
+}
+
+pub one := (
+    c: &run.Code
+    m: &mut run.Machine
+    id: int
+    v: value.Value
+    env: &run.Env
+) -> Result(value.Value, run.Stop) {
+    c.program.nodes[id] is {
+        Identity => Ok(v)
+        Lit(found) => Ok(found.copy())
+        Var(hops) => {
+            Held(found) := run.look(env, hops) else => panic("a variable is missing")
+            Ok(found.copy())
+        }
+        Field(base, name, _) => {
+            from := one(c, m, base, v, env)?
+            run.at_node(get.field(&from, name), id)
+        }
+        Index(base, key, _) => {
+            wanted := one(c, m, key, v.copy(), env)?
+            from := one(c, m, base, v, env)?
+            run.at_node(get.index(&from, &wanted), id)
+        }
+        Pipe(first, then) => {
+            middle := one(c, m, first, v, env)?
+            one(c, m, then, middle, env)
+        }
+        Binary(op, left, right) => {
+            y := one(c, m, right, v.copy(), env)?
+            x := one(c, m, left, v, env)?
+            run.at_node(ops.apply(&op, x, y), id)
+        }
+        Neg(inner) => {
+            x := one(c, m, inner, v, env)?
+            negated(&x, id)
+        }
+        If(test_node, yes, no) => {
+            x := one(c, m, test_node, v.copy(), env)?
+            x.is_true() => one(c, m, yes, v, env)
+            no < 0 => Ok(v)
+            one(c, m, no, v, env)
+        }
+        Collect(inner) => collected(c, m, inner, v, env)
+        Object(keys, items) => {
+            mut fields: value.Fields = maps.Map.new()
+            for i in 0..keys.len() {
+                key := one(c, m, keys[i], v.copy(), env)?
+                Str(name) := key else => return Err(
+                    run.raise("Cannot use {ops.shown(&key)} as object key", id)
+                )
+                item := one(c, m, items[i], v.copy(), env)?
+                fields.set!(name, item)
+            }
+            Ok(value.object(fields))
+        }
+        Loc(line) => {
+            mut fields: value.Fields = maps.Map.new()
+            fields.set!("file", value.Str("<top-level>"))
+            fields.set!("line", value.int_of(line))
+            Ok(value.object(fields))
+        }
+        Param(hops, _, _) => {
+            Closure(node, outer) := run.look(env, hops) else => panic("a parameter is missing")
+            one(c, m, node, v, outer)
+        }
+        Bind(source, _, body) => {
+            Bind(_, pattern, _) := &c.program.nodes[id] else => panic("not a binding")
+            found := one(c, m, source, v.copy(), env)?
+            inner := taken(c, m, pattern, &found, &v, env, id)?
+            one(c, m, body, v, &inner)
+        }
+        Reduce(_, _, initial, _) => {
+            kept := v.copy()
+            first := one(c, m, initial, v, env)?
+            folded(c, m, id, first, &kept, env)
+        }
+        _ => {
+            // What has one result and no short way is run like all others.
+            mark := m.slots.len()
+            m.slots.push!(value.Null)
+            got := handed(c, m, id, v, env, mark)
+            found := replace(&mut m.slots[mark], value.Null)
+            m.slots.truncate!(mark)
+            got?
+            Ok(found)
+        }
+    }
+}
+handed := (
+    c: &run.Code
+    m: &mut run.Machine
+    id: int
+    v: value.Value
+    env: &run.Env
+    mark: int
+) -> run.Flow {
+    c.program.nodes[id] is {
+        // A call goes the long way, which counts how deep it is and needs no stack at its end.
+        Call(_, _, _) => run.run(c, m, id, v, env, (w, x) { w.slots[mark] = x, Ok(()) })
+        Apply(format) => builtins.formatted(&format, &v) is {
+            Ok(text) => { m.slots[mark] = value.Str(text), Ok(()) }
+            Err(what) => Err(run.raise(what, id))
+        }
+        Interp(parts, format) => builtins.interpolate(
+            c
+            m
+            id
+            parts
+            &format
+            parts.len()
+            ""
+            &v
+            env
+            (w, x) { w.slots[mark] = x, Ok(()) }
+        )
+        Builtin(which, args) => builtins.apply(c, m, id, &which, args, v, env, (w, x) {
+            w.slots[mark] = x
+            Ok(())
+        })
+        _ => panic("this node has no single result")
+    }
+}
+
+pub negated := (x: &value.Value, id: int) -> Result(value.Value, run.Stop) {
+    Num(n, text) := x else => return Err(run.raise("{ops.shown(x)} cannot be negated", id))
+    // A number that was only read keeps its text, with the sign turned.
+    text.len() == 0 => Ok(value.number(-n))
+    Ok(value.Num(-n, { text.strip_prefix("-") is Some(rest) => rest, "-{text}" }))
+}
+
+pub collected := (
+    c: &run.Code
+    m: &mut run.Machine
+    inner: int
+    v: value.Value
+    env: &run.Env
+) -> Result(value.Value, run.Stop) {
+    inner < 0 => Ok(value.array([]))
+    mark := m.lists.len()
+    m.lists.push!([])
+    got := run.run(c, m, inner, v, env, (w, x) { w.lists[mark].push!(x), Ok(()) })
+    if got is Err(_) { m.lists.truncate!(mark) }
+    got?
+    items := replace(&mut m.lists[mark], [])
+    m.lists.truncate!(mark)
+    Ok(value.array(items))
+}
+
+// `reduce`: the last result of each step is the state of the next one.
+pub folded := (
+    c: &run.Code
+    m: &mut run.Machine
+    id: int
+    first: value.Value
+    v: &value.Value
+    env: &run.Env
+) -> Result(value.Value, run.Stop) {
+    Reduce(source, pattern, _, step) := c.program.nodes[id].copy() else => panic("not a reduce")
+    mark := m.slots.len()
+    m.slots.push!(first)
+    got := run.run(c, m, source, v.copy(), env, (w, item) {
+        inner := taken(c, w, &pattern, &item, v, env, id)?
+        // The state is moved out, so that a step can change it where it stands.
+        state := replace(&mut w.slots[mark], value.Null)
+        run.run(c, w, step, state, &inner, (u, next) { u.slots[mark] = next, Ok(()) })
+    })
+    out := replace(&mut m.slots[mark], value.Null)
+    m.slots.truncate!(mark)
+    got?
+    Ok(out)
+}
+
+// The names of a pattern, bound to the parts of a value.
+pub taken := (
+    c: &run.Code
+    m: &mut run.Machine
+    pattern: &tree.Pattern
+    found: &value.Value
+    v: &value.Value
+    env: &run.Env
+    id: int
+) -> Result(run.Env, run.Stop) {
+    pattern is {
+        Name => Ok(run.bound(env, run.Binding.Held(found.copy())))
+        Items(parts) => {
+            mut inner := env.copy()
+            for (i, part) in parts.enumerate() {
+                key := value.int_of(i)
+                item := run.at_node(get.index(found, &key), id)?
+                inner = taken(c, m, part, &item, v, &inner, id)?
+            }
+            Ok(inner)
+        }
+        Fields(entries) => {
+            mut inner := env.copy()
+            for entry in entries {
+                key := one(c, m, entry.key, v.copy(), &inner)?
+                item := run.at_node(get.index(found, &key), id)?
+                if entry.bound { inner = run.bound(&inner, run.Binding.Held(item.copy())) }
+                if &entry.inner is Some(deeper) {
+                    inner = taken(c, m, deeper, &item, v, &inner, id)?
+                }
+            }
+            Ok(inner)
+        }
+    }
+}

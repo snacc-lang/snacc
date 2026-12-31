@@ -77,6 +77,8 @@ What this does not promise: a program that is started has every right of the use
 
 A `File` has `read(max)`, `read_into(&mut out, max)`, which adds the bytes to a list and gives how many came, `write(bytes)`, `seek(to)` from the start, `truncate(len)` (cuts it or adds zeros), `sync()` (`fsync`), `len()`, `stat()`, `path()`, `set_mode(mode)`, and `set_executable()`, which lets anyone who can read it start it. It is closed when nobody has it any more.
 
+`use std.fs.lock` gives a `File` the methods `lock(shared = False, wait = True)` and `unlock()`, each a `Result((), io.Error)`: `flock` on Linux and macOS, `LockFileEx` on Windows. Any number of programs can hold a shared lock, one alone an exclusive one, and without `wait` a file that is locked elsewhere is `io.Busy`. It goes with the file, also when the program dies. On Linux and macOS a lock binds only those who ask for one; Windows also keeps others from reading and writing. A task that waits for a lock cannot be stopped.
+
 Windows has no modes: without 2 for the owner a file is read-only, and nothing else of a mode counts. A link there needs the developer mode or an administrator, or it is `io.Denied`.
 
 ```parts

@@ -7,6 +7,9 @@ use std.numbers
 
 // Below this many limbs the school method is faster than Karatsuba's.
 split_at := 48
+split_square := 80
+// From this many limbs of divisor and quotient on, halving beats the school method.
+split_div := 48
 
 // Drops the zeros at the top.
 pub trim := (a: &mut List(u64)) { while a.len() > 0 and a[a.len() - 1] == 0 { _ = a.pop!() } }
@@ -56,17 +59,20 @@ add_at := (a: &mut List(u64), b: &List(u64), at: int) {
 // `a - b` in place, where `b` is not larger than `a`.
 pub sub := (a: &mut List(u64), b: &List(u64)) {
     mut borrow: u64 = 0
-    for i in 0..a.len() {
-        take := b.get(i).or(0)
-        one := a[i] -% take
+    for i in 0..b.len() {
+        one := a[i] -% b[i]
         two := one -% borrow
-        borrow = { a[i] < take or one < borrow => 1, 0 }
+        borrow = { a[i] < b[i] or one < borrow => 1, 0 }
         a[i] = two
-        if borrow == 0 and i >= b.len() { break }
+    }
+    mut i := b.len()
+    while borrow != 0 {
+        borrow = { a[i] == 0 => 1, 0 }
+        a[i] = a[i] -% 1
+        i += 1
     }
     trim(a)
 }
-
 // `a * by + plus` in place.
 pub scale := (a: &mut List(u64), by: u64, plus: u64) {
     mut carry := plus
@@ -90,6 +96,7 @@ pub mul := (a: &List(u64), b: &List(u64)) -> List(u64) {
         scale(&mut out, a[0], 0)
         return out
     }
+    a == b => square(a)
     a.len() < split_at => school(a, b)
     // Karatsuba: three products of halves instead of four.
     half := numbers.max(a.len(), b.len()) / 2
@@ -103,6 +110,53 @@ pub mul := (a: &List(u64), b: &List(u64)) -> List(u64) {
     mut out := low
     add_at(&mut out, &middle, half)
     add_at(&mut out, &high, 2 * half)
+    trim(&mut out)
+    out
+}
+// The product of a number with itself: each pair of limbs is multiplied once and counted twice.
+square := (a: &List(u64)) -> List(u64) {
+    a.len() < split_square => school_square(a)
+    half := a.len() / 2
+    (a0, a1) := halves(a, half)
+    low := square(&a0)
+    high := square(&a1)
+    mut middle := square(&add(&a0, &a1))
+    sub(&mut middle, &low)
+    sub(&mut middle, &high)
+    mut out := low
+    add_at(&mut out, &middle, half)
+    add_at(&mut out, &high, 2 * half)
+    trim(&mut out)
+    out
+}
+school_square := (a: &List(u64)) -> List(u64) {
+    mut out := List.repeat(u64(0), 2 * a.len())
+    for i in 0..a.len() {
+        by := a[i]
+        mut carry: u64 = 0
+        for j in i + 1..a.len() {
+            (high, low) := numbers.mul_wide(by, a[j])
+            one := low +% carry
+            two := one +% out[i + j]
+            out[i + j] = two
+            carry = high +% { one < low => u64(1), 0 } +% { two < one => u64(1), 0 }
+        }
+        out[i + a.len()] = carry
+    }
+    // Twice the pairs, and the squares of the limbs.
+    mut high_bit: u64 = 0
+    mut carry: u64 = 0
+    for i in 0..a.len() {
+        (high, low) := numbers.mul_wide(a[i], a[i])
+        for (at, part) in [(2 * i, low), (2 * i + 1, high)] {
+            limb := out[at]
+            one := bits.or(bits.shl(limb, 1), high_bit) +% part
+            two := one +% carry
+            high_bit = bits.shr(limb, 63)
+            carry = { one < part => u64(1), 0 } +% { two < one => u64(1), 0 }
+            out[at] = two
+        }
+    }
     trim(&mut out)
     out
 }
@@ -202,8 +256,71 @@ pub div_limb := (a: &mut List(u64), by: u64) -> u64 {
     bits.shr(rest, up)
 }
 
-// Quotient and remainder by a number that is not zero (Knuth, algorithm D).
+// Quotient and remainder by a number that is not zero.
 pub div := (a: &List(u64), b: &List(u64)) -> (List(u64), List(u64)) {
+    n := b.len()
+    n < split_div or a.len() - n < split_div => knuth(a, b)
+    up := numbers.leading_zeros(b[n - 1])
+    d := shl(b, up)
+    mut rest := shl(a, up)
+    // With a zero on top, what is left over is below `d` from the first step on.
+    rest.push!(0)
+    mut q := List.repeat(u64(0), rest.len() - n)
+    // From the top, never more limbs of the quotient at once than the divisor has.
+    mut at := q.len()
+    while at > 0 {
+        count := numbers.min(at, n)
+        at -= count
+        mut high := rest.slice(at, numbers.min(at + n + count, rest.len()))
+        trim(&mut high)
+        (some, left) := halved(&high, &d)
+        for i in 0..some.len() { q[at + i] = some[i] }
+        rest.truncate!(at)
+        rest.extend!(&left)
+        while rest.len() < at + n { rest.push!(0) }
+    }
+    trim(&mut q)
+    trim(&mut rest)
+    (q, shr(&rest, up))
+}
+// The same for a divisor whose top bit is set, by its two halves (Burnikel and Ziegler), so that
+// long products do the work.
+halved := (a: &List(u64), b: &List(u64)) -> (List(u64), List(u64)) {
+    k := a.len() - b.len()
+    k < split_div or b.len() < split_div => knuth(a, b)
+    half := k / 2
+    (b0, b1) := halves(b, half)
+    // The upper half of the quotient, from the upper half of the divisor alone.
+    (mut_high, high_left) := halved(&a.slice(2 * half, a.len()), &b1)
+    mut high := mut_high
+    mut rest := a.slice(0, 2 * half)
+    add_at(&mut rest, &high_left, 2 * half)
+    trim(&mut rest)
+    taken := shl(&mul(&high, &b0), 64 * half)
+    step := shl(b, 64 * half)
+    // It is a little too large when the lower half of the divisor counts.
+    while cmp(&rest, &taken) < 0 {
+        sub(&mut high, &[1])
+        rest = add(&rest, &step)
+    }
+    sub(&mut rest, &taken)
+    (mut_low, low_left) := halved(&rest.slice(half, rest.len()), &b1)
+    mut low := mut_low
+    mut left := rest.slice(0, numbers.min(half, rest.len()))
+    add_at(&mut left, &low_left, half)
+    trim(&mut left)
+    under := mul(&low, &b0)
+    while cmp(&left, &under) < 0 {
+        sub(&mut low, &[1])
+        left = add(&left, b)
+    }
+    sub(&mut left, &under)
+    add_at(&mut low, &high, half)
+    trim(&mut low)
+    (low, left)
+}
+// Knuth's algorithm D.
+knuth := (a: &List(u64), b: &List(u64)) -> (List(u64), List(u64)) {
     cmp(a, b) < 0 => ([], a.copy())
     if b.len() == 1 {
         mut q := a.copy()

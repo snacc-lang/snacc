@@ -79,6 +79,9 @@ The [editors](editors.md) use these. All take `--json`.
 
 `perf` follows the calls by the DWARF that `--debug` writes, so a function that is written out where it is called has a frame of its own, and the table calls it `(inlined)`. Of each sample 8 KB of the stack are kept, `--stack` sets up to 64. A sample that had more stands under a frame `(cut)`, and the command says how much that is. Where `perf` may not look at a program, its own message says what to change.
 
+### Variables
+`--debug` alone changes no code, so a debugger has no values to show: `info args` and `info locals` may say nothing. `--set debug.variables=1` with `--debug` keeps each parameter and named local in its own place of the frame, and `gdb` and `lldb` show them by name, with their parts: `print point.x`, `print *shape` for a reference. A variable is seen from its line to the end of its block. What has moved out still shows the bytes that it had. Not shown are what a closure captured and constants. Text shows its `bytes` and `len`, a list its `items`, `len` and `room`, a variant its `tag` and the fields of that variant. `lldb` does not read the last part of that: there the bytes of text are at `*(char**)&word`, the items of a list of `int` at `*(long**)&numbers`, and the fields of a `Circle` in `*(Circle*)&shape`. The program is slower, so this is for finding a mistake, not for measuring.
+
 ### Timeline
 `snacc debug profile --timeline tasks.json PATH` writes what each thread did when, which [Perfetto](https://ui.perfetto.dev) opens: a track for each thread, with the functions on top of each other as they called. It is made of the samples of a flame graph, so a thread that waits or sleeps leaves a gap, and what took less than the time between two samples may not show. `--rate` takes more.
 

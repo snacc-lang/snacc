@@ -3,6 +3,7 @@ use std.compress
 use std.date
 use std.encoding.binary
 use std.hash.crc32
+use std.io
 use std.lists
 use std.numbers
 use std.strings
@@ -24,7 +25,7 @@ pub read := (
     src: &List(u8)
     most: int = 1024 * 1024 * 1024
 ) -> Result(List(archive.Entry), archive.Error) {
-    (count, start) := directory(src)?
+    (count, start, _) := directory(src, 0)?
     mut out: List(archive.Entry) = []
     mut left := most
     mut at := start
@@ -43,79 +44,172 @@ pub write := (entries: &List(archive.Entry)) -> List(u8) {
     mut table: List(u8) = []
     // Its tables are made once for all members.
     packer := compress.Packer.new(compress.Deflate)
-    for entry in entries {
-        if entry.kind == archive.Link { panic("zip has no hard links: {entry.name}") }
-        name := { entry.kind == archive.Dir => "{entry.name.trim_end("/")}/", entry.name.copy() }
-        plain := {
-            entry.kind == archive.File => entry.bytes.copy()
-            entry.kind == archive.Symlink => entry.target.bytes()
-            []
-        }
-        if plain.len() >= full or name.len() > 0xFFFF { panic("too large for zip: {name}") }
-        packed := { plain.len() == 0 => [], packer.pack(&plain) }
-        smaller := plain.len() > 0 and packed.len() < plain.len()
-        data := { smaller => &packed, &plain }
-        method := { smaller => u16(8), 0 }
-        sum := crc32.of(&plain)
-        (day, clock) := stamp(entry.modified)
-        offset := out.len()
-        // The fields that both headers share; the flag says the name is UTF-8.
-        mut shared: List(u8) = []
-        binary.push(&mut shared, u16(20))
-        binary.push(&mut shared, u16(0x0800))
-        binary.push(&mut shared, method)
-        binary.push(&mut shared, clock)
-        binary.push(&mut shared, day)
-        binary.push(&mut shared, sum)
-        binary.push(&mut shared, u32.truncate(data.len()))
-        binary.push(&mut shared, u32.truncate(plain.len()))
-        binary.push(&mut shared, u16.truncate(name.len()))
-        binary.push(&mut out, local)
-        out.extend!(&shared)
-        binary.push(&mut out, u16(0))
-        out.push_str!(&name)
-        out.extend!(data)
-
-        type := entry.kind is { Dir => 0x4000, Symlink => 0xA000, _ => 0x8000 }
-        mode := type + entry.permissions()
-        binary.push(&mut table, central)
-        // Made on Unix, so the mode counts.
-        binary.push(&mut table, u16(0x0314))
-        table.extend!(&shared)
-        // No extra field and no comment, on the first disk.
-        for _ in 0..4 { binary.push(&mut table, u16(0)) }
-        binary.push(&mut table, u32.truncate(mode * 0x10000))
-        binary.push(&mut table, u32.truncate(numbers.min(offset, full)))
-        table.push_str!(&name)
-        if offset >= full { panic("an archive of zip over 4 GB") }
-    }
+    for entry in entries { out.extend!(&packed(entry, out.len(), &packer, &mut table)) }
     start := out.len()
     out.extend!(&table)
-    count := entries.len()
-    if count >= 0xFFFF {
-        wide := out.len()
-        binary.push(&mut out, wide_last)
-        binary.push(&mut out, u64(44))
-        binary.push(&mut out, u16(45))
-        binary.push(&mut out, u16(45))
-        binary.push(&mut out, u64(0))
-        binary.push(&mut out, u64.truncate(count))
-        binary.push(&mut out, u64.truncate(count))
-        binary.push(&mut out, u64.truncate(table.len()))
-        binary.push(&mut out, u64.truncate(start))
-        binary.push(&mut out, locator)
-        binary.push(&mut out, u32(0))
-        binary.push(&mut out, u64.truncate(wide))
-        binary.push(&mut out, u32(1))
-    }
-    binary.push(&mut out, last)
-    binary.push(&mut out, u32(0))
-    binary.push(&mut out, u16.truncate(numbers.min(count, 0xFFFF)))
-    binary.push(&mut out, u16.truncate(numbers.min(count, 0xFFFF)))
-    binary.push(&mut out, u32.truncate(table.len()))
-    binary.push(&mut out, u32.truncate(start))
-    binary.push(&mut out, u16(0))
+    ending(&mut out, entries.len(), table.len(), start)
     out
+}
+// Writes an archive member by member to what takes it. Only the list of names stays in memory, so
+// the archive can be larger than that; a member is packed as a whole, and has to fit.
+pub Writer(W: io.Writer) := priv (
+    to: W
+    packer: compress.Packer
+    table: List(u8)
+    count: int
+    at: int
+)
+Writer(W: io.Writer) {
+    // Nothing is written yet.
+    pub new := (to: W) -> Writer(W) {
+        Writer(to, compress.Packer.new(compress.Deflate), [], 0, 0)
+    }
+    // What it writes to.
+    pub sink := (&self) -> &W { &self.to }
+    // Packs and writes a member; what panics in `zip.write` panics here.
+    pub push! := (&mut self, entry: &archive.Entry) -> Result((), archive.Error) {
+        out := packed(entry, self.at, &self.packer, &mut self.table)
+        self.to.write(&out).map_err(archive.Stream)?
+        self.at += out.len()
+        self.count += 1
+        Ok(())
+    }
+    // The list of members, without which there is no archive.
+    pub finish! := (&mut self) -> Result((), archive.Error) {
+        mut out: List(u8) = []
+        ending(&mut out, self.count, self.table.len(), self.at)
+        self.to.write(&self.table).map_err(archive.Stream)?
+        self.to.write(&out).map_err(archive.Stream)
+    }
+}
+// The header and data of a member that begins at `offset`; `table` gets its line of the central
+// directory.
+packed := (
+    entry: &archive.Entry
+    offset: int
+    packer: &compress.Packer
+    table: &mut List(u8)
+) -> List(u8) {
+    if entry.kind == archive.Link { panic("zip has no hard links: {entry.name}") }
+    name := { entry.kind == archive.Dir => "{entry.name.trim_end("/")}/", entry.name.copy() }
+    link := { entry.kind == archive.Symlink => entry.target.bytes(), [] }
+    plain := { entry.kind == archive.File => &entry.bytes, &link }
+    if plain.len() >= full or name.len() > 0xFFFF { panic("too large for zip: {name}") }
+    small := { plain.len() == 0 => [], packer.pack(plain) }
+    smaller := plain.len() > 0 and small.len() < plain.len()
+    data := { smaller => &small, plain }
+    method := { smaller => u16(8), 0 }
+    sum := crc32.of(plain)
+    (day, clock) := stamp(entry.modified)
+    // The fields that both headers share; the flag says the name is UTF-8.
+    mut shared: List(u8) = []
+    binary.push(&mut shared, u16(20))
+    binary.push(&mut shared, u16(0x0800))
+    binary.push(&mut shared, method)
+    binary.push(&mut shared, clock)
+    binary.push(&mut shared, day)
+    binary.push(&mut shared, sum)
+    binary.push(&mut shared, u32.truncate(data.len()))
+    binary.push(&mut shared, u32.truncate(plain.len()))
+    binary.push(&mut shared, u16.truncate(name.len()))
+    mut out: List(u8) = []
+    binary.push(&mut out, local)
+    out.extend!(&shared)
+    binary.push(&mut out, u16(0))
+    out.push_str!(&name)
+    out.extend!(data)
+
+    type := entry.kind is { Dir => 0x4000, Symlink => 0xA000, _ => 0x8000 }
+    mode := type + entry.permissions()
+    // An offset of 4 GB and more stands in a zip64 field.
+    far := offset >= full
+    binary.push(table, central)
+    // Made on Unix, so the mode counts.
+    binary.push(table, u16(0x0314))
+    table.extend!(&shared)
+    binary.push(table, u16({ far => 12, 0 }))
+    // No comment, on the first disk.
+    for _ in 0..3 { binary.push(table, u16(0)) }
+    binary.push(table, u32.truncate(mode * 0x10000))
+    binary.push(table, u32.truncate(numbers.min(offset, full)))
+    table.push_str!(&name)
+    if far {
+        binary.push(table, u16(1))
+        binary.push(table, u16(8))
+        binary.push(table, u64.truncate(offset))
+    }
+    out
+}
+// The records behind the central directory, which begins at `start` and takes `size` bytes.
+ending := (out: &mut List(u8), count: int, size: int, start: int) {
+    if count >= 0xFFFF or start >= full or size >= full {
+        binary.push(out, wide_last)
+        binary.push(out, u64(44))
+        binary.push(out, u16(45))
+        binary.push(out, u16(45))
+        binary.push(out, u64(0))
+        binary.push(out, u64.truncate(count))
+        binary.push(out, u64.truncate(count))
+        binary.push(out, u64.truncate(size))
+        binary.push(out, u64.truncate(start))
+        binary.push(out, locator)
+        binary.push(out, u32(0))
+        binary.push(out, u64.truncate(start + size))
+        binary.push(out, u32(1))
+    }
+    binary.push(out, last)
+    binary.push(out, u32(0))
+    binary.push(out, u16.truncate(numbers.min(count, 0xFFFF)))
+    binary.push(out, u16.truncate(numbers.min(count, 0xFFFF)))
+    binary.push(out, u32.truncate(numbers.min(size, full)))
+    binary.push(out, u32.truncate(numbers.min(start, full)))
+    binary.push(out, u16(0))
+}
+
+// Reads an archive member by member from what can seek, as an `fs.File`: the archive need not fit
+// in memory, a member has to.
+pub Reader(S: archive.Source) := priv (from: S, table: List(u8), at: int, left: int, most: int)
+Reader(S: archive.Source) {
+    // Reads the list of members, which stands at the end. A member of more than `most` unpacked
+    // bytes is refused.
+    pub new := (
+        from: S
+        most: int = 1024 * 1024 * 1024
+    ) -> Result(Reader(S), archive.Error) {
+        len := from.len().map_err(archive.Stream)?
+        // The end records and a comment of the largest size fit in it.
+        start := numbers.max(len - 0xFFFF - 98, 0)
+        tail := piece(&from, start, len - start)?
+        (count, at, size) := directory(&tail, start)?
+        if at < 0 or size < 0 or at > len - size { return Err(archive.Truncated) }
+        table := piece(&from, at, size)?
+        Ok(Reader(from, table, 0, count, most))
+    }
+    // The next member with its bytes, `None` behind the last one.
+    pub next! := (&mut self) -> Result(Option(archive.Entry), archive.Error) {
+        self.left <= 0 => Ok(None)
+        it := listed(&self.table, &mut self.at, self.most)?
+        head := piece(&self.from, it.offset, 30)?
+        if double(&head, 0)? != int(local) { return Err(archive.Corrupt("a lost file header")) }
+        data := it.offset + 30 + word(&head, 26)? + word(&head, 28)?
+        raw := piece(&self.from, data, it.packed)?
+        self.left -= 1
+        Ok(Some(unpacked(&it, raw)?))
+    }
+}
+// `count` bytes from `at` on.
+piece(S: archive.Source) := (from: &S, at: int, count: int) -> Result(List(u8), archive.Error) {
+    if at < 0 or count < 0 { return Err(archive.Truncated) }
+    // A count out of a broken archive must not ask for more room than there is.
+    if at > from.len().map_err(archive.Stream)? - count { return Err(archive.Truncated) }
+    from.seek(at).map_err(archive.Stream)?
+    mut out: List(u8) = []
+    while out.len() < count {
+        got := from.read(count - out.len()).map_err(archive.Stream)?
+        if got.len() == 0 { return Err(archive.Truncated) }
+        out.extend!(&got)
+    }
+    Ok(out)
 }
 
 word := (src: &List(u8), at: int) -> Result(int, archive.Error) {
@@ -133,9 +227,9 @@ quad := (src: &List(u8), at: int) -> Result(int, archive.Error) {
     n: u64 = binary.read(src, at)
     int.from(n).ok_or(archive.Corrupt("a number that is too large"))
 }
-// The count of members and where the central directory begins. Its end record stands at the end,
-// before a comment of up to 65535 bytes.
-directory := (src: &List(u8)) -> Result((int, int), archive.Error) {
+// The count of members, where the central directory begins and its size. The end record stands at
+// the end, before a comment of up to 65535 bytes; `src` is the archive from byte `base` on.
+directory := (src: &List(u8), base: int) -> Result((int, int, int), archive.Error) {
     mut at := src.len() - 22
     lowest := numbers.max(at - 0xFFFF, 0)
     while at >= lowest {
@@ -144,17 +238,32 @@ directory := (src: &List(u8)) -> Result((int, int), archive.Error) {
     }
     if at < lowest { return Err(archive.Corrupt("no end of a zip archive")) }
     mut count := word(src, at + 10)?
+    mut size := double(src, at + 12)?
     mut start := double(src, at + 16)?
     if at >= 20 and double(src, at - 20)? == int(locator) {
-        wide := quad(src, at - 12)?
+        wide := quad(src, at - 12)? - base
         if double(src, wide)? != int(wide_last) { return Err(archive.Corrupt("a lost zip64 end")) }
         count = quad(src, wide + 32)?
+        size = quad(src, wide + 40)?
         start = quad(src, wide + 48)?
     }
-    Ok((count, start))
+    Ok((count, start, size))
 }
+// What the central directory says of a member.
+Listed := (
+    name: str
+    method: int
+    clock: int
+    day: int
+    sum: int
+    packed: int
+    size: int
+    offset: int
+    made: int
+    attributes: int
+)
 // The member of the central directory at `at`, which moves to the next one.
-member := (src: &List(u8), at: &mut int, most: int) -> Result(archive.Entry, archive.Error) {
+listed := (src: &List(u8), at: &mut int, most: int) -> Result(Listed, archive.Error) {
     head := at.copy()
     if double(src, head)? != int(central) { return Err(archive.Corrupt("a lost member")) }
     made := word(src, head + 4)?
@@ -172,7 +281,7 @@ member := (src: &List(u8), at: &mut int, most: int) -> Result(archive.Entry, arc
     mut offset := double(src, head + 42)?
     end := head + 46 + name_len + extra_len + comment_len
     if end > src.len() { return Err(archive.Truncated) }
-    mut name := str.from(&src.slice(head + 46, head + 46 + name_len))
+    name := str.from(&src.slice(head + 46, head + 46 + name_len))
     // zip64 has the numbers that did not fit, in this order.
     mut field := head + 46 + name_len
     while field + 4 <= head + 46 + name_len + extra_len {
@@ -194,37 +303,45 @@ member := (src: &List(u8), at: &mut int, most: int) -> Result(archive.Entry, arc
     at = end
     if bits.and(flags, 1) != 0 { return Err(archive.Unsupported("encryption")) }
     if size > most { return Err(archive.TooLarge(most)) }
-    if double(src, offset)? != int(local) { return Err(archive.Corrupt("a lost file header")) }
-    data := offset + 30 + word(src, offset + 26)? + word(src, offset + 28)?
-    if packed > src.len() - data { return Err(archive.Truncated) }
-    raw := src.slice(data, data + packed)
+    Ok(Listed(name, method, clock, day, sum, packed, size, offset, made, attributes))
+}
+// The member, from the bytes that the archive holds for it.
+unpacked := (it: &Listed, raw: List(u8)) -> Result(archive.Entry, archive.Error) {
     bytes := {
-        method == 0 => raw
-        method == 8 => compress.unpack(&raw, compress.Deflate, size).map_err((e) {
+        it.method == 0 => raw
+        it.method == 8 => compress.unpack(&raw, compress.Deflate, it.size).map_err((e) {
             archive.Corrupt(e.str())
         })?
-        return Err(archive.Unsupported("compression method {method}"))
+        return Err(archive.Unsupported("compression method {it.method}"))
     }
-    if bytes.len() != size or int(crc32.of(&bytes)) != sum {
-        return Err(archive.Corrupt("`{name}` does not match its checksum"))
+    if bytes.len() != it.size or int(crc32.of(&bytes)) != it.sum {
+        return Err(archive.Corrupt("`{it.name}` does not match its checksum"))
     }
-    unix := { made / 256 == 3 => attributes / 0x10000, 0 }
+    unix := { it.made / 256 == 3 => it.attributes / 0x10000, 0 }
     kind := {
         bits.and(unix, 0xF000) == 0xA000 => archive.Symlink
-        name.ends_with("/") => archive.Dir
+        it.name.ends_with("/") => archive.Dir
         archive.File
     }
-    name = name.trim_end("/")
     target := { kind == archive.Symlink => str.from(&bytes), "" }
     mode := { unix == 0 => None, Some(bits.and(unix, 0xFFF)) }
     Ok(archive.Entry(
-        archive.safe(name)?
+        archive.safe(it.name.trim_end("/"))?
         { kind == archive.File => bytes, [] }
         kind
         target
         mode
-        moment(day, clock)
+        moment(it.day, it.clock)
     ))
+}
+// The member of the central directory at `at`, out of an archive that is all here.
+member := (src: &List(u8), at: &mut int, most: int) -> Result(archive.Entry, archive.Error) {
+    it := listed(src, at, most)?
+    offset := it.offset
+    if double(src, offset)? != int(local) { return Err(archive.Corrupt("a lost file header")) }
+    data := offset + 30 + word(src, offset + 26)? + word(src, offset + 28)?
+    if it.packed > src.len() - data { return Err(archive.Truncated) }
+    unpacked(&it, src.slice(data, data + it.packed))
 }
 // The date and time of DOS, which count in steps of 2 seconds from 1980 to 2107 and know no zone.
 stamp := (modified: int) -> (u16, u16) {

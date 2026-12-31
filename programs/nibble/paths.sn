@@ -1,0 +1,485 @@
+use get
+use ops
+use run
+use run.single
+use std.lists
+use std.maps
+use std.sort
+use tree
+use value
+
+// Paths: where in a value the results of a filter come from, and changing what stands there.
+
+// Every path that `id` takes through `v`, which stands at `way`.
+pub walk := (
+    c: &run.Code
+    m: &mut run.Machine
+    id: int
+    v: value.Value
+    env: &run.Env
+    way: &value.Items
+    found: (&mut run.Machine, value.Items, value.Value) -> run.Flow
+) -> run.Flow {
+    c.program.nodes[id] is {
+        Identity => found(m, way.copy(), v)
+        Field(base, name, forgiving) => walk(c, m, base, v, env, way, (w, at, x) {
+            step(w, at, &x, &value.Str(name.copy()), id, forgiving, found)
+        })
+        Index(base, key, forgiving) => {
+            kept := v.copy()
+            walk(c, m, base, v, env, way, (w, at, x) {
+                run.run(c, w, key, kept.copy(), env, (u, k) {
+                    step(u, at.copy(), &x, &k, id, forgiving, found)
+                })
+            })
+        }
+        Iter(base, forgiving) => walk(c, m, base, v, env, way, (w, at, x) {
+            not (x is Arr(_) | Obj(_)) => {
+                forgiving => Ok(())
+                Err(run.raise("Cannot iterate over {ops.shown(&x)}", id))
+            }
+            Ok(all) := get.keys(&x, False) else => return Ok(())
+            for key in &all { step(w, at.copy(), &x, key, id, forgiving, found)? }
+            Ok(())
+        })
+        Slice(base, from, to, _) => {
+            kept := v.copy()
+            walk(c, m, base, v, env, way, (w, at, x) {
+                low := bound_of(c, w, from, &kept, env)?
+                high := bound_of(c, w, to, &kept, env)?
+                mut range: value.Fields = maps.Map.new()
+                range.set!("start", low)
+                range.set!("end", high)
+                step(w, at, &x, &value.object(range), id, False, found)
+            })
+        }
+        Recurse => descend(m, v, way, found)
+        Pipe(first, then) => walk(c, m, first, v, env, way, (w, at, x) {
+            walk(c, w, then, x, env, &at, found)
+        })
+        Comma(first, then) => {
+            walk(c, m, first, v.copy(), env, way, found)?
+            walk(c, m, then, v, env, way, found)
+        }
+        Try(body, handler) => {
+            walk(c, m, body, v, env, way, (w, at, x) {
+                found(w, at, x) is { Ok(_) => Ok(()), Err(stop) => Err(run.Outer(Rc(stop))) }
+            }) is {
+                Ok(_) => Ok(())
+                Err(stop) => {
+                    stop is {
+                        Outer(inner) => Err(inner.value().copy())
+                        Raised(_, _) => {
+                            handler < 0 => Ok(())
+                            Err(stop.copy())
+                        }
+                        _ => Err(stop.copy())
+                    }
+                }
+            }
+        }
+        If(test_node, yes, no) => {
+            kept := v.copy()
+            run.run(c, m, test_node, v, env, (w, x) {
+                x.is_true() => walk(c, w, yes, kept.copy(), env, way, found)
+                no < 0 => found(w, way.copy(), kept.copy())
+                walk(c, w, no, kept.copy(), env, way, found)
+            })
+        }
+        Alternate(first, other) => {
+            mark := m.slots.len()
+            m.slots.push!(value.Bool(False))
+            got := walk(c, m, first, v.copy(), env, way, (w, at, x) {
+                not x.is_true() => Ok(())
+                w.slots[mark] = value.Bool(True)
+                found(w, at, x)
+            })
+            any_found := m.slots[mark].is_true()
+            m.slots.truncate!(mark)
+            got?
+            any_found => Ok(())
+            walk(c, m, other, v, env, way, found)
+        }
+        Bind(source, pattern, body) => {
+            kept := v.copy()
+            run.run(c, m, source, v, env, (w, x) {
+                inner := single.taken(c, w, &pattern, &x, &kept, env, id)?
+                walk(c, w, body, kept.copy(), &inner, way, found)
+            })
+        }
+        Label(body) => {
+            m.labels += 1
+            number := m.labels
+            inner := run.bound(env, run.Binding.Label(number))
+            walk(c, m, body, v, &inner, way, found) is {
+                Ok(_) => Ok(())
+                Err(stop) => {
+                    stop is Broke(which) and which == number => Ok(())
+                    Err(stop.copy())
+                }
+            }
+        }
+        Foreach(source, pattern, initial, update, given) => {
+            // Only `limit` needs this: what is given is what the source leads to.
+            walked := given < 0
+            walked => Err(run.raise("Invalid path expression", id))
+            run.run(c, m, initial, v.copy(), env, (w, first) {
+                mark := w.slots.len()
+                w.slots.push!(first)
+                walk(c, w, source, v.copy(), env, way, (u, at, item) {
+                    inner := single.taken(c, u, &pattern, &item, &v, env, id)?
+                    state := replace(&mut u.slots[mark], value.Null)
+                    run.run(c, u, update, state, &inner, (t, next) {
+                        t.slots[mark] = next.copy()
+                        run.run(c, t, given, next, &inner, (s, _) {
+                            found(s, at.copy(), item.copy())
+                        })
+                    })
+                })?
+                w.slots.truncate!(mark)
+                Ok(())
+            })
+        }
+        Break(hops) => {
+            Label(number) := run.look(env, hops) else => panic("a label is missing")
+            Err(run.Broke(number))
+        }
+        Param(hops, _, _) => {
+            Closure(node, outer) := run.look(env, hops) else => panic("a parameter is missing")
+            walk(c, m, node, v, outer, way, found)
+        }
+        Call(def, hops, args) => {
+            inner := run.entered(env, hops, args)
+            walk(c, m, c.program.defs[def].body, v, &inner, way, found)
+        }
+        Builtin(which, args) => {
+            which is {
+                Empty => Ok(())
+                GetPath => run.run(c, m, args[0], v.copy(), env, (w, more) {
+                    Arr(steps) := more else =>
+                        return Err(run.raise("Path must be specified as an array", id))
+                    at := way.copy()
+                    mut here := v.copy()
+                    mut whole_way := at
+                    for one in steps.value() {
+                        here = run.at_node(get.index(&here, one), id)?
+                        whole_way.push!(one.copy())
+                    }
+                    found(w, whole_way, here)
+                })
+                _ => {
+                    run.run(c, m, id, v, env, (_w, x) {
+                        Err(run.raise("Invalid path expression with result {ops.shown(&x)}", id))
+                    })
+                }
+            }
+        }
+        _ => run.run(c, m, id, v, env, (_w, x) {
+            Err(run.raise("Invalid path expression with result {ops.shown(&x)}", id))
+        })
+    }
+}
+bound_of := (
+    c: &run.Code
+    m: &mut run.Machine
+    node: int
+    v: &value.Value
+    env: &run.Env
+) -> Result(value.Value, run.Stop) {
+    node < 0 => Ok(value.Null)
+    single.one(c, m, node, v.copy(), env)
+}
+step := (
+    m: &mut run.Machine
+    way: value.Items
+    x: &value.Value
+    key: &value.Value
+    id: int
+    forgiving: bool
+    found: (&mut run.Machine, value.Items, value.Value) -> run.Flow
+) -> run.Flow {
+    get.index(x, key) is {
+        Ok(next) => found(m, way.pushed(key.copy()), next)
+        Err(what) => {
+            forgiving => Ok(())
+            Err(run.raise(what, id))
+        }
+    }
+}
+descend := (
+    m: &mut run.Machine
+    v: value.Value
+    way: &value.Items
+    found: (&mut run.Machine, value.Items, value.Value) -> run.Flow
+) -> run.Flow {
+    found(m, way.copy(), v.copy())?
+    Ok(all) := get.keys(&v, False) else => return Ok(())
+    for key in &all {
+        Ok(next) := get.index(&v, key) else => continue
+        inner := way.copy().pushed(key.copy())
+        descend(m, next, &inner, found)?
+    }
+    Ok(())
+}
+
+// Every path of `id` in `v`, as a list.
+pub all := (
+    c: &run.Code
+    m: &mut run.Machine
+    id: int
+    v: &value.Value
+    env: &run.Env
+) -> Result(value.Items, run.Stop) {
+    mark := m.lists.len()
+    m.lists.push!([])
+    empty: value.Items = []
+    got := walk(c, m, id, v.copy(), env, &empty, (w, at, _) {
+        w.lists[mark].push!(value.array(at))
+        Ok(())
+    })
+    out := replace(&mut m.lists[mark], [])
+    m.lists.truncate!(mark)
+    got?
+    Ok(out)
+}
+
+pub Changed := (whole: value.Value, gone: bool)
+
+// The value with `change` at the end of `way`. What is on the way is changed where it stands when
+// nobody else has it.
+pub altered := (
+    m: &mut run.Machine
+    v: value.Value
+    way: &value.Items
+    at: int
+    id: int
+    change: (&mut run.Machine, value.Value) -> Result(Option(value.Value), run.Stop)
+) -> Result(Changed, run.Stop) {
+    at == way.len() => {
+        change(m, v) is {
+            Ok(Some(next)) => Ok(Changed(next, False))
+            Ok(None) => Ok(Changed(value.Null, True))
+            Err(stop) => Err(stop)
+        }
+    }
+    key := &way[at]
+    key is {
+        Str(name) => {
+            mut fields := {
+                { v } is {
+                    Obj(shared) => value.fields_of(shared)
+                    Null => empty()
+                    other =>
+                        return Err(run.raise("Cannot index {other.kind()} with \"{name}\"", id))
+                }
+            }
+            old := { fields.get(name) is Some(item) => item.copy(), value.Null }
+            fresh := not fields.has(name)
+            if not fresh { fields.set!(name.copy(), value.Null) }
+            after := altered(m, old, way, at + 1, id, change)?
+            if after.gone {
+                _ = fields.remove!(name)
+            } else {
+                fields.set!(name.copy(), after.whole.copy())
+            }
+            Ok(Changed(value.object(fields), False))
+        }
+        Num(n, _) => {
+            mut items := {
+                { v } is {
+                    Arr(shared) => value.owned(shared)
+                    Null => no_items()
+                    other => return Err(run.raise("Cannot index {other.kind()} with number", id))
+                }
+            }
+            if n.is_nan() { return Err(run.raise("Cannot set array element at NaN index", id)) }
+            spot := get.place(n, items.len())
+            if spot < 0 { return Err(run.raise("Out of bounds negative array index", id)) }
+            if spot > 20_000_000 { return Err(run.raise("Array index too large", id)) }
+            old := { spot < items.len() => replace(&mut items[spot], value.Null), value.Null }
+            after := altered(m, old, way, at + 1, id, change)?
+            if after.gone {
+                if spot < items.len() { _ = items.remove!(spot) }
+            } else {
+                while items.len() <= spot { items.push!(value.Null) }
+                items[spot] = after.whole.copy()
+            }
+            Ok(Changed(value.array(items), False))
+        }
+        Obj(range) => {
+            items := {
+                { v } is {
+                    Arr(shared) => value.owned(shared)
+                    Null => no_items()
+                    other => return Err(run.raise("Cannot index {other.kind()} with object", id))
+                }
+            }
+            from := { range.value().get("start") is Some(Num(a, _)) => Some(a), None }
+            to := { range.value().get("end") is Some(Num(b, _)) => Some(b), None }
+            (low, high) := get.bounds(from, to, items.len())
+            part := value.array(items.slice(low, high))
+            after := altered(m, part, way, at + 1, id, change)?
+            mut out := items.take(low)
+            if not after.gone {
+                Arr(put) := after.whole.copy() else => return Err(
+                    run.raise("A slice of an array can only be assigned another array", id)
+                )
+                out.extend!(put.value())
+            }
+            out.extend_slice!(&items, high, items.len())
+            Ok(Changed(value.array(out), False))
+        }
+        _ => Err(run.raise("Cannot index {v.kind()} with {key.kind()}", id))
+    }
+}
+empty := () -> value.Fields {
+    none: value.Fields = maps.Map.new()
+    none
+}
+no_items := () -> value.Items { [] }
+
+// `v` without what stands at any of the paths.
+pub deleted := (
+    m: &mut run.Machine
+    v: value.Value
+    ways: &value.Items
+    id: int
+) -> Result(value.Value, run.Stop) {
+    mut sorted := ways.copy()
+    // The later places go first, so that the earlier ones stay where they are.
+    sorted.sort_by!((a, b) { value.compare(a, b) > 0 })
+    mut out := v
+    for one in &sorted {
+        Arr(way) := one else => return Err(run.raise("Path must be specified as array", id))
+        way.value().len() == 0 => return Ok(value.Null)
+        if not present(&out, way.value()) { continue }
+        after := altered(m, out, way.value(), 0, id, (_, _gone) { Ok(None) })?
+        out = after.whole.copy()
+    }
+    Ok(out)
+}
+present := (v: &value.Value, way: &value.Items) -> bool {
+    mut here := v.copy()
+    for key in way {
+        here is {
+            Obj(shared) => {
+                Str(name) := key else => return True
+                Some(next) := shared.value().get(name) else => return False
+                here = next.copy()
+            }
+            Null => return False
+            _ => {
+                Ok(next) := get.index(&here, key) else => return True
+                here = next
+            }
+        }
+    }
+    True
+}
+
+// `=`, `|=` and `+=` with its kind.
+pub assign := (
+    c: &run.Code
+    m: &mut run.Machine
+    id: int
+    path: int
+    other: int
+    update: bool
+    op: &Option(tree.Op)
+    v: value.Value
+    env: &run.Env
+    out: (&mut run.Machine, value.Value) -> run.Flow
+) -> run.Flow {
+    update => {
+        ways := all(c, m, path, &v, env)?
+        next := updated(c, m, id, v, &ways, other, env)?
+        out(m, next)
+    }
+    if c.single[other] {
+        // Nothing else holds the value then, so it is changed where it stands.
+        given := single.one(c, m, other, v.copy(), env)?
+        ways := all(c, m, path, &v, env)?
+        next := assigned(m, v, &ways, op, &given, id)?
+        return out(m, next)
+    }
+    kept := v.copy()
+    run.run(c, m, other, v, env, (w, given) {
+        ways := all(c, w, path, &kept, env)?
+        next := assigned(w, kept.copy(), &ways, op, &given, id)?
+        out(w, next)
+    })
+}
+assigned := (
+    m: &mut run.Machine
+    v: value.Value
+    ways: &value.Items
+    op: &Option(tree.Op)
+    given: &value.Value
+    id: int
+) -> Result(value.Value, run.Stop) {
+    mut whole := v
+    for one in ways {
+        Arr(way) := one else => continue
+        after := altered(m, whole, way.value(), 0, id, (_, old) {
+            op is {
+                None => Ok(Some(given.copy()))
+                Some(how) => Ok(Some(run.at_node(ops.apply(how, old, given.copy()), id)?))
+            }
+        })?
+        whole = after.whole.copy()
+    }
+    Ok(whole)
+}
+// `|=`: the first result of `other` replaces what was there, and none deletes it at the end.
+updated := (
+    c: &run.Code
+    m: &mut run.Machine
+    id: int
+    v: value.Value
+    ways: &value.Items
+    other: int
+    env: &run.Env
+) -> Result(value.Value, run.Stop) {
+    mut whole := v
+    mut gone: value.Items = []
+    for one in ways {
+        Arr(way) := one else => continue
+        mark := m.slots.len()
+        m.slots.push!(value.Bool(False))
+        after := altered(m, whole, way.value(), 0, id, (w, old) {
+            results := first_of(c, w, other, old, env)?
+            if results.len() == 0 {
+                w.slots[mark] = value.Bool(True)
+                return Ok(Some(value.Null))
+            }
+            Ok(Some(results[0].copy()))
+        })?
+        whole = after.whole.copy()
+        if m.slots[mark].is_true() { gone.push!(one.copy()) }
+        m.slots.truncate!(mark)
+    }
+    gone.len() == 0 => Ok(whole)
+    deleted(m, whole, &gone, id)
+}
+// The first result, or none.
+first_of := (
+    c: &run.Code
+    m: &mut run.Machine
+    node: int
+    v: value.Value
+    env: &run.Env
+) -> Result(value.Items, run.Stop) {
+    c.single[node] => Ok([single.one(c, m, node, v, env)?])
+    mark := m.lists.len()
+    m.lists.push!([])
+    m.labels += 1
+    number := m.labels
+    got := run.run(c, m, node, v, env, (w, x) {
+        w.lists[mark].push!(x)
+        Err(run.Broke(number))
+    })
+    out := replace(&mut m.lists[mark], [])
+    m.lists.truncate!(mark)
+    got is Err(stop) and not (stop is Broke(which) and which == number) => Err(stop.copy())
+    Ok(out)
+}

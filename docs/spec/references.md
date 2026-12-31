@@ -30,7 +30,9 @@ demo := () -> int {
 
 A function of a type that takes `&mut self` ends in `!`.
 
-- **Reading a reference reads what it points at.** There is no symbol for following one. `y := x` takes the value when that is copied freely, whatever `x` is, and so do an item, a part of a tuple, an argument and the end of a block. What moves is not taken: there `y` is a reference too.
+- **Reading a reference reads what it points at.** There is no symbol for following one. `y := x` takes the value when that is copied freely, also from a `&`, and so do an item, a part of a tuple, an argument and the end of a block. What moves is not taken: there `y` is a reference too.
+- **A name can hold a `&mut`, so a `&mut` is not read into one.** After `y := r`, where `r` holds a `&mut`, `y` is that `&mut`: `y = 1` changes what `r` points at, and `r` rests while `y` is used. A copy says its type, `y: int = r`. Wherever a `&mut` cannot stand it is read: where a value is asked for, a `T`, a part of a tuple, an item, a closure.
+- What a call lends by `&mut` stays lent to the name it gets: `count := stats.slot!(key)`, then `count = 1`.
 - **What is copied freely is lent without a mark.** Where a `&` is wanted, `x` stands for `&x`: `line.cut(":")`, `ages.get(name)`, `draw({ on => "yes", name })`. A copy and the value itself look the same to someone who only reads. What moves needs its `&`, so that a reader sees whether a list is lent or given away, and a `&mut` is always written out.
 - `&x` is always a reference, and so is what a type says: `r: &int = first(&xs)`.
 - An `Option` of a reference that a call gives is read like the reference: `xs.get(i)` and `ages.get(&name)` give an `Option(int)`, and an `Option(&List(int))` for a list of lists. A list of references gives the same: there is no reference to a reference to hold on to.

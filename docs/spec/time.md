@@ -23,6 +23,8 @@ A `Date` has `year`, `month`, `day`, `hour`, `minute`, `second` and `nanosecond`
 | `"{day}"` | as RFC 3339 has it: `2026-12-29T14:06:00Z` |
 | `date.parse(text)` | `Option(Date)`, of that or of a day alone. A distance like `+01:00`, or one with seconds, is taken off |
 | `day.weekday()` | `date.Monday` to `date.Sunday` |
+| `day.plus(years, months, days)` | a later `Date`, or an earlier one for numbers below 0. Years and months go first, and a day that the new month does not have becomes its last: one month after 31 January is 28 February, or 29 in a leap year, and two months after it is 31 March. So a month more and a month less need not come back. `days` are counted from there |
+| `day.days_until(&other)` | `int`, the days of the calendar between them, whatever the time of day |
 | `date.is_leap(year)`, `date.days_in(year, month)` | `bool`, `int` |
 
 ## std.date.zones
@@ -61,7 +63,7 @@ meeting := (sys: System) -> Result {
 | `"{at}"` | `2026-03-29T03:30:00+02:00`, `Z` where nothing is ahead. Old local mean time has seconds, as in `-00:25:21` |
 | `zones.parse(text)` | `Option(Time)` that keeps the distance of the text, with no abbreviation. `date.parse` gives UTC instead. Neither reads `[Europe/Zurich]` behind it |
 
-Two `Time`s are equal, and one is before the other, by the moment alone. For the same time tomorrow, resolve the next day, not 24 hours later: `date.Date(at.date().year, at.date().month, at.date().day + 1, 9)`.
+Two `Time`s are equal, and one is before the other, by the moment alone. For the same time tomorrow, resolve the next day, not 24 hours later: `at.date().plus(days = 1)`.
 
 The rules change several times a year, so none are built in, and a program is as right as the files that it reads.
 

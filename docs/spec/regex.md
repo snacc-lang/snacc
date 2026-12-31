@@ -44,6 +44,7 @@ class of a pattern with `u`, is no word character, and `\B` holds on neither sid
 | `find_all(text)` | all of them, one by one, none in another |
 | `count(text)` | how many, faster than going through them |
 | `captures(text)`, `captures_all(text)` | the groups, by `get(1)`, `named("key")`, `span(1)`, and `expand("$2 $1")` for what a replacement gives |
+| `groups()`, `group("key")`, `name(2)` | how many groups a pattern has, the number of a name, and the name of a number |
 | `split(text)` | the pieces between the matches |
 | `replace(text, with)` | `$1`, `$name`, `${name}` and `$$` in `with`, `limit` for the first few |
 | `replace_by(text, with)` | what a function gives for each |

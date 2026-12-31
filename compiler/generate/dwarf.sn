@@ -1,7 +1,8 @@
 pub(generate)
 
 use generate
-use generate.named
+use generate.layouts
+use generate.scopes
 use machine
 use machine.image
 use source
@@ -9,8 +10,8 @@ use std.lists
 use std.maps
 use target
 
-// What a debugger reads, as DWARF 5 has it: the functions and what is written out in them, which
-// bytes are of which line, and how
+// What a debugger reads, as DWARF 5 has it: the functions, what is written out in them and their
+// variables (`scopes.sn`, with the types in `layouts.sn`), which bytes are of which line, and how
 // to get from a frame to that of the caller. A path stays as it was given and none is absolute, so
 // a program is the same wherever it is made.
 
@@ -36,7 +37,7 @@ pub sections := (g: &mut generate.Generator, all: &List(Function), end: int) -> 
 
 // The files that something is from, in the order in which they come. The first one is what the
 // unit is called by.
-Files := (paths: List(str) = [], numbers: maps.Map(int, int) = maps.Map.new()) {
+pub(generate) Files := (paths: List(str) = [], numbers: maps.Map(int, int) = maps.Map.new()) {
     number! := (&mut self, file: int, path: () -> str) -> int {
         self.numbers.get(&file) is Some(it) => it
         self.paths.push!(path())
@@ -44,7 +45,7 @@ Files := (paths: List(str) = [], numbers: maps.Map(int, int) = maps.Map.new()) {
         self.paths.len() - 1
     }
     // The file and the line of a place in the source.
-    spot! := (&mut self, g: &mut generate.Generator, at: int) -> (int, int, int) {
+    pub(generate) spot! := (&mut self, g: &mut generate.Generator, at: int) -> (int, int, int) {
         g.c.tree.source.fill!(g.c.tree.source.file_at(at))
         spot := g.c.tree.source.spot(at)
         path := () -> str {
@@ -58,7 +59,7 @@ Files := (paths: List(str) = [], numbers: maps.Map(int, int) = maps.Map.new()) {
 }
 
 // Numbers of any size, seven bits in each byte.
-unsigned := (out: &mut List(u8), n: int) {
+pub unsigned := (out: &mut List(u8), n: int) {
     mut left := n
     while left > 0x7F {
         out.push!(u8.truncate(bits.or(left, 0x80)))
@@ -66,7 +67,7 @@ unsigned := (out: &mut List(u8), n: int) {
     }
     out.push!(u8.truncate(left))
 }
-signed := (out: &mut List(u8), n: int) {
+pub signed := (out: &mut List(u8), n: int) {
     mut left := n
     while left < -64 or left > 63 {
         out.push!(u8.truncate(bits.or(left, 0x80)))
@@ -75,7 +76,7 @@ signed := (out: &mut List(u8), n: int) {
     }
     out.push!(u8.truncate(bits.and(left, 0x7F)))
 }
-text := (out: &mut List(u8), it: &str) { out.push_str!(it), out.push!(0) }
+pub text := (out: &mut List(u8), it: &str) { out.push_str!(it), out.push!(0) }
 // A part whose length stands in front.
 sized := (bytes: &List(u8)) -> List(u8) {
     mut out: List(u8) = []
@@ -100,6 +101,13 @@ written_out := 0x1D
 of_4 := 0x06
 of_flag := 0x0B
 of_reference := 0x13
+formal := 0x05
+variable := 0x34
+lexical_block := 0x0B
+array_type := 0x01
+subrange := 0x21
+type_of := 0x49
+byte_size := 0x0B
 name := 0x03
 low := 0x11
 high := 0x12
@@ -151,8 +159,31 @@ shapes := () -> List(u8) {
         (0x59, of_number)
         (0x57, of_number)
     ])
+    described(&mut out)
     out.push!(0)
     out
+}
+// Variables and their types, from 6 on.
+described := (out: &mut List(u8)) {
+    for (number, tag) in [(6, formal), (7, variable)] {
+        shape(out, number, tag, False, &[(name, of_text), (type_of, of_reference), (0x02, of_code)])
+    }
+    shape(out, 8, lexical_block, True, &[(low, of_address), (high, of_4)])
+    // Name, encoding and size.
+    shape(out, 9, 0x24, False, &[(name, of_text), (0x3E, of_flag), (byte_size, of_number)])
+    shape(out, 10, 0x0F, False, &[(byte_size, of_number), (type_of, of_reference)])
+    shape(out, 11, 0x13, True, &[(name, of_text), (byte_size, of_number)])
+    shape(out, 12, 0x0D, False, &[(name, of_text), (type_of, of_reference), (0x38, of_number)])
+    // An array of so many, and one whose items stand elsewhere and whose length is read there.
+    shape(out, 13, array_type, True, &[(type_of, of_reference)])
+    shape(out, 14, subrange, False, &[(0x37, of_number)])
+    shape(out, 15, array_type, True, &[(type_of, of_reference), (0x50, of_code)])
+    shape(out, 16, subrange, False, &[(0x37, of_code)])
+    // The part of a struct that has one of several shapes, which of them it is, and one of them.
+    shape(out, 17, 0x33, True, &[(0x15, of_reference)])
+    shape(out, 18, 0x19, True, &[(0x16, of_number)])
+    shape(out, 19, 0x04, True, &[(name, of_text), (byte_size, of_number)])
+    shape(out, 20, 0x28, False, &[(name, of_text), (0x1C, of_number)])
 }
 shape := (out: &mut List(u8), number: int, tag: int, inner: bool, has: &List((int, int))) {
     unsigned(out, number)
@@ -185,7 +216,8 @@ functions := (
     image.little(&mut out, g.code.base + begin, 8)
     image.little(&mut out, end - begin, 8)
     image.little(&mut out, 0, 4)
-    shared := abstracts(g, &mut out, files)
+    shared := scopes.abstracts(g, &mut out, files)
+    mut types := layouts.Layouts()
     mut next := 0
     for one in all {
         unsigned(&mut out, { one.line == 0 => 2, 3 })
@@ -200,97 +232,12 @@ functions := (
             unsigned(&mut out, file)
             unsigned(&mut out, line)
         }
-        inlined(g, &mut out, files, &shared, one, &mut next)
+        scopes.written(g, &mut out, files, &shared, &mut types, one, &mut next)
         out.push!(0)
     }
+    types.write!(g, &mut out)
     out.push!(0)
     sized(&out)
-}
-
-// A call that is written out: which function that goes to, and where it stands.
-Call := (function: int, at: int)
-// Those around the code of a row, the outermost first.
-around := (g: &generate.Generator, row: &machine.Row) -> List(Call) {
-    mut out: List(Call) = []
-    mut function := row.function
-    mut outer := row.outer
-    while outer >= 0 {
-        site := &g.trail.sites[outer]
-        out.push!(Call(function, site.at))
-        function = site.function
-        outer = site.outer
-    }
-    out.reversed()
-}
-// What the places where a function is written out share, and where each stands for them: behind the
-// four bytes of the length of the unit.
-abstracts := (
-    g: &mut generate.Generator
-    out: &mut List(u8)
-    files: &mut Files
-) -> maps.Map(int, int) {
-    mut found: maps.Map(int, int) = maps.Map.new()
-    for i in 0..g.code.rows.len() {
-        row := g.code.rows[i]
-        for call in &around(g, &row) {
-            if found.has(&call.function) { continue }
-            found.set!(call.function, out.len() + 4)
-            unsigned(out, 4)
-            text(out, &named.inside(g, call.function))
-            text(out, &named.function(g, call.function))
-            (file, line, _) := files.spot!(g, g.c.tree.node(call.function).at)
-            unsigned(out, file)
-            unsigned(out, line)
-            // Said to be written out.
-            out.push!(1)
-        }
-    }
-    found
-}
-// One that is not yet closed: the call, its first byte, and where its length goes.
-Open := (call: Call, from: int, patch: int)
-// The tree of what is written out in one function, from the rows of its bytes. Code that was moved
-// away from the rest of its call makes a second entry for it.
-inlined := (
-    g: &mut generate.Generator
-    out: &mut List(u8)
-    files: &mut Files
-    shared: &maps.Map(int, int)
-    one: &Function
-    next: &mut int
-) {
-    mut open: List(Open) = []
-    while next < g.code.rows.len() and g.code.rows[next].at < one.at + one.size {
-        row := g.code.rows[next]
-        next += 1
-        if row.at < one.at { continue }
-        chain := around(g, &row)
-        mut same := 0
-        while same < open.len() and same < chain.len() and open[same].call == chain[same] {
-            same += 1
-        }
-        close(out, &mut open, same, row.at)
-        for i in same..chain.len() {
-            call := chain[i]
-            unsigned(out, 5)
-            image.little(out, shared.get(&call.function).or(0), 4)
-            image.little(out, g.code.base + row.at, 8)
-            open.push!(Open(call, row.at, out.len()))
-            image.little(out, 0, 4)
-            (file, line, column) := files.spot!(g, call.at)
-            unsigned(out, file)
-            unsigned(out, line)
-            unsigned(out, column)
-        }
-    }
-    close(out, &mut open, 0, one.at + one.size)
-}
-close := (out: &mut List(u8), open: &mut List(Open), keep: int, at: int) {
-    while open.len() > keep {
-        Some(last) := open.pop!() else => break
-        image.patch(out, last.patch, at - last.from, 4)
-        out.push!(0)
-    }
 }
 
 // Opcodes of a line program.
@@ -299,6 +246,7 @@ advance: u8 = 2
 advance_line: u8 = 3
 set_file: u8 = 4
 set_column: u8 = 5
+prologue_end: u8 = 10
 // How many operands each of the usual opcodes has.
 operands := [0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1]
 // The rows of all functions. What no line is about gets line 0.
@@ -318,9 +266,15 @@ lines := (
     mut next := 0
     for one in all {
         state.row!(g, files, &mut out, one.at, one.line)
+        body := scopes.settled(g, one, next)
         while next < g.code.rows.len() and g.code.rows[next].at < one.at + one.size {
             row := g.code.rows[next]
-            if row.at >= one.at { state.row!(g, files, &mut out, row.at, row.line) }
+            // Where a debugger stops that is asked to stop in the function.
+            if row.at == body { out.push!(prologue_end) }
+            // Rows before it are left out, for a debugger that takes the second row instead.
+            if row.at >= one.at and row.at >= body {
+                state.row!(g, files, &mut out, row.at, row.line)
+            }
             next += 1
         }
     }

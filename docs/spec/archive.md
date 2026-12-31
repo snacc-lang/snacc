@@ -1,6 +1,6 @@
 # Archives
 
-`std.archive.tar` and `std.archive.zip` read an archive that is a `List(u8)` into a list of members, and write one from it. They touch no files, so nothing lands where it should not: who unpacks writes each member through an [`fs.Dir`](system.md#stdfs).
+`std.archive.tar` and `std.archive.zip` read an archive that is a `List(u8)` into a list of members, and write one from it; they also go [member by member](#member-by-member). They unpack to no files, so nothing lands where it should not: who unpacks writes each member through an [`fs.Dir`](system.md#stdfs).
 
 ```parts
 use std.archive
@@ -25,6 +25,19 @@ An `archive.Entry` has `name`, `bytes` of a file, `kind` (`File`, `Dir`, `Symlin
 | `zip.read(&bytes, most)` | the same as `tar.read`, for zip with stored and deflated members and zip64 counts |
 | `zip.write(&entries)` | `List(u8)`, each file deflated when that makes it smaller |
 
-A name that is absolute, has a zero byte or leads out of the directory with `..` is `Unsafe`, so no member lands elsewhere. Devices and sparse files of tar, and encrypted members of zip, are `Unsupported`. `zip.read` checks each CRC and gives `TooLarge` for more than `most` unpacked bytes, 1 GB unless said otherwise. Zip keeps times in steps of 2 seconds from 1980 to 2107 and has no hard links: `zip.write` panics for one, and for a member of 4 GB.
+A name that is absolute, has a zero byte or leads out of the directory with `..` is `Unsafe`, so no member lands elsewhere. Devices and sparse files of tar, and encrypted members of zip, are `Unsupported`. `zip.read` checks each CRC and gives `TooLarge` for more than `most` unpacked bytes, 1 GB unless said otherwise. Zip keeps times in steps of 2 seconds from 1980 to 2107 and has no hard links: `zip.write` panics for one, and for a member of 4 GB. An archive of more than 4 GB gets zip64 offsets.
+
+## Member by member
+
+For an archive that need not fit in memory:
+
+| Type | Takes | Does |
+|---|---|---|
+| `tar.Reader.new(from)` | any `io.Reader` | `next!()` gives the next `Option(archive.Entry)` without its bytes, `read!(most)` those in pieces, `left()` how many are still to come |
+| `tar.Writer.new(to)` | any `io.Writer` | `push!(&entry)`, or `begin!(&entry, size)` and `write!(&piece)` for a member that comes in pieces; `finish!()` |
+| `zip.Reader.new(from, most)` | an `archive.Source`, which reads and seeks, as an `fs.File` | `next!()` gives the next member with its bytes |
+| `zip.Writer.new(to)` | any `io.Writer` | `push!(&entry)`, `finish!()` |
+
+A tar member can be larger than memory, a zip member cannot: it is packed and checked as a whole. Zip has its list of members at the end, so reading it needs a source that can seek. An error of the source or sink is `archive.Stream`. Without `finish!` an archive is cut short.
 
 A compressed tar is `compress.unpack` and then `tar.read`, see [encoding](encoding.md).

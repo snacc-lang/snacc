@@ -1,0 +1,496 @@
+use lex
+use names
+use parse
+use read
+use std.lists
+use std.regex
+use std.strings
+use tree
+use value
+
+// The parts of a filter that stand on their own: paths, literals, calls and the words.
+
+parse.Parser {
+    pub unary! := (&mut self) -> Result(int, parse.Wrong) {
+        start := self.from!()
+        if self.cur.sign!() == "-" or self.cur.sign!() == "-=" {
+            self.cur.at += 1
+            inner := self.unary!()?
+            return Ok(self.node!(tree.Node.Neg(inner), start))
+        }
+        self.postfix!()
+    }
+    // A term with what follows it, and `as` when it is bound.
+    postfix! := (&mut self) -> Result(int, parse.Wrong) {
+        start := self.from!()
+        term := self.suffixed!(start)?
+        not self.cur.keyword!("as") => Ok(term)
+        kept := self.scope.len()
+        pattern := self.pattern!()?
+        self.expect!("|")?
+        body := self.pipe!()?
+        self.drop_to!(kept)
+        Ok(self.node!(tree.Node.Bind(term, pattern, body), start))
+    }
+    suffixed! := (&mut self, start: int) -> Result(int, parse.Wrong) {
+        mut term := self.primary!()?
+        while {
+            sign := self.cur.sign!()
+            if sign == "." {
+                self.cur.at += 1
+                if self.cur.sign!() == "[" { continue }
+                term = self.member!(term, start)?
+                continue
+            }
+            if sign == "[" {
+                term = self.bracket!(term, start)?
+                continue
+            }
+            if sign == "?" {
+                self.cur.at += 1
+                term = self.forgiving!(term, start)
+                continue
+            }
+            break
+        }
+        Ok(term)
+    }
+    // What `?` does to the term in front of it.
+    forgiving! := (&mut self, term: int, start: int) -> int {
+        self.nodes[term] is {
+            Field(base, name, _) => { self.nodes[term] = tree.Node.Field(base, name, True), term }
+            Index(base, key, _) => { self.nodes[term] = tree.Node.Index(base, key, True), term }
+            Iter(base, _) => { self.nodes[term] = tree.Node.Iter(base, True), term }
+            Slice(base, from, to, _) => {
+                self.nodes[term] = tree.Node.Slice(base, from, to, True)
+                term
+            }
+            _ => self.node!(tree.Node.Try(term, -1), start)
+        }
+    }
+    // `name` or `"name"` behind a dot.
+    member! := (&mut self, base: int, start: int) -> Result(int, parse.Wrong) {
+        if self.cur.src.get(self.cur.at) == Some('"') {
+            key := self.text!(tree.Format.Text)?
+            return Ok(self.node!(tree.Node.Index(base, key, False), start))
+        }
+        name := self.cur.glued!()
+        name == "" => Err(self.wrong!("expected the name of a field, found {self.found!()}"))
+        Ok(self.node!(tree.Node.Field(base, name, False), start))
+    }
+    // `[]`, `[key]` and `[from:to]`.
+    bracket! := (&mut self, base: int, start: int) -> Result(int, parse.Wrong) {
+        self.expect!("[")?
+        self.cur.eat!("]") => Ok(self.node!(tree.Node.Iter(base, False), start))
+        mut first := -1
+        if self.cur.sign!() != ":" { first = self.pipe!()? }
+        if self.cur.eat!(":") {
+            mut last := -1
+            if self.cur.sign!() != "]" { last = self.pipe!()? }
+            self.expect!("]")?
+            return Ok(self.node!(tree.Node.Slice(base, first, last, False), start))
+        }
+        self.expect!("]")?
+        Ok(self.node!(tree.Node.Index(base, first, False), start))
+    }
+    primary! := (&mut self) -> Result(int, parse.Wrong) {
+        start := self.from!()
+        sign := self.cur.sign!()
+        if sign == ".." {
+            self.cur.at += 2
+            return Ok(self.node!(tree.Node.Recurse, start))
+        }
+        if sign == "." {
+            self.cur.at += 1
+            here := self.node!(tree.Node.Identity, start)
+            next := self.cur.src.get(self.cur.at).or(0)
+            if next.is_letter() or next == '_' or next == '"' { return self.member!(here, start) }
+            return Ok(here)
+        }
+        if sign == "(" {
+            self.cur.at += 1
+            inner := self.pipe!()?
+            self.expect!(")")?
+            return Ok(inner)
+        }
+        if sign == "[" {
+            self.cur.at += 1
+            if self.cur.eat!("]") { return Ok(self.node!(tree.Node.Collect(-1), start)) }
+            inner := self.pipe!()?
+            self.expect!("]")?
+            return Ok(self.node!(tree.Node.Collect(inner), start))
+        }
+        sign == "\{" => self.object!()
+        if sign == "$" {
+            self.cur.at += 1
+            return self.variable!(start)
+        }
+        if sign == "@" {
+            self.cur.at += 1
+            return self.format!(start)
+        }
+        first := self.cur.src.get(self.cur.at).or(0)
+        first == '"' => self.text!(tree.Format.Text)
+        first.is_digit() => self.number!(start)
+        word := self.cur.word!()
+        word == "" => Err(self.wrong!("expected a filter, found {self.found!()}"))
+        self.cur.at += word.len()
+        word is {
+            "true" => Ok(self.node!(tree.Node.Lit(value.Bool(True)), start))
+            "false" => Ok(self.node!(tree.Node.Lit(value.Bool(False)), start))
+            "null" => Ok(self.node!(tree.Node.Lit(value.Null), start))
+            "if" => self.condition!(start)
+            "try" => self.attempt!(start)
+            "reduce" => self.fold!(start, False)
+            "foreach" => self.fold!(start, True)
+            "break" => self.leave!(start)
+            "__loc__" => Err(self.wrong!("`$__loc__` is written with a `$`"))
+            _ => {
+                if lex.is_reserved(&word) {
+                    self.cur.at -= word.len()
+                    return Err(self.wrong!("expected a filter, found `{word}`"))
+                }
+                self.call!(word, start)
+            }
+        }
+    }
+    number! := (&mut self, start: int) -> Result(int, parse.Wrong) {
+        mut end := self.cur.at
+        while self.cur.src.get(end) is Some(c) {
+            if c.is_digit() or c == '.' { end += 1, continue }
+            if c is 'e' | 'E' {
+                end += 1
+                if self.cur.src.get(end) is Some('+' | '-') { end += 1 }
+                continue
+            }
+            break
+        }
+        written := self.cur.src.slice(self.cur.at, end)
+        Ok(found) := read.parse(&written) else =>
+            return Err(self.wrong!("`{written}` is no number"))
+        self.cur.at = end
+        Ok(self.node!(tree.Node.Lit(found), start))
+    }
+    // A string, with what stands in `\(..)` as filters of its own.
+    text! := (&mut self, format: tree.Format) -> Result(int, parse.Wrong) {
+        start := self.cur.at
+        self.cur.at += 1
+        mut parts: List(int) = []
+        mut all: List(u8) = []
+        mut plain := self.cur.at
+        while {
+            Some(c) := self.cur.src.get(self.cur.at) else => return Err(
+                parse.Wrong("unterminated string", start, self.cur.at, "filter.syntax")
+            )
+            if c == '"' { break }
+            if c != '\\' { self.cur.at += 1, continue }
+            all.push_str!(self.cur.src.slice(plain, self.cur.at))
+            if self.cur.src.get(self.cur.at + 1) == Some('(') {
+                if all.len() > 0 { parts.push!(self.piece!(&mut all, start)) }
+                self.cur.at += 2
+                parts.push!(self.pipe!()?)
+                self.expect!(")")?
+                plain = self.cur.at
+                continue
+            }
+            self.escape!(&mut all)?
+            plain = self.cur.at
+        }
+        all.push_str!(self.cur.src.slice(plain, self.cur.at))
+        self.cur.at += 1
+        parts.len() == 0 => Ok(self.piece!(&mut all, start))
+        if all.len() > 0 { parts.push!(self.piece!(&mut all, start)) }
+        Ok(self.node!(tree.Node.Interp(parts, format), start))
+    }
+    piece! := (&mut self, all: &mut List(u8), start: int) -> int {
+        whole := str.from(&all)
+        all.clear!()
+        self.node!(tree.Node.Lit(value.Str(whole)), start)
+    }
+    // One escape of a string of the filter, as JSON has them.
+    escape! := (&mut self, out: &mut List(u8)) -> Result((), parse.Wrong) {
+        from := self.cur.at
+        mut end := from + 2
+        if self.cur.src.get(from + 1) == Some('u') {
+            end = from + 6
+            // The two halves of a pair are read together.
+            if self.cur.src.starts_with("\\u", end) { end += 6 }
+        }
+        quoted := "\"{self.cur.src.slice(from, { end > self.cur.src.len() => from + 1, end })}\""
+        Ok(Str(found)) := read.parse(&quoted) else => return Err(
+            parse.Wrong("invalid escape in a string", from, from + 2, "filter.syntax")
+        )
+        out.push_str!(found)
+        self.cur.at = end
+        Ok(())
+    }
+    variable! := (&mut self, start: int) -> Result(int, parse.Wrong) {
+        name := self.cur.glued!()
+        name == "" => Err(self.wrong!("expected the name of a variable after `$`"))
+        name == "__loc__" => Ok(self.node!(tree.Node.Loc(line_of(&self.cur.src, start)), start))
+        mut hops := 0
+        for i in 0..self.scope.len() {
+            slot := &self.scope[self.scope.len() - 1 - i]
+            if slot is Value(known) and known == name {
+                return Ok(self.node!(tree.Node.Var(hops), start))
+            }
+            if slot is Value(_) | Closure(_, _, _) | Mark(_) { hops += 1 }
+        }
+        mut known: List(str) = []
+        for slot in &self.scope { if slot is Value(one) { known.push!(one) } }
+        help := name.nearest(&known).map((one) { "`${one}`" })
+        Err(parse.Wrong("`${name}` is not defined", start, self.cur.at, "filter.name", help))
+    }
+    format! := (&mut self, start: int) -> Result(int, parse.Wrong) {
+        name := self.cur.glued!()
+        format := name is {
+            "text" => tree.Format.Text
+            "json" => tree.Json
+            "html" => tree.Html
+            "uri" => tree.Uri
+            "csv" => tree.Csv
+            "tsv" => tree.Tsv
+            "sh" => tree.Sh
+            "base64" => tree.Base64
+            "base64d" => tree.Base64d
+            _ => return Err(
+                parse.Wrong("`@{name}` is no format", start, self.cur.at, "filter.name")
+            )
+        }
+        self.cur.skip!()
+        self.cur.src.get(self.cur.at) == Some('"') => self.text!(format)
+        Ok(self.node!(tree.Node.Apply(format), start))
+    }
+    // A function of the filter, a parameter or a builtin.
+    call! := (&mut self, name: str, start: int) -> Result(int, parse.Wrong) {
+        end := self.cur.at
+        mut args: List(int) = []
+        if self.cur.eat!("(") {
+            while {
+                args.push!(self.pipe!()?)
+                if not self.cur.eat!(";") { break }
+            }
+            self.expect!(")")?
+        }
+        mut hops := 0
+        for i in 0..self.scope.len() {
+            slot := &self.scope[self.scope.len() - 1 - i]
+            if slot is Closure(known, def, at) and known == name and args.len() == 0 {
+                return Ok(self.node!(tree.Node.Param(hops, def, at), start))
+            }
+            if slot is Function(known, arity, id, level) and known == name and arity == args.len() {
+                return Ok(self.node!(tree.Node.Call(id, self.level - level, args), start))
+            }
+            if slot is Value(_) | Closure(_, _, _) | Mark(_) { hops += 1 }
+        }
+        if names.builtin(&name, args.len()) is Some(which) {
+            if args.len() > 0 { self.compile!(which, &args)? }
+            return Ok(self.node!(tree.Node.Builtin(which, args), start))
+        }
+        mut known := names.all()
+        mut arities: List(int) = []
+        for slot in &self.scope {
+            if slot is Function(one, arity, _, _) {
+                known.push!(one.copy())
+                if one == name { arities.push!(arity) }
+            }
+        }
+        for count in 0..5 { if names.builtin(&name, count) is Some(_) { arities.push!(count) } }
+        help := {
+            arities.len() > 0 =>
+                Some("`{name}` takes {arities[0]} argument{ arities[0] == 1 => "", "s" }")
+            name.nearest(&known).map((one) { "`{one}`" })
+        }
+        Err(parse.Wrong("`{name}/{args.len()}` is not defined", start, end, "filter.name", help))
+    }
+    // A pattern of `test` and its kin that stands as text is made now, and refused now.
+    compile! := (&mut self, which: tree.Builtin, args: &List(int)) -> Result((), parse.Wrong) {
+        not (which is Test | Match | Capture | Scan | Sub | Gsub | SplitRegex | Splits) => Ok(())
+        node := args[0]
+        Lit(Str(pattern)) := self.nodes[node].copy() else => return Ok(())
+        regex.parse(&pattern) is {
+            Ok(made) => { self.patterns.set!(pattern.copy(), made) }
+            Err(error) => {
+                (from, to) := self.spans[node]
+                return Err(parse.Wrong(
+                    "invalid regular expression: {error.fault}"
+                    from
+                    to
+                    "filter.regex"
+                ))
+            }
+        }
+        Ok(())
+    }
+    leave! := (&mut self, start: int) -> Result(int, parse.Wrong) {
+        self.expect!("$")?
+        name := self.cur.glued!()
+        mut hops := 0
+        for i in 0..self.scope.len() {
+            slot := &self.scope[self.scope.len() - 1 - i]
+            if slot is Mark(known) and known == name {
+                return Ok(self.node!(tree.Node.Break(hops), start))
+            }
+            if slot is Value(_) | Closure(_, _, _) | Mark(_) { hops += 1 }
+        }
+        Err(parse.Wrong("`$*label-{name}` is not defined", start, self.cur.at, "filter.name"))
+    }
+    condition! := (&mut self, start: int) -> Result(int, parse.Wrong) {
+        test_node := self.pipe!()?
+        self.word!("then")?
+        yes := self.pipe!()?
+        from := self.from!()
+        if self.cur.keyword!("elif") {
+            rest := self.condition!(from)?
+            return Ok(self.node!(tree.Node.If(test_node, yes, rest), start))
+        }
+        mut no := -1
+        if self.cur.keyword!("else") { no = self.pipe!()? }
+        self.word!("end")?
+        Ok(self.node!(tree.Node.If(test_node, yes, no), start))
+    }
+    attempt! := (&mut self, start: int) -> Result(int, parse.Wrong) {
+        body := self.unary!()?
+        mut handler := -1
+        if self.cur.keyword!("catch") { handler = self.unary!()? }
+        Ok(self.node!(tree.Node.Try(body, handler), start))
+    }
+    // `reduce` and `foreach`: a source, a pattern, and what is done with each.
+    fold! := (&mut self, start: int, each: bool) -> Result(int, parse.Wrong) {
+        from := self.from!()
+        source := self.suffixed!(from)?
+        self.word!("as")?
+        kept := self.scope.len()
+        outer := self.level
+        pattern := self.pattern!()?
+        mut bound: List(str) = []
+        for i in kept..self.scope.len() { if self.scope[i] is Value(one) { bound.push!(one) } }
+        self.drop_to!(kept)
+        self.expect!("(")?
+        initial := self.pipe!()?
+        self.expect!(";")?
+        for name in bound { self.push!(parse.Slot.Value(name)) }
+        step := self.pipe!()?
+        mut given := -1
+        if each and self.cur.eat!(";") { given = self.pipe!()? }
+        self.expect!(")")?
+        self.drop_to!(kept)
+        self.level != outer => Err(self.wrong!("names are lost"))
+        each => Ok(self.node!(tree.Node.Foreach(source, pattern, initial, step, given), start))
+        Ok(self.node!(tree.Node.Reduce(source, pattern, initial, step), start))
+    }
+    // What a value is taken apart into. Its names go into scope from left to right.
+    pattern! := (&mut self) -> Result(tree.Pattern, parse.Wrong) {
+        if self.cur.eat!("$") {
+            name := self.cur.glued!()
+            if name == "" { return Err(self.wrong!("expected the name of a variable after `$`")) }
+            self.push!(parse.Slot.Value(name))
+            return Ok(tree.Pattern.Name)
+        }
+        if self.cur.eat!("[") {
+            mut items: List(tree.Pattern) = []
+            while {
+                items.push!(self.pattern!()?)
+                if not self.cur.eat!(",") { break }
+            }
+            self.expect!("]")?
+            return Ok(tree.Items(items))
+        }
+        not self.cur.eat!("\{") =>
+            Err(self.wrong!("expected `$name`, `[` or `\{`, found {self.found!()}"))
+        mut entries: List(tree.Entry) = []
+        while {
+            entries.push!(self.entry!()?)
+            if not self.cur.eat!(",") { break }
+        }
+        self.expect!("\}")?
+        Ok(tree.Fields(entries))
+    }
+    entry! := (&mut self) -> Result(tree.Entry, parse.Wrong) {
+        start := self.from!()
+        if self.cur.eat!("$") {
+            name := self.cur.glued!()
+            key := self.node!(tree.Node.Lit(value.Str(name.copy())), start)
+            self.push!(parse.Slot.Value(name))
+            if not self.cur.eat!(":") { return Ok(tree.Entry(key, True, None)) }
+            return Ok(tree.Entry(key, True, Some(self.pattern!()?)))
+        }
+        key := self.key!()?
+        self.expect!(":")?
+        Ok(tree.Entry(key, False, Some(self.pattern!()?)))
+    }
+    // The key of an object: a word, a string or a filter in brackets.
+    key! := (&mut self) -> Result(int, parse.Wrong) {
+        start := self.from!()
+        self.cur.src.get(self.cur.at) == Some('"') => self.text!(tree.Format.Text)
+        if self.cur.eat!("(") {
+            inner := self.pipe!()?
+            self.expect!(")")?
+            return Ok(inner)
+        }
+        self.cur.eat!("@") => self.format!(start)
+        word := self.cur.word!()
+        word == "" => Err(self.wrong!("expected a key, found {self.found!()}"))
+        self.cur.at += word.len()
+        Ok(self.node!(tree.Node.Lit(value.Str(word)), start))
+    }
+    object! := (&mut self) -> Result(int, parse.Wrong) {
+        start := self.from!()
+        self.expect!("\{")?
+        mut keys: List(int) = []
+        mut items: List(int) = []
+        while not self.cur.eat!("\}") {
+            from := self.from!()
+            if self.cur.eat!("$") {
+                // `{$x}` is `{x: $x}`, and `{$x: v}` has the value of `$x` as its key.
+                name := self.cur.glued!()
+                self.cur.at = from + 1
+                _ = self.cur.glued!()
+                found := self.variable_at!(from)?
+                if self.cur.eat!(":") {
+                    keys.push!(found)
+                    items.push!(self.member_value!()?)
+                } else {
+                    keys.push!(self.node!(tree.Node.Lit(value.Str(name)), from))
+                    items.push!(found)
+                }
+            } else {
+                shorthand := self.cur.src.get(self.cur.at) != Some('(')
+                key := self.key!()?
+                keys.push!(key)
+                if self.cur.eat!(":") {
+                    items.push!(self.member_value!()?)
+                } else {
+                    if not shorthand {
+                        return Err(self.wrong!("expected `:` after a key in brackets"))
+                    }
+                    here := self.node!(tree.Node.Identity, from)
+                    items.push!(self.node!(tree.Node.Index(here, key, False), from))
+                }
+            }
+            if not self.cur.eat!(",") {
+                self.expect!("\}")?
+                break
+            }
+        }
+        Ok(self.node!(tree.Object(keys, items), start))
+    }
+    variable_at! := (&mut self, from: int) -> Result(int, parse.Wrong) {
+        self.cur.at = from + 1
+        self.variable!(from)
+    }
+    // A value in an object: pipes, but no comma, which ends the member.
+    member_value! := (&mut self) -> Result(int, parse.Wrong) {
+        start := self.from!()
+        left := self.alternative!()?
+        not self.cur.eat!("|") => Ok(left)
+        right := self.member_value!()?
+        Ok(self.node!(tree.Node.Pipe(left, right), start))
+    }
+}
+
+line_of := (src: &str, at: int) -> int {
+    mut out := 1
+    for i in 0..at { if src[i] == '\n' { out += 1 } }
+    out
+}

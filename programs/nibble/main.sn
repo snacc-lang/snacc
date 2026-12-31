@@ -1,0 +1,357 @@
+use answer
+use input
+use options
+use parse
+use read
+use report
+use run
+use spread
+use std.ansi
+use std.cli
+use std.io
+use std.lists
+use std.maps
+use std.strings
+use std.time
+use stream
+use tree
+use value
+use write
+
+// `nibble`, which reads JSON, filters it with the language of jq and prints it.
+
+main := (sys: System) -> int {
+    words := options.split(&sys.args()) is {
+        Ok(found) => found
+        Err(why) => return fail(&sys, why, 2)
+    }
+    asked: options.Options = cli.parse(
+        words.rest.copy()
+        sys.name()
+        ansi.detect(&sys.env, sys.stdout.is_tty())
+        (name) { sys.env.get(name) }
+    ) is {
+        Ok(found) => found
+        Err(stop) => return stopped(&sys, &stop)
+    }
+    prepare(&sys, &asked, &words) is {
+        Ok(code) => code
+        Err(why) => fail(&sys, why.str(), 2)
+    }
+}
+
+stopped := (sys: &System, stop: &cli.Stop) -> int {
+    stop is {
+        Shown(text) => { sys.stdout.print(text), 0 }
+        Wrong(text) => { sys.stderr.print(text), 2 }
+    }
+}
+
+fail := (sys: &System, why: str, code: int) -> int {
+    sys.stderr.print("nibble: error: {why}")
+    code
+}
+
+prepare := (sys: &System, asked: &options.Options, words: &options.Split) -> Result(int) {
+    is_tty := sys.stdout.is_tty()
+    colored := {
+        asked.colored => True
+        asked.plain => False
+        ansi.detect(&sys.env, is_tty).on
+    }
+    errors := ansi.detect(&sys.env, sys.stderr.is_tty())
+    mut files := asked.file.copy()
+    filter := {
+        &asked.script is Some(path) => {
+            // With `-f` what stands first is a file.
+            if &asked.filter is Some(first) { files.insert!(0, first) }
+            str.from(&sys.fs.read(path)?)
+        }
+        asked.filter.or(".")
+    }
+    mut named: value.Fields = maps.Map.new()
+    mut globals: List(str) = []
+    mut values: List(value.Value) = []
+    for given in &words.given {
+        (name, found) := given is {
+            Text(name, text) => (name, value.Str(text))
+            Json(name, text) =>
+                (name, read.parse(text).context("invalid JSON text passed to --argjson")?)
+            Slurp(name, path) => {
+                mut all := read.over(&str.from(&sys.fs.read(path)?))
+                mut items: value.Items = []
+                while not all.is_over!() {
+                    all.value!() is {
+                        Ok(one) => items.push!(one)
+                        Err(fault) => return Err("{path}: {read.said(&fault)}")
+                    }
+                }
+                (name, value.array(items))
+            }
+            Raw(name, path) => (name, value.Str(str.from(&sys.fs.read(path)?)))
+        }
+        named.set!(name, found)
+    }
+    mut positional: value.Items = []
+    for word in &words.positional { positional.push!(value.Str(word.copy())) }
+    for word in &words.parsed {
+        positional.push!(read.parse(word).context("invalid JSON text passed to --jsonargs")?)
+    }
+    for (name, found) in named.pairs() { globals.push!(name.copy()), values.push!(found.copy()) }
+    mut arguments: value.Fields = maps.Map.new()
+    arguments.set!("positional", value.array(positional))
+    arguments.set!("named", value.object(named))
+    globals.push!("ARGS")
+    values.push!(value.object(arguments))
+    mut environment: value.Fields = maps.Map.new()
+    for name in sys.env.names() {
+        if sys.env.get(name) is Some(found) { environment.set!(name.copy(), value.Str(found)) }
+    }
+    globals.push!("ENV")
+    values.push!(value.object(environment.copy()))
+
+    program := parse.parse(&filter, &globals) is {
+        Ok(found) => found
+        Err(wrong) => {
+            what := report.Report(
+                filter
+                wrong.from
+                wrong.to
+                wrong.what.copy()
+                wrong.code.copy()
+                wrong.help.copy()
+            )
+            io.write_str(&sys.stderr, &"nibble: error: {report.drawn(&what, &errors)}")?
+            return Ok(3)
+        }
+    }
+    mut env: run.Env = None
+    for found in &values { env = run.bound(&env, run.Binding.Held(found.copy())) }
+
+    // A reader holds the standard input, so the list is made before it goes into the feed.
+    mut readers: List(read.Reader) = []
+    mut sources: List(str) = []
+    if files.len() == 0 and (sys.stdin.is_piped() or not asked.none) {
+        readers.push!(read.new(read.Source.Stdin(&sys.stdin)))
+        sources.push!("<stdin>")
+    }
+    mut missing := False
+    for path in &files {
+        if path == "-" {
+            readers.push!(read.new(read.Source.Stdin(&sys.stdin)))
+            sources.push!("<stdin>")
+            continue
+        }
+        { sys.fs.open(path) } is {
+            Ok(file) => {
+                readers.push!(read.new(read.Source.File(file)))
+                sources.push!(path.copy())
+            }
+            Err(why) => {
+                sys.stderr.print("nibble: error: {why}")
+                missing = True
+            }
+        }
+    }
+    feed := input.Feed(readers, sources, raw = asked.lines)
+    code := run.load(program)
+    style := write.Style(
+        indent = {
+            asked.compact => ""
+            asked.tab => "\t"
+            " ".repeat(int(asked.indent.or(2)))
+        }
+        color = colored
+        sorted = asked.sorted
+    )
+    mut machine := run.Machine(
+        feed
+        value.object(environment)
+        f64(sys.clock.now()) / f64(time.second)
+    )
+    shape := answer.Shape(
+        style
+        asked.raw or asked.joined or asked.zero
+        { asked.joined => None, asked.zero => Some(0), Some('\n') }
+        is_tty or asked.unbuffered
+    )
+    query := answer.Query(&code, &env, &shape, &filter, &errors)
+    mut ending := answer.Ending()
+    full := (w: &mut run.Machine) -> bool { send(sys, w) is Ok(_) }
+    if asked.none {
+        answer.each(&query, &mut machine, value.Null, &mut ending, full)
+    } else if asked.slurp {
+        all := gathered(&mut machine, asked.lines) is {
+            Ok(found) => found
+            Err(why) => {
+                sys.stderr.print("nibble: error: {why}")
+                return Ok(5)
+            }
+        }
+        answer.each(&query, &mut machine, all, &mut ending, full)
+    } else {
+        cores := { asked.threads == 0 => sys.cores(), int(asked.threads) }
+        apart := not asked.lines and not shape.at_once and is_apart(&code.program)
+        if apart and stream.found(&code.program) is Some(one) {
+            variables := machine.environment.copy()
+            while machine.feed.at < machine.feed.readers.len() and ending.halted is None {
+                at := machine.feed.at
+                name := machine.feed.names[at].copy()
+                reader := &mut machine.feed.readers[at]
+                if not stream.all(
+                    &query
+                    &one
+                    reader
+                    &name
+                    &variables
+                    machine.now
+                    cores
+                    &mut ending
+                    &sys.stdout
+                    &sys.stderr
+                )? {
+                    break
+                }
+                machine.feed.at += 1
+            }
+            machine.feed.at = machine.feed.readers.len()
+        } else if apart and cores > 1 {
+            _ = spread.all(&query, &mut machine, cores, &mut ending, &sys.stdout, &sys.stderr)?
+        }
+        while ending.halted is None {
+            found := machine.feed.next!() is {
+                Ok(Some(next)) => next
+                Ok(None) => break
+                Err(why) => {
+                    send(sys, &mut machine)?
+                    sys.stderr.print("nibble: error: {why}")
+                    ending.failed = 5
+                    break
+                }
+            }
+            answer.each(&query, &mut machine, found, &mut ending, full)
+        }
+    }
+    send(sys, &mut machine)?
+    ending.halted is Some(halted) => Ok(halted)
+    missing => Ok(2)
+    ending.failed > 0 => Ok(ending.failed)
+    asked.status => Ok({ ending.last is None => 4, ending.last is Some(True) => 0, 1 })
+    Ok(0)
+}
+
+gathered := (m: &mut run.Machine, lines: bool) -> Result(value.Value, str) {
+    lines => Ok(value.Str(m.feed.rest!()))
+    mut all: value.Items = []
+    while m.feed.next!()? is Some(found) { all.push!(found) }
+    Ok(value.array(all))
+}
+
+// Writes what is waiting, the results and then what `debug` had to say.
+send := (sys: &System, m: &mut run.Machine) -> Result {
+    if m.page.len() > 0 {
+        answer.put(&sys.stdout, &m.page)?
+        m.page.clear!()
+    }
+    if m.notes.len() > 0 {
+        sys.stderr.write(&m.notes)?
+        m.notes.clear!()
+    }
+    Ok(())
+}
+
+// Whether all inputs can be run apart from each other.
+is_apart := (program: &tree.Program) -> bool {
+    program.nodes.all((node) {
+        not (
+            node is Builtin(which, _)
+                and which is Input | Inputs | Debug0 | Debug1 | Stderr | Halt | HaltError |
+                    InputLine
+        )
+    })
+}
+
+// What a filter prints for one input, each result on one line, or what is wrong.
+results := (filter: str, src: str) -> str {
+    program := parse.parse(&filter, &[]) is {
+        Ok(found) => found
+        Err(wrong) => return "refused {wrong.code}: {wrong.what}"
+    }
+    code := run.load(program)
+    found := read.parse(&src) is { Ok(one) => one, Err(why) => return why }
+    mut m := run.Machine(input.Feed(), value.Null, 0.0)
+    env: run.Env = None
+    got := run.run(&code, &mut m, code.program.root, found, &env, (w, x) {
+        write.write(&mut w.page, &x, &write.Style(indent = ""))
+        w.page.push!(' ')
+        Ok(())
+    })
+    if got is Err(Raised(what, _)) {
+        m.page.push_str!("error: ")
+        m.page.push_str!(write.text(&what))
+    }
+    str.from(&m.page).trim_end()
+}
+
+test "paths, pipes and construction" {
+    results(".a.b", "\{\"a\":\{\"b\":1\}\}") == "1"
+    results(".[] | select(. > 1)", "[1,2,3]") == "2 3"
+    results("\{a, \"b\": .c, (.d): 1\}", "\{\"a\":1,\"c\":2,\"d\":\"e\"\}")
+        == "\{\"a\":1,\"b\":2,\"e\":1\}"
+    results("[.[] | . * 2] | add", "[1,2]") == "6"
+    results("\"n=\\(.n) \\(.n + 1)\"", "\{\"n\":1\}") == "\"n=1 2\""
+    results("[(1,2) + (10,20)]", "null") == "[11,12,21,22]"
+    results(".[1:-1]", "[1,2,3,4]") == "[2,3]"
+    results("[.. | numbers]", "[1,[2,\{\"a\":3\}]]") == "[1,2,3]"
+}
+test "reduce, functions, variables and labels" {
+    results("reduce .[] as $x (0; . + $x)", "[1,2,3]") == "6"
+    results("reduce .[] as $k (\{\}; .[$k] += 1)", "[\"a\",\"b\",\"a\"]") == "\{\"a\":2,\"b\":1\}"
+    results("def f(g): g | g; 1 | f(. + 1)", "null") == "3"
+    results("def fact($n): if $n < 2 then 1 else $n * fact($n - 1) end; fact(5)", "null") == "120"
+    results("[foreach .[] as [$a, $b] (0; . + $a; [., $b])]", "[[1,\"x\"],[2,\"y\"]]")
+        == "[[1,\"x\"],[3,\"y\"]]"
+    results("[limit(3; repeat(1))]", "null") == "[1,1,1]"
+    results("[first(range(10)), isempty(empty)]", "null") == "[0,true]"
+    results(". as \{a: $x, $b\} | [$x, $b]", "\{\"a\":1,\"b\":2\}") == "[1,2]"
+}
+test "assignment and paths" {
+    results(".a.b = 5", "null") == "\{\"a\":\{\"b\":5\}\}"
+    results(".[] |= . + 1", "[1,2]") == "[2,3]"
+    results(".[] |= select(. > 1)", "[1,2,3]") == "[2,3]"
+    results("del(.a, .c[0])", "\{\"a\":1,\"c\":[1,2]\}") == "\{\"c\":[2]\}"
+    results("[path(.a[].b)]", "\{\"a\":[\{\"b\":1\}]\}") == "[[\"a\",0,\"b\"]]"
+    results(".a //= 3", "\{\}") == "\{\"a\":3\}"
+    results("(.[] | select(. == 2)) = 9", "[1,2]") == "[1,9]"
+}
+test "what goes wrong" {
+    results(".a", "1") == "error: \"Cannot index number with string \\\"a\\\"\""
+    results("try .a catch .", "[]") == "\"Cannot index array with string \\\"a\\\"\""
+    results("[.[] | .a?]", "[1,\{\"a\":2\}]") == "[2]"
+    results("try (1, error(\"x\"), 2) catch .", "null") == "1 \"x\""
+    results("(try 1 catch 2) | error(\"later\")", "null") == "error: \"later\""
+    results("nope", "1") == "refused filter.name: `nope/0` is not defined"
+    results(". |", "1") == "refused filter.syntax: expected a filter, found the end of the filter"
+    results(
+        "test(\"(\")"
+        "1"
+    ) == "refused filter.regex: invalid regular expression: expected `)`, found the end of the pattern"
+}
+test "a filter that calls itself at its end needs no stack" {
+    results("0 | until(. >= 1000000; . + 1)", "null") == "1000000"
+    results("def f: if . < 1000000 then . + 1 | f else . end; f", "0") == "1000000"
+    results("def fib($n): if $n < 2 then $n else fib($n-1) + fib($n-2) end; fib(20)", "0") == "6765"
+    results("1 + (0 | until(. >= 1000000; . + 1))", "0") == "1000001"
+    results("def f(g): [g]; f(1, 2), f(3)", "0") == "[1,2] [3]"
+    results("def f: (. + 1 | f) + 1; f", "0") == "error: \"the recursion is too deep\""
+}
+test "builtins" {
+    results("sort_by(.a) | map(.a)", "[\{\"a\":2\},\{\"a\":1\}]") == "[1,2]"
+    results("group_by(. % 2)", "[1,2,3,4]") == "[[2,4],[1,3]]"
+    results("to_entries | from_entries", "\{\"b\":1,\"a\":2\}") == "\{\"b\":1,\"a\":2\}"
+    results("[splits(\", *\")]", "\"a,b, c\"") == "[\"a\",\"b\",\"c\"]"
+    results("gsub(\"(?<x>[0-9])\"; \"<\\(.x)>\")", "\"a1b2\"") == "\"a<1>b<2>\""
+    results("capture(\"(?<k>\\\\w+)=(?<v>\\\\w+)\")", "\"a=1\"") == "\{\"k\":\"a\",\"v\":\"1\"\}"
+    results("@csv, @tsv, @sh, @base64", "[1,\"a\\tb\"]") != ""
+    results("[any(. > 1), all(. > 1)]", "[1,2]") == "[true,false]"
+}

@@ -127,4 +127,4 @@ variant     = Name types?
 - A tuple with one unnamed field is that field: `(a + b)` is `a + b`.
 
 ## Depth
-At most 256 levels stand inside each other, and more is refused as `grammar.depth.limit`. A level is added by each value, type or pattern inside another, each block, each sign in front such as `not` or `&`, and each step of a chain such as `a.b()[0]`. A step puts everything left of it one level down. A string in a `{ }` of a string is one too. What is written side by side does not count: the lines of a block, the items of a list, the operands of `a + b + c`, the ways of `else if`.
+At most 256 levels stand inside each other, and more is refused as `grammar.depth.limit`. A level is added by each value, type or pattern inside another, each block of a line (one that is a value counts as that value), each sign in front such as `not` or `&`, and each step of a chain such as `a.b()[0]`. A step puts everything left of it one level down. A string in a `{ }` of a string is one too. What is written side by side does not count: the lines of a block, the items of a list, the operands of `a + b + c`, the ways of `else if`.

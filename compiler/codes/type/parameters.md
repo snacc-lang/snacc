@@ -1,44 +1,4 @@
-# Type parameters and interfaces
-
-## `type.interface.missing`
-The type does not fit the interface.
-
-```
-Shape := interface { area: (&self) -> int }
-f(T: Shape) := (s: &T) -> int { s.area() }
-Point := (x: int)
-main := () { _ = f(&Point(1)) }
-```
-
-## `type.interface.expected`
-A bound is no interface.
-
-```
-f(T: int) := (from: T) { _ = from }
-```
-
-## `type.interface.place`
-An interface stands where a type is needed.
-
-```
-Failure := (why: Error)
-```
-
-## `type.any.interface`
-`any` has no interface behind it.
-
-```
-f := (a: any int) { _ = a }
-```
-
-## `type.any.unsafe`
-`any` is used with an interface that speaks of `Self` or has a function without `self`.
-
-```
-Same := interface { same: (&self, &Self) -> bool }
-f := (a: any Same) { _ = a }
-main := () { f(1) }
-```
+# Type parameters
 
 ## `type.parameter.count`
 The number of type parameters is wrong.

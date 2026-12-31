@@ -45,6 +45,10 @@ test "streams" {
     out.write(&"ab".bytes())?
     out.write(&"c".bytes()) is Err(error) and error.kind == io.Full
     out.str() == "ab"
+    // It can seek, so it stands in for a file that is only read.
+    from.len()? == 3
+    from.seek(1)?
+    from.read(8)? == "bc".bytes()
 }
 test "numbers by chance are the same each time" {
     testing.entropy(1).bytes(4) == testing.entropy(1).bytes(4)

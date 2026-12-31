@@ -16,9 +16,15 @@ The first version.
 - `get` of a list of references gives an `Option` of one reference. It gave a reference to a reference, which no `or` could take.
 - A number behind a `&mut` is read where a `T` or a part of a tuple is wanted, a `!` method runs on what a call lends by `&mut`, `&[]` can be a parameter's default, a panic names a number that is known while compiling, a refusal inside a generic function names every caller up to the one that chose the types, and every type that can be written can be shown.
 - `snacc lsp` folds, selects by syntax, shows who calls a function and the parameter in front of a value, runs a test from a line above it, and takes changes in parts. Completion offers a file that may use `raw` the modules that are kept for those: [editors](editors.md).
+- A block that is a value counts once toward the 256 levels, `y := r` with a `&mut` says where it is refused how to copy, and two bounds that give one name to different functions are refused where they are written.
+- `&@f()` lends the constant where it stands, so it can be given out and nothing is copied. An `if` at the end of a line stopped the compiler.
 
 - A function gives back up to six words in registers, so most `Result`s no longer go through memory, and `any` and `all` of a mask are faster.
+- A plain build ignored `@Inline` and `@PerLevel` marks of the library in the functions that the compiler holds ready, such as those of strings.
 - Patterns take ranges, `0..10` and `'a'..='z'`, and `..` for the parts that do not matter: `Point(y = b, ..)`. `..=` works in `for` as well: [control](spec/control.md).
+- `x is Some(n) else => ..` is refused with the definition to write instead.
+- `programs/nibble` reads, filters and prints JSON with most of the language of jq.
+- `regex.Regex` has `name(number)`, the name of a group.
 - `--guard` for `run`, `build` and `test` finds memory that `raw` or C uses wrongly, and says where it was allocated and freed: [raw](spec/raw.md#--guard).
 - One executable of about 6 MB with the compiler, the library, the formatter, the test runner, the package commands and the language server in it. It compiles itself from its own sources.
 - Runs on and writes programs for `x86_64-linux` and `aarch64-linux`. CI runs the suite on real machines for `x86_64-windows`, `aarch64-macos` and, with Rosetta, `x86_64-macos`.
@@ -30,7 +36,7 @@ The first version.
 - A thread that waits gives an empty span of wide pieces back: 66 KB instead of 131 for one that had used one.
 - A copy of more than 16 words onto a place that overlaps it lost a word, on ARM and with `--level v3`.
 - `parallel.extend` panics on a count below 0, which overwrote memory. A program out of memory no longer hangs when a thread had a lock of the allocator, and `--guard` watches a large piece that grew.
-- `std`: `sort!` of floats goes by their bytes too, eleven times as fast; reading numbers and records of JSON, `replace` of one byte, `find` of one byte, `count_chars`, `Set.extend!`, `Map.new`, CSV rows, `split` at one byte, `lines` and `has` of integers are faster. New are `text.lanes(at)`, `swap_remove!` of a list, and `symmetric_difference` and `is_disjoint` of a set. `bench/std` measures these, beside the same work in C++.
+- `std`: `sort!` of floats goes by their bytes too, eleven times as fast; reading numbers and records of JSON, `replace` of one byte, `find` of one byte, `count_chars`, `Set.extend!`, `Map.new`, CSV rows, `split` at one byte, `lines`, `join`, `has` of integers, looking up in maps, `==` of strings and printing integers and JSON are faster. New are `text.lanes(at)`, `swap_remove!` of a list, and `symmetric_difference` and `is_disjoint` of a set. `bench/std` measures these, beside the same work in C++ and in Rust.
 - `snacc nutshell` runs one expression after the other, on `std.terminal.line`, an editor for prompts.
 - Sums stand in types, `Array(int, w * h)`, and constants of a file that are worked out, `size := 4 * 1024`: [generics](spec/generics.md#sums).
 - Small fields share words: three `u8` take 4 bytes, and a variant without parts one.
@@ -45,6 +51,7 @@ The first version.
 - Reading hex and Base64 is 7 to 30 times as fast and writing them 2 to 8 times, Adler-32 2 to 4 times, AES-GCM takes half the time and ChaCha20-Poly1305 a third less, BLAKE3 of 16 KiB a third of the time, signing with P-256 a quarter less, and a short CRC-32 no longer asks the CPU each time.
 - `std.encoding.toml` reads and writes TOML 1.0 as JSON is, and `std.encoding.csv` reads rows and records from any reader: [TOML](spec/toml.md), [CSV](spec/csv.md).
 - `snacc test --coverage` says which lines and arms the tests ran, and `--lcov FILE` writes that for tools: [tests](spec/testing.md#coverage). `snacc debug profile --flame FILE` draws a [flame graph](commands.md#flame-graphs).
+- `--set debug.variables=1` with `build --debug` lets `gdb` and `lldb` show [parameters and locals](commands.md#variables) by name.
 - `gdb` and `perf` show the functions that are written out where they are called, as frames of their own. `debug profile` marks them `(inlined)`, and `--stack` keeps more of deep recursions.
 - A panic inside `testing.counterexample` says for which value.
 - `gdb` shows where the way back of a thread ends, and no longer a corrupt stack.
@@ -54,6 +61,9 @@ The first version.
 - `snacc debug memory PATH` shows which calls hold the memory [when a program holds the most](commands.md#memory).
 - `std.uuid` has versions 4 and 7, and `std.version` semantic versions and requirements like `>=1.2, <2`.
 - `std.heap`, `std.deque`, `std.btree` (a map and a set in order), `std.bitset` and `std.lru`: [collections](spec/collections.md). `std.stats` has mean, spread, quantiles, correlation and line fits: [statistics](spec/stats.md).
+- `date.plus(years, months, days)` steps through the calendar, and `days_until` counts the days between two dates.
+- `tar.Reader`, `tar.Writer`, `zip.Reader` and `zip.Writer` go member by member, so an archive can be larger than memory: [archives](spec/archive.md#member-by-member).
+- `use std.fs.lock` locks files, shared or exclusive: [system](spec/system.md#stdfs).
 - `std.big` has integers, exact decimals and fractions of any size. `std.archive.tar` and `std.archive.zip` read and write archives, `std.net.ip` addresses and CIDR networks, and `std.encoding.dotenv` `.env` files.
 - `std.paths.glob` and `std.paths.ignore` match globs and `.gitignore` rules in linear time: [globs](spec/globs.md). They take the place of `paths.matches`.
 - `use std.(fs, maps.Map)` takes several modules, `old := use other.reader` gives one another name, and a type can be used alone: [modules](spec/modules.md).
@@ -119,5 +129,6 @@ Known gaps:
 - `sys.tasks.pool` shares work that leads to more work: [concurrency](spec/concurrency.md#taskspool).
 - `Searcher.find_all!`, `List.generate`, `ansi.Style` with `Colors.begin` for bytes, and `caseless` and `braces` for [globs](spec/globs.md).
 - A package brings checks of its own, `@check.Rule`, which `snacc check` runs while compiling: [checks](spec/checks.md#checks-of-your-own).
+- `plain.loop`, `plain.swap` and `plain.bytes` find what is written by hand that `std` has, and `plain.extreme` knows `clamp`.
 - `suspect.covered` and `suspect.shrink` are new, and `--fix` carries a `!` that was added or removed to the calls.
 - In a package without a `main.sn`, `snacc check` takes all of its files.
