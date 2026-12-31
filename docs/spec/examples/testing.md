@@ -21,10 +21,13 @@ test "files and variables" {
     dir.write_atomic("a/b.txt", &"c".bytes())?
     dir.dir("a")?.read("b.txt")? == "c".bytes() and dir.child("a")?.has("b.txt")
     dir.rename("a/b.txt", "a/c.txt")?
-    dir.stat("a/c.txt")?.is_file
+    dir.stat("a/c.txt")?.is_file and dir.lstat("a")?.is_dir
     dir.remove("a/c.txt")?
     dir.copy("greeting.txt", "a/d.txt")?
     dir.reader("a/d.txt")?.read(2)? == "he".bytes()
+    mut out: List(u8) = []
+    dir.read_into("a/d.txt", &mut out)? == () and out.len() == 5
+    dir.canonicalize("a/../a/d.txt")? == "a/d.txt"
     dir.remove_all("a/d.txt")?
     dir.list("a")?.len() == 0
     not dir.has("a/c.txt")

@@ -42,6 +42,14 @@ pub Stream := Plain(net.Stream) | Sealed(tls.Stream(net.Stream)) | Own(any Trans
             Own(it) => it.write(bytes)
         }
     }
+    // Who is on the other side, when this runs over TCP and is still open.
+    pub peer := (&self) -> Option(net.Addr) {
+        self is {
+            Plain(it) => it.peer_addr().ok()
+            Sealed(it) => it.under().peer_addr().ok()
+            Own(_) => None
+        }
+    }
     // Whether it is certain that nothing came and that it is open, without a wait.
     pub is_silent := (&self) -> bool {
         self is {
@@ -113,19 +121,24 @@ pub Conn := (
     writing: Pace
     // Whether somebody else has it now, and no message follows.
     is_taken: bool
+    // How much of the body of the last message that `send!` wrote.
+    sent: int
 ) {
     // `pace`: how long each 16 KB of a body can take, in both directions.
     pub of := (stream: Stream, pace: Option(int) = None) -> Conn {
-        Conn(Rc(stream), one.Held.new(), None, False, Pace(pace), Pace(pace), False)
+        Conn(Rc(stream), one.Held.new(), None, False, Pace(pace), Pace(pace), False, 0)
     }
     // Sends all of them, and goes on only while somebody takes them fast enough.
     write! := (&mut self, bytes: &List(u8)) -> bool {
-        self.writing.most is None => self.stream.value().write(bytes) is Ok(_)
         mut from := 0
         while from < bytes.len() {
             to := numbers.min(from + piece, bytes.len())
             began := os.clock(True)
-            if self.stream.value().write(&bytes.slice(from, to)) is Err(_) { return False }
+            done := {
+                to - from == bytes.len() => self.stream.value().write(bytes)
+                self.stream.value().write(&bytes.slice(from, to))
+            }
+            if done is Err(_) { return False }
             if not self.writing.keeps!(began, to - from) { return False }
             from = to
         }
@@ -211,6 +224,9 @@ pub Conn := (
     pub skip! := (&mut self, most: int, within: int, waits: &Waits) -> bool {
         // Nobody sends it before a word comes.
         self.asked => False
+        // Mostly there is none, and nothing has to be asked of the system.
+        if self.body is Some(body) and body.left() == Some(0) { self.body = None }
+        self.body is None => True
         until := integers.saturating_add(os.clock(True), within)
         mut left := most
         while left > 0 and self.body is Some(_) {
@@ -232,6 +248,7 @@ pub Conn := (
         what: Part
         chunks: bool
     ) -> Result(bool, io.Error) {
+        self.sent = 0
         mut heads := all
         for name in ["content-length", "transfer-encoding"] { heads.remove!(name) }
         if what != Head {
@@ -246,30 +263,33 @@ pub Conn := (
         body is {
             messages.Bytes(bytes) => {
                 out.extend!(bytes)
-                Ok(self.write!(&out))
-            }
-            messages.Stream(from, len) => {
                 if not self.write!(&out) { return Ok(False) }
-                mut count := 0
-                while {
-                    bytes := from.read(piece)?
-                    if bytes.len() == 0 { break }
-                    count += bytes.len()
-                    // Anything else would be read as the next message.
-                    if len is Some(whole) and count > whole {
-                        return Err(io.Error("body", io.TooLong))
-                    }
-                    sent := {
-                        len is None and chunks => self.write!(&one.chunked(&bytes))
-                        self.write!(&bytes)
-                    }
-                    if not sent { return Ok(False) }
-                }
-                if len is Some(whole) and count < whole {
-                    return Err(io.Error("body", io.Corrupt))
-                }
-                len is None and chunks => Ok(self.write!(&one.chunked(&[])))
+                self.sent = bytes.len()
                 Ok(True)
+            }
+            messages.Stream(_, len) => {
+                // A reader without a length can take its time until something is there. Others go
+                // out with the head, or it would be a packet of its own.
+                if len is None {
+                    if not self.write!(&out) { return Ok(False) }
+                    out = []
+                }
+                while {
+                    bytes := body.piece(self.sent, piece)?
+                    if bytes.len() == 0 { break }
+                    if len is None and chunks {
+                        out = one.chunked(&bytes)
+                    } else if out.len() == 0 {
+                        out = bytes.copy()
+                    } else {
+                        out.extend!(&bytes)
+                    }
+                    if not self.write!(&out) { return Ok(False) }
+                    self.sent += bytes.len()
+                    out = []
+                }
+                if len is None and chunks { out = one.chunked(&[]) }
+                Ok(out.len() == 0 or self.write!(&out))
             }
         }
     }

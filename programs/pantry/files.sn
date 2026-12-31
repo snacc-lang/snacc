@@ -1,0 +1,89 @@
+use kinds
+use negotiate
+use shelf
+use std.compress
+use std.fs
+use std.http
+use std.io
+use std.numbers
+
+// A file as an answer.
+
+// A packed file is made in memory, so a larger one goes out as it is.
+largest := 4 * 1024 * 1024
+// What fits into one packet gains nothing.
+smallest := 1400
+
+// The tag changes with every write that the system tells apart.
+pub tag := (stat: &fs.Stat) -> str {
+    "{numbers.print(stat.modified, 16)}-{numbers.print(stat.size, 16)}"
+}
+set := (to: &mut http.Headers, pairs: &List((str, str))) {
+    for (name, value) in pairs { _ = to.set!(name, value) }
+}
+
+pub answer(D: fs.Reader + shelf.Shelf) := (
+    dir: &D
+    path: &str
+    stat: &fs.Stat
+    asked: &http.Headers
+) -> Result(http.Response, io.Error) {
+    kind := kinds.of(path)
+    may_pack := kinds.is_packable(&kind) and stat.size >= smallest and stat.size <= largest
+    coding := {
+        may_pack and not asked.has("range") =>
+            negotiate.coding(&asked.get("accept-encoding").or(""))
+        None
+    }
+    mut out := http.Response(200)
+    named := coding is { Some(form) => "\"{tag(stat)}-{form}\"", None => "\"{tag(stat)}\"" }
+    set(&mut out.headers, &[
+        ("content-type", kind)
+        ("etag", named)
+        ("last-modified", http.print_date(stat.modified))
+        // Asks each time, and mostly gets 304.
+        ("cache-control", "no-cache")
+        ("accept-ranges", "bytes")
+        ("x-content-type-options", "nosniff")
+    ])
+    if may_pack { set(&mut out.headers, &[("vary", "accept-encoding")]) }
+    if negotiate.is_fresh(asked, &named, stat.modified) {
+        out.status = 304
+        return Ok(out)
+    }
+    if coding is Some(form) {
+        // The file can change between the two, and then the next answer has another tag.
+        out.body = http.Bytes(compress.pack(&dir.read(path.copy())?, form, tries = 8))
+        set(&mut out.headers, &[("content-encoding", name(&form))])
+        return Ok(out)
+    }
+    wanted := { negotiate.is_same(asked, &named, stat.modified) => asked.get("range").or(""), "" }
+    (from, to) := negotiate.range(&wanted, stat.size) is {
+        negotiate.Whole => (0, stat.size)
+        negotiate.Unsatisfiable => {
+            mut none := http.Response.plain("no such range\n", status = 416)
+            set(&mut none.headers, &[("content-range", "bytes */{stat.size}")])
+            return Ok(none)
+        }
+        negotiate.Part(first, end) => {
+            out.status = 206
+            set(&mut out.headers, &[("content-range", "bytes {first}-{end - 1}/{stat.size}")])
+            (first, end)
+        }
+    }
+    out.body = http.Stream(dir.reader_at(path.copy(), from)?, Some(to - from))
+    Ok(out)
+}
+name := (form: &compress.Format) -> str { form is compress.Zstd => "zstd", "gzip" }
+// A page that this program makes, packed if the client likes that.
+pub packed := (response: http.Response, asked: &http.Headers) -> http.Response {
+    mut out := response
+    _ = out.headers.set!("vary", "accept-encoding")
+    if out.body is http.Bytes(bytes)
+            and bytes.len() >= smallest
+            and negotiate.coding(&asked.get("accept-encoding").or("")) is Some(form) {
+        out.body = http.Bytes(compress.pack(&bytes, form, tries = 8))
+        _ = out.headers.set!("content-encoding", &name(&form))
+    }
+    out
+}

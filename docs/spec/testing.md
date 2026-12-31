@@ -29,6 +29,7 @@ There is no `return` in a test, since there is no function to return from. A `?`
 | `--only size` | runs those whose name contains that |
 | `--timeout 5` | stops a test after so many seconds, 60 without it |
 | `--jobs 1` | runs so many at once |
+| `--guard` | checks what they do to [memory](raw.md#--guard), and that each gives back what it took |
 
 `snacc build --tests` makes a program that runs them one after the other, without a time limit, and counts them in its last line. What follows is what it says. `snacc test` reports the same failures in its own layout.
 

@@ -34,6 +34,7 @@ test "numbers for people" {
 }
 test "as wide as there is room" {
     layout.width("語a") == 3
+    layout.pad("語a", 5) == "語a  " and layout.pad("4 B", 5, layout.Right) == "  4 B"
     layout.shorten("a long remark", 7) == "a long…"
     layout.shorten("src/deep/main.sn", 11, layout.Middle) == "src/d…in.sn"
     layout.wrap("one two three", 7) == ["one two", "three"]

@@ -1,0 +1,103 @@
+use options
+use site
+use std.cli
+use std.crypto.tls
+use std.fs
+use std.http
+use std.io
+use std.log
+use std.net
+use std.numbers
+use std.process
+use std.strings
+use std.tasks
+use std.time
+
+// `pantry`, which serves a directory over HTTP.
+
+// How long the answers under way have after Ctrl-C.
+grace := 10 * time.second
+
+// Lets clients in until `closing` holds.
+Door := (of: &net.Listener, closing: &tasks.Shared(bool)) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        while not self.closing.get() {
+            came := self.of.accept()
+            if came is Err(why) and why.kind == io.TimedOut { continue }
+            return Some(came)
+        }
+        None
+    }
+}
+Part := Serves | Ends
+identity := (asked: &options.Options, dir: &fs.Reader) -> Result(Option(tls.Identity)) {
+    (&asked.cert, &asked.key) is {
+        (None, None) => Ok(None)
+        (Some(cert), Some(key)) => {
+            found := tls.Identity.load(&fs.read_str(dir, cert)?, &fs.read_str(dir, key)?)
+            Ok(Some(found.ok_or("{cert}, {key}: no certificate in PEM with its key")?))
+        }
+        _ => Err("--cert and --key need each other")
+    }
+}
+main := (sys: System) -> Result {
+    asked: options.Options = cli.args(&sys)
+    whole := site.Site.new(sys.fs.dir(asked.dir)?, &asked)
+    secret := identity(&asked, &sys.fs)?
+    door := sys.net.listen(asked.port, asked.bind)?
+    door.set_timeout(Some(200 * time.millisecond))?
+    caught := sys.signals.catch(&[process.Interrupt, process.Terminate])?
+    logger := log.new(&sys.stderr, &sys.clock, format = { asked.json => log.Json, log.Text })
+    host := { asked.bind.has(":") => "[{asked.bind}]", asked.bind }
+    sys.stdout.print("{asked.dir} on http{ secret is Some(_) => "s", "" }://{host}:{door.port()?}/")
+    if asked.login is Some(_)
+            and secret is None
+            and asked.bind != "127.0.0.1"
+            and asked.bind != "::1" {
+        logger.warn("the login goes over the network without TLS")
+    }
+    closing := sys.tasks.shared(False)
+    server := http.Server(
+        &sys.tasks
+        &sys.clock
+        count = asked.connections.value
+        served = Some((one: &http.Served) {
+            target := one.target.slice(0, numbers.min(one.target.len(), 500))
+            logger.info(
+                "served"
+                (
+                    from = one.peer.map((it) { it.host.copy() }).or("-")
+                    method = one.method.copy()
+                    target = target
+                    status = one.status
+                    bytes = one.size
+                    micros = one.time / time.microsecond
+                    whole = one.is_whole
+                )
+            )
+        })
+    )
+    answer := (request: &http.ServerRequest) -> http.Response { whole.answer(request) }
+    both := [Serves, Ends]
+    mut parts := sys.tasks.over(&both, 2, (part) -> Result((), io.Error) {
+        part is {
+            Serves => secret is {
+                None => server.run(Door(&door, &closing), answer)
+                Some(it) => server.run_tls(
+                    Door(&door, &closing)
+                    &tls.Server(&it, &sys.random, &sys.clock, protocols = ["h2", "http/1.1"])
+                    answer
+                )
+            }
+            Ends => {
+                _ = caught.wait()?
+                closing.change((it) { it = True })
+                _ = caught.wait(timeout = Some(grace))
+                Ok(())
+            }
+        }
+    })
+    // Whichever ends first ends the other one.
+    parts.next!().expect("two parts")?
+    Ok(())
+}

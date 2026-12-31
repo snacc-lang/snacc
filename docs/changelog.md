@@ -6,13 +6,16 @@ The first version.
 - `==`, `hash`, `<` and `str` of a type that others see need `pub`: [modules](spec/modules.md).
 - `pub(..)` refuses a name that is no module.
 - A type without a value, and an arm of `T is` that is never taken, are refused.
+- `Ok(x) := r else => r` gives back `r` as it was. It gave memory that was freed when `r` holds a list.
 
+- `--guard` for `run`, `build` and `test` finds memory that `raw` or C uses wrongly, and says where it was allocated and freed: [raw](spec/raw.md#--guard).
 - One executable of about 5 MB with the compiler, the library, the formatter, the test runner, the package commands and the language server in it. It compiles itself from its own sources.
 - Runs on and writes programs for `x86_64-linux` and `aarch64-linux`. CI runs the suite on real machines for `x86_64-windows`, `aarch64-macos` and, with Rosetta, `x86_64-macos`.
 - Short functions that call themselves are written out in themselves once, and answers that need no frame leave before there is one: recursion takes about two thirds of the time.
 - `sort!` of integers goes by their bytes, about ten times as fast on random ones, and memory that one size of piece gave back serves another.
 - A copy of more than 16 words onto a place that overlaps it lost a word, on ARM and with `--level v3`.
 - `snacc nutshell` runs one expression after the other, on `std.terminal.line`, an editor for prompts.
+- Sums stand in types, `Array(int, w * h)`, and constants of a file that are worked out, `size := 4 * 1024`: [generics](spec/generics.md#sums).
 - Small fields share words: three `u8` take 4 bytes, and a variant without parts one.
 - The language is in [spec](spec/README.md), and the [tour](tour.md) is the short way in.
 - `std.compress` for gzip, zlib, deflate and Zstandard, with dictionaries and `compress.Packer` for many small texts, and `std.hash` with CRC-32, Adler-32, XXH64 and XXH3: [encoding](spec/encoding.md).
@@ -25,8 +28,12 @@ The first version.
 - `use std.(fs, maps.Map)` takes several modules, `old := use other.reader` gives one another name, and a type can be used alone: [modules](spec/modules.md).
 - `sys.signals` waits for signals: [process](spec/process.md).
 - A program that is started, but for `run` without `stdin`, leads a process group that ends with it. `poll!` ends one that ran out of time, and `foreground` keeps one at the terminal.
+- `fs.Stat` has `allocated`, `links` and `id`, and `lstat` looks at a link itself. `ansi.sanitize(text, one_line = True)` is for names of files, and `layout.pad` for columns with letters that take two cells.
+- `json.print` of many small values takes about a seventh of the time.
+- A part of a tuple takes the value behind a reference, as a name and an item of a list do: `xs.map((x) { (x, 1) })`.
 - `Dir.symlink(to, link)` takes the target first. A `/` at the end of a path names a directory, and `io.TooManyOpen` is a kind of its own.
 - `@Inline(Always)` and `@Inline(Never)` in front of a function: [functions](spec/functions.md#written-out-or-called).
+- `@PerLevel` in front of a function compiles it for each level of the CPU, and the best one runs: [lanes](spec/lanes.md#for-each-level). `swizzle` of lanes, a search of `std.regex` for many words, BLAKE3 and ChaCha20 use it, so they need no `--level v3` to be fast.
 - `std.secret.Secret(T)` holds a password, a token or a number that no text shows, no condition takes and nobody finds in memory later. `reveal()` is the only way out, of keys as well: [secret](spec/secret.md).
 - `std.crypto`: SHA-2, SHA-3, SHAKE, BLAKE2b, BLAKE3, HMAC, HKDF, Argon2id, ChaCha20-Poly1305, XChaCha20-Poly1305, AES-GCM, AES-GCM-SIV, X25519, Ed25519, ECDH and ECDSA on P-256, P-384, P-521 and secp256k1, BIP 340, ristretto255, ML-KEM, X-Wing, ML-DSA and SLH-DSA: [hashes](spec/hashes.md) and [crypto](spec/crypto.md). `std.crypto.tls` is TLS 1.3 for clients and servers: [tls](spec/tls.md). Nobody outside has audited any of it.
 - `std.date.zones` reads the time zones of the system: local time of a moment and back, with what is skipped or shown twice said, the zone of the system, and times with their distance from UTC: [time](spec/time.md#stddatezones).
@@ -41,6 +48,9 @@ The first version.
 - `std.markdown` reads CommonMark 0.31.2 with the tables and strikethrough of GitHub: [markdown](spec/markdown.md).
 - `std.regex` has regular expressions with the syntax of RE2 and of the Rust crate `regex`, in linear time, and works out those of the source while building: [regex](spec/regex.md). `std.unicode` has the categories, scripts and case folding.
 - `std.http` has a client with a pool, redirects and one timeout for a head, and a server with limits for all that a stranger can send: [http](spec/http.md).
+- `http.Server` tells `served` of each answer, for a log, and ends well once its door gives nobody any more. A request has `peer()`, and `http.print_date` and `http.parse_date` are for the dates of headers: [http](spec/http.md).
+- What moves out of a match on a name is told to match in a block, `{ name } is`, and a type of a module in the place of a variant with its name to leave out the module. `suspect.once` passes over a loop such as `tasks.over`, where leaving stops the others.
+- A body with a length sends so many bytes of its reader, so a file that grows meanwhile no longer breaks the connection.
 - `std.http` speaks HTTP/2 with whoever agrees on it, and has routes, forms, multipart, cookies and WebSocket: [web](spec/web.md).
 - `std.crypto.noise` has the patterns NK, XX and IK of the Noise protocol: [noise](spec/noise.md).
 - `std.bench` measures functions and compares with an earlier run: [bench](spec/bench.md).
@@ -62,7 +72,7 @@ The first version.
 - The license is the Boost Software License 1.0, which asks nothing of compiled programs. Some modules of `std` come from others and keep their terms: [THIRD-PARTY](../THIRD-PARTY).
 
 - `snacc check --fix` writes only what the line already means: never a `return`, a `panic`, a lossy conversion or a discarded result. An unused value that does nothing is removed whole.
-- `std.cli` has `cli.Positive` and `cli.Duration`, and `snacc test --timeout` takes a time such as `500ms`: [std](spec/std.md#stdcli).
+- `std.cli` has `cli.Positive` and `cli.Duration`, and `snacc test --timeout` takes a time such as `500ms`: [cli](spec/cli.md).
 - `snacc check` asks a `main.sn` for its `main`, and a project without `acorn.sn` has no packages rather than a missing file.
 
 Known gaps:
@@ -71,3 +81,9 @@ Known gaps:
 - `sys.stdin.is_piped()` says whether somebody gives a program something there, and `Captures.expand("$2 $1")` of `std.regex` what a replacement gives for one match: [system](spec/system.md), [regex](spec/regex.md).
 - A search of `std.regex` for a word in any case, for one of up to four words, or for a sign with a digit behind it, is about ten times as fast on x86-64 without `--level`.
 - `\b{start-half}` and `\b{end-half}` do not match beside a byte that is part of no character, as in Rust, `[a&&b]` is allowed with `linewise`, and `@cli.Short('0')` works.
+- `std.bytes` searches a `List(u8)` in place, `std.encoding.utf16` reads and writes UTF-16, and `push_rune!` adds a character to bytes: [std](spec/std.md#stdbytes), [encoding](spec/encoding.md#stdencodingutf16).
+- `Dir.read_into` and `File.read_into` fill a list that is there. `fs.Entry` has a `kind` in the place of `is_link`, `fs.Stat` has `accessed` and `created`, and an `fs.Reader` can `canonicalize`: [files](spec/system.md#stdfs).
+- `json.print` writes no spaces without an indent, and `@json.Omitted` leaves out what is `None`: [json](spec/json.md).
+- `@cli.LastOf(word)` lets the last option count, and `@cli.Dashed` takes a value that begins with `-`: [cli](spec/cli.md).
+- `sys.tasks.pool` shares work that leads to more work: [concurrency](spec/concurrency.md#taskspool).
+- `Searcher.find_all!`, `List.generate`, `ansi.Style` with `Colors.begin` for bytes, and `caseless` and `braces` for [globs](spec/globs.md).

@@ -1,0 +1,98 @@
+pub(std)
+
+use std.io
+use std.lists
+use std.tasks.monitor
+
+// Work that leads to more work, shared by several tasks. It ends when none is left and nobody can
+// add any.
+pub Pool(T) := priv (held: monitor.Shared(Pile(T))) {
+    pub drop! := (&mut self) { }
+    // The hand of one task: it takes from the pool, and adds to it.
+    pub worker := (&self) -> Worker(T) { Worker(&self.held, [], False) }
+}
+// `busy` tasks work on something, which can lead to more.
+Pile(T) := (left: List(T), busy: int) {
+    // The first of `new` is the next one that is taken.
+    extend! := (&mut self, new: List(T)) {
+        mut more := new
+        while more.pop!() is Some(one) { self.left.push!(one) }
+    }
+    // Whoever takes nothing is no longer busy.
+    pop! := (&mut self) -> Option(T) {
+        out := self.left.pop!()
+        if out is None { self.busy -= 1 }
+        out
+    }
+}
+// What a task has of a pool.
+pub Worker(T) := priv (from: &monitor.Shared(Pile(T)), own: List(T), works: bool) {
+    // What it did not take stays for the others, and they no longer wait for it.
+    pub drop! := (&mut self) {
+        own := replace(&mut self.own, [])
+        done := { self.works => 1, 0 }
+        self.from.change_with(own, (pile, more) { pile.extend!(more), pile.busy -= done })
+    }
+    // Adds work, which this or another task takes when this one asks for its next.
+    pub push! := (&mut self, item: T) { self.own.push!(item) }
+    // The next one, which says that the one before is done. Waits while there is none and others
+    // can still add some, and gives `None` when all is done. The error is `io.Stopped`.
+    pub next! := (&mut self) -> Result(Option(T), io.Error) {
+        mut own := replace(&mut self.own, [])
+        own.reverse!()
+        if own.pop!() is Some(first) {
+            // It goes on with the first, and the others get the rest.
+            own.reverse!()
+            more := { self.works => 0, 1 }
+            if own.len() + more > 0 {
+                self.from.change_with(own, (pile, new) { pile.busy += more, pile.extend!(new) })
+            }
+            self.works = True
+            return Ok(Some(first))
+        }
+        if self.works {
+            now := self.from.change((pile) { pile.pop!() })
+            if now is Some(_) { return Ok(now) }
+            self.works = False
+        }
+        taken := self.from.when(
+            (pile) { pile.left.len() > 0 or pile.busy == 0 }
+            (pile) { pile.busy += 1, pile.pop!() }
+        ).map_err(
+            (why) { io.Error("pool", why.kind) }
+        )?
+        self.works = taken is Some(_)
+        Ok(taken)
+    }
+}
+// With this to begin with, of which the first is taken first.
+pub new(T) := (items: List(T)) -> Pool(T) {
+    mut pile := Pile([], 0)
+    pile.extend!(items)
+    Pool(monitor.new(pile))
+}
+
+test "one task takes all, and what it adds" {
+    all := new([3, 1])
+    mut hand := all.worker()
+    mut seen: List(int) = []
+    while hand.next!()? is Some(n) {
+        seen.push!(n)
+        for more in 0..n { hand.push!(more) }
+    }
+    // Each goes down first.
+    seen == [3, 0, 1, 0, 2, 0, 1, 0, 1, 0]
+    hand.next!() == Ok(None)
+}
+test "what a task did not take is there for the next" {
+    all := new(["a"])
+    leave := () {
+        mut one := all.worker()
+        _ = one.next!()
+        one.push!("b")
+        one.push!("c")
+    }
+    leave()
+    mut other := all.worker()
+    other.next!()? == Some("b") and other.next!()? == Some("c") and other.next!()? == None
+}

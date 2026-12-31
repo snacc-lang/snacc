@@ -54,6 +54,7 @@ test "many searches with one memory" {
     mut search := pair.searcher()
     search.is_match!("a=1")
     search.find!("b=2") == Some(regex.Match(0, 3))
+    search.find_all!("a=1 b=2") == [regex.Match(0, 3), regex.Match(4, 7)]
     search.captures!("c=3") is Some(found) and found.get(1) == Some("c")
 }
 

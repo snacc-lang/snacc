@@ -11,11 +11,16 @@ test "files" {
     dir := testing.dir([("a.txt", "one\n"), ("src/main.sn", "")])
     fs.read_str(&dir, "a.txt")? == "one\n"
     dir.read("a.txt")?.len() == 4
+    mut both := "zero\n".bytes()
+    dir.read_into("a.txt", &mut both)?
+    both == "zero\none\n".bytes()
+    dir.canonicalize("src/../a.txt")? == "a.txt"
     dir.has("a.txt") and not dir.has("b.txt")
     dir.write("b.txt", &"two".bytes())?
     fs.write_str(&dir, "b.txt", "three")?
     dir.write_atomic("b.txt", &"four".bytes())?
     dir.stat("b.txt")?.size == 4
+    dir.stat("b.txt")?.id != dir.stat("a.txt")?.id
     dir.rename("b.txt", "c.txt")?
     dir.remove("c.txt")?
     not dir.has("c.txt")
@@ -52,6 +57,8 @@ main := (sys: System) -> Result((), io.Error) {
     file.sync()?
     file.set_mode(fs.mode(6, 0, 0))?
     back := dir.open("log.txt")?
+    mut page: List(u8) = []
+    sys.stdout.print("{back.read_into(&mut page, 3)?} {back.read_into(&mut page, 100)?} {page.len()}")
     back.seek(4)?
     sys.stdout.print("{file.path()}: {back.len()?} bytes, then {str.from(&back.read(100)?).trim()}")
     file.set_executable()?
@@ -63,7 +70,8 @@ main := (sys: System) -> Result((), io.Error) {
     dir.copy("log.txt", "copy.txt")?
     sys.stdout.print("{dir.stat("copy.txt")?.mode == dir.stat("log.txt")?.mode}")
     dir.symlink("copy.txt", "link")?
-    sys.stdout.print("{dir.read_link("link")?}")
+    sys.stdout.print("{dir.read_link("link")?} {dir.stat("link")?.is_file} {dir.lstat("link")?.is_file}")
+    sys.stdout.print("{dir.list(".")?.map((one) { (one.name.copy(), one.kind.copy()) })}")
     dir.make_dir("old")?
     fs.write_str(dir, "old/a.txt", "")?
     dir.remove_all("old")?
@@ -72,10 +80,12 @@ main := (sys: System) -> Result((), io.Error) {
 }
 ```
 ```output
+3 5 8
 log.txt: 8 bytes, then two
 lo cut.txt
 True
-copy.txt
+copy.txt True False
+[("copy.txt", File), ("link", Link), ("log.txt", File)]
 ["copy.txt", "link", "log.txt"]
 ```
 

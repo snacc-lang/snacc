@@ -39,6 +39,18 @@ main := (sys: System) -> Result((), io.Error) {
         else { while words.pop().expect("in time") is Some(_) { taken += 1 } }
         taken
     }) { if taken > 0 { sys.stdout.print("{taken}") } }
+    // Work that leads to more: 5 is 2 and 3, and so on down to 1.
+    pool := sys.tasks.pool([5])
+    mut ones := 0
+    for found in sys.tasks.over(&[1, 2], 2, (_) -> int {
+        mut hand := pool.worker()
+        mut found := 0
+        while hand.next!().expect("in time") is Some(n) {
+            if n == 1 { found += 1 } else { hand.push!(n / 2), hand.push!(n - n / 2) }
+        }
+        found
+    }) { ones += found }
+    sys.stdout.print("{ones}")
     Ok(())
 }
 ```
@@ -48,4 +60,5 @@ True, stopped: False
 6 Some("b")
 0
 4
+5
 ```

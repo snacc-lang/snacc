@@ -16,6 +16,17 @@ test "roles" {
     on.paint("a", ansi.Wrong) == on.red("a")
     on.paint("a", ansi.Plain) == "a"
 }
+test "bytes" {
+    mut out: List(u8) = []
+    for on in [True, False] {
+        colors := ansi.Colors(on)
+        colors.begin(&mut out, &ansi.Style(Some(ansi.Green), bold = True))
+        out.push!('a')
+        colors.reset(&mut out)
+    }
+    out == "\x1B[0m\x1B[1m\x1B[32ma\x1B[0ma".bytes()
+    ansi.Red.code() == "31"
+}
 test "links" {
     ansi.link("here", "https://a.example") == "\x1B]8;;https://a.example\x1B\\here\x1B]8;;\x1B\\"
     env := testing.env([("TERM_PROGRAM", "vscode")])
@@ -42,6 +53,7 @@ test "a line that is drawn over" {
 }
 test "text from somewhere else" {
     ansi.sanitize("a\x1B[31mb") == "a\xE2\x90\x9B[31mb"
+    ansi.sanitize("a\nb", one_line = True) == "a␊b"
     ansi.strip("a\x1B[31mb") == "ab"
 }
 ```

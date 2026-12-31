@@ -53,6 +53,11 @@ test "bytes" {
     'F'.digit(16) == Some(15)
     '+'.is_in("+-")
 }
+test "a character for bytes" {
+    mut out := ['h']
+    out.push_rune!(0xE9) and not out.push_rune!(0xD800)
+    str.from(&out) == "h\xC3\xA9"
+}
 test "typing mistakes" {
     "lenght".distance("length") == 1
     "lenght".nearest(&["width", "length"]) == Some("length")

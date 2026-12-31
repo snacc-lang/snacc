@@ -38,6 +38,16 @@ test "commands" {
     read(["show", "--last", "3"]) == Ok(Tool(0, Show(False, Some(3))))
     read(["show", "--all", "--last", "3"]) is Err(cli.Wrong(_))
 }
+Look := (
+    @cli.LastOf("color") color: bool
+    @cli.LastOf("color") plain: bool
+    @cli.LastOf("width") width: int = 80
+    @cli.Dashed @cli.Short('e') words: List(str)
+)
+test "the last one counts" {
+    read: Result(Look, cli.Stop) = cli.parse(["--color", "--width", "9", "--plain", "--width", "7", "-e", "-x"])
+    read == Ok(Look(False, True, 7, ["-x"]))
+}
 test "numbers and times above 0" {
     read: Result(Limited, cli.Stop) = cli.parse(["--jobs", "4", "--timeout", "1m30s"])
     read == Ok(Limited(cli.Positive(4), cli.Duration(90 * time.second)))

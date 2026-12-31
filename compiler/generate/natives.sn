@@ -1,11 +1,13 @@
 pub(generate)
 
 use builtin
+use check
 use generate
 use generate.abreast
 use generate.calls
 use generate.features
 use generate.frame
+use generate.guarding
 use generate.integral
 use generate.laying
 use generate.mixing
@@ -26,9 +28,17 @@ use types
 pub native := (g: &mut generate.Generator, which: builtin.Builtin, items: tree.Span, type: int) {
     nodes := item_values(g, items)
     which is {
-        builtin.Address | builtin.Point => values.emit_value(g, nodes[0])
+        builtin.Address => values.emit_value(g, nodes[0])
+        builtin.Point => {
+            values.emit_value(g, nodes[0])
+            if guarding.asks(g, nodes[0]) and g.see(type) is types.Reference(_, of) {
+                size := g.stride!(g.c.types.plain(of))
+                guarding.before(g, nodes[0], guarding.Lends, size)
+            }
+        }
         builtin.Byte => {
             values.emit_value(g, nodes[0])
+            guarding.before(g, nodes[0], guarding.Reads, 1)
             g.emit!(step.Narrow, g.width!(types.u8_type))
             g.emit!(step.ReadWord, 0)
         }
@@ -61,7 +71,12 @@ pub native := (g: &mut generate.Generator, which: builtin.Builtin, items: tree.S
             at := frame.steady(g, frame.follow(g, frame.find_spot(g, nodes[0]), False))
             laying.tag(g, frame.steady(g, frame.opened(g, at)))
         }
-        builtin.Read => { values.emit_value(g, nodes[0]), frame.load(g, generate.Far(0), type) }
+        builtin.Read => {
+            values.emit_value(g, pointed(g, nodes[0]))
+            size := g.stride!(type)
+            guarding.before(g, nodes[0], guarding.Reads, size)
+            frame.load(g, generate.Far(0), type)
+        }
         builtin.NextReturn => { values.emit_value(g, nodes[0]), g.emit!(step.NextReturn, 0) }
         builtin.Heap => g.emit!(step.Thread, machine.free)
         // It only tells the compiler something: `generate.isolation`.
@@ -88,8 +103,10 @@ pub native := (g: &mut generate.Generator, which: builtin.Builtin, items: tree.S
         builtin.HasAes => g.emit!(step.HasAes, 0)
         builtin.Sites => g.emit!(step.CodeAddress, sites.table_label(g))
         builtin.Word => {
-            (from, more) := apart(g, nodes[0])
+            asks := guarding.asks(g, nodes[0])
+            (from, more) := { asks => (nodes[0], 0), apart(g, nodes[0]) }
             values.emit_value(g, from)
+            guarding.before(g, from, guarding.Reads, step.word)
             g.emit!(step.GetAt, more)
         }
         builtin.Put => put(g, nodes[0], nodes[1])
@@ -114,10 +131,10 @@ pub native := (g: &mut generate.Generator, which: builtin.Builtin, items: tree.S
         builtin.High => binary(g, step.High, &nodes)
         builtin.Shl => shift(g, step.ShiftLeft, &nodes)
         builtin.Shr => shift(g, step.ShiftRight, &nodes)
-        builtin.Copy => pushed(g, step.CopyBytes, 0, &nodes)
+        builtin.Copy => { guarded(g, &nodes), pushed_on(g, step.CopyBytes, 0, nodes.len()) }
         builtin.System => pushed(g, step.Kernel, step.system, &nodes)
-        builtin.FetchAdd => pushed(g, step.Kernel, step.fetch_add, &nodes)
-        builtin.CompareSwap => pushed(g, step.Kernel, step.compare_swap, &nodes)
+        builtin.FetchAdd => atomic(g, step.fetch_add, &nodes)
+        builtin.CompareSwap => atomic(g, step.compare_swap, &nodes)
         builtin.StartThread => {
             features.start(g, features.Threads)
             pushed(g, step.Kernel, step.start_thread, &nodes)
@@ -153,6 +170,13 @@ pub native := (g: &mut generate.Generator, which: builtin.Builtin, items: tree.S
         }
     }
 }
+// The address that is read by way of `raw.point`, which then borrows nothing.
+pointed := (g: &generate.Generator, e: int) -> int {
+    g.kind(e) is tree.Call(of, items)
+        and g.c.fact(of) is check.IsNative(builtin.Point)
+        and g.kind(g.link(items.from)) is tree.Item(_, address) => address
+    e
+}
 // The names of what is imported are written out.
 literal := (g: &generate.Generator, e: int) -> str {
     g.kind(e) is tree.Str(parts)
@@ -177,8 +201,36 @@ shift := (g: &mut generate.Generator, operator: step.Step, nodes: &List(int)) {
 // Takes what it is given from the stack.
 pushed := (g: &mut generate.Generator, operator: step.Step, which: int, nodes: &List(int)) {
     for node in nodes { values.emit_value(g, node), g.push!() }
+    pushed_on(g, operator, which, nodes.len())
+}
+pushed_on := (g: &mut generate.Generator, operator: step.Step, which: int, count: int) {
     g.emit!(operator, which)
-    g.depth -= nodes.len()
+    g.depth -= count
+}
+// The first of them is an address.
+atomic := (g: &mut generate.Generator, which: int, nodes: &List(int)) {
+    for node in nodes {
+        values.emit_value(g, node)
+        if node == nodes[0] { guarding.before(g, node, guarding.Writes, step.word) }
+        g.push!()
+    }
+    pushed_on(g, step.Kernel, which, nodes.len())
+}
+// Pushes where a copy comes from, where it goes, and how many bytes it has.
+guarded := (g: &mut generate.Generator, nodes: &List(int)) {
+    if not guarding.asks(g, nodes[0]) {
+        for node in nodes { values.emit_value(g, node), g.push!() }
+        return
+    }
+    mut slots: List(int) = []
+    for node in nodes {
+        values.emit_value(g, node)
+        slots.push!(frame.room(g, 1))
+        g.emit!(step.Set, slots[slots.len() - 1])
+    }
+    guarding.before_all(g, guarding.Reads, slots[0], slots[2])
+    guarding.before_all(g, guarding.Writes, slots[1], slots[2])
+    for slot in &slots { g.emit!(step.Get, slot), g.push!() }
 }
 // The type of the items of a list that is borrowed.
 item_of := (g: &mut generate.Generator, list: int) -> int {
@@ -188,6 +240,7 @@ item_of := (g: &mut generate.Generator, list: int) -> int {
     }
 }
 put := (g: &mut generate.Generator, address: int, value: int) {
+    if guarding.asks(g, address) { write(g, address, value), return }
     (to, more) := apart(g, address)
     if operators.is_late(g, to) and not operators.is_direct(g, value) {
         values.emit_value(g, value)
@@ -201,6 +254,8 @@ put := (g: &mut generate.Generator, address: int, value: int) {
 write := (g: &mut generate.Generator, address: int, value: int) {
     item := g.real!(g.c.wanted_at(value))
     values.emit_value(g, address)
+    size := g.stride!(item)
+    guarding.before(g, address, guarding.Writes, size)
     if operators.is_direct(g, value) {
         operators.direct(g, value)
         frame.narrow(g, g.width!(item))

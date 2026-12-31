@@ -263,29 +263,28 @@ pub read_link := (at: &Option(os.Handle), path: &str) -> Result(str, io.Kind) {
 }
 // False as well if it is not there or cannot be looked at.
 pub is_link := (dir: &Option(os.Handle), name: &str) -> bool { read_link(dir, name) is Ok(_) }
-// `modified` is in nanoseconds since 1970, `mode` is the nine permission bits.
-pub Stat := (size: int, modified: int, mode: int, is_dir: bool, is_file: bool)
-filled := (got: int, all: &List(int)) -> Result(Stat, io.Kind) {
+filled := (got: int, all: &List(int)) -> Result(listing.Stat, io.Kind) {
     calls.check_unit(got)?
     mode := bits.shr(all[0], 32)
     form := bits.and(mode, 0xF000)
-    Ok(Stat(
-        all[12]
-        all[6] * time.second + all[7]
-        bits.and(mode, 511)
-        form == 0x4000
-        form == 0x8000
+    time_at := (at: int) -> int { all[at] * time.second + all[at + 1] }
+    Ok(listing.Stat(
+        size = all[12]
+        modified = time_at(6)
+        accessed = time_at(4)
+        created = Some(time_at(10))
+        mode = bits.and(mode, 511)
+        is_dir = form == 0x4000
+        is_file = form == 0x8000
+        // The system counts in pieces of 512, whatever the disk does.
+        allocated = all[13] * 512
+        links = bits.shr(all[0], 48)
+        id = (disk = bits.and(all[0], 0xFFFF_FFFF), file = all[1])
     ))
 }
-status := (place: &Place, how: int) -> Result(Stat, io.Kind) {
+status := (place: &Place, how: int) -> Result(listing.Stat, io.Kind) {
     room := List.repeat(0, 18)
     filled(asked(place, how, &room), &room)
-}
-// What tells the file at `path` from every other one while it exists. A link is one itself.
-pub identity := (path: &str) -> Option((int, int)) {
-    room := List.repeat(0, 18)
-    asked(&walked(&None, path, False).ok()?, at_itself, &room) < 0 => None
-    Some((bits.and(room[0], 0xFFFF_FFFF), room[1]))
 }
 asked := (place: &Place, how: int, room: &List(int)) -> int {
     calls.done(calls.ask(
@@ -300,7 +299,7 @@ asked := (place: &Place, how: int, room: &List(int)) -> int {
     ))
 }
 // Of an open file.
-pub stat := (file: &os.Handle) -> Result(Stat, io.Kind) {
+pub stat := (file: &os.Handle) -> Result(listing.Stat, io.Kind) {
     room := List.repeat(0, 18)
     filled(
         calls.done(calls.ask(
@@ -314,20 +313,30 @@ pub stat := (file: &os.Handle) -> Result(Stat, io.Kind) {
         &room
     )
 }
-// The same without opening it, which not everything allows.
-pub look := (at: &Option(os.Handle), path: &str) -> Result(Stat, io.Kind) {
-    place := walked(at, path, True)?
-    out := status(&place, { at is None => 0, at_itself })?
+// The same without opening it, which not everything allows. Without `follows` a link as the last
+// name is looked at itself.
+pub look := (
+    at: &Option(os.Handle)
+    path: &str
+    follows: bool = True
+) -> Result(listing.Stat, io.Kind) {
+    // `.` and `..` are no links, and `walked` takes neither as a name to leave as it is.
+    place := walked(at, path, follows or paths.name(path) is "." | "..")?
+    out := status(&place, { at is None and follows => 0, at_itself })?
     path.ends_with("/") and not out.is_dir => Err(io.NotDir)
     Ok(out)
 }
-// Regular files only.
-pub read_file := (at: &Option(os.Handle), path: &str) -> Result(List(u8), io.Kind) {
+// Regular files only. The bytes go to the end of `out`.
+pub read_into := (
+    at: &Option(os.Handle)
+    path: &str
+    out: &mut List(u8)
+) -> Result((), io.Kind) {
     file := open(at, path, reading + nonblock)?
     form := stat(&file)?
     form.is_dir => Err(io.IsDir)
     not form.is_file => Err(io.NotFile)
-    os.read_all(file.number, form.size)
+    os.read_all(out, file.number, form.size)
 }
 // Unsorted.
 pub read_dir := (dir: &Option(os.Handle)) -> Result(List(listing.Listed), io.Kind) {
@@ -355,14 +364,15 @@ pub read_dir := (dir: &Option(os.Handle)) -> Result(List(listing.Listed), io.Kin
         if one == 0 { break }
         name := pointers.str_at(one + 21)
         if name != "." and name != ".." {
-            // DT_UNKNOWN, DT_DIR and DT_LNK.
-            form := raw.byte(one + 20) is {
-                0 => listing.Unknown
-                4 => listing.Dir
-                10 => listing.Link
-                _ => listing.File
+            // DT_UNKNOWN, DT_DIR, DT_REG and DT_LNK.
+            kind: Option(listing.Kind) = raw.byte(one + 20) is {
+                0 => None
+                4 => Some(listing.Dir)
+                8 => Some(listing.File)
+                10 => Some(listing.Link)
+                _ => Some(listing.Other)
             }
-            out.push!(listing.Listed(name, form))
+            out.push!(listing.Listed(name, kind))
         }
         calls.forget()
     }

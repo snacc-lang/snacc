@@ -31,6 +31,7 @@ Work that waits for the world, many at once. It comes from `System`, since what 
 | `from(source, count, (item) { .. })` | the same for anything with `next!`, like a `net.Listener`. The function gets the item itself, which holds no references |
 | `shared(value)` | a `Shared(T)`, for what several tasks change |
 | `queue(most)` | a `Queue(T)`, for what some tasks make and others take |
+| `pool(items)` | a `Pool(T)`, for work that leads to more work |
 | `stopped()` | `bool`, whether the loop around this task was left. For long work that never waits |
 
 ```parts
@@ -105,6 +106,39 @@ check := (_job: &str) -> Result((), io.Error) { Ok(()) }
 - An item holds no references.
 - Whoever waits for several queues has one instead, whose items say what they are.
 - Nobody notices when nobody closes it: whoever makes the last item does.
+
+## tasks.Pool
+Work that leads to more work, as the directories of a tree do. It is done when none is left and no task is busy with one that could add some, which nobody has to say.
+
+Each task asks for `pool.worker()`, a hand of its own:
+
+| Method | Gives |
+|---|---|
+| `push!(item)` | nothing. Adds work, which is handed out with the next `next!` |
+| `next!()` | `Result(Option(T), io.Error)`; the next one, and says that the one before is done. Waits while others are busy. `None` when all is done. The error is `io.Stopped` |
+
+```parts
+use std.io
+use std.tasks
+
+sizes := (all: &tasks.Tasks) -> int {
+    pool := all.pool([40])
+    mut sum := 0
+    for part in all.over(&[1, 2, 3, 4], 4, (_) { halve(&pool).or(0) }) { sum += part }
+    sum
+}
+halve := (pool: &tasks.Pool(int)) -> Result(int, io.Error) {
+    mut hand := pool.worker()
+    mut done := 0
+    while hand.next!()? is Some(size) {
+        if size > 3 { hand.push!(size / 2), hand.push!(size - size / 2) } else { done += size }
+    }
+    Ok(done)
+}
+```
+
+- A task goes on with the first that it added, and the others get the rest, the newest first. So a tree is walked down, and little waits at a time.
+- What a task did not take when its worker goes stays for the others.
 
 ## In a test
 `testing.tasks(seed)` gives a `Schedule`: its `tasks` run one at a time, in an order that the seed picks, and its `clock` only moves when all of them wait. The same seed gives the same order each time, and a loop over seeds tries many.

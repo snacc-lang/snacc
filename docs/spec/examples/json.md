@@ -10,12 +10,17 @@ test "read" {
     read == Ok(Server("a.org", 80, Some(60)))
 }
 test "write" {
-    json.print(&Server("a.org", 80, None)) == Ok("\{\"host\": \"a.org\", \"port\": 80, \"max-age\": null\}")
+    json.print(&Server("a.org", 80, None)) == Ok("\{\"host\":\"a.org\",\"port\":80,\"max-age\":null\}")
     json.print(&[1, 2], indent = 2) == Ok("[\n  1,\n  2\n]")
 }
 test "what is wrong, and where" {
     read: Result(Server, json.Error) = json.parse("\{\"host\": 7\}")
     read is Err(error) and error.str() == "1:10: host: expected a string, found a number"
+}
+Note := (id: int, @json.Omitted due: Option(int))
+test "a field that is left out" {
+    json.print(&[Note(1, None), Note(2, Some(9))])
+        == Ok("[\{\"id\":1\},\{\"id\":2,\"due\":9\}]")
 }
 @json.Ignored
 Name := (name: str)

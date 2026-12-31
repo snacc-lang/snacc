@@ -31,7 +31,7 @@ test "a level by its name" {
     level := log.Level.parse("warn").or(log.Info)
     all := log.new(&out, &clock, level = level, format = log.Json)
     all.write(level, "full")
-    out.str() == "\{\"time\": \"1970-01-01T00:00:00Z\", \"level\": \"warn\", \"message\": \"full\"\}\n"
+    out.str() == "\{\"time\":\"1970-01-01T00:00:00Z\",\"level\":\"warn\",\"message\":\"full\"\}\n"
     level.str() == "warn" and all.has(log.Error) and not all.has(log.Info)
 }
 ```

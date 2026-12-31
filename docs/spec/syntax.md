@@ -115,13 +115,14 @@ pattern     = one ("|" one)*
 one         = name | "_" | "-"? number | character | string | (name ".")* (Name ".")? Name patterns? | patterns
 patterns    = "(" ((name "=")? pattern),* ")"
 type        = attribute* variant ("|" attribute* variant)+ | types "->" type | single
-single      = "&" "mut"? single | "any" single | (name ".")* (Name | name) types? | types
+single      = "&" "mut"? single | "any" single | (name ".")* (Name | name) types? | types | sum
 types       = "(" (attribute* (type | name ":" type ("=" expr)?)),* ")"
 variant     = Name types?
 ```
 
 - After `if`, `for ... in` and `while`, a `{` always opens the body. A condition that needs a block goes in parentheses.
 - A `(` opens a function when a name with a `:` comes first, or a `self` that ends there or goes on with such a name. `()` and `(self)` open one when `->` or `{` follows.
+- A `sum` where a type stands is a [value of a type](generics.md#values). It begins with a number, a `-`, or a small name with an operator behind it, and has only numbers, names, parentheses and `+ - * / %` in it.
 - A tuple with one unnamed field is that field: `(a + b)` is `a + b`.
 
 ## Depth

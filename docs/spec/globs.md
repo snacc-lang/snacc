@@ -13,7 +13,7 @@ wanted := (path: &str, rules: &ignore.Rules) -> Result(bool, glob.Error) {
 ```
 
 ## std.paths.glob
-`glob.Glob.parse(pattern)` gives a `Result(glob.Glob, glob.Error)`, and `matches(path)` says whether the whole path fits.
+`glob.Glob.parse(pattern)` gives a `Result(glob.Glob, glob.Error)`, and `matches(path)` says whether the whole path fits. With `caseless = True` the letters of ASCII fit in either case.
 
 | In a pattern | Stands for |
 |---|---|
@@ -29,10 +29,13 @@ A pattern has at most 4096 bytes. On Windows `\` separates the parts of a path t
 ## std.paths.ignore
 `ignore.Rules.parse(text)` reads the text of a `.gitignore` as git does: `!`, comments, a `/` at the end for directories, a `/` at the start or in the middle for a place, `**`. Paths are seen from the directory of the file. There are no `{a,b}`, `?` is one byte, and of a range that goes backwards, like `[z-a]`, the first character counts.
 
+For patterns that are written like such rules but are none of git, `parse(text, braces = True)` has `{a,b}`, and `caseless = True` takes the letters of ASCII in either case.
+
 | Function | Gives |
 |---|---|
 | `find(path, is_dir)` | `Option(&ignore.Rule)`, the last rule that speaks of this entry itself. `negated` says that it brings it back |
 | `ignores(path, is_dir)` | `bool`: by itself, or by a directory on the way, below which nothing is brought back |
+| `len()` | `int`, how many lines are rules |
 | `skipped()` | the lines that are no pattern, each with its `line` and `error`. They ignore nothing |
 
 A walk over a tree does not go into what is ignored, so it asks `find` for each entry, the rules of the deepest directory first. A `Rule` has `line`, `text`, `negated`, `dirs`, `anchored`, and `matches(path, is_dir)`.

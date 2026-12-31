@@ -17,6 +17,8 @@ Programs use the `core` and `std` built into `snacc`. `--library DIR` takes them
 | `snacc doc NAME` | document a module, type or function. `--of PATH` for a package. `--html DIR` writes a website with links and a search, for the library or a package. `--guide FILE` adds that page of Markdown and all that it links to |
 | `snacc explain CODE` | explain an error, a panic or a check, with an example. The beginning of a code lists all of them |
 
+`--guard` on `run`, `build` and `test` checks each use of an address by [`raw`](spec/raw.md#--guard), and says where the memory was allocated and freed.
+
 `-w` or `--watch` on `run`, `check` and `test` runs the command again when a file of the package changes, and ends a program that still runs. For `run` it stands before the path, `snacc run --watch .`, since what follows the path is for the program. A change of a source always counts, and one of any other file once the command is done, since the program can have written it.
 
 ## Nutshell

@@ -56,11 +56,11 @@ main := () { _ = f() }
 ```
 
 ## `type.parameter.constant`
-A value parameter gets something that is not known while compiling.
+A value parameter gets something that only code gives. Types are checked before any code runs, so a number, a constant and `+ - * / %` of them can stand there, and no call.
 
 ```
 Mod(p: int) := (n: int)
-k := 2 + 3
+k := "five".len()
 main := () { m: Mod(k) = Mod(1), _ = m }
 ```
 
@@ -73,7 +73,7 @@ main := () { m: Mod(int) = Mod(1), _ = m }
 ```
 
 ## `type.parameter.range`
-A value parameter gets a number that may not fit.
+A value parameter gets a number that may not fit, or a sum gives one that its type does not have.
 
 ```
 Mod(p: u8) := (n: int)

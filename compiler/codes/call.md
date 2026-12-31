@@ -108,6 +108,15 @@ f := () { }
 main := () { f() }
 ```
 
+## `call.level.value`
+`@` takes `PerLevel` or `Once` as they are written, and nothing that is worked out later.
+
+```
+@{ 1 < 2 => PerLevel, Once }
+f := () { }
+main := () { f() }
+```
+
 ## `equal.function.shape`
 `==` or `hash` stands alone or away from its type, or is no function that `==` or `hash.of` can call.
 

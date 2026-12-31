@@ -2,6 +2,7 @@ pub(std.http)
 
 use std.crypto.tls
 use std.encoding.base64
+use std.http.dates
 use std.http.fields
 use std.http.headers
 use std.http.messages
@@ -114,12 +115,43 @@ pub ServerRequest := (
     pub body := (&self, most: int) -> Result(List(u8), io.Error) {
         wire.whole((count) { self.read(count) }, most)
     }
+    // The address of the client, or of what stands in front of it. None for a request of this
+    // program, and for a client that is gone.
+    pub peer := (&self) -> Option(net.Addr) {
+        self.from is {
+            One(conn) => conn.change((all) { all.stream.value().peer() })
+            Two(link, _, _) => link.stream.peer()
+            Own(_) => None
+        }
+    }
+}
+// One answer. `method` and `target` are as the client wrote them, and empty when that could not be
+// read. `size` is how much of the body was sent, `time` how many nanoseconds it took since the head
+// of the request was there, and `is_whole` whether all of it went out.
+pub Served := (
+    peer: Option(net.Addr)
+    method: str
+    target: str
+    status: int
+    size: int
+    time: int
+    is_whole: bool
+)
+// How many connections there are, and whether nobody comes in any more.
+Hall := (count: int, is_closed: bool)
+// Notes when a door gives nobody any more.
+Door(D: tasks.Source(Result(net.Stream, io.Error))) := (of: D, hall: &tasks.Shared(Hall)) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        out := self.of.next!()
+        if &out is None { self.hall.change((all) { all.is_closed = True }) }
+        out
+    }
 }
 
 // Answers requests. `count` connections at once, a head of at most `size` bytes with `headers`
 // headers. The waits are in nanoseconds: `idle` for the next request, `head` for all of a head once
 // it began, `body` for each 16 KB of a body. `streams` requests at once on one connection of
-// HTTP/2, of which `workers` are worked on.
+// HTTP/2, of which `workers` are worked on. `served` hears of each answer once it is sent.
 pub Server(C: time.Clock) := (
     tasks: &tasks.Tasks
     clock: &C
@@ -131,9 +163,11 @@ pub Server(C: time.Clock) := (
     body: int = 30 * time.second
     streams: int = 100
     workers: int = 16
+    served: Option((&Served) -> ()) = None
 ) {
     // Answers whoever comes through the door, such as a `net.Listener`. It ends with an error when
-    // the door has a timeout, the task is stopped, or nobody could be let in for some time.
+    // the door has a timeout, the task is stopped, or nobody could be let in for some time. Once
+    // the door gives nobody any more, the requests that are there are answered, and it ends well.
     pub run(D: tasks.Source(Result(net.Stream, io.Error))) := (
         &self
         door: D
@@ -163,23 +197,27 @@ pub Server(C: time.Clock) := (
         &self
         stream: S
         by: (&ServerRequest) -> messages.Response
-    ) { self.serve(wire.Stream.from(stream), "http", &monitor.new(0), by) }
+    ) { self.serve(wire.Stream.from(stream), "http", &monitor.new(Hall(1, False)), by) }
     open(D: tasks.Source(Result(net.Stream, io.Error))) := (
         &self
         door: D
-        by: (net.Stream, &tasks.Shared(int)) -> ()
+        by: (net.Stream, &tasks.Shared(Hall)) -> ()
     ) -> Result((), io.Error) {
-        busy := monitor.new(0)
+        busy := monitor.new(Hall(0, False))
         mut failed := 0
-        for done in self.tasks.from(door, self.count, (stream) -> Result((), io.Error) {
-            // The system has no room for another one, and may have it in a moment.
-            if stream is Err(why) and not is_over(&why.kind) { self.clock.sleep(time.second)? }
-            one := stream?
-            busy.change((all) { all += 1 })
-            by(one, &busy)
-            busy.change((all) { all -= 1 })
-            Ok(())
-        }) {
+        for done in self.tasks.from(
+            Door(door, &busy)
+            self.count
+            (stream) -> Result((), io.Error) {
+                // The system has no room for another one, and may have it in a moment.
+                if stream is Err(why) and not is_over(&why.kind) { self.clock.sleep(time.second)? }
+                one := stream?
+                busy.change((all) { all.count += 1 })
+                by(one, &busy)
+                busy.change((all) { all.count -= 1 })
+                Ok(())
+            }
+        ) {
             done is {
                 Ok(_) => failed = 0
                 Err(why) => {
@@ -190,23 +228,27 @@ pub Server(C: time.Clock) := (
         }
         Ok(())
     }
-    // `busy` counts the connections.
+    // Whether who is silent has to go.
+    is_full := (&self, busy: &tasks.Shared(Hall)) -> bool {
+        busy.change((all) { all.is_closed or all.count >= self.count })
+    }
     serve := (
         &self
         stream: wire.Stream
         scheme: &str
-        busy: &tasks.Shared(int)
+        busy: &tasks.Shared(Hall)
         by: (&ServerRequest) -> messages.Response
     ) {
         conn := monitor.new(wire.Conn.of(stream, pace = Some(self.body)))
-        while self.waits(&conn, busy) and self.once(&conn, scheme, by) { }
+        peer := self.peer(conn.change((all) { all.stream.copy() }).value())
+        while self.waits(&conn, busy) and self.once(&conn, scheme, &peer, by) { }
         conn.change((all) { all.close() })
     }
     // One connection of HTTP/2.
     share := (
         &self
         stream: wire.Stream
-        busy: &tasks.Shared(int)
+        busy: &tasks.Shared(Hall)
         by: (&ServerRequest) -> messages.Response
     ) {
         link := session.Session.of(
@@ -216,11 +258,12 @@ pub Server(C: time.Clock) := (
             Some(self.body)
         )
         waits := wire.Waits(self.head, self.body)
-        requests := session.Requests.new(&link, waits, self.idle, () { busy.get() >= self.count })
+        peer := self.peer(&link.stream)
+        requests := session.Requests.new(&link, waits, self.idle, () { self.is_full(busy) })
         for _ in self.tasks.from(requests, self.workers, (job) {
             (id, asked) := job
             // Many can be asked for and given up at once, which is no work then (CVE-2023-44487).
-            if not link.is_gone(id) { self.work(&link, id, &asked, by) }
+            if not link.is_gone(id) { self.work(&link, id, &asked, &peer, by) }
             link.release(id)
         }) { }
         link.end()
@@ -231,10 +274,15 @@ pub Server(C: time.Clock) := (
         link: &session.Session
         id: int
         asked: &one.Request
+        peer: &Option(net.Addr)
         by: (&ServerRequest) -> messages.Response
     ) -> () {
+        began := self.clock.steady()
         say := (response: messages.Response) {
-            _ = self.reply(link, id, response, asked.method == "HEAD")
+            status := response.status
+            mut sent := 0
+            done := self.reply(link, id, response, asked.method == "HEAD", &mut sent)
+            self.tell(peer, asked, status, sent, began, done == Ok(True))
         }
         url := address("https", asked)
         asked.headers.len() > self.headers => { say(short(431)), return }
@@ -257,10 +305,11 @@ pub Server(C: time.Clock) := (
         id: int
         response: messages.Response
         is_head: bool
-    ) -> Result((), io.Error) {
+        sent: &mut int
+    ) -> Result(bool, io.Error) {
         mut all := response.headers.copy()
         all.remove!("content-length")
-        if not all.has("date") { _ = all.push!("date", &messages.dated(self.clock.now())) }
+        if not all.has("date") { _ = all.push!("date", &dates.print(self.clock.now())) }
         is_bare := response.status is 204 | 304
         if not is_bare and response.body.len() is Some(len) {
             _ = all.push!("content-length", len.str())
@@ -273,18 +322,43 @@ pub Server(C: time.Clock) := (
             is_whole
             has_more = is_there and not is_whole
         )?
-        is_whole => Ok(())
-        link.pour(self.body, id, &response.body).map((_) { })
+        is_whole => Ok(True)
+        link.pour(self.body, id, &response.body, &mut sent)
+    }
+    // Only who wants to hear of answers pays for asking.
+    peer := (&self, stream: &wire.Stream) -> Option(net.Addr) {
+        { self.served is Some(_) => stream.peer(), None }
+    }
+    tell := (
+        &self
+        peer: &Option(net.Addr)
+        asked: &one.Request
+        status: int
+        size: int
+        began: int
+        is_whole: bool
+    ) {
+        Some(served) := &self.served else => return
+        time := self.clock.steady() - began
+        served(&Served(
+            peer.copy()
+            asked.method.copy()
+            asked.target.copy()
+            status
+            size
+            time
+            is_whole
+        ))
     }
     // Whether another request comes. Once all places are taken, who is silent gives up the own one.
-    waits := (&self, conn: &tasks.Shared(wire.Conn), busy: &tasks.Shared(int)) -> bool {
+    waits := (&self, conn: &tasks.Shared(wire.Conn), busy: &tasks.Shared(Hall)) -> bool {
         until := integers.saturating_add(self.clock.steady(), self.idle)
         while {
             left := until - self.clock.steady()
             if left <= 0 { return False }
             conn.change((all) { all.comes!(numbers.min(left, time.second)) }) is {
                 Ok(True) => return True
-                Ok(False) => if busy.get() >= self.count { return False }
+                Ok(False) => if self.is_full(busy) { return False }
                 Err(_) => return False
             }
         }
@@ -294,24 +368,32 @@ pub Server(C: time.Clock) := (
         &self
         conn: &tasks.Shared(wire.Conn)
         scheme: &str
+        peer: &Option(net.Addr)
         by: (&ServerRequest) -> messages.Response
     ) -> bool {
         waits := wire.Waits(self.head, self.body)
         limits := wire.Limits(self.size, self.headers)
         lines := conn.change((all) { all.head!(self.clock, &waits, &limits) }) is {
             Ok(lines) => lines
-            Err(messages.Malformed(why)) => return self.refuse(conn, why.status())
+            Err(messages.Malformed(why)) => {
+                return self.refuse(conn, peer, &unread, self.clock.steady(), why.status())
+            }
             Err(_) => return False
         }
+        began := self.clock.steady()
         (asked, body) := understood(&lines) is {
             Ok(both) => both
-            Err(why) => return self.refuse(conn, why.status())
+            Err(why) => return self.refuse(conn, peer, &unread, began, why.status())
         }
-        Some(url) := address(scheme, &asked) else => return self.refuse(conn, 400)
+        Some(url) := address(scheme, &asked) else => {
+            return self.refuse(conn, peer, &asked, began, 400)
+        }
         // This is no proxy.
-        asked.method == "CONNECT" => self.refuse(conn, 501)
+        asked.method == "CONNECT" => self.refuse(conn, peer, &asked, began, 501)
         waiting := asked.headers.get("expect")
-        waiting is Some(what) and what.lower() != "100-continue" => self.refuse(conn, 417)
+        waiting is Some(what) and what.lower() != "100-continue" => {
+            self.refuse(conn, peer, &asked, began, 417)
+        }
         is_waiting := waiting is Some(_) and asked.is_new and body.left() != Some(0)
         conn.change_with(body, (all, rest) {
             all.body = Some(rest)
@@ -331,38 +413,50 @@ pub Server(C: time.Clock) := (
             and asked.is_kept()
             and (asked.is_new or response.body.len() is Some(_))
             and response.headers.get("connection") is None
-        self.send(conn, response, asked.method == "HEAD", asked.is_new, is_kept) and is_kept
+        self.send(conn, peer, &asked, began, response, is_kept) and is_kept
     }
     send := (
         &self
         conn: &tasks.Shared(wire.Conn)
+        peer: &Option(net.Addr)
+        asked: &one.Request
+        began: int
         response: messages.Response
-        is_head: bool
-        is_new: bool
         is_kept: bool
     ) -> bool {
         mut all := response.headers.copy()
-        if not all.has("date") { _ = all.push!("date", &messages.dated(self.clock.now())) }
+        if not all.has("date") { _ = all.push!("date", &dates.print(self.clock.now())) }
         if not is_kept {
             _ = all.set!("connection", "close")
-        } else if not is_new {
+        } else if not asked.is_new {
             _ = all.set!("connection", "keep-alive")
         }
         what := {
             response.status is 204 | 304 => wire.Head
-            is_head => wire.Length
+            asked.method == "HEAD" => wire.Length
             wire.All
         }
         first := "HTTP/1.1 {response.status} {messages.reason(response.status)}"
-        conn.change_with(all, (it, heads) {
-            it.send!(&first, heads, &response.body, what, is_new)
-        }) == Ok(True)
+        (is_whole, size) := conn.change_with(all, (it, heads) {
+            (it.send!(&first, heads, &response.body, what, asked.is_new) == Ok(True), it.sent)
+        })
+        self.tell(peer, asked, response.status, size, began, is_whole)
+        is_whole
     }
-    refuse := (&self, conn: &tasks.Shared(wire.Conn), status: int) -> bool {
-        _ = self.send(conn, short(status), False, True, False)
+    refuse := (
+        &self
+        conn: &tasks.Shared(wire.Conn)
+        peer: &Option(net.Addr)
+        asked: &one.Request
+        began: int
+        status: int
+    ) -> bool {
+        _ = self.send(conn, peer, asked, began, short(status), False)
         False
     }
 }
+// Stands for a request that nobody could read.
+unread := one.Request("", "", True, headers.Headers.new())
 short := (status: int) -> messages.Response {
     messages.Response.plain("{messages.reason(status)}\n", status)
 }

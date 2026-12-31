@@ -1,0 +1,312 @@
+use files
+use options
+use pages
+use shelf
+use std.cli
+use std.compress
+use std.crypto.sha2
+use std.encoding.base64
+use std.fs
+use std.http
+use std.io
+use std.lists
+use std.maps
+use std.sort
+use std.strings
+use std.testing
+use std.urls
+use uploads
+
+// What is answered to a request.
+
+// A larger document is shown as text, since a page of it is many times as large.
+longest := 2 * 1024 * 1024
+
+pub Site(D: fs.Reader + fs.Writer + shelf.Shelf) := (
+    dir: D
+    // The SHA-256 of the header that lets somebody in, so that comparing it shows not even a
+    // length.
+    lock: Option(sha2.Digest(32))
+    // The most that an upload can have, when there are any.
+    upload: Option(int)
+    // Whether files that begin with a dot are there.
+    hidden: bool
+) {
+    pub new := (dir: D, asked: &options.Options) -> Site(D) {
+        lock := asked.login.map((it) { sha2.sha256(&it.text.bytes()) })
+        Site(dir, lock, asked.upload.map((it) { it.bytes }), asked.hidden)
+    }
+    pub answer := (&self, request: &http.ServerRequest) -> http.Response {
+        if not self.lets_in(&request.headers) {
+            mut out := said(401, "a login is needed")
+            _ = out.headers.set!("www-authenticate", "Basic realm=\"pantry\", charset=\"UTF-8\"")
+            return out
+        }
+        Some(parts) := self.path(&request.url) else => return said(404, "nothing here")
+        self.asked(&parts, request) is {
+            Ok(response) => response
+            Err(why) => why.kind is {
+                io.Denied => said(403, "this cannot be read")
+                io.TooManyOpen | io.Busy => said(503, "too much at once")
+                // Whether something stands outside of the directory is nobody's business.
+                _ => said(404, "nothing here")
+            }
+        }
+    }
+    asked := (
+        &self
+        parts: &List(str)
+        request: &http.ServerRequest
+    ) -> Result(http.Response, io.Error) {
+        request.method is {
+            http.Get | http.Head => self.show(parts, request)
+            http.Post and self.upload is Some(most) => self.receive(parts, request, most)
+            _ => {
+                mut out := said(405, "not here")
+                _ = out.headers.set!(
+                    "allow"
+                    { self.upload is Some(_) => "GET, HEAD, POST", "GET, HEAD" }
+                )
+                Ok(out)
+            }
+        }
+    }
+    lets_in := (&self, headers: &http.Headers) -> bool {
+        Some(lock) := &self.lock else => return True
+        header := headers.get("authorization").or("")
+        Some((kind, given)) := header.cut(" ") else => return False
+        kind.lower() == "basic"
+            and base64.parse(&given) is Some(login)
+            and sha2.sha256(&login) == lock
+    }
+    // The names on the way from the directory. None for what no link of ours leads to.
+    path := (&self, url: &urls.Url) -> Option(List(str)) {
+        mut parts := url.segments()
+        // A slash at the end.
+        if parts.last() is Some(last) and last == "" { _ = parts.pop!() }
+        fits := (one: &str) -> bool {
+            one != ""
+                and one != "."
+                and one != ".."
+                and not one.bytes().any((c) { c is 0 | '/' | '\\' })
+                and (self.hidden or not one.starts_with("."))
+        }
+        { parts.all(fits) => Some(parts), None }
+    }
+    show := (
+        &self
+        parts: &List(str)
+        request: &http.ServerRequest
+    ) -> Result(http.Response, io.Error) {
+        path := { parts.len() == 0 => ".", parts.join("/") }
+        stat := self.dir.stat(path)?
+        is_open := request.url.path().ends_with("/")
+        if stat.is_dir {
+            // Links in a page start at the last slash. This one starts here, so no host fits into
+            // it.
+            if not is_open and parts.last() is Some(name) {
+                to := "./{urls.escape(name)}/"
+                return Ok(http.Response.redirect(&to, status = 301).expect("an escaped name"))
+            }
+            index := { parts.len() == 0 => "index.html", "{path}/index.html" }
+            if self.dir.stat(index) is Ok(found) and found.is_file {
+                return files.answer(&self.dir, &index, &found, &request.headers)
+            }
+            return self.listing(parts, &path, request)
+        }
+        // A pipe would never end.
+        not stat.is_file or is_open => Err(io.Error(path, io.NotFile))
+        is_document := (path.ends_with(".md") or path.ends_with(".markdown"))
+            and stat.size <= longest
+        is_document
+            and request.url.query() != Some("raw")
+            and pages.document(parts, &fs.read_str(&self.dir, path)?) is Ok(page) =>
+                Ok(files.packed(page, &request.headers))
+        files.answer(&self.dir, &path, &stat, &request.headers)
+    }
+    listing := (
+        &self
+        parts: &List(str)
+        path: &str
+        request: &http.ServerRequest
+    ) -> Result(http.Response, io.Error) {
+        mut items: List(pages.Item) = []
+        here := self.dir.dir(path.copy())?
+        for one in here.list(".")? {
+            if one.name.starts_with(".") and not self.hidden { continue }
+            // A link that leads out or to nothing is left out, as what it leads to is.
+            Ok(stat) := here.stat(one.name) else => continue
+            // A pipe or a device is not served either.
+            if not (stat.is_dir or stat.is_file) { continue }
+            items.push!(pages.Item(one.name, stat.is_dir, stat.size, stat.modified))
+        }
+        asked := maps.Map.from(&request.url.pairs())
+        by := pages.Order.parse(&asked.get("sort").or(""))
+        pages.listing(
+            parts
+            &items
+            by
+            asked.get("order") == Some("desc")
+            self.upload is Some(_)
+        ) is {
+            Ok(page) => Ok(files.packed(page, &request.headers))
+            // A name with a byte that no page can hold.
+            Err(why) => Ok(said(500, &why.str()))
+        }
+    }
+    receive := (
+        &self
+        parts: &List(str)
+        request: &http.ServerRequest
+        most: int
+    ) -> Result(http.Response, io.Error) {
+        // Any page can send a form here, and the browser brings the login along.
+        request.headers.get("origin") is Some(origin) and not is_own(&request.url, &origin) =>
+            Ok(said(403, "this form is from another site"))
+        dir := self.dir.dir({ parts.len() == 0 => ".", parts.join("/") })?
+        uploads.keep(&dir, request, most) is {
+            Ok(_) => Ok(http.Response.redirect("./").expect("a path"))
+            Err(why) => Ok(said(why.status(), &why.str()))
+        }
+    }
+}
+is_own := (url: &urls.Url, origin: &str) -> bool {
+    urls.parse(origin) is Ok(it)
+        and it.host() is Some(_)
+        and it.host() == url.host()
+        and it.port() == url.port()
+}
+said := (status: int, text: &str) -> http.Response {
+    http.Response.plain("{text}\n", status = status)
+}
+
+// The site without a network: requests go in, answers come out.
+files_of := () -> testing.Dir {
+    testing.dir([
+        ("a b/<x>.txt", "0123456789")
+        ("a b/note.md", "# Hello\n\n[gone](#gone) <script>\n\n```sn\nmut x := 1\n```\n")
+        ("site/index.html", "<p>home")
+        ("long.txt", "again and again ".repeat(100))
+        (".secret", "x")
+        ("z", "1")
+    ])
+}
+Said := (status: int, headers: http.Headers, body: str)
+ask := (
+    url: &str
+    headers: List((str, str)) = []
+    method: http.Method = http.Get
+    words: List(str) = []
+) -> Said {
+    given := http.Headers.of(&headers).expect("headers")
+    sent(http.Request(method, "http://localhost{url}", given), words, files_of())
+}
+sent := (request: http.Request, words: List(str), dir: testing.Dir) -> Said {
+    asked: Result(options.Options, cli.Stop) = cli.parse(words)
+    http.Response(status, headers, body) := Site.new(dir, &asked.expect("options"))
+        .answer(&http.ServerRequest.of(request).expect("a request"))
+    bytes := http.ServerRequest.of(http.Request(http.Get, "http://a/", body = body))
+        .expect("a request")
+        .body(1_000_000)
+    Said(status, headers, str.from(&bytes.expect("a body")))
+}
+get := (said: &Said, name: &str) -> str { said.headers.get(name).or("-") }
+
+in_order := (text: &str, names: &List(str)) -> bool {
+    places := names.map((one) { text.find(one).or(-1) })
+    places[0] >= 0 and places.sorted() == places
+}
+
+test "a file and parts of it" {
+    all := ask("/a%20b/%3Cx%3E.txt")
+    all.status == 200
+        and all.body == "0123456789"
+        and get(&all, "content-type") == "text/plain; charset=utf-8"
+    part := ask("/a%20b/%3Cx%3E.txt", [("range", "bytes=2-4")])
+    part.status == 206 and part.body == "234" and get(&part, "content-range") == "bytes 2-4/10"
+    ask("/a%20b/%3Cx%3E.txt", [("range", "bytes=10-")]).status == 416
+    ask("/a%20b/%3Cx%3E.txt", [("range", "bytes=2-4"), ("if-range", "\"old\"")]).body.len() == 10
+    fresh := ask("/a%20b/%3Cx%3E.txt", [("if-none-match", get(&all, "etag"))])
+    fresh.status == 304 and fresh.body == "" and get(&fresh, "etag") == get(&all, "etag")
+    ask("/a%20b/%3Cx%3E.txt", [("if-modified-since", get(&all, "last-modified"))]).status == 304
+}
+test "what the client can unpack" {
+    plain := ask("/long.txt")
+    for (name, form) in [("zstd", compress.Zstd), ("gzip", compress.Gzip)] {
+        packed := ask("/long.txt", [("accept-encoding", name)])
+        get(&packed, "content-encoding") == name and packed.body.len() < 100
+        compress.unpack(&packed.body.bytes(), form)? == plain.body.bytes()
+        get(&packed, "etag") != get(&plain, "etag") and get(&packed, "vary") == "accept-encoding"
+        // A part is one of the file as it is.
+        get(
+            &ask("/long.txt", [("accept-encoding", name), ("range", "bytes=0-9")])
+            "content-encoding"
+        ) == "-"
+    }
+}
+test "nothing but what is below the directory" {
+    for path in [
+        "/../z"
+        "/%2e%2e/z"
+        "/a%20b%2Fnote.md"
+        "/a%20b/..%2f..%2fz"
+        "/.secret"
+        "//z"
+        "/z/"
+        "/z%00"
+        "/a%5Cb"
+        "/none"
+    ] {
+        ask(path).status == 404
+    }
+    ask("/.secret", words = ["--hidden"]).status == 200
+    ask("/z", method = http.Delete).status == 405 and ask("/", method = http.Post).status == 405
+}
+test "a listing" {
+    all := ask("/")
+    all.status == 200 and not all.body.has(".secret")
+    in_order(&all.body, &["./a%20b/", "./site/", "./long.txt", "./z"])
+    by_size := ask("/?sort=size&order=desc").body
+    in_order(&by_size, &["./long.txt", "./z"]) and by_size.has("aria-sort=\"descending\"")
+    ask("/a%20b/").body.has("&lt;x&gt;.txt")
+    away := ask("/a%20b")
+    away.status == 301 and get(&away, "location") == "./a%20b/"
+    ask("/site/").body == "<p>home"
+}
+test "a document" {
+    page := ask("/a%20b/note.md")
+    page.body.has("<title>Hello</title>") and page.body.has("<span class=\"keyword\">mut</span>")
+    not page.body.has("<script>")
+    ask("/a%20b/note.md?raw").body.starts_with("# Hello")
+}
+test "a login" {
+    words := ["--login", "ann:sesame"]
+    asked := ask("/z", words = words.copy())
+    asked.status == 401 and get(&asked, "www-authenticate").starts_with("Basic")
+    login := (text: &str) -> List((str, str)) {
+        [("authorization", "Basic {base64.print(&text.bytes())}")]
+    }
+    ask("/z", login("ann:sesame"), words = words.copy()).status == 200
+    for wrong in ["ann:sesam", "ann:sesame2", ":"] {
+        ask("/z", login(wrong), words = words.copy()).status == 401
+    }
+    ask("/z", [("authorization", "Basic !")], words = words.copy()).status == 401
+}
+test "uploads" {
+    dir := files_of()
+    send := (name: &str, words: List(str), origin: &str) -> Said {
+        file := http.Section("file", http.Bytes("12345".bytes()), file = Some(name.copy()))
+        mut request := http.multipart("http://localhost/site/", [file], &testing.entropy(1))
+            .expect("a request")
+        _ = request.headers.set!("origin", origin)
+        sent(request, words, dir.dir(".").expect("the same"))
+    }
+    send("new.txt", ["-u", "9"], "http://localhost").status == 303
+        and dir.read("site/new.txt")? == "12345".bytes()
+    send("new.txt", ["-u", "9"], "http://localhost").status == 409
+    send("other.txt", ["-u", "9"], "http://example.org").status == 403
+    send("other.txt", [], "http://localhost").status == 405
+    send(".profile", ["-u", "9"], "http://localhost").status == 400
+    send("large.txt", ["-u", "4"], "http://localhost").status == 413
+    not dir.has("site/other.txt") and not dir.has("site/large.txt")
+}

@@ -1,0 +1,172 @@
+pub(std)
+
+use std.numbers
+use std.random
+use std.strings.search
+
+// Searches a part of a list of bytes, 64 places at once. Nothing outside of the part is read: a
+// list can begin and end where memory does.
+
+Block := Simd(u8, 16)
+@Inline(Always)
+block := (at: int) -> Block { Simd(raw.read(raw.point(at))) }
+start := (src: &List(u8), from: int, to: int) -> int {
+    if from < 0 or to < from or to > src.len() { outside(src, from, to) }
+    raw.word(raw.address(src))
+}
+outside := (src: &List(u8), from: int, to: int) -> Never {
+    panic("{from}..{to} out of bounds: 0 to {src.len()}")
+}
+// The first place of the byte in `from..to`, or `to`.
+pub first := (src: &List(u8), what: u8, from: int, to: int) -> int {
+    base := start(src, from, to)
+    wanted: Block = Simd.splat(what)
+    mut at := from
+    while at + 16 <= to {
+        found := block(base + at).eq(wanted).bits()
+        if found != 0 { return at + numbers.trailing_zeros(found) }
+        at += 16
+        // What does not come soon is far away.
+        while at + 64 <= to {
+            one := block(base + at).eq(wanted).or(block(base + at + 16).eq(wanted))
+            two := block(base + at + 32).eq(wanted).or(block(base + at + 48).eq(wanted))
+            if one.or(two).any() { break }
+            at += 64
+        }
+    }
+    while at < to {
+        if raw.byte(base + at) == what { return at }
+        at += 1
+    }
+    to
+}
+// The last place of the byte in `from..to`, or `from - 1`.
+pub last := (src: &List(u8), what: u8, from: int, to: int) -> int {
+    base := start(src, from, to)
+    wanted: Block = Simd.splat(what)
+    mut end := to
+    while end - from >= 16 {
+        found := block(base + end - 16).eq(wanted).bits()
+        if found != 0 { return end + 47 - numbers.leading_zeros(found) }
+        end -= 16
+        while end - from >= 64 {
+            one := block(base + end - 16).eq(wanted).or(block(base + end - 32).eq(wanted))
+            two := block(base + end - 48).eq(wanted).or(block(base + end - 64).eq(wanted))
+            if one.or(two).any() { break }
+            end -= 64
+        }
+    }
+    while end > from {
+        end -= 1
+        if raw.byte(base + end) == what { return end }
+    }
+    from - 1
+}
+// How often the byte stands in `from..to`.
+pub count := (src: &List(u8), what: u8, from: int, to: int) -> int {
+    base := start(src, from, to)
+    wanted: Block = Simd.splat(what)
+    one: Block = Simd.splat(1)
+    // Of the bytes that are looked at in blocks, those that are another.
+    mut others := 0
+    mut at := from
+    while at + 64 <= to {
+        // A lane counts to 4 in each round, and to 252 in 63 of them.
+        stop := numbers.min(to - 63, at + 63 * 64)
+        mut sum: Block = Simd.splat(0)
+        while at < stop {
+            a := block(base + at).xor(wanted).min(one)
+            b := block(base + at + 16).xor(wanted).min(one)
+            c := block(base + at + 32).xor(wanted).min(one)
+            d := block(base + at + 48).xor(wanted).min(one)
+            sum = sum +% (a +% b) +% (c +% d)
+            at += 64
+        }
+        wide: Simd(u16, 16) = sum.truncate()
+        others += int(wide.sum())
+    }
+    mut out := at - from - others
+    while at < to {
+        if raw.byte(base + at) == what { out += 1 }
+        at += 1
+    }
+    out
+}
+// The last place in `from..to` where all of `what` stands, which has a byte or more.
+pub last_of := (src: &List(u8), what: &List(u8), from: int, to: int) -> Option(int) {
+    size := what.len()
+    size > to - from => None
+    base := start(src, from, to)
+    heads: Block = Simd.splat(what[0])
+    tails: Block = Simd.splat(what[size - 1])
+    most := to - size
+    // The places left are those in front of `end`.
+    mut end := most + 1
+    mut spent := 0
+    while end - from >= 16 {
+        at := base + end - 16
+        mut found := block(at).eq(heads).and(block(at + size - 1).eq(tails)).bits()
+        while found != 0 {
+            high := 63 - numbers.leading_zeros(found)
+            place := end - 16 + high
+            same := search.common(src, what, place)
+            if same == size { return Some(place) }
+            spent += same
+            if spent > search.budget + (most - place) {
+                return search.kmp_last(src, what, from, place + size - 1)
+            }
+            found = bits.xor(found, bits.shl(u64(1), high))
+        }
+        end -= 16
+    }
+    while end > from {
+        end -= 1
+        if search.common(src, what, end) == size { return Some(end) }
+    }
+    None
+}
+
+slow := (src: &List(u8), what: &List(u8), from: int, to: int) -> List(int) {
+    mut out: List(int) = []
+    for at in from..to - what.len() + 1 {
+        if search.common(src, what, at) == what.len() { out.push!(at) }
+    }
+    out
+}
+test "blocks find what looking at every place finds" {
+    mut dice := random.Rng.new(5)
+    mut wrong := 0
+    for _ in 0..6000 {
+        size := { dice.below!(20) == 0 => 5000, 200 }
+        mut src := List.repeat(u8('a'), dice.below!(size))
+        for _ in 0..dice.below!(5) {
+            if src.len() > 0 { src[dice.below!(src.len())] = { dice.chance!(0.5) => 'b', 0xE2 } }
+        }
+        from := dice.below!(src.len() + 1)
+        to := dice.range!(from, src.len() + 1)
+        for what in ['b', 0xE2, 'a'] {
+            all := slow(&src, &[what.copy()], from, to)
+            if first(&src, what, from, to) != all.get(0).or(to) { wrong += 1 }
+            if last(&src, what, from, to) != all.get(all.len() - 1).or(from - 1) { wrong += 1 }
+            if count(&src, what, from, to) != all.len() { wrong += 1 }
+        }
+        for what in ["a", "ab", "ba", "aba", "aaaaaaaaaab", "baaaaaaaaaaaaaaaaaaaaa"] {
+            piece := what.bytes()
+            all := slow(&src, &piece, from, to)
+            if search.rare(&src, &piece, 0, piece.len() - 1, from, to) != all.get(0) { wrong += 1 }
+            if last_of(&src, &piece, from, to) != all.get(all.len() - 1) { wrong += 1 }
+        }
+    }
+    wrong == 0
+}
+test "places that begin and end alike cost no more than others" {
+    whole: List(u8) = List.repeat('a', 200_000)
+    mut what: List(u8) = List.repeat('a', 20_000)
+    what[10_000] = 'b'
+    search.rare(&whole, &what, 0, 19_999, 0, 200_000) == None
+    last_of(&whole, &what, 0, 200_000) == None
+    mut has := whole.copy()
+    has[90_000] = 'b'
+    search.rare(&has, &what, 0, 19_999, 0, 200_000) == Some(80_000)
+    last_of(&has, &what, 0, 200_000) == Some(80_000)
+}

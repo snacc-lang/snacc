@@ -4,6 +4,7 @@
 use std.lists
 
 test "make another list" {
+    List.generate(3, (i) { i * i }) == [0, 1, 4]
     [1, 2, 3].map((n) { n * 2 }) == [2, 4, 6]
     [1, 2, 3].filter((n) { n > 1 }) == [2, 3]
     [1, 2, 3].partition((n) { n > 1 }) == ([2, 3], [1])

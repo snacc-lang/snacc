@@ -1,0 +1,172 @@
+use std.fs
+use std.io
+use std.lists
+use std.paths
+use std.tasks
+use std.testing
+use tree
+
+// Reads directories, many at once.
+
+// What it needs of a directory.
+pub Files := interface {
+    child: (&self, path: str) -> Result(Self, io.Error)
+    list: (&self, path: str) -> Result(List(fs.Entry), io.Error)
+    lstat: (&self, path: str) -> Result(fs.Stat, io.Error)
+}
+// `disk` is the one to stay on.
+pub How := (apparent: bool = False, disk: Option(int) = None, jobs: int = 1)
+// How far it is: how many items were found, what they take, and the directory read last.
+pub Progress := (items: int, size: int, path: str)
+// Who hears of each directory that was read, and says whether to go on.
+pub Watcher := interface { goes_on!: (&mut self, now: &Progress) -> bool }
+Job := (at: int, path: str)
+// `open` counts the jobs that wait or are done now. Without one nothing more can come.
+Queue := (left: List(Job), open: int)
+Jobs := (queue: &tasks.Shared(Queue)) {
+    next! := (&mut self) -> Option(Job) {
+        self.queue.when((all) { all.left.len() > 0 or all.open == 0 }, (all) {
+            all.left.pop!()
+        }).ok()?
+    }
+}
+// A directory below that of a job: the item of a listing that this job read before.
+Inner := (listing: int, item: int, path: str)
+Listing := (of: Inner, found: Result(List(tree.Found), str))
+// `left` are those that somebody else can read.
+Done := (at: int, listings: List(Listing), left: List(Inner))
+// A job goes on below its directory up to so many items. To hand over each directory takes as long
+// as to read a small one.
+enough := 500
+
+// Reads the directory `at` of the tree again, with all below it. When the watcher ends it, the tree
+// stays as it was and the result is `False`.
+pub scan(D: Files, W: Watcher) := (
+    all: &tasks.Tasks
+    dir: &D
+    how: &How
+    into: &mut tree.Tree
+    at: int
+    watcher: &mut W
+) -> bool {
+    (first, count) := (into.nodes[at].first, into.nodes[at].count)
+    _ = into.faults.remove!(&at)
+    queue := all.shared(Queue([Job(at, into.path(at))], 1))
+    mut now := Progress(0, 0, "")
+    for step in all.from(Jobs(&queue), how.jobs, (job: Job) { done(dir, how, &job) }) {
+        Done(top, read, left) := step
+        mut rest := read
+        // `pop!` is the one way to take items out, and it begins at the end.
+        rest.reverse!()
+        // Where the items of each listing begin in the tree.
+        mut starts: List(int) = []
+        while rest.pop!() is Some(one) {
+            Listing(of, found) := one
+            here := { of.listing < 0 => top, starts[of.listing] + of.item }
+            starts.push!(into.nodes.len())
+            now.path = of.path
+            { found } is {
+                Ok(items) => {
+                    now.items += items.len()
+                    for item in &items { now.size += item.size }
+                    into.fill!(here, items)
+                }
+                Err(why) => into.faults.set!(here, why)
+            }
+        }
+        jobs := left.map((it) { Job(starts[it.listing] + it.item, it.path) })
+        queue.change_with(jobs, (held, more) {
+            held.open += more.len() - 1
+            held.left.extend!(&more)
+        })
+        if not watcher.goes_on!(&now) {
+            into.nodes[at].first = first
+            into.nodes[at].count = count
+            return False
+        }
+    }
+    True
+}
+done(D: Files) := (dir: &D, how: &How, job: &Job) -> Done {
+    mut out := Done(job.at, [], [Inner(-1, 0, job.path)])
+    mut seen := 0
+    while seen < enough and out.left.pop!() is Some(one) {
+        found := read(dir, how, &one.path).map_err((why) { why.kind.str() })
+        if found is Ok(items) {
+            seen += items.len() + 1
+            for (i, item) in items.enumerate() {
+                if item.kind == tree.Dir {
+                    out.left.push!(
+                        Inner(out.listings.len(), i, paths.join(one.path, item.name))
+                    )
+                }
+            }
+        }
+        out.listings.push!(Listing(one, found))
+    }
+    out
+}
+read(D: Files) := (
+    dir: &D
+    how: &How
+    path: &str
+) -> Result(List(tree.Found), io.Error) {
+    here := dir.child(path)?
+    mut out: List(tree.Found) = []
+    for one in here.list(".")? {
+        here.lstat(one.name) is {
+            Ok(it) => out.push!(seen(one.name, &it, how))
+            // Deleted since it was listed.
+            Err(why) and why.kind == io.NotFound => ()
+            Err(why) => out.push!(tree.Found(one.name, tree.Other, 0, fault = Some(why.kind.str())))
+        }
+    }
+    Ok(out)
+}
+seen := (name: str, it: &fs.Stat, how: &How) -> tree.Found {
+    it.is_dir and how.disk is Some(disk) and it.id.disk != disk =>
+        tree.Found(name, tree.Elsewhere, 0)
+    // The length of a directory says nothing about what is in it.
+    size := { how.apparent => { it.is_dir => 0, it.size }, it.allocated }
+    kind := { it.is_dir => tree.Dir, it.is_file => tree.File, tree.Other }
+    id := { it.links > 1 and not it.is_dir => Some(tree.Id(it.id.disk, it.id.file)), None }
+    tree.Found(name, kind, size, id)
+}
+
+Patient := (left: int) {
+    pub goes_on! := (&mut self, _: &Progress) -> bool { self.left -= 1, self.left > 0 }
+}
+test "every order of the work gives the same" {
+    dir := testing.dir([("a/b/c.txt", "four"), ("a/d", "x"), ("e/f", "yz"), ("g", "12345")])
+    for seed in 0..20 {
+        world := testing.tasks(seed)
+        mut all := tree.Tree.new("top", 0)
+        mut patient := Patient(100)
+        scan(&world.tasks, &dir, &How(jobs = 3), &mut all, 0, &mut patient)
+        all.sum!()
+        all.nodes[0].total == 12 and all.nodes[0].below == 7
+        all.largest(0).map((i) { "{all.path(i)} {all.nodes[i].total}" }) == ["a 5", "g 5", "e 2"]
+    }
+}
+test "a job hands on what it does not read itself" {
+    mut files: List((path: str, text: str)) = []
+    for i in 0..30 { for j in 0..30 { files.push!((path = "{i}/{j}/file", text = "x")) } }
+    dir := testing.dir(files)
+    some := done(&dir, &How(), &Job(0, "."))
+    some.left.len() > 0 and some.listings.len() < 931
+    world := testing.tasks(1)
+    mut all := tree.Tree.new("top", 0)
+    mut patient := Patient(1000)
+    scan(&world.tasks, &dir, &How(jobs = 4), &mut all, 0, &mut patient)
+    all.sum!()
+    all.nodes[0].total == 900 and all.nodes[0].below == 1830
+}
+test "one that is stopped leaves what was there" {
+    dir := testing.dir([("a/b", "new")])
+    world := testing.tasks(1)
+    mut all := tree.sample()
+    mut hasty := Patient(1)
+    not scan(&world.tasks, &dir, &How(), &mut all, 1, &mut hasty)
+    all.sum!()
+    all.nodes[0].total == tree.sample().nodes[0].total
+}

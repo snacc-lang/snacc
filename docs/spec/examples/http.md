@@ -93,6 +93,19 @@ test "methods and bodies" {
 }
 ```
 
+Dates, as `last-modified` and `if-modified-since` have them:
+
+```test
+use std.http
+
+test "dates" {
+    text := "Sun, 06 Nov 1994 08:49:37 GMT"
+    http.print_date(784_111_777_000_000_000) == text
+    http.parse_date(text) == Some(784_111_777_000_000_000)
+    http.parse_date("yesterday") == None
+}
+```
+
 Both sides also work over a stream that is already there, which is how they are tested without a network:
 
 ```test

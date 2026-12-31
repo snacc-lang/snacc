@@ -7,6 +7,7 @@ What it has no function for is a `for`.
 
 | Function | Needs | Gives |
 |---|---|---|
+| `List.generate(count: int, by: (int) -> T)` | nothing | `List(T)`, what `by` gives for each number from 0 on: `List.generate(3, (i) { i * i })` |
 | `map(to: (&T) -> U)` | nothing | `List(U)`, one for each |
 | `filter_map(to: (&T) -> Option(U))` | nothing | `List(U)`, without the ones that gave nothing |
 | `flat_map(to: (&T) -> List(U))` | nothing | `List(U)`, all that came in one list |

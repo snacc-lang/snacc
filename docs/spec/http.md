@@ -56,7 +56,7 @@ What comes back is a `ClientResponse` with `status`, `headers` and `url`, the on
 
 | `http.Server(&tasks, &clock, ..)` | |
 |---|---|
-| `server.run(door, (request) { .. })` | answers who comes through the door, such as a `net.Listener`. It ends with an error when the task is stopped, the door has a timeout that ran out, or for some time nobody could be let in |
+| `server.run(door, (request) { .. })` | answers who comes through the door, such as a `net.Listener`. It ends with an error when the task is stopped, the door has a timeout that ran out, or for some time nobody could be let in. **When the door gives nobody any more, it goes on with who is there, closes a connection that is silent for a second, and ends well** |
 | `server.run_tls(door, &secure, (request) { .. })` | the same with a [`tls.Server`](tls.md). One with `protocols = ["h2", "http/1.1"]` answers HTTP/2 too |
 | `server.answer(stream, (request) { .. })` | answers one connection, over any stream |
 
@@ -71,8 +71,9 @@ The limits are always there:
 | `idle` | how long to wait for the next request, 60 seconds. A ping does not count as one |
 | `head` | how long all of a head can take, 10 seconds |
 | `body` | how long each 16 KB of a body can take, in both directions, 30 seconds |
+| `served` | `Some((one: &http.Served) { .. })`, which hears of each answer once it is sent, for a log: `peer`, `method`, `target`, `status`, `size`, how much of the body went out, `time` in nanoseconds, and `is_whole`. Also of those that no handler saw, such as 400 |
 
-A handler gets a `&http.ServerRequest` with `method`, `url` and `headers`, and with `body(most)` and `read(most)` like an answer has them. **The host in `url` is what the client says**, so it proves nothing.
+A handler gets a `&http.ServerRequest` with `method`, `url` and `headers`, with `body(most)` and `read(most)` like an answer has them, and with `peer()`, an `Option` of the address that it came from. **The host in `url` is what the client says**, so it proves nothing.
 
 - The body is read when the handler reads it, and who waits with `expect: 100-continue` is told then. The connection ends when a handler leaves more than 65,536 bytes unread, or what it left does not come within a second.
 - `date`, `content-length` and `transfer-encoding` are set by the server. The length in the headers of a response is not used.
@@ -89,7 +90,7 @@ A `status` below 200 or above 999 panics.
 ## Methods and bodies
 `http.Get`, `Head`, `Post`, `Put`, `Delete`, `Options`, `Patch` and `http.Other("PURGE")`. `Method.from(name)` reads one, and `method.is_idempotent()` says whether sending it twice does the same as once.
 
-A body is `http.Bytes(bytes)`, or `http.Body.from(reader, len = ..)`, which is read while it is sent. Without a length it goes out in chunks. `body.len()` is the length when it is known.
+A body is `http.Bytes(bytes)`, or `http.Body.from(reader, len = ..)`, which is read while it is sent. Without a length it goes out in chunks. With one so many bytes are sent, whatever comes behind them, so a file can grow meanwhile. A reader that ends before that ends the connection. `body.len()` is the length when it is known.
 
 ## Headers
 `http.Headers.of(&[("accept", "text/html")])` makes them, and `Headers.new()` makes none. `of` is `None` when a name is no token or a value could end its line.
@@ -102,6 +103,8 @@ A body is `http.Bytes(bytes)`, or `http.Body.from(reader, len = ..)`, which is r
 | `remove!(name)` | takes out all with this name |
 | `pairs()`, `len()` | all of them, in their order, with names in small letters |
 | `str()` | a line for each, **without the values of `authorization`, `cookie`, `proxy-authorization` and `set-cookie`** |
+
+`http.print_date(moment)` is the date of a header such as `last-modified`, of nanoseconds since 1970, and `http.parse_date(text)` reads one in all three forms that RFC 9110 has, as an `Option(int)`.
 
 ## Errors
 `http.Error` is one of `BadUrl(why)`, `Outside(host)`, `BadMethod`, `Io(error)`, `Tls(error)`, `Malformed(why)` for what is no HTTP, `Cut` for a connection that ended before an answer, `Redirects`, `Downgrade(url)`, `BadProtocol` for a subprotocol nobody asked for, and `NoSocket(status)` when a server wants no WebSocket. Each says what it is with `str()`, and an `http.Fault` has the `status()` that a server answers with.

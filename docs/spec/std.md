@@ -27,7 +27,17 @@ Adds functions to `str`. A place and a length are counted in bytes, except where
 | `distance(other: &str)` | `int`, how many characters have to change |
 | `nearest(of: &List(str))` | `Option(str)`, the one that was probably meant: at most one character in three differs, and the first of several that are as close |
 
-`List(str)` has `join(between: &str) -> str`, which puts `between` between the items. A `u8` gets `is_digit()`, `is_letter()` and `is_space()`, which know ASCII only, `is_in(of: &str)` for whether it is one of these bytes: `c.is_in("+-.eE")`, and `digit(base = 10)` for its value as a digit, an `Option(u8)`, up to base 36.
+`List(str)` has `join(between: &str) -> str`, which puts `between` between the items. A `u8` gets `is_digit()`, `is_letter()` and `is_space()`, which know ASCII only, `is_in(of: &str)` for whether it is one of these bytes: `c.is_in("+-.eE")`, and `digit(base = 10)` for its value as a digit, an `Option(u8)`, up to base 36. A `List(u8)` has `push_rune!(code: int)`, which adds the UTF-8 of a character, or gives `False` for a number that is none.
+
+## std.bytes
+Searches a `List(u8)` as `std.strings` does a `str`: `bytes.find(&list, "\n")`. The last two arguments, `from` and `to`, ask only for what stands in that part. `from` outside of the list panics, and `to` stops at its end.
+
+| Function | Gives |
+|---|---|
+| `find(src, what: &str)`, `find_last(src, what: &str)` | `Option(int)`, the first place in the list, and the last |
+| `count(src, what: &str)` | `int`, how often it stands there, none of them in another |
+
+One byte takes a step for 64 places, more take two rare bytes at 16 places each. No text makes it slow.
 
 ## std.regex, std.unicode
 Regular expressions with the syntax of RE2 and of the Rust crate `regex`, in linear time, and the categories, scripts and case folding of Unicode: [regex](regex.md).
@@ -81,67 +91,15 @@ On Windows a drive alone, as in `C:a`, is a prefix and no root: `name` gives `a`
 
 `paint(text, role)` gives what somebody reads the color of its `Role`: `Plain`, `Strong`, `Quiet`, `Name`, `Place`, `Good`, `Warning`, `Wrong`, `Heading`, `Amount`, a number with its unit, or `Prose`, with code in backticks. With `Colors(True, ansi.links(&sys.env, sys.stdout.is_tty(), sys.cwd()?))` a `Place` like `main.sn:3:9` can be clicked, and `ansi.link(text, url)` makes any text a link. Tables of these are in [std.layout](terminal.md#stdlayout).
 
-`sanitize(&text)` is for text from somewhere else: every control character but the ends of lines and tabs becomes one mark, like `␛`, so a terminal shows it and obeys nothing in it. `strip(&text)` takes the escape sequences out, such as colors and links, and leaves the words.
+`sanitize(&text)` is for text from somewhere else: every control character but the ends of lines and tabs becomes one mark, like `␛`, so a terminal shows it and obeys nothing in it. With `one_line = True` the ends of lines and tabs become marks too, as in the name of a file, which can have both. `strip(&text)` takes the escape sequences out, such as colors and links, and leaves the words.
 
 ## std.diff
 `lines(&old, &new)` is a `List(Edit)` with the fewest lines to remove and add: `Same(line)`, `Removed(line)` and `Added(line)`. `print(&old, &new, colors, around = 3)` shows them behind `-` and `+`, with that many lines around each change and `...` for the rest.
 
+In bytes that a program writes itself, `begin(&mut out, &style)` starts a style and `reset(&mut out)` ends it, both nothing when the colors are off. An `ansi.Style` has a `color`, an `Option(ansi.Color)`, and `bold`, `dim` and `underline`, and takes the place of the one before it.
+
 ## std.cli
-Reads the command line into a type of the program. The options, the commands and the help are all made of that type.
-
-```parts
-use std.cli
-
-@cli.Help("Greets people.")
-Config := (
-    @cli.Arg @cli.Help("who to greet")
-    names: List(str)
-    @cli.Short('l') @cli.Help("in capitals")
-    loud: bool
-    times: u8 = 1
-)
-
-main := (sys: System) {
-    config: Config = cli.args(&sys)
-    for name in &config.names { for _ in 0..config.times { sys.stdout.print("hello {name}{ config.loud => "!", "" }") } }
-}
-```
-
-| Function | Gives |
-|---|---|
-| `args(sys: &System)` | the value. For `--help` and `--version` it says so and ends the program with 0. A mistake ends it with 2 |
-| `parse(words, name, colors, env, width)` | `Result(T, cli.Stop)`, for a test or a program that goes on. Only `words` is needed. `env` is a function from a name to an `Option(str)`, and `width` is where the help breaks its lines |
-| `complete(&words, &none)` | `Ok` with what can stand as the last of the words, or `Err` with the way to what is asked for, like `"run [PATH]"`. `none: Option(Tool) = None` says which type |
-| `quoted(word)` | `str`, the word as somebody has to type it in a shell |
-| `script(shell, program, asks)` | the lines that make a `Bash`, `Zsh`, `Fish` or `Nushell` complete a program. `asks` are the words of its command that prints the offers |
-
-| Field | On the command line |
-|---|---|
-| `dry_run: bool` | `--dry-run`, and `--no-dry-run` when it is `True` by default |
-| `out: str`, `jobs: u8` | `--out FILE`, `--out=FILE`. It is needed, unless it has a default or is an `Option` |
-| `only: List(str)` | `--only a --only b` |
-| `form: Form`, whose variants have no fields | `--form plain`, one of their names |
-| a type that has `parse := (text: &str) -> Result(Self, str)` | one word, read by that function |
-| `cli.Positive`, `cli.Duration` | such types: a whole number from 1 on in `value`, and a time above 0 in `nanoseconds`, as `90` (seconds), `500ms` or `1m30s` |
-
-| Attribute | Does |
-|---|---|
-| `Help(text)` | what the help says of a field, a command or the program |
-| `Short(letter)` | `-l` for `--loud`. `-lt 3` and `-lt3` work. With a digit, `-0` is this option and no longer a number |
-| `Name(name)`, `Value(name)` | another name, and what the help calls the value. The program itself is called what it was started as |
-| `Arg`, `Rest` | the next word that is no option, and everything behind the last one, options too |
-| `Flat` | the fields of this record are options here |
-| `Command` | the field is a command. `Option(Tool)` can be left out |
-| `Version(number)` | what `--version` shows |
-| `Alias(name)` | a second name of a command |
-| `Count` | how often it stands there: `-vv` is 2 |
-| `Env(name)` | what the environment has under that name, when the option is not given. A `bool` takes `1`, `true`, `yes`, `on` and `0`, `false`, `no`, `off` or nothing at all, and `Count` a number |
-| `OneOf(word)` | of the options of a command with the same word only one can be given. One on the command line goes before one in the environment |
-| `Group(title)` | the help lists it under that title |
-| `Seen.Hidden` | it works, and nothing speaks of it |
-| `More(text)`, `Examples([(line = "tool run", about = "start it")])` | what the help says above and below |
-
-A type with several variants is a choice of commands, `Tool := Run(...) | NewFile(...)` for `run` and `new-file`. Commands can have commands, and an option of an outer one can stand anywhere behind it, so the help calls it global. `tool help run` is `tool run --help`. An option of the type `ansi.When` also decides whether the help and the mistakes have colors. After `--` nothing is an option. A type that no word can stand for is refused while compiling, and so are two options with one name.
+A command line read into a type, with the help and the completion of shells made from it: [cli](cli.md).
 
 ## std.numbers
 | Function | Gives |

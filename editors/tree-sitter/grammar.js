@@ -7,7 +7,7 @@ const words = ['mut', 'if', 'else', 'for', 'while', 'break', 'continue', 'return
 // Items between lines or commas.
 const between = $ => choice(',', seq($._line, optional(',')))
 const many = ($, item) => optional(seq(item, repeat(seq(between($), item)), optional(between($))))
-const binary = ($, at, sign) => prec.left(at, seq(field('left', $._value), field('operator', sign), field('right', $._value)))
+const binary = ($, at, sign, of = $._value) => prec.left(at, seq(field('left', of), field('operator', sign), field('right', of)))
 
 module.exports = grammar({
   name: 'snacc',
@@ -19,6 +19,7 @@ module.exports = grammar({
     [$.parameter, $.part],
     [$._value, $.literal_pattern],
     [$.tuple_pattern, $.tuple_type],
+    [$.tuple_pattern, $._type],
     [$._path, $.binding],
     [$.literal_pattern, $._type],
     [$._pattern, $.tuple_type],
@@ -159,11 +160,16 @@ module.exports = grammar({
     binding: $ => $.name,
     literal_pattern: $ => choice(seq(optional('-'), $.number), $.character, $.string),
     shape: $ => prec.right(seq(repeat(seq(alias($.name, $.module), '.')), optional(seq(field('type', $.capital), '.')), $.capital, optional($.tuple_pattern))),
-    tuple_pattern: $ => seq('(', many($, choice($._pattern, $.ways, $.item_pattern)), ')'),
+    tuple_pattern: $ => seq('(', many($, choice($._pattern, $.ways, $.item_pattern, alias($._worked, $.binary))), ')'),
     item_pattern: $ => seq(field('name', $.name), '=', choice($._pattern, $.ways)),
 
     // Types.
-    _type: $ => choice($.named_type, $.reference_type, $.any_type, $.tuple_type, $.arrow_type, $.number, $.negative, $.self),
+    _type: $ => choice($.named_type, $.reference_type, $.any_type, $.tuple_type, $.arrow_type, $.number, $.negative, $.self, alias($._worked, $.binary)),
+    // A value that is worked out between types, `Array(int, w * h)`.
+    _worked: $ => choice(
+      binary($, level.sum, choice('+', '-', '+%', '-%'), $._type),
+      binary($, level.product, choice('*', '/', '%', '*%'), $._type),
+    ),
     named_type: $ => prec.right(seq($._path, optional($.tuple_type))),
     reference_type: $ => prec(level.prefix, seq('&', optional('mut'), $._type)),
     any_type: $ => prec(level.prefix, seq('any', $._type)),

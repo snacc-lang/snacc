@@ -19,6 +19,16 @@ The low byte comes first. With `binary.Big` as the last argument the high byte d
 ## std.encoding.base64
 `base64.print(&bytes)` and `base64.parse(&text)` do the same with four characters for three bytes. With `url = True` they write and read what addresses and file names want: `-` and `_` instead of `+` and `/`, and no `=` at the end. Only what `print` writes is read.
 
+## std.encoding.utf16
+UTF-16 in bytes, of the `Order` of `std.encoding.binary`, with the low byte first when nobody says otherwise. A byte order mark at the start of what is read goes before that, and is no part of the text.
+
+| Function | Gives |
+|---|---|
+| `parse(&bytes, order = Little)` | `Result(str, utf16.Error)`. The error has `at`, where half of a pair stands alone or a last byte is left over |
+| `lossy(&bytes, order = Little)` | `str`, with U+FFFD for each of those |
+| `print(&text, order = Little, marked = False)` | `Result(List(u8), utf16.Error)`, with a byte order mark if `marked`. The error is where the text is no UTF-8 |
+| `order(&bytes)` | `Option(Order)`, what a byte order mark at the start says |
+
 ## std.compress
 `compress.pack(&bytes)` gives a gzip file, and `compress.unpack(&bytes)` a `Result(List(u8), Error)`. The second argument is another `Format`: `Zlib`, `Deflate` for the data alone, as in a zip file, or `Zstd`, Zstandard, which is smaller and unpacks faster.
 

@@ -47,7 +47,7 @@ class of a pattern with `u`, is no word character, and `\B` holds on neither sid
 | `split(text)` | the pieces between the matches |
 | `replace(text, with)` | `$1`, `$name`, `${name}` and `$$` in `with`, `limit` for the first few |
 | `replace_by(text, with)` | what a function gives for each |
-| `searcher()` | a `Searcher` for many searches one after another |
+| `searcher()` | a `Searcher` for many searches one after another: `is_match!`, `find!`, `captures!`, and `find_all!`, which gives a list |
 
 `regex.escape` writes a text so that a pattern matches it as it is.
 

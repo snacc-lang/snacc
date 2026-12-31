@@ -64,3 +64,29 @@ dim := (pixels: Simd(u8, 16), by: u8) -> Simd(u8, 16) { pixels.shr(1).saturating
 | `m.and(other)`, `m.or(other)`, `m.xor(other)`, `m.not()` | another mask |
 | `m.list()`, `Mask.from(all)` | an `Array(bool, n)`, and back |
 | `m.bits()` | a `u64` with a bit for each lane, the lowest for the first. For 64 lanes at most |
+
+## For each level
+A program is made for the lowest [level](machine.md#instructions-are-library-data) of its CPU family, unless `--level` says more. What that level has no instruction for takes several. `@PerLevel` compiles a function for each level, and a call goes to the best one that the CPU has:
+
+```
+// How many bytes have a bit in both tables, by their two halves.
+@PerLevel
+marked := (all: &List(u8), low: Simd(u8, 16), high: Simd(u8, 16)) -> int {
+    mut out := 0
+    for i in 0..all.len() / 16 {
+        block: Simd(u8, 16) = Simd.load(all, i * 16)
+        hits := low.swizzle(block.and(Simd.splat(15)).lanes).and(high.swizzle(block.shr(4).lanes))
+        out += hits.eq(Simd.splat(0)).not().count()
+    }
+    out
+}
+```
+
+- The result is the same at every level, so nobody sees which one ran, but for the time.
+- Put it in front of the function with the loop, not of what the loop calls. A call that goes through the choice is a call.
+- What is written out in the function is made for its level, and so are the functions written inside of it. A call that stays goes to the ordinary function, or to the copy for the same level when that is `@PerLevel` too.
+- The first such call asks the CPU, and no other does.
+- `swizzle`, `floor` and `round` are `@PerLevel` themselves: in an ordinary function they are a call, and in one with the attribute an instruction or a few.
+- A family with one level, like ARM, and a program for the highest one compile the function once.
+- The copies are called `main.marked for v3` and so on in `snacc debug` and in the symbols of `--debug`. A trace has only `marked`.
+- It pays where a loop has work on lanes that the lowest level lacks: tables with `swizzle`, or 32 bytes at once. Measure it, since each copy takes room.

@@ -1,5 +1,7 @@
 use std.encoding.hex
 use std.fs.canonical
+use std.fs.entries
+use std.fs.listing
 use std.io
 use std.lists
 use std.numbers
@@ -9,7 +11,6 @@ use std.os.separators
 use std.os.watches
 use std.paths
 use std.pointers
-use std.sort
 use std.strings
 use std.tasks.waits
 
@@ -18,10 +19,12 @@ use std.tasks.waits
 // Read access.
 pub Reader := interface {
     read: (&self, path: str) -> Result(List(u8), io.Error)
+    read_into: (&self, path: str, out: &mut List(u8)) -> Result((), io.Error)
     reader: (&self, path: str) -> Result(any io.Reader, io.Error)
     stat: (&self, path: str) -> Result(Stat, io.Error)
     list: (&self, path: str) -> Result(List(Entry), io.Error)
     has: (&self, path: str) -> bool
+    canonicalize: (&self, path: str) -> Result(str, io.Error)
     dir: (&self, path: str) -> Result(Self, io.Error)
     // The same where `path` is a directory itself: what a link leads to is `NotDir`.
     child: (&self, path: str) -> Result(Self, io.Error)
@@ -76,9 +79,9 @@ below := (
     out: &mut Walk
 ) {
     for one in all {
-        here := Entry("{prefix}{one.name}", one.is_dir, one.is_link)
+        here := Entry("{prefix}{one.name}", one.kind, one.is_dir)
         if skip(&here) { continue }
-        if not one.is_dir or one.is_link { out.entries.push!(here), continue }
+        if one.kind != listing.Dir { out.entries.push!(here), continue }
         opened(dir, &one.name) is {
             Ok(inner) => {
                 (it, names) := &inner
@@ -109,12 +112,14 @@ pub make_dirs(D: Reader + Writer) := (dir: &D, path: str) -> Result((), io.Error
     made is Err(why) and why.kind == io.Exists and dir.dir(path) is Ok(_) => Ok(())
     made
 }
-// One name in a directory; a link to a directory has `is_dir` and `is_link`.
-pub Entry := (name: str, is_dir: bool, is_link: bool = False)
+// What stands under a name: `File`, `Dir`, `Link`, or `Other` for a pipe, a socket or a device.
+pub Kind := listing.Kind
+// One name in a directory: `name`, `kind` and `is_dir`, which holds for a link to one too.
+pub Entry := entries.Entry
 // How `open` opens: `Write` empties or creates, `Append` creates, `New` must not be there.
 pub Mode := Read | Write | Append | New
-// The metadata of a file. `modified` is in nanoseconds since 1970.
-pub Stat := files.Stat
+// The metadata of a file, with times in nanoseconds since 1970.
+pub Stat := listing.Stat
 // Permission bits from the octal digits of `chmod`: `fs.mode(6, 4, 4)`.
 pub mode := (owner: int, group: int, others: int) -> int { owner * 64 + group * 8 + others }
 
@@ -132,7 +137,16 @@ pub Dir := priv (at: Option(os.Handle)) {
 
     // Regular files only.
     pub read := (&self, path: str) -> Result(List(u8), io.Error) {
-        io.about(&path, files.read_file(&self.at, path))
+        mut out: List(u8) = []
+        io.about(&path, files.read_into(&self.at, path, &mut out))?
+        Ok(out)
+    }
+    // Adds the bytes to `out`, which after an error is as it was.
+    pub read_into := (&self, path: str, out: &mut List(u8)) -> Result((), io.Error) {
+        before := out.len()
+        done := files.read_into(&self.at, path, out)
+        if done is Err(_) { out.truncate!(before) }
+        io.about(&path, done)
     }
     // The same as something that reads, for whoever only asks for that.
     pub reader := (&self, path: str) -> Result(any io.Reader, io.Error) {
@@ -169,9 +183,14 @@ pub Dir := priv (at: Option(os.Handle)) {
     pub stat := (&self, path: str) -> Result(Stat, io.Error) {
         io.about(&path, files.look(&self.at, path))
     }
+    // Of a link itself, which is neither a file nor a directory.
+    pub lstat := (&self, path: str) -> Result(Stat, io.Error) {
+        self.named(&path)?
+        io.about(&path, files.look(&self.at, bare(&path), False))
+    }
     // Sorted.
     pub list := (&self, path: str) -> Result(List(Entry), io.Error) {
-        io.about(&path, entries(&self.at, path))
+        io.about(&path, entries.read(&self.at, path))
     }
     // Follows links, so a link to nothing is not there; False on any error.
     pub has := (&self, path: str) -> bool { files.look(&self.at, path) is Ok(_) }
@@ -313,14 +332,18 @@ pub File := priv (handle: os.Handle, location: str) {
     }
     // Up to `most` bytes from where it is, empty at the end; fewer can come.
     pub read := (&self, most: int) -> Result(List(u8), io.Error) {
+        mut out: List(u8) = []
+        _ = self.read_into(&mut out, most)?
+        Ok(out)
+    }
+    // Adds them to `out`, and gives how many came, which is 0 at the end.
+    pub read_into := (&self, out: &mut List(u8), most: int) -> Result(int, io.Error) {
         // A huge `most` makes no room that the file cannot fill.
         room := {
             most <= io.piece => io.step(most)
             numbers.min(most, numbers.max(io.piece, self.len()?))
         }
-        mut out: List(u8) = []
-        _ = io.about(&self.location, os.read(&mut out, self.handle.number, room))?
-        Ok(out)
+        io.about(&self.location, os.read(out, self.handle.number, room))
     }
     // All of `bytes`, from where it is.
     pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
@@ -353,31 +376,9 @@ pub File := priv (handle: os.Handle, location: str) {
 bare := (path: &str) -> str {
     mut end := path.len()
     while end > separators.root(path) and separators.separates(path[end - 1]) { end -= 1 }
-    path.slice(0, end)
+    { end == path.len() => path.copy(), path.slice(0, end) }
 }
 random_name := () -> str { ".{hex.print(&os.random(8))}" }
-entries := (at: &Option(os.Handle), path: &str) -> Result(List(Entry), io.Kind) {
-    dir := Some(files.open_dir(at, path)?)
-    inside := { path == "." => "", path.copy() }
-    mut left := files.read_dir(&dir)?
-    mut out: List(Entry) = []
-    while left.pop!() is Some(one) {
-        is_link := one.form is {
-            Link => True
-            Unknown => files.is_link(&dir, one.name)
-            _ => False
-        }
-        is_dir := one.form is {
-            Dir => True
-            File => False
-            // What it leads to, or what it is.
-            _ => files.look(at, paths.join(inside, one.name)) is Ok(it) and it.is_dir
-        }
-        out.push!(Entry(one.name, is_dir, is_link))
-    }
-    out.sort_by!((a, b) { a.name < b.name })
-    Ok(out)
-}
 // An empty directory of its own for a test.
 pub(std) scratch := () -> Result(Temp, io.Error) {
     (_, place) := os.temp
@@ -402,7 +403,8 @@ test "what a directory lists is what a look at each name says" {
     }
     for one in dir.list(".")? {
         one.is_dir == (dir.stat(one.name) is Ok(it) and it.is_dir)
-        one.is_link == (dir.read_link(one.name) is Ok(_))
+        (one.kind is Link) == (dir.read_link(one.name) is Ok(_))
+        (one.kind is File) == (one.name == "f")
     }
     // A look at a single name takes a shorter way, which has to say what the long one does.
     for name in [

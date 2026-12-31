@@ -64,5 +64,6 @@ Tables, sizes and times for people, as wide as there is room.
 | `scaled(count, &units, by)` | the same in other units, each `by` times the one before |
 | `bar(part, whole, room, colors = None)` | a share as a bar, down to an eighth of a cell. With `Some(&colors)` it is how far something is: a line of `room` cells, green as far as it got |
 | `width(&text)` | how many cells a terminal needs for it: two for `語` and for emoji that are drawn as pictures, none for a mark on another letter |
+| `pad(&text, room, side = Left)` | the text with blanks up to so many cells, behind it or with `Right` in front |
 | `shorten(&text, room, cut = End)` | the text in so many cells, with `…` for what is missing |
 | `wrap(&text, room)` | its lines, broken between words |

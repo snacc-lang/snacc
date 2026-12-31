@@ -24,14 +24,14 @@ Has to be in it:
 | No known bug that gives wrong results or lets something in | none known |
 | A borrow ends at its last use, and a method borrows only the fields it touches ([borrows](decisions/borrows.md)) | done |
 | C: variadic functions and bindings for a header ([c](decisions/c.md)) | done |
-| C: `--guard` | open |
+| `--guard`, and the rules of [`raw`](spec/raw.md) in one page | done |
 | HTTP/1.1 and HTTP/2, client and server, with routes, forms, multipart, cookies and WebSocket | done |
 | `snacc nutshell`, a prompt that runs one expression after the other ([nutshell](decisions/nutshell.md)) | done |
 | Regular expressions, with the classes of Unicode | done |
 | `std.encoding` with JSON, hex, Base64, binary, TOML and CSV | done |
 | `Secret(T)` for passwords, tokens and keys | done |
 | Small fields of a record share words, so three `u8` take 4 bytes and not 24 ([layout](decisions/layout.md)) | done |
-| Sums in types | open |
+| Sums in types ([sums](decisions/sums.md)) | done |
 | `@Inline(Always)` and `@Inline(Never)` | done |
 | `test --coverage`, `debug profile --flame`, `debug memory` | done |
 | Every public name of `core` and `std` has a sentence, and `docs.missing` keeps it so | done |

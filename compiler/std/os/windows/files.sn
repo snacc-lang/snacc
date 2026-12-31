@@ -243,12 +243,18 @@ pub read_link := (at: &Option(os.Handle), path: &str) -> Result(str, io.Kind) {
 }
 // False as well if it is not there or cannot be looked at.
 pub is_link := (dir: &Option(os.Handle), name: &str) -> bool { read_link(dir, name) is Ok(_) }
-// `modified` is in nanoseconds since 1970; `mode` is made up from what Windows knows.
-pub Stat := (size: int, modified: int, mode: int, is_dir: bool, is_file: bool)
-Facts := (attributes: int, modified: int, size: int, disk: int, index: int)
+Facts := (
+    attributes: int
+    created: int
+    accessed: int
+    modified: int
+    size: int
+    links: int
+    id: (disk: int, file: int)
+)
 facts := (file: &os.Handle) -> Result(Facts, io.Kind) {
-    // The attributes, three times, the disk, the size, how many names, and the index. Of two halves
-    // the upper one comes first.
+    // The attributes, three times, the disk, the size, how many names it has, and its number on the
+    // disk. Of two halves the upper one comes first.
     room: Array(int, 7) = Array.repeat(0)
     at := raw.address(&room)
     calls.check(
@@ -256,44 +262,73 @@ facts := (file: &os.Handle) -> Result(Facts, io.Kind) {
     )?
     Ok(Facts(
         calls.half(room[0])
+        os.from_filetime(raw.word(at + 4))
+        os.from_filetime(raw.word(at + 12))
         os.from_filetime(raw.word(at + 20))
-        bits.shl(calls.half(raw.word(at + 32)), 32) + calls.half(raw.word(at + 36))
-        calls.half(raw.word(at + 28))
-        bits.or(bits.shl(calls.half(raw.word(at + 44)), 32), calls.half(room[6]))
+        doubled(raw.word(at + 32))
+        calls.half(raw.word(at + 40))
+        (disk = calls.half(raw.word(at + 28)), file = doubled(raw.word(at + 44)))
     ))
 }
-// What tells the file at `path` from every other one while it exists. A link is one itself.
-pub identity := (path: &str) -> Option((int, int)) {
-    file := nt.open(0, &nt.full(path).ok()?, &nt.How(nt.see, options = nt.itself)).ok()?
-    all := facts(&file).ok()?
-    Some((all.disk, all.index))
+// A number whose upper half stands first.
+doubled := (halves: int) -> int { bits.or(bits.shl(halves, 32), bits.shr(halves, 32)) }
+allocated := (file: &os.Handle) -> Result(int, io.Kind) {
+    // FileStandardInfo: what it takes on the disk, its size, its links and two marks.
+    room: Array(int, 3) = Array.repeat(0)
+    calls.check(calls.ask(
+        raw.imported("kernel32.dll", "GetFileInformationByHandleEx")
+        file.number
+        1
+        raw.address(&room)
+        24
+    ))?
+    Ok(room[0])
 }
-// What is not on a disk, as a pipe, gives a `Stat` that is neither file nor directory.
-pub stat := (file: &os.Handle) -> Result(Stat, io.Kind) {
-    os.type_of(file.number) != 1 => Ok(Stat(0, 0, 438, False, False))
+// What is not on a disk, as a pipe, is neither file nor directory.
+pub stat := (file: &os.Handle) -> Result(listing.Stat, io.Kind) {
+    os.type_of(file.number) != 1 =>
+        Ok(listing.Stat(0, 0, 0, None, 438, False, False, 0, 1, (disk = 0, file = 0)))
     all := facts(file)?
     is_dir := nt.is_dir(all.attributes)
     may_write := bits.and(all.attributes, readonly) == 0
     // The same three bits for everybody.
-    Ok(Stat(
-        { is_dir => 0, all.size }
-        all.modified
-        ({ is_dir => 5, 4 } + { may_write => 2, 0 }) * 73
-        is_dir
-        not is_dir
+    Ok(listing.Stat(
+        size = { is_dir => 0, all.size }
+        modified = all.modified
+        accessed = all.accessed
+        created = Some(all.created)
+        mode = ({ is_dir => 5, 4 } + { may_write => 2, 0 }) * 73
+        is_dir = is_dir
+        is_file = not is_dir
+        allocated = allocated(file)?
+        links = all.links
+        id = all.id
     ))
 }
-// Follows links.
-pub look := (at: &Option(os.Handle), path: &str) -> Result(Stat, io.Kind) {
-    stat(&open(at, path, &path_only)?)
+// Without `follows` a link as the last name is looked at itself.
+pub look := (
+    at: &Option(os.Handle)
+    path: &str
+    follows: bool = True
+) -> Result(listing.Stat, io.Kind) {
+    follows => stat(&open(at, path, &path_only)?)
+    file := open(at, path, &nt.How(nt.see, options = nt.itself))?
+    mut out := stat(&file)?
+    // One to a directory has the mark of a directory.
+    if nt.links(&file)? { out.is_dir = False, out.is_file = False }
+    Ok(out)
 }
-// Regular files only.
-pub read_file := (at: &Option(os.Handle), path: &str) -> Result(List(u8), io.Kind) {
+// Regular files only. The bytes go to the end of `out`.
+pub read_into := (
+    at: &Option(os.Handle)
+    path: &str
+    out: &mut List(u8)
+) -> Result((), io.Kind) {
     file := open(at, path, &reading)?
     form := stat(&file)?
     form.is_dir => Err(io.IsDir)
     not form.is_file => Err(io.NotFile)
-    os.read_all(file.number, form.size)
+    os.read_all(out, file.number, form.size)
 }
 // Unsorted.
 pub read_dir := (dir: &Option(os.Handle)) -> Result(List(listing.Listed), io.Kind) {
@@ -328,12 +363,12 @@ pub read_dir := (dir: &Option(os.Handle)) -> Result(List(listing.Listed), io.Kin
             if name != "." and name != ".." {
                 attributes := calls.half(raw.word(at + 56))
                 // Which kind of reparse point it is only its tag says.
-                form := {
-                    bits.and(attributes, 0x400) != 0 => listing.Unknown
-                    nt.is_dir(attributes) => listing.Dir
-                    listing.File
+                kind: Option(listing.Kind) = {
+                    bits.and(attributes, 0x400) != 0 => None
+                    nt.is_dir(attributes) => Some(listing.Dir)
+                    Some(listing.File)
                 }
-                out.push!(listing.Listed(name, form))
+                out.push!(listing.Listed(name, kind))
             }
             next := calls.half(raw.word(at))
             if next == 0 { break }

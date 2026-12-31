@@ -40,6 +40,20 @@ pub Dir := priv (tree: Rc(monitor.Shared(Tree)), at: str) {
         tree.files.get(&at) is Some(bytes) => Ok(bytes.copy())
         Err(io.Error(path, { self.is_dir(&at) => io.IsDir, io.NotFound }))
     }
+    // Adds it to a list that is there.
+    pub read_into := (&self, path: str, out: &mut List(u8)) -> Result((), io.Error) {
+        out.extend!(&self.read(path)?)
+        Ok(())
+    }
+    // There are no links, so only `.` and `..` go.
+    pub canonicalize := (&self, path: str) -> Result(str, io.Error) {
+        at := self.resolve(&path)?
+        self.is_dir(&at) or self.has(path) => Ok({
+            at == self.at => "."
+            paths.relative(&self.at, &at).or(at)
+        })
+        Err(io.Error(path, io.NotFound))
+    }
     // A reader of what the file holds now; later writes do not show in it.
     pub reader := (&self, path: str) -> Result(any io.Reader, io.Error) {
         bytes := self.read(path)?
@@ -73,12 +87,14 @@ pub Dir := priv (tree: Rc(monitor.Shared(Tree)), at: str) {
     pub write_atomic := (&self, path: str, bytes: &List(u8)) -> Result((), io.Error) {
         self.write(path, bytes)
     }
-    // `modified` is always 0.
+    // All times are 0, nothing says when it was made, and a file takes as much as it holds.
     pub stat := (&self, path: str) -> Result(fs.Stat, io.Error) {
         at := self.resolve(&path)?
-        self.is_dir(&at) => Ok(fs.Stat(0, 0, fs.mode(7, 5, 5), True, False))
-        Ok(fs.Stat(self.read(path)?.len(), 0, fs.mode(6, 4, 4), False, True))
+        self.is_dir(&at) => Ok(stat(0, True, self.number(&at)))
+        Ok(stat(self.read(path)?.len(), False, self.number(&at)))
     }
+    // There are no links.
+    pub lstat := (&self, path: str) -> Result(fs.Stat, io.Error) { self.stat(path) }
     // Sorted by name.
     pub list := (&self, path: str) -> Result(List(fs.Entry), io.Error) {
         at := self.resolve(&path)?
@@ -86,10 +102,10 @@ pub Dir := priv (tree: Rc(monitor.Shared(Tree)), at: str) {
         tree := self.tree.value().get()
         mut out: List(fs.Entry) = []
         for file in tree.files.keys() {
-            if paths.dir(&file) == at { out.push!(fs.Entry(paths.name(&file), False)) }
+            if paths.dir(&file) == at { out.push!(fs.Entry(paths.name(&file), .File)) }
         }
         for one in tree.dirs.items() {
-            if paths.dir(&one) == at { out.push!(fs.Entry(paths.name(&one), True)) }
+            if paths.dir(&one) == at { out.push!(fs.Entry(paths.name(&one), .Dir, True)) }
         }
         out.sort_by!((a, b) { a.name < b.name })
         Ok(out)
@@ -198,7 +214,17 @@ pub Dir := priv (tree: Rc(monitor.Shared(Tree)), at: str) {
         paths.name(&bare) is "" | "." | ".." => Err(io.Error(path.copy(), io.BadPath))
         self.new(path, bare)
     }
+    // Which one of all it is, with the directories behind the files.
+    number := (&self, at: &str) -> int {
+        tree := self.tree.value().get()
+        tree.files.keys().find((one) { one == at }) is Some(i) => i
+        tree.files.len() + tree.dirs.items().find((one) { one == at }).or(tree.dirs.len())
+    }
     is_dir := (&self, at: &str) -> bool { at == "" or self.tree.value().get().dirs.has(at) }
+}
+stat := (size: int, is_dir: bool, number: int) -> fs.Stat {
+    mode := { is_dir => fs.mode(7, 5, 5), fs.mode(6, 4, 4) }
+    fs.Stat(size, 0, 0, None, mode, is_dir, not is_dir, size, 1, (disk = 0, file = number))
 }
 has_children := (tree: &Tree, dir: &str) -> bool {
     tree.files.keys().any((one) { one.starts_with("{dir}/") }) or tree.dirs.items().any((one) {
@@ -326,7 +352,11 @@ test "a directory in memory is like one on a disk" {
     all.read("../c") is Err(outside) and outside.kind == io.Outside
     all.read("/c") is Err(rooted) and rooted.kind == io.Outside
     all.read("a") is Err(is_dir) and is_dir.kind == io.IsDir
-    all.list(".") == Ok([fs.Entry("a", True), fs.Entry("c", False)])
+    all.list(".") == Ok([fs.Entry("a", .Dir, True), fs.Entry("c", .File)])
+    all.canonicalize("a/./../a/b.txt") == Ok("a/b.txt") and all.canonicalize("a/..") == Ok(".")
+    all.canonicalize("no") is Err(gone) and gone.kind == io.NotFound
+    mut held := ['>']
+    all.read_into("c", &mut held) == Ok(()) and held == ">two".bytes()
     all.write("a/d", &[1]) == Ok(())
     all.stat("a/d") is Ok(known) and known.size == 1 and known.is_file
     all.write("x/d", &[1]) is Err(_)
@@ -365,21 +395,6 @@ test "the others" {
     _ = io.write_str(&out, "b")
     out.str() == "ab"
 }
-test "a line that never ends" {
-    from := input("short\n{"x".repeat(100)}\nlast")
-    mut text := io.lines(&from, max = 10)
-    text.next!() == Some(Ok("short"))
-    text.next!() is Some(Err(long)) and long.kind == io.TooLong
-}
-test "what comes behind a line" {
-    from := input("one\r\n\ntwo bytes and\nmore")
-    mut text := io.lines(&from)
-    text.next!() == Some(Ok("one")) and text.next!() == Some(Ok(""))
-    text.exact!(3) == Ok("two".bytes())
-    text.next!() == Some(Ok(" bytes and"))
-    text.rest!() == Ok("more".bytes()) and text.rest!() == Ok([])
-    text.exact!(1) is Err(none) and none.kind == io.Closed
-}
 test "input in pieces, and what goes wrong at the end" {
     slow := input("one\ntwo", chunk = 1, error = Some(io.Closed))
     slow.read(9) == Ok("o".bytes()) and slow.read(0) == Ok([])
@@ -398,47 +413,6 @@ test "output that is full, and one that is written in large pieces" {
     out.str() == ""
     held.flush() == Ok(())
     out.str() == "one"
-}
-test "what stands behind a line that is too long is no line of its own" {
-    from := input("abcdefg\nxy\n", chunk = 2)
-    mut all := io.lines(&from, max = 3)
-    all.next!() is Some(Err(why)) and why.kind == io.TooLong
-    all.next!() == Some(Ok("xy")) and all.next!() == None
-    // And not for who asks for bytes, or for the rest.
-    again := input("abcdefg\nxy\n")
-    mut one := io.lines(&again, max = 3)
-    _ = one.next!()
-    one.exact!(1)? == "x".bytes() and one.rest!()? == "y\n".bytes()
-}
-test "the end of a line does not count, whichever it is" {
-    from := input("abc\r\nabc\nabcd\r\nab\r")
-    mut all := io.lines(&from, max = 3)
-    all.next!() == Some(Ok("abc")) and all.next!() == Some(Ok("abc"))
-    all.next!() is Some(Err(_))
-    all.next!() == Some(Ok("ab\r")) and all.next!() == None
-}
-test "lines are what cutting the whole text at each end gives" {
-    mut dice := random.Rng.new(5)
-    for _ in 0..2000 {
-        mut text := ""
-        for _ in 0..dice.below!(8) {
-            text = "{text}{["a", "\r", "\n", "x".repeat(dice.below!(70))][dice.below!(4)]}"
-        }
-        most := dice.below!(80)
-        from := input(text, chunk = 1 + dice.below!(90))
-        mut got: List(str) = []
-        mut all := io.lines(&from, max = most)
-        while all.next!() is Some(line) { got.push!({ line is Ok(it) => it.copy(), "too long" }) }
-        got == cut(&text, most)
-    }
-}
-cut := (text: &str, most: int) -> List(str) {
-    mut parts := text.split("\n")
-    Some(last) := parts.pop!() else => return []
-    ended := parts.map((one) { { one.ends_with("\r") => one.slice(0, one.len() - 1), one.copy() } })
-    mut out := ended
-    if last != "" { out.push!(last) }
-    out.map((one) { { one.len() > most => "too long", one.copy() } })
 }
 // Takes long for its first write, as a socket or a disk can.
 Slow(C: time.Clock) := (all: monitor.Shared(List(u8)), writes: monitor.Shared(int), clock: &C) {

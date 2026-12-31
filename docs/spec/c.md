@@ -103,7 +103,7 @@ pub moved := (all: &List(Point)) -> List(Point) {
 | `p.read()`, `p.write(&value)`, `c.read_str(p)` | what stands there. Nobody knows whether it still does, so only a file that may use `raw` can ask |
 | `c.Long.from(n)`, `n.int()`, `c.ULong.from(n)`, `n.u64()` | a `long` and an `unsigned long`, which have 32 bits on Windows and 64 elsewhere |
 
-A pointer does not keep what it leads to: the `c.Memory` or `c.Text` has to have a name that lasts until C is done with it. Arrays in a record, unions, bit fields and packed records are not supported.
+A pointer does not keep what it leads to: the `c.Memory` or `c.Text` has to have a name that lasts until C is done with it. Arrays in a record, unions, bit fields and packed records are not supported. What else has to hold is in [raw](raw.md), and [`--guard`](raw.md#--guard) looks at it while the program runs.
 
 ## From a header
 `snacc util bindings` prints the declarations of a header once, for a file of the sources:

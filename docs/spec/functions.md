@@ -54,6 +54,8 @@ failed := (code: int) -> str { "failed with {code}" }
 - `@Inline(Never)` leaves each call a call, so the function keeps a name of its own in a profile.
 - `snacc debug why FILE` says for each call what became of it.
 
+`@PerLevel` compiles a function for each level of the CPU: [lanes](lanes.md#for-each-level).
+
 ## Surrounding names
 A name in a block can be the same as one outside of all functions, and hides it there. So a new definition never breaks a block that is there already. Two names of one function cannot be the same.
 

@@ -26,6 +26,7 @@ The [tour](../tour.md) is the way in. How it is used from a shell is in [command
 | [lists](lists.md) | What `std.lists` and `std.sort` add to a list |
 | [html](html.md) | Pages as values, with text escaped where it stands |
 | [markdown](markdown.md) | CommonMark as a tree, and as a page |
+| [cli](cli.md) | Command lines that are read into a type |
 | [json](json.md) | How values are read from JSON and written as it |
 | [toml](toml.md) | How values are read from TOML and written as it |
 | [csv](csv.md) | Rows of CSV, and records by the names of the header |
@@ -58,6 +59,7 @@ The [tour](../tour.md) is the way in. How it is used from a shell is in [command
 | [process](process.md) | Other programs, and the variables around this one |
 | [time](time.md) | Clocks, lengths of time, dates and time zones |
 | [c](c.md) | `std.c`: calling libraries of C |
+| [raw](raw.md) | Memory by its address: the rules, and `--guard`, which finds what breaks them |
 | [machine](machine.md) | How `+` is defined |
 | [examples](examples/) | `std` in use, mostly one page per module. Without one: `std.acorn`, `std.check`, `std.encoding`, `std.os`, `std.pointers` |
 | [checks](checks.md) | What `snacc check` says of a program that is right, and how a package chooses |

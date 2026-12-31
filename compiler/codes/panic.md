@@ -66,7 +66,32 @@ main := () { _ = List.repeat(0, 1_000_000_000_000_000).len() }
 ```
 
 ## `memory.place.invalid`
-A place was used where there is no memory, which only a mistake in the compiler or in `core` can do.
+A place was used where there is no memory, which only a mistake in `raw`, in C or in the compiler
+can do. A program that is built with `--guard` finds most of them where they begin.
+
+## `memory.place.outside`
+Memory was used in front of a piece or behind its end. Only a program with `--guard` says this and
+what follows.
+
+## `memory.place.freed`
+Memory was used that is freed.
+
+## `memory.place.spoiled`
+Something wrote behind the end of a piece, or into one that is freed, and no `raw` did: C, or a
+borrow of `raw.point`. It is only seen when the piece is freed or used again, or at the end.
+
+## `memory.piece.twice`
+A piece was freed twice, so it had two owners.
+
+## `memory.piece.size`
+A piece was freed with another size than it was allocated with: something wrote over the list that
+owns it.
+
+## `memory.piece.unknown`
+What was freed is no piece, or not the beginning of one.
+
+## `memory.piece.held`
+`main` or a test is done, and nobody freed this. Its owner was overwritten.
 
 ## `machine.level.missing`
 The CPU lacks something of the `--level` that the program was built for.
