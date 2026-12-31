@@ -5,6 +5,7 @@ use std.os.children
 use std.os.files
 use std.os.terminals
 use std.process.catching
+use std.process.ending
 use std.process.environment
 use std.tasks.blocks
 use std.tasks.parallel
@@ -23,7 +24,7 @@ pub Env := interface { get: (&self, name: str) -> Option(str) }
 // The environment that the program got, `sys.env`.
 pub Vars := priv (around: int) {
     pub drop! := (&mut self) { }
-    // Frees nothing.
+    // The value of a variable.
     pub get := (&self, name: str) -> Option(str) { environment.env(self.around, name) }
     // The directory for files that nobody keeps, for `Dir.temp_dir`.
     pub temp := (&self) -> str {
@@ -227,7 +228,9 @@ pub Child := priv (
     code: Option(Result(int, io.Kind))
     screen: Option(int)
 ) {
-    pub drop! := (&mut self) { if self.code is None { _ = killed(self.child, &self.screen) } }
+    pub drop! := (&mut self) {
+        if self.code is None { _ = ending.killed(self.child, &self.screen) }
+    }
     // Timeout kills and gives TimedOut.
     pub wait! := (&mut self) -> Result(Captured, io.Error) {
         code := self.status!()?
@@ -239,7 +242,7 @@ pub Child := priv (
             if io.about(&self.name, os.poll(self.child))? is Some(code) {
                 self.code = Some(Ok(code))
             } else if self.deadline is Some(end) and os.clock(True) >= end {
-                self.code = Some(cut(self.child, &self.screen))
+                self.code = Some(ending.cut(self.child, &self.screen))
             }
         }
         self.code is {
@@ -254,40 +257,51 @@ pub Child := priv (
     }
     // Asks it and all that it started to end, with `Terminate`, and after `grace` nanoseconds kills
     // what still runs. Gives its exit code.
-    pub end! := (&mut self, grace: int) -> Result(int, io.Error) {
-        self.code is Some(before) => io.about(&self.name, before)
+    pub stop! := (&mut self, grace: int) -> Result(int, io.Error) {
+        self.code is Some(_) => self.status!()
+        self.code = Some(Ok(self.stopped(grace, () { os.sleep(time.millisecond) })?))
+        self.status!()
+    }
+    // Ends a program and all that it started, with a `pause` between two looks at them.
+    stopped := (
+        &self
+        grace: int
+        pause: () -> ()
+    ) -> Result(int, io.Error) {
         // Who is gone leaves those it started to the system, so they are noted before any is asked.
         mut all := children.below(self.child)
         _ = children.signal(self.child, Terminate.signal_number())
-        for one in &all { _ = children.signal(one, Terminate.signal_number()) }
+        for other in &all { _ = children.signal(other, Terminate.signal_number()) }
         until := waits.after(grace)
         mut code: Option(int) = None
         while os.clock(True) < until {
             if code == None { code = io.about(&self.name, os.poll(self.child))? }
-            if code != None and not all.any((one) { children.lives(one) }) { break }
-            os.sleep(time.millisecond)
+            if code != None and not all.any((other) { children.lives(other) }) { break }
+            pause()
         }
         if code == None { all.extend!(&children.below(self.child)) }
-        for one in &all {
-            if not children.lives(one) { continue }
-            for more in &children.below(one) { _ = children.kill(more) }
-            _ = children.kill(one)
+        for other in &all {
+            if not children.lives(other) { continue }
+            for more in &children.below(other) { _ = children.kill(more) }
+            _ = children.kill(other)
         }
-        last := code is { Some(it) => Ok(it), None => children.kill(self.child) }
+        last := code is {
+            Some(it) => it
+            None => io.about(&self.name, ending.killed(self.child, &self.screen))?
+        }
         // The system takes a moment over each, and whoever comes next may want what they held.
         gone := waits.after(grace)
-        while all.any((one) { children.lives(one) }) and os.clock(True) < gone {
+        while all.any((other) { children.lives(other) }) and os.clock(True) < gone {
             os.sleep(time.millisecond)
         }
-        self.code = Some(last.copy())
-        io.about(&self.name, last)
+        Ok(last)
     }
     // Waits too, and gives only the exit code.
     pub status! := (&mut self) -> Result(int, io.Error) {
         self.code is { Some(before) => io.about(&self.name, before), None => self.ended!() }
     }
     ended! := (&mut self) -> Result(int, io.Error) {
-        code := await_exit(self.child, &self.deadline, &self.screen)
+        code := ending.await(self.child, &self.deadline, &self.screen)
         self.code = Some(code.copy())
         io.about(&self.name, code)
     }
@@ -396,23 +410,19 @@ pub Stream := priv (run: Child, to: Option(os.Handle), from: os.Handle, terminal
     // Closes its stdin.
     pub close_stdin! := (&mut self) { self.to = None }
     pub signal := (&self, which: Signal) -> Result((), io.Error) { self.run.signal(which) }
-    // Asks it to end, so that it can end what it started, and ends it when it is still there after
-    // so many nanoseconds. What it still says is lost.
-    pub stop! := (&mut self, within: int) -> Result(int, io.Error) {
-        self.signal(Terminate)?
-        until := waits.after(within)
-        while os.clock(True) < until {
-            if self.run.poll!()? is Some(code) { return Ok(code) }
-            // It cannot end while it waits for room in the pipe.
-            if self.ready(moment)? and self.read(64 * 1024)?.len() == 0 {
-                ended := environment.wait_until(self.run.child, &Some(until))
-                _ = io.about(&self.run.name, ended)?
-                break
-            }
-        }
-        if self.run.poll!()? is None { self.signal(Kill)? }
-        // Something that it started can still have the pipe, so nobody waits for the end of that.
+    // As `Child.stop!`. What it still says is lost.
+    pub stop! := (&mut self, grace: int) -> Result(int, io.Error) {
+        self.run.code is Some(_) => self.run.status!()
+        self.run.code = Some(Ok(self.run.stopped(grace, () { self.skip() })?))
         self.run.status!()
+    }
+    // A moment in which it finds room in the pipe, which it may wait for before it can end.
+    skip := (&self) {
+        self.ready(time.millisecond) is {
+            Ok(False) => return
+            Ok(True) and self.read(64 * 1024) is Ok(piece) and piece.len() > 0 => return
+            _ => os.sleep(time.millisecond)
+        }
     }
     // For a program that nobody trusts to end, or to say only what fits into memory.
     pub limited := (self, most: int, silence: int) -> Limited {
@@ -431,49 +441,11 @@ pub Stream := priv (run: Child, to: Option(os.Handle), from: os.Handle, terminal
         self.run.status!()
     }
 }
-// Wait, kill at the deadline.
-await_exit := (
-    child: int
-    until: &Option(int)
-    screen: &Option(int)
-) -> Result(int, io.Kind) {
-    if until is Some(_) or waits.is_task() {
-        ended := environment.wait_until(child, until)
-        if ended != Ok(True) {
-            code := cut(child, screen)
-            _ = ended?
-            return code
-        }
-    }
-    gone(child, screen)
-}
-killed := (child: int, screen: &Option(int)) -> Result(int, io.Kind) {
-    screen is None => children.kill(child)
-    _ = children.signal(child, 9)
-    gone(child, screen)
-}
-// Its code once it has ended. Where it cannot end before all on its screen was read, that is
-// thrown away.
-gone := (child: int, screen: &Option(int)) -> Result(int, io.Kind) {
-    Some(outer) := screen else => return os.wait(child)
-    while {
-        if os.poll(child)? is Some(code) { return Ok(code) }
-        mut lost: List(u8) = []
-        _ = os.read(&mut lost, outer, 4096)
-        os.sleep(1_000_000)
-    }
-}
-// Ends one whose time is up. One that ended by itself meanwhile keeps its code.
-cut := (child: int, screen: &Option(int)) -> Result(int, io.Kind) {
-    code := killed(child, screen)?
-    // What SIGKILL gives.
-    { code == 128 + 9 => Err(io.TimedOut), Ok(code) }
-}
 // The exit code, 128 + signal if killed, and all that was written.
 pub Captured := (code: int, stdout: str, stderr: str)
 moment := 50 * 1_000_000
 // How long a program over its limits has to end by itself.
-farewell := 2_000_000_000
+farewell := 2 * time.second
 // What a program says next: bytes, nothing for now, or that it is done. One that said more than it
 // may, or nothing for too long, was stopped.
 pub Heard := Bytes(List(u8)) | Quiet | Done | TooMuch | TooSilent
@@ -486,14 +458,14 @@ pub Limited := priv (stream: Stream, most: int, silence: int, got: int, since: i
             piece.len() == 0 => return Ok(Done)
             self.got += piece.len()
             self.since = os.clock(True)
-            self.got > self.most => { _ = self.stop!()?, return Ok(TooMuch) }
+            self.got > self.most => { _ = self.stop!(farewell)?, return Ok(TooMuch) }
             return Ok(Bytes(piece))
         }
-        os.clock(True) - self.since > self.silence => { _ = self.stop!()?, Ok(TooSilent) }
+        os.clock(True) - self.since > self.silence => { _ = self.stop!(farewell)?, Ok(TooSilent) }
         Ok(Quiet)
     }
     // It gets somewhere without a word, so its silence begins again.
     pub moved! := (&mut self) { self.since = os.clock(True) }
     pub status! := (&mut self) -> Result(int, io.Error) { self.stream.status!() }
-    pub stop! := (&mut self) -> Result(int, io.Error) { self.stream.stop!(farewell) }
+    pub stop! := (&mut self, grace: int) -> Result(int, io.Error) { self.stream.stop!(grace) }
 }

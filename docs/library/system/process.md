@@ -51,15 +51,15 @@ A `Program` is the right to start that one. A `Child` or `Stream` that is droppe
 | `output()` | `Result(List(u8), io.Error)`, what it wrote to stdout so far |
 | `poll!()` | `Result(Option(int), io.Error)`, the exit code, or `None` while it runs |
 | `signal(which)` | `Result((), io.Error)` |
-| `end!(grace)` | `Result(int, io.Error)`, once it and [all that it started](#ending-all-of-it) have ended |
+| `stop!(grace)` | `Result(int, io.Error)`, once it and [all that it started](#ending-all-of-it) have ended |
 
 `which` is `Terminate` (asks it to end), `Kill` (does not ask), `Hangup`, `Interrupt`, `Quit`, `User1` or `User2`. Signaling a child that has ended does nothing and is no error. On Windows `Terminate` and `Kill` both end it at once, and the others are `io.Unsupported`.
 
 A `Stream` is an `io.Reader` and an `io.Writer`, and also has `signal`. `ready(timeout)` says whether reading would not wait, now or within so many nanoseconds. `close_stdin!()` closes its stdin. `status!()` does that too, discards the rest of the output and returns the exit code.
 
-`stop!(within)` asks it to end, ends it when it still runs after so many nanoseconds, and returns the exit code.
+`stop!(grace)` is that of a `Child`, and what the program still writes meanwhile is lost.
 
-For a program that may never end, or say more than fits into memory, `limited(most, silence)` makes a `process.Limited` of the stream: at most so many bytes, and never so many nanoseconds without one. `next!()` waits 50 ms at most and gives `Bytes(all)`, `Quiet` for nothing yet, `Done`, or `TooMuch` or `TooSilent` when it was stopped. `moved!()` begins the silence again, `status!()` gives the exit code, and `stop!()` ends it.
+For a program that may never end, or say more than fits into memory, `limited(most, silence)` makes a `process.Limited` of the stream: at most so many bytes, and never so many nanoseconds without one. `next!()` waits 50 ms at most and gives `Bytes(all)`, `Quiet` for nothing yet, `Done`, or `TooMuch` or `TooSilent` when it was stopped. `moved!()` begins the silence again, `status!()` gives the exit code, and `stop!(grace)` ends it.
 
 **A pipe holds 64 KB, so writing more than that without reading can deadlock**, until `how.timeout` makes it `io.TimedOut`. `capture` cannot deadlock, since it uses files in memory.
 
@@ -104,7 +104,7 @@ Nothing watches the clock by itself. A child past its `timeout` is ended when `w
 
 ## Ending all of it
 
-`end!(grace)` asks a child and every process below it with `Terminate`, and after `grace` nanoseconds kills what still runs. It finds those below also when they lead groups of their own. One whose parent had ended before is not found, and on macOS this is untried.
+`stop!(grace)` asks a child and every process below it with `Terminate`, and after `grace` nanoseconds kills what still runs. It finds those below also when they lead groups of their own. One whose parent had ended before is not found, and on macOS this is untried.
 
 ## Environment
 
