@@ -25,14 +25,14 @@ A `Shape` has two lists with one item per field: `names`, and `omits`, whether t
 | `skips` | unknown members are skipped instead of being an error |
 
 - **Ask at compile time and borrow the result**, as above. Without `@` it is computed again for each value, and without `&` its lists are copied.
-- In your format, `@(T.attr() is Some(record.Text(_)))` asks for the mark, `record.parse(&text)` reads such a type and `record.unread(@T.attr(), &text)` is what is wrong when that gives `None`.
+- In your format, `@(T.attr() is Some(record.Text(_)))` asks for the mark, `record.parse(&text)` reads such a type and `record.unread(@T.attr(), &text)` is what is wrong when that gives an `Err`.
 - Two fields or two variants with the same name are a compile error.
 - If `form` decides which code is needed, make it a constant, so the unused code stays out of the program: `form := @{ it: record.Shape(T) = record.Shape.of(v.name), it.form }`.
 
 ### A type that is a text
 A type marked with `@record.Text("a UUID")` is written as the text that its `str` gives and read with its `parse`, in JSON, TOML and CSV. What stands in the mark is what a reader expects, for its message: ``expected a UUID, found `0190` ``. `uuid.Uuid`, `version.Version` and `ip.Network` have it.
 
-`parse` takes a `&str` and gives an `Option` of the type, or a `Result` with a `str` as its error. A type without the mark is written field by field, whatever methods it has.
+`parse` is `pub`, takes a `&str` and gives a `Result` of the type, with a `str` or a `mismatch.Error` of `std.strings.mismatch` as its error. A number may give an `Option`. A type without the mark is written field by field, whatever methods it has.
 
 ```test
 use std.encoding.hex
@@ -42,10 +42,11 @@ use std.strings
 
 @record.Text("a colour such as #ff8800")
 Colour := (parts: List(u8)) {
-    parse := (text: &str) -> Option(Colour) {
-        parts := hex.parse(&text.strip_prefix("#")?)?
-        parts.len() != 3 => None
-        Some(Colour(parts))
+    pub parse := (text: &str) -> Result(Colour, str) {
+        Some(digits) := text.strip_prefix("#") else => return Err("no `#` in front")
+        parts := hex.parse(&digits).map_err((why) { why.str() })?
+        parts.len() != 3 => Err("not 6 digits")
+        Ok(Colour(parts))
     }
     str := (&self) -> str { "#{hex.print(&self.parts)}" }
 }
@@ -57,8 +58,8 @@ test "in JSON" {
         and why.str() == "1:13: [1]: expected a colour such as #ff8800, found `red`"
 }
 test "in a format of your own" {
-    red: Option(Colour) = record.parse("red")
-    red == None
+    red: Result(Colour, str) = record.parse("red")
+    red == Err("no `#` in front")
     record.unread(Some(record.Text("a colour")), "red").str() == "expected a colour, found `red`"
 }
 ```

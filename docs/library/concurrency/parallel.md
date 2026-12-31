@@ -20,6 +20,7 @@ sizes := (texts: &List(str)) -> List(int) { parallel.map(texts, (text) { text.le
 
 ## Rules and costs
 
+- A result of `map_or` can't keep a reference to `stop`.
 - The functions and items may hold nothing with a `drop!`, no `any` and no function that is only known at run time. So the order of the calls can't be observed, and you need no capability.
 - When several items panic, you get the report of the first one, with its call stack.
 - It uses more memory than one core, and the maximum call depth varies a little between items.

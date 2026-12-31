@@ -28,9 +28,9 @@ A key, or an item of a `Set`, can be any type that `==` compares. You iterate in
 | `map(to: (&K, &V) -> W)` | `Map(K, W)` with the same keys |
 | `keys()`, `values()` | `&List(K)` and `&List(V)`, in the same order |
 | `pairs()` | keys with values, in order: `for (key, value) in ages.pairs()` |
-| `entries()` | `List((K, V))`, copies of both, in order |
+| `pairs().list()` | `List((K, V))`, copies of both, in order |
 
-To sort by count, then by word, `use std.sort` and write `counts.entries().sorted_on((one) { (word, n) := one, (-n, word) })`.
+To sort by count, then by word, `use std.sort` and write `counts.pairs().list().sorted_on((one) { (word, n) := one, (-n, word) })`.
 
 ## Set
 
@@ -75,7 +75,7 @@ test "count words" {
     for word in "a b a".words() { counts.entry!(word, 0) += 1 }
     counts.keys() == ["a", "b"]
     counts.values() == [2, 1]
-    counts.entries() == [("a", 2), ("b", 1)]
+    counts.pairs().list() == [("a", 2), ("b", 1)]
     mut text := ""
     for (word, n) in counts.pairs() { text = "{text}{word}{n} " }
     text == "a2 b1 "
@@ -86,6 +86,7 @@ test "whole maps" {
     sizes == maps.Map.from(&[("l", 4), ("m", 3), ("s", 1)])
     sizes.retain!((_size, n) { n > 1 })
     sizes.map((size, n) { "{n}{size}" }).values() == ["3m", "4l"]
+    sizes.pairs().list() == [("m", 3), ("l", 4)]
     maps.group(&[1, 2, 3], (n) { n % 2 }).get(&1) == Some([1, 3])
 }
 test "sets" {

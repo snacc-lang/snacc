@@ -5,7 +5,6 @@ Runs many things at once that spend their time waiting, such as connections or d
 Complete programs are in [examples/tasks.md](examples/tasks.md).
 
 ## sys.tasks
-
 | Function | Gives |
 |---|---|
 | `over(&items, count, (item) { .. })` | a loop over the results, each as soon as it is ready. `count` items run at once, and the function gets a `&` of each |
@@ -35,18 +34,17 @@ serve := (all: &tasks.Tasks, door: net.Listener) -> Result((), io.Error) {
 The loop ends when all tasks are done. **Leaving it early stops the other tasks and waits for them.**
 
 ## Stopping
-
 - In a stopped task, every wait returns `io.Stopped`, this one and all later ones: on streams, listeners, clocks, programs, their pipes and stdin.
 - A program that the task ran is ended.
 - Files, stdout and stderr are not cut off, since a half-written output would be worse.
 - A loop is stopped together with the task that takes its results. Before the first result, it is stopped with the task that created it.
 
 ## Limits and failures
-
 - When as many results are waiting as there are tasks, no new item starts until the loop takes one.
 - A panic in a task ends the program.
 - Tasks that write to the same stream interleave their output.
 - `count` is an upper limit, and below 1 it panics. If the system gives fewer threads, fewer items run at once. With none, the loop runs each item itself when you ask for its result. A thread freed by one loop goes to another that is short.
+- Windows asks the console something for each new thread of a program that has one. That takes 0.2 ms, but 80 ms when other programs keep all cores busy. Later loops get the threads that are there already.
 - `together` needs all its threads, so it returns an `io.Error` that says why it couldn't get them.
 - Under a memory limit, thread stacks together use half of what `main`'s stack leaves.
 
@@ -77,7 +75,7 @@ leave := (room: &tasks.Shared(int)) { room.change((inside) { inside -= 1 }) }
 ```
 
 - Neither the value nor a function's result may hold a reference.
-- A task waiting for its turn can't be stopped, so keep `change` short.
+- A task waiting for its turn can't be stopped, so keep `change` short. Turns are not in order, but every half millisecond the one that waits longest in `when`, `acquire`, `push` or `pop` is next.
 - Tasks that each hold one value and wait for the other's panic, with the call stacks of all of them. So does changing a value inside its own change.
 - Inside a change, starting a loop over tasks, ending one, or waiting in `when` on another value panics, since other tasks may need what you hold. What gives `timeout = Some(0)` does not wait.
 - Nothing detects a `when` whose condition never becomes true.

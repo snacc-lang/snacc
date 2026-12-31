@@ -2,7 +2,7 @@
 
 `bitset.BitSet` is a set of non-negative integers, stored as bits. It takes as many bits as the largest number needs, so use it when your numbers are small.
 
-It has the same methods as [`maps.Set`](maps.md): `new()`, `from(&items)`, `len()`, `has(n)`, `push!(n)`, `remove!(n)`, `clear!()`, `union`, `intersection`, `difference`, `symmetric_difference`, `is_subset` and `is_disjoint`.
+It has the same methods as [`maps.Set`](maps.md): `new()`, `from(&items)`, `len()`, `has(n)`, `push!(n)`, `remove!(n)`, `clear!()`, `retain!`, `extend!`, `union`, `intersection`, `difference`, `symmetric_difference`, `is_subset` and `is_disjoint`.
 
 | Method | Gives |
 |---|---|
@@ -23,6 +23,9 @@ test "small numbers" {
     mut sum := 0
     for n in set.items() { sum += n }
     sum == 4
+    set.extend!(&bitset.BitSet.from(&[2, 90]))
+    set.retain!((n) { n % 2 == 0 })
+    set.list() == [2, 90]
     set.clear!()
     set.len() == 0
 }

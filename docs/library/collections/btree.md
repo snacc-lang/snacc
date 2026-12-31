@@ -10,8 +10,10 @@
 | `floor(key)`, `ceil(key)` | the pair with the greatest key `<= key`, and with the smallest key `>= key` |
 | `pairs()`, `range(from, to)` | the pairs in order: all, or those with `from <= key < to` |
 | `keys()`, `values()` | copies, in key order |
+| `retain!(fits)`, `extend!(&other)`, `map(to)` | as for `maps.Map` |
+| `pairs().list()`, `range(from, to).list()` | `List((K, V))`, copies of the pairs |
 
-`TreeSet(T)` has `new()`, `from(&items)`, `len()`, `has`, `push!` (returns whether it was new), `remove!`, `clear!`, `first()`, `last()`, `floor`, `ceil`, `items()`, `range(from, to)` and `list()`.
+`TreeSet(T)` has `new()`, `from(&items)`, `len()`, `has`, `push!` (returns whether it was new), `remove!`, `retain!`, `clear!`, `first()`, `last()`, `floor`, `ceil`, `items()`, `range(from, to)` and `list()`.
 
 It combines like [`maps.Set`](maps.md): `extend!(&other)`, the new sets `union`, `intersection`, `difference` and `symmetric_difference`, and `is_subset` and `is_disjoint`. All take another `TreeSet`.
 
@@ -35,6 +37,16 @@ test "a map in order" {
     seen.len() == 6 and all.remove!(10) == Some("a")
     all.clear!()
     all.len() == 0
+}
+test "change many" {
+    mut all := btree.TreeMap.from(&[(2, "b"), (1, "a")])
+    all.extend!(&btree.TreeMap.from(&[(3, "c")]))
+    all.retain!((key, _value) { key != 2 })
+    all.map((key, value) { "{key}{value}" }).values() == ["1a", "3c"]
+    all.range(1, 3).list() == [(1, "a")]
+    mut set := btree.TreeSet.from(&[1, 2, 3])
+    set.retain!((n) { n != 2 })
+    set.list() == [1, 3]
 }
 test "a set in order" {
     mut all := btree.TreeSet.from(&[3, 1])

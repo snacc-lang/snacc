@@ -13,9 +13,9 @@ use std.tasks.waits
 
 // `lock` is taken by the thread `owner`, and `asking` are those that wait for a change, the one
 // that waits the longest in front. `last` is where the next one goes, and `coming` are those that
-// were woken and do not have the turn yet, of which there can be `wave`, or two. `copy` says in
-// which copy of the program they are.
-Turn := (lock: int, owner: int, asking: int, last: int, coming: int, wave: int, copy: u32)
+// were woken and do not have the turn yet, of which there can be `wave`, or two. From `due` on the
+// next one who is woken gets the turn itself. `copy` says in which copy of the program they are.
+Turn := (lock: int, owner: int, asking: int, last: int, coming: int, wave: int, due: int, copy: u32)
 record := (turn: int) -> &mut Turn { raw.point(turn) }
 words := { none: List(Turn) = [], raw.size_of(&none) / 8 }
 // The memory of one turn, free.
@@ -31,7 +31,8 @@ pub take := (turn: int) {
     }
     order.pause()
     if raw.compare_swap(raw.address(&record(turn).lock), 0, 1) != 0 and not soon(turn) {
-        look(turn, raw.frame())
+        // Only one who holds something can be a part of a circle.
+        if blocks.mine().holds > 0 { look(turn, raw.frame()) }
         taken(raw.address(&record(turn).lock))
         _ = lock.swap(raw.address(&blocks.mine().wanted), 0)
     }
@@ -59,13 +60,18 @@ taken := (at: int) {
 // thousands come one after the other, each after the time that a busy machine takes to wake it.
 // Each who was woken asks the same once it has the turn, so none is forgotten. Whoever waits needs
 // the turn to leave, so what `fits` stands on stays. Each leaves the list here.
+//
+// Whoever gives the turn can have it again before one who was woken is there, for as long as it
+// likes. So every half a millisecond the first one is given the turn itself, and nobody comes
+// between. Always doing that would make each change wait for a thread to wake up.
 @Inline(Always)
 pub give := (turn: int) {
     forget(turn)
     mut left := numbers.max(record(turn).wave, woken) - record(turn).coming
     if left > 0 {
         for thread in chain.each(raw.address(&record(turn).asking)) {
-            fits: &(() -> bool) = raw.point(blocks.of(thread).fits)
+            // Without the bit of one that stopped waiting and takes the turn itself.
+            fits: &(() -> bool) = raw.point(bits.and(blocks.of(thread).fits, -2))
             if fits() {
                 chain.unlink(
                     raw.address(&blocks.of(thread).place)
@@ -73,6 +79,7 @@ pub give := (turn: int) {
                 )
                 record(turn).coming += 1
                 waits.ring(thread)
+                if is_due(turn) and passed(turn, thread, fits) { return }
                 left -= 1
                 if left == 0 { break }
             }
@@ -82,6 +89,29 @@ pub give := (turn: int) {
 }
 woken := 2
 widest := 1_000_000
+// How long a turn is given to whoever comes first, in nanoseconds.
+open := 500_000
+// Whether one who waits is owed the turn by now. In a schedule the seed says who goes on.
+is_due := (turn: int) -> bool {
+    order.is_scheduled() => False
+    os.clock(True) >= record(turn).due
+}
+// Gives the turn, which stays taken, to `thread`, whose bell has rung. False: it does not wait for
+// it any more. Once it has the turn it can go on and end, so nothing of it is touched after that.
+passed := (turn: int, thread: int, fits: &(() -> bool)) -> bool {
+    raw.put(raw.address(&record(turn).owner), thread)
+    word := raw.address(&blocks.of(thread).fits)
+    if raw.compare_swap(word, raw.address(fits), handed) != raw.address(fits) {
+        raw.put(raw.address(&record(turn).owner), raw.heap())
+        return False
+    }
+    blocks.mine().holds -= 1
+    True
+}
+// In the `fits` of a thread, once the turn is its.
+handed := 1
+// Whether somebody waits for a change.
+pub is_awaited := (turn: int) -> bool { record(turn).asking != 0 }
 // The one that was woken has the turn, and `goes` says whether it can go on.
 arrived := (turn: int, goes: bool) {
     record(turn).coming -= 1
@@ -168,7 +198,8 @@ pub rest := (
     mine := raw.heap()
     bell := raw.address(&blocks.mine().bell)
     rung := lock.look(bell)
-    blocks.mine().fits = raw.address(fits)
+    word := raw.address(&blocks.mine().fits)
+    _ = lock.swap(word, raw.address(fits))
     forget(turn)
     head := raw.address(&record(turn).asking)
     last := raw.address(&record(turn).last)
@@ -183,7 +214,16 @@ pub rest := (
     if was_woken { give(turn) } else { leave(turn) }
     if not waits.is_stopped() { order.wait(bell, rung, left) }
     waits.part(mine)
-    take(turn)
+    // From here on no change hands it the turn: it would wait for the lock and have it already.
+    if raw.compare_swap(word, raw.address(fits), raw.address(fits) + 1) != raw.address(fits) {
+        // It was given to this one already.
+        blocks.mine().holds += 1
+        // From now, and not from when it was given: waking can take longer than `open` on a busy
+        // machine, and then each change would hand over.
+        record(turn).due = os.clock(True) + open
+    } else {
+        take(turn)
+    }
     is_woken := not chain.stands(place)
     chain.unlink(place, last)
     if is_woken { arrived(turn, fits()) }

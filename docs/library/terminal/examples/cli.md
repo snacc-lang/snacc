@@ -63,7 +63,7 @@ test "a type of its own" {
 }
 Sized := (size: Size)
 Size := (width: int, height: int) {
-    parse := (text: &str) -> Result(Size, str) {
+    pub parse := (text: &str) -> Result(Size, str) {
         Some((width, height)) := text.cut("x") else => Err("expected WIDTHxHEIGHT")
         Ok(Size(int.parse(width).ok_or("no width")?, int.parse(height).ok_or("no height")?))
     }

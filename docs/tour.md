@@ -111,7 +111,7 @@ use std.strings
 main := (sys: System) {
     mut counts: maps.Map(str, int) = maps.Map.new()
     for word in "to be or not to be".words() { counts.entry!(word, 0) += 1 }
-    sys.stdout.print("{counts.entries()}")
+    sys.stdout.print("{counts.pairs().list()}")
 }
 ```
 ```output

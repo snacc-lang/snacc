@@ -135,7 +135,7 @@ A body is `http.Bytes(bytes)`, or `http.Body.from(reader, len = ..)`, which is r
 | `pairs()`, `len()` | all, in order, with names in lower case |
 | `str()` | a line for each, **hiding the values of `authorization`, `cookie`, `proxy-authorization` and `set-cookie`** |
 
-`http.print_date(moment)` formats nanoseconds since 1970 as a header date such as `last-modified`. `http.parse_date(text)` reads all three forms of RFC 9110, as an `Option(int)`.
+`http.print_date(moment)` formats nanoseconds since 1970 as a header date such as `last-modified`. `http.parse_date(text)` reads all three forms of RFC 9110, as a `Result(int, mismatch.Error)` of `std.strings.mismatch`.
 
 ## Errors
 

@@ -9,6 +9,8 @@
 | `push!(item)`, `pop!()` | nothing; `Option(T)`, the smallest, removed |
 | `swap!(item)` | `T`: adds `item` and removes the smallest, in one step |
 | `drain!()`, `clear!()` | `List(T)`, all items in order; nothing |
+| `items()` | `&List(T)`, all items in no particular order |
+| `retain!(fits)`, `extend!(&other)` | nothing. Drops what doesn't fit, or adds copies, in linear time |
 
 To take out the largest first, wrap items in `heap.Reverse(x)`. `.item` gives you `x` back.
 
@@ -40,6 +42,13 @@ test "the least first" {
     queue.drain!() == [3, 4, 5]
     queue.clear!()
     queue.pop!() == None
+}
+test "look and change" {
+    mut queue := heap.Heap.from([5, 1, 4])
+    queue.items().len() == 3 and queue.items().has(4)
+    queue.retain!((n) { n > 1 })
+    queue.extend!(&heap.Heap.from([2]))
+    queue.drain!() == [2, 4, 5]
 }
 test "the greatest first" {
     mut queue: heap.Heap(heap.Reverse(int)) = heap.Heap.new()

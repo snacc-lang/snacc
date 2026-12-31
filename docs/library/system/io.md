@@ -43,6 +43,7 @@ Streams of bytes, the program's standard streams, and the error type that files,
 Loop over lines in a function that returns a `Result`: `for line in io.lines(&sys.stdin) { sys.stdout.print("{line?}") }`.
 
 - `lines` reads ahead. If you stop in the middle, ask the same value for the rest: `next!()`, `exact!(count)` for that many bytes, or `rest!()` for all of them.
+- A line ends with `\n` or `\r\n`, and the last one may not. `has_newline()` says whether the line `next!` gave last did, and so, after the last one, whether the text did.
 - A line with more than `most` bytes, not counting its end, is `TooLong`, and the next one is the line after it. Set `most` for what strangers send.
 - Tasks can share a buffered writer, and what is written first leaves first. `flush()` writes the rest. So does dropping it, which panics on an error.
 
@@ -82,6 +83,14 @@ test "line by line" {
     lines.next!() == Some(Ok("size 3"))
     lines.exact!(3)? == "abc".bytes()
     lines.rest!()? == "rest".bytes()
+}
+test "the end of the text" {
+    for (text, ends) in [("a\n", True), ("a\nb", False), ("\n", True), ("", False)] {
+        from := testing.input(text)
+        mut lines := io.lines(&from)
+        while lines.next!() is Some(_) { }
+        lines.has_newline() == ends
+    }
 }
 test "written in larger pieces" {
     out := testing.output()

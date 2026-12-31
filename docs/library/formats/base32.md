@@ -5,7 +5,7 @@ Write bytes as text that people can read out and type: it uses one case only. It
 | Function | Returns |
 |---|---|
 | `base32.print(&bytes)` | `str` |
-| `base32.parse(&text)` | `Option(List(u8))`, `None` for text that is not Base32 |
+| `base32.parse(&text)` | `Result(List(u8), base32.Error)` |
 
 Both take an `alphabet` and `padded = True`, which have to be the same for writing and reading.
 
@@ -21,6 +21,6 @@ use std.encoding.base32
 test "bytes in five bits each" {
     base32.print(&"foo".bytes()) == "MZXW6==="
     base32.print(&"foo".bytes(), base32.Alphabet.Crockford) == "CSQPY"
-    base32.parse("MZXW6", padded = False) == Some("foo".bytes())
+    base32.parse("MZXW6", padded = False) == Ok("foo".bytes())
 }
 ```

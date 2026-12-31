@@ -10,6 +10,7 @@
 | `set!(key, value)` | `Option((K, V))`, the evicted entry |
 | `remove!(key)`, `evict!()` | `Option(V)` of that key; `Option((K, V))`, the oldest entry |
 | `order()` | `List(K)`, most recently used first |
+| `retain!(fits: (&K, &V) -> bool)` | nothing. Drops what doesn't fit, and keeps the order of the rest |
 | `clear!()` | nothing |
 
 A cache isn't shared between threads by itself. To share one, put it in a [`Shared`](../concurrency/tasks.md#tasksshared).
@@ -26,6 +27,7 @@ test "a cache of two" {
     cache.get!("a") == Some(1) and cache.peek("b") == Some(2)
     cache.set!("c", 3) == Some(("b", 2))
     cache.order() == ["c", "a"] and cache.len() == 2 and cache.has("a")
+    cache.retain!((_key, value) { value > 0 })
     cache.remove!("a") == Some(1)
     cache.evict!() == Some(("c", 3))
     cache.clear!()

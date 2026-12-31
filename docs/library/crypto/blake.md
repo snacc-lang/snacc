@@ -13,7 +13,7 @@ use std.strings
 test "BLAKE2b" {
     digest := blake2.blake2b(&"abc".bytes())
     digest.str().starts_with("ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d1")
-    blake2.Digest.parse(&digest.str()) == Some(digest)
+    blake2.Digest.parse(&digest.str()) == Ok(digest)
     mut hasher: blake2.Blake2b(32) = blake2.Blake2b.new()
     hasher.push!(&"a".bytes())
     hasher.push!(&"bc".bytes())
@@ -44,7 +44,7 @@ use std.crypto.keys
 test "BLAKE3" {
     digest := blake3.of(&"abc".bytes())
     digest.str() == "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
-    blake3.Digest.parse(&digest.str()) == Some(digest)
+    blake3.Digest.parse(&digest.str()) == Ok(digest)
     mut hasher := blake3.Hasher.new()
     hasher.push!(&"a".bytes())
     hasher.push!(&"bc".bytes())

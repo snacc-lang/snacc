@@ -18,7 +18,7 @@ A `Clock` has:
 |---|---|
 | `time.print(nanoseconds)` | `str` for people: `1h30m`, `2.5s`, `40ms` |
 | `time.brief(nanoseconds)` | the same, rounded off below a tenth of a second, or below a millisecond for shorter times |
-| `time.parse(text)` | `Option(int)`. Reads what `print` writes, or any series of numbers with units. A fraction of a nanosecond is `None` |
+| `time.parse(text)` | `Result(int, time.Error)`. Reads what `print` writes, or any series of numbers with units. A fraction of a nanosecond is refused |
 | `time.Stopwatch.new(&clock)` | has `elapsed()`, and `lap!()`, which returns the same and restarts |
 | `time.Deadline.new(&clock, after)` | has `left()`, 0 once passed, and `has_passed()`. `int.max()` never passes |
 
@@ -33,7 +33,7 @@ A field out of range carries over, so `Date(2026, 1, 32) == Date(2026, 2, 1)` an
 | `date.from_unix(moment)` | the `Date` of a clock's time |
 | `day.unix()` | `Option(int)`, nanoseconds since 1970, `None` more than 292 years away |
 | `"{day}"` | RFC 3339: `2026-12-29T14:06:00Z` |
-| `date.parse(text)` | `Option(Date)` from RFC 3339 or a day alone. An offset like `+01:00`, with or without seconds, is converted to UTC |
+| `date.parse(text)` | `Result(Date, date.Error)` from RFC 3339 or a day alone. An offset like `+01:00`, with or without seconds, is converted to UTC |
 | `day.weekday()` | `date.Monday` to `date.Sunday` |
 | `day.plus(years, months, days)` | a later `Date`, or an earlier one for negative numbers |
 | `day.days_until(&other)` | `int`, calendar days between them, ignoring the time of day |
@@ -57,7 +57,7 @@ Other forms than RFC 3339 go by a pattern, in which `%` and the name of a part s
 |---|---|
 | `layouts.Layout.new(pattern)` | `Result(layouts.Layout, layouts.Error)`. A name that is none, or a part named twice, is an error |
 | `it.print(&day)` | `str` |
-| `it.parse(text, from)` | `Option(Date)`. The whole text has to fit, and a weekday has to be that of the date. What the pattern leaves out is that of `from`, 1 January 1970 by default |
+| `it.parse(text, from)` | `Result(Date, layouts.Error)`. The whole text has to fit, and a weekday has to be that of the date. What the pattern leaves out is that of `from`, 1 January 1970 by default |
 
 The names are English and a number always has its width, so what is printed reads back the same.
 
@@ -69,8 +69,9 @@ test "a pattern" {
     Ok(form) := layouts.Layout.new("%weekday3, %day %month3 %year %hour:%minute") else => panic("pattern")
     day := date.Date(2026, 12, 31, 23, 5)
     form.print(&day) == "Thu, 31 Dec 2026 23:05"
-    form.parse("Thu, 31 Dec 2026 23:05") == Some(day)
-    form.parse("Fri, 31 Dec 2026 23:05") == None
+    form.parse("Thu, 31 Dec 2026 23:05") == Ok(day)
+    form.parse("Fri, 31 Dec 2026 23:05") is Err(_)
+    form.parse("Thu, 31 Dec 2026 23:x5") is Err(why) and why.at == 20
 }
 ```
 
@@ -83,8 +84,8 @@ use std.time
 test "durations" {
     time.print(90 * time.second) == "1m30s"
     time.brief(26_312 * time.millisecond) == "26.3s"
-    time.parse("1m30s") == Some(90 * time.second)
-    time.parse("soon") == None
+    time.parse("1m30s") == Ok(90 * time.second)
+    time.parse("soon") is Err(_)
 }
 test "clocks" {
     // `&sys.clock` in a program. This one goes on only when it sleeps.
@@ -113,8 +114,8 @@ test "a date" {
     day := date.Date(2024, 2, 29, 12, 30)
     day.str() == "2024-02-29T12:30:00Z"
     day.weekday() == date.Thursday
-    date.parse("2024-02-29T12:30:00Z") == Some(day)
-    date.parse("2023-02-29") == None
+    date.parse("2024-02-29T12:30:00Z") == Ok(day)
+    date.parse("2023-02-29") is Err(_)
 }
 test "a date as a moment" {
     date.Date(1970, 1, 2).unix() == Some(24 * time.hour)

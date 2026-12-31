@@ -50,6 +50,7 @@ Only what is used goes into a program. A few names are there without `use`, such
 | [std.btree](collections/btree.md) | keys in order: ranges and nearest keys | logarithm, and a shift within a block |
 | [std.bitset](collections/bitset.md) | a set of small numbers | constant |
 | [std.lru](collections/lru.md) | a cache of a fixed size | constant |
+| [Side by side](collections/methods.md) | which methods each of these has | |
 
 ## Numbers
 | Module | For |

@@ -7,7 +7,7 @@ use std.net.ip
 
 // Whether a server should fetch from this address when a stranger asks it to.
 public := (text: &str) -> bool {
-    Some(address) := ip.parse(text) else => return False
+    Ok(address) := ip.parse(text) else => return False
     not (ip.is_loopback(&address) or ip.is_private(&address) or ip.is_linklocal(&address)
         or ip.is_multicast(&address) or ip.is_unspecified(&address))
 }
@@ -15,7 +15,7 @@ public := (text: &str) -> bool {
 
 | Function | Returns |
 |---|---|
-| `ip.parse(&text)` | `Option(List(u8))` |
+| `ip.parse(&text)` | `Result(List(u8), ip.Error)` |
 | `ip.print(&address)` | `str`, in the form of RFC 5952 |
 | `ip.is_loopback`, `is_private`, `is_linklocal`, `is_multicast`, `is_unspecified` | `bool` |
 
@@ -23,7 +23,7 @@ public := (text: &str) -> bool {
 
 ## Networks
 
-`ip.Network.parse("10.0.0.0/8")` and `ip.Network.new(&address, bits)` return an `Option(ip.Network)`. The bits after the prefix are dropped. A network has `has(&address)`, `first()`, `last()`, `bits()` and `str`, and compares with `==`.
+`ip.Network.parse("10.0.0.0/8")` returns a `Result(ip.Network, ip.Error)`, and `ip.Network.new(&address, bits)` an `Option(ip.Network)`. The bits after the prefix are dropped. A network has `has(&address)`, `first()`, `last()`, `bits()` and `str`, and compares with `==`.
 
 ## Example
 
@@ -31,7 +31,7 @@ public := (text: &str) -> bool {
 use std.net.ip
 
 test "addresses" {
-    Some(mapped) := ip.parse("::ffff:127.0.0.1") else => panic("one")
+    Ok(mapped) := ip.parse("::ffff:127.0.0.1") else => panic("one")
     ip.print(&mapped) == "127.0.0.1"
     ip.is_loopback(&mapped) and not ip.is_private(&mapped)
     ip.is_private(&[10, 0, 0, 1])
@@ -39,7 +39,7 @@ test "addresses" {
     ip.is_unspecified(&[0, 0, 0, 0])
 }
 test "networks" {
-    Some(net) := ip.Network.parse("192.168.1.0/24") else => panic("one")
+    Ok(net) := ip.Network.parse("192.168.1.0/24") else => panic("one")
     net.has(&[192, 168, 1, 7]) and net.last() == [192, 168, 1, 255]
     net.first() == [192, 168, 1, 0] and net.bits() == 24
     ip.Network.new(&[192, 168, 1, 9], 24) == Some(net)

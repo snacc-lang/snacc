@@ -10,7 +10,8 @@
 | `get(at)`, `first()`, `last()` | `Option(&T)`, counted from the front |
 | `at!(at)` | `&mut T` of an existing position |
 | `items()`, `list()` | the items front to back, borrowed one by one, or copied into a list |
-| `clear!()` | nothing |
+| `has(item)` | `bool` |
+| `retain!(fits)`, `extend!(&other)`, `clear!()` | nothing. Drops what doesn't fit, adds copies at the back, or drops all |
 
 ## Example
 
@@ -30,6 +31,13 @@ test "both ends" {
     sum == 5
     queue.clear!()
     queue.len() == 0
+}
+test "look and change" {
+    mut queue := deque.Deque.from(&[1, 2, 3])
+    queue.extend!(&deque.Deque.from(&[4]))
+    queue.has(4) and not queue.has(5)
+    queue.retain!((n) { n % 2 == 0 })
+    queue.list() == [2, 4]
 }
 test "a new one" {
     mut queue: deque.Deque(str) = deque.Deque.new()

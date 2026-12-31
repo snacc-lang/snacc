@@ -83,7 +83,7 @@ test "dates" {
     day := date.Date(2026, 12, 31, 18, 30)
     day.str() == "2026-12-31T18:30:00Z"
     day.weekday() == date.Thursday
-    date.parse("2026-12-31T18:30:00Z") == Some(day)
+    date.parse("2026-12-31T18:30:00Z") == Ok(day)
     // Days that a month does not have carry over.
     date.from_unix(date.Date(2026, 12, 32).unix().or(0)).str() == "2027-01-01T00:00:00Z"
     time.print(90 * time.second) == "1m30s"
@@ -103,7 +103,7 @@ main := (sys: System) {
     mut counts: maps.Map(str, int) = maps.Map.new()
     for word in "to be or not to be".words() { counts.entry!(word, 0) += 1 }
 
-    mut all := counts.entries()
+    mut all := counts.pairs().list()
     all.sort_by!((a, b) {
         (_, x) := a
         (_, y) := b
