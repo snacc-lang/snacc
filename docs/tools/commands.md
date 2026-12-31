@@ -33,6 +33,8 @@ snacc format .     # format the source files
 - **`eval`**: the usual modules of `std` are available, `--use MODULE` adds one, and `sys` is the system.
 - **`doc`**: `--of PATH` documents a package. `--all` shows every name of every module, and with `--json` also what kind of thing it is, its file and its line. `--html DIR` writes a website with links and search, for the library or a package. `--guide FILE` adds that Markdown page and all it links to.
 
+`--secrets` on `test` shows that no secret changes [how long a program takes](secrets.md).
+
 `--guard` on `run`, `build` and `test` checks every use of an address by [`raw`](../language/raw.md#--guard), and says where the memory was allocated and freed.
 
 `-w` or `--watch` on `run`, `check` and `test` runs the command again when a file of the package changes, and stops a program that still runs. For `run` put it before the path: `snacc run --watch .`. A source change always counts. A change of another file counts only once the command has finished, since the program may have written it.

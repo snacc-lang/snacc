@@ -26,12 +26,12 @@ Add `editors/helix/languages.toml` to `~/.config/helix/languages.toml`. For inla
 
 ## VS Code
 
-`editors/vscode/` is an extension that starts the server and highlights with the TextMate grammar. It is not published:
+The [extension](https://github.com/snacc-lang/vscode-snacc) starts the server and shows tests in the test view. It also runs and builds programs, and formats files when you save. It is in no store yet, so make it yourself:
 
 ```sh
-cp editors/textmate/snacc.tmLanguage.json editors/vscode/
-(cd editors/vscode && npm install)
-cp -r editors/vscode ~/.vscode/extensions/snacc
+git clone https://github.com/snacc-lang/vscode-snacc && cd vscode-snacc
+pnpm install && pnpm package
+code --install-extension snacc-*.vsix
 ```
 
 ## Zed
@@ -56,7 +56,7 @@ tree-sitter build --output snacc.so editors/tree-sitter
 vim.api.nvim_create_autocmd('FileType', { pattern = 'snacc', callback = function() vim.treesitter.start() end })
 ```
 
-`editors/textmate/snacc.tmLanguage.json` is for tools that read TextMate grammars, such as VS Code. It knows keywords, strings, numbers, comments and calls. `editors/chroma/snacc.xml` does the same for [Chroma](https://github.com/alecthomas/chroma), used by Forgejo, Gitea and Hugo. Chroma has its languages built in, so those have to be built with it.
+`editors/textmate/snacc.tmLanguage.json` is for tools that read TextMate grammars, such as VS Code. It knows words, strings, numbers, comments, types and calls. `editors/chroma/snacc.xml` does the same for [Chroma](https://github.com/alecthomas/chroma), used by Forgejo, Gitea and Hugo. Chroma has its languages built in, so those have to be built with it.
 
 ## Other editors and tools
 

@@ -14,7 +14,7 @@ Keys, hashes, sealed messages, key agreement and signatures, all in ordinary sna
 | store passwords | [`argon2`](passwords.md) |
 | check that a message is from the key holder | [`hmac`](hmac.md) |
 | make several keys from one secret | [`hkdf`](hmac.md#stdcryptohkdf) |
-| talk over the network | [`tls`](../network/tls.md), or [`noise`](noise.md) when you know keys and no names |
+| talk over the network | [`tls`](../network/tls.md) |
 
 **Nobody outside of this project has audited it.** The tests find wrong results and most ways in which timing leaks a secret. They do not replace a professional review. If a break would cost you much, use an audited library.
 
@@ -41,7 +41,7 @@ Keys, hashes, sealed messages, key agreement and signatures, all in ordinary sna
 | `std.crypto.slhdsa` | SLH-DSA, FIPS 205: signatures that only need a good hash |
 | `std.crypto.constant` | [comparing, choosing and wiping](constant.md) without leaking through timing |
 
-Also here: [`ristretto255`](ristretto255.md) for building protocols, and [`std.secret`](secret.md) to keep secrets out of logs.
+Also here: [`std.secret`](secret.md) to keep secrets out of logs.
 
 ## Secrets and time
 
@@ -57,9 +57,9 @@ There are further exceptions, none of which reveals the key:
 - the number of attempts an ML-DSA signature takes, and its hints and challenge
 - which random bytes ML-DSA discards when it makes a key
 
-The test suite runs each function with several secrets under valgrind, compares every instruction and address, and rejects divisions on the way. SLH-DSA is not checked: its secrets only go into SHA-2 and SHA-3, which are, and everything else that decides is in the signature. `verifies` works on public data and is left out.
+The test suite runs [`snacc test --secrets`](../../tools/secrets.md) over each function. SLH-DSA is not checked: its secrets only go into SHA-2 and SHA-3, which are, and everything else that decides is in the signature. `verifies` works on public data and is left out.
 
-This holds for these functions, on Linux, on x86-64 and ARM, for the secrets tried. The programs for macOS and Windows come from the same compiler and are not checked. **Nobody checks your program**: if it compares a secret list with `==`, branches on a secret or uses it as an index, that shows in its timing.
+This holds for these functions, on Linux, on x86-64 and ARM, for the secrets tried. The programs for macOS and Windows come from the same compiler and are not checked. A program that compares a secret list with `==`, branches on a secret or uses it as an index shows it in its timing: [check yours the same way](../../tools/secrets.md).
 
 ## What is not here
 

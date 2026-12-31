@@ -33,10 +33,10 @@ test "made and kept" {
 
 Programs like OpenSSL store keys as PEM, which [`pem.parse(&text)`](../network/x509.md#stdcryptopem) turns into blocks.
 
-- `PrivateKey.from_der(&block.bytes)` reads PKCS #8 (`BEGIN PRIVATE KEY`). For `ecdh`, `ecdsa`, `secp256k1` and `rsa` it also reads the older `BEGIN EC PRIVATE KEY` and `BEGIN RSA PRIVATE KEY`.
+- `PrivateKey.from_der(&block.bytes)` reads PKCS #8 (`BEGIN PRIVATE KEY`). For `ecdh`, `ecdsa` and `rsa` it also reads the older `BEGIN EC PRIVATE KEY` and `BEGIN RSA PRIVATE KEY`.
 - `PublicKey.from_der(&block.bytes)` reads `BEGIN PUBLIC KEY`. A curve point has to be in its long form.
 
-Both exist in `ed25519`, `ed448`, `x25519`, `x448`, `ecdsa`, `ecdh`, `secp256k1`, `rsa` and `mldsa`. They return `None` for:
+Both exist in `ed25519`, `ed448`, `x25519`, `x448`, `ecdsa`, `ecdh`, `rsa` and `mldsa`. They return `None` for:
 
 - a key of another kind or curve
 - a key with a password (`BEGIN ENCRYPTED PRIVATE KEY`)

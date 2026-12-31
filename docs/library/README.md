@@ -104,7 +104,7 @@ Only what is used goes into a program. A few names are there without `use`, such
 | [std.http, routes](network/web.md) | routes, forms, cookies and WebSocket |
 | [std.http, sites](network/site.md) | files, caching, events, rates, and a client with cookies and retries |
 | [std.crypto.tls](network/tls.md), [x509](network/x509.md) | encrypted streams, and certificates |
-| [std.quic](network/quic.md) | many streams in one connection over UDP |
+| [std.quic](network/quic.md) | many streams in one connection over UDP. Not settled yet |
 
 ## Cryptography
 [Which one to take](crypto/README.md) says more, and what has not been audited.
@@ -116,8 +116,8 @@ Only what is used goes into a program. A few names are there without `use`, such
 | [hashes](crypto/hashes.md), [blake](crypto/blake.md), [hmac](crypto/hmac.md), [passwords](crypto/passwords.md) | SHA-2, SHA-3, SHA-1 for old protocols, BLAKE2b, BLAKE3, HMAC, HKDF, Argon2id |
 | [agreement](crypto/agreement.md), [encapsulation](crypto/encapsulation.md) | X25519, ML-KEM, X-Wing |
 | [signatures](crypto/signatures.md) | Ed25519, ML-DSA, SLH-DSA |
-| [curves](crypto/curves.md), [448](crypto/curve448.md), [secp256k1](crypto/secp256k1.md), [rsa](crypto/rsa.md) | what others ask for |
-| [hpke](crypto/hpke.md), [noise](crypto/noise.md), [ristretto255](crypto/ristretto255.md) | building blocks of protocols |
+| [curves](crypto/curves.md), [448](crypto/curve448.md), [rsa](crypto/rsa.md) | what others ask for |
+| [hpke](crypto/hpke.md) | encrypting to the holder of a public key |
 
 ## Tests and tools
 | Module | For |

@@ -104,13 +104,15 @@ f := (a: int) -> int {
 f := (a: int, b: int) -> bool { a == a and b > 0 }
 ```
 
+## `suspect.secret`
+```
+use std.secret.Secret
+f := (key: &Secret(int), given: int) -> bool { key.reveal() == given }
+```
+
 ## `suspect.set`
 ```
-f := (n: int) -> int {
-    mut at := n
-    at = at
-    at
-}
+f := (n: &mut int) { n = n }
 ```
 
 ## `suspect.shift`

@@ -34,6 +34,7 @@ A test also fails when it panics or ends the process itself. The panic message i
 | `--only size` | runs tests whose name contains that |
 | `--timeout 5` | stops a test after that many seconds, 60 by default |
 | `--jobs 1` | how many run at once |
+| `--secrets` | shows that no [secret](secrets.md) of a test changes what runs |
 | `--guard` | checks what they do with [memory](../language/raw.md#--guard), and that each gives back what it took |
 
 `snacc build --tests` makes a program that runs them one after another without a time limit, and counts them in its last line. The output below is from that program. `snacc test` reports the same failures in its own layout.

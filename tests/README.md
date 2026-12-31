@@ -25,7 +25,8 @@ Programs run with [`--guard`](../docs/language/raw.md#--guard). One that is writ
 - `random/chance/` is what both share: the choices that a program is made of, how they are made smaller, and the rounds of a search.
 - `vectors/` compares the library with what others say, NIST and Wycheproof among them. The suite runs every file there: [vectors](vectors/README.md).
 - `tls/` drives `std.crypto.tls` with the tests of BoringSSL, by hand: [BoGo](tls/README.md).
-- `whole/secrets/secrets.sn` shows that no secret changes what a program runs or where it reads. It needs `valgrind`, on Linux. A program that was judged right is not run again: its hash is in `whole/secrets/<arch>.txt`, which `--accept` writes anew, and a change of its bytes, of its secrets or of the check runs it. What has to be noticed always runs.
+- `secrets/` holds tests with a [secret](../docs/tools/secrets.md) for all of `std.crypto`, and `whole/secrets/secrets.sn` has `snacc test --secrets` judge them in several builds. It needs `valgrind`, on Linux. A test that was judged right does not run again in the same program: `secrets/<arch>.txt` has its hash, which `--accept` writes anew. What has to be noticed, `secrets/wrong.sn`, always runs.
+- `whole/secrets/leftovers.sn` looks for what is left of a secret in memory that is free again.
 - `whole/editor/grammar.sn` needs `tree-sitter` (`cargo binstall tree-sitter-cli`).
 - `harness/levels.sn` builds the cases of `lanes.test` for every level that this CPU has, and runs programs on emulated CPUs that lack their level. It needs `qemu-x86_64`.
 - `rules/spec.sn` tries every example of the spec and the tour, runs those marked `test`, and compares what a program prints with the `output` below it.

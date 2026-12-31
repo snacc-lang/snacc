@@ -18,9 +18,20 @@ A test has no `System`. This module gives you in-memory stand-ins for files, str
 
 `testing.counterexample(holds, tries = 200, seed = 0)` calls `holds` with values picked by chance. It returns the simplest one it found for which `holds` is false, or `None` when all passed. The same seed gives the same values.
 
+## Secrets
+
+`testing.secret(size, work)` calls `work` with secret bytes and returns what it gives. [`snacc test --secrets`](../tools/secrets.md) shows that how long this takes says nothing about them.
+
+| Option | Is |
+|---|---|
+| `edges` | more secrets of that size to try |
+| `only` | the secrets to try instead of the usual ones, when not every one is a key |
+| `open` | names of functions that a secret may change, since what they work with is public |
+
 ## Example
 
 ```test
+use std.crypto.constant
 use std.fs
 use std.io
 use std.process
@@ -71,6 +82,10 @@ test "streams" {
 test "numbers by chance are the same each time" {
     testing.entropy(1).bytes(4) == testing.entropy(1).bytes(4)
     testing.entropy(1).seed() == testing.entropy(1).seed()
+}
+test "a compare that takes as long for each code" {
+    same := testing.secret(8, (code) { constant.equal_bytes(code, &"12345678".bytes()).reveal() })
+    not same
 }
 test "values by chance" {
     testing.counterexample((n: &int) { n < 1000 }) == Some(1000)

@@ -1,5 +1,7 @@
 # std.quic
 
+**This module is not settled.** It works and is tested, but its functions can change or move out of `std` before version 1.
+
 QUIC version 1 (RFC 9000 to 9002): many streams in one connection over UDP. Use it when a lost datagram should only delay its own streams. TLS 1.3 is always on, and a handshake takes one round trip less than TLS over TCP.
 
 ```parts

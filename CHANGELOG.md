@@ -35,8 +35,8 @@ The first version. It is an alpha: a program that works today may need changes f
 - **Files and processes**: directories that nothing leads out of, atomic writes, locks, watching, globs, other programs, copies of the running one, signals.
 - **Terminal**: command lines read into a type, with completion for shells, prompts, progress bars, tables, colors, logs.
 - **Concurrency**: `std.parallel` for all cores, `sys.tasks` for work that waits, with queues, pools and shared values.
-- **Network**: TCP, UDP and Unix sockets, HTTP/1.1 and HTTP/2 with routes, forms, cookies and WebSocket, TLS 1.3, QUIC.
-- **Cryptography**: SHA-2, SHA-3, BLAKE2b, BLAKE3, HMAC, HKDF, Argon2id, ChaCha20-Poly1305, AES-GCM and AES-GCM-SIV, X25519, Ed25519, their relatives on the curves of NIST, 448 and secp256k1, RSA, ML-KEM, X-Wing, ML-DSA, SLH-DSA, HPKE, Noise. Nobody outside of the project has audited it.
+- **Network**: TCP, UDP and Unix sockets, HTTP/1.1 and HTTP/2 with routes, forms, cookies and WebSocket, TLS 1.3, and QUIC, which is not settled.
+- **Cryptography**: SHA-2, SHA-3, BLAKE2b, BLAKE3, HMAC, HKDF, Argon2id, ChaCha20-Poly1305, AES-GCM and AES-GCM-SIV, X25519, Ed25519, their relatives on the curves of NIST and 448, RSA, ML-KEM, X-Wing, ML-DSA, SLH-DSA, HPKE. Nobody outside of the project has audited it.
 - **C**: functions, callbacks and records of C libraries: [C](docs/library/system/c.md).
 
 ### Systems
