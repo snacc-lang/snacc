@@ -116,7 +116,9 @@ set_slot := (job: int, slot: int, from: int) {
     _ = lock.swap(slot, from)
     if lock.look(raw.address(&record(job).watched)) != 0 { lock.wake(slot, lock.all) }
 }
-// Waits until nothing runs that comes before this in order. What ends the program does that first.
+// Waits until nothing runs that comes before this in order. What ends the program does that first,
+// and without `rest`: after a fault the lists of this thread can be broken, and another fault in
+// there would come here again.
 pub turn := () {
     mut job := blocks.mine().job
     mut number := blocks.mine().number
@@ -127,7 +129,7 @@ pub turn := () {
             while i != number {
                 other := lock.look(slot_address(job, i))
                 if other >= from { break }
-                lock.wait(slot_address(job, i), other)
+                os.park(slot_address(job, i), other)
             }
         }
         number = record(job).caller
@@ -136,7 +138,7 @@ pub turn := () {
     // Only one tells why, and the others never go on.
     ending := raw.address(&blocks.program().ending)
     first := raw.compare_swap(ending, 0, raw.heap())
-    while first != 0 and first != raw.heap() { lock.wait(ending, first) }
+    while first != 0 and first != raw.heap() { os.park(ending, first) }
 }
 
 // How many threads work, and the one that asks. No more are started than there are items.
@@ -265,4 +267,59 @@ test "a thread that waits gives its empty wide span back" {
     one = []
     lock.wait(pointers.address(&word), 0)
     raw.threaded() and (had == 0 or blocks.mine().wide.end == 0) and one.len() == 0
+}
+// One thread begins a new span while another has the lock of the allocator. The end of the old span
+// goes to a list of free pieces, and where that is full the thread waits for the lock amid that.
+// Of eight rounds one has a full list.
+test "a span with a piece in use stays while its end is given to a full list" {
+    for more in 0..{ cores() > 1 => 8, 0 } {
+        steps := [0, 0]
+        (step, lists) := (pointers.address(&steps), raw.address(&blocks.program().lists.lock))
+        run(2, (from, end) {
+            for i in from..end {
+                if i == 0 { new_span(more, step), continue }
+                while lock.look(step) == 0 { }
+                lock.take(lists)
+                _ = lock.swap(step, 2)
+                // With `--guard` nobody comes for it.
+                while lock.look(lists) != 2 and lock.look(step) == 2 { }
+                lock.give(lists)
+            }
+        })
+    }
+    True
+}
+// Leaves a span with a piece of 8 KiB in use, three free ones of 16 KiB, and 8 KiB at its end that
+// nobody has, and asks for 32 KiB. At `step` it says how far it is.
+new_span := (more: int, step: int) {
+    // The items of a piece of 8 KiB, which has room for a few more.
+    (least, piece) := (8000, 8 * 1024)
+    // Those that are free already would be taken first.
+    mut kept: List(List(u8)) = []
+    for size in [2 * least, 4 * least] {
+        for _ in 0..1000 {
+            before := blocks.mine().wide.at
+            kept.push!(List.repeat(u8(0), size))
+            if blocks.mine().wide.at != before { break }
+        }
+    }
+    mut full := List.repeat(List.repeat(u8(0), least), 32)
+    mut used := List.repeat(u8(7), least)
+    // The first piece of a span. With `--guard` there are none.
+    while full.len() < 100 and blocks.mine().wide.end - blocks.mine().wide.at != 7 * piece {
+        full.push!(replace(&mut used, List.repeat(u8(7), least)))
+    }
+    mut wide: List(List(u8)) = []
+    for _ in 0..3 { wide.push!(List.repeat(u8(0), 2 * least)) }
+    for _ in 0..more { kept.push!(full.pop!().or([])) }
+    wide = []
+    full = []
+    _ = lock.swap(step, 1)
+    while lock.look(step) == 1 { }
+    asked := List.repeat(u8(1), 4 * least)
+    _ = lock.swap(step, 3)
+    // Whatever is free is in one of these.
+    others := List.repeat(List.repeat(u8(2), 8 * least), 64)
+    if used != List.repeat(u8(7), least) { panic("a piece in use was given again") }
+    if kept.len() + asked.len() + others.len() + wide.len() == 0 { panic("nothing was held") }
 }
