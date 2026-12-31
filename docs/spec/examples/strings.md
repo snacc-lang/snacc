@@ -83,6 +83,11 @@ test "bytes as lanes" {
     block: Simd(u8, 16) = "a line of sixteen".lanes(0)
     block.eq(Simd.splat(' ')).first() == Some(1)
 }
+test "lanes of another width" {
+    word: Simd(u32, 4) = Simd.splat(0x04030201)
+    bytes: Simd(u8, 16) = word.bits()
+    bytes.lanes[0] == 1 and bytes.lanes[3] == 4 and bytes.lanes[4] == 1
+}
 test "typing mistakes" {
     "lenght".distance("length") == 1
     "lenght".nearest(&["width", "length"]) == Some("length")

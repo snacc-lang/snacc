@@ -1,6 +1,7 @@
 pub(form)
 
 use form
+use form.choices
 use form.overflows
 use form.rounds
 use lanes
@@ -138,9 +139,6 @@ pub(form) Wide := (
     pub(form) work! := (&mut self, f: &mut form.Form, what: lanes.Work, a: int, b: int) -> int {
         self.in_body!(f, form.Lanes, a, b, wide, lanes.code(what, lanes.plain(self.size)))
     }
-    signed_less! := (&mut self, f: &mut form.Form, a: int, b: int) -> int {
-        self.in_body!(f, form.Lanes, a, b, wide, lanes.code(lanes.Lt, lanes.signed(self.size)))
-    }
     // The same word in every lane.
     pub(form) splat! := (&mut self, f: &mut form.Form, word: int) -> int {
         one := {
@@ -199,41 +197,15 @@ pub(form) Wide := (
         self.must!(f, same)
         self.bits.set!(v, bits.or(self.bits.get(&v).or(0), wanted))
     }
-    // The lanes of a comparison: every bit where it holds.
-    compare! := (&mut self, f: &mut form.Form, home: &List(int), op: &form.Op) -> Option(int) {
-        self.size == step.word => None
-        mut a := self.of!(f, home, op.a)?
-        mut b := self.of!(f, home, op.b)?
-        equal := op.what is form.Same | form.Differs
-        unsigned := op.what is form.Above | form.NotAbove | form.Inside | form.Outside
-        // Extended the same way, two words are in the order of their lanes: with zeros both ways of
-        // reading them see the lane without a sign, with its sign each sees it as it reads.
-        sense := {
-            self.can(f, home, op.a, signs) and self.can(f, home, op.b, signs) => signs
-            self.can(f, home, op.a, zeros) and self.can(f, home, op.b, zeros) => zeros
-            return None
-        }
-        self.sense!(f, op.a, sense)
-        self.sense!(f, op.b, sense)
-        if not equal and (unsigned or sense == zeros) {
-            top := self.constant!(f, bits.shl(1, self.size * 8 - 1))
-            a = self.work!(f, lanes.Xor, a, top)
-            b = self.work!(f, lanes.Xor, b, top)
-        }
-        (made, turned) := op.what is {
-            form.Same => (self.work!(f, lanes.Eq, a, b), False)
-            form.Differs => (self.work!(f, lanes.Eq, a, b), True)
-            form.Less | form.Inside => (self.signed_less!(f, a, b), False)
-            form.More | form.Above => (self.signed_less!(f, b, a), False)
-            form.AtLeast | form.Outside => (self.signed_less!(f, a, b), True)
-            form.AtMost | form.NotAbove => (self.signed_less!(f, b, a), True)
-            _ => return None
-        }
-        Some({ turned => self.not!(f, made), made })
-    }
     pub(form) not! := (&mut self, f: &mut form.Form, v: int) -> int {
         every := self.constant!(f, -1)
         self.work!(f, lanes.Xor, v, every)
+    }
+    // The bytes of each half of these lanes, added up.
+    pub(form) summed! := (&mut self, f: &mut form.Form, of: int) -> int {
+        zero := self.constant!(f, 0)
+        code := lanes.code(lanes.Sums, lanes.plain(1))
+        self.in_body!(f, form.Lanes, of, zero, wide, code)
     }
     select! := (&mut self, f: &mut form.Form, when: int, yes: int, no: int) -> int {
         both := self.work!(f, lanes.Xor, yes, no)
@@ -271,7 +243,7 @@ pub(form) Wide := (
             return Some(())
         }
         if op.what.compares() {
-            made := self.compare!(f, home, &op)?
+            made := choices.compared(&mut self, f, home, &op)?
             self.mask.set!(v, made)
             return Some(())
         }
@@ -397,7 +369,12 @@ pub(form) Wide := (
         for phi in f.blocks[shape.head].phis.copy() {
             if phi == shape.counter { continue }
             one := rounds.carry(&shape, f, self.size, uses, phi)?
-            if one.by == form.AddChecked or one.by == form.Extend {
+            if one.by == form.AddChecked {
+                here := self.phi!(f, 3, wide)
+                carried.push!(Kept(one, here, self.constant!(f, 0)))
+                continue
+            }
+            if one.by == form.Extend {
                 here := self.phi!(f, 3, 0)
                 carried.push!(Kept(one, here, -1))
                 continue
@@ -420,7 +397,7 @@ pub(form) Wide := (
             }
             carried.push!(Kept(one, here, begin))
         }
-        for b in [shape.body, shape.then, shape.other] {
+        for b in [shape.body, shape.after, shape.then, shape.other] {
             if b < 0 or b == shape.join { continue }
             for v in f.blocks[b].from + 1..f.blocks[b].to {
                 what := f.ops[v].what
@@ -430,12 +407,19 @@ pub(form) Wide := (
                 // What the loop only makes for itself to count.
                 if uses[v] == 0 and not what.acts() { continue }
                 if asked.has(&v) or carried.any((it) {
-                    (it.one.by == form.Extend and v == it.one.next)
-                        or (it.one.by == form.AddChecked and steps(&shape, f, &it.one, v))
+                    (it.one.item >= 0 and v == it.one.next)
+                        or (it.one.item < 0 and it.one.by == form.AddChecked and steps(
+                            &shape
+                            f
+                            &it.one
+                            v
+                        ))
                 }) {
                     continue
                 }
-                if b != shape.body and (what.acts() or what == form.Load) { return None }
+                if b != shape.body and b != shape.after and (what.acts() or what == form.Load) {
+                    return None
+                }
                 self.take!(f, home, v)?
             }
         }
@@ -450,7 +434,11 @@ pub(form) Wide := (
                     rounds.on(&shape, f, phi, shape.other)
                 )
                 (a, b) := (self.of!(f, home, yes)?, self.of!(f, home, no)?)
-                self.lane.set!(phi, self.select!(f, when, a, b))
+                made := {
+                    choices.picked(&mut self, f, yes, no, a, b) is Some(one) => one
+                    self.select!(f, when, a, b)
+                }
+                self.lane.set!(phi, made)
                 self.bits.set!(phi, bits.and(self.bits.get(&yes).or(0), self.bits.get(&no).or(0)))
             }
             for v in f.blocks[shape.join].from + 1..f.blocks[shape.join].to {

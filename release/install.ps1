@@ -1,6 +1,6 @@
 # Installs snacc @version@: fetches the compiler, checks its hash, and puts it into %LOCALAPPDATA%\snacc.
 #   SNACC_DIR   another directory
-#   SNACC_FROM  another address to fetch from
+#   SNACC_FROM  other addresses to fetch from, with spaces between them. The next one is asked when one does not answer
 $ErrorActionPreference = "Stop"
 
 $version = "@version@"
@@ -12,8 +12,15 @@ $work = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid())
 New-Item -ItemType Directory $work | Out-Null
 try {
     $client = New-Object Net.WebClient
-    $client.DownloadFile("$from/$name", "$work\$name")
-    $sums = $client.DownloadString("$from/SHA256SUMS") -split "`n"
+    $sums = $null
+    foreach ($one in $from -split " ") {
+        try {
+            $client.DownloadFile("$one/$name", "$work\$name")
+            $sums = $client.DownloadString("$one/SHA256SUMS") -split "`n"
+            break
+        } catch { [Console]::Error.WriteLine("install: cannot fetch $name from ${one}: $($_.Exception.Message)") }
+    }
+    if (-not $sums) { throw "no address has $name" }
     $line = $sums | Where-Object { $_.EndsWith("  $name") }
     if (-not $line) { throw "SHA256SUMS does not list $name" }
     $hash = (Get-FileHash "$work\$name" -Algorithm SHA256).Hash

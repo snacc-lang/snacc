@@ -39,7 +39,8 @@ What it has no function for is a `for`.
 
 - between two steps that can each show something: by output, by a panic (`+` can overflow, `/` and an index can fail), or by a call that is not the function written there. An `int` that is added up at the end, as `sum` does, does not count: when it overflows, the steps run over the rest of the items first, as they would have, and then it is told;
 - in front of a step that can show something when the end may stop early;
-- where the items own memory, as strings and lists do, or the end changes what it is given by `&mut`;
+- where the items own memory and are not strings, as lists and maps do, or have a `drop!`;
+- where the end changes what it is given by `&mut`;
 - where a function is kept in a name instead of written at the call.
 
 When every step gives an item for each item, as `map` does, the list at the end gets its room at once. `snacc profile memory` shows the lists that are left: [why](../decisions/fusion.md).

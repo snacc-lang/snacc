@@ -48,6 +48,8 @@ dot := (a: &List(f32), b: &List(f32)) -> f32 {
 | `a.float()` | the nearest floats |
 | `a.bits()` | the same bits as other lanes of the same size in all, and no work. All NaNs are one, as for `x.bits()` |
 
+Where the places of a `swizzle` are known, no byte is read one by one on any CPU. A rotation by whole bytes, written `a.shl(k).or(a.shr(width - k))`, costs one where the CPU has it.
+
 The bytes of lanes are in the order in which they stand in memory: lane 0 first, and in each lane the lowest byte first, on every target. So `Simd([u32(0x04030201)]).bits()` as `Simd(u8, 4)` is `1, 2, 3, 4`.
 
 ```

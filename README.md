@@ -3,7 +3,7 @@
   <img src="brand/made/midnight/logo-dark.png#gh-dark-mode-only" alt="snacc" width="380">
 </h1>
 
-A small language and its compiler, for Linux on x86-64 and 64-bit ARM. The compiler is written in snacc, compiles itself. Part of it is the library, already parsed, checked and partly compiled, so a small program builds at once. No libc, no linker, no runtime to install.
+A friendly little programming language, for Linux, macOS and Windows. The compiler is written in snacc and compiles itself. It's one file with the library and all tools inside, and the programs it makes need nothing installed: no libc, no linker, no runtime.
 
 ```snacc
 main := (sys: System) {
@@ -24,10 +24,10 @@ cp bin/snacc ~/.local/bin/     # or anywhere on your PATH
 From 0.1.0-alpha.1 on (not out yet), each release also has a script that fetches the compiler for your machine, checks its hash and puts it into `~/.local/bin` (`%LOCALAPPDATA%\snacc` on Windows):
 
 ```sh
-curl -fsSL https://github.com/snacc-lang/snacc/releases/download/v0.1.0-alpha.1/install.sh | sh
+curl -fsSL https://snacc.bar/install.sh | sh
 ```
 
-On Windows it's `install.ps1`, from the same place. By hand: take `snacc-VERSION-TARGET` and `SHA256SUMS`, compare the hash, rename the file to `snacc` and `chmod +x` it.
+On Windows it's `irm https://snacc.bar/install.ps1 | iex`. By hand: take `snacc-VERSION-TARGET` and `SHA256SUMS` from the [releases](https://github.com/snacc-lang/snacc/releases), compare the hash, rename the file to `snacc` and `chmod +x` it.
 
 ## Try it
 

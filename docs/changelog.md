@@ -3,10 +3,16 @@
 ## 0.1.0-alpha.1, not released yet
 The first version.
 
+- A method of a variant that is named by its type, `Shape.Dot.area()`, was refused.
 - Chains like `filter(..).map(..).count(..)` are one loop without the lists in between, when nothing shows the difference: [lists](spec/lists.md#chains).
 - `use std.cli.settings` reads a TOML file under the environment and the command line: [cli](spec/cli.md#settings-from-a-file).
 - `std.terminal.progress` draws bars and spinners, and `std.terminal.ask` asks yes or no, one of several, a text or a password: [terminal](spec/terminal.md).
 - `Program.terminal` starts a program on a terminal of its own, on Linux and macOS. `tasks.Semaphore` bounds how many are at work at once, `http.Rate` has `wait`, and `http.sniff` guesses a media type from the first bytes.
+- `cli.Alias` takes several names, for options, letters and values too, hidden and deprecated ones apart, and `args` reads the aliases of a tool's users, also out of its settings file: [cli](spec/cli.md#aliases).
+- A `swizzle` of places that are known takes a few shifts where the CPU has no instruction for it, and a rotation of lanes by whole bytes (`x.shl(8).or(x.shr(24))`) is one instruction where it has. ChaCha20 is about 5% faster and BLAKE3 up to 5%.
+- GHASH turns its blocks by one `swizzle`, and takes a quarter less time.
+- `bits()` of lanes gives lanes of another width too, of the same size in all: `Simd(u64, 2)` as `Simd(u8, 16)`.
+- Lanes in a loop are no longer stored in the frame where nobody reads them, small numbers written out in an array are stored in words, and lane operations are written out however large the function is.
 - `words` and short pieces of a string are faster, and a piece that is all of its string takes no memory: [why](decisions/pieces.md).
 - Lists above 1 MiB that come and go cost no page faults anew: their memory stays for the next one, at most 32 MiB and a quarter of what such lists hold. `bench/closures.sn` takes less than half the time on x86_64.
 - `repeat` of a short string is twice as fast on x86_64, and sorting records faster. `snacc run bench` times the programs against Rust too: [why](decisions/rust.md).
@@ -90,8 +96,6 @@ The first version.
 - A part of a tuple takes the value behind a reference, as a name and an item of a list do: `xs.map((x) { (x, 1) })`.
 - `Dir.symlink(to, link)` takes the target first. A `/` at the end of a path names a directory, and `io.TooManyOpen` is a kind of its own.
 - `@Inline(Always)` and `@Inline(Never)` in front of a function: [functions](spec/functions.md#written-out-or-called).
-- `bits()` of lanes gives lanes of another width too, of the same size in all: `Simd(u64, 2)` as `Simd(u8, 16)`.
-- Lanes in a loop are no longer stored in the frame where nobody reads them, small numbers written out in an array are stored in words, and lane operations are written out however large the function is.
 - `@PerLevel` in front of a function compiles it for each level of the CPU, and the best one runs: [lanes](spec/lanes.md#for-each-level). `swizzle` of lanes, a search of `std.regex` for many words, BLAKE3 and ChaCha20 use it, so they need no `--level v3` to be fast.
 - `std.secret.Secret(T)` holds a password, a token or a number that no text shows, no condition takes and nobody finds in memory later. `reveal()` is the only way out, of keys as well: [secret](spec/secret.md).
 - `std.crypto`: SHA-2, SHA-3, SHAKE, BLAKE2b, BLAKE3, HMAC, HKDF, Argon2id, ChaCha20-Poly1305, XChaCha20-Poly1305, AES-GCM, AES-GCM-SIV, X25519, Ed25519, ECDH and ECDSA on P-256, P-384, P-521 and secp256k1, BIP 340, ristretto255, ML-KEM, X-Wing, ML-DSA and SLH-DSA: [hashes](spec/hashes.md) and [crypto](spec/crypto.md). `std.crypto.tls` is TLS 1.3 for clients and servers: [tls](spec/tls.md). Nobody outside has audited any of it.

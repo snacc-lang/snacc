@@ -23,9 +23,9 @@ main := (sys: System) {
 
 | Function | Gives |
 |---|---|
-| `args(sys: &System)` | the value. For `--help` and `--version` it says so and ends the program with 0. A mistake ends it with 2 |
-| `parse(words, name, colors, env, width)` | `Result(T, cli.Stop)`, for a test or a program that goes on. Only `words` is needed. `env` is a function from a name to an `Option(str)`, and `width` is that of the terminal: help breaks its lines there, and a mistake cuts a long command line around its word |
-| `complete(&words, &none)` | `Ok` with what can stand as the last of the words, or `Err` with the way to what is asked for, like `"run [PATH]"`. `none: Option(Tool) = None` says which type |
+| `args(sys: &System, settings, aliases)` | the value. For `--help` and `--version` it says so and ends the program with 0. A mistake ends it with 2 |
+| `parse(words, name, colors, env, width, settings, aliases)` | `Result(T, cli.Stop)`, for a test or a program that goes on. Only `words` is needed. `env` is a function from a name to an `Option(str)`, and `width` is that of the terminal: help breaks its lines there, and a mistake cuts a long command line around its word |
+| `complete(&words, &none, aliases, settings)` | `Ok` with what can stand as the last of the words, or `Err` with the way to what is asked for, like `"run [PATH]"`. `none: Option(Tool) = None` says which type |
 | `quoted(word)` | `str`, the word as somebody has to type it in a shell |
 | `script(shell, program, asks)` | the lines that make a `Bash`, `Zsh`, `Fish` or `Nushell` complete a program. `asks` are the words of its command that prints the offers |
 
@@ -51,7 +51,7 @@ The help calls the value `NUMBER`, `TIME` or `SIZE` for these, also behind `Opti
 | `Flat` | the fields of this record are options here |
 | `Command` | the field is a command. `Option(Tool)` can be left out |
 | `Version(number)` | what `--version` shows |
-| `Alias(name)` | a second name of a command |
+| `Alias(names)` | other names of a command, an option or a value: [aliases](#aliases) |
 | `Count` | how often it stands there: `-vv` is 2 |
 | `Env(name)` | what the environment has under that name, when the option is not given. A `bool` takes `1`, `true`, `yes`, `on` and `0`, `false`, `no`, `off` or nothing at all, and `Count` a number |
 | `Delimiter(text)` | one word holds several values of a `List`: `--only a,b` |
@@ -64,6 +64,33 @@ The help calls the value `NUMBER`, `TIME` or `SIZE` for these, also behind `Opti
 | `More(text)`, `Examples([(line = "tool run", about = "start it")])` | what the help says above and below |
 
 A type with several variants is a choice of commands, `Tool := Run(...) | NewFile(...)` for `run` and `new-file`. Commands can have commands, and an option of an outer one can stand anywhere behind it, so the help calls it global. `tool help run` is `tool run --help`. A command that is typed without the one around it says where it stands, as ``error: `add` is in `package`: snacc package add x``. An option of the type `ansi.When` also decides whether the help and the mistakes have colors. After `--` nothing is an option. A type that no word can stand for is refused while compiling, and so are two options with one name.
+
+## Aliases
+`@cli.Alias(["ls", "l"])` gives a command two more names. On an option a name is a long option, and one of a single letter is one more letter, which needs a `Short` beside it: `@cli.Short('c') @cli.Alias(["colour", "C"])` takes `--colour` and `-C`. A `bool` that is `True` by default takes `--no-colour`. On a variant of a choice it is another word for that value, as `--format yml` for `yaml`.
+
+| Given as | Works | Help and completion | On stderr |
+|---|---|---|---|
+| `names` | yes | named | |
+| `hidden = [..]` | yes | not | |
+| `deprecated = [..]` | yes | not | `note: rm is deprecated, use remove` |
+
+The help says `(also ls, l)`, completion offers a name once and an alias to whoever begins to type it, and a word close to a shown alias is met with it: `unknown command lss, did you mean ls, for list?`. An alias that is another name, alias or letter of the same command, or `help`, or `version` where there is `--version`, stops the compile with both named.
+
+`cli.notes(words, &none, env, settings, aliases)` gives what would be said on stderr, without a `System`.
+
+### Aliases of a user
+`cli.args(&sys, aliases = Some(cli.Aliases.new(..)))` lets the users of a tool name their own commands, as `l` for `["log", "--limit", "5"]`. `parse` and `complete` take the same part.
+
+| `cli.Aliases.new` | Takes the aliases from |
+|---|---|
+| `own = [cli.Expansion("l", ["log"])]` | a list that the program has |
+| `file = True` | the table `aliases` of the [settings](#settings-from-a-file). One of them goes before one of the same name in `own` |
+
+- A name is expanded where the first command goes, also behind options and `help`. Its words can begin with options and with another alias.
+- A command's name, and each of its aliases, wins over a user's: the alias is not used, and a note says so.
+- An alias that leads back to itself is refused: `alias loop: a, then b, then a`.
+- The help lists them under `Aliases`, and completion offers them and what fits behind them.
+- A program that does not pass `aliases` carries nothing that reads them.
 
 ## Completion
 Every program that calls `args` completes in Bash, Zsh, fish and Nushell (0.108 or later). With `COMPLETE` set to the name of a shell it prints the script for it, and the script asks the program what fits:
@@ -82,6 +109,8 @@ Offered are commands, options and the names of the variants. For other values th
 `cli.args(&sys, settings = settings.load(&sys, "server.toml"))`, with `use std.cli.settings`, fills what neither the command line nor the environment gives from a TOML file. The order is: command line, environment, file, default.
 
 A key is the long name of an option (`dry-run` for the field `dry_run`, `no-color` for a `bool` that is on by default), and the options of a command stand in a table of its name. A list option takes an array, or one text that its delimiter splits. Arguments that are given by their place cannot be set in a file.
+
+A key, the table of a command and a value can each be an [alias](#aliases), and a deprecated one is noted. With `aliases = Some(cli.Aliases.new(file = True))` the table `aliases` holds those of the user, each an array of words, as `l = ["log", "--limit", "5"]`, and `args` reads it.
 
 An error about a value names where it is from: `port in server.toml:1:8`, or `PORT in the environment`. A key that no option has is an error, and so is a file that is no TOML. A file that is not there gives nothing; one that cannot be read ends the program.
 

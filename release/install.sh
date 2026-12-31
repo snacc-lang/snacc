@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs snacc @version@: fetches the compiler for this machine, checks its hash, and puts it into ~/.local/bin.
 #   SNACC_DIR   another directory
-#   SNACC_FROM  another address to fetch from
+#   SNACC_FROM  other addresses to fetch from, with spaces between them. The next one is asked when one does not answer
 set -eu
 
 version=@version@
@@ -21,8 +21,12 @@ name=snacc-$version-$cpu-$system$end
 
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
-curl -fsSL "$from/$name" -o "$work/$name" || fail "cannot fetch $from/$name"
-curl -fsSL "$from/SHA256SUMS" -o "$work/SHA256SUMS" || fail "cannot fetch $from/SHA256SUMS"
+got=
+for one in $from; do
+    if curl -fsSL "$one/$name" -o "$work/$name" && curl -fsSL "$one/SHA256SUMS" -o "$work/SHA256SUMS"; then got=$one; break; fi
+    echo "install: cannot fetch $name from $one" >&2
+done
+[ -n "$got" ] || fail "no address has $name"
 grep "  $name\$" "$work/SHA256SUMS" > "$work/sum" || fail "SHA256SUMS does not list $name"
 (cd "$work" && $sum -c sum > /dev/null 2>&1) || fail "$name does not have the hash in SHA256SUMS"
 

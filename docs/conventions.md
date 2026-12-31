@@ -98,4 +98,4 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[review]** Plain sentences, the answer first. A comment says why, and only where the code cannot.
 
 ## Work
-- **[review]** `jj`, one line for each commit, in the conventional form. Long tests run on petal, never on the laptop.
+- **[review]** `jj`, one line for each commit, in the conventional form. Long tests run in CI or on another machine, not on the laptop.

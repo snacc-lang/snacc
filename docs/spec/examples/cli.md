@@ -30,7 +30,7 @@ test "from the environment" {
 
 @cli.Name("notes")
 Tool := (@cli.Count @cli.Short('v') verbose: int, @cli.Command does: Command)
-Command := @cli.Help("add a note") @cli.Alias("new") Add(@cli.Rest text: List(str)) | @cli.Help("list notes") Show(@cli.OneOf("how") all: bool, @cli.OneOf("how") @cli.Value("N") last: Option(int))
+Command := @cli.Help("add a note") @cli.Alias(["new"]) Add(@cli.Rest text: List(str)) | @cli.Help("list notes") Show(@cli.OneOf("how") all: bool, @cli.OneOf("how") @cli.Value("N") last: Option(int))
 
 test "commands" {
     read := (words: List(str)) -> Result(Tool, cli.Stop) { cli.parse(words) }
@@ -79,6 +79,28 @@ test "several values in one word, a size, and an option that needs another" {
     read(["--type"]) is Err(cli.Wrong(text)) and text.has("--type needs --at")
     cli.Size.parse("2kB") == Ok(cli.Size(2000))
     cli.Size(2 * 1024).str() == "2K"
+}
+Format := Json | @cli.Alias(["yml"]) Yaml
+Files := (
+    @cli.Short('c') @cli.Alias(["colour", "C"]) color: bool
+    @cli.Command does: Action
+)
+Action :=
+    @cli.Alias(["ls"], deprecated = ["dir"])
+    Entries(format: Format = Json) |
+    Remove
+test "aliases" {
+    read := (words: List(str)) -> Result(Files, cli.Stop) { cli.parse(words) }
+    read(["-C", "ls", "--format", "yml"]) == Ok(Files(True, Entries(Yaml)))
+    read(["--colour", "dir"]) == Ok(Files(True, Entries(Json)))
+    none: Option(Files) = None
+    cli.notes(["dir"], &none) == ["dir is deprecated, use entries"]
+}
+test "aliases of a user" {
+    all := cli.Aliases.new([cli.Expansion("j", ["entries", "--format", "json"])])
+    got: Result(Files, cli.Stop) = cli.parse(["-c", "j"], aliases = Some(all))
+    got == Ok(Files(True, Entries(Json)))
+    // In a program: `files: Files = cli.args(&sys, aliases = Some(all))`.
 }
 test "completion in a shell" {
     none: Option(Tool) = None
