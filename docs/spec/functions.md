@@ -19,7 +19,7 @@ page := (title: str, width: int = 80, mark: str = "-") -> str { "{title} {width}
 wide := () -> str { page("snacc", width = 120) }
 ```
 
-The default is worked out anew for each call that needs it, as if it were a function of its file. So it does not know the other parameters. A function written in a block has none, since it is a value like any other.
+The default is worked out anew for each call that needs it, as if it were a function of its file. So it does not know the other parameters. A function written in a block has none, since it is a value like any other. A parameter of type `&T` can have `&[]` or another value made there: the call makes it and lends it.
 
 ## Where the types are known
 A function that goes where a function of a known type is wanted can leave out its types: those of its parameters, and what it gives.

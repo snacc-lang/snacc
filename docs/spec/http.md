@@ -71,6 +71,7 @@ The limits are always there:
 | `idle` | how long to wait for the next request, 60 seconds. A ping does not count as one |
 | `head` | how long all of a head can take, 10 seconds |
 | `body` | how long each 16 KB of a body can take, in both directions, 30 seconds |
+| `grace` | how long an answer of [events](site.md#events) has for its next one once nobody comes in any more, 5 seconds |
 | `served` | `Some((one: &http.Served) { .. })`, which hears of each answer once it is sent, for a log: `peer`, `method`, `target`, `status`, `size`, how much of the body went out, `time` in nanoseconds, and `is_whole`. Also of those that no handler saw, such as 400 |
 
 A handler gets a `&http.ServerRequest` with `method`, `url` and `headers`, with `body(most)` and `read(most)` like an answer has them, and with `peer()`, an `Option` of the address that it came from. **The host in `url` is what the client says**, so it proves nothing.

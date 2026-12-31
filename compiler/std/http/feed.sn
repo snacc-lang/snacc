@@ -5,6 +5,7 @@ use std.io
 use std.lists
 use std.numbers
 use std.strings
+use std.tasks
 use std.tasks.monitor
 use std.time
 
@@ -41,16 +42,15 @@ pub Source := interface { next: (&self) -> Option(Event) }
 // Asks for the next event when the one before was sent.
 Feed(S: Source) := (source: S, held: monitor.Shared(List(u8))) {
     read := (&self, most: int) -> Result(List(u8), io.Error) {
-        self.held.change((held) {
-            if held.len() == 0 {
-                Some(event) := self.source.next() else => return Ok([])
-                held = event.str().bytes()
-            }
-            size := numbers.min(numbers.max(most, 0), held.len())
-            out := held.slice(0, size)
-            held = held.slice(size, held.len())
-            Ok(out)
-        })
+        // `next` can wait for others, which nobody can while something is held.
+        mut held := self.held.change((held) { replace(held, []) })
+        if held.len() == 0 {
+            Some(event) := self.source.next() else => return Ok([])
+            held = event.str().bytes()
+        }
+        size := numbers.min(numbers.max(most, 0), held.len())
+        self.held.change_with(held.slice(size, held.len()), (kept, rest) { kept = rest })
+        Ok(held.slice(0, size))
     }
 }
 // An answer that goes on for as long as `source` gives events. It takes one of the workers and
@@ -62,6 +62,50 @@ pub events(S: Source) := (source: S) -> messages.Response {
     _ = out.headers.push!("content-type", "text/event-stream")
     _ = out.headers.push!("cache-control", "no-store")
     out
+}
+
+// Whether this answer is one of events, which may never end.
+pub is_feed := (response: &messages.Response) -> bool {
+    response.body.len() is None
+        and response.headers.get("content-type").or("").starts_with("text/event-stream")
+}
+// A body that ends once `over` says so, at the next piece of the one it takes from.
+Ending := (from: messages.Body, over: Rc(monitor.Shared(bool)), at: monitor.Shared(int)) {
+    read := (&self, most: int) -> Result(List(u8), io.Error) {
+        if self.over.value().get() { return Ok([]) }
+        bytes := self.from.piece(self.at.get(), most)?
+        self.at.change((at) { at += bytes.len() })
+        Ok({ self.over.value().get() => [], bytes })
+    }
+}
+// Sends an answer of events with `send`, and ends it once the server does: `closed` waits for
+// that. It ends at the next event, and one that does not come within `grace` nanoseconds is waited
+// for no longer: the task that sends is stopped. Whether all of it went out.
+pub until_closed(C: time.Clock) := (
+    tasks: &tasks.Tasks
+    clock: &C
+    grace: int
+    closed: () -> ()
+    response: &messages.Response
+    send: (messages.Response) -> bool
+) -> bool {
+    over := Rc(monitor.new(False))
+    for done in tasks.over(&[True, False], 2, (is_sender) -> Option(bool) {
+        if is_sender {
+            mut out := response.copy()
+            body := replace(&mut out.body, messages.Bytes([]))
+            out.body = messages.Body.from(Ending(body, over.copy(), monitor.new(0)))
+            return Some(send(out))
+        }
+        closed()
+        over.value().change((it) { it = True })
+        _ = clock.sleep(grace)
+        None
+    }) {
+        // Whichever ends first ends the other one.
+        return done.or(False)
+    }
+    False
 }
 
 test "an event as it is sent" {

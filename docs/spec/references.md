@@ -35,7 +35,7 @@ A function of a type that takes `&mut self` ends in `!`.
 - `&x` is always a reference, and so is what a type says: `r: &int = first(&xs)`.
 - An `Option` of a reference that a call gives is read like the reference: `xs.get(i)` and `ages.get(&name)` give an `Option(int)`, and an `Option(&List(int))` for a list of lists. A list of references gives the same: there is no reference to a reference to hold on to.
 - `=` on a name holding a `&mut` changes the value it points at. The name points at that value for as long as it lives, so it is no `mut`, and `r = &mut other` is refused.
-- A call that gives a `&mut` can stand on the left of `=`, alone or in front of a field or an item: `grid.at!(x, y) = 3`, `find(&mut all, id).count += 1`. It runs once, before the right side. A call that gives anything else is no place.
+- A call that gives a `&mut` can stand on the left of `=`, alone or in front of a field or an item: `grid.at!(x, y) = 3`, `find(&mut all, id).count += 1`. It runs once, before the right side. A `!` method can be called on it too, `map.entry!(key, []).push!(1)`. A call that gives anything else is no place.
 - `&mut x` needs `x` to be a `mut`, or a `&mut` itself.
 - A `&mut` used again is borrowed on: until the new one is gone, the old one rests.
 - A `&` can be kept in a name, or in the fields and lists that a name holds, and returned.

@@ -10,13 +10,16 @@ The first version.
 - A type without a value, and an arm of `T is` that is never taken, are refused.
 - `Ok(x) := r else => r` gives back `r` as it was. It gave memory that was freed when `r` holds a list.
 - `get` of a list of references gives an `Option` of one reference. It gave a reference to a reference, which no `or` could take.
+- A number behind a `&mut` is read where a `T` or a part of a tuple is wanted, a `!` method runs on what a call lends by `&mut`, `&[]` can be a parameter's default, a panic names a number that is known while compiling, a refusal inside a generic function names every caller up to the one that chose the types, and every type that can be written can be shown.
 
 - Patterns take ranges, `0..10` and `'a'..='z'`, and `..` for the parts that do not matter: `Point(y = b, ..)`. `..=` works in `for` as well: [control](spec/control.md).
 - `--guard` for `run`, `build` and `test` finds memory that `raw` or C uses wrongly, and says where it was allocated and freed: [raw](spec/raw.md#--guard).
 - One executable of about 6 MB with the compiler, the library, the formatter, the test runner, the package commands and the language server in it. It compiles itself from its own sources.
 - Runs on and writes programs for `x86_64-linux` and `aarch64-linux`. CI runs the suite on real machines for `x86_64-windows`, `aarch64-macos` and, with Rosetta, `x86_64-macos`.
+- A choice between two values is taken without a jump (`cmov`, `csel`), and showing a number in a string no longer keeps its variable in memory: loops of either kind run up to 4 times as fast.
 - Short functions that call themselves are written out in themselves once, and answers that need no frame leave before there is one: recursion takes about two thirds of the time.
 - `sort!` of integers goes by their bytes, about ten times as fast on random ones, and memory that one size of piece gave back serves another.
+- A thread that waits gives an empty span of wide pieces back: 66 KB instead of 131 for one that had used one.
 - A copy of more than 16 words onto a place that overlaps it lost a word, on ARM and with `--level v3`.
 - `parallel.extend` panics on a count below 0, which overwrote memory. A program out of memory no longer hangs when a thread had a lock of the allocator, and `--guard` watches a large piece that grew.
 - `std`: `sort!` of floats goes by their bytes too, eleven times as fast; reading numbers and records of JSON, `replace` of one byte, `find` of one byte, `count_chars`, `Set.extend!` and `Map.new` are faster. New are `text.lanes(at)`, `swap_remove!` of a list, and `symmetric_difference` and `is_disjoint` of a set. `bench/std` measures these, beside the same work in C++.
@@ -29,11 +32,16 @@ The first version.
 - Three programs written in snacc stand in `programs/`: `forage` searches as ripgrep does, `pantry` serves a directory over HTTP, `cheeks` shows what fills a disk.
 - `snacc doc --html` gives `std`, `std.crypto` and other directories of modules a page, finds a code by its code in the address, and says every link of a guide that leads nowhere at once.
 - `std.http` serves a directory with ranges, `etag` and packing, has events, logins, CORS, rate limits and a log line, and its client retries, keeps cookies, saves to files and goes through a proxy: [site](spec/site.md). `compress.Encoder` packs what comes in pieces, and a listener has `close`.
-- `std.compress` for gzip, zlib, deflate and Zstandard, with dictionaries and `compress.Packer` for many small texts, and `std.hash` with CRC-32, Adler-32, XXH64 and XXH3: [encoding](spec/encoding.md).
 - JSON, hex, Base64 and binary stand together in `std.encoding`. `std.encoding.binary` reads and writes integers in bytes, in either order; `get` gives `None` for what is cut off.
+- `std.compress` for gzip, zlib, deflate and Zstandard, with dictionaries and `compress.Packer` for many small texts, and `std.hash` with CRC-32, CRC-32C, CRC-64, Adler-32, XXH64 and XXH3: [encoding](spec/encoding.md).
+- Reading hex and Base64 is 7 to 30 times as fast and writing them 2 to 8 times, Adler-32 2 to 4 times, AES-GCM and ChaCha20-Poly1305 take a third less time, and a short CRC-32 no longer asks the CPU each time.
 - `std.encoding.toml` reads and writes TOML 1.0 as JSON is, and `std.encoding.csv` reads rows and records from any reader: [TOML](spec/toml.md), [CSV](spec/csv.md).
 - `snacc test --coverage` says which lines and arms the tests ran, and `--lcov FILE` writes that for tools: [tests](spec/testing.md#coverage). `snacc debug profile --flame FILE` draws a [flame graph](commands.md#flame-graphs).
 - `gdb` and `perf` show the functions that are written out where they are called, as frames of their own. `debug profile` marks them `(inlined)`, and `--stack` keeps more of deep recursions.
+- A panic inside `testing.counterexample` says for which value.
+- `gdb` shows where the way back of a thread ends, and no longer a corrupt stack.
+- `snacc debug profile --timeline FILE` writes what each thread did when, for [ui.perfetto.dev](commands.md#timeline).
+- `snacc bench PATH` measures and says what really changed since the last run: [measuring](spec/bench.md).
 - `debug size` and the symbols call a constant by its name, not by the place of its value.
 - `snacc debug memory PATH` shows which calls hold the memory [when a program holds the most](commands.md#memory).
 - `std.uuid` has versions 4 and 7, and `std.version` semantic versions and requirements like `>=1.2, <2`.

@@ -52,8 +52,10 @@ Sums that find accidents, not forgeries: for those there is [std.crypto](hashes.
 | Module | Is | Gives | Also |
 |---|---|---|---|
 | `std.hash.crc32` | CRC-32 of gzip, zip and png | `u32` | `before`: that of the bytes in front. `of_slice(&bytes, from, to)` is that of a part |
+| `std.hash.crc32c` | CRC-32C of Castagnoli, as iSCSI and ext4 have it | `u32` | the same as `crc32` |
+| `std.hash.crc64` | CRC-64 of xz | `u64` | the same as `crc32` |
 | `std.hash.adler32` | Adler-32 of zlib | `u32` | `before`, 1 at the start |
-| `std.hash.xxhash` | XXH64, the checksum of Zstandard | `u64` | `seed`, and a `Hasher` |
+| `std.hash.xxh64` | XXH64, the checksum of Zstandard | `u64` | `seed`, and a `Hasher` |
 | `std.hash.xxh3` | XXH3, the fastest and best mixed of them | `u64` from `of`, and `Wide(high, low)` from `of128` | `seed` |
 
-What comes in pieces goes to `xxhash.Hasher.new(seed = 0)`: `push!(&bytes)`, or `push_slice!(&bytes, from, to)` for a part of a list, and `finish()`, which gives the sum of all that came so far.
+What comes in pieces goes to `xxh64.Hasher.new(seed = 0)`: `push!(&bytes)`, or `push_slice!(&bytes, from, to)` for a part of a list, and `finish()`, which gives the sum of all that came so far.

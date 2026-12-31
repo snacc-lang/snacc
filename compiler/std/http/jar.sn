@@ -1,8 +1,10 @@
 pub(std.http)
 
-use std.http.dates
+use std.date
 use std.http.headers
 use std.lists
+use std.net.ip
+use std.numbers
 use std.numbers.integers
 use std.sort
 use std.strings
@@ -10,7 +12,7 @@ use std.tasks.monitor
 use std.time
 use std.urls
 
-// The cookies that a client keeps and sends back: RFC 6265, 5.
+// The cookies that a client keeps and sends back: RFC 6265bis, 5.
 
 // `host`: that it came from, or the domain that it is for, when `is_wide`. `ends`: in nanoseconds
 // since 1970.
@@ -22,24 +24,49 @@ Held := (
     path: str
     is_secure: bool
     ends: Option(int)
-)
-// More than this one client does not keep, the oldest goes, 6.1.
+) {
+    // Whether `new`, which came without TLS, has to leave this one alone, 5.7.
+    shields := (&self, new: &Held) -> bool {
+        self.is_secure
+            and self.name == new.name
+            and (matches(&self.host, &new.host) or matches(&new.host, &self.host))
+            and covers(&self.path, &new.path)
+    }
+}
+// More than this one client does not keep, of all and of one domain.
 most := 3000
+of_domain := 50
+// Nothing is kept for longer, 5.5.
+longest := 400 * time.day
 // What a client remembers of the cookies of servers. Copies are the same jar.
 pub Jar := priv (all: Rc(monitor.Shared(List(Held)))) {
     // An empty one.
     pub new := () -> Jar { Jar(Rc(monitor.new([]))) }
-    // Keeps what `set-cookie` of an answer from `url` says, at the moment `now`.
+    // Keeps what `set-cookie` of an answer from `url` says, at the moment `now`. An answer that
+    // came without TLS changes no cookie that goes only over TLS.
     pub store := (&self, url: &urls.Url, answered: &headers.Headers, now: int) {
+        is_over_tls := url.scheme() is "https" | "wss"
         for line in answered.list("set-cookie") {
             Some((one, is_kept)) := read(url, &line, now) else => continue
             self.all.value().change_with(one, (all, new) {
-                if all.find((old) {
-                    old.name == new.name and old.host == new.host and old.path == new.path
-                }) is Some(at) { _ = all.remove!(at) }
-                if is_kept {
-                    if all.len() == most { _ = all.remove!(0) }
+                all = all.copy().filter((it) { it.ends.map((ends) { ends > now }).or(True) })
+                if not is_over_tls and all.any((old) { old.shields(&new) }) { return }
+                at := all.find((old) {
+                    old.name == new.name
+                        and old.host == new.host
+                        and old.is_wide == new.is_wide
+                        and old.path == new.path
+                })
+                // The new one takes the place of the old one, and so keeps its age.
+                if at is Some(place) {
+                    if is_kept { all[place] = new } else { _ = all.remove!(place) }
+                } else if is_kept {
+                    domain := new.host.copy()
                     all.push!(new)
+                    if all.count((it) { it.host == domain }) > of_domain {
+                        evict(&mut all, Some(domain))
+                    }
+                    if all.len() > most { evict(&mut all, None) }
                 }
             })
         }
@@ -71,11 +98,21 @@ pub Jar := priv (all: Rc(monitor.Shared(List(Held)))) {
     // How many are kept.
     pub len := (&self) -> int { self.all.value().change((all) { all.len() }) }
 }
+// The oldest that goes without TLS too, and else the oldest, of one domain or of all.
+evict := (all: &mut List(Held), domain: Option(str)) {
+    fits := (it: &Held) -> bool { domain.map((own) { it.host == own }).or(True) }
+    found := all.find((it) { fits(it) and not it.is_secure })
+    if found is Some(at) {
+        _ = all.remove!(at)
+    } else if all.find(fits) is Some(at) {
+        _ = all.remove!(at)
+    }
+}
 // 5.1.3: the domain itself or a name below it, and no address.
 matches := (host: &str, domain: &str) -> bool {
-    host == domain
-        or (host.ends_with(&".{domain}") and not host.bytes().all((c) { c.is_digit() or c == '.' }))
+    host == domain or (host.ends_with(&".{domain}") and not is_address(host))
 }
+is_address := (host: &str) -> bool { ip.parse(host) is Some(_) }
 // 5.1.4.
 covers := (own: &str, path: &str) -> bool {
     path == own or (path.starts_with(own) and (own.ends_with("/") or path[own.len()] == '/'))
@@ -88,49 +125,118 @@ read := (url: &urls.Url, line: &str, now: int) -> Option((Held, bool)) {
     (name, value) := (before.trim(), after.trim())
     name.len() + value.len() > 4096 or name == "" => None
     // The directory of the path of the request.
-    mut path := {
+    directory := {
         steps := url.path().split("/")
         { steps.len() < 3 => "/", steps.slice(0, steps.len() - 1).join("/") }
     }
+    mut path := directory.copy()
     mut domain := ""
+    // Whether the last `path` is "/", which `__Host-` asks for.
+    mut is_root := False
     mut is_secure := False
     mut age: Option(int) = None
     mut date: Option(int) = None
     for part in &parts.slice(1, parts.len()) {
         (key, given) := part.cut("=").or((part.copy(), ""))
         set := given.trim()
+        // 5.6: a longer value is as if it were not there.
+        if set.len() > 1024 { continue }
         key.trim().lower() is {
             "secure" => is_secure = True
-            "path" => if set.starts_with("/") { path = set.copy() }
+            "path" => {
+                is_root = set == "/"
+                path = { set.starts_with("/") => set.copy(), directory.copy() }
+            }
             "domain" => domain = set.strip_prefix(".").or(set.copy()).lower()
-            "max-age" => if int.parse(&set) is Some(it) { age = Some(it) }
-            "expires" => if dates.parse(&set) is Some(it) { date = Some(it) }
+            "max-age" => if seconds(&set) is Some(it) { age = Some(it) }
+            "expires" => if moment(&set) is Some(it) { date = Some(it) }
             _ => ()
         }
     }
-    // There is no list of public suffixes here, so only a domain of one word is refused.
-    if domain != "" and (not matches(&host, &domain) or (domain != host and not domain.has("."))) {
-        return None
+    if domain != "" {
+        // There is no list of public suffixes here. A domain of one label is one, and for the host
+        // that says it itself, the cookie is for it alone, 5.7.
+        whole := domain.strip_suffix(".").or(domain.copy())
+        if is_address(&host) or not whole.has(".") {
+            if domain != host { return None }
+            domain = ""
+        } else if not matches(&host, &domain) {
+            return None
+        }
     }
     is_over_tls := url.scheme() is "https" | "wss"
     // Without TLS nobody can set what only goes over TLS.
     is_secure and not is_over_tls => None
     lower := name.lower()
     lower.starts_with("__secure-") and not is_secure => None
-    lower.starts_with("__host-") and (not is_secure or path != "/" or domain != "") => None
-    // `max-age` wins over `expires`, 5.3.
+    lower.starts_with("__host-") and (not is_secure or not is_root or domain != "") => None
+    // `max-age` wins over `expires`, 5.7.
     ends := age is {
         Some(it) => Some({
             it <= 0 => 0
-            it > int.max() / time.second => int.max()
-            integers.saturating_add(now, it * time.second)
+            integers.saturating_add(now, numbers.min(it, longest / time.second) * time.second)
         })
-        None => date.copy()
+        None => date.map((it) { numbers.min(it, integers.saturating_add(now, longest)) })
     }
     is_wide := domain != ""
     one := Held(name, value, { is_wide => domain.copy(), host }, is_wide, path, is_secure, ends)
     Some((one, ends.map((it) { it > now }).or(True)))
 }
+// The value of `max-age`: digits, with `-` in front of them for the past.
+seconds := (text: &str) -> Option(int) {
+    digits := text.strip_prefix("-").or(text.copy())
+    digits == "" or not digits.bytes().all((c) { c.is_digit() }) => None
+    { text.starts_with("-") => Some(0), Some(int.parse(&digits).or(int.max())) }
+}
+// The number at the start of a token, when it has from `least` to `count` digits.
+leading := (token: &str, least: int, count: int) -> Option(int) {
+    mut size := 0
+    while size < token.len() and token[size].is_digit() { size += 1 }
+    size < least or size > count => None
+    int.parse(&token.slice(0, size))
+}
+// The date of `expires` in any order of its words, 5.1.1, in nanoseconds since 1970.
+moment := (text: &str) -> Option(int) {
+    mut plain: List(u8) = []
+    for c in text.bytes() {
+        is_part := c == '\t' or c.is_letter() or c.is_digit() or c == ':' or c >= 0x7F
+        plain.push!({ is_part and c != '\t' => c, ' ' })
+    }
+    mut clock: Option(List(int)) = None
+    mut day: Option(int) = None
+    mut month: Option(int) = None
+    mut year: Option(int) = None
+    for token in str.from(&plain).words() {
+        times := token.split(":")
+        if clock is None
+                and times.len() == 3
+                and leading(&times[0], 1, 2) is Some(hour)
+                and leading(&times[1], 1, 2) is Some(minute)
+                and leading(&times[2], 1, 2) is Some(second) {
+            clock = Some([hour, minute, second])
+        } else if day is None and leading(&token, 1, 2) is Some(it) {
+            day = Some(it)
+        } else if month is None
+                and token.len() >= 3
+                and months.find((one) { one == token.slice(0, 3).lower() }) is Some(it) {
+            month = Some(it + 1)
+        } else if year is None and leading(&token, 2, 4) is Some(it) {
+            year = Some({
+                it < 70 => 2000 + it
+                it < 100 => 1900 + it
+                it
+            })
+        }
+    }
+    (times, date_day, date_month, date_year) := (clock?, day?, month?, year?)
+    date_day < 1 or date_day > 31 or date_year < 1601 => None
+    times[0] > 23 or times[1] > 59 or times[2] > 59 => None
+    // Beyond what nanoseconds hold, and far beyond `longest`.
+    date.Date(numbers.min(date_year, 2200), date_month, date_day, times[0], times[1], times[
+        2
+    ]).unix()
+}
+months := ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 
 test "a jar" {
     at := (text: &str) -> urls.Url { urls.parse(text).ok().expect("a URL") }
@@ -161,4 +267,66 @@ test "a jar" {
     jar.header(&at("https://example.com/"), now) == None
     jar.store(&at("https://a.example.org/"), &said(["safe=; Max-Age=0; Path=/"]), now)
     jar.len() == 3
+}
+test "without TLS a secure cookie stays as it is" {
+    at := (text: &str) -> urls.Url { urls.parse(text).ok().expect("a URL") }
+    said := (line: str) -> headers.Headers {
+        headers.Headers.of(&[("set-cookie", line)]).expect("headers")
+    }
+    now := 784_111_777_000_000_000
+    jar := Jar.new()
+    jar.store(&at("https://a.example.org/"), &said("id=own; Secure; Path=/login"), now)
+    for line in [
+        "id=theirs; Path=/login"
+        "id=theirs; Path=/login/deeper"
+        "id=theirs; Domain=example.org; Path=/login"
+        "id=; Max-Age=0; Path=/login"
+    ] {
+        jar.store(&at("http://a.example.org/"), &said(line.copy()), now)
+        jar.store(&at("http://b.a.example.org/"), &said(line.copy()), now)
+    }
+    jar.header(&at("https://a.example.org/login/deeper"), now) == Some("id=own")
+    // Another path and another name are others.
+    jar.store(&at("http://a.example.org/"), &said("id=other; Path=/"), now)
+    jar.len() == 2
+    // Over TLS it can be changed.
+    jar.store(&at("https://a.example.org/"), &said("id=new; Path=/login"), now)
+    jar.header(&at("https://a.example.org/login"), now) == Some("id=new; id=other")
+}
+test "what does not fit pushes out no secure cookie first" {
+    at := (text: &str) -> urls.Url { urls.parse(text).ok().expect("a URL") }
+    said := (line: str) -> headers.Headers {
+        headers.Headers.of(&[("set-cookie", line)]).expect("headers")
+    }
+    jar := Jar.new()
+    jar.store(&at("https://a.org/"), &said("kept=1; Secure"), 0)
+    for i in 0..of_domain + 5 { jar.store(&at("http://a.org/"), &said("n{i}=x"), 0) }
+    jar.len() == of_domain
+        and jar.header(&at("https://a.org/"), 0).or("").starts_with("kept=1; n6=x")
+}
+test "domains, prefixes and dates" {
+    at := (text: &str) -> urls.Url { urls.parse(text).ok().expect("a URL") }
+    said := (line: str) -> headers.Headers {
+        headers.Headers.of(&[("set-cookie", line)]).expect("headers")
+    }
+    now := 784_111_777_000_000_000
+    kept := (url: &str, line: str) -> int {
+        jar := Jar.new()
+        jar.store(&at(url), &said(line), now)
+        jar.len()
+    }
+    kept("http://127.0.0.1/", "a=1; Domain=0.0.1") == 0
+    kept("http://127.0.0.1/", "a=1; Domain=127.0.0.1") == 1
+    kept("http://a.org/", "a=1; Domain=org.") == 0
+    kept("https://a.org/", "__Host-a=1; Secure") == 0
+    kept("https://a.org/", "__Host-a=1; Secure; Path=/") == 1
+    kept("http://a.org/", "__Secure-a=1") == 0
+    kept("http://a.org/", "a=1; Expires=08:49:38 1994 nov 6th") == 1
+    kept("http://a.org/", "a=1; Expires=Sun, 06-Nov-94 08:49:36 UTC") == 0
+    kept("http://a.org/", "a=1; Max-Age=99999999999999999999") == 1
+    // A domain of one label is for that host alone.
+    jar := Jar.new()
+    jar.store(&at("http://localhost/"), &said("a=1; Domain=localhost"), now)
+    jar.header(&at("http://b.localhost/"), now) == None
+    jar.header(&at("http://localhost/"), now) == Some("a=1")
 }

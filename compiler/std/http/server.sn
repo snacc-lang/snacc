@@ -3,12 +3,15 @@ pub(std.http)
 use std.crypto.tls
 use std.encoding.base64
 use std.http.dates
+use std.http.feed
 use std.http.fields
+use std.http.hall
 use std.http.headers
 use std.http.messages
 use std.http.one
 use std.http.session
 use std.http.sockets
+use std.http.targets
 use std.http.two
 use std.http.websocket
 use std.http.wire
@@ -122,33 +125,11 @@ pub ServerRequest := (
         }
     }
 }
-// One answer. `method` and `target` are as the client wrote them, and empty when that could not be
-// read. `size` is how much of the body was sent, `time` how many nanoseconds it took since the head
-// of the request was there, and `is_whole` whether all of it went out.
-pub Served := (
-    peer: Option(net.Addr)
-    method: str
-    target: str
-    status: int
-    size: int
-    time: int
-    is_whole: bool
-)
-// How many connections there are, and whether nobody comes in any more.
-Hall := (count: int, is_closed: bool)
-// Notes when a door gives nobody any more.
-Door(D: tasks.Source(Result(net.Stream, io.Error))) := (of: D, hall: &tasks.Shared(Hall)) {
-    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
-        out := self.of.next!()
-        if &out is None { self.hall.change((all) { all.is_closed = True }) }
-        out
-    }
-}
-
 // Answers requests. `count` connections at once, a head of at most `size` bytes with `headers`
 // headers. The waits are in nanoseconds: `idle` for the next request, `head` for all of a head once
 // it began, `body` for each 16 KB of a body. `streams` requests at once on one connection of
-// HTTP/2, of which `workers` are worked on. `served` hears of each answer once it is sent.
+// HTTP/2, of which `workers` are worked on. `served` hears of each answer once it is sent. `grace`
+// is how long an answer of events has for its next one once the door gives nobody any more.
 pub Server(C: time.Clock) := (
     tasks: &tasks.Tasks
     clock: &C
@@ -160,7 +141,8 @@ pub Server(C: time.Clock) := (
     body: int = 30 * time.second
     streams: int = 100
     workers: int = 16
-    served: Option((&Served) -> ()) = None
+    grace: int = 5 * time.second
+    served: Option((&hall.Served) -> ()) = None
 ) {
     // Answers whoever comes through the door, such as a `net.Listener`. It ends with an error when
     // the door has a timeout, the task is stopped, or nobody could be let in for some time. Once
@@ -194,16 +176,16 @@ pub Server(C: time.Clock) := (
         &self
         stream: S
         by: (&ServerRequest) -> messages.Response
-    ) { self.serve(wire.Stream.from(stream), "http", &monitor.new(Hall(1, False)), by) }
+    ) { self.serve(wire.Stream.from(stream), "http", &monitor.new(hall.Hall(1, False)), by) }
     open(D: tasks.Source(Result(net.Stream, io.Error))) := (
         &self
         door: D
-        by: (net.Stream, &tasks.Shared(Hall)) -> ()
+        by: (net.Stream, &tasks.Shared(hall.Hall)) -> ()
     ) -> Result((), io.Error) {
-        busy := monitor.new(Hall(0, False))
+        busy := monitor.new(hall.Hall(0, False))
         mut failed := 0
         for done in self.tasks.from(
-            Door(door, &busy)
+            hall.Door(door, &busy)
             self.count
             (stream) -> Result((), io.Error) {
                 // The system has no room for another one, and may have it in a moment.
@@ -226,26 +208,26 @@ pub Server(C: time.Clock) := (
         Ok(())
     }
     // Whether who is silent has to go.
-    is_full := (&self, busy: &tasks.Shared(Hall)) -> bool {
+    is_full := (&self, busy: &tasks.Shared(hall.Hall)) -> bool {
         busy.change((all) { all.is_closed or all.count >= self.count })
     }
     serve := (
         &self
         stream: wire.Stream
         scheme: &str
-        busy: &tasks.Shared(Hall)
+        busy: &tasks.Shared(hall.Hall)
         by: (&ServerRequest) -> messages.Response
     ) {
         conn := monitor.new(wire.Conn.of(stream, pace = Some(self.body)))
         peer := self.peer(conn.change((all) { all.stream.copy() }).value())
-        while self.waits(&conn, busy) and self.once(&conn, scheme, &peer, by) { }
+        while self.waits(&conn, busy) and self.once(&conn, scheme, &peer, busy, by) { }
         conn.change((all) { all.close() })
     }
     // One connection of HTTP/2.
     share := (
         &self
         stream: wire.Stream
-        busy: &tasks.Shared(Hall)
+        busy: &tasks.Shared(hall.Hall)
         by: (&ServerRequest) -> messages.Response
     ) {
         link := session.Session.of(
@@ -260,7 +242,7 @@ pub Server(C: time.Clock) := (
         for _ in self.tasks.from(requests, self.workers, (job) {
             (id, asked) := job
             // Many can be asked for and given up at once, which is no work then (CVE-2023-44487).
-            if not link.is_gone(id) { self.work(&link, id, &asked, &peer, by) }
+            if not link.is_gone(id) { self.work(&link, id, &asked, &peer, busy, by) }
             link.release(id)
         }) { }
         link.end()
@@ -272,21 +254,23 @@ pub Server(C: time.Clock) := (
         id: int
         asked: &one.Request
         peer: &Option(net.Addr)
+        busy: &tasks.Shared(hall.Hall)
         by: (&ServerRequest) -> messages.Response
     ) -> () {
         began := self.clock.steady()
-        say := (response: messages.Response) {
+        say := (response: messages.Response) -> bool {
             status := response.status
             mut sent := 0
             done := self.reply(link, id, response, asked.method == "HEAD", &mut sent)
             self.tell(peer, asked, status, sent, began, done == Ok(True))
+            done == Ok(True)
         }
-        url := address("https", asked)
-        asked.headers.len() > self.headers => { say(short(431)), return }
-        asked.method == "CONNECT" => { say(short(501)), return }
+        url := targets.address("https", asked)
+        asked.headers.len() > self.headers => { _ = say(short(431)), return }
+        asked.method == "CONNECT" => { _ = say(short(501)), return }
         waiting := asked.headers.get("expect")
-        waiting is Some(what) and what.lower() != "100-continue" => { say(short(417)), return }
-        url is None => { say(short(400)), return }
+        waiting is Some(what) and what.lower() != "100-continue" => { _ = say(short(417)), return }
+        url is None => { _ = say(short(400)), return }
         if waiting is Some(_) { _ = link.say(id, &[(":status", "100")], False) }
         request := ServerRequest(
             messages.Method.from(&asked.method)
@@ -294,7 +278,12 @@ pub Server(C: time.Clock) := (
             asked.headers.copy()
             Two(link, id, self.body)
         )
-        say(answered(by(&request)))
+        response := answered(by(&request))
+        if feed.is_feed(&response) {
+            _ = self.stream(busy, &response, say)
+        } else {
+            _ = say(response)
+        }
     }
     reply := (
         &self
@@ -337,7 +326,7 @@ pub Server(C: time.Clock) := (
     ) {
         Some(served) := &self.served else => return
         time := self.clock.steady() - began
-        served(&Served(
+        served(&hall.Served(
             peer.copy()
             asked.method.copy()
             asked.target.copy()
@@ -348,7 +337,7 @@ pub Server(C: time.Clock) := (
         ))
     }
     // Whether another request comes. Once all places are taken, who is silent gives up the own one.
-    waits := (&self, conn: &tasks.Shared(wire.Conn), busy: &tasks.Shared(Hall)) -> bool {
+    waits := (&self, conn: &tasks.Shared(wire.Conn), busy: &tasks.Shared(hall.Hall)) -> bool {
         until := integers.saturating_add(self.clock.steady(), self.idle)
         while {
             left := until - self.clock.steady()
@@ -366,6 +355,7 @@ pub Server(C: time.Clock) := (
         conn: &tasks.Shared(wire.Conn)
         scheme: &str
         peer: &Option(net.Addr)
+        busy: &tasks.Shared(hall.Hall)
         by: (&ServerRequest) -> messages.Response
     ) -> bool {
         waits := wire.Waits(self.head, self.body)
@@ -378,11 +368,11 @@ pub Server(C: time.Clock) := (
             Err(_) => return False
         }
         began := self.clock.steady()
-        (asked, body) := understood(&lines) is {
+        (asked, body) := targets.understood(&lines) is {
             Ok(both) => both
             Err(why) => return self.refuse(conn, peer, &unread, began, why.status())
         }
-        Some(url) := address(scheme, &asked) else => {
+        Some(url) := targets.address(scheme, &asked) else => {
             return self.refuse(conn, peer, &asked, began, 400)
         }
         // This is no proxy.
@@ -405,6 +395,13 @@ pub Server(C: time.Clock) := (
         given := by(&request)
         conn.change((all) { all.is_taken }) => False
         response := answered(given)
+        // It has no end that a next request could stand behind.
+        if feed.is_feed(&response) {
+            _ = self.stream(busy, &response, (it) {
+                self.send(conn, peer, &asked, began, it, False)
+            })
+            return False
+        }
         // What the handler did not read stands in front of the next request.
         is_kept := conn.change((all) { all.skip!(65_536, time.second, &waits) })
             and asked.is_kept()
@@ -434,11 +431,42 @@ pub Server(C: time.Clock) := (
             wire.All
         }
         first := "HTTP/1.1 {response.status} {messages.reason(response.status)}"
-        (is_whole, size) := conn.change_with(all, (it, heads) {
-            (it.send!(&first, heads, &response.body, what, asked.is_new) == Ok(True), it.sent)
-        })
+        (is_whole, size) := {
+            // A reader can wait for others, which nobody can while the connection is held.
+            response.body is messages.Stream(_, _) => {
+                mut own := conn.change((it) { it.copy() })
+                done := own.send!(&first, all, &response.body, what, asked.is_new)
+                (done == Ok(True), own.sent)
+            }
+            conn.change_with(all, (it, heads) {
+                (it.send!(&first, heads, &response.body, what, asked.is_new) == Ok(True), it.sent)
+            })
+        }
         self.tell(peer, asked, response.status, size, began, is_whole)
         is_whole
+    }
+    // An answer of events goes on beside a wait for the end of the server.
+    stream := (
+        &self
+        busy: &tasks.Shared(hall.Hall)
+        response: &messages.Response
+        send: (messages.Response) -> bool
+    ) -> bool {
+        // One place stays free, or nobody would ask the door whether there is more.
+        is_room := busy.change((all) { all.claims!(numbers.max(self.count - 1, 1)) })
+        not is_room => send(short(503))
+        out := feed.until_closed(
+            self.tasks
+            self.clock
+            self.grace
+            () {
+                _ = busy.when((all) { all.is_closed }, (_all) { })
+            }
+            response
+            send
+        )
+        busy.change((all) { all.feeds -= 1 })
+        out
     }
     refuse := (
         &self
@@ -464,24 +492,4 @@ answered := (response: messages.Response) -> messages.Response {
         panic("{response.status} is no status of an answer")
     }
     response
-}
-understood := (lines: &one.Lines) -> Result((one.Request, one.Body), one.Fault) {
-    asked := one.Request.read(lines)?
-    body := asked.body()?
-    Ok((asked, body))
-}
-// The URL that was asked for, RFC 9112, 3.2. The whole one wins over the header.
-address := (scheme: &str, asked: &one.Request) -> Option(urls.Url) {
-    target := &asked.target
-    target.has("#") => None
-    host := asked.headers.get("host").or("")
-    // Nothing but a host and a port may stand there.
-    host.bytes().any((c) { c is '/' | '?' | '#' | '@' | '\\' }) => None
-    base := "{scheme}://{host}"
-    target.starts_with("/") => urls.parse(&messages.mended("{base}{target}")).ok()
-    target == "*" and asked.method == "OPTIONS" => urls.parse(&base).ok()
-    asked.method == "CONNECT" => urls.parse(&base).ok()
-    url := urls.parse(&messages.mended(target)).ok()?
-    url.host() is Some(_) and url.scheme() is "http" | "https" => Some(url)
-    None
 }

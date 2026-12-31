@@ -144,7 +144,7 @@ f := () -> int { x := 3, bits.tag(&x) }
 ```
 
 ## `type.instance.depth`
-A function or type uses itself with ever larger types, or a value needs functions that call 500 deep.
+A function or type uses itself with ever larger types, or a value needs functions that call 1024 deep.
 
 ```
 Nest(T) := End | More(Nest(List(T)))

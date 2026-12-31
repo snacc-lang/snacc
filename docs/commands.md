@@ -8,6 +8,7 @@ Programs use the `core` and `std` built into `snacc`. `--library DIR` takes them
 |---|---|
 | `snacc new PATH` | create a package |
 | `snacc run PATH [ARGUMENT...]` | compile and run. What follows the path is for the program, without the first `--` |
+| `snacc bench PATH [ARGUMENT...]` | measure a program that calls [`std.bench`](spec/bench.md), and say what changed since its last run |
 | `snacc eval EXPRESSION` | run an expression and print its value. The usual modules of `std` are there, and `--use MODULE` adds one. `sys` is the system |
 | `snacc nutshell` | run one expression after the other, with colors, completion and a history: [below](#nutshell) |
 | `snacc check PATH` | report errors, and what the [checks](spec/checks.md) find: `--list` has them all, `--only` picks some, `--fix` applies unambiguous suggestions, `--strict` fails on notes too, and `--target` checks for another system |
@@ -77,6 +78,9 @@ The [editors](editors.md) use these. All take `--json`.
 `snacc debug profile --flame flame.svg PATH` writes one SVG file that any browser shows, in light or dark. Each frame is a function, as wide as its share of the cycles, on the one that called it. The pointer over it says its name and shares, and the search of the browser finds names. It has no script, so nothing zooms. What follows the path is for the program, so the option stands before it.
 
 `perf` follows the calls by the DWARF that `--debug` writes, so a function that is written out where it is called has a frame of its own, and the table calls it `(inlined)`. Of each sample 8 KB of the stack are kept, `--stack` sets up to 64. A sample that had more stands under a frame `(cut)`, and the command says how much that is. Where `perf` may not look at a program, its own message says what to change.
+
+### Timeline
+`snacc debug profile --timeline tasks.json PATH` writes what each thread did when, which [Perfetto](https://ui.perfetto.dev) opens: a track for each thread, with the functions on top of each other as they called. It is made of the samples of a flame graph, so a thread that waits or sleeps leaves a gap, and what took less than the time between two samples may not show. `--rate` takes more.
 
 ### Memory
 `snacc debug memory PATH -- ARGS` runs the program and shows what it held at the moment when it held the most: for each call that asked for memory the bytes, their share, how many pieces they are, and the functions around it. A call in the library counts for the one in your program that led there. `--all` shows every row, and `--json` gives them as lines.

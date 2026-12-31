@@ -109,7 +109,7 @@ main.sn:5:5: assertion failed
 0 passed, 1 failed
 ```
 
-Values have the type the function takes: numbers, including the first and last of their type, `f64` with infinity and NaN, `bool`, `str`, lists, `Rc`, tuples, records and variants of these. Several come as a tuple, `(it: &(int, str))`. A type with private fields is made in the function, from its parts. `tries = 200` says how many values, and `seed = 0` which ones: the same seed gives the same, so a test does not fail on some days only. A panic ends the test as always, and does not say for which value.
+Values have the type the function takes: numbers, including the first and last of their type, `f64` with infinity and NaN, `bool`, `str`, lists, `Rc`, tuples, records and variants of these. Several come as a tuple, `(it: &(int, str))`. A type with private fields is made in the function, from its parts. `tries = 200` says how many values, and `seed = 0` which ones: the same seed gives the same, so a test does not fail on some days only. A panic ends the test as always, and says first for which value: `counterexample: the program ended while trying 45`. That one is as it was drawn, not made simpler.
 
 ## How values are shown
 A value is written the way a program writes it. A type with a `str` function of its own says what that gives.

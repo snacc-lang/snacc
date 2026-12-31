@@ -38,7 +38,7 @@ A link that leads out of `dir` is refused by `dir`. `send` gives:
 Brotli is not offered, since std has none.
 
 ## Events
-`http.events(source)` answers with server-sent events for as long as `source.next()`, an `http.EventSource`, gives an `http.Event(data, name = "", id = "", retry = None)`. `next` can wait for one. An event with nothing in it is a comment, which keeps the connection busy. **The answer takes one of the server's connections for as long as it lasts**, and holds no borrow, since it outlives the handler.
+`http.events(source)` answers with server-sent events for as long as `source.next()`, an `http.EventSource`, gives an `http.Event(data, name = "", id = "", retry = None)`. `next` can wait for one. An event with nothing in it is a comment, which keeps the connection busy. **The answer takes one of the server's connections for as long as it lasts**, and holds no borrow, since it outlives the handler. A server has at most `count - 1` of them at once, so that one place is left to hear that it shall end, and says 503 to the next one. Once its door gives nobody any more, such an answer ends with its next event, and one that has none within `grace`, 5 seconds, is stopped: a wait in `next` then fails, as in any [task](concurrency.md) that is stopped.
 
 ## Who and how often
 | | |
@@ -58,7 +58,7 @@ Each of these gives a client like the one it is asked of:
 |---|---|
 | `timed(http.Timeouts(connect, head, body))` | a wait of its own for each part, 30 seconds where nothing is said |
 | `via("http://name:password@host:3128")` | asks through a proxy. TLS goes through a tunnel (CONNECT), which the proxy cannot read |
-| `keeping(&jar)` | keeps cookies in an `http.Jar.new()` and sends them back, also along redirects. **There is no list of public suffixes**, so only a domain of one word is refused |
+| `keeping(&jar)` | keeps cookies in an `http.Jar.new()` and sends them back, also along redirects. As RFC 6265bis says: an answer without TLS changes no `Secure` cookie, `__Host-` and `__Secure-` are held to their word, 400 days at most, 50 of a domain and 3000 in all, of which those that go without TLS go first. **There is no list of public suffixes**: a `domain` of one label or of an address holds for that host alone, and others like `co.uk` are taken |
 | `retried(&request, http.Retry(attempts = 3, wait = .., most = ..))` | `send` again after a lost connection, 429, 502, 503 and 504, with pauses that double, or what `retry-after` says. Only what can be sent twice |
 
 | On an answer | |

@@ -1,7 +1,9 @@
 use judge
-use std.hash.xxhash
+use std.bytes
+use std.hash.xxh64
 use std.lists
 use std.maps
+use std.numbers
 use std.process
 use std.strings
 use std.time
@@ -11,7 +13,10 @@ use whole.symbols
 // of lines, so what stays of it is a hash for each few thousand. The hint: a lock on ARM tries
 // again when memory was touched in between, which a trace always does.
 
-lines := 4096
+// Lines for each hash.
+block := 4096
+// How many of the last places are remembered, a power of two.
+recent := 8192
 pub Trace := (
     sums: List(u64)
     // Where the instructions are, each once.
@@ -41,7 +46,10 @@ pub trace := (
         if piece.len() == 0 { break }
         reader.push!(&piece)
         // valgrind writes each line on its own. Without a pause it would wake the reader for each.
-        by.sys.clock.sleep(time.millisecond).map_err((e) { e.str() })?
+        // Behind it, the reader does not sleep, so there is no pause.
+        if piece.len() < 32 * 1024 {
+            by.sys.clock.sleep(time.millisecond).map_err((e) { e.str() })?
+        }
     }
     code := run.wait!().map_err((e) { e.str() })?
     code != 0 => Err("under valgrind it ends with {code}: {str.from(&reader.said)}")
@@ -64,9 +72,10 @@ Reader := (
     // Behind the last instruction.
     next: int = 0
     count: int = 0
-    sum: xxhash.Hasher = xxhash.Hasher.new()
+    sum: xxh64.Hasher = xxh64.Hasher.new()
     out: Trace = Trace([], maps.Set.new(), "")
     text: List(u8) = []
+    recent: List(int) = List.repeat(0, recent)
 ) {
     new := (image: &str, open: &List(str), kept: int) -> Result(Reader, str) {
         all := symbols.functions(image)
@@ -80,52 +89,82 @@ Reader := (
         Ok(Reader(open.copy(), begins, List.repeat(False, open.len()), kept))
     }
     push! := (&mut self, piece: &List(u8)) {
+        Some(last) := bytes.find_last(piece, "\n") else => {
+            self.held.extend!(piece)
+            return
+        }
         mut from := 0
-        for i in 0..piece.len() {
-            if piece[i] != '\n' { continue }
-            if self.held.len() > 0 {
-                self.held.extend_slice!(piece, from, i + 1)
-                line := self.held.copy()
-                self.line!(&line, 0, line.len())
-                self.held.truncate!(0)
-            } else {
-                self.line!(piece, from, i + 1)
-            }
-            from = i + 1
+        if self.held.len() > 0 {
+            from = bytes.find(piece, "\n").or(last) + 1
+            self.held.extend_slice!(piece, 0, from)
+            line := replace(&mut self.held, [])
+            self.lines!(&line, 0, line.len())
         }
-        self.held.extend_slice!(piece, from, piece.len())
+        self.lines!(piece, from, last + 1)
+        self.held.extend_slice!(piece, last + 1, piece.len())
     }
-    line! := (&mut self, bytes: &List(u8), from: int, to: int) {
-        kind := bytes[from]
-        if kind != 'I' and kind != ' ' {
-            self.said.extend_slice!(bytes, from, to)
-            return
-        }
-        if kind == 'I' {
-            (at, size) := numbers(bytes, from + 3, to)
-            if self.back == at { self.back = -1 }
-            if self.back >= 0 { return }
-            if self.begins.find((one) { one == at }) is Some(i) {
-                self.ran[i] = True
-                self.back = self.next
-                return
+    // Whole lines. What counts is hashed in runs, as long as nothing comes between.
+    lines! := (&mut self, piece: &List(u8), from: int, to: int) {
+        mut run := from
+        mut at := from
+        while at < to {
+            kind := piece[at]
+            mut end := at
+            mut counts := False
+            // What the program says may begin with the same sign, so the next one counts too.
+            if kind == 'I' and piece[at + 1] == ' ' {
+                (place, size, newline) := access(piece, at + 3)
+                end = newline
+                counts = self.instruction!(place, size)
+            } else if kind == ' ' and piece[at + 1] is 'L' | 'S' | 'M' {
+                // An address has at least eight digits, so nothing ends in front of this.
+                end = at + 13
+                while piece[end] != '\n' { end += 1 }
+                counts = self.back < 0
+            } else {
+                while piece[end] != '\n' { end += 1 }
+                self.said.extend_slice!(piece, at, end + 1)
             }
-            self.next = at + size
+            if not counts {
+                self.sum.push_slice!(piece, run, at)
+                run = end + 1
+            } else {
+                // The one before as well, for the instruction in front of the first line.
+                if self.kept == self.out.sums.len() or self.kept == self.out.sums.len() + 1 {
+                    self.text.extend_slice!(piece, at, end + 1)
+                }
+                self.count += 1
+                if self.count == block {
+                    self.sum.push_slice!(piece, run, end + 1)
+                    run = end + 1
+                    self.cut!()
+                }
+            }
+            at = end + 1
+        }
+        self.sum.push_slice!(piece, run, to)
+    }
+    // Whether it counts, which it does not inside of an open function.
+    instruction! := (&mut self, at: int, size: int) -> bool {
+        if self.back == at { self.back = -1 }
+        self.back >= 0 => False
+        if self.begins.find((one) { one == at }) is Some(i) {
+            self.ran[i] = True
+            self.back = self.next
+            return False
+        }
+        self.next = at + size
+        // Most have just been seen, which is faster to ask than the set.
+        slot := bits.and(at, recent - 1)
+        if self.recent[slot] != at {
+            self.recent[slot] = at
             _ = self.out.places.push!(at)
-        } else if self.back >= 0 {
-            return
         }
-        self.sum.push_slice!(bytes, from, to)
-        // The one before as well, for the instruction in front of the first line.
-        if self.kept == self.out.sums.len() or self.kept == self.out.sums.len() + 1 {
-            self.text.extend_slice!(bytes, from, to)
-        }
-        self.count += 1
-        if self.count == lines { self.cut!() }
+        True
     }
     cut! := (&mut self) {
         self.out.sums.push!(self.sum.finish())
-        self.sum = xxhash.Hasher.new()
+        self.sum = xxh64.Hasher.new()
         self.count = 0
     }
     finish! := (&mut self) -> Result(Trace, str) {
@@ -138,18 +177,23 @@ Reader := (
         Ok(Trace(self.out.sums.copy(), self.out.places.copy(), str.from(&self.text)))
     }
 }
-// An address in hex and a size in decimal digits, with a comma between them.
-numbers := (bytes: &List(u8), from: int, to: int) -> (int, int) {
+// An address in hex and a size in decimal digits, with a comma between them, and where the line
+// ends.
+access := (piece: &List(u8), from: int) -> (int, int, int) {
     mut at := from
     mut place := 0
-    while at < to and bytes[at] != ',' {
-        digit := int(bytes[at])
+    while piece[at] != ',' {
+        digit := int(piece[at])
         place = place * 16 + { digit >= 'a' => digit - 'a' + 10, digit - '0' }
         at += 1
     }
+    at += 1
     mut size := 0
-    for i in at + 1..to - 1 { size = size * 10 + int(bytes[i]) - '0' }
-    (place, size)
+    while piece[at] != '\n' {
+        size = size * 10 + int(piece[at]) - '0'
+        at += 1
+    }
+    (place, size, at)
 }
 // Which of the hashes is the first that differs. None when the traces are the same.
 pub parting := (a: &Trace, b: &Trace) -> Option(int) {
@@ -165,7 +209,7 @@ pub function := (image: &str, a: &Trace, b: &Trace) -> str {
     mut last := 0
     for i in 0..others.len() {
         if others[i].starts_with("I") {
-            (at, _) := numbers(&others[i].bytes(), 3, others[i].len() + 1)
+            (at, _, _) := access(&"{others[i]}\n".bytes(), 3)
             last = at
         }
         if i >= ours.len() or ours[i] != others[i] { break }
@@ -234,6 +278,36 @@ slow_arm := (image: &str, place: int) -> bool {
         or bits.and(word, 0xBFBFFC00) == 0x2EA1F800
 }
 
+test "a trace says the same in pieces of any size" {
+    lines := "I  00401000,3\n L 1ffefff000,8\nI  00401003,2\n S 1ffefff008,4\n"
+    of := (log: &str, step: int) -> (List(u64), int) {
+        mut reader := Reader.new(&"\x00".repeat(64), &[], -1) is {
+            Ok(it) => it
+            Err(why) => panic(why)
+        }
+        all := log.bytes()
+        mut at := 0
+        while at < all.len() {
+            to := numbers.min(at + step, all.len())
+            reader.push!(&all.slice(at, to))
+            at = to
+        }
+        out := reader.finish!() is {
+            Ok(it) => it
+            Err(why) => panic(why)
+        }
+        (out.sums.copy(), out.places.len())
+    }
+    log := lines.repeat(2000)
+    (sums, places) := of(&log, log.len())
+    sums.len() == 2 and places == 2
+    of(&log, 7) == (sums.copy(), places)
+    of(&log, 4096) == (sums.copy(), places)
+    // What valgrind and the program say is not part of it, however short.
+    of(&"==1== said\n\n \nIn main\n  2 more\n{log}", 7) == (sums.copy(), places)
+    // Another address at the end is another trace.
+    of(&"{log} L 1ffefff000,8\n", 7) != (sums, places)
+}
 test "what takes longer for some numbers" {
     x86: List(List(u8)) = [
         [0xF7, 0xF9]

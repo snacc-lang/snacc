@@ -9,6 +9,7 @@ use std.io
 use std.net
 use std.strings
 use std.tasks
+use std.testing
 use std.time
 
 // Three events, and then the end.
@@ -17,6 +18,13 @@ Ticks := (left: tasks.Shared(int)) {
         left := self.left.change((it) { it -= 1, it.copy() })
         left < 0 => None
         Some(http.Event("left {left}", name = "tick"))
+    }
+}
+// A reader that waits for others before each piece.
+Late(R: io.Reader) := (on: tasks.Queue(int), from: R) {
+    read := (&self, most: int) -> Result(List(u8), io.Error) {
+        _ = self.on.pop(timeout = Some(10 * time.millisecond))
+        self.from.read(most)
     }
 }
 answer := (
@@ -42,6 +50,12 @@ answer := (
         "/slow" => {
             _ = sys.clock.sleep(time.second)
             http.Response.plain("late")
+        }
+        "/late" => {
+            from := Late(sys.tasks.queue(1), testing.input("again ".repeat(500)))
+            mut out := http.Response(200, body = http.Body.from(from))
+            _ = out.headers.push!("content-type", "text/plain")
+            http.packed(request, out)
         }
         "/long" => http.packed(request, http.Response.plain(&"again ".repeat(500)))
         _ => {
@@ -83,6 +97,8 @@ ask := (sys: &System, door: &net.Listener, dir: &fs.Dir) -> Result(()) {
     events := client.send(&http.Request(http.Get, "{base}/ticks", zipped.copy()))?
     out.print("events are not packed: {not events.headers.has("content-encoding")}")
     _ = events.body(1000)?
+    late := client.send(&http.Request(http.Get, "{base}/late", zipped.copy()))?
+    out.print("a reader that waits: {late.body(9000)?.len() < 100}")
     long := client.send(&http.Request(http.Get, "{base}/long", zipped))?
     out.print("{long.headers.get("content-encoding")} {long.body(9000)?.len() < 100}")
 
@@ -124,6 +140,7 @@ main := (sys: System) -> Result(()) {
     sys.stdout.print("closed: {door.accept() is Err(_)}")
     Ok(())
 }
+threads
 prints
 206 True
 206 6789
@@ -133,6 +150,7 @@ id=7
 id=7, nobody
 event: tick|data: left 2||event: tick|data: left 1||event: tick|data: left 0||
 events are not packed: True
+a reader that waits: True
 Some("gzip") True
 10 of 10
 10 0123456789 False
@@ -200,6 +218,85 @@ main := (sys: System) -> Result(()) {
     }) { done? }
     Ok(())
 }
+threads
 prints
 CONNECT 127.0.0.1:1 HTTP/1.1
 200 /inside
+=== events that never end do not hold up the end of a server, over HTTP/1.1 and HTTP/2
+use std.crypto.tls
+use std.crypto.x509
+use std.http
+use std.io
+use std.net
+use std.tasks
+use std.time
+
+// Made for this test, for 127.0.0.1.
+chain := "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+key := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
+// A beat after each `wait`, and without one nothing ever.
+Ticks := (on: tasks.Queue(int), wait: Option(int)) {
+    pub next := (&self) -> Option(http.Event) {
+        self.on.pop(timeout = self.wait.copy()) is {
+            Err(why) and why.kind == io.TimedOut => Some(http.Event("beat"))
+            _ => None
+        }
+    }
+}
+// Reads until no more comes, which a stream that was cut says with an error.
+rest := (answer: &http.ClientResponse) -> bool {
+    while answer.read(1000) is Ok(bytes) { if bytes.len() == 0 { return True } }
+    False
+}
+ask := (sys: &System, door: &net.Listener, base: &str) -> Result(()) {
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
+    beats := client.get("{base}/beats")?
+    silent := client.get("{base}/silent")?
+    third := client.get("{base}/beats")?
+    _ = beats.read(1000)?
+    sys.stdout.print("{beats.status} {silent.status} {third.status}")
+    door.close()
+    sys.stdout.print("ended at the next event: {rest(&beats)}")
+    _ = rest(&silent)
+    Ok(())
+}
+run := (sys: &System, secure: bool) -> Result(()) {
+    identity := tls.Identity.load(&chain, &key).expect("a certificate and its key")
+    certified := tls.Server(&identity, &sys.random, &sys.clock, protocols = ["h2", "http/1.1"])
+    door := sys.net.listen(0)?
+    base := "{ secure => "https", "http" }://127.0.0.1:{door.port()?}"
+    server := http.Server(&sys.tasks, &sys.clock, count = 3, grace = 500 * time.millisecond)
+    answer := (request: &http.ServerRequest) -> http.Response {
+        wait := { request.url.path() == "/beats" => Some(100 * time.millisecond), None }
+        http.events(Ticks(sys.tasks.queue(1), wait))
+    }
+    began := sys.clock.steady()
+    for done in sys.tasks.over(&[True, False], 2, (side) -> Result(()) {
+        if not side { return ask(sys, &door, &base) }
+        if secure {
+            server.run_tls(door.incoming(), &certified, answer)?
+        } else {
+            server.run(door.incoming(), answer)?
+        }
+        sys.stdout.print("served all")
+        Ok(())
+    }) { done? }
+    sys.stdout.print("in time: {sys.clock.steady() - began < 10 * time.second}")
+    Ok(())
+}
+main := (sys: System) -> Result(()) {
+    run(&sys, False)?
+    run(&sys, True)?
+    Ok(())
+}
+threads
+prints
+200 200 503
+ended at the next event: True
+served all
+in time: True
+200 200 503
+ended at the next event: True
+served all
+in time: True

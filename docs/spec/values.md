@@ -78,6 +78,8 @@ An `f32` goes into an `f64` by itself. An integer that is no literal does not, s
 ## str
 `str` is a read-only run of bytes, normally UTF-8. It never changes, so copying one copies no bytes; `t.slice(from, to)` copies what it gives, so a small piece never keeps a large string.
 
+`t.len()`, `t[i]` and `t.slice` count bytes, so a slice can cut a character of several: `"héé".slice(0, 2)` is `h` and half of an `é`. What reads text by characters is in `std.strings`: `chars()`, `count_chars()` and `is_utf8()`.
+
 `"line {n}"` puts a value in the string: `{n}` is a block, and its value's `str()` goes there. That is also how strings are joined:
 
 ```
