@@ -67,7 +67,7 @@ pub Process := priv (around: int, start: int) {
         ]
         streams := [files[0].number, files[1].number, files[2].number]
         child := io.about(&name, parallel.fork(&streams))?
-        child > 0 => Ok(Some(Child(name, child, files, None, None)))
+        child > 0 => Ok(Some(Child(name, child, files, None, None, None)))
         // What this program changed outside of itself is put back by the one that did.
         blocks.program().leaving = 0
         Ok(None)
@@ -105,7 +105,7 @@ pub Program := priv (name: str, path: str, image: Option(files.Image), around: i
         }
         until := how.deadline()
         child := self.started(args, { input is Some(file) => [file.number], [] }, &how)?
-        io.about(&self.name, await_exit(child, &until))
+        io.about(&self.name, await_exit(child, &until, &None))
     }
     // Waits, and gives stdout and stderr as a whole; an exit code above 0 is no error.
     pub capture := (
@@ -129,7 +129,7 @@ pub Program := priv (name: str, path: str, image: Option(files.Image), around: i
             [files[0].number, files[1].number, files[{ how.merged => 1, 2 }].number]
             &how
         )?
-        Ok(Child(self.name, child, files, until, None))
+        Ok(Child(self.name, child, files, until, None, None))
     }
     // Pipes for stdin and stdout. Inherits stderr unless `merged`.
     pub stream := (&self, args: &List(str), how: Options = Options()) -> Result(Stream, io.Error) {
@@ -153,7 +153,7 @@ pub Program := priv (name: str, path: str, image: Option(files.Image), around: i
             &how
         )?
         Ok(Stream(
-            Child(self.name, child, [], until, None)
+            Child(self.name, child, [], until, None, None)
             { how.stdin == "" => Some(to), None }
             out
         ))
@@ -170,7 +170,9 @@ pub Program := priv (name: str, path: str, image: Option(files.Image), around: i
         io.about(&self.name, outer.set_nonblocking(True))?
         until := how.deadline()
         child := self.started(args, [inner.number, inner.number, inner.number], &how, True)?
-        out := Stream(Child(self.name, child, [], until, None), None, outer, True)
+        screen := Some(outer.number)
+        kept := { terminals.forgets => [inner], [] }
+        out := Stream(Child(self.name, child, kept, until, None, screen), None, outer, True)
         if how.stdin != "" { out.write(&how.stdin.bytes())? }
         Ok(out)
     }
@@ -209,15 +211,16 @@ pub Program := priv (name: str, path: str, image: Option(files.Image), around: i
         )
     }
 }
-// Killed on drop, with its group.
+// Killed on drop, with its group. `screen` is the outer end of its terminal.
 pub Child := priv (
     name: str
     child: int
     files: List(os.Handle)
     deadline: Option(int)
     code: Option(Result(int, io.Kind))
+    screen: Option(int)
 ) {
-    pub drop! := (&mut self) { if self.code is None { _ = children.kill(self.child) } }
+    pub drop! := (&mut self) { if self.code is None { _ = killed(self.child, &self.screen) } }
     // Timeout kills and gives TimedOut.
     pub wait! := (&mut self) -> Result(Captured, io.Error) {
         code := self.status!()?
@@ -229,7 +232,7 @@ pub Child := priv (
             if io.about(&self.name, os.poll(self.child))? is Some(code) {
                 self.code = Some(Ok(code))
             } else if self.deadline is Some(end) and os.clock(True) >= end {
-                self.code = Some(cut(self.child))
+                self.code = Some(cut(self.child, &self.screen))
             }
         }
         self.code is {
@@ -247,7 +250,7 @@ pub Child := priv (
         self.code is { Some(before) => io.about(&self.name, before), None => self.ended!() }
     }
     ended! := (&mut self) -> Result(int, io.Error) {
-        code := await_exit(self.child, &self.deadline)
+        code := await_exit(self.child, &self.deadline, &self.screen)
         self.code = Some(code.copy())
         io.about(&self.name, code)
     }
@@ -303,7 +306,10 @@ pub Stream := priv (run: Child, to: Option(os.Handle), from: os.Handle, terminal
     // What the child has written, up to `most` bytes and 1 MiB; empty when it is done.
     pub read := (&self, most: int) -> Result(List(u8), io.Error) {
         mut out: List(u8) = []
-        done := environment.read(&mut out, &self.from, io.step(most), &self.run.deadline)
+        done := {
+            self.is_held() => self.shown(&mut out, io.step(most))
+            environment.read(&mut out, &self.from, io.step(most), &self.run.deadline)
+        }
         // EIO is the end of a terminal that nobody has open any more.
         self.terminal and done is Err(io.Other(5)) => Ok(out)
         io.about(&self.run.name, done)?
@@ -314,8 +320,28 @@ pub Stream := priv (run: Child, to: Option(os.Handle), from: os.Handle, terminal
         until := waits.after(within)
         io.about(
             &self.run.name
-            waits.ready(self.from.number, os.to_read, &Some(until), late = True)
+            {
+                self.is_held() => self.comes(&Some(until), True)
+                waits.ready(self.from.number, os.to_read, &Some(until), late = True)
+            }
         )
+    }
+    // Whether this program has the inner end of the terminal too. Then nobody hears of the end of
+    // what was written, but only of the end of the program.
+    is_held := (&self) -> bool { self.terminal and terminals.forgets }
+    comes := (&self, until: &Option(int), late: bool) -> Result(bool, io.Kind) {
+        ended := children.watch(self.run.child)?
+        waits.any_ready(&[self.from.number, ended.number], os.to_read, until, late)
+    }
+    // Nothing once it has ended and all was read.
+    shown := (&self, out: &mut List(u8), most: int) -> Result((), io.Kind) {
+        while {
+            not self.comes(&self.run.deadline, False)? => return Err(io.TimedOut)
+            // Asked first, since the last words can come right before the end.
+            has_ended := self.run.code is Some(_)
+                or environment.wait_until(self.run.child, &Some(0)) == Ok(True)
+            if os.read_now(&mut out, &self.from, most)? is Some(_) or has_ended { return Ok(()) }
+        }
     }
     // To its stdin; `Closed` after `close_stdin!`, or when `Options.stdin` was given.
     pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
@@ -367,20 +393,40 @@ pub Stream := priv (run: Child, to: Option(os.Handle), from: os.Handle, terminal
     }
 }
 // Wait, kill at the deadline.
-await_exit := (child: int, until: &Option(int)) -> Result(int, io.Kind) {
+await_exit := (
+    child: int
+    until: &Option(int)
+    screen: &Option(int)
+) -> Result(int, io.Kind) {
     if until is Some(_) or waits.is_task() {
         ended := environment.wait_until(child, until)
         if ended != Ok(True) {
-            code := cut(child)
+            code := cut(child, screen)
             _ = ended?
             return code
         }
     }
-    os.wait(child)
+    gone(child, screen)
+}
+killed := (child: int, screen: &Option(int)) -> Result(int, io.Kind) {
+    screen is None => children.kill(child)
+    _ = children.signal(child, 9)
+    gone(child, screen)
+}
+// Its code once it has ended. Where it cannot end before all on its screen was read, that is
+// thrown away.
+gone := (child: int, screen: &Option(int)) -> Result(int, io.Kind) {
+    Some(outer) := screen else => return os.wait(child)
+    while {
+        if os.poll(child)? is Some(code) { return Ok(code) }
+        mut lost: List(u8) = []
+        _ = os.read(&mut lost, outer, 4096)
+        os.sleep(1_000_000)
+    }
 }
 // Ends one whose time is up. One that ended by itself meanwhile keeps its code.
-cut := (child: int) -> Result(int, io.Kind) {
-    code := children.kill(child)?
+cut := (child: int, screen: &Option(int)) -> Result(int, io.Kind) {
+    code := killed(child, screen)?
     // What SIGKILL gives.
     { code == 128 + 9 => Err(io.TimedOut), Ok(code) }
 }
