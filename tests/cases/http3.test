@@ -562,3 +562,92 @@ threads
 prints
 200 200 200
 200 200 200
+
+=== a slow client of HTTP/3 gets all of an answer, and one that takes nothing is let go
+use std.crypto.tls
+use std.crypto.x509
+use std.http
+use std.io
+use std.net
+use std.quic
+use std.strings
+use std.time
+
+// Made for this test, for 127.0.0.1.
+chain :=
+    "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+key :=
+    "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
+// So many clients.
+Quick := (of: quic.Arrivals, left: int) {
+    next! := (&mut self) -> Option(Result(quic.Arrival, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        self.of.next!()
+    }
+}
+// GET https://a/ and nothing after it.
+get := () -> List(u8) { [1, 8, 0, 0, 0xD1, 0xD7, 0x50, 1, 97, 0xC1] }
+large := 250_000
+// Asks for all of it and takes so much every 50 milliseconds, or nothing at all.
+take := (sys: &System, port: int, count: int) -> Result(str, quic.Error) {
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    socket := quic.Socket.new(sys.net.udp().map_err(quic.Io)?).map_err(quic.Io)?
+    client := quic.Client(
+        &roots
+        &sys.random
+        &sys.clock
+        ["h3"]
+        quic.Limits(data = 20_000, stream = 20_000)
+    )
+    link := client.connect(&socket, net.Addr("127.0.0.1", port), "127.0.0.1")?
+    stream := link.open()?
+    stream.write(&get())?
+    stream.finish()?
+    if count == 0 {
+        // The server ends it, since nothing arrives any more.
+        while link.accept() is Ok(_) { }
+        return Ok("it is over")
+    }
+    mut got := 0
+    while {
+        some := stream.read(count)?
+        if some.len() == 0 { return Ok("{got > large}") }
+        got += some.len()
+        _ = sys.clock.sleep(50 * time.millisecond)
+    }
+}
+main := (sys: System) -> Result(()) {
+    identity := tls.Identity.load(&chain, &key).expect("a certificate and its key")
+    wire := sys.net.udp()?
+    port := wire.port()?
+    socket := quic.Socket.new(wire)?
+    for said in sys.tasks.over(&[True, False], 2, (serves) -> Result(str) {
+        if serves {
+            secure := quic.Server(&identity, &sys.random, &sys.clock, ["h3"])
+            server := http.Server(
+                &sys.tasks
+                &sys.clock
+                idle = 100 * time.millisecond
+                body = 400 * time.millisecond
+            )
+            server.run_quic(Quick(socket.arrivals(), 2), &socket, &secure, (_request) {
+                http.Response.plain("x".repeat(large))
+            })?
+            return Ok("")
+        }
+        mut out := ""
+        for count in [8000, 0] {
+            out =
+                "{out} {take(&sys, port, count).map_err((why) { io.Error(why.str(), io.Closed) })?}"
+        }
+        Ok(out.trim())
+    }) {
+        text := said?
+        if text != "" { sys.stdout.print(text) }
+    }
+    Ok(())
+}
+threads
+prints
+True it is over

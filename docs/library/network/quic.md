@@ -1,6 +1,6 @@
 # std.quic
 
-**This module is new and not settled. Do not use it yet for a server that strangers reach**: a few datagrams can keep others out, and a client can make it hold too much memory. It works and is tested, but its functions can change or move out of `std` before version 1.
+**This module is new and not settled. Do not use it yet for a server that strangers reach**: it has not been tried enough against those who mean harm. It works and is tested, but its functions can change or move out of `std` before version 1.
 
 QUIC version 1 (RFC 9000 to 9002): many streams in one connection over UDP. [HTTP/3](http3.md) runs on it. Use it when a lost datagram should only delay its own streams. TLS 1.3 is always on, and a handshake takes one round trip less than TLS over TCP.
 
@@ -46,7 +46,7 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 | `both`, `one` | streams the other side may have open, two-way and one-way | 100, 100 |
 | `idle` | nanoseconds of silence before the connection is over | 30 seconds |
 
-**All connections of a socket share `shared` bytes of room, 64 MiB.** Each can have 64 KiB waiting here, and up to `data` once your program reads and the socket has room left. Without room a connection goes on with its 64 KiB, which makes large uploads over long distances slower. Streams that your program leaves unread count too, and can then hold up the one it waits for, so read all of them or `stop` them.
+**All connections of a socket share `shared` bytes of room, 64 MiB.** Each can have 64 KiB waiting here, and up to `data` once your program reads and the socket has room left. Without room a connection goes on with its 64 KiB, which makes large uploads over long distances slower. Streams that your program leaves unread count too, and can then hold up the one it waits for, so read all of them or `stop` them. What you write waits here too until the other side has it: up to 256 KiB for a stream, and 64 KiB for a connection plus 1 MiB from the same room. After that `write` waits.
 
 ## Connections and streams
 

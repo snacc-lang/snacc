@@ -5,6 +5,7 @@ use std.maps
 use std.numbers
 use std.quic.codes
 use std.quic.frames
+use std.quic.halves
 use std.quic.parameters
 use std.quic.pieces
 use std.quic.room
@@ -12,25 +13,8 @@ use std.quic.sending
 
 // The streams of a connection and how much each side may send, RFC 9000, 2 to 4.
 
-// What one side reads.
-Receiving := (
-    pieces: pieces.Pieces
-    // How far the other side may go, and how many bytes may wait here.
-    most: int
-    room: int
-    // The code with which the other side gave up, and whether the program heard of it.
-    broken: Option(int)
-    // Whether the program wants nothing more of it.
-    is_stopped: bool
-    is_over: bool
-    // Whether the program asked for bytes when none were there.
-    is_wanted: bool
-)
-// `broken`: the code with which this side gave up, `is_asked`: since the other one wants no more.
-// `is_known`: the other side knows.
-Writing := (bytes: sending.Sending, broken: Option(int), is_asked: bool, is_known: bool)
 // `is_queued`: it stands among those that have something to send.
-Stream := (id: int, from: Option(Receiving), to: Option(Writing), is_queued: bool)
+Stream := (id: int, from: Option(halves.Receiving), to: Option(halves.Writing), is_queued: bool)
 // Why a stream gives or takes nothing any more.
 pub Broken :=
         // The other side gave up, with a code of its program.
@@ -48,6 +32,8 @@ pub Broken :=
         }
     }
 }
+// How many bytes of a stream may wait to be sent.
+most := 262_144
 // How many streams of one kind there are. `most`: how many there may be.
 Count := (begun: int, most: int)
 // All streams of a connection, and what both sides may send in all.
@@ -79,6 +65,8 @@ pub Streams := (
     window: int
     full: int
     loan: Option(room.Loan)
+    // What may wait here until the other side has it.
+    out: room.Outbox
     // What to tell the other side.
     frames: List(frames.Frame)
 ) {
@@ -104,6 +92,7 @@ pub Streams := (
             own.data
             own.data
             None
+            room.Outbox(None)
             []
         )
     }
@@ -112,6 +101,7 @@ pub Streams := (
     pub widens! := (&mut self, full: int, from: room.Room) {
         self.full = numbers.max(full, self.window)
         self.loan = Some(from.loan())
+        self.out = room.Outbox(Some(from.loan()))
     }
     // From here on the other side is known, and how much it takes.
     pub meet! := (&mut self, other: &parameters.Parameters) {
@@ -147,11 +137,11 @@ pub Streams := (
         most := { not both => other.single, is_ours => other.remote, other.local }
         from := {
             both or not is_ours =>
-                Some(Receiving(pieces.Pieces.new(), room, room, None, False, False, False))
+                Some(halves.Receiving(pieces.Pieces.new(), room, room, None, False, False, False))
             None
         }
         to := {
-            both or is_ours => Some(Writing(sending.Sending.new(most), None, False, False))
+            both or is_ours => Some(halves.Writing(sending.Sending.new(most), None, False, False))
             None
         }
         self.places.set!(id, self.all.len())
@@ -357,6 +347,20 @@ pub Streams := (
         self.find(id) is Some(at) and &self.all[at].to is Some(it) => it.bytes.waiting()
         0
     }
+    // The same of all streams.
+    pub held := (&self) -> int {
+        mut sum := 0
+        for one in &self.all { if &one.to is Some(it) { sum += it.bytes.waiting() } }
+        sum
+    }
+    // Whether writing to this one needs no wait, be it that it fails at once.
+    pub is_free := (&self, id: int) -> bool {
+        self.refusal(id) is Some(_) or (self.waiting(id) < most and self.out.fits(self.held()))
+    }
+    // The same, and lends room for it.
+    pub frees! := (&mut self, id: int) -> bool {
+        self.is_free(id) or (self.waiting(id) < most and self.out.takes!(self.held()))
+    }
     // Why nothing can be written, if nothing can.
     pub refusal := (&self, id: int) -> Option(Broken) {
         Some(at) := self.find(id) else => return Some(Closed)
@@ -442,24 +446,12 @@ pub Streams := (
                 and (it.bytes.waiting() > 0 or (it.bytes.is_finished and not it.bytes.is_known))
         })
     }
-    // Whether `part!` could give something with enough room.
-    pub is_due := (&self) -> bool {
-        self.queue.any((id) {
-            self.all.get(&id) is Some(stream)
-                and &stream.to is Some(it)
-                and it.broken is None
-                and (
-                    not it.bytes.lost.is_empty()
-                        or it.bytes.fresh() == 0
-                        or self.sent < self.allowed
-                )
-        })
-    }
     // The other side has this part.
     pub arrived! := (&mut self, id: int, from: int, to: int, is_last: bool) {
         if self.find(id) is Some(at) and &mut self.all[at].to is Some(it) and it.broken is None {
             it.bytes.arrived!(from, to, is_last)
         }
+        if self.out.is_lent() and self.held() == 0 { self.out.clear!() }
         self.sweep!(id)
     }
     // It has to go out again.

@@ -1,6 +1,6 @@
 # HTTP/3
 
-**This is new. Do not use it yet for a server that strangers reach**: a few datagrams can keep others out, and a client can make it hold too much memory.
+**This is new. Do not use it yet for a server that strangers reach**: it has not been tried enough against those who mean harm.
 
 [`std.http`](http.md) over [QUIC](quic.md) (RFC 9114). A lost datagram delays only its own request, and a new connection takes one round trip less than TLS over TCP. Your handler and your requests stay the same.
 
@@ -29,6 +29,8 @@ The [limits](http.md#limits) of `http.Server` hold here as well, with these diff
 - `connections` is 10,000 by default, since all of them share one socket. A silent one takes about 18 KB and holds no task.
 - `streams` does not count. How many requests a client can have open is `both` in the [limits](quic.md#connecting) of `quic.Server`, 100.
 - A connection has up to `parallel` requests worked on at once, so there can be `workers` x `parallel` tasks.
+- A client that takes an answer slowly is not silent. It is let go when less than 16 KiB arrive within `body` or `idle`, whichever is longer.
+- Once 64 clients, or a quarter of `connections`, are in the middle of their handshake, new ones first have to show that they are at their address (`Retry`). It costs them one round trip.
 - `unfinished` also counts heads that are incomplete. When all together go over it, a connection with more than its part is closed.
 - When all places are taken, a new client replaces the one silent the longest, or is turned away if all were busy within the last second.
 

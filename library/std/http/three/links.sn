@@ -18,9 +18,9 @@ use std.tasks.places
 Head := (stream: quic.Stream, message: three.Message, since: int)
 // A request to answer. `is_large`: its head is over the limit, and nobody read it.
 pub Job := (stream: quic.Stream, message: three.Message, asked: one.Request, is_large: bool)
-// How large a head can be, how long all of it can take, how long nothing has to be asked, and how
-// many requests are worked on at once.
-pub Limits := (size: int, head: int, idle: int, parallel: int)
+// How large a head can be, how long all of it can take, how long nothing has to be asked, how many
+// requests are worked on at once, and how long the client can take for a piece of an answer.
+pub Limits := (size: int, head: int, idle: int, parallel: int, body: int)
 // What to do for a connection: a request, nothing for now, or never again.
 pub Next := Works(Job) | Rests | Gone
 
@@ -34,6 +34,8 @@ pub Link := (
     busy: int
     // When the last one was over or came.
     quiet: int
+    // How much of the answers was on its way when the last one was over, or a piece had arrived.
+    left: int
     // Whether the other side heard that nothing more is wanted.
     is_leaving: bool
     is_gone: bool
@@ -45,7 +47,7 @@ pub Link := (
         about := about.About.new(&conn, False, limits.size)?
         now := os.clock(True)
         Some(
-            Link(Rc(conn), about, [], [], 0, now, False, False, 0)
+            Link(Rc(conn), about, [], [], 0, now, 0, False, False, 0)
         )
     }
     // Goes on with what came, and says what to do. `is_closing`: nobody comes in any more.
@@ -77,6 +79,7 @@ pub Link := (
     pub done! := (&mut self) {
         self.busy -= 1
         self.quiet = os.clock(True)
+        self.left = self.conn.value().held()
     }
     // How many bytes of heads came since the last time.
     pub growth! := (&mut self) -> int {
@@ -91,8 +94,13 @@ pub Link := (
     // When it has to be looked at although nothing comes.
     until := (&self, limits: &Limits, is_closing: bool) -> int {
         self.is_idle() => {
+            // What goes on to arrive is no silence, however slow it is.
             is_short := is_closing or self.is_leaving
-            most := { is_short => numbers.min(limits.idle, places.grace), limits.idle }
+            most := {
+                self.left > 0 => numbers.max(limits.idle, limits.body)
+                is_short => numbers.min(limits.idle, places.grace)
+                limits.idle
+            }
             integers.saturating_add(self.quiet, most)
         }
         mut out := int.max()
@@ -106,7 +114,7 @@ pub Link := (
         mut ids: List(int) = []
         self.about.add(&mut ids)
         for one in &self.heads { ids.push!(one.stream.number()) }
-        self.conn.value().watch(ids, until)
+        self.conn.value().watch(ids, until, self.is_idle() and self.left > 0)
     }
     // An error ends the connection, with a code unless it is over already.
     goes! := (
@@ -127,6 +135,7 @@ pub Link := (
         mut heads := replace(&mut self.heads, [])
         heads.reverse!()
         while heads.pop!() is Some(head) { self.read!(head, limits, now)? }
+        self.arrives!(now)
         if self.is_idle() and now >= self.until(limits, is_closing) {
             if self.is_leaving { return Err(Some(three.no_error)) }
             // What is on its way is still answered, and after that it ends, 5.2.
@@ -135,6 +144,12 @@ pub Link := (
             self.about.leave()
         }
         Ok(())
+    }
+    // Looks at how much of the answers has arrived.
+    arrives! := (&mut self, now: int) {
+        if self.left == 0 { return }
+        left := self.conn.value().held()
+        if left == 0 or self.left - left >= streams.piece { self.left = left, self.quiet = now }
     }
     // What came of the head of a request.
     read! := (&mut self, from: Head, limits: &Limits, now: int) -> Result((), Option(int)) {
