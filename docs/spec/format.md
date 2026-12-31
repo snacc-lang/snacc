@@ -33,6 +33,9 @@ report := (
 - In a chain the first call stays with what it is called on, and each other has a line.
 - A list of short values such as numbers fills its lines. Where you end one, it ends.
 - At most one empty line stays between two lines, and none behind an opening bracket or in front of a closing one.
+- The `pub(..)` that says who sees a file stays in its first line, however long, with what
+  stands beside it.
+- Where a value behind an `@` could be read as an attribute of the next line, the comma stays.
 - The modules after `use` are put in order, as far as no empty line stands between them.
 - A comment that is too long is filled again with the lines of its paragraph. A line that is set in, or begins with a digit or `-`, is one of its own.
 - A single word that is too long, such as a string, stays as it is.

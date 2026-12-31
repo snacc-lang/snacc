@@ -86,7 +86,7 @@ See [packages](packages.md): a directory with an `acorn.sn`, which says what oth
 
 ## Conventions
 - `snacc format` lays out every file: [format](format.md).
-- `snacc check` needs no `main`, so it goes through a library too.
+- `snacc check` needs no `main`, so it goes through a library too: in a package without a `main.sn` it takes every file below, but for a package or a program that stands inside.
 - It also says what is [unused](checks.md) in a program that is right.
 - Names are whole words. The path gives the context, so `reader.Token`, not `reader.JsonToken`.
 - A function that makes a value of its type is `new`, or `from_...` when it converts.

@@ -20,10 +20,12 @@ All of these compile, and nearly always mean something else.
 |---|---|---|
 | `suspect.same` | | the same value on both sides of an operator |
 | `suspect.repeat` | | a condition that was asked before it in the same chain |
+| `suspect.covered` | | a condition that an earlier one in the same chain takes all of |
 | `suspect.branch` | | two branches that do the same |
 | `suspect.always` | | a comparison that always gives the same answer |
 | `suspect.contrary` | | conditions that cannot hold together, or that always hold |
 | `suspect.once` | | a loop that ends in its first round |
+| `suspect.shrink` | | an item taken out of a list in a loop over its indexes |
 | `suspect.endless` | | a loop or a function that nothing ends |
 | `suspect.empty` | | a range that has nothing in it |
 | `suspect.set` | | a place that is set to what it holds |
@@ -103,6 +105,13 @@ For a package that others use.
 |---|---|---|
 | `docs.missing` | | a `pub` definition without a comment |
 | `docs.module` | | a file that does not begin with what it is for |
+
+## rules
+The checks of the package itself: [checks of your own](../checks.md#checks-of-your-own). `--list` has each under its name.
+
+| Check | Level | Finds |
+|---|---|---|
+| `rules.shape` | | a rule that cannot be run |
 
 ## limits
 Each is a number, and 0 is no limit.

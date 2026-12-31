@@ -68,7 +68,7 @@
 | [c](c.md) | `std.c`: calling libraries of C |
 | [raw](raw.md) | Memory by its address: the rules, and `--guard`, which finds what breaks them |
 | [machine](machine.md) | How `+` is defined |
-| [examples](examples/) | `std` in use, mostly one page per module. Without one: `std.acorn`, `std.check`, `std.encoding`, `std.os`, `std.pointers` |
+| [examples](examples/) | `std` in use, mostly one page per module. Without one: `std.acorn`, `std.encoding`, `std.os`, `std.pointers` |
 | [checks](checks.md) | What `snacc check` says of a program that is right, and how a package chooses |
 | [refusals](refusals.md) | Every way a program is refused or panics, with its code |
 

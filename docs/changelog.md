@@ -4,19 +4,21 @@
 The first version.
 
 - A WebSocket server panicked on a huge length, and QUIC let answers pile up without end. Both close the connection now. No text shows the bytes of a secret.
-- Every program with `cli.args` completes in Bash, Zsh, fish and Nushell with `COMPLETE=SHELL`. `std.cli` also has `Delimiter`, `Requires`, `cli.Size`, and help that fits a narrow terminal: [cli](spec/cli.md). `snacc test` names the files that no `use` leads to.
+- Every program with `cli.args` completes in Bash, Zsh, fish and Nushell with `COMPLETE=SHELL`. `std.cli` also has `Delimiter`, `Requires`, `cli.Size`, and help that fits a narrow terminal: [cli](spec/cli.md). `snacc test` names the files that no `use` leads to. A line of an error that is wider than the terminal is cut around its marks.
 - `==`, `hash`, `<` and `str` of a type that others see need `pub`: [modules](spec/modules.md).
 - `pub(..)` refuses a name that is no module.
 - A type without a value, and an arm of `T is` that is never taken, are refused.
 - `Ok(x) := r else => r` gives back `r` as it was. It gave memory that was freed when `r` holds a list.
 - `get` of a list of references gives an `Option` of one reference. It gave a reference to a reference, which no `or` could take.
 - A number behind a `&mut` is read where a `T` or a part of a tuple is wanted, a `!` method runs on what a call lends by `&mut`, `&[]` can be a parameter's default, a panic names a number that is known while compiling, a refusal inside a generic function names every caller up to the one that chose the types, and every type that can be written can be shown.
+- `snacc lsp` folds, selects by syntax, shows who calls a function and the parameter in front of a value, runs a test from a line above it, and takes changes in parts. Completion offers a file that may use `raw` the modules that are kept for those: [editors](editors.md).
 
 - Patterns take ranges, `0..10` and `'a'..='z'`, and `..` for the parts that do not matter: `Point(y = b, ..)`. `..=` works in `for` as well: [control](spec/control.md).
 - `--guard` for `run`, `build` and `test` finds memory that `raw` or C uses wrongly, and says where it was allocated and freed: [raw](spec/raw.md#--guard).
 - One executable of about 6 MB with the compiler, the library, the formatter, the test runner, the package commands and the language server in it. It compiles itself from its own sources.
 - Runs on and writes programs for `x86_64-linux` and `aarch64-linux`. CI runs the suite on real machines for `x86_64-windows`, `aarch64-macos` and, with Rosetta, `x86_64-macos`.
 - A choice between two values is taken without a jump (`cmov`, `csel`), and showing a number in a string no longer keeps its variable in memory: loops of either kind run up to 4 times as fast.
+- A function with a name, or kept in a name, that is given to `map`, `count` and their kin is written out there like one written at the call, and `count` no longer jumps on what it is told.
 - Short functions that call themselves are written out in themselves once, and answers that need no frame leave before there is one: recursion takes about two thirds of the time.
 - `sort!` of integers goes by their bytes, about ten times as fast on random ones, and memory that one size of piece gave back serves another.
 - A thread that waits gives an empty span of wide pieces back: 66 KB instead of 131 for one that had used one.
@@ -110,3 +112,6 @@ Known gaps:
 - `@cli.LastOf(word)` lets the last option count, and `@cli.Dashed` takes a value that begins with `-`: [cli](spec/cli.md).
 - `sys.tasks.pool` shares work that leads to more work: [concurrency](spec/concurrency.md#taskspool).
 - `Searcher.find_all!`, `List.generate`, `ansi.Style` with `Colors.begin` for bytes, and `caseless` and `braces` for [globs](spec/globs.md).
+- A package brings checks of its own, `@check.Rule`, which `snacc check` runs while compiling: [checks](spec/checks.md#checks-of-your-own).
+- `suspect.covered` and `suspect.shrink` are new, and `--fix` carries a `!` that was added or removed to the calls.
+- In a package without a `main.sn`, `snacc check` takes all of its files.

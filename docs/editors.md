@@ -1,53 +1,38 @@
 # Editors
 
-`snacc lsp` speaks the Language Server Protocol over its input and output. It shows what is wrong, one mistake for each function, says what can stand where you type, offers what a refusal says to write instead, and lays a file out. It knows for each name what it is, where it comes from and where else it stands, gives it another name everywhere, and colors it. That goes for the library too: its files stand in `~/.cache/snacc/library`. Inside of a call it shows what that takes, behind a name the type that nobody wrote, and it searches a program for what it defines. It goes to the type of a value, and from an interface to the types that fit it. A module that is not used yet is offered too, and comes with its `use`. `source.organizeImports` removes unused `use` lines and adds missing ones. A module renamed in the text takes its file along, and a file renamed in the editor its uses. It needs no settings: the program of a file is the closest directory above it with a `main.sn`, or the file alone.
+`snacc lsp` speaks the Language Server Protocol over its input and output. It needs no settings: the program of a file is the closest directory above it with a `main.sn`, or the file alone. It goes for the library too: its files stand in `~/.cache/snacc/library`.
+
+| Feature | What it does |
+|---|---|
+| mistakes | one for each function, with what the refusal says to write as a quick fix |
+| completion | what can stand where you type, also from modules that are not used yet, with their `use` |
+| signature help, hover | what a call takes and which part is next; the definition and its comment |
+| go to | definition, type, the types that fit an interface, references, call hierarchy |
+| rename | everywhere at once, checked before it is made; a module takes its file along |
+| inlay hints | the type behind a name that has none written, the parameter in front of a value |
+| lenses | `run test` above each test, run by the server on the saved files |
+| structure | outline, search through the program, folding, selection by syntax, exact colors |
+| layout | of a file or a selection; `source.organizeImports` removes and adds `use` lines |
+
+A debugger is not part of it.
 
 ## Neovim
-From 0.11 on, in `init.lua`:
-
-```lua
-vim.filetype.add({ extension = { sn = 'snacc' } })
-vim.lsp.config('snacc', { cmd = { 'snacc', 'lsp' }, filetypes = { 'snacc' }, root_markers = { 'main.sn' } })
-vim.lsp.enable('snacc')
-vim.lsp.inlay_hint.enable() -- the types that nobody wrote
-```
-
-Imports on save:
-
-```lua
-vim.api.nvim_create_autocmd('BufWritePre', {
-  pattern = '*.sn',
-  callback = function(event)
-    local client = vim.lsp.get_clients({ bufnr = event.buf, name = 'snacc' })[1]
-    if not client then return end
-    local params = vim.lsp.util.make_range_params(0, client.offset_encoding)
-    params.context = { only = { 'source.organizeImports' }, diagnostics = {} }
-    local answer = client:request_sync('textDocument/codeAction', params, 1000, event.buf)
-    for _, action in ipairs(answer and answer.result or {}) do
-      vim.lsp.util.apply_workspace_edit(action.edit, client.offset_encoding)
-    end
-  end,
-})
-```
+From 0.11 on, copy `editors/neovim/snacc.lua` to `~/.config/nvim/plugin/`. It starts the server, shows hints and lenses (`grx` runs the test on a line) and puts imports in order on save.
 
 ## Helix
-In `languages.toml`:
+Add `editors/helix/languages.toml` to `~/.config/helix/languages.toml`. For inlay hints set `display-inlay-hints = true` under `[editor.lsp]` in `config.toml`. `hx --health snacc` says what it found.
 
-```toml
-[language-server.snacc]
-command = "snacc"
-args = ["lsp"]
+## VS Code
+`editors/vscode/` is an extension that starts the server and colors with the TextMate grammar. It is not published:
 
-[[language]]
-name = "snacc"
-scope = "source.snacc"
-file-types = ["sn"]
-roots = ["main.sn"]
-comment-tokens = "//"
-indent = { tab-width = 4, unit = "    " }
-language-servers = ["snacc"]
-auto-format = true
+```sh
+cp editors/textmate/snacc.tmLanguage.json editors/vscode/
+(cd editors/vscode && npm install)
+cp -r editors/vscode ~/.vscode/extensions/snacc
 ```
+
+## Zed
+Zed starts a language server only through an extension, and there is none yet. Its grammar would be `editors/tree-sitter`.
 
 ## Colors without the server
 The server colors names exactly, once a program is right. The grammar in `editors/tree-sitter/` colors, folds and selects before that, and in half a program too. The [tree-sitter tool](https://tree-sitter.github.io) makes it, from the root of this repository:

@@ -22,6 +22,15 @@ f := (n: int) -> int { numbers.min(numbers.max(n, 10), 5) }
 f := (a: int) -> bool { a > 5 and a < 3 }
 ```
 
+## `suspect.covered`
+```
+f := (a: int) -> int {
+    a > 5 => 1
+    a > 10 => 2
+    0
+}
+```
+
 ## `suspect.division`
 ```
 f := (a: int, b: int) -> f64 { f64(a / b) }
@@ -107,6 +116,16 @@ f := (n: int) -> int {
 ## `suspect.shift`
 ```
 f := (n: u32) -> u32 { bits.shl(n, 32) }
+```
+
+## `suspect.shrink`
+```
+use std.lists
+f := (all: &mut List(int)) {
+    for i in 0..all.len() {
+        if all[i] == 0 { _ = all.remove!(i) }
+    }
+}
 ```
 
 ## `suspect.swap`

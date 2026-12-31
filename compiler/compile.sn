@@ -3,6 +3,7 @@ use check.bodies
 use check.declarations
 use check.start
 use checks
+use checks.rules
 use facts.said
 use gather
 use generate
@@ -14,10 +15,14 @@ use library
 use library.prelude
 use machine.image
 use parser.files
+use refusal
 use settings
 use source
 use std.acorn
+use std.fs
+use std.io
 use std.lists
+use std.paths
 use std.process
 use std.strings
 use target
@@ -51,7 +56,7 @@ collect := (
     from: &gather.Asked
     way: gather.Way
 ) -> Result((lexer.Lexer, List(int)), str) {
-    (files, where) := gather.start(sys, from, way)?
+    (files, where) := gather.start(sys, from, way.copy())?
     mut lexed := prelude.open(files)
     if way.guards {
         text := where.library.guard(&sys.fs).map_err(gather.said)?
@@ -216,12 +221,15 @@ pub remarks := (
     wants: &Wants
 ) -> Result((notes: int, warnings: int), str) {
     mut record := watch.Record(None, [], [])
-    mut checker := checked(sys, from, way, &mut record)?
+    mut all_of := way.copy()
+    all_of.added.extend!(&unasked(sys, from)?)
+    mut checker := checked(sys, from, all_of, &mut record)?
     // The input can be any part of one.
     if from.path != "-" { start.wanted(&mut checker) }
     written := checker.tree.source.packages.get(0) is { Some(top) => top.checks.copy(), None => [] }
-    given := wants.levels(&written)
-    all := checks.all(&mut checker, &given).filter((one) { wants.has(&one.what.code) })
+    mut given := wants.levels(&written)
+    found := theirs(sys, from, way.copy(), &checker, wants, &mut given)?
+    all := checks.all(&mut checker, &given, &found).filter((one) { wants.has(&one.what.code) })
     made := generated(checker, Order(Nothing, way.target), record, &sys.process)
     mut notes := 0
     for i in 0..all.len() {
@@ -234,6 +242,158 @@ pub remarks := (
         )
     }
     Ok((notes = notes, warnings = all.len() - notes))
+}
+// What `check` takes although nothing uses it: the file of a package that holds its checks, and in
+// a package without a program all of its files, since any of them may be what others use.
+unasked := (sys: &System, from: &gather.Asked) -> Result(List(source.Held), str) {
+    from.path == "-" => Ok([])
+    is_file := gather.is_source(sys, &from.path)
+    dir := { is_file => paths.dir(&from.path), from.path.copy() }
+    Ok(root) := sys.fs.dir({ dir == "" => ".", dir }) else => return Ok([])
+    mut names := [rules.home.copy()]
+    if not is_file and root.has("acorn.sn") and not root.has("main.sn") {
+        names = fs.walk(&root, ".").map_err((why) { why.str() })?.files().map_err((why) {
+            why.str()
+        })?
+        names = owned(names)
+    }
+    mut out: List(source.Held) = []
+    for name in &names {
+        fs.read_str(&root, name) is {
+            Ok(text) => out.push!(source.Held(name.copy(), text))
+            Err(fault) and fault.kind == io.NotFound => ()
+            Err(fault) => return Err(fault.str())
+        }
+    }
+    Ok(out)
+}
+// The source files of a package: not those of a package or a program that stands inside of it.
+owned := (names: List(str)) -> List(str) {
+    apart := names.filter((name) {
+        paths.dir(name) != "" and paths.name(name) is "acorn.sn" | "main.sn"
+    }).map((name) { "{paths.dir(name)}/" })
+    names.filter((name) {
+        name.ends_with(".sn") and name != "acorn.sn" and not apart.any((dir) {
+            name.starts_with(dir)
+        })
+    })
+}
+// All checks with their levels, those of the package too.
+pub listed := (
+    sys: &System
+    from: &gather.Asked
+    way: gather.Way
+    wants: &Wants
+    written: &List(settings.Given)
+) -> Result(List(settings.Setting), str) {
+    mut all := wants.all(written)
+    mut all_of := way
+    all_of.added.extend!(&unasked(sys, from)?)
+    Ok(checker) := known(sys, from, all_of) else => return Ok(all)
+    (found, _) := rules.all(&checker)
+    levels := wants.levels(written)
+    Some(layer) := levels.find((one) { one.name == "rules.all" }) else => return Ok(all)
+    for one in &found {
+        name := "rules.{one.name}"
+        if wants.has(&name) {
+            all.push!(settings.theirs(&levels[layer], name, one.what.copy(), one.level, &wants.set))
+        }
+    }
+    Ok(all)
+}
+// Runs the checks of the package, adds their levels to `levels` and gives what they found.
+theirs := (
+    sys: &System
+    from: &gather.Asked
+    way: gather.Way
+    c: &check.Checker
+    wants: &Wants
+    levels: &mut List(settings.Setting)
+) -> Result(List(refusal.Refusal), str) {
+    (found, wrong) := rules.all(c)
+    names := found.map((one) { "rules.{one.name}" })
+    mut asked := wants.only.copy()
+    for one in &wants.set { asked.push!(one.name.copy()) }
+    for name in &asked {
+        if name.starts_with("rules.")
+                and name != "rules.all"
+                and name != "rules.shape"
+                and not names.has(name) {
+            return Err("unknown check `{name}`")
+        }
+    }
+    Some(place) := levels.find((one) { one.name == "rules.all" }) else => return Ok(wrong)
+    layer := levels[place].copy()
+    levels.push!(
+        settings.theirs(&layer, "rules.shape", "a rule that cannot be run", acorn.Warn, &wants.set)
+    )
+    mut due: List(rules.Rule) = []
+    for one in &found {
+        name := "rules.{one.name}"
+        mut own := settings.theirs(&layer, name.copy(), one.what.copy(), one.level, &wants.set)
+        is_named := wants.only.any((it) { it == name or it == "rules" })
+        if is_named and own.level() == acorn.Off {
+            own = settings.theirs(&layer, name.copy(), one.what.copy(), acorn.Note, &[])
+        }
+        // Whether an exception silences something shows only when they all ran.
+        is_due := wants.has(&name) or wants.has("unused.allow")
+        if own.level() != acorn.Off and is_due { due.push!(one.copy()) }
+        levels.push!(own)
+    }
+    due.len() == 0 => Ok(wrong)
+    mut out := wrong
+    out.extend!(&run(sys, from, way, c, &due)?)
+    Ok(out)
+}
+// Writes the program around these rules, runs it and reads what it said. All of it is worked out
+// while that program is compiled, so a rule can do nothing but compute, and not without end.
+run := (
+    sys: &System
+    from: &gather.Asked
+    way: gather.Way
+    c: &check.Checker
+    due: &List(rules.Rule)
+) -> Result(List(refusal.Refusal), str) {
+    files := &c.tree.source.files
+    mut own: List(int) = []
+    for i in 0..files.len() {
+        if c.tree.source.tests(i) and files[i].package == "" and files[i].to() > files[i].from {
+            own.push!(i)
+        }
+    }
+    asking := rules.asking(c, due, &own)?
+    dir := {
+        from.path == "-" => ""
+        gather.is_source(sys, &from.path) => paths.dir(&from.path)
+        from.path.copy()
+    }
+    mut around := way.copy()
+    around.added = asking.files.copy()
+    // What was not read from disk is not there to be read again.
+    if from.path == "-" {
+        for i in own {
+            one := &files[i]
+            if one.name != "main" {
+                text := c.tree.source.slice(one.from, one.to())
+                around.added.push!(source.Held("{one.name}.sn", text))
+            }
+        }
+    }
+    around.open = False
+    around.text = None
+    around.target = target.host
+    // Many files are one constant, so it gets more than a constant of the package does.
+    set := [
+        settings.Given("eval.steps", 2_000_000_000)
+        settings.Given("eval.memory", 2 * 1024 * 1024 * 1024)
+    ]
+    order := Order(Program, target.host, set = set, way = around)
+    entry := gather.Asked(paths.join(dir, "{rules.runner}.sn"), from.library)
+    made := written(sys, &entry, order)?
+    program := sys.process.from_bytes(rules.runner, &made.code.image).map_err(gather.said)?
+    got := program.capture(&[]).map_err(gather.said)?
+    got.code != 0 => Err("the checks of the package did not run: {got.stderr}")
+    rules.said(c, due, &asking.groups, &got.stdout)
 }
 generated := (
     checker: check.Checker

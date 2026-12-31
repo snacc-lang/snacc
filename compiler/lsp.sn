@@ -1,485 +1,58 @@
-use compile
-use lsp.actions
+use lsp.checking
 use lsp.codes
-use lsp.colors
-use lsp.judge
-use lsp.layout
-use lsp.moves
 use lsp.names
-use lsp.outlines
 use lsp.places
-use lsp.renames
+use lsp.server
 use lsp.shapes
-use lsp.shelf
 use lsp.wire
 use std.encoding.json
 use std.lists
 use std.maps
-use std.paths
-use std.process
 use std.strings
 use std.time
-use view.refused
-
-// `names` has the open files and answers about them. `wrong` has the mistakes of each program that
-// the editor shows, `changed` the programs to look at, `folders` the directories that are open, and
-// `cancelled` the questions that nobody waits for any more. `watches` says whether the editor tells
-// of files that somebody else changes, once it is asked to. `running` is the check that nobody
-// waits for, and `shown` has the files where something else is wrong than the editor was told.
-// `asked` are the questions about mistakes, which wait for the check while others are answered.
-State := Waits | Serves | Ends
-Running := (root: str, child: process.Child, until: int)
-Server := (
-    sys: &System
-    wire: wire.Wire
-    names: names.Names
-    state: State = Waits
-    watches: bool = False
-    wrong: maps.Map(str, List(refused.Refused)) = maps.Map.new()
-    changed: maps.Set(str) = maps.Set.new()
-    folders: List(str) = []
-    cancelled: List(json.Value) = []
-    running: Option(Running) = None
-    shown: maps.Set(str) = maps.Set.new()
-    asked: List((id: Option(json.Value), about: shapes.Asks)) = []
-) {
-    // One message. Gives the code to end with when it is the last one.
-    take! := (&mut self, message: str) -> Option(int) {
-        read: Result(shapes.Head, json.Error) = json.parse(message)
-        head := read is {
-            Ok(it) => it
-            Err(error) => {
-                whole: Result(json.Value, json.Error) = json.parse(message)
-                whole is {
-                    Ok(json.Object(all)) => self.refuse(
-                        &{ all.get("id") is { Some(id) => id.copy(), None => json.Null } }
-                        codes.no_request
-                        error.str()
-                    )
-                    _ => self.refuse(&json.Null, codes.no_json, error.str())
-                }
-                return None
-            }
-        }
-        // An answer to something that was asked from here has none.
-        method := head.method?
-        if method != "exit"
-                and (self.state is Ends or (self.state is Waits and method != "initialize")) {
-            if head.id is Some(id) {
-                self.refuse(
-                    id
-                    { self.state is Waits => codes.not_yet, codes.no_request }
-                    { self.state is Waits => "server not initialized", "server is shutting down" }
-                )
-            }
-            return None
-        }
-        if head.id is Some(id) and self.cancelled.has(id) {
-            self.refuse(id, codes.cancelled, "request cancelled")
-            return None
-        }
-        self.do!(method, &head.id, &head.params) is {
-            Ok(done) => done
-            Err(error) => {
-                if head.id is Some(id) {
-                    self.refuse(id, codes.misfit, "params: {error}")
-                } else {
-                    self.sys.stderr.print("{method}: params: {error}")
-                }
-                None
-            }
-        }
-    }
-    do! := (
-        &mut self
-        method: &str
-        id: &Option(json.Value)
-        params: &Option(json.Raw)
-    ) -> Result(Option(int), json.Error) {
-        method is {
-            "initialize" => {
-                asked: shapes.Begins = given(params)?
-                self.begin!(id, &asked)
-            }
-            "textDocument/didOpen" => {
-                asked: shapes.Opens = given(params)?
-                self.hold!(asked.document.uri, Some(asked.document.text))
-            }
-            "textDocument/didChange" => {
-                asked: shapes.Changed = given(params)?
-                changes := &asked.changes
-                if changes.len() > 0 {
-                    self.hold!(asked.document.uri, Some(changes[changes.len() - 1].text))
-                }
-            }
-            "textDocument/didClose" => {
-                asked: shapes.About = given(params)?
-                self.hold!(asked.document.uri, None)
-            }
-            "textDocument/didSave" => {
-                asked: shapes.About = given(params)?
-                self.touch!(asked.document.uri, False)
-            }
-            "textDocument/formatting" => {
-                asked: shapes.About = given(params)?
-                self.answer(id, &self.formatted(asked.document.uri))
-            }
-            "textDocument/rangeFormatting" => {
-                asked: shapes.Asks = given(params)?
-                self.answer(
-                    id
-                    &self.formatted(asked.document.uri, Some(asked.range))
-                )
-            }
-            "textDocument/codeAction" => {
-                asked: shapes.Asks = given(params)?
-                self.asked.push!((id = id.copy(), about = asked))
-            }
-            "textDocument/documentSymbol" => {
-                asked: shapes.About = given(params)?
-                self.answer(id, &self.names.symbols!(asked.document))
-            }
-            "textDocument/semanticTokens/full" => {
-                asked: shapes.About = given(params)?
-                self.answer(id, &self.names.tokens!(asked.document))
-            }
-            "textDocument/inlayHint" => {
-                asked: shapes.Asks = given(params)?
-                self.answer(id, &self.names.hints!(&asked))
-            }
-            "textDocument/hover" => {
-                self.answer(id, &self.names.hover!(&given(params)?))
-            }
-            "textDocument/definition" => {
-                self.answer(id, &self.names.definition!(&given(params)?))
-            }
-            "textDocument/typeDefinition" => {
-                self.answer(id, &self.names.related!(&given(params)?, "--type"))
-            }
-            "textDocument/implementation" => {
-                self.answer(id, &self.names.related!(&given(params)?, "--implementations"))
-            }
-            "workspace/willRenameFiles" => {
-                asked: shapes.Moves = given(params)?
-                self.answer(id, &self.names.moved!(&asked.files))
-            }
-            "textDocument/references" => {
-                self.answer(id, &self.names.references!(&given(params)?))
-            }
-            "textDocument/documentHighlight" => {
-                self.answer(id, &self.names.highlights!(&given(params)?))
-            }
-            "textDocument/completion" => {
-                self.answer(id, &self.names.choices!(&given(params)?))
-            }
-            "textDocument/signatureHelp" => {
-                self.answer(id, &self.names.signature!(&given(params)?))
-            }
-            "textDocument/prepareRename" => {
-                self.told(id, &self.names.prepared!(&given(params)?))
-            }
-            "textDocument/rename" => {
-                self.told(id, &self.names.renamed!(&given(params)?))
-            }
-            "workspace/symbol" => {
-                asked: shapes.Seeks = given(params)?
-                roots := self.roots()
-                self.answer(id, &self.names.found!(&roots, asked.query))
-            }
-            "workspace/didChangeWatchedFiles" => {
-                asked: shapes.Happened = given(params)?
-                for one in &asked.changes { self.touch!(one.uri, True) }
-            }
-            "initialized" => {
-                if self.watches {
-                    self.wire.say(&shapes.Request(
-                        codes.version
-                        codes.watch
-                        "client/registerCapability"
-                        shapes.Registrations([shapes.Registration(
-                            codes.watch
-                            "workspace/didChangeWatchedFiles"
-                            shapes.Watchers([shapes.Watcher("**/*.sn")])
-                        )])
-                    ))
-                }
-            }
-            "shutdown" => {
-                self.settle!()
-                self.look!()
-                self.state = Ends
-                self.answer(id, &json.Null)
-            }
-            "exit" => return Ok(Some({ self.state is Ends => 0, 1 }))
-            _ => { if id is Some(it) { self.refuse(it, codes.unknown, "unknown method {method}") } }
-        }
-        Ok(None)
-    }
-    answer(T) := (&self, id: &Option(json.Value), result: &T) {
-        if id is Some(it) { self.wire.say(&shapes.Answer(codes.version, it.copy(), result)) }
-    }
-    told(T) := (&self, id: &Option(json.Value), done: &Result(T, str)) {
-        done is {
-            Ok(it) => self.answer(id, it)
-            Err(why) => { if id is Some(it) { self.refuse(it, codes.failed, why) } }
-        }
-    }
-    refuse := (&self, id: &json.Value, code: int, why: str) {
-        self.wire.say(&shapes.Refused(codes.version, id.copy(), shapes.Wrong(code, why)))
-    }
-    notify(T) := (&self, method: str, params: &T) {
-        self.wire.say(&shapes.Notice(codes.version, method, params))
-    }
-
-    begin! := (&mut self, id: &Option(json.Value), asked: &shapes.Begins) {
-        can := &asked.capabilities
-        if can.general is Some(general) and general.encodings is Some(all) {
-            // The one that the editor likes most stands first. Every one of them knows units.
-            for one in all {
-                if one == places.Units.called() { break }
-                if one == places.Bytes.called() { self.names.by = places.Bytes, break }
-            }
-        }
-        if can.workspace is Some(workspace) and workspace.watched is Some(watched) {
-            self.watches = watched.dynamic
-        }
-        if can.workspace is Some(workspace) and workspace.edits is Some(edits) {
-            self.names.moves = edits.documents and edits.operations.has(&"rename")
-        }
-        prepares := can.document is Some(document)
-            and document.rename is Some(rename)
-            and rename.prepares
-        // Only an editor that knows what this is may be told it.
-        rename := {
-            prepares => json.Object(maps.Map.from(&[("prepareProvider", json.Bool(True))]))
-            json.Bool(True)
-        }
-        for one in asked.folders.copy().or([]) {
-            if places.path(one.uri) is Some(path) { self.folders.push!(path) }
-        }
-        if self.folders.len() == 0 and asked.root is Some(uri) and places.path(uri) is Some(path) {
-            self.folders.push!(path)
-        }
-        shelf.place(self.sys) is {
-            Ok(dir) => { self.names.library = dir }
-            Err(why) => self.sys.stderr.print("cannot write the library: {why}")
-        }
-        self.state = Serves
-        self.answer(
-            id
-            &shapes.Info(
-                shapes.Server("snacc", compile.version)
-                shapes.Offers(
-                    encoding = self.names.by.called()
-                    sync = codes.whole_texts
-                    actions = shapes.Actions(actions.kinds())
-                    rename = rename
-                    completion = shapes.Starts(["."])
-                    signature = shapes.Starts(["(", ","])
-                    tokens = shapes.Colors(colors.legend(), True)
-                    workspace = shapes.Files(shapes.Operations(shapes.Filters([
-                        shapes.Filter("file", shapes.Pattern("**/*.sn", "file"))
-                        shapes.Filter("file", shapes.Pattern("**", "folder"))
-                    ])))
-                )
-            )
-        )
-    }
-    // Answers what waited for the check.
-    settle! := (&mut self) {
-        for (id, about) in replace(&mut self.asked, []) {
-            self.look!()
-            self.answer(&id, &actions.all(&mut self.names, &self.wrong, &about))
-        }
-    }
-    cancel! := (&mut self, all: List(json.Value)) {
-        for one in replace(&mut self.asked, []) {
-            if one.id is Some(id) and all.has(&id) {
-                self.refuse(&id, codes.cancelled, "request cancelled")
-            } else {
-                self.asked.push!(one)
-            }
-        }
-        self.cancelled = all
-    }
-    // A file is open with this text, or not any more.
-    hold! := (&mut self, uri: &str, text: Option(str)) {
-        Some(path) := places.path(uri) else => return
-        // What waits is about how it was.
-        self.settle!()
-        was := self.names.open.has(&path)
-        is_open := text != None
-        text is {
-            Some(it) => self.names.open.set!(path, it)
-            None => _ = self.names.open.remove!(&path)
-        }
-        self.touch!(uri, was != is_open)
-    }
-    // Something about a file is another one than before. Where one with a main.sn comes or goes,
-    // the others beside it belong to another program.
-    touch! := (&mut self, uri: &str, comes: bool) {
-        Some(path) := places.path(uri) else => return
-        self.settle!()
-        self.names.forget!()
-        // What it finds out is no longer so.
-        if replace(&mut self.running, None) is Some(old) { _ = self.changed.push!(old.root) }
-        root := self.names.root(&path)
-        // What nobody has open is not shown either.
-        if self.names.open.has(&path) or self.wrong.has(&root) or self.names.open.keys().any((one) {
-            self.names.root(one) == root
-        }) {
-            _ = self.changed.push!(root)
-        }
-        if comes and paths.name(&path) == judge.main {
-            for one in self.names.open.keys().copy() {
-                if not self.names.is_library(&one) { _ = self.changed.push!(self.names.root(&one)) }
-            }
-        }
-    }
-    // The programs of what is open.
-    roots := (&self) -> List(str) {
-        mut out: maps.Set(str) = maps.Set.new()
-        for one in self.names.open.keys() {
-            if not self.names.is_library(one) { _ = out.push!(self.names.root(one)) }
-        }
-        for one in &self.folders {
-            if judge.stands(&self.sys.fs, &self.names.open, one) { _ = out.push!(one.copy()) }
-        }
-        out.items().copy()
-    }
-
-    // Looks at each program where something changed, and says what is wrong or that nothing is any
-    // more.
-    look! := (&mut self) { while self.busy!() { self.finish!() } }
-    // Whether a check runs. The next one starts when none does.
-    busy! := (&mut self) -> bool {
-        while self.running is None {
-            for root in self.wrong.keys().copy() {
-                if not judge.stands(&self.sys.fs, &self.names.open, &root) {
-                    self.shows!(&root, [])
-                }
-            }
-            Some(root) := self.changed.items().get(0) else => { self.publish!(), return False }
-            _ = self.changed.remove!(&root)
-            // Of a file that was never saved nothing is left once it is closed.
-            known := {
-                judge.stands(&self.sys.fs, &self.names.open, &root) =>
-                    self.names.checked.get(&root).map((all) { all.copy() })
-                Some([])
-            }
-            if known is Some(all) {
-                self.shows!(&root, all.copy())
-            } else {
-                judge.start(
-                    self.sys
-                    ["check"]
-                    &root
-                    &self.names.open
-                    &self.names.library
-                    &[]
-                ) is {
-                    Ok(child) => self.running = Some(
-                        Running(root, child, self.sys.clock.steady() + judge.longest)
-                    )
-                    Err(what) => self.failed(what)
-                }
-            }
-        }
-        True
-    }
-    // Whether the check has ended, or takes too long.
-    ended! := (&mut self) -> bool {
-        &mut self.running is {
-            Some(it) => it.child.poll!() != Ok(None) or self.sys.clock.steady() > it.until
-            None => False
-        }
-    }
-    finish! := (&mut self) {
-        Some(Running(root, child, _)) := replace(&mut self.running, None) else => return
-        got := judge.ended(child) is { Ok(it) => judge.mistakes(&it), Err(why) => Err(why) }
-        got is {
-            Ok(all) => {
-                self.shows!(&root, all.copy())
-                self.names.checked.set!(root, all.copy())
-            }
-            // Nobody knows more than before, so what was wrong stays there.
-            Err(what) => self.failed(what)
-        }
-    }
-    failed := (&self, what: str) {
-        self.notify("window/showMessage", &shapes.Shown(codes.error, what))
-    }
-    publish! := (&mut self) {
-        for path in replace(&mut self.shown, maps.Set.new()).items() {
-            // Two programs can have a file in common, and mostly the same is wrong with it for
-            // both.
-            mut all: List(shapes.Diagnostic) = []
-            for of_root in self.wrong.values() {
-                for one in of_root {
-                    if one.at.file == path and not all.has(&self.names.diagnostic(one)) {
-                        all.push!(self.names.diagnostic(one))
-                    }
-                }
-            }
-            self.notify(
-                "textDocument/publishDiagnostics"
-                &shapes.Diagnostics(places.uri(path), all)
-            )
-        }
-    }
-    shows! := (&mut self, root: &str, now: List(refused.Refused)) {
-        for one in self.wrong.remove!(root).or([]) { _ = self.shown.push!(one.at.file) }
-        for one in &now { _ = self.shown.push!(one.at.file) }
-        if now.len() > 0 { self.wrong.set!(root.copy(), now) }
-    }
-
-    // Nothing when there is no such file, and nothing to change when it is refused: what is wrong
-    // with it is shown already.
-    formatted := (
-        &self
-        uri: &str
-        within: Option(shapes.Range) = None
-    ) -> Option(List(shapes.Edit)) {
-        path := places.path(uri)?
-        text := self.names.texts().read(path)?
-        judge.asked(self.sys, &["format", "-", "--as", path], text) is Ok(got) and got.code == 0 =>
-            Some(layout.edits(text, got.stdout, within))
-        Some([])
-    }
-}
 
 // How long nobody looks whether the check has ended.
 moment := 2 * time.millisecond
 
 pub run := (sys: &System) -> Result(int, str) {
-    mut server := Server(
+    mut session := server.Server(
         sys
         wire.Wire(&sys.stdin, &sys.stdout)
         names.Names.of(sys, maps.Map.new(), places.Units, "")
     )
     while {
         // The check runs beside the session, and what the editor says goes first.
-        while not server.wire.has_more() {
-            if not server.busy!() { server.settle!(), break }
+        while not session.wire.has_more() {
+            busy := session.busy!()
+            if not busy { session.settle!() }
+            if not busy and session.testing is None { break }
             if sys.stdin.ready(moment).map_err((error) { error.str() })? { break }
-            if server.ended!() { server.finish!() }
+            if session.ended!() { session.finish!() }
+            session.report!()
         }
-        came := server.wire.all!()?
-        server.cancel!(came.filter_map(cancels))
-        for one in came {
-            one is {
+        came := session.wire.all!()?
+        session.cancel!(came.filter_map(cancels))
+        edited := last_change(&came)
+        for i in 0..came.len() {
+            &came[i] is {
                 wire.Message(message) => {
-                    if server.take!(message) is Some(code) { return Ok(code) }
+                    if i < edited and session.outdated!(message) { continue }
+                    if session.take!(message) is Some(code) { return Ok(code) }
                 }
-                wire.Broken(why) => server.refuse(&json.Null, codes.no_json, why)
+                wire.Broken(why) => session.refuse(&json.Null, codes.no_json, why)
                 wire.Ended => return Ok(1)
             }
         }
     }
 }
-// What a message is about, by its type.
-given(T) := (params: &Option(json.Raw)) -> Result(T, json.Error) {
-    params is { Some(it) => it.read(), None => json.parse("null") }
+// Where the last change of a text stands among what came.
+last_change := (came: &List(wire.Came)) -> int {
+    mut out := 0
+    for i in 0..came.len() {
+        wire.Message(message) := &came[i] else => continue
+        if server.method(message) == Some("textDocument/didChange") { out = i }
+    }
+    out
 }
 // The question that a message takes back.
 cancels := (one: &wire.Came) -> Option(json.Value) {
@@ -488,6 +61,6 @@ cancels := (one: &wire.Came) -> Option(json.Value) {
     not message.has("cancelRequest") => None
     head: shapes.Head = json.parse(message).ok()?
     head.method != Some("$/cancelRequest") => None
-    asked: shapes.Cancels = given(&head.params).ok()?
+    asked: shapes.Cancels = server.given(&head.params).ok()?
     Some(asked.id.copy())
 }
