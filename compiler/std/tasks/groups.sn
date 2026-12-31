@@ -15,10 +15,11 @@ record := waits.at
 words := { none: List(waits.Group) = [], raw.size_of(&none) / 8 }
 
 // The memory of a group of at most `most` tasks; panics below 1.
-pub new := (most: int) -> List(int) {
+pub new := (most: int, lazy: bool = False) -> List(int) {
     if most < 1 { panic("invalid number of tasks {most}") }
     out := List.repeat(0, words)
     record(pointers.address(&out)).most = most
+    record(pointers.address(&out)).lazy = { lazy => 1, 0 }
     out
 }
 // Each thread calls `work` with `state`.
@@ -80,21 +81,44 @@ pub took := (group: int, found: bool) -> bool {
     record(group).taking = 0
     if not found { record(group).ended = 1 }
     goes_on := found and record(group).left == 0
-    more := goes_on and record(group).idle == 0 and record(group).inside < record(group).most
+    more := goes_on
+        and record(group).idle == 0
+        and record(group).lazy == 0
+        and record(group).inside < record(group).most
     if more { record(group).inside += 1 }
-    if record(group).idle > 0 { ring(raw.address(&record(group).room), { goes_on => 1, lock.all }) }
+    is_awaited := record(group).idle > 0
+    if is_awaited { _ = raw.fetch_add(raw.address(&record(group).room), 1) }
+    // Whoever wakes up needs the lock next. This thread is inside, so the group stays.
     lock.give(raw.address(&record(group).lock))
+    if is_awaited { order.wake(raw.address(&record(group).room), { goes_on => 1, lock.all }) }
     if more and not hire(group, False) { leave(group) }
     order.pause()
     goes_on
+}
+// Starts one more thread for the group of this task. False: it has as many as it may, or the system
+// gives none.
+pub call := () -> bool {
+    group := { raw.threaded() => blocks.mine().group, 0 }
+    group == 0 => False
+    lock.take(raw.address(&record(group).lock))
+    fits := record(group).left == 0 and record(group).inside < record(group).most
+    if fits { record(group).inside += 1 }
+    lock.give(raw.address(&record(group).lock))
+    not fits => False
+    hire(group, False) => True
+    leave(group)
+    False
 }
 // The results are only touched between `open` and `put`, or `has_news` and `shut`.
 pub open := (group: int) { lock.take(raw.address(&record(group).lock)) }
 // Counts a result that was added since `open`, and lets the lock go.
 pub put := (group: int) {
     record(group).results += 1
-    ring(raw.address(&record(group).news), 1)
+    _ = raw.fetch_add(raw.address(&record(group).news), 1)
+    // With more than this one nobody waits for the first.
+    is_first := record(group).results == 1
     lock.give(raw.address(&record(group).lock))
+    if is_first { order.wake(raw.address(&record(group).news), 1) }
     order.pause()
 }
 // Whoever holds a shared value would wait here for tasks that may wait for it.
@@ -120,10 +144,10 @@ pub shut := (group: int) { lock.give(raw.address(&record(group).lock)) }
 pub gave := (group: int) {
     lock.take(raw.address(&record(group).lock))
     record(group).results -= 1
-    if record(group).results == record(group).most - 1 and record(group).idle > 0 {
-        ring(raw.address(&record(group).room), 1)
-    }
+    has_room := record(group).results == record(group).most - 1 and record(group).idle > 0
+    if has_room { _ = raw.fetch_add(raw.address(&record(group).room), 1) }
     lock.give(raw.address(&record(group).lock))
+    if has_room { order.wake(raw.address(&record(group).room), 1) }
 }
 // Stops what still works, and waits for it.
 pub close := (group: int) {
@@ -187,8 +211,8 @@ hire := (group: int, needed: bool) -> bool {
         lock.take(raw.address(&blocks.program().lock))
         // One may have become free in the meantime.
         found = spare()
-        // The threads of a schedule only join by the one that has its turn.
-        if found == 0 and record(group).schedule == 0 {
+        // A lazy one asks again by itself. In a schedule only who has the turn lets one join.
+        if found == 0 and record(group).schedule == 0 and record(group).lazy == 0 {
             link := raw.address(&record(group).want)
             chain.remove(link)
             chain.push(raw.address(&blocks.program().wanting), link, group)
