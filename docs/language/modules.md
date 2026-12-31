@@ -99,7 +99,7 @@ pages: List((path: str, text: str)) = use "pages/"
 | `core` | memory and a system | what every file can see, see [core](../library/core.md) |
 | `std` | nothing | what anybody could have written, see [std](../library/README.md) |
 
-Both come with the compiler. `use std.strings` brings in one file of `std`, and only what you use goes into the program. You need no `use core`, but where a file has its own name for something, `core.exit` is still the one of the library.
+Both come with the compiler. `use std.strings` brings in one file of `std`, and only what you use goes into the program. You need no `use core` for its names. In a file that has its own `exit`, `use core` lets you write `core.exit` for the one of the library.
 
 **You can't replace `core` or `std`.** `std` is always the library, so a file of the program at `std/strings.sn` is never looked at. A program has no `core.sn` and no directory `core` that it could use, and no package is called `core` or `std`.
 
