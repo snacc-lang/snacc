@@ -10,7 +10,7 @@ What is still missing:
 - an editor and `--watch` that work out only what changed
 - nothing open that the real programs in `examples/` ran into
 
-The [changelog](../../CHANGELOG.md) has what is done. HTTP/3 comes along if it is ready by then, and does not hold the version up.
+The [changelog](../../CHANGELOG.md) has what is done.
 
 ## 0.2: snacc without a system
 `--target x86_64-none` and `aarch64-none`: an image that boots in a virtual machine, with the program as the only thing in it. The outside world is `System` already, so the kernel is one more implementation of it, beside those for Linux, macOS and Windows. A program that never asks for the network has no driver for it.

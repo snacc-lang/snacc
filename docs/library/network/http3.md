@@ -1,0 +1,61 @@
+# HTTP/3
+
+[`std.http`](http.md) over [QUIC](quic.md) (RFC 9114). A lost datagram delays only its own request, and a new connection takes one round trip less than TLS over TCP. Your handler and your requests stay the same.
+
+```
+use std.crypto.tls
+use std.http
+use std.quic
+
+serve := (sys: &System, identity: &tls.Identity) -> Result(()) {
+    socket := quic.Socket.new(sys.net.udp(443, "0.0.0.0")?)?
+    secure := quic.Server(identity, &sys.random, &sys.clock, ["h3"])
+    server := http.Server(&sys.tasks, &sys.clock)
+    server.run_quic(socket.arrivals(), &socket, &secure, (_request) { http.Response.plain("hello") })?
+    Ok(())
+}
+```
+
+## The server
+
+`server.run_quic(door, &socket, &secure, handler)` answers who comes through the door, which gives the arrivals of `socket`. It ends as `run` does. The protocol of `secure` has to be `h3`.
+
+Browsers come over TCP first. Run a server with `run_tls` beside it, and have its answers say where HTTP/3 is: `alt-svc: h3=":443"; ma=86400`.
+
+The [limits](http.md#limits) of `http.Server` hold here as well, with these differences:
+
+- `connections` is 10,000 by default, since all of them share one socket. A silent one takes about 18 KB and holds no task.
+- `streams` does not count. How many requests a client can have open is `both` in the [limits](quic.md#connecting) of `quic.Server`, 100.
+- A connection has up to `parallel` requests worked on at once, so there can be `workers` x `parallel` tasks.
+- `unfinished` also counts heads that are incomplete. When all together go over it, a connection with more than its part is closed.
+- When all places are taken, a new client replaces the one silent the longest, or is turned away if all were busy within the last second.
+
+## The client
+
+`client.quic(&socket, always = False)` returns a client that asks over HTTP/3 through this socket:
+
+```
+use std.crypto.x509
+use std.http
+use std.quic
+
+page := (sys: &System) -> Result(str) {
+    roots := x509.Roots.system(&sys.fs)?
+    socket := quic.Socket.new(sys.net.udp(address = "0.0.0.0")?)?
+    plain := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
+    client := plain.quic(&socket)
+    answer := client.get("https://example.org/")?
+    Ok(str.from(&answer.body(1_000_000)?))
+}
+```
+
+- It asks over TCP until a server says `alt-svc`, and then over HTTP/3 for as long as that holds. If no connection comes about, it goes back to TCP.
+- With `always` it asks every `https` server over HTTP/3, and fails where there is none.
+- An `alt-svc` that names another host is ignored.
+- Requests to `http` URLs and through a [proxy](site.md#a-client-that-stays) go over TCP.
+- A socket at `0.0.0.0` reaches IPv4 addresses only, one at `::` reaches both.
+
+## Not supported
+Server push, which browsers dropped, requests in the first datagram (0-RTT), a compression table for headers, and WebSocket over HTTP/3.
+
+A tested server and client in one program are in [examples/http3.md](examples/http3.md).

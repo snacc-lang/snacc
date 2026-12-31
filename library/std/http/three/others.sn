@@ -1,0 +1,243 @@
+pub(std.http)
+
+use std.http.answers
+use std.http.asking
+use std.http.headers
+use std.http.messages
+use std.http.three.askers
+use std.http.three.streams
+use std.io
+use std.lists
+use std.net
+use std.numbers
+use std.numbers.integers
+use std.quic
+use std.random
+use std.strings
+use std.tasks
+use std.tasks.monitor
+use std.time
+
+// How a client asks over HTTP/3, and where servers say that they speak it, RFC 7838.
+
+// Where an origin said that it speaks HTTP/3, and until when.
+Place := (origin: str, port: int, end: int)
+Places := (all: List(Place)) {
+    // Remembers what an origin says.
+    note! := (&mut self, origin: &str, all: &headers.Headers, now: int) {
+        Some(value) := all.get("alt-svc") else => return
+        Some(said) := read(&value) else => return
+        self.forget!(origin)
+        if said is Some((port, age)) and age > 0 {
+            if self.all.len() == most_places { _ = self.all.remove!(0) }
+            // Nobody has to know it for longer than a year.
+            span := numbers.min(age, 31_536_000) * time.second
+            self.all.push!(Place(origin.copy(), port, integers.saturating_add(now, span)))
+        }
+    }
+    port := (&self, origin: &str, now: int) -> Option(int) {
+        self.all.find((one) { one.origin == origin and one.end > now }).map((at) {
+            self.all[at].port.copy()
+        })
+    }
+    forget! := (&mut self, origin: &str) {
+        self.all = replace(&mut self.all, []).filter((one) { one.origin != origin })
+    }
+}
+// A connection to an origin, with its number in the socket.
+Kept := (number: int, origin: str, link: Rc(askers.Asker))
+// `opening`: origins that somebody makes the first connection to.
+State := (places: Places, all: List(Kept), opening: List(str))
+// Asks through this socket: with `always` each origin, and else those that said that they have it.
+pub Quick(R: random.Source, C: time.Clock) := (
+    socket: quic.Socket
+    always: bool
+    state: Rc(tasks.Shared(State))
+) {
+    // Before the first request.
+    pub new := (socket: &quic.Socket, always: bool) -> Quick(R, C) {
+        Quick(socket.copy(), always, Rc(monitor.new(State(Places([]), [], []))))
+    }
+    // Remembers what an origin says of itself.
+    pub note := (&self, origin: &str, all: &headers.Headers, now: int) {
+        self.state.value().change((it) { it.places.note!(origin, all, now) })
+    }
+    // None: another way has to be tried.
+    pub ask := (
+        &self
+        asked: &answers.Asked
+        with: &answers.With(R, C)
+    ) -> Result(Option(answers.ClientResponse), messages.Error) {
+        from := answers.origin(asked.url)
+        now := with.clock.now()
+        found := {
+            self.always => Some(asking.port(asked.url))
+            self.state.value().change((it) { it.places.port(&from, now) })
+        }
+        Some(port) := found else => return Ok(None)
+        said := asking.said(asked.method, asked.url, asked.headers, asked.body)?
+        is_head := asked.method is messages.Head
+        can_again := asked.method.is_idempotent() and asked.body is messages.Bytes(_)
+        for _ in 0..attempts {
+            link := self.link(&from, &asked.url.host().or(""), port, with) is {
+                Ok(link) => link
+                Err(why) => {
+                    if self.always { return Err(why) }
+                    break
+                }
+            }
+            link.value().ask(&said, asked.body, is_head, with.waits) is {
+                Ok(Some((answer, rest))) => {
+                    return Ok(Some(answers.beside(&answer, asked.url, Rest(Rc(rest)))))
+                }
+                Ok(None) => ()
+                Err(why) => {
+                    is_lost := why is messages.Cut
+                        or (why is messages.Io(error) and error.kind is io.Closed | io.Corrupt)
+                    if not is_lost or not can_again { return Err(why) }
+                }
+            }
+        }
+        self.always => Err(messages.Cut)
+        // It can say it again over TCP.
+        self.state.value().change((it) { it.places.forget!(&from) })
+        Ok(None)
+    }
+    // A connection that takes a request. Of several tasks that want the first one to an origin, one
+    // makes it.
+    link := (
+        &self
+        origin: &str
+        host: &str
+        port: int
+        with: &answers.With(R, C)
+    ) -> Result(Rc(askers.Asker), messages.Error) {
+        wait := Some(with.waits.connect)
+        self.state.value()
+            .when((it) { not it.opening.has(origin) }, (_it) { }, wait)
+            .map_err(messages.Io)?
+        self.ready(origin) is Some(link) => Ok(link)
+        self.state.value()
+            .when(
+                (it) { not it.opening.has(origin) }
+                (it) {
+                    it.opening.push!(origin.copy())
+                }
+                wait
+            )
+            .map_err(messages.Io)?
+        // Somebody else may have been faster.
+        out := self.ready(origin) is {
+            Some(link) => Ok(link)
+            None => self.made(host, port, with)
+        }
+        if &out is Ok(link) { self.keep(origin, link) }
+        self.state.value().change((it) {
+            it.opening = replace(&mut it.opening, []).filter((one) { one != origin })
+        })
+        out
+    }
+    // Adds it, unless it is there.
+    keep := (&self, origin: &str, link: &Rc(askers.Asker)) {
+        id := link.value().conn.value().id()
+        self.state.value().change((it) {
+            if not it.all.any((one) { one.number == id }) {
+                if it.all.len() == most_kept { _ = it.all.remove!(0) }
+                it.all.push!(Kept(id, origin.copy(), link.copy()))
+            }
+        })
+    }
+    ready := (&self, origin: &str) -> Option(Rc(askers.Asker)) {
+        mine := self.state.value().change((it) {
+            it.all.copy().filter((one) { one.origin == origin })
+        })
+        for one in &mine {
+            if one.link.value().is_ready() { return Some(one.link.copy()) }
+            // Those who still wait for an answer keep it.
+            self.state.value().change((it) {
+                it.all = replace(&mut it.all, []).filter((other) { other.number != one.number })
+            })
+        }
+        None
+    }
+    made := (
+        &self
+        host: &str
+        port: int
+        with: &answers.With(R, C)
+    ) -> Result(Rc(askers.Asker), messages.Error) {
+        client := quic.Client(
+            with.roots
+            with.source
+            with.clock
+            ["h3"]
+            timeout = with.waits.connect
+        )
+        mut last := messages.Io(io.Error(host.copy(), io.NotFound))
+        for address in with.net.resolve(host.copy(), with.waits.connect).map_err(messages.Io)? {
+            client.connect(&self.socket, net.Addr(address, port), host) is {
+                Ok(conn) => return askers.Asker.new(conn).map((it) { Rc(it) }).ok_or(messages.Cut)
+                Err(why) => last = streams.refusal(&why)
+            }
+        }
+        Err(last)
+    }
+}
+// The body of an answer.
+Rest := (body: Rc(streams.Body)) {
+    read := (&self, most: int) -> Result(List(u8), io.Error) { self.body.value().read(most) }
+}
+// How often a request goes out that servers do not look at.
+attempts := 3
+// How many connections and origins are remembered.
+most_kept := 16
+most_places := 256
+
+// What `alt-svc` says of HTTP/3 at the same host: the port, and for how many seconds. The outer
+// None: it says nothing. The inner one: what it said before is no longer so.
+read := (value: &str) -> Option(Option((int, int))) {
+    headers.trim(value) == "clear" => Some(None)
+    for one in value.split(",") {
+        parts := one.split(";").map(headers.trim)
+        Some(place) := parts[0].strip_prefix("h3=\"") else => continue
+        // Another host could be anybody's, and would have to be asked for its certificate.
+        Some(rest) := place.strip_prefix(":") else => continue
+        Some(port) := int.parse(&rest.replace("\"", "")) else => continue
+        if port < 1 or port > 65_535 { continue }
+        mut age := 86_400
+        for part in &parts {
+            if part.strip_prefix("ma=") is Some(text) and int.parse(&text) is Some(count) {
+                age = count
+            }
+        }
+        return Some(Some((port, age)))
+    }
+    None
+}
+test "what a server says of others" {
+    read("h3=\":443\"; ma=60") == Some(Some((443, 60)))
+    read("h2=\":443\", h3=\":8443\"") == Some(Some((8443, 86_400)))
+    read("clear") == Some(None)
+    for text in [
+        ""
+        "h3"
+        "h3=\"other.example:443\""
+        "h3=\":0\""
+        "h3=\":70000\""
+        "h3-29=\":443\""
+    ] {
+        if read(text) is Some(_) { panic(text) }
+    }
+}
+test "it is remembered for as long as it says" {
+    mut places := Places([])
+    mut all := headers.Headers.new()
+    all.push!("alt-svc", "h3=\":9\"; ma=2")
+    places.note!("https://a:443", &all, 0)
+    places.port("https://a:443", time.second) == Some(9)
+    places.port("https://a:443", 2 * time.second) is None
+    places.port("https://b:443", 0) is None
+    all.set!("alt-svc", "clear")
+    places.note!("https://a:443", &all, 0)
+    places.port("https://a:443", 0) is None
+}

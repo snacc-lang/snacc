@@ -1,0 +1,193 @@
+pub(std.http)
+
+use std.crypto.tls
+use std.http.messages
+use std.http.one
+use std.http.three
+use std.http.wire
+use std.io
+use std.net
+use std.numbers.integers
+use std.os
+use std.quic
+use std.tasks
+use std.tasks.monitor
+
+// A stream of HTTP/3 with one request and its answer, for whoever works on it.
+
+// The error of a stream as one of any other transport.
+pub told := (why: &quic.Error) -> io.Error {
+    why is {
+        quic.Io(error) => error
+        quic.Protocol(_, _) => io.Error("stream", io.Corrupt)
+        _ => io.Error("stream", io.Closed)
+    }
+}
+// Gives up both ways of a stream.
+pub refuse := (stream: &quic.Stream, code: int) {
+    _ = stream.reset(code)
+    _ = stream.stop(code)
+}
+
+// The body that comes on a stream. Each 16 KB can take `wait` nanoseconds.
+pub Body := (
+    conn: Rc(quic.Connection)
+    stream: Rc(quic.Stream)
+    message: tasks.Shared(three.Message)
+    pace: tasks.Shared(wire.Pace)
+    wait: int
+) {
+    // What follows the head that `message` gave.
+    pub new := (
+        conn: Rc(quic.Connection)
+        stream: Rc(quic.Stream)
+        message: three.Message
+        wait: int
+    ) -> Body {
+        pace := wire.Pace(Some(wait))
+        Body(conn, stream, monitor.new(message), monitor.new(pace), wait)
+    }
+    // At most `most` bytes, and none at its end.
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) {
+        most <= 0 => Ok([])
+        while {
+            found := self.message.change((it) -> Result(Option(List(u8)), three.Fault) {
+                it.is_over => Ok(Some([]))
+                it.next!(most)? is {
+                    Some(three.Data(some)) => Ok(Some(some))
+                    Some(_) => Err(three.Stream(three.message))
+                    None => Ok(None)
+                }
+            })
+            { found } is {
+                Ok(Some(some)) => return Ok(some)
+                Ok(None) => ()
+                Err(why) => return self.fail(why)
+            }
+            // Nobody can wait with the message in hand.
+            some := self.more()?
+            ends := self.message.change((it) {
+                some.len() == 0 => it.end!()
+                it.held.push!(&some)
+                Ok(())
+            })
+            if ends is Err(why) { return self.fail(why) }
+        }
+    }
+    fail := (&self, why: three.Fault) -> Result(List(u8), io.Error) {
+        self.message.change((it) { it.is_over = True })
+        why is {
+            three.Connection(code) => self.conn.value().close(code, "")
+            three.Stream(code) => refuse(self.stream.value(), code)
+        }
+        Err(io.Error("body", io.Corrupt))
+    }
+    more := (&self) -> Result(List(u8), io.Error) {
+        began := os.clock(True)
+        until := integers.saturating_add(began, self.wait)
+        some := self.stream.value().read_by(piece, Some(until)).map_err((why) { told(&why) })?
+        is_slow := some.len() > 0 and not self.pace.change((it) { it.keeps!(began, some.len()) })
+        is_slow => Err(io.Error("body", io.TimedOut))
+        Ok(some)
+    }
+    // Where the other side is.
+    pub peer := (&self) -> net.Addr { self.conn.value().remote() }
+}
+// How much is read at once.
+pub piece := 16_384
+
+// The other way of the same stream.
+pub Road := (stream: Rc(quic.Stream), wait: int, head: tasks.Shared(List(u8))) {
+    // Each 16 KB can take `wait` nanoseconds.
+    pub new := (stream: Rc(quic.Stream), wait: int) -> Road { Road(stream, wait, monitor.new([])) }
+    // Sends fields, or with `has_more` keeps them for the datagram that the body begins in.
+    pub say := (
+        &self
+        all: &List((str, str))
+        is_last: bool
+        has_more: bool
+    ) -> Result((), io.Error) {
+        has_more => {
+            self.head.change((it) { it = three.fields_frame(all) })
+            Ok(())
+        }
+        self.put(&three.fields_frame(all), is_last)
+    }
+    put := (&self, bytes: &List(u8), is_last: bool) -> Result((), io.Error) {
+        until := integers.saturating_add(os.clock(True), self.wait)
+        self.stream.value().write_by(bytes, Some(until), is_last).map_err((why) { told(&why) })
+    }
+    // Sends a body.
+    pub pour := (&self, body: &messages.Body, sent: &mut int) -> Result(bool, io.Error) {
+        while {
+            bytes := body.piece(sent, piece) is {
+                Ok(bytes) => bytes
+                Err(why) => {
+                    _ = self.stream.value().reset(three.internal)
+                    return Err(why)
+                }
+            }
+            is_last := bytes.len() == 0 or body.len() == Some(sent + bytes.len())
+            mut out := self.head.change((it) { replace(it, []) })
+            out.extend!(&three.data_head(bytes.len()))
+            out.extend!(&bytes)
+            if self.put(&out, is_last) is Err(why) {
+                why.kind == io.TimedOut => return Err(why)
+                return Ok(False)
+            }
+            sent += bytes.len()
+            if is_last { return Ok(True) }
+        }
+    }
+}
+
+// The answer on a stream, and None when the server did not look at the request.
+pub heard := (
+    conn: &Rc(quic.Connection)
+    stream: Rc(quic.Stream)
+    is_empty: bool
+    most: int
+    until: int
+    wait: int
+) -> Result(Option((one.Response, Body)), messages.Error) {
+    mut message := three.Message.new(True, most, is_empty)
+    while {
+        fault := message.next!(piece) is {
+            Ok(Some(three.Answered(answer))) => {
+                return Ok(Some((answer, Body.new(conn.copy(), stream, message, wait))))
+            }
+            Ok(Some(_)) => {
+                refuse(stream.value(), three.load)
+                return Err(messages.Malformed(one.TooLarge))
+            }
+            Ok(None) => stream.value().read_by(piece, Some(until)) is {
+                Ok(some) => {
+                    if some.len() > 0 {
+                        message.held.push!(&some)
+                        continue
+                    }
+                    message.end!() is { Err(why) => why, Ok(_) => return Err(messages.Cut) }
+                }
+                Err(quic.Reset(code)) and code == three.rejected => return Ok(None)
+                Err(quic.Io(why)) => return Err(messages.Io(why))
+                Err(_) => return Err(messages.Cut)
+            }
+            Err(why) => why
+        }
+        { fault } is {
+            three.Connection(code) => conn.value().close(code, "")
+            three.Stream(code) => refuse(stream.value(), code)
+        }
+        return Err(messages.Malformed(one.Syntax))
+    }
+}
+// Why there is no connection, for a client.
+pub refusal := (why: &quic.Error) -> messages.Error {
+    why is {
+        quic.Protocol(code, True) and code >= 0x100 and code < 0x200 =>
+            messages.Tls(tls.Protocol(tls.Alert.from(code - 0x100)))
+        quic.Protocol(code, False) and code >= 0x100 and code < 0x200 =>
+            messages.Tls(tls.Error.Alert(tls.Alert.from(code - 0x100)))
+        _ => messages.Io(told(why))
+    }
+}

@@ -104,6 +104,7 @@ Only what is used goes into a program. A few names are there without `use`, such
 | [std.http, routes](network/web.md) | routes, forms, cookies and WebSocket |
 | [std.http, sites](network/site.md) | files, caching, events, rates, and a client with cookies and retries |
 | [std.crypto.tls](network/tls.md), [x509](network/x509.md) | encrypted streams, and certificates |
+| [std.http over QUIC](network/http3.md) | HTTP/3, for the same client and server |
 | [std.quic](network/quic.md) | many streams in one connection over UDP. Not settled yet |
 
 ## Cryptography

@@ -1,0 +1,197 @@
+pub(std.http)
+
+use std.http.headers
+use std.http.one
+use std.http.three
+use std.http.three.about
+use std.http.three.streams
+use std.lists
+use std.numbers
+use std.numbers.integers
+use std.os
+use std.quic
+use std.tasks.places
+
+// One connection of HTTP/3 as a server sees it. Nobody waits for it: it goes on with what is there.
+
+// A request whose head did not come yet.
+Head := (stream: quic.Stream, message: three.Message, since: int)
+// A request to answer. `is_large`: its head is over the limit, and nobody read it.
+pub Job := (stream: quic.Stream, message: three.Message, asked: one.Request, is_large: bool)
+// How large a head can be, how long all of it can take, how long nothing has to be asked, and how
+// many requests are worked on at once.
+pub Limits := (size: int, head: int, idle: int, parallel: int)
+// What to do for a connection: a request, nothing for now, or never again.
+pub Next := Works(Job) | Rests | Gone
+
+// The connection and what is there of its streams.
+pub Link := (
+    conn: Rc(quic.Connection)
+    about: about.About
+    heads: List(Head)
+    jobs: List(Job)
+    // How many requests somebody works on.
+    busy: int
+    // When the last one was over or came.
+    quiet: int
+    // Whether the other side heard that nothing more is wanted.
+    is_leaving: bool
+    is_gone: bool
+    // How much of heads the server knows of.
+    told: int
+) {
+    // Says first what this side takes. None: the other side allows no stream for that.
+    pub new := (conn: quic.Connection, limits: &Limits) -> Option(Link) {
+        about := about.About.new(&conn, False, limits.size)?
+        now := os.clock(True)
+        Some(
+            Link(Rc(conn), about, [], [], 0, now, False, False, 0)
+        )
+    }
+    // Goes on with what came, and says what to do. `is_closing`: nobody comes in any more.
+    pub next! := (&mut self, limits: &Limits, is_closing: bool) -> Next {
+        now := os.clock(True)
+        self.is_gone => Gone
+        if self.goes!(limits, is_closing, now) is Err(code) {
+            if code is Some(it) { self.conn.value().close(it, "") }
+            self.is_gone = True
+            // Those that somebody works on end by themselves.
+            self.about.clear!()
+            self.heads = []
+            self.jobs = []
+            return Gone
+        }
+        is_free := self.busy < limits.parallel
+        if is_free and self.jobs.len() > 0 {
+            self.busy += 1
+            job := self.jobs.remove!(0)
+            // Others can take the next one.
+            is_more := self.jobs.len() > 0 and self.busy < limits.parallel
+            self.watch({ is_more => now, self.until(limits, is_closing) })
+            return Works(job)
+        }
+        self.watch(self.until(limits, is_closing))
+        Rests
+    }
+    // One of them is done.
+    pub done! := (&mut self) {
+        self.busy -= 1
+        self.quiet = os.clock(True)
+    }
+    // How many bytes of heads came since the last time.
+    pub growth! := (&mut self) -> int {
+        mut count := 0
+        for one in &self.heads { count += one.message.held.len() }
+        count - replace(&mut self.told, count)
+    }
+    // Whether nothing is asked for.
+    pub is_idle := (&self) -> bool {
+        self.busy == 0 and self.jobs.len() == 0 and self.heads.len() == 0
+    }
+    // When it has to be looked at although nothing comes.
+    until := (&self, limits: &Limits, is_closing: bool) -> int {
+        self.is_idle() => {
+            is_short := is_closing or self.is_leaving
+            most := { is_short => numbers.min(limits.idle, places.grace), limits.idle }
+            integers.saturating_add(self.quiet, most)
+        }
+        mut out := int.max()
+        for one in &self.heads {
+            out = numbers.min(out, integers.saturating_add(one.since, limits.head))
+        }
+        out
+    }
+    // Waits for what comes on its streams, or that moment.
+    pub watch := (&self, until: int) {
+        mut ids: List(int) = []
+        self.about.add(&mut ids)
+        for one in &self.heads { ids.push!(one.stream.number()) }
+        self.conn.value().watch(ids, until)
+    }
+    // An error ends the connection, with a code unless it is over already.
+    goes! := (
+        &mut self
+        limits: &Limits
+        is_closing: bool
+        now: int
+    ) -> Result((), Option(int)) {
+        while self.conn.value().fresh().map_err((_) { None })? is Some(stream) {
+            if stream.is_both() {
+                self.quiet = now
+                self.heads.push!(Head(stream, three.Message.new(False, limits.size), now))
+            } else {
+                self.about.push!(stream)
+            }
+        }
+        self.about.hear!()?
+        mut heads := replace(&mut self.heads, [])
+        heads.reverse!()
+        while heads.pop!() is Some(head) { self.read!(head, limits, now)? }
+        if self.is_idle() and now >= self.until(limits, is_closing) {
+            if self.is_leaving { return Err(Some(three.no_error)) }
+            // What is on its way is still answered, and after that it ends, 5.2.
+            self.is_leaving = True
+            self.quiet = now
+            self.about.leave()
+        }
+        Ok(())
+    }
+    // What came of the head of a request.
+    read! := (&mut self, from: Head, limits: &Limits, now: int) -> Result((), Option(int)) {
+        mut head := from
+        while {
+            fault := head.message.next!(streams.piece) is {
+                Ok(Some(three.Asked(asked))) => {
+                    (stream, message) := {
+                        head
+                    } is {
+                        Head(stream, message, _) => (stream, message)
+                    }
+                    self.jobs.push!(Job(stream, message, asked, False))
+                    return Ok(())
+                }
+                Ok(Some(_)) => {
+                    (stream, message) := {
+                        head
+                    } is {
+                        Head(stream, message, _) => (stream, message)
+                    }
+                    asked := one.Request("GET", "/", True, headers.Headers.new())
+                    self.jobs.push!(Job(stream, message, asked, True))
+                    return Ok(())
+                }
+                Ok(None) => head.stream.there(streams.piece) is {
+                    Ok(None) => {
+                        if now < integers.saturating_add(head.since, limits.head) {
+                            self.heads.push!(head)
+                            return Ok(())
+                        }
+                        three.Stream(three.incomplete)
+                    }
+                    Ok(Some(some)) => {
+                        if some.len() > 0 {
+                            head.message.held.push!(&some)
+                            continue
+                        }
+                        head.message.end!() is { Err(why) => why, Ok(_) => return Ok(()) }
+                    }
+                    // It was given up before anybody looked at it.
+                    Err(quic.Reset(_)) => return Ok(())
+                    Err(_) => return Err(None)
+                }
+                Err(why) => why
+            }
+            { fault } is {
+                three.Connection(code) => {
+                    // Before the stream is dropped, which would only give up that one.
+                    self.conn.value().close(code, "")
+                    return Err(None)
+                }
+                three.Stream(code) => {
+                    streams.refuse(&head.stream, code)
+                    return Ok(())
+                }
+            }
+        }
+    }
+}

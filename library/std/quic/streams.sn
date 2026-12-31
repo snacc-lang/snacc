@@ -7,6 +7,7 @@ use std.quic.codes
 use std.quic.frames
 use std.quic.parameters
 use std.quic.pieces
+use std.quic.room
 use std.quic.sending
 
 // The streams of a connection and how much each side may send, RFC 9000, 2 to 4.
@@ -22,6 +23,8 @@ Receiving := (
     // Whether the program wants nothing more of it.
     is_stopped: bool
     is_over: bool
+    // Whether the program asked for bytes when none were there.
+    is_wanted: bool
 )
 // `broken`: the code with which this side gave up, `is_asked`: since the other one wants no more.
 // `is_known`: the other side knows.
@@ -71,6 +74,11 @@ pub Streams := (
     got: int
     taken: int
     granted: int
+    // How much may come beyond what the program took, how much that can become, and what is lent
+    // of it.
+    window: int
+    full: int
+    loan: Option(room.Loan)
     // What to tell the other side.
     frames: List(frames.Frame)
 ) {
@@ -93,8 +101,17 @@ pub Streams := (
             0
             0
             own.data
+            own.data
+            own.data
+            None
             []
         )
+    }
+    // Lets the other side send up to `full` bytes ahead when the program needs it and `from` has
+    // that.
+    pub widens! := (&mut self, full: int, from: room.Room) {
+        self.full = numbers.max(full, self.window)
+        self.loan = Some(from.loan())
     }
     // From here on the other side is known, and how much it takes.
     pub meet! := (&mut self, other: &parameters.Parameters) {
@@ -130,7 +147,7 @@ pub Streams := (
         most := { not both => other.single, is_ours => other.remote, other.local }
         from := {
             both or not is_ours =>
-                Some(Receiving(pieces.Pieces.new(), room, room, None, False, False))
+                Some(Receiving(pieces.Pieces.new(), room, room, None, False, False, False))
             None
         }
         to := {
@@ -168,6 +185,7 @@ pub Streams := (
                     it.pieces.push!(begin, &bytes)?
                 }
                 self.pass!(id)
+                self.ease!()
                 Ok(())
             }
             frames.Reset(id, code, size) => {
@@ -249,10 +267,35 @@ pub Streams := (
     }
     // Lets the other side send more once half of what it may was taken.
     grant! := (&mut self) {
-        if self.granted - self.taken <= self.own.data / 2 {
-            self.granted = self.taken + self.own.data
+        if self.granted - self.taken <= self.window / 2 {
+            // As much as a program needs that is far away and reads as fast as it comes.
+            _ = self.widen!(numbers.min(4 * self.own.remote, self.full) - self.window)
+            self.granted = self.taken + self.window
             self.frames.push!(frames.MaxData(self.granted))
         }
+    }
+    widen! := (&mut self, count: int) -> bool {
+        count <= 0 => False
+        is_lent := { &mut self.loan is Some(loan) => loan.more!(count), False }
+        if is_lent { self.window += count }
+        is_lent
+    }
+    // Lets more come when the program waits for a stream while others that it does not read have
+    // all that may come. Else neither side would ever go on.
+    ease! := (&mut self) {
+        if self.got < self.granted or not self.all.any((stream) {
+            &stream.from is Some(it) and it.is_wanted and it.pieces.ready() == 0
+        }) { return }
+        if self.widen!(numbers.min(self.own.remote, self.full - self.window)) {
+            self.granted = self.taken + self.window
+            self.frames.push!(frames.MaxData(self.granted))
+        }
+    }
+    // Whether the other side gave it up, or wants none of it.
+    pub is_left := (&self, id: int) -> bool {
+        Some(at) := self.find(id) else => return True
+        (&self.all[at].from is Some(it) and it.broken is Some(_))
+            or (&self.all[at].to is Some(other) and other.broken is Some(_))
     }
     // Whether reading would give something now, be it the end.
     pub is_ready := (&self, id: int) -> bool {
@@ -277,9 +320,14 @@ pub Streams := (
                 end = Some(Reset(code))
             } else {
                 out = it.pieces.take!(most)
+                it.is_wanted = False
                 self.taken += out.len()
                 if out.len() == 0 {
-                    if not it.pieces.is_done() { return Ok(Some([])) }
+                    if not it.pieces.is_done() {
+                        it.is_wanted = True
+                        self.ease!()
+                        return Ok(Some([]))
+                    }
                     it.is_over = True
                 } else if it.pieces.size is None and it.most - it.pieces.taken <= it.room / 2 {
                     it.most = it.pieces.taken + it.room

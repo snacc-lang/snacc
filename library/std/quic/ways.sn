@@ -1,0 +1,121 @@
+pub(std)
+
+use std.crypto.tls.carried
+use std.io
+use std.os
+use std.quic
+use std.quic.codes
+use std.quic.connection
+use std.quic.ends
+use std.quic.lines
+use std.random
+
+// How a program gets at one connection of a socket, and its handshake.
+
+// One connection of a socket.
+pub Way := (over: Rc(ends.Socket), one: lines.Found) {
+    // `wakes`: another task may wait for this.
+    pub with(R) := (
+        &self
+        by: (&mut connection.Connection, int) -> R
+        wakes: bool = False
+    ) -> Result(R, quic.Error) {
+        self.with_item((), (all, _, now) { by(all, now) }, wakes)
+    }
+    // The same, with something that moves in.
+    pub with_item(I, R) := (
+        &self
+        item: I
+        by: (&mut connection.Connection, I, int) -> R
+        wakes: bool = False
+    ) -> Result(R, quic.Error) {
+        got := self.over.value().change(
+            &self.one
+            item
+            (line, it, now) {
+                if &mut line.all is Some(all) {
+                    if not (all.state is connection.Open) { return Err(ended(all)) }
+                    return Ok(by(all, it, now))
+                }
+                Err(quic.Over)
+            }
+            wakes
+        )
+        got.map_err(quic.Io)?
+    }
+    // Waits until it fits, or the connection is over.
+    pub wait := (
+        &self
+        fits: (&connection.Connection) -> bool
+        end: Option(int) = None
+    ) -> Result((), quic.Error) {
+        self.over.value()
+            .wait(
+                &self.one
+                (line) {
+                    Some(all) := &line.all else => return True
+                    not (all.state is connection.Open) or fits(all)
+                }
+                end
+            )
+            .map_err(quic.Io)
+    }
+    // The program has done with it.
+    pub leave := (&self) {
+        _ = self.over.value().change(&self.one, (), (line, _, _) { line.is_left = True })
+    }
+}
+// Why a connection is over.
+ended := (all: &connection.Connection) -> quic.Error {
+    &all.end is {
+        Some(connection.Silent) => quic.Io(io.Error("quic", io.TimedOut))
+        Some(connection.Forgotten) => quic.Io(io.Error("quic", io.Closed))
+        Some(connection.Said(end, ours)) => {
+            end.by is {
+                Some(_) => quic.Protocol(end.code, ours)
+                None => quic.Closed(end.code, str.from(&end.reason))
+            }
+        }
+        None => quic.Over
+    }
+}
+// The handshake, until both sides can speak or `timeout` is over.
+pub met := (
+    way: &Way
+    talk: &mut carried.Talk
+    source: &random.Source
+    timeout: int
+) -> Result((), quic.Error) {
+    end := os.clock(True) + timeout
+    while not step(way, talk, source)? {
+        if way.wait((all) { all.is_heard() }, Some(end)) is Err(why) {
+            _ = way.with((all, now) { all.fail!(codes.Refused, now) })
+            return Err(why)
+        }
+    }
+    Ok(())
+}
+// Goes on with the handshake for as long as something is there. Whether both sides can speak.
+pub step := (
+    way: &Way
+    talk: &mut carried.Talk
+    source: &random.Source
+) -> Result(bool, quic.Error) {
+    while {
+        // Signatures and all other work of TLS, while others go on with this socket.
+        mut steps: List(carried.Step) = []
+        while talk.next!() is Some(step) { steps.push!(step) }
+        said := talk.transport()
+        (next, is_ready) := way.with_item(steps, (all, some, now) {
+            heard := all.feed!(some, &said, now)
+            (heard, all.is_ready)
+        })?
+        if next is Some((level, bytes)) {
+            if talk.take!(level, &bytes, source) is Err(alert) {
+                way.with((all, now) { all.fail!(codes.Crypto(alert), now) })?
+            }
+            continue
+        }
+        return Ok(is_ready)
+    }
+}

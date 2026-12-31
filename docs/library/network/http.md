@@ -24,7 +24,7 @@ serve := (sys: &System) -> Result(()) {
 }
 ```
 
-See also [routes, forms, cookies and WebSocket](web.md) and [files, events, rates and a client that stays](site.md).
+See also [HTTP/3](http3.md), [routes, forms, cookies and WebSocket](web.md) and [files, events, rates and a client that stays](site.md).
 
 ## The client
 
@@ -73,7 +73,7 @@ The limits are always on.
 
 | Option | Limits | Default |
 |---|---|---|
-| `connections` | open connections | half of what the system allows, at most 10,000 |
+| `connections` | open connections | 10,000, or half of the files the system allows if that is less |
 | `workers` | connections worked on at once | 64 |
 | `size`, `headers` | the size of a head | 65,536 bytes, 100 headers |
 | `streams` | open requests on one HTTP/2 connection | 100 |
@@ -89,7 +89,7 @@ The limits are always on.
 - An incomplete head holds up to `size` bytes.
 - The client is told about `streams`, and more are refused. Each can hold `size` bytes of headers, so all together take at most `workers` x `streams` x `size`, 400 MB by default.
 - The first request has at least `head` to arrive, even with a shorter `idle`. A ping does not count as a request.
-- A client whose message goes over `unfinished` is closed with 1013.
+- When all messages together go over `unfinished`, a client that has more than its part of it, `unfinished` / `connections`, is closed with 1013.
 
 `talk = Some((socket, said) { .. })` hears of the [WebSockets](web.md#websocket) of `request.upgrade`.
 

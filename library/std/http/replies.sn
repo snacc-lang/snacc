@@ -1,0 +1,115 @@
+pub(std.http)
+
+use std.http.dates
+use std.http.feed
+use std.http.fields
+use std.http.hall
+use std.http.messages
+use std.http.one
+use std.http.requests
+use std.http.server
+use std.http.session
+use std.http.targets
+use std.io
+use std.net
+use std.strings
+use std.tasks
+use std.time
+
+// Requests that share their connection with others, and their answers: HTTP/2 and HTTP/3.
+
+// The stream that one of them came on.
+pub Road := interface {
+    // Sends fields. `has_more`: a body follows at once.
+    say: (&self, &List((str, str)), bool, bool) -> Result((), io.Error)
+    // Sends all of a body and counts its bytes. False: the other side wants no more.
+    pour: (&self, &messages.Body, &mut int) -> Result(bool, io.Error)
+}
+// A stream of HTTP/2, on which each piece can take `wait` nanoseconds.
+pub Two := (link: &session.Session, id: int, wait: int) {
+    // Sends fields.
+    pub say := (
+        &self
+        all: &List((str, str))
+        is_last: bool
+        has_more: bool
+    ) -> Result((), io.Error) {
+        self.link.say(self.id, all, is_last, has_more = has_more)
+    }
+    // Sends a body.
+    pub pour := (&self, body: &messages.Body, sent: &mut int) -> Result(bool, io.Error) {
+        self.link.pour(self.wait, self.id, body, &mut sent)
+    }
+}
+
+server.Server(C: time.Clock) {
+    // Answers one that no handler sees.
+    pub(std.http) refuse_on(R: Road) := (
+        &self
+        road: R
+        asked: &one.Request
+        peer: &Option(net.Addr)
+        status: int
+    ) {
+        began := self.clock.steady()
+        mut sent := 0
+        done := reply(self.clock, &road, requests.short(status), False, &mut sent)
+        self.tell(peer, asked, status, sent, began, done == Ok(True))
+    }
+    // Answers one request. `from` gives its body.
+    pub(std.http) work(R: Road) := (
+        &self
+        road: R
+        asked: &one.Request
+        from: requests.From
+        peer: &Option(net.Addr)
+        busy: &tasks.Shared(hall.Hall)
+        by: (&requests.ServerRequest) -> messages.Response
+    ) {
+        began := self.clock.steady()
+        say := (response: messages.Response) -> bool {
+            status := response.status
+            mut sent := 0
+            done := reply(self.clock, &road, response, asked.method == "HEAD", &mut sent)
+            self.tell(peer, asked, status, sent, began, done == Ok(True))
+            done == Ok(True)
+        }
+        url := targets.address("https", asked)
+        asked.headers.len() > self.headers => { _ = say(requests.short(431)), return }
+        asked.method == "CONNECT" => { _ = say(requests.short(501)), return }
+        waiting := asked.headers.get("expect")
+        waiting is Some(what) and what.lower() != "100-continue" => {
+            _ = say(requests.short(417))
+            return
+        }
+        url is None => { _ = say(requests.short(400)), return }
+        if waiting is Some(_) { _ = road.say(&[(":status", "100")], False, False) }
+        request := requests.ServerRequest.new(asked, url.expect("an address"), from)
+        response := requests.answered(by(&request))
+        if feed.is_feed(&response) {
+            _ = self.feeds(busy, &response, say)
+        } else {
+            _ = say(response)
+        }
+    }
+}
+reply(R: Road) := (
+    clock: &time.Clock
+    road: &R
+    response: messages.Response
+    is_head: bool
+    sent: &mut int
+) -> Result(bool, io.Error) {
+    mut all := response.headers.copy()
+    all.remove!("content-length")
+    if not all.has("date") { _ = all.push!("date", &dates.print(clock.now())) }
+    is_bare := response.status is 204 | 304
+    if not is_bare and response.body.len() is Some(len) {
+        _ = all.push!("content-length", len.str())
+    }
+    is_whole := is_bare or is_head or response.body.len() == Some(0)
+    is_there := &response.body is messages.Bytes(_)
+    road.say(&fields.answered(response.status, &all), is_whole, is_there and not is_whole)?
+    is_whole => Ok(True)
+    road.pour(&response.body, &mut sent)
+}

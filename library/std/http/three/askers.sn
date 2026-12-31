@@ -1,0 +1,77 @@
+pub(std.http)
+
+use std.http.messages
+use std.http.one
+use std.http.proxy
+use std.http.three
+use std.http.three.about
+use std.http.three.streams
+use std.io
+use std.numbers.integers
+use std.os
+use std.quic
+use std.tasks
+use std.tasks.monitor
+use std.time
+
+// One connection of HTTP/3 as a client sees it, for several tasks at once.
+
+// What they share. `used`: when somebody last asked.
+State := (about: about.About, used: int)
+// Asks over one connection.
+pub Asker := (conn: Rc(quic.Connection), state: tasks.Shared(State)) {
+    // Says first what this side takes. None: the server allows no stream for that.
+    pub new := (conn: quic.Connection) -> Option(Asker) {
+        about := about.About.new(&conn, True, most)?
+        Some(Asker(Rc(conn), monitor.new(State(about, os.clock(True)))))
+    }
+    // Whether it takes another request.
+    pub is_ready := (&self) -> bool {
+        conn := self.conn.value()
+        now := os.clock(True)
+        is_quiet := self.state.change((it) { now - replace(&mut it.used, now) > quiet })
+        // While somebody asks all the time, whoever waits for an answer sees the end too.
+        is_quiet and not conn.is_open() => False
+        code := self.state.change((it) -> Result((), Option(int)) {
+            while conn.fresh().map_err((_) { None })? is Some(stream) {
+                // A server begins none both ways, 6.1.
+                if stream.is_both() { return Err(Some(three.creation)) }
+                it.about.push!(stream)
+            }
+            it.about.hear!()?
+            { it.about.peer.away is Some(_) => Err(None), Ok(()) }
+        })
+        if code is Err(Some(why)) { conn.close(why, "") }
+        code is Ok(_)
+    }
+    // Asks. None: the server did not look at it, and it can be sent again.
+    pub ask := (
+        &self
+        all: &List((str, str))
+        body: &messages.Body
+        is_head: bool
+        waits: &proxy.Timeouts
+    ) -> Result(Option((one.Response, streams.Body)), messages.Error) {
+        until := (wait: int) -> int { integers.saturating_add(os.clock(True), wait) }
+        found := self.conn.value().open_by(True, Some(until(waits.head)))
+        found is Err(quic.Io(why)) and why.kind == io.TimedOut => Err(messages.Io(why))
+        // It ended before anything went out.
+        Ok(raw_stream) := found else => return Ok(None)
+        stream := Rc(raw_stream)
+        road := streams.Road.new(stream.copy(), waits.body)
+        is_bare := body.len() == Some(0)
+        road.say(all, is_bare, not is_bare and body is messages.Bytes(_)).map_err(messages.Io)?
+        if not is_bare {
+            mut sent := 0
+            // A server can answer before it has read all, and wants no more then.
+            _ = road.pour(body, &mut sent).map_err(messages.Io)?
+        }
+        out := streams.heard(&self.conn, stream, is_head, most, until(waits.head), waits.body)?
+        out is None and body is messages.Stream(_, _) => Err(messages.Cut)
+        Ok(out)
+    }
+}
+// How much the fields of an answer can count.
+most := 65_536
+// After so long without a request somebody has to look whether the server is still there.
+quiet := 100 * time.millisecond

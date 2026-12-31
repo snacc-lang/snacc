@@ -1,0 +1,480 @@
+=== a client and a server of HTTP/3, and one that learns of it over TCP
+use std.crypto.tls
+use std.crypto.x509
+use std.http
+use std.io
+use std.net
+use std.quic
+use std.strings
+use std.testing
+use std.time
+
+// Made for this test, for 127.0.0.1.
+chain :=
+    "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+key :=
+    "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
+// So many clients.
+Quick := (of: quic.Arrivals, left: int) {
+    next! := (&mut self) -> Option(Result(quic.Arrival, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        self.of.next!()
+    }
+}
+Door := (of: &net.Listener, left: int) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.of.accept())
+    }
+}
+answer := (request: &http.ServerRequest, port: int, version: str) -> http.Response {
+    mut out := request.url.path() is {
+        "/echo" => {
+            mut all: List(u8) = []
+            while request.read(70_000) is Ok(some) and some.len() > 0 { all.extend!(&some) }
+            http.Response(200, body = http.Bytes(all))
+        }
+        "/large" => http.Response(200, body = http.Body.from(testing.input("ab".repeat(400_000))))
+        "/size" => http.Response.plain("{request.body(10) is Err(_)}")
+        "/none" => http.Response(204)
+        path =>
+            http.Response.plain("{request.method} {path}", status = { path == "/gone" => 410, 200 })
+    }
+    _ = out.headers.push!("version", &version)
+    _ = out.headers.push!("alt-svc", "h3=\":{port}\"; ma=60")
+    out
+}
+talk := (sys: &System, tcp: int, udp: int) -> Result(str) {
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    socket := quic.Socket.new(sys.net.udp()?)?
+    plain := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock, timeout = 5 * time.second)
+    client := plain.quic(&socket, always = True)
+    base := "https://127.0.0.1:{udp}"
+    mut out: List(str) = []
+    for path in ["/a?b=c", "/gone", "/none"] {
+        it := client.get("{base}{path}")?
+        out.push!("{it.status} {str.from(&it.body(99)?)} {it.headers.get("version").or("")}")
+    }
+    head := client.send(&http.Request(http.Head, "{base}/a"))?
+    out.push!("{head.headers.get("content-length")} {head.body(9)?.len()}")
+    large := client.get("{base}/large")?
+    out.push!("{large.headers.get("content-length")} {large.body(900_000)?.len()}")
+    out.push!("{client.get("{base}/large")?.body(1000) is Err(_)}")
+    mut sent: List(u8) = []
+    for i in 0..600_000 { sent.push!(u8.truncate(i + i / 256)) }
+    for body in [http.Bytes(sent.copy()), http.Body.from(testing.input("c".repeat(100_000)))] {
+        size := body.len()
+        back := client.send(&http.Request(http.Post, "{base}/echo", body = body))?.body(900_000)?
+        out.push!("{size} {back.len()} {back == sent}")
+    }
+    mut much := http.Headers.new()
+    _ = much.push!("a", &"b".repeat(70_000))
+    huge := client.send(&http.Request(http.Get, "{base}/a", much))?
+    out.push!("{huge.status} {client.get("{base}/a")?.status}")
+    many := client.send(&http.Request(http.Post, "{base}/size", body = http.Bytes(sent)))?
+    out.push!(str.from(&many.body(99)?))
+    // Many at once share the connection, and only one of them makes it.
+    crowd := plain.quic(&socket, always = True)
+    mut right := 0
+    for one in sys.tasks.over(&List.repeat(0, 60), 12, (_n) -> Result(bool) {
+        got := crowd.get("{base}/x")?
+        Ok(got.body(99)? == "GET /x".bytes())
+    }) { if one? { right += 1 } }
+    out.push!(right.str())
+    // The first answer over TCP says where HTTP/3 is, and the next request goes there.
+    other := plain.quic(&socket)
+    mut seen: List(str) = []
+    for _ in 0..3 {
+        it := other.get("https://127.0.0.1:{tcp}/v")?
+        _ = it.body(99)?
+        seen.push!(it.headers.get("version").or(""))
+    }
+    out.push!(seen.join(" "))
+    Ok(out.join("\n"))
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    door.set_timeout(Some(20 * time.second))?
+    identity := tls.Identity.load(&chain, &key).expect("a certificate and its key")
+    wire := sys.net.udp()?
+    (tcp, udp) := (door.port()?, wire.port()?)
+    socket := quic.Socket.new(wire)?
+    server := http.Server(&sys.tasks, &sys.clock, idle = 300 * time.millisecond)
+    for said in sys.tasks.over(&[0, 1, 2], 3, (side) -> Result(str) {
+        side is {
+            0 => {
+                secure := tls.Server(&identity, &sys.random, &sys.clock)
+                server.run_tls(Door(&door, 1), &secure, (request) { answer(request, udp, "1") })?
+                Ok("")
+            }
+            1 => {
+                secure := quic.Server(&identity, &sys.random, &sys.clock, ["h3"])
+                server.run_quic(Quick(socket.arrivals(), 3), &socket, &secure, (request) {
+                    answer(request, udp, "3")
+                })?
+                Ok("")
+            }
+            _ => talk(&sys, tcp, udp)
+        }
+    }) {
+        text := said?
+        if text != "" { sys.stdout.print(text) }
+    }
+    Ok(())
+}
+threads
+prints
+200 GET /a 3
+410 GET /gone 3
+204  3
+Some("7") 0
+None 800000
+True
+Some(600000) 600000 True
+None 100000 False
+431 200
+True
+60
+1 3 3
+
+=== clients that break the rules of HTTP/3 hear which one, and one worker is enough for many
+use std.crypto.tls
+use std.crypto.x509
+use std.http
+use std.io
+use std.lists
+use std.net
+use std.quic
+use std.strings
+use std.time
+
+// Made for this test, for 127.0.0.1.
+chain :=
+    "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+key :=
+    "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
+// So many clients.
+Quick := (of: quic.Arrivals, left: int) {
+    next! := (&mut self) -> Option(Result(quic.Arrival, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        self.of.next!()
+    }
+}
+// The code with which the server ends the connection, or this stream.
+code := (stream: &quic.Stream) -> str {
+    while {
+        stream.read(9999) is {
+            Err(quic.Closed(code, _)) => return "all {code - 256}"
+            Err(quic.Reset(code)) => return "one {code - 256}"
+            Err(why) => return why.str()
+            Ok(some) => if some.len() == 0 { return "the end" }
+        }
+    }
+}
+raw := (all: &List(int)) -> List(u8) { all.map((it) { u8.truncate(it) }) }
+talk := (sys: &System, port: int) -> Result(str, quic.Error) {
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    socket := quic.Socket.new(sys.net.udp().map_err(quic.Io)?).map_err(quic.Io)?
+    client := quic.Client(&roots, &sys.random, &sys.clock, ["h3"])
+    to := net.Addr("127.0.0.1", port)
+    mut out: List(str) = []
+    // What stands on the stream about the connection, on one of a request, and whether each ends.
+    for (about, is_over, asks) in [
+        ([0, 7, 1, 0], False, [])
+        ([0, 4, 0], True, [])
+        ([0, 4, 0, 4, 0], False, [])
+        ([1, 0], False, [])
+        ([0, 4, 0], False, [0, 1, 97])
+        ([0, 4, 0], False, [1, 3, 0, 0, 0x80])
+        ([0, 4, 0], False, [1, 9, 0])
+        ([0x40, 0x99, 1, 2, 3], False, [1, 2, 0, 0])
+    ] {
+        link := client.connect(&socket, to.copy(), "127.0.0.1")?
+        one := link.open(both = False)?
+        one.write(&raw(&about))?
+        if is_over { one.finish()? }
+        stream := link.open()?
+        stream.write(&raw(&asks))?
+        out.push!(code(&stream))
+    }
+    // All of them are open, and one worker is enough.
+    mut all: List(quic.Connection) = []
+    for _ in 0..12 { all.push!(client.connect(&socket, to.copy(), "127.0.0.1")?) }
+    mut right := 0
+    for link in all {
+        stream := link.open()?
+        // GET / of an authority `a`, with numbers of the static table.
+        stream.write(&[1, 8, 0, 0, 0xD1, 0xD7, 0x50, 1, 97, 0xC1])?
+        stream.finish()?
+        mut got: List(u8) = []
+        while stream.read(999) is Ok(some) and some.len() > 0 { got.extend!(&some) }
+        if str.from(&got).ends_with("fine") { right += 1 }
+    }
+    out.push!(right.str())
+    Ok(out.join("\n"))
+}
+main := (sys: System) -> Result(()) {
+    identity := tls.Identity.load(&chain, &key).expect("a certificate and its key")
+    wire := sys.net.udp()?
+    port := wire.port()?
+    socket := quic.Socket.new(wire)?
+    server := http.Server(
+        &sys.tasks
+        &sys.clock
+        workers = 1
+        parallel = 1
+        head = 300 * time.millisecond
+    )
+    for said in sys.tasks.over(&[True, False], 2, (side) -> Result(str) {
+        not side => talk(&sys, port).map_err((why) { io.Error(why.str(), io.Closed) })
+        secure := quic.Server(&identity, &sys.random, &sys.clock, ["h3"])
+        server.run_quic(Quick(socket.arrivals(), 20), &socket, &secure, (_request) {
+            http.Response.plain("fine")
+        })?
+        Ok("")
+    }) {
+        text := said?
+        if text != "" { sys.stdout.print(text) }
+    }
+    Ok(())
+}
+threads
+prints
+all 10
+all 4
+all 5
+all 3
+all 5
+all 256
+one 13
+one 14
+12
+
+=== a server of HTTP/3 has room for so many, and can be stopped
+use std.crypto.tls
+use std.crypto.x509
+use std.http
+use std.io
+use std.net
+use std.quic
+
+// Made for this test, for 127.0.0.1.
+chain :=
+    "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+key :=
+    "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
+talk := (sys: &System, port: int) -> Result(str, quic.Error) {
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    socket := quic.Socket.new(sys.net.udp().map_err(quic.Io)?).map_err(quic.Io)?
+    client := quic.Client(&roots, &sys.random, &sys.clock, ["h3"])
+    to := net.Addr("127.0.0.1", port)
+    one := client.connect(&socket, to.copy(), "127.0.0.1")?
+    two := client.connect(&socket, to.copy(), "127.0.0.1")?
+    three := client.connect(&socket, to, "127.0.0.1")
+    is_out := { three is { Ok(it) => it.accept() is Err(_), Err(_) => True } }
+    Ok("{is_out} {one.open() is Ok(_)} {two.open() is Ok(_)}")
+}
+main := (sys: System) -> Result(()) {
+    identity := tls.Identity.load(&chain, &key).expect("a certificate and its key")
+    wire := sys.net.udp()?
+    port := wire.port()?
+    socket := quic.Socket.new(wire)?
+    server := http.Server(&sys.tasks, &sys.clock, connections = 2)
+    all := [True, False]
+    mut sides := sys.tasks.over(&all, 2, (side) -> Result(str) {
+        not side => talk(&sys, port).map_err((why) { io.Error(why.str(), io.Closed) })
+        secure := quic.Server(&identity, &sys.random, &sys.clock, ["h3"])
+        server.run_quic(socket.arrivals(), &socket, &secure, (_request) {
+            http.Response.plain("fine")
+        })?
+        Ok("")
+    })
+    // The client is done first, and then the server is stopped.
+    sys.stdout.print(sides.next!().expect("a result")?)
+    Ok(())
+}
+threads
+prints
+True True True
+
+=== events that never end do not hold up the end of a server over HTTP/3
+use std.crypto.tls
+use std.crypto.x509
+use std.http
+use std.io
+use std.quic
+use std.strings
+use std.tasks
+use std.time
+
+// Made for this test, for 127.0.0.1.
+chain :=
+    "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+key :=
+    "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
+// Lets one in, and ends when it is told so.
+Door := (of: quic.Arrivals, on: &tasks.Queue(int), is_open: bool) {
+    next! := (&mut self) -> Option(Result(quic.Arrival, io.Error)) {
+        replace(&mut self.is_open, False) => self.of.next!()
+        _ = self.on.pop()
+        None
+    }
+}
+// A beat after each `wait`, and without one nothing ever.
+Ticks := (on: tasks.Queue(int), wait: Option(int)) {
+    pub next := (&self) -> Option(http.Event) {
+        self.on.pop(timeout = self.wait.copy()) is {
+            Err(why) and why.kind == io.TimedOut => Some(http.Event("beat"))
+            _ => None
+        }
+    }
+}
+ask := (sys: &System, port: int, on: &tasks.Queue(int)) -> Result(()) {
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    socket := quic.Socket.new(sys.net.udp()?)?
+    plain := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
+    client := plain.quic(&socket, always = True)
+    beats := client.get("https://127.0.0.1:{port}/beats")?
+    silent := client.get("https://127.0.0.1:{port}/silent")?
+    third := client.get("https://127.0.0.1:{port}/beats")?
+    sys.stdout.print("{beats.status} {silent.status} {third.status}")
+    sys.stdout.print(str.from(&beats.read(1000)?).trim())
+    on.push(1)?
+    mut is_whole := False
+    while beats.read(1000) is Ok(some) {
+        is_whole = some.len() == 0
+        if is_whole { break }
+    }
+    sys.stdout.print("ended at the next event: {is_whole}")
+    while silent.read(1000) is Ok(some) and some.len() > 0 { }
+    Ok(())
+}
+main := (sys: System) -> Result(()) {
+    identity := tls.Identity.load(&chain, &key).expect("a certificate and its key")
+    wire := sys.net.udp()?
+    port := wire.port()?
+    socket := quic.Socket.new(wire)?
+    server := http.Server(
+        &sys.tasks
+        &sys.clock
+        connections = 3
+        workers = 3
+        grace = 300 * time.millisecond
+    )
+    on: tasks.Queue(int) = sys.tasks.queue(1)
+    for done in sys.tasks.over(&[True, False], 2, (side) -> Result(()) {
+        not side => ask(&sys, port, &on)
+        secure := quic.Server(&identity, &sys.random, &sys.clock, ["h3"])
+        server.run_quic(Door(socket.arrivals(), &on, True), &socket, &secure, (request) {
+            wait := { request.url.path() == "/beats" => Some(50 * time.millisecond), None }
+            http.events(Ticks(sys.tasks.queue(1), wait))
+        })?
+        sys.stdout.print("served all")
+        Ok(())
+    }) { done? }
+    Ok(())
+}
+threads
+prints
+200 200 503
+data: beat
+ended at the next event: True
+served all
+
+=== what a client of HTTP/3 gave up is not worked on, and a slow one leaves room for others
+use std.crypto.tls
+use std.crypto.x509
+use std.http
+use std.io
+use std.lists
+use std.net
+use std.quic
+
+// Made for this test, for 127.0.0.1.
+chain :=
+    "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+key :=
+    "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
+// So many clients.
+Quick := (of: quic.Arrivals, left: int) {
+    next! := (&mut self) -> Option(Result(quic.Arrival, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        self.of.next!()
+    }
+}
+// A request for `/` or for one with a body, and one for `/seen`.
+raw := (all: &List(int)) -> List(u8) { all.map((it) { u8.truncate(it) }) }
+get := () -> List(u8) { raw(&[1, 8, 0, 0, 0xD1, 0xD7, 0x50, 1, 97, 0xC1]) }
+post := () -> List(u8) { raw(&[1, 8, 0, 0, 0xD4, 0xD7, 0x50, 1, 97, 0xC1]) }
+seen := () -> List(u8) {
+    raw(&[1, 14, 0, 0, 0xD1, 0xD7, 0x50, 1, 97, 0x51, 5, 0x2F, 0x73, 0x65, 0x65, 0x6E])
+}
+ask := (link: &quic.Connection, what: &List(u8)) -> Result(quic.Stream, quic.Error) {
+    stream := link.open()?
+    stream.write(what)?
+    Ok(stream)
+}
+last := (stream: &quic.Stream) -> str {
+    mut got: List(u8) = []
+    while stream.read(999) is Ok(some) and some.len() > 0 { got.extend!(&some) }
+    { got.len() == 0 => "none", str.from(&got.slice(got.len() - 1, got.len())) }
+}
+// `is_full`: whether the slow request takes all that a connection may have at once.
+talk := (sys: &System, port: int, is_full: bool) -> Result(str, quic.Error) {
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    socket := quic.Socket.new(sys.net.udp().map_err(quic.Io)?).map_err(quic.Io)?
+    client := quic.Client(&roots, &sys.random, &sys.clock, ["h3"])
+    to := net.Addr("127.0.0.1", port)
+    one := client.connect(&socket, to.copy(), "127.0.0.1")?
+    two := client.connect(&socket, to, "127.0.0.1")?
+    // Its body does not come yet.
+    slow := ask(&one, &post())?
+    // It waits for the slow one, and is given up before that is done.
+    given := { is_full => Some(ask(&one, &get())?), None }
+    if &given is Some(stream) { stream.finish()? }
+    before := ask(&two, &seen())?
+    before.finish()?
+    mut out := last(&before)
+    if &given is Some(stream) { stream.stop(12)? }
+    slow.finish()?
+    out = "{out} {last(&slow)}"
+    after := ask(&one, &seen())?
+    after.finish()?
+    Ok("{out} {last(&after)}")
+}
+run := (sys: &System, workers: int, parallel: int) -> Result(()) {
+    identity := tls.Identity.load(&chain, &key).expect("a certificate and its key")
+    wire := sys.net.udp()?
+    port := wire.port()?
+    // It works with nothing to lend.
+    socket := quic.Socket.new(wire, shared = 0)?
+    server := http.Server(&sys.tasks, &sys.clock, workers = workers, parallel = parallel)
+    count := sys.tasks.shared(0)
+    for said in sys.tasks.over(&[True, False], 2, (side) -> Result(str) {
+        not side => talk(sys, port, parallel == 1).map_err((why) { io.Error(why.str(), io.Closed) })
+        secure := quic.Server(&identity, &sys.random, &sys.clock, ["h3"])
+        server.run_quic(Quick(socket.arrivals(), 2), &socket, &secure, (request) {
+            request.url.path() == "/seen" => http.Response.plain("{count.get()}")
+            _ = request.body(10)
+            http.Response.plain("{count.change((it) { it += 1, it.copy() })}")
+        })?
+        Ok("")
+    }) {
+        text := said?
+        if text != "" { sys.stdout.print(text) }
+    }
+    Ok(())
+}
+main := (sys: System) -> Result(()) {
+    // What is given up while it waits is not worked on. A slow one leaves room for others.
+    run(&sys, 2, 1)?
+    run(&sys, 1, 2)
+}
+threads
+prints
+0 1 1
+0 1 1

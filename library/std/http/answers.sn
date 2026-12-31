@@ -1,8 +1,8 @@
 pub(std.http)
 
+use std.crypto.x509
 use std.fs
 use std.http.asking
-use std.http.fields
 use std.http.frames
 use std.http.headers
 use std.http.messages
@@ -12,8 +12,10 @@ use std.http.session
 use std.http.wire
 use std.io
 use std.lists
+use std.net
 use std.numbers
 use std.numbers.integers
+use std.random
 use std.tasks
 use std.tasks.monitor
 use std.time
@@ -42,7 +44,30 @@ pub Hold := (link: Rc(session.Session), id: int, wait: int) {
         Ok(out)
     }
 }
-From := One(tasks.Shared(Option(wire.Conn))) | Two(Hold)
+From := One(tasks.Shared(Option(wire.Conn))) | Two(Hold) | Three(any io.Reader)
+// A request as it goes out, after redirects and with cookies.
+pub Asked := (
+    method: &messages.Method
+    url: &urls.Url
+    headers: &headers.Headers
+    body: &messages.Body
+)
+// What a client asks with.
+pub With(R: random.Source, C: time.Clock) := (
+    net: &net.Net
+    roots: &x509.Roots
+    source: &R
+    clock: &C
+    waits: &proxy.Timeouts
+)
+// Another way to ask than over TCP. A client holds it behind this, so that a program without it has
+// nothing of it.
+pub Beside(R: random.Source, C: time.Clock) := interface {
+    // None: it does not go this way, and nobody looked at the request.
+    ask: (&self, &Asked, &With(R, C)) -> Result(Option(ClientResponse), messages.Error)
+    // What an origin says over TCP.
+    note: (&self, &str, &headers.Headers, int) -> ()
+}
 
 // How much `copy` reads at once.
 chunk := 64 * 1024
@@ -59,7 +84,11 @@ pub ClientResponse := (
 ) {
     // At most `most` bytes of the body, and none at its end.
     pub read := (&self, most: int) -> Result(List(u8), io.Error) {
-        own := &self.from is { One(own) => own, Two(hold) => return hold.read(most) }
+        own := &self.from is {
+            One(own) => own
+            Two(hold) => return hold.read(most)
+            Three(body) => return body.read(most)
+        }
         (done, over) := own.change((held) {
             mut is_whole := False
             done := &mut held is {
@@ -194,12 +223,8 @@ pub shared := (
     body: &messages.Body
 ) -> Result(Option(ClientResponse), messages.Error) {
     name := asking.named(method)?
-    mut all := asking.heads(url, given)
-    all.remove!("content-length")
+    said := asking.said(method, url, given, body)?
     is_bare := body.len() == Some(0)
-    is_told := not is_bare or method is messages.Post | messages.Put | messages.Patch
-    if is_told and body.len() is Some(len) { _ = all.push!("content-length", len.str()) }
-    said := fields.asked(&name, url.scheme(), &asking.target(url), &all)
     has_more := not is_bare and body is messages.Bytes(_)
     found := link.value().ask(&said, is_bare, name == "HEAD", has_more).map_err(messages.Io)?
     Some(id) := found else => return Ok(None)
@@ -222,6 +247,17 @@ pub shared := (
             Err(messages.Cut)
         }
     }
+}
+// One whose body comes from `rest`.
+pub beside := (answer: &one.Response, url: &urls.Url, rest: any io.Reader) -> ClientResponse {
+    ClientResponse(
+        answer.status
+        answer.headers.copy()
+        url.copy()
+        Three(rest)
+        origin(url)
+        None
+    )
 }
 // The first answer that is the last word, RFC 9110, 15.2.
 heard(C: time.Clock) := (

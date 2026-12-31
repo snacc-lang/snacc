@@ -2,7 +2,7 @@
 
 **This module is not settled.** It works and is tested, but its functions can change or move out of `std` before version 1.
 
-QUIC version 1 (RFC 9000 to 9002): many streams in one connection over UDP. Use it when a lost datagram should only delay its own streams. TLS 1.3 is always on, and a handshake takes one round trip less than TLS over TCP.
+QUIC version 1 (RFC 9000 to 9002): many streams in one connection over UDP. [HTTP/3](http3.md) runs on it. Use it when a lost datagram should only delay its own streams. TLS 1.3 is always on, and a handshake takes one round trip less than TLS over TCP.
 
 ```parts
 use std.crypto.x509
@@ -25,7 +25,7 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 
 | Function | Returns |
 |---|---|
-| `Socket.new(udp)` | `Result(Socket, io.Error)` over a `sys.net.udp` socket, for any number of outgoing and incoming connections |
+| `Socket.new(udp, shared = ..)` | `Result(Socket, io.Error)` over a `sys.net.udp` socket, for any number of outgoing and incoming connections |
 | `Client(&roots, &random, &clock, protocols, ..)` | a client that connects to servers `roots` vouch for |
 | `client.connect(&socket, addr, name)` | a `Connection` after the handshake. The certificate has to be for `name`. `sys.net.resolve` gives the address |
 | `Server(&identity, &random, &clock, protocols, ..)` | a server that shows this certificate, see [`tls`](tls.md) |
@@ -46,6 +46,8 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 | `both`, `one` | streams the other side may have open, two-way and one-way | 100, 100 |
 | `idle` | nanoseconds of silence before the connection is over | 30 seconds |
 
+**All connections of a socket share `shared` bytes of room, 64 MiB.** Each can have 64 KiB waiting here, and up to `data` once your program reads and the socket has room left. Without room a connection goes on with its 64 KiB, which makes large uploads over long distances slower. Streams that your program leaves unread count too, and can then hold up the one it waits for, so read all of them or `stop` them.
+
 ## Connections and streams
 
 | On a `Connection` | Does |
@@ -54,6 +56,7 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 | `accept()` | returns the next `Stream` the other side opened |
 | `close(code, reason)` | ends it at once with all its streams. The other side gets both as `Closed` |
 | `protocol()`, `peer()` | what both speak; the other side's certificates, its own first |
+| `remote()` | the other side's address |
 
 | On a `Stream` | Does |
 |---|---|
@@ -135,7 +138,7 @@ ask := (sys: &System, port: int) -> Result(str) {
     from := link.peer()[0].names()
     link.close(0, "done")
     link.open() is { Ok(_) => out.push!("still open"), Err(why) => out.push!(why.str()) }
-    Ok("{out} by {link.protocol()} from {from}")
+    Ok("{out} by {link.protocol()} from {from} at {link.remote().host}")
 }
 
 main := (sys: System) -> Result(()) {
@@ -153,5 +156,5 @@ main := (sys: System) -> Result(()) {
 }
 ```
 ```output
-["one", "two", "three", "2 False Err(the stream is over)", "the connection was closed, code 0: done"] by echo from ["example.org"]
+["one", "two", "three", "2 False Err(the stream is over)", "the connection was closed, code 0: done"] by echo from ["example.org"] at 127.0.0.1
 ```
