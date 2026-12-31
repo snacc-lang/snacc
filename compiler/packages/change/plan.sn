@@ -1,0 +1,432 @@
+use commands.saving
+use commands.view.screen
+use packages.about
+use packages.editing
+use packages.git
+use packages.lines
+use packages.packages
+use packages.releases
+use packages.store
+use std.ansi
+use std.fs
+use std.io
+use std.lists
+use std.maps
+use std.numbers
+use std.paths
+use std.strings
+use std.version
+use syntax.source
+use syntax.tree
+
+// A change of the lists in `package.sn`. All of it is worked out before a byte is written, and what
+// was done is said behind that.
+
+Told := Did(what: str, name: str, facts: List(str)) | Warned(name: str, what: str)
+// What a line is asked to become. `at` was said by a person, who then decides where packages do not
+// agree.
+pub Wish := (at: Option(str) = None, called: str = "", part: lines.Part = lines.Uses)
+
+pub Plan := (
+    sys: &System
+    on: &screen.Screen
+    text: str
+    lines: List(lines.Line)
+    decided: bool = False
+    told: List(Told) = []
+) {
+    listed := (&self) -> Result(lines.Listed) { read(self.sys, self.on, "", &self.text) }
+    set! := (&mut self, text: str) -> Result {
+        self.lines = read(self.sys, self.on, "", &text)?.lines
+        self.text = text
+        Ok(())
+    }
+    number := (&self, name: &str) -> Option(int) {
+        self.lines.find((one) { one.name == name })
+    }
+    // Writes a line in the place of the one with its name, or as a new one.
+    put! := (&mut self, line: &lines.Line) -> Result {
+        if self.number(&line.name) is Some(i) {
+            if self.lines[i].part == line.part {
+                return self.set!(editing.replaced(&self.text, &self.listed()?, i, line))
+            }
+            self.set!(editing.removed(&self.text, &self.listed()?, i))?
+        }
+        self.set!(editing.added(&self.text, &self.listed()?, line))
+    }
+    // The lines of what a package uses, which is fetched for that when it is not here.
+    needs := (&self, one: &lines.Line) -> Result(List(lines.Line)) {
+        if one.from is lines.There(_, url, rev, hash, inside) {
+            kept := store.place(&self.sys.env)
+            if store.look(&self.sys.fs, &kept, &hash) != store.Whole {
+                bring(self.sys, &one.name, &url, &rev, &hash, &inside)?
+            }
+        }
+        path := paths.join(one.dir, "{packages.file}.sn")
+        text := fs.read_str(&self.sys.fs, path).context("{one.name} is no package")?
+        Ok(read(self.sys, self.on, &one.dir, &text)?.lines.filter((it) { it.part == lines.Uses }))
+    }
+    // The names of all that is needed, listed or not, from what the program itself uses.
+    needed := (&self) -> Result(maps.Set(str)) {
+        mut out: maps.Set(str) = maps.Set.new()
+        for one in &self.lines { if one.is_own() { _ = out.push!(one.name.copy()) } }
+        mut i := 0
+        while i < out.len() {
+            name := out.items()[i].copy()
+            i += 1
+            Some(at) := self.number(&name) else => continue
+            for need in self.needs(&self.lines[at])? { _ = out.push!(need.name.copy()) }
+        }
+        Ok(out)
+    }
+    // Who among the listed ones uses this.
+    users := (&self, name: &str) -> Result(str) {
+        mut out: List(str) = []
+        for one in &self.lines {
+            if self.needs(one)?.any((it) { it.name == name }) { out.push!(one.name.copy()) }
+        }
+        Ok(out.join(" and "))
+    }
+    // Takes out of `brings` what nobody needs any more.
+    prune! := (&mut self) -> Result {
+        needed := self.needed()?
+        while self.lines.find((one) { not one.is_own() and not needed.has(&one.name) }) is Some(
+            i
+        ) {
+            self.told.push!(Did("removed", self.lines[i].name.copy(), []))
+            self.set!(editing.removed(&self.text, &self.listed()?, i))?
+        }
+        Ok(())
+    }
+
+    // Lists what is at an address in the way of `wish`, with what it needs.
+    pub add! := (&mut self, url: &str, inside: &str, wish: &Wish) -> Result {
+        tags := git.tags(self.sys, url)?
+        before := self.lines.find((one) { same(one, url, inside) })
+        now := { before is Some(i) => numbered(&self.lines[i]), None }
+        commit := chosen(&tags, url, inside, &wish.at, &now)?
+        mut line := {
+            commit is Some(rev) => self.taken(url, &rev, inside, &tags)?
+            // Nothing newer than what stands there.
+            before is Some(i) => self.lines[i].copy()
+            return Ok(())
+        }
+        old := { self.number(&line.name) is Some(i) => Some(self.lines[i].copy()), None }
+        if old is Some(it) {
+            if it.from is lines.Here {
+                return Err("{line.name} is the local package {it.dir}: `snacc package remove {line.name}` first")
+            }
+            if not same(&it, url, inside) and not self.decided {
+                return Err(
+                    "{line.name} comes from two addresses\n  {address(&it)}\n  {address(&line)}\n`--at {numbered(&line).map((n) { n.str() }).or("")}` puts the second in the place of the first, for all packages"
+                )
+            }
+            line.word = it.word.copy()
+        }
+        line.part = wish.part.copy()
+        if wish.called != "" { line.word = wish.called }
+        for one in &self.lines {
+            if line.is_own() and one.is_own() and one.word == line.word and one.name != line.name {
+                return Err("`{line.word}` is already {one.name}: `--called {line.word}2` gives another word")
+            }
+        }
+        self.write!(line, old)?
+        Ok(())
+    }
+    // Puts a package that stands in a directory into another list.
+    pub move! := (&mut self, i: int, part: lines.Part) -> Result {
+        mut line := self.lines[i].copy()
+        line.part == part => Ok(())
+        self.told.push!(Did("moved", line.name.copy(), ["from `{line.part}` to `{part}`"]))
+        line.part = part
+        self.put!(&line)
+    }
+    // Writes a line and all that its package needs.
+    write! := (&mut self, given: lines.Line, old: Option(lines.Line)) -> Result {
+        mut line := given
+        lines.There(version, _, rev, hash, _) := line.from.copy() else => return Ok(())
+        if old is Some(it) {
+            // `raw` was allowed for the files that somebody saw.
+            line.raw = it.raw and it.from is lines.There(_, _, _, seen, _) and seen == hash
+            if it.raw and not line.raw {
+                self.told.push!(Warned(
+                    line.name.copy()
+                    "has other files now: review them, then set `raw = True` again"
+                ))
+            }
+            if it.from == line.from and it.part == line.part and it.word == line.word {
+                return Ok(())
+            }
+        }
+        self.put!(&line)?
+        self.told.push!(Did(
+            { old is Some(_) => "updated", "added" }
+            line.name.copy()
+            [version, ansi.sanitize(address(&line)), brief(&rev)]
+        ))
+        for need in self.needs(&line)? { self.settle!(&line, &need)? }
+        Ok(())
+    }
+    // What a package needs is there already, or comes along.
+    settle! := (&mut self, by: &lines.Line, need: &lines.Line) -> Result {
+        lines.There(wanted, url, rev, hash, inside) := need.from.copy() else => return Err(
+            "{by.name} uses {need.name} by `Dir`, which is for what is not released"
+        )
+        for one in &need.more {
+            self.told.push!(Warned(
+                need.name.copy()
+                "has `{one}` in its line in {by.name}, which this snacc does not know"
+            ))
+        }
+        old := { self.number(&need.name) is Some(i) => Some(self.lines[i].copy()), None }
+        if old is Some(it) {
+            lines.There(has, _, _, _, _) := it.from.copy() else => return Ok(())
+            if not same(&it, &url, &inside) {
+                self.is_ours(&need.name) => {
+                    self.told.push!(Warned(
+                        need.name.copy()
+                        "stays from {address(&it)}, {by.name} has it from {address(need)}"
+                    ))
+                    return Ok(())
+                }
+                return Err(
+                    "{need.name} comes from two addresses\n  {address(&it)}, by {self.users(&need.name)?}\n  {address(need)}, by {by.name}\n`snacc package add` with one of them decides"
+                )
+            }
+            (mine, theirs) := (releases.number(&has), releases.number(&wanted))
+            if releases.breaks(&mine, &theirs) {
+                keeps := "{by.name} is made for {need.name} {wanted}, and {has} breaks with that"
+                if self.decided {
+                    self.told.push!(Warned(need.name.copy(), "stays {has}: {keeps}"))
+                    return Ok(())
+                }
+                who := { it.is_own() => "package.sn", self.users(&need.name)? }
+                return Err(
+                    "{need.name} is needed in two versions that break each other\n  {has}, by {who}\n  {wanted}, by {by.name}\n`--at` takes {by.name} and keeps {has}"
+                )
+            }
+            if not mine < theirs { return Ok(()) }
+            // A person chose this one, and not only what came along.
+            if it.is_own() {
+                self.told.push!(Warned(
+                    need.name.copy()
+                    "stays {has}, {by.name} asks for {wanted}: `snacc package update {need.name}`"
+                ))
+                return Ok(())
+            }
+        }
+        // Whoever wrote this address is a stranger to the one who adds the package.
+        not url.starts_with("https://") =>
+            Err("{by.name} brings {need.name} from {url}, and only `https` is followed")
+        // A server can give out commits that never were in that repository, such as those of a
+        // fork.
+        tags := git.tags(self.sys, &url)?
+        is_release := releases.among(&tags, &inside).any((one) {
+            one.version.str() == wanted and one.commit == rev
+        })
+        not is_release => Err(
+            "{by.name} brings {need.name} {wanted} with the commit {brief(&rev)}, which is no release: `snacc package add {url}{ inside == "" => "", " --dir {inside}" } --at {rev}` takes it"
+        )
+        mut line := self.taken(&url, &rev, &inside, &tags)?
+        line.name != need.name => Err("{url}: the package is {line.name}, not {need.name}")
+        fits := line.from is lines.There(_, _, _, got, _) and got == hash
+        not fits => Err(mismatch(&need.name, &url))
+        line.part = lines.Brings
+        if need.raw {
+            self.told.push!(
+                Warned(need.name.copy(), "uses `raw`: review it, then set `raw = True`")
+            )
+        }
+        self.write!(line, old)
+    }
+    // Whether a person put this package into the list.
+    is_ours := (&self, name: &str) -> bool {
+        self.number(name) is Some(i) and self.lines[i].is_own()
+    }
+    // Fetches a commit, and gives the line for the package in it.
+    taken := (
+        &self
+        url: &str
+        rev: &str
+        inside: &str
+        tags: &List(git.Tag)
+    ) -> Result(lines.Line) {
+        got := git.fetch(self.sys, url, rev, inside)?
+        dir := paths.join(store.place(&self.sys.env).or(""), &got.hash)
+        path := paths.join(&dir, "{packages.file}.sn")
+        text := fs.read_str(&self.sys.fs, path).map_err((_) {
+            "{url}: no {paths.join(inside, "{packages.file}.sn")} in {brief(&got.rev)}"
+        })?
+        Some(itself) := about.read(&quiet(self.sys, self.on), &dir, &text) else => return Err(
+            "{url}: its {packages.file}.sn has no `about`, so it is no package that is released"
+        )
+        (name, version) := (itself.of.name.copy(), itself.of.version.copy())
+        about.strange(&name, url) is Some(why) => Err("{name}: {why}")
+        for one in &itself.more {
+            self.on.warn(&name, "has `{one}` in its `about`, which this snacc does not know")
+        }
+        released := releases.among(tags, inside).filter((one) { one.commit == got.rev })
+        is_release := released.any((one) { one.version.str() == version })
+        released.len() > 0 and not is_release => Err(
+            "{url}: the tag {releases.tag(inside, &released[0].version.str())} has {name} {version}"
+        )
+        Ok(lines.Line(
+            lines.Uses
+            name
+            about.word(&name)
+            dir
+            lines.There(
+                { is_release => version, "{version}+{brief(&got.rev)}" }
+                url.copy()
+                got.rev
+                got.hash
+                inside.copy()
+            )
+            False
+            tree.Span(0, 0)
+        ))
+    }
+    // Takes a package out of the program. One that others need stays for them.
+    pub remove! := (&mut self, i: int) -> Result {
+        mut line := self.lines[i].copy()
+        not line.is_own() =>
+            Err("{line.name} is there for {self.users(&line.name)?}, and goes with that")
+        self.set!(editing.removed(&self.text, &self.listed()?, i))?
+        if self.needed()?.has(&line.name) {
+            line.part = lines.Brings
+            line.word = about.word(&line.name)
+            self.put!(&line)?
+            self.told.push!(
+                Did("moved", line.name.copy(), ["to `brings`, for {self.users(&line.name)?}"])
+            )
+        } else {
+            self.told.push!(Did("removed", line.name.copy(), []))
+        }
+        Ok(())
+    }
+}
+
+// Works a change out and writes it. Fetching takes its time, and somebody else can have written
+// meanwhile. All is here then, so another round is short.
+pub made := (sys: &System, on: &screen.Screen, by: (&mut Plan) -> Result) -> Result(int, str) {
+    path := "{packages.file}.sn"
+    while {
+        had := current(sys)?
+        mut plan := Plan(sys, on, had, read(sys, on, "", &had).map_err(words)?.lines)
+        by(&mut plan).map_err(words)?
+        plan.prune!().map_err(words)?
+        if current(sys)? != had { continue }
+        if plan.text != had {
+            saving.replace(&sys.fs, path, &plan.text).map_err((why) { why.str() })?
+        }
+        for one in &plan.told {
+            one is {
+                Did(what, name, facts) => on.done(what, name, facts.copy())
+                Warned(name, what) => on.warn(name, what)
+            }
+        }
+        if plan.told.len() == 0 { on.note("nothing to change") }
+        return Ok(0)
+    }
+}
+pub words := (error: any Error) -> str { error.str() }
+current := (sys: &System) -> Result(str, str) {
+    fs.read_str(&sys.fs, "{packages.file}.sn") is {
+        Ok(it) => Ok(it)
+        Err(why) and why.kind == io.NotFound => Ok("")
+        Err(why) => Err(why.str())
+    }
+}
+// A program without a `package.sn` has no packages.
+pub own := (sys: &System, dir: &str, on: &screen.Screen) -> Result(lines.Listed, str) {
+    path := paths.join(dir, "{packages.file}.sn")
+    text := {
+        (dir == "" or sys.fs.dir(dir) is Ok(_)) and not sys.fs.has(path) => ""
+        fs.read_str(&sys.fs, path).map_err((why) { why.str() })?
+    }
+    read(sys, on, dir, &text).map_err(words)
+}
+// What the `package.sn` of this text says, with the directory that it stands in.
+pub read := (sys: &System, on: &screen.Screen, dir: &str, text: &str) -> Result(lines.Listed) {
+    files := quiet(sys, on)
+    Ok(
+        lines.read(&files, dir, &store.place(&sys.env), text, (path) {
+            at := paths.normalize(paths.join(dir, path))
+            fs.read_str(&sys.fs, paths.join(at, "{packages.file}.sn")) is {
+                Ok(their) => Ok(about.read(&files, at, &their).map((it) { it.of.name.copy() }))
+                Err(why) and why.kind == io.NotFound => Ok(None)
+                Err(why) => Err(why)
+            }
+        })?
+    )
+}
+quiet := (sys: &System, on: &screen.Screen) -> source.Source {
+    source.Source(Some(&sys.stderr), [], [], source.Look(on.beside.copy(), True, False))
+}
+
+// Fetches the files that a line names, and no others.
+pub bring := (
+    sys: &System
+    name: &str
+    url: &str
+    rev: &str
+    hash: &str
+    inside: &str
+) -> Result {
+    got := git.fetch(sys, url, rev, inside).context(name)?
+    { got.hash == hash => Ok(()), Err(mismatch(name, url)) }
+}
+mismatch := (name: &str, url: &str) -> str {
+    "{name}: hash mismatch: {url} has other files than those that were written down"
+}
+// The commit to take, or None when there is nothing newer than what is listed.
+chosen := (
+    tags: &List(git.Tag)
+    url: &str
+    inside: &str
+    at: &Option(str)
+    now: &Option(version.Version)
+) -> Result(Option(str)) {
+    all := releases.among(tags, inside)
+    at is Some(wanted) => {
+        for one in tags {
+            if one.name == wanted or one.name == releases.tag(inside, wanted) {
+                return Ok(Some(one.commit))
+            }
+        }
+        wanted.len() >= 7 and wanted.bytes().all((c) { c.is_digit() or (c >= 'a' and c <= 'f') }) =>
+            Ok(Some(wanted.copy()))
+        known := all.map((one) { one.version.str() })
+        Err("{url}: no version, tag or commit {wanted}{ known.len() == 0 => "", ": there is {known.join(", ")}" }")
+    }
+    best := releases.newest(&all, (it) {
+        now is { Some(mine) => not releases.breaks(mine, it), None => True }
+    })
+    now is Some(mine) => Ok({ best is Some(it) and mine < it.version => Some(it.commit), None })
+    best is Some(it) => Ok(Some(it.commit))
+    all.len() > 0 => Err(
+        "{url}: no release yet: `--at {all[all.len() - 1].version}` takes one that leads up to it"
+    )
+    Err("{url}: no release, which is a tag such as `{releases.tag(inside, "1.2.0")}`: `--at COMMIT` takes a commit")
+}
+pub numbered := (one: &lines.Line) -> Option(version.Version) {
+    one.from is lines.There(it, _, _, _, _) => Some(releases.number(&it))
+    None
+}
+// Whether a line is about this address. One that ends in `.git` is the same.
+same := (one: &lines.Line, url: &str, inside: &str) -> bool {
+    bare := (it: &str) -> str {
+        short := it.trim_end("/")
+        short.strip_suffix(".git").or(short)
+    }
+    one.from is lines.There(_, there, _, _, dir) and bare(there) == bare(url) and dir == inside
+}
+// Where a package comes from: its repository, and the directory in there.
+pub address := (one: &lines.Line) -> str {
+    one.from is {
+        lines.Here => one.dir.copy()
+        lines.There(_, url, _, _, "") => url
+        lines.There(_, url, _, _, inside) => "{url} in {inside}"
+    }
+}
+pub brief := (commit: &str) -> str { commit.slice(0, numbers.min(commit.len(), 12)) }

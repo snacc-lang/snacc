@@ -17,11 +17,24 @@ use std.string
 ## `use.package.private`
 A path goes into a package, of which others see only its `package.sn`.
 
+## `use.package.test`
+A package that stands in `tests` is used outside of a test. Whoever uses this package does not get it.
+
 ## `use.name.shared`
 A name is a package and a file.
 
 ## `package.file.constant`
 What `package.sn` says of a package is not written out.
+
+## `package.snacc.newer`
+A package was made with a newer snacc, and something in it is refused. Most likely it is right, and
+this compiler does not know it yet.
+
+## `package.about.different`
+The files that a line names are another package or another version than it says.
+
+## `package.owner.reserved`
+Packages of `snacc` come from `https://github.com/snacc-lang/`, and this one does not.
 
 ## `package.setting.invalid`
 `package.sn` has a setting that does not exist, or a value out of range.
@@ -39,7 +52,7 @@ The files of a package in the store are not those of its hash.
 A package uses one that the program does not name.
 
 ## `package.list.twice`
-Two lines name one package, or one directory.
+Two lines name one package or one directory, or files would write one word for two packages.
 
 ## `package.list.circle`
 Packages use each other in circles.

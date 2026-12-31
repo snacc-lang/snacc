@@ -16,7 +16,7 @@ A package is a directory with a `package.sn`, which names what others see. A pro
 
 ```sh
 app/package.sn            use std.package
-                        uses := [package.Dir("shapes", "shapes")]
+                        uses := [package.Dir("shapes")]
 app/main.sn             use shapes
                         main := (sys: System) { sys.stdout.print("{shapes.area(2.0)}") }
 app/shapes/package.sn     use circle
@@ -24,7 +24,7 @@ app/shapes/package.sn     use circle
 app/shapes/circle.sn    pub area := (r: f64) -> f64 { 3.14 * r * r }
 ```
 
-`snacc run app` prints `12.56`, and `snacc test app/shapes` runs the tests of the package. A package from a git address is added with `snacc package add NAME URL`: [packages](../tools/packages.md).
+`snacc run app` prints `12.56`, and `snacc test app/shapes` runs the tests of the package. A package from a git address is added with `snacc package add URL`: [packages](../tools/packages.md).
 
 ## Test without the real world
 A function that takes `&fs.Reader`, `&time.Clock` or `&process.Env` instead of `sys` gets a stand-in from `std.testing` in a test. `snacc test FILE` runs the tests.
@@ -53,7 +53,7 @@ C can do whatever the process can, so it is only allowed in a package that the p
 
 ```sh
 app/package.sn          use std.package
-                      uses := [package.Dir("libc", "libc", raw = True)]
+                      uses := [package.Dir("libc", raw = True)]
 app/main.sn           use libc
                       main := (sys: System) { sys.stdout.print("{libc.absolute(-5)}") }
 app/libc/package.sn     use calls

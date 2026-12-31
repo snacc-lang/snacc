@@ -16,7 +16,7 @@ The first version. It is an alpha: a program that works today may need changes f
 ### Commands
 - One executable with the compiler, the library and all tools. It compiles itself from its own sources.
 - `run`, `build`, `test`, `check`, `format`, `repl`, `eval`, `explain` and `doc`, and `--watch` for some of them: [commands](docs/tools/commands.md).
-- `package` creates packages, and adds and updates those of others by address and hash: [packages](docs/tools/packages.md).
+- `package` creates and checks packages, and adds and updates those of others by address, version and hash. A release is a tag, and what breaks is never taken by itself: [packages](docs/tools/packages.md).
 - `check` finds more than errors, in seven layers with a level each, takes checks of your own, and writes most fixes with `--fix`: [checks](docs/tools/checks.md).
 - `test` has coverage, filters, repeats, and reports as JSON and JUnit: [testing](docs/tools/testing.md).
 - `profile` shows time, memory and size, with flame graphs and a timeline. `bench` compares with the last run: [bench](docs/tools/bench.md).

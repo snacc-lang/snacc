@@ -1,0 +1,179 @@
+use packages.about
+use packages.literal
+use packages.settings
+use packages.store
+use std.io
+use std.lists
+use std.paths
+use std.strings
+use std.version
+use syntax.source
+use syntax.tree
+
+// The lines of `uses`, `brings` and `tests`.
+
+// What the files of the package use, what those need, and what only its tests use.
+pub Part := Uses | Brings | Tests {
+    pub str := (&self) -> str {
+        self is {
+            Uses => settings.names.uses
+            Brings => settings.names.brings
+            Tests => settings.names.tests
+        }
+    }
+}
+// `word` is what the files write behind `use`, and `at` where the line stands. `dir` is where the
+// package is, as in `packages.Package`. `more` are fields that nobody here knows.
+pub Line := (
+    part: Part
+    name: str
+    word: str
+    dir: str
+    from: From
+    raw: bool
+    at: tree.Span
+    more: List(str) = []
+) {
+    // Whether the files of the package can use it.
+    pub is_own := (&self) -> bool { self.part != Brings }
+}
+// `hash` is only the digits.
+pub From := Here | There(version: str, url: str, rev: str, hash: str, dir: str)
+// What `package.sn` says, in the order in which it stands there.
+pub Listed := (tree: tree.Tree, about: Option(about.About), lines: List(Line))
+// The one that somebody names, in full or by the word of this package.
+pub found := (all: &List(Line), name: &str) -> Option(int) {
+    all.find((one) { one.name == name }) is Some(i) => Some(i)
+    all.find((one) { one.is_own() and one.word == name })
+}
+
+// The file alone. `named` says what the package in a directory calls itself.
+pub read := (
+    files: &source.Source
+    dir: &str
+    kept: &Option(str)
+    text: str
+    named: (&str) -> Result(Option(str), io.Error)
+) -> Result(Listed, io.Error) {
+    itself := about.read(files, dir, &text)
+    program := literal.parsed(files, dir, text, &itself)
+    mut out: List(Line) = []
+    for part in [Uses, Brings, Tests] {
+        for value in literal.values(&program, &part.str()) {
+            tree.Items(all) := program.nodes[value].kind else =>
+                literal.plain(&program, value, "`{part}` must be a list")
+            for i in all.from..all.to {
+                out.push!(line(&program, part.copy(), kept, program.links[i], named)?)
+            }
+        }
+    }
+    Ok(Listed(program, itself, out))
+}
+known := [
+    (name = "Dir", fields = ["path", "called", "raw"])
+    (
+        name = "Git"
+        fields = ["name", "version", "url", "rev", "hash", "dir", "called", "raw"]
+    )
+]
+line := (
+    t: &tree.Tree
+    part: Part
+    kept: &Option(str)
+    e: int
+    named: (&str) -> Result(Option(str), io.Error)
+) -> Result(Line, io.Error) {
+    given := literal.call(t, e, "expected `package.Dir(\"path\")` or `package.Git(..)`", &known)
+    needs := { given.kind == "Dir" => ["path"], ["name", "version", "url", "rev", "hash"] }
+    for one in &needs {
+        if given.text(one) == "" { literal.plain(t, e, "`{given.kind}` needs `{one}`") }
+    }
+    raw := given.at.get(&"raw") is { Some(at) => literal.truth(t, at), None => False }
+    path := paths.normalize(given.text("path"))
+    name := {
+        given.kind == "Git" => given.text("name")
+        paths.is_absolute(&path) => given.wrong("path", "package path must be relative")
+        named(&path)? is { Some(it) => it, None => paths.name(&path) }
+    }
+    word := { given.text("called") is "" => about.word(name), given.text("called") }
+    if literal.unfit(&word) is Some(why) {
+        given.wrong({ given.text("called") == "" => "path", "called" }, why)
+    }
+    (from, dir) := { given.kind == "Git" => there(&given, kept), (Here, path) }
+    Ok(Line(part, name, word, dir, from, raw, t.nodes[e].span, given.more.copy()))
+}
+there := (given: &literal.Call, kept: &Option(str)) -> (From, str) {
+    (name, url) := (given.text("name"), given.text("url"))
+    if about.unfit(name) is Some(why) { given.wrong("name", why) }
+    if about.strange(name, url) is Some(why) {
+        given.tree.refuse(given.tree.bad(given.place("url"), "package.owner.reserved", why))
+    }
+    if version.parse(given.text("version")) is Err(_) { given.wrong("version", "expected `1.2.0`") }
+    whole := given.text("hash")
+    (kind, digits) := whole.cut(":").or(("", ""))
+    if kind != "" and kind != store.kind {
+        given.wrong("hash", "this snacc does not know `{kind}` hashes")
+    }
+    // It becomes the name of a directory.
+    if not is_hex(&digits, 64) { given.wrong("hash", "expected `{store.kind}:` and 64 hex digits") }
+    // A branch or a tag can mean something else tomorrow.
+    rev := given.text("rev")
+    if not is_hex(&rev, 40) and not is_hex(&rev, 64) {
+        given.wrong("rev", "expected the 40 or 64 hex digits of a commit")
+    }
+    Some(top) := kept else =>
+        given.wrong("hash", "no package cache: `{store.variable()}` is not set")
+    (
+        There(given.text("version"), url, rev, digits, inside(given.text("dir")))
+        paths.join(top, digits)
+    )
+}
+// The directory of a package in its repository, "" for the top.
+pub inside := (dir: str) -> str {
+    whole := paths.normalize(dir)
+    { whole == "." => "", whole }
+}
+is_hex := (text: &str, len: int) -> bool {
+    text.len() == len and text.bytes().all((c) { c.is_digit() or (c >= 'a' and c <= 'f') })
+}
+
+// The line for what a package of this program needs, or None if only that package can reach it. It
+// never carries `raw`.
+pub meant := (by: &Line, need: &Line) -> Option(Line) {
+    (dir, from) := need.from is {
+        There(_, _, _, _, _) => (need.dir.copy(), need.from.copy())
+        Here and by.from is Here => (paths.normalize(paths.join(by.dir, need.dir)), Here)
+        _ => return None
+    }
+    Some(Line(Brings, need.name, about.word(need.name), dir, from, False, need.at))
+}
+// Escapes: what a package says is untrusted.
+quoted := (text: &str) -> str {
+    shown := "{[text]}"
+    shown.slice(1, shown.len() - 1)
+}
+// `pad` stands in front of the line that it begins on.
+pub written := (one: &Line, pad: str) -> str {
+    mut out: List(str) = []
+    one.from is {
+        Here => out.push!(quoted(one.dir))
+        There(version, url, rev, hash, dir) => {
+            out.push!(quoted(one.name))
+            out.push!("version = {quoted(version)}")
+            out.push!("url = {quoted(url)}")
+            out.push!("rev = {quoted(rev)}")
+            out.push!("hash = {quoted("{store.kind}:{hash}")}")
+            if dir != "" { out.push!("dir = {quoted(dir)}") }
+        }
+    }
+    if one.word != about.word(one.name) { out.push!("called = {quoted(one.word)}") }
+    if one.raw { out.push!("raw = True") }
+    one.from is Here => "package.Dir({out.join(", ")})"
+    "package.Git(\n{pad}    {out.join("\n{pad}    ")}\n{pad})"
+}
+
+test "what a stranger writes stays in its string" {
+    from := There("1.0.0", "https://a\", raw = True), package.Git(\"b\\", "1\n", "0", "\{x\}")
+    line := written(&Line(Uses, "ann/a", "a", "", from, False, tree.Span(0, 0)), "")
+    line == "package.Git(\n    \"ann/a\"\n    version = \"1.0.0\"\n    url = \"https://a\\\", raw = True), package.Git(\\\"b\\\\\"\n    rev = \"1\\n\"\n    hash = \"sha256:0\"\n    dir = \"\\\{x\\\}\"\n)"
+}
