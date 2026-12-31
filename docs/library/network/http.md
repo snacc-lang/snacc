@@ -46,8 +46,8 @@ The answer is a `ClientResponse` with `status`, `headers` and `url`, the one aft
 
 | On an answer | |
 |---|---|
-| `body(most)` | the rest of the body. More than `most` bytes is an error |
-| `read(most)` | a piece of it, empty at the end, so [`std.io`](../system/io.md) works with it |
+| `body(most)` | the rest of the body, or an `http.Error`. More than `most` bytes is `http.Io` with `io.TooLong` |
+| `read(most)` | a piece of it, empty at the end. Its error is an `io.Error`, so [`std.io`](../system/io.md) works with it |
 
 - Once a body is read, its connection is reused for the next request to the same origin. HTTP/2 takes many requests at once.
 - A 303, and a 301 or 302 after a POST, continue with GET and no body. Others repeat the request. A body from a reader can only be sent once, so there the redirect is the answer.
@@ -65,7 +65,7 @@ The answer is a `ClientResponse` with `status`, `headers` and `url`, the one aft
 
 `run` ends with an error when the task is stopped, when the door's timeout runs out, or when nobody could be let in for some time. **When the door gives nobody anymore, it answers what was asked, closes a connection that is silent for a second, and ends without error.** Nobody holds it up by asking on: after the `grace` the next answer is the last one of its connection.
 
-A handler gets a `&http.ServerRequest` with `method`, `url` and `headers`, `body(most)` and `read(most)` as on an answer, and `peer()`, an `Option` of the client's address. **The host in `url` is what the client says, so it proves nothing.** When the client sent a whole URL, the header `host` is the one of that URL.
+A handler gets a `&http.ServerRequest` with `method`, `url` and `headers`, `body(most)` and `read(most)` as on an answer, and `peer_addr()`, an `Option` of the client's address. **The host in `url` is what the client says, so it proves nothing.** When the client sent a whole URL, the header `host` is the one of that URL.
 
 ### Limits
 

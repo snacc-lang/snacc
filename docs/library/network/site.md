@@ -128,7 +128,7 @@ main := (sys: System) -> Result(()) {
             server.run(Door(&listener, &is_closed), (request) {
                 // It is closed while this one is answered.
                 is_closed.change((it) { it = True })
-                http.Response.plain("hello {request.peer() is Some(_)}")
+                http.Response.plain("hello {request.peer_addr() is Some(_)}")
             })?
             return Ok(())
         }
