@@ -29,6 +29,16 @@ main := (sys: System) -> Result((), io.Error) {
     waiting := sys.tasks.shared(["a"])
     waiting.change_with("b", (all, word) { all.push!(word) })
     sys.stdout.print("{count.get()} {waiting.when((all) { all.len() == 2 }, (all) { all.pop!() })?}")
+    waiting.when_with("c", (all) { all.len() < 2 }, (all, word) { all.push!(word) })?
+    // What some make and others take, 2 at once.
+    words: tasks.Queue(str) = sys.tasks.queue(2)
+    sys.stdout.print("{words.len()}")
+    for taken in sys.tasks.over(&[True, False], 2, (makes) -> int {
+        mut taken := 0
+        if makes { for word in ["a", "b", "c", "d"] { words.push(word).expect("open") }, words.close() }
+        else { while words.pop().expect("in time") is Some(_) { taken += 1 } }
+        taken
+    }) { if taken > 0 { sys.stdout.print("{taken}") } }
     Ok(())
 }
 ```
@@ -36,4 +46,6 @@ main := (sys: System) -> Result((), io.Error) {
 100, one after the other: False
 True, stopped: False
 6 Some("b")
+0
+4
 ```

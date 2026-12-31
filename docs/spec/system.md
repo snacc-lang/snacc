@@ -100,6 +100,7 @@ settings := (dir: &fs.Reader) -> Result(str, io.Error) {
 | `door.accept()`, `door.port()` | `Result(Stream, io.Error)`, the next one that connects; `Result(int, io.Error)` |
 | `for stream in door` | everyone who connects, for ever or until the [task](concurrency.md) is stopped, each a `Result(Stream, io.Error)`, since one that goes wrong is no reason to stop |
 | `door.set_timeout(Some(nanoseconds))` | `Result((), io.Error)`; nobody who comes in time is `io.TimedOut`. `None` waits for ever |
+| `sys.net.udp(port = 0, address = "127.0.0.1")`, `host.datagrams()`, `sys.net.unix(path)` | [UDP and Unix sockets](sockets.md) |
 
 A `Stream` is a `io.Reader` and a `io.Writer`. `shutdown()` says that nothing more will come from here, and `peer_addr()` gives a `Result(Addr, io.Error)` with `host` and `port`. `set_timeout(read = Some(nanoseconds), write = Some(nanoseconds))` sets the timeouts, after which reading and writing are `io.TimedOut`. One that is left out is removed, and `timeouts()` gives both as they are. An accepted stream has none. It is closed when nobody has it any more. What goes through it is not encrypted, which [`std.crypto.tls`](tls.md) does.
 

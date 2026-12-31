@@ -1,25 +1,53 @@
 pub(std)
 
 use std.io
+use std.lists
+use std.numbers
+use std.numbers.integers
 use std.os
 use std.os.sockets
 use std.pointers
 use std.tasks.waits
+use std.time
 
 // Sockets, whose waits end with the task.
 
 // `until`: monotonic deadline.
 pub connect := (socket: &os.Handle, to: &List(u8), until: int) -> Result((), io.Kind) {
     os.set_nonblocking(socket, True)?
-    if not sockets.start_connect(socket, to)? {
+    // So many can wait at a path that there is no room for one more. Elsewhere `Busy` stays so.
+    is_begun := {
+        sockets.is_path(to) => again(io.Busy, &Some(until), () {
+            sockets.start_connect(socket, to)
+        })?
+        sockets.start_connect(socket, to)?
+    }
+    if not is_begun {
         if not waits.ready(socket.number, os.to_write, &Some(until))? { return Err(io.TimedOut) }
         sockets.connected(socket)?
     }
     sockets.settle(socket)
 }
+// Asks again for as long as it says `kind`, where nothing tells when that is over.
+again(T) := (
+    kind: io.Kind
+    until: &Option(int)
+    ask: () -> Result(T, io.Kind)
+) -> Result(T, io.Kind) {
+    mut pause := time.millisecond
+    while {
+        got := ask()
+        if got is Ok(_) or (got is Err(other) and other != kind) { return got }
+        left := until.map((moment) { moment - os.clock(True) }).or(pause)
+        if left <= 0 { return Err(io.TimedOut) }
+        waits.sleep(numbers.min(pause, left))?
+        pause = numbers.min(pause * 2, 100 * time.millisecond)
+    }
+}
 // Listens at the `sockaddr` of `to` and makes the socket nonblocking.
 pub bind := (socket: &os.Handle, to: &List(u8)) -> Result((), io.Kind) {
-    sockets.listen(socket, to)?
+    sockets.bind(socket, to, True)?
+    sockets.listen(socket)?
     // Another task can take the connection that this one saw.
     os.set_nonblocking(socket, True)
 }
@@ -54,7 +82,7 @@ pub timeouts := (socket: &os.Handle) -> Result((Option(int), Option(int)), io.Ki
 }
 // When a wait that began then ends, as the timeout of the socket says.
 until := (socket: &os.Handle, writes: bool, began: int) -> Result(Option(int), io.Kind) {
-    Ok(sockets.patience(socket, writes)?.map((most) { began + most }))
+    Ok(sockets.patience(socket, writes)?.map((most) { integers.saturating_add(began, most) }))
 }
 comes := (socket: &os.Handle, writes: bool, until: &Option(int)) -> Result((), io.Kind) {
     waits.ready(socket.number, { writes => os.to_write, os.to_read }, until)? => Ok(())
@@ -66,23 +94,35 @@ pub is_silent := (socket: &os.Handle) -> bool {
 }
 // A task never waits in the call itself, where nothing could stop it. Nor does anybody after a
 // signal ended it, since the call would take all of its time again.
-received := (socket: &os.Handle, at: int, size: int) -> Result(int, io.Kind) {
+received := (
+    socket: &os.Handle
+    at: int
+    size: int
+    name: int = 0
+    count: int = 0
+) -> Result(int, io.Kind) {
     began := os.clock(True)
-    not waits.is_task() and sockets.receive(socket, at, size)? is Some(count) => Ok(count)
+    not waits.is_task() and sockets.receive(socket, at, size, name, count)? is Some(got) => Ok(got)
     until := until(socket, False, began)?
     while {
         if waits.is_stopped() { return Err(io.Stopped) }
-        if sockets.receive_now(socket, at, size)? is Some(count) { return Ok(count) }
+        if sockets.receive_now(socket, at, size, name, count)? is Some(got) { return Ok(got) }
         comes(socket, False, &until)?
     }
 }
-sent := (socket: &os.Handle, at: int, size: int) -> Result(int, io.Kind) {
+sent := (
+    socket: &os.Handle
+    at: int
+    size: int
+    name: int = 0
+    count: int = 0
+) -> Result(int, io.Kind) {
     began := os.clock(True)
-    not waits.is_task() and sockets.send(socket, at, size)? is Some(count) => Ok(count)
+    not waits.is_task() and sockets.send(socket, at, size, name, count)? is Some(got) => Ok(got)
     until := until(socket, True, began)?
     while {
         if waits.is_stopped() { return Err(io.Stopped) }
-        if sockets.send_now(socket, at, size)? is Some(count) { return Ok(count) }
+        if sockets.send_now(socket, at, size, name, count)? is Some(got) { return Ok(got) }
         comes(socket, True, &until)?
     }
 }
@@ -98,5 +138,38 @@ pub receive := (out: &mut List(u8), socket: &os.Handle, most: int) -> Result((),
 pub send := (socket: &os.Handle, bytes: &List(u8)) -> Result((), io.Kind) {
     mut at := 0
     while at < bytes.len() { at += sent(socket, pointers.address(bytes) + at, bytes.len() - at)? }
+    Ok(())
+}
+// Takes the datagrams for the `sockaddr` of `to`.
+pub take := (socket: &os.Handle, to: &List(u8)) -> Result((), io.Kind) {
+    sockets.bind(socket, to, False)?
+    os.set_nonblocking(socket, True)?
+    sockets.settle(socket)
+}
+// The next datagram, of at most `asked` bytes and 1 MiB, and the `sockaddr` of who sent it. What is
+// left of a longer one is lost, so it is `TooLong`.
+pub datagram := (socket: &os.Handle, asked: int) -> Result((List(u8), List(u8)), io.Kind) {
+    most := numbers.min(numbers.max(asked, 0), io.piece)
+    mut out: List(u8) = []
+    out.reserve!(most + 1)
+    // As long as the one of an address of 16 bytes.
+    name := List.repeat(u8(0), 28)
+    count: Array(int, 1) = [name.len()]
+    at := pointers.address(&out)
+    got := received(socket, at, most + 1, pointers.address(&name), raw.address(&count))?
+    got > most => Err(io.TooLong)
+    raw.put(raw.address(&out) + 8, got)
+    // Most are much shorter than the room for them.
+    Ok(({ got * 2 < most => out.slice(0, got), out }, name))
+}
+nobody: List(u8) = []
+// One datagram, to the `sockaddr` of `to`, or to who is connected when that is empty.
+pub post := (socket: &os.Handle, bytes: &List(u8), to: &List(u8) = &nobody) -> Result((), io.Kind) {
+    name := { to.len() == 0 => 0, pointers.address(to) }
+    until := until(socket, True, os.clock(True))?
+    // macOS says that it is full instead of waiting.
+    _ = again(io.Full, &until, () {
+        sent(socket, pointers.address(bytes), bytes.len(), name, to.len())
+    })?
     Ok(())
 }

@@ -20,26 +20,46 @@ at_once := 1
 so_error := 4
 // MSG_DONTWAIT.
 dontwait := 64
+// AF_INET6.
+long: u8 = 10
 
 // The `sockaddr_in` or `sockaddr_in6` of an address of 4 or 16 bytes.
 pub sockaddr := (address: &List(u8), port: int) -> List(u8) {
-    mut out := [{ address.len() == 4 => u8(2), 10 }, 0, u8.truncate(port / 256), u8.truncate(port)]
+    mut out := [
+        { address.len() == 4 => u8(2), long }
+        0
+        u8.truncate(port / 256)
+        u8.truncate(port)
+    ]
     if address.len() == 16 { out.extend!(&[0, 0, 0, 0]) }
     out.extend!(address)
     // Zero padding.
     while out.len() < 16 or (address.len() == 16 and out.len() < 28) { out.push!(0) }
     out
 }
-// TCP when `streams`, else UDP; IPv4 for an address of 4 bytes, else IPv6. Closed in children.
-pub open_socket := (address: &List(u8), streams: bool) -> Result(os.Handle, io.Kind) {
-    family := { address.len() == 4 => 2, 10 }
-    Ok(os.Handle(os.check(os.ask(syscalls.socket, family, { streams => 1, 2 } + cloexec, 0))?))
+// The `sockaddr_un` of a path. It has room for 107 bytes and the zero at the end.
+pub path_name := (path: &str) -> Result(List(u8), io.Kind) {
+    bytes := path.bytes()
+    bytes.len() == 0 or bytes.has(0) => Err(io.BadPath)
+    bytes.len() > 107 => Err(io.TooLong)
+    mut out: List(u8) = [1, 0]
+    out.extend!(&bytes)
+    out.push!(0)
+    Ok(out)
+}
+// Whether this is the `sockaddr` of a path.
+pub is_path := (name: &List(u8)) -> bool { name[0] == 1 }
+// For what can be at this `sockaddr`: a stream, or datagrams. Closed in children.
+pub open_socket := (to: &List(u8), streams: bool) -> Result(os.Handle, io.Kind) {
+    Ok(os.Handle(os.check(os.ask(syscalls.socket, int(to[0]), { streams => 1, 2 } + cloexec, 0))?))
 }
 // Whether it is connected already. Else the socket can be written to once it is known.
 pub start_connect := (socket: &os.Handle, to: &List(u8)) -> Result(bool, io.Kind) {
     got := os.ask(syscalls.connect, socket.number, pointers.address(to), to.len())
     // EINPROGRESS.
     got == -115 => Ok(False)
+    // EAGAIN: so many wait at a path already that nobody else can.
+    got == -11 => Err(io.Busy)
     os.check_unit(got)?
     Ok(True)
 }
@@ -49,11 +69,14 @@ pub connected := (socket: &os.Handle) -> Result((), io.Kind) {
     failed == 0 => Ok(())
     Err(os.kind(failed))
 }
-// Binds to the `sockaddr` with SO_REUSEADDR, then listens with a backlog of 128.
-pub listen := (socket: &os.Handle, to: &List(u8)) -> Result((), io.Kind) {
-    // SO_REUSEADDR.
-    set(socket, sol_socket, reuseaddr, &[1])?
-    os.check_unit(os.ask(syscalls.bind, socket.number, pointers.address(to), to.len()))?
+// Binds to the `sockaddr`. A port whose streams just ended is free for `streams`; for datagrams the
+// same option would let two programs have one port.
+pub bind := (socket: &os.Handle, to: &List(u8), streams: bool) -> Result((), io.Kind) {
+    if streams { set(socket, sol_socket, reuseaddr, &[1])? }
+    os.check_unit(os.ask(syscalls.bind, socket.number, pointers.address(to), to.len()))
+}
+// With a backlog of 128.
+pub listen := (socket: &os.Handle) -> Result((), io.Kind) {
     os.check_unit(os.ask(syscalls.listen, socket.number, 128))
 }
 // None when nobody is there any more.
@@ -71,13 +94,20 @@ pub peer_of := (socket: &os.Handle) -> Result((bytes: List(u8), port: int), io.K
     named(syscalls.peer_name, socket)
 }
 named := (call: int, socket: &os.Handle) -> Result((bytes: List(u8), port: int), io.Kind) {
-    room := sockaddr(&List.repeat(u8(0), 16), 0)
+    // For the longest one, that of a path. Nothing is written for one that has no name.
+    room := List.repeat(u8(0), 110)
     size := [room.len()]
     os.check_unit(
         os.ask(call, socket.number, pointers.address(&room), pointers.address(&size))
     )?
-    bytes := { room[0] == 2 => room.slice(4, 8), room.slice(8, 24) }
-    Ok((bytes = bytes, port = int(room[2]) * 256 + int(room[3])))
+    place(&room)
+}
+// The address, 4 or 16 bytes, and the port in a `sockaddr`. One of a path has none.
+pub place := (name: &List(u8)) -> Result((bytes: List(u8), port: int), io.Kind) {
+    is_short := name[0] == 2
+    not is_short and name[0] != long => Err(io.BadAddress)
+    bytes := { is_short => name.slice(4, 8), name.slice(8, 24) }
+    Ok((bytes = bytes, port = int(name[2]) * 256 + int(name[3])))
 }
 // None waits forever.
 pub set_patience := (socket: &os.Handle, writes: bool, most: &Option(int)) -> Result((), io.Kind) {
@@ -92,6 +122,8 @@ pub set_patience := (socket: &os.Handle, writes: bool, most: &Option(int)) -> Re
 // How long a call may wait, `None` for ever.
 pub patience := (socket: &os.Handle, writes: bool) -> Result(Option(int), io.Kind) {
     found := option(socket, { writes => sndtimeo, rcvtimeo }, 2)?
+    // What was set is rounded up.
+    found[0] >= int.max() / time.second => Ok(Some(int.max()))
     most := found[0] * time.second + found[1] * time.microsecond
     Ok({ most == 0 => None, Some(most) })
 }
@@ -120,25 +152,64 @@ interrupted := -4
 // How a socket stands once it is connected.
 pub settle := (socket: &os.Handle) -> Result((), io.Kind) { os.set_nonblocking(socket, False) }
 // These wait as long as the patience of the socket. None when a signal ended that: the system would
-// begin it again, so the caller waits for what is left of it.
-pub receive := (socket: &os.Handle, at: int, size: int) -> Result(Option(int), io.Kind) {
-    unless_signal(os.ask(syscalls.recvfrom, socket.number, at, size, 0))
+// begin it again, so the caller waits for what is left of it. `name` is where the `sockaddr` of the
+// other side goes, and `count` where its length stands.
+pub receive := (
+    socket: &os.Handle
+    at: int
+    size: int
+    name: int = 0
+    count: int = 0
+) -> Result(Option(int), io.Kind) {
+    unless_signal(os.ask(syscalls.recvfrom, socket.number, at, size, 0, name, count))
 }
-// How many bytes were taken, which may be fewer; a closed peer is an error, never SIGPIPE.
-pub send := (socket: &os.Handle, at: int, size: int) -> Result(Option(int), io.Kind) {
-    unless_signal(os.ask(syscalls.sendto, socket.number, at, size, nosignal))
+// How many bytes were taken, which may be fewer; a closed peer is an error, never SIGPIPE. `name`
+// is the `sockaddr` that they go to, of `count` bytes, and 0 for the one that is connected.
+pub send := (
+    socket: &os.Handle
+    at: int
+    size: int
+    name: int = 0
+    count: int = 0
+) -> Result(Option(int), io.Kind) {
+    unless_signal(given(socket, at, size, nosignal, name, count)?)
+}
+given := (
+    socket: &os.Handle
+    at: int
+    size: int
+    flags: int
+    name: int
+    count: int
+) -> Result(int, io.Kind) {
+    got := os.ask(syscalls.sendto, socket.number, at, size, flags, name, count)
+    // EINVAL: from an address of this machine there is no way to one outside.
+    got == -22 and name != 0 => Err(io.Unreachable)
+    Ok(got)
 }
 unless_signal := (got: int) -> Result(Option(int), io.Kind) {
     got == interrupted => Ok(None)
     Ok(Some(os.check(got)?))
 }
 // The others give None where they would wait.
-pub receive_now := (socket: &os.Handle, at: int, size: int) -> Result(Option(int), io.Kind) {
-    os.unless_waits(os.ask(syscalls.recvfrom, socket.number, at, size, dontwait))
+pub receive_now := (
+    socket: &os.Handle
+    at: int
+    size: int
+    name: int = 0
+    count: int = 0
+) -> Result(Option(int), io.Kind) {
+    os.unless_waits(os.ask(syscalls.recvfrom, socket.number, at, size, dontwait, name, count))
 }
 // How many bytes were taken, which may be fewer.
-pub send_now := (socket: &os.Handle, at: int, size: int) -> Result(Option(int), io.Kind) {
-    os.unless_waits(os.ask(syscalls.sendto, socket.number, at, size, nosignal + dontwait))
+pub send_now := (
+    socket: &os.Handle
+    at: int
+    size: int
+    name: int = 0
+    count: int = 0
+) -> Result(Option(int), io.Kind) {
+    os.unless_waits(given(socket, at, size, nosignal + dontwait, name, count)?)
 }
 // Nothing more is sent.
 pub finish := (socket: &os.Handle) -> Result((), io.Kind) {

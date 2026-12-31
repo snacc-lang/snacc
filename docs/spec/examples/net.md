@@ -38,3 +38,61 @@ test "an address" {
     net.Addr("::1", 80).str() == "[::1]:80"
 }
 ```
+
+Datagrams, with anybody and with one:
+
+```
+use std.io
+use std.net
+use std.time
+
+main := (sys: System) -> Result((), io.Error) {
+    server := sys.net.udp()?
+    server.set_timeout(read = Some(5 * time.second))?
+    client := sys.net.host("127.0.0.1", server.port()?).datagrams()?
+    client.set_timeout(read = Some(5 * time.second))?
+    client.send(&"ping".bytes())?
+    got: net.Datagram = server.receive()?
+    sys.stdout.print("{str.from(&got.bytes)} from {got.from.host}")
+    server.send(&"pong".bytes(), &got.from)?
+    sys.stdout.print("{str.from(&client.receive()?)}")
+    Ok(())
+}
+```
+```output
+ping from 127.0.0.1
+pong
+```
+
+Two programs of one machine. Datagrams at a path are not on Windows:
+
+```
+use std.io
+use std.time
+
+main := (sys: System) -> Result((), io.Error) {
+    dir := sys.fs.temp_dir(".")?
+    unix := sys.net.unix("{dir.path()}/talk")
+    listener := unix.listen()?
+    client := unix.connect(timeout = 5 * time.second)?
+    server := listener.accept()?
+    io.write_str(&client, "hello")?
+    client.shutdown()?
+    sys.stdout.print("{io.read_str(&server)?}")
+
+    notes := sys.net.unix("{dir.path()}/notes")
+    notes.take() is {
+        Err(why) => sys.stdout.print("{why.kind == io.Unsupported}")
+        Ok(inbox) => {
+            inbox.set_timeout(Some(5 * time.second))?
+            notes.datagrams()?.send(&"ready".bytes())?
+            sys.stdout.print("{inbox.receive()? == "ready".bytes()}")
+        }
+    }
+    Ok(())
+}
+```
+```output
+hello
+True
+```

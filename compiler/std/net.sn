@@ -4,12 +4,13 @@ use std.net.blocking
 use std.net.dns
 use std.net.ip
 use std.os
+use std.os.files
 use std.os.sockets
 use std.strings
 use std.tasks.waits
 use std.time
 
-// TCP.
+// TCP, UDP and Unix sockets.
 
 // The right to use the network, `sys.net`.
 pub Net := priv (all: ()) {
@@ -25,13 +26,23 @@ pub Net := priv (all: ()) {
         all := io.about(&name, dns.resolve(name, waits.after(timeout)))?
         Ok(all.map(ip.print))
     }
+    // The right to one Unix socket, which is a file at `path`.
+    pub unix := (&self, path: str) -> Unix { Unix(path) }
     // Port 0: any; default is loopback only.
     pub listen := (&self, port: int, address: str = "127.0.0.1") -> Result(Listener, io.Error) {
         name := "{address}:{port}"
-        Some(bytes) := ip.parse(address) else => return Err(io.Error(name, io.BadAddress))
-        socket := io.about(&name, sockets.open_socket(&bytes, True))?
-        io.about(&name, blocking.bind(&socket, &sockaddr(&bytes, port, name)?))?
-        Ok(Listener(socket, name))
+        to := io.about(&name, sockaddr(&address, port))?
+        socket := io.about(&name, sockets.open_socket(&to, True))?
+        io.about(&name, blocking.bind(&socket, &to))?
+        Ok(Listener(None, socket, name))
+    }
+    // Datagrams from and to anybody, UDP. Port 0: any; default is loopback only.
+    pub udp := (&self, port: int = 0, address: str = "127.0.0.1") -> Result(Udp, io.Error) {
+        name := "{address}:{port}"
+        to := io.about(&name, sockaddr(&address, port))?
+        socket := io.about(&name, sockets.open_socket(&to, False))?
+        io.about(&name, blocking.take(&socket, &to))?
+        Ok(Udp(socket, name, address.has(":")))
     }
 }
 // A name or address and a port, not connected yet.
@@ -39,16 +50,24 @@ pub Host := priv (name: str, port: int) {
     pub drop! := (&mut self) { }
     // `timeout` bounds connect and each later wait.
     pub connect := (&self, timeout: int = 30 * time.second) -> Result(Stream, io.Error) {
+        (socket, name) := self.reach(timeout, True)?
+        stream(socket, name)
+    }
+    // Datagrams from and to this port alone, UDP. `timeout` is as in `connect`, which here says
+    // nothing about whether anybody is there.
+    pub datagrams := (&self, timeout: int = 30 * time.second) -> Result(Datagrams, io.Error) {
+        (socket, name) := self.reach(timeout, False)?
+        Ok(Datagrams(socket, name))
+    }
+    reach := (&self, timeout: int, streams: bool) -> Result((os.Handle, str), io.Error) {
         name := "{self.name}:{self.port}"
         mut last := io.Error(name, io.UnknownHost)
         until := waits.after(timeout)
         for bytes in io.about(&name, dns.resolve(self.name, until))? {
             if until <= os.clock(True) { return Err(io.Error(name, io.TimedOut)) }
-            connect(&bytes, self.port, until, name) is {
-                Ok(stream) => {
-                    stream.set_timeout(Some(timeout), Some(timeout))?
-                    return Ok(stream)
-                }
+            to := io.about(&name, numbered(&bytes, self.port))?
+            io.about(&name, connect(&to, until, streams, timeout)) is {
+                Ok(socket) => return Ok((socket, name))
                 Err(error) => last = error
             }
         }
@@ -56,7 +75,7 @@ pub Host := priv (name: str, port: int) {
     }
 }
 // Iterates over connections: `for stream in listener { ... }`.
-pub Listener := priv (socket: os.Handle, name: str, ended: bool = False) {
+pub Listener := priv (file: Option(Place), socket: os.Handle, name: str, ended: bool = False) {
     // The last one is `Stopped`.
     pub next! := (&mut self) -> Option(Result(Stream, io.Error)) {
         self.ended => None
@@ -66,7 +85,9 @@ pub Listener := priv (socket: os.Handle, name: str, ended: bool = False) {
     }
     // Waits for a connection. Its stream has no timeouts.
     pub accept := (&self) -> Result(Stream, io.Error) {
-        stream(io.about(&self.name, blocking.accept(&self.socket))?, self.name)
+        socket := io.about(&self.name, blocking.accept(&self.socket))?
+        self.file is Some(_) => Ok(Stream(socket, self.name))
+        stream(socket, self.name)
     }
     // The timeout of `accept` in nanoseconds, or None for none.
     pub set_timeout := (&self, most: Option(int)) -> Result((), io.Error) {
@@ -120,16 +141,150 @@ pub Stream := priv (socket: os.Handle, name: str) {
     }
 }
 
-connect := (bytes: &List(u8), port: int, until: int, name: &str) -> Result(Stream, io.Error) {
-    socket := io.about(&name, sockets.open_socket(bytes, True))?
-    io.about(&name, blocking.connect(&socket, &sockaddr(bytes, port, name)?, until))?
-    stream(socket, name.copy())
+// One datagram, and who sent it.
+pub Datagram := (bytes: List(u8), from: Addr)
+// The most that fits into a datagram of UDP is a little less.
+most := 0xFFFF
+// Datagrams from and to anybody, each by itself: they can get lost, and come twice or in another
+// order. An empty one is one too.
+pub Udp := priv (socket: os.Handle, name: str, long: bool) {
+    // The next one. `TooLong` is one of more than `most` bytes, which is lost.
+    pub receive := (&self, most: int = most) -> Result(Datagram, io.Error) {
+        (bytes, name) := io.about(&self.name, blocking.datagram(&self.socket, most))?
+        (from, port) := io.about(&self.name, sockets.place(&name))?
+        Ok(Datagram(bytes, Addr(ip.print(&from), port)))
+    }
+    // `to` holds an address and no name, which `resolve` turns into addresses.
+    pub send := (&self, bytes: &List(u8), to: &Addr) -> Result((), io.Error) {
+        name := "{to}"
+        Some(found) := ip.parse(&to.host) else => return Err(io.Error(name, io.BadAddress))
+        // `0.0.0.0` reaches nobody at a long address.
+        to.port == 0 or (not self.long and found.len() != 4) => Err(io.Error(name, io.BadAddress))
+        // A socket for the long ones knows the short ones in this way.
+        whole := {
+            self.long and found.len() == 4 => {
+                mut out: List(u8) = List.repeat(0, 10)
+                out.extend!(&[0xFF, 0xFF])
+                out.extend!(&found)
+                out
+            }
+            found
+        }
+        place := io.about(&name, numbered(&whole, to.port))?
+        io.about(&name, blocking.post(&self.socket, bytes, &place))
+    }
+    // The port in use, which says what `udp(0)` got.
+    pub port := (&self) -> Result(int, io.Error) {
+        io.about(&self.name, sockets.port_of(&self.socket))
+    }
+    // The timeouts in nanoseconds, or None for none, which is how it begins.
+    pub set_timeout := (
+        &self
+        read: Option(int) = None
+        write: Option(int) = None
+    ) -> Result((), io.Error) {
+        io.about(&self.name, blocking.set_timeout(&self.socket, read, write))
+    }
+}
+// Datagrams from and to one other side. What others send does not arrive.
+pub Datagrams := priv (socket: os.Handle, name: str) {
+    // The next one, as of `Udp`. `Refused` says that nobody was there for one sent before.
+    pub receive := (&self, most: int = most) -> Result(List(u8), io.Error) {
+        blocking.datagram(&self.socket, most) is {
+            Ok((bytes, _)) => Ok(bytes)
+            // What Windows calls it.
+            Err(io.Closed) => Err(io.Error(self.name, io.Refused))
+            Err(kind) => Err(io.Error(self.name, kind))
+        }
+    }
+    // One datagram.
+    pub send := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        io.about(&self.name, blocking.post(&self.socket, bytes))
+    }
+    // The timeouts in nanoseconds, or None for none.
+    pub set_timeout := (
+        &self
+        read: Option(int) = None
+        write: Option(int) = None
+    ) -> Result((), io.Error) {
+        io.about(&self.name, blocking.set_timeout(&self.socket, read, write))
+    }
+}
+// A Unix socket: a file through which the programs of one machine talk. Whoever may write to the
+// file may connect.
+pub Unix := priv (path: str) {
+    pub drop! := (&mut self) { }
+    // `timeout` bounds connect and each later wait.
+    pub connect := (&self, timeout: int = 30 * time.second) -> Result(Stream, io.Error) {
+        Ok(Stream(self.reach(timeout, True)?, self.path))
+    }
+    // Makes the file, which goes away with the listener. `Busy` when there is one already, also
+    // when nobody listens there any more.
+    pub listen := (&self) -> Result(Listener, io.Error) {
+        to := io.about(&self.path, sockets.path_name(&self.path))?
+        socket := io.about(&self.path, sockets.open_socket(&to, True))?
+        io.about(&self.path, blocking.bind(&socket, &to))?
+        Ok(Listener(Some(Place.of(self.path)), socket, self.path))
+    }
+    // Sends datagrams to whoever takes them here. `Unsupported` on Windows.
+    pub datagrams := (&self, timeout: int = 30 * time.second) -> Result(Datagrams, io.Error) {
+        Ok(Datagrams(self.reach(timeout, False)?, self.path))
+    }
+    // Makes the file as `listen` does, and takes datagrams there. `Unsupported` on Windows.
+    pub take := (&self) -> Result(Inbox, io.Error) {
+        to := io.about(&self.path, sockets.path_name(&self.path))?
+        socket := io.about(&self.path, sockets.open_socket(&to, False))?
+        io.about(&self.path, blocking.take(&socket, &to))?
+        Ok(Inbox(Place.of(self.path), socket))
+    }
+    reach := (&self, timeout: int, streams: bool) -> Result(os.Handle, io.Error) {
+        to := io.about(&self.path, sockets.path_name(&self.path))?
+        io.about(&self.path, connect(&to, waits.after(timeout), streams, timeout))
+    }
+}
+// The datagrams that others send to a Unix socket. None gets lost: who sends too many waits.
+pub Inbox := priv (file: Place, socket: os.Handle) {
+    // The next one. `TooLong` is one of more than `most` bytes, which is lost.
+    pub receive := (&self, most: int = most) -> Result(List(u8), io.Error) {
+        (bytes, _) := io.about(&self.file.path, blocking.datagram(&self.socket, most))?
+        Ok(bytes)
+    }
+    // The timeout of `receive` in nanoseconds, or None for none.
+    pub set_timeout := (&self, most: Option(int)) -> Result((), io.Error) {
+        io.about(&self.file.path, blocking.set_timeout(&self.socket, most, &None))
+    }
+}
+// The file of a Unix socket, which goes away with it, unless another one took its place. It stands
+// in front of the socket, which keeps others from its place until the file is gone.
+Place := priv (path: str, made: Option((int, int))) {
+    of := (path: str) -> Place { Place(path, files.identity(&path)) }
+    drop! := (&mut self) {
+        if self.made is Some(_) and files.identity(&self.path) == self.made {
+            _ = files.remove(&None, &self.path)
+        }
+    }
+}
+
+connect := (
+    to: &List(u8)
+    until: int
+    streams: bool
+    timeout: int
+) -> Result(os.Handle, io.Kind) {
+    socket := sockets.open_socket(to, streams)?
+    blocking.connect(&socket, to, until)?
+    blocking.set_timeout(&socket, &Some(timeout), &Some(timeout))?
+    Ok(socket)
 }
 stream := (socket: os.Handle, name: str) -> Result(Stream, io.Error) {
     io.about(&name, sockets.set_nodelay(&socket))?
     Ok(Stream(socket, name))
 }
-sockaddr := (bytes: &List(u8), port: int, name: &str) -> Result(List(u8), io.Error) {
+sockaddr := (address: &str, port: int) -> Result(List(u8), io.Kind) {
+    ip.parse(address) is Some(bytes) => numbered(&bytes, port)
+    Err(io.BadAddress)
+}
+numbered := (bytes: &List(u8), port: int) -> Result(List(u8), io.Kind) {
     u16.from(port) is Some(_) => Ok(sockets.sockaddr(bytes, port))
-    Err(io.Error(name.copy(), io.BadAddress))
+    Err(io.BadAddress)
 }

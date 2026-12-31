@@ -39,7 +39,7 @@ Has to be in it:
 | Installing on a machine that never saw snacc, on each system | tested in the suite, not yet by hand |
 | Three real programs, the first one `forage`, a `grep` that is measured against `ripgrep` | open |
 
-Comes if it is ready by then, and does not hold it up: queues between tasks, UDP and Unix sockets, QUIC and HTTP/3.
+Comes if it is ready by then, and does not hold it up: QUIC and HTTP/3.
 
 The repository opens with the first alpha, and bugs are reported there from then on.
 

@@ -4,7 +4,6 @@ use std.io
 use std.lists
 use std.os
 use std.os.calls
-use std.os.pipes
 use std.pointers
 
 // Sockets of Windows.
@@ -18,8 +17,9 @@ rcvtimeo := 0x1006
 so_error := 0x1007
 tcp := 6
 at_once := 1
-pending := 997
 wouldblock := 10_035
+// AF_INET6.
+long: u8 = 23
 
 // What a function gives that says 0 when it worked.
 check := (got: int) -> Result((), io.Kind) { calls.half(got) == 0 => Ok(()), Err(calls.last()) }
@@ -42,19 +42,38 @@ pub start := () -> Result((), io.Kind) {
 
 // The `sockaddr_in` or `sockaddr_in6` of an address of 4 or 16 bytes.
 pub sockaddr := (address: &List(u8), port: int) -> List(u8) {
-    mut out := [{ address.len() == 4 => u8(2), 23 }, 0, u8.truncate(port / 256), u8.truncate(port)]
+    mut out := [
+        { address.len() == 4 => u8(2), long }
+        0
+        u8.truncate(port / 256)
+        u8.truncate(port)
+    ]
     if address.len() == 16 { out.extend!(&[0, 0, 0, 0]) }
     out.extend!(address)
     // Zero padding.
     while out.len() < 16 or (address.len() == 16 and out.len() < 28) { out.push!(0) }
     out
 }
-// TCP when `streams`, else UDP; IPv4 for an address of 4 bytes, else IPv6.
-pub open_socket := (address: &List(u8), streams: bool) -> Result(os.Handle, io.Kind) {
+// The `sockaddr_un` of a path. It has room for 107 bytes and the zero at the end.
+pub path_name := (path: &str) -> Result(List(u8), io.Kind) {
+    bytes := path.bytes()
+    bytes.len() == 0 or bytes.has(0) => Err(io.BadPath)
+    bytes.len() > 107 => Err(io.TooLong)
+    mut out: List(u8) = [1, 0]
+    out.extend!(&bytes)
+    out.push!(0)
+    Ok(out)
+}
+// Whether this is the `sockaddr` of a path.
+pub is_path := (name: &List(u8)) -> bool { name[0] == 1 }
+// For what can be at this `sockaddr`: a stream, or datagrams.
+pub open_socket := (to: &List(u8), streams: bool) -> Result(os.Handle, io.Kind) {
+    // There are no datagrams at a path here.
+    is_path(to) and not streams => Err(io.Unsupported)
     start()?
     owned(calls.ask(
         raw.imported("ws2_32.dll", "WSASocketW")
-        { address.len() == 4 => 2, 23 }
+        int(to[0])
         { streams => 1, 2 }
         0
         0
@@ -81,19 +100,42 @@ pub connected := (socket: &os.Handle) -> Result((), io.Kind) {
     failed == 0 => Ok(())
     Err(calls.kind(failed))
 }
-// Binds to the `sockaddr`, for this socket alone, then listens with a backlog of 128.
-pub listen := (socket: &os.Handle, to: &List(u8)) -> Result((), io.Kind) {
+// Binds to the `sockaddr`, for this socket alone.
+pub bind := (socket: &os.Handle, to: &List(u8), streams: bool) -> Result((), io.Kind) {
     // SO_EXCLUSIVEADDRUSE: nobody else gets the same port. A port is free again at once here, and
     // SO_REUSEADDR would let two have it.
-    set(socket, sol_socket, exclusive, 1)?
+    if not is_path(to) { set(socket, sol_socket, exclusive, 1)? }
     // IPV6_V6ONLY is on at first, and `::` means every address elsewhere.
-    if to[0] == 23 { set(socket, 41, 27, 0)? }
+    if to[0] == long { set(socket, 41, 27, 0)? }
+    if not streams { ignore(socket)? }
     check(calls.ask(
         raw.imported("ws2_32.dll", "bind")
         real(socket)
         pointers.address(to)
         to.len()
-    ))?
+    ))
+}
+// Without SIO_UDP_CONNRESET and SIO_UDP_NETRESET, receiving fails after a datagram that did not get
+// to anybody.
+ignore := (socket: &os.Handle) -> Result((), io.Kind) {
+    switch_off(socket, 0x9800_000C)?
+    switch_off(socket, 0x9800_000F)
+}
+switch_off := (socket: &os.Handle, what: int) -> Result((), io.Kind) {
+    room: Array(int, 2) = [0, 0]
+    check(calls.ask(
+        raw.imported("ws2_32.dll", "WSAIoctl")
+        real(socket)
+        what
+        raw.address(&room)
+        4
+        0
+        0
+        raw.address(&room) + 8
+    ))
+}
+// With a backlog of 128.
+pub listen := (socket: &os.Handle) -> Result((), io.Kind) {
     check(calls.ask(raw.imported("ws2_32.dll", "listen"), real(socket), 128))
 }
 // None when nobody is there any more.
@@ -106,8 +148,7 @@ pub accept_now := (socket: &os.Handle) -> Result(Option(os.Handle), io.Kind) {
     one := os.Handle(got + 1)
     // HANDLE_FLAG_INHERIT.
     _ = calls.ask(raw.imported("kernel32.dll", "SetHandleInformation"), got, 1, 0)
-    // It does not wait either, since its listener does not.
-    os.set_nonblocking(&one, False)?
+    os.set_nonblocking(&one, True)?
     Ok(Some(one))
 }
 // The local port, which says what was chosen after binding to port 0.
@@ -119,11 +160,18 @@ pub peer_of := (socket: &os.Handle) -> Result((bytes: List(u8), port: int), io.K
     named(raw.imported("ws2_32.dll", "getpeername"), socket)
 }
 named := (function: int, socket: &os.Handle) -> Result((bytes: List(u8), port: int), io.Kind) {
-    room := sockaddr(&List.repeat(u8(0), 16), 0)
+    // For the longest one, that of a path. Nothing is written for one that has no name.
+    room := List.repeat(u8(0), 110)
     size: Array(int, 1) = [room.len()]
     check(calls.ask(function, real(socket), pointers.address(&room), raw.address(&size)))?
-    bytes := { room[0] == 2 => room.slice(4, 8), room.slice(8, 24) }
-    Ok((bytes = bytes, port = int(room[2]) * 256 + int(room[3])))
+    place(&room)
+}
+// The address, 4 or 16 bytes, and the port in a `sockaddr`. One of a path has none.
+pub place := (name: &List(u8)) -> Result((bytes: List(u8), port: int), io.Kind) {
+    is_short := name[0] == 2
+    not is_short and name[0] != long => Err(io.BadAddress)
+    bytes := { is_short => name.slice(4, 8), name.slice(8, 24) }
+    Ok((bytes = bytes, port = int(name[2]) * 256 + int(name[3])))
 }
 // None waits forever, which is 0 here.
 pub set_patience := (socket: &os.Handle, writes: bool, most: &Option(int)) -> Result((), io.Kind) {
@@ -160,78 +208,75 @@ option := (socket: &os.Handle, what: int) -> Result(int, io.Kind) {
     ))?
     Ok(calls.half(room[0]))
 }
-// How a socket stands once it is connected.
-pub settle := (socket: &os.Handle) -> Result((), io.Kind) { os.set_nonblocking(socket, False) }
-// These wait as long as the patience of the socket. No signal ends that here, so there is always a
-// count.
-pub receive := (socket: &os.Handle, at: int, size: int) -> Result(Option(int), io.Kind) {
-    count(calls.half(calls.ask(raw.imported("ws2_32.dll", "recv"), real(socket), at, size, 0)))
+// No socket ever waits in a call here. A call that waits cannot be told to stop, and one that is
+// cancelled may have sent a part already. So all four give None, and the caller waits.
+pub settle := (_socket: &os.Handle) -> Result((), io.Kind) { Ok(()) }
+// These two are `receive_now` and `send_now` here: `None` is where they would wait.
+pub receive := (
+    socket: &os.Handle
+    at: int
+    size: int
+    name: int = 0
+    count: int = 0
+) -> Result(Option(int), io.Kind) {
+    receive_now(socket, at, size, name, count)
 }
-// How many bytes were taken, which may be fewer.
-pub send := (socket: &os.Handle, at: int, size: int) -> Result(Option(int), io.Kind) {
-    count(calls.half(calls.ask(raw.imported("ws2_32.dll", "send"), real(socket), at, size, 0)))
+// `None` where it would wait.
+pub send := (
+    socket: &os.Handle
+    at: int
+    size: int
+    name: int = 0
+    count: int = 0
+) -> Result(Option(int), io.Kind) {
+    send_now(socket, at, size, name, count)
 }
-count := (got: int) -> Result(Option(int), io.Kind) {
-    got == 0xFFFF_FFFF => Err(calls.last())
-    Ok(Some(got))
+// How many bytes came, or `None` where it would wait. `name` is where the `sockaddr` of the other
+// side goes, and `count` where its length stands.
+pub receive_now := (
+    socket: &os.Handle
+    at: int
+    size: int
+    name: int = 0
+    count: int = 0
+) -> Result(Option(int), io.Kind) {
+    counted(calls.half(calls.ask(
+        raw.imported("ws2_32.dll", "recvfrom")
+        real(socket)
+        at
+        size
+        0
+        name
+        count
+    )))
 }
-// The others give None where they would wait.
-pub receive_now := (socket: &os.Handle, at: int, size: int) -> Result(Option(int), io.Kind) {
-    now(socket, False, at, size)
+// How many bytes were taken, which may be fewer, or `None` where it would wait. `name` is the
+// `sockaddr` that they go to, of `count` bytes, and 0 for the one that is connected.
+pub send_now := (
+    socket: &os.Handle
+    at: int
+    size: int
+    name: int = 0
+    count: int = 0
+) -> Result(Option(int), io.Kind) {
+    got := counted(calls.half(calls.ask(
+        raw.imported("ws2_32.dll", "sendto")
+        real(socket)
+        at
+        size
+        0
+        name
+        count
+    )))
+    // WSAEINVAL: from an address of this machine there is no way to one outside.
+    got == Err(io.Other(10_022)) and name != 0 => Err(io.Unreachable)
+    got
 }
-// How many bytes were taken, which may be fewer; `None` where it would wait.
-pub send_now := (socket: &os.Handle, at: int, size: int) -> Result(Option(int), io.Kind) {
-    now(socket, True, at, size)
-}
-// Starts it with an event and ends it at once when it has to wait. No flag says this for one call,
-// and one for the whole socket would be seen by other tasks.
-now := (socket: &os.Handle, writes: bool, at: int, size: int) -> Result(Option(int), io.Kind) {
-    event := os.Handle(os.bell(False)?)
-    buffer: Array(int, 2) = [size, at]
-    // OVERLAPPED, and then how many bytes, and flags.
-    state: Array(int, 6) = [0, 0, 0, event.number, 0, 0]
-    from := raw.address(&state)
-    got := {
-        writes => calls.ask(
-            raw.imported("ws2_32.dll", "WSASend")
-            real(socket)
-            raw.address(&buffer)
-            1
-            from + 32
-            0
-            from
-            0
-        )
-        calls.ask(
-            raw.imported("ws2_32.dll", "WSARecv")
-            real(socket)
-            raw.address(&buffer)
-            1
-            from + 32
-            from + 40
-            from
-            0
-        )
-    }
-    if calls.half(got) != 0 {
-        code := calls.code()
-        if code == wouldblock { return Ok(None) }
-        if code != pending { return Err(calls.kind(code)) }
-        pipes.cancel(real(socket), from, event.number)
-        if not calls.done(calls.ask(
-            raw.imported("ws2_32.dll", "WSAGetOverlappedResult")
-            real(socket)
-            from
-            from + 32
-            0
-            from + 40
-        )) {
-            why := calls.code()
-            // WSA_OPERATION_ABORTED.
-            return { why == 995 => Ok(None), Err(calls.kind(why)) }
-        }
-    }
-    Ok(Some(calls.half(state[4])))
+counted := (got: int) -> Result(Option(int), io.Kind) {
+    got != 0xFFFF_FFFF => Ok(Some(got))
+    code := calls.code()
+    code == wouldblock => Ok(None)
+    Err(calls.kind(code))
 }
 // Nothing more is sent.
 pub finish := (socket: &os.Handle) -> Result((), io.Kind) {
