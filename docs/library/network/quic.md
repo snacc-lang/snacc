@@ -56,7 +56,7 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 | `accept(..)` | returns the next `Stream` the other side opened |
 | `close(code, reason)` | ends it at once with all its streams. The other side gets both as `Closed`, after what came before |
 | `protocol()`, `peer_certificates()` | what both speak; the other side's certificates, its own first |
-| `remote()` | the other side's address |
+| `peer_addr()` | the other side's address |
 
 | On a `Stream` | Does |
 |---|---|
@@ -138,7 +138,7 @@ ask := (sys: &System, port: int) -> Result(str) {
     from := link.peer_certificates()[0].names()
     link.close(0, "done")
     link.open() is { Ok(_) => out.push!("still open"), Err(why) => out.push!(why.str()) }
-    Ok("{out} by {link.protocol()} from {from} at {link.remote().host}")
+    Ok("{out} by {link.protocol()} from {from} at {link.peer_addr().host}")
 }
 
 main := (sys: System) -> Result(()) {
