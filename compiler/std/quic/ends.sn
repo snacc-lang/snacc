@@ -1,0 +1,259 @@
+pub(std)
+
+use std.io
+use std.lists
+use std.net
+use std.numbers
+use std.os
+use std.quic.lines
+use std.tasks.monitor
+
+// Many connections over one socket. Whoever waits for something reads for all of them, and when it
+// has what it wanted another one that waits goes on with that.
+//
+// The lock of a connection and that of the table are never held together. What the table knows of
+// the time at which a connection has something to do is never too late, only too early.
+
+// How long a datagram may be that comes here, which is more than most ways take.
+pub room := 1500
+
+// The socket, what stands behind it, and what wakes the one who reads.
+pub Socket := priv (udp: net.Udp, held: monitor.Shared(lines.Table), bell: os.Handle) {
+    // Takes over the socket.
+    pub new := (udp: net.Udp) -> Result(Socket, io.Error) {
+        bell := os.bell(False).map_err((kind) { io.Error("quic", kind) })?
+        Ok(Socket(udp, monitor.new(lines.Table.new()), os.Handle(bell)))
+    }
+    // The connection with this number, unless it is gone.
+    pub get := (&self, id: int) -> Option(lines.Found) { self.held.change((all) { all.get(id) }) }
+    // A connection that this side begins, which is called `name`.
+    pub push := (&self, to: net.Addr, name: List(u8), line: lines.Line) -> lines.Found {
+        self.held.change_with((to, name, line), (all, it) {
+            (whom, called, one) := it
+            all.push!(whom, called, Rc(monitor.new(one)), None)
+        })
+    }
+    // Another name for it, before the other side hears of that.
+    pub name := (&self, id: int, name: List(u8)) {
+        self.held.change_with(name, (all, it) { all.name!(id, it) })
+    }
+    // Clients are wanted from now on.
+    pub open := (&self) { self.held.change((all) { all.is_open = True }) }
+    // The next client that came and that nobody took.
+    pub arrival := (&self) -> Option(int) {
+        self.held.change((all) {
+            all.fresh.len() == 0 => None
+            Some(all.fresh.remove!(0))
+        })
+    }
+
+    // Changes a connection, and sends what comes of it. `wakes`: another one may wait for this.
+    pub change(I, R) := (
+        &self
+        one: &lines.Found
+        item: I
+        by: (&mut lines.Line, I, int) -> R
+        wakes: bool = False
+    ) -> Result(R, io.Error) {
+        now := os.clock(True)
+        (out, work) := one.line.value().change_with(item, (line, it) {
+            out := by(line, it, now)
+            mut work := line.work!(now)
+            if wakes and line.is_leading { work.wakes = True }
+            (out, work)
+        })
+        mut has_more := self.send(one, work)?
+        while has_more { has_more = self.work(one)? }
+        Ok(out)
+    }
+    // Does what is due for this one. Whether there may be more.
+    work := (&self, one: &lines.Found) -> Result(bool, io.Error) {
+        now := os.clock(True)
+        self.send(one, one.line.value().change((line) { line.work!(now) }))
+    }
+    send := (&self, one: &lines.Found, work: lines.Work) -> Result(bool, io.Error) {
+        if work.due is Some(_) or work.wakes or work.is_over {
+            (due, wakes, is_over) := (work.due, work.wakes, work.is_over)
+            self.held.change((all) {
+                mut rings := wakes and all.is_led
+                if is_over {
+                    all.remove!(one.id)
+                } else if due is Some(at) and all.tell!(one.id, at) {
+                    rings = True
+                }
+                if rings and not all.is_rung {
+                    all.is_rung = True
+                    os.ring(self.bell.number)
+                }
+            })
+        }
+        for some in &work.all { self.post(some, &one.to)? }
+        Ok(work.all.len() >= lines.burst)
+    }
+    // One that does not go out is like one that got lost.
+    post := (&self, datagram: &List(u8), to: &net.Addr) -> Result((), io.Error) {
+        self.udp.send(datagram, to) is Err(why) and why.kind == io.Stopped => Err(why)
+        Ok(())
+    }
+
+    // Waits until a client came.
+    pub await := (&self) -> Result((), io.Error) {
+        while {
+            Some(ticket) := self.enter(lines.Door) else => {
+                looks := () -> bool { self.held.change((all) { all.fresh.len() > 0 }) }
+                done := self.read(looks, &None)
+                self.yield()
+                return done
+            }
+            got := self.held.when(
+                (all) { all.fresh.len() > 0 or all.turn }
+                (all) {
+                    all.turn = False
+                    all.fresh.len() > 0
+                }
+            )
+            self.leave(ticket, got != Ok(False))
+            if got? { return Ok(()) }
+        }
+    }
+    // Waits until this connection `fits`. `io.TimedOut` at `end`.
+    pub wait := (
+        &self
+        one: &lines.Found
+        fits: (&lines.Line) -> bool
+        end: Option(int) = None
+    ) -> Result((), io.Error) {
+        line := one.line.value()
+        line.change((it) { fits(it) }) => Ok(())
+        // Whoever was told to read comes back here, and may not leave before it did: nobody else
+        // was told.
+        while {
+            Some(ticket) := self.enter(lines.At(one.line.copy())) else => {
+                // From the first look on, a change that others make here rings the bell.
+                looks := () -> bool {
+                    line.change((it) {
+                        it.is_leading = True
+                        fits(it)
+                    })
+                }
+                done := self.read(looks, &end)
+                line.change((it) { it.is_leading = False })
+                self.yield()
+                return done
+            }
+            left := end.map((at) { numbers.max(at - os.clock(True), 0) })
+            got := line.when(
+                (it) { fits(it) or it.turn }
+                (it) {
+                    it.turn = False
+                    fits(it)
+                }
+                left
+            )
+            self.leave(ticket, got != Ok(False))
+            if got? { return Ok(()) }
+        }
+    }
+    enter := (&self, at: lines.Spot) -> Option(int) {
+        self.held.change_with(at, (all, it) { all.enter!(it) })
+    }
+    // Nobody reads now, so another one that waits has to.
+    yield := (&self) {
+        self.follow(self.held.change((all) {
+            all.is_led = False
+            all.follower!()
+        }))
+    }
+    // This one waits no more. It may have been told to read, so with `passes` another one is.
+    leave := (&self, ticket: int, passes: bool) {
+        self.follow(self.held.change((all) {
+            all.waiters = all.waiters.filter((it) { it.id != ticket })
+            passes => all.follower!()
+            None
+        }))
+    }
+    follow := (&self, next: Option(Rc(monitor.Shared(lines.Line)))) {
+        if next is Some(line) { line.value().change((it) { it.turn = True }) }
+    }
+    // Reads for all until this one has what it wants.
+    read := (&self, looks: () -> bool, end: &Option(int)) -> Result((), io.Error) {
+        while {
+            late := self.held.change((all) {
+                if all.is_rung { all.is_rung = False, os.hush(self.bell.number) }
+                all.late!(os.clock(True))
+            })
+            mut busy: List(lines.Found) = []
+            for one in late {
+                if one.line.value().change((line) { line.ring!() }) {
+                    busy.push!(one.copy())
+                } else {
+                    self.held.change((all) { all.remove!(one.id) })
+                }
+            }
+            self.serve(busy)?
+            if looks() { return Ok(()) }
+            until := self.held.change((all) {
+                alarm := all.alarm()
+                all.until = end is {
+                    Some(last) => Some({ alarm is Some(at) => numbers.min(at, last), last })
+                    None => alarm
+                }
+                all.until.copy()
+            })
+            if end is Some(last) and os.clock(True) >= last {
+                return Err(io.Error("quic", io.TimedOut))
+            }
+            _ = self.udp.comes(self.bell.number, &until)?
+            mut news: List(lines.Found) = []
+            got := self.gather(&mut news)
+            self.serve(news)?
+            got?
+        }
+    }
+    // Hands out the datagrams that are there, and adds to `out` whom, also before an error.
+    gather := (&self, out: &mut List(lines.Found)) -> Result((), io.Error) {
+        for _ in 0..most {
+            if not self.udp.peek()? { break }
+            self.udp.receive(room) is {
+                Ok(net.Datagram(bytes, from)) => {
+                    now := os.clock(True)
+                    route := self.held.change((all) { all.route!(&bytes, &from, now) })
+                    { route } is {
+                        lines.One(one) => {
+                            one.line.value().change_with(bytes, (line, it) { line.take!(it, now) })
+                            if not out.any((it) { it.id == one.id }) { out.push!(one) }
+                        }
+                        lines.Any(all) => for one in all {
+                            if one.line.value().change((line) { line.forgets!(&bytes, now) }) {
+                                out.push!(one.copy())
+                            }
+                        }
+                        lines.Answer(answer) => self.post(&answer, &from)?
+                        lines.Nothing => ()
+                    }
+                }
+                // Of one that went out before. Whether it matters will be seen.
+                Err(why) => { if why.kind == io.Stopped { return Err(why) } }
+            }
+        }
+        Ok(())
+    }
+    // Does what is due for these, in turns. All of them have a turn also when this task is stopped,
+    // since only then the table knows when something is due again.
+    serve := (&self, busy: List(lines.Found)) -> Result((), io.Error) {
+        mut left := busy
+        mut out: Result((), io.Error) = Ok(())
+        while left.len() > 0 {
+            for one in replace(&mut left, []) {
+                self.work(&one) is {
+                    Ok(True) => left.push!(one)
+                    Ok(False) => ()
+                    Err(why) => out = Err(why)
+                }
+            }
+        }
+        out
+    }
+}
+// How many datagrams are read before the answers go out.
+most := 64

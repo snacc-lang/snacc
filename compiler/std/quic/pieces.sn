@@ -1,0 +1,136 @@
+pub(std)
+
+use std.lists
+use std.numbers
+use std.quic.codes
+
+// The bytes of a stream, which come in pieces and in any order, RFC 9000, 2.2.
+pub Pieces := (
+    // Those that nobody took yet, in order. None touches the next one, or goes over it.
+    held: List((int, List(u8)))
+    // How many were taken, and where the furthest one ends that came.
+    taken: int
+    highest: int
+    // Where the stream ends, once that is known.
+    size: Option(int)
+) {
+    // Of a stream of which nothing came.
+    pub new := () -> Pieces { Pieces([], 0, 0, None) }
+    // Whether all was taken, up to the end.
+    pub is_done := (&self) -> bool { self.size == Some(self.taken) }
+    // Whether all came, up to the end.
+    pub is_whole := (&self) -> bool {
+        self.size is Some(size) and size == self.taken + self.ready()
+    }
+    // How many bytes can be taken now.
+    pub ready := (&self) -> int {
+        self.held.first() is Some((at, bytes)) and at == self.taken => bytes.len()
+        0
+    }
+    // Says where the stream ends, 4.5.
+    pub finish! := (&mut self, size: int) -> Result((), codes.Code) {
+        size < self.highest or (self.size is Some(old) and old != size) => Err(codes.FinalSize)
+        self.size = Some(size)
+        Ok(())
+    }
+    // Adds a piece. What came before is not looked at again: a sender that says something else at
+    // the same place is not worth more than that.
+    pub push! := (&mut self, at: int, bytes: &List(u8)) -> Result((), codes.Code) {
+        end := at + bytes.len()
+        self.size is Some(size) and end > size => Err(codes.FinalSize)
+        self.highest = numbers.max(self.highest, end)
+        mut from := numbers.max(at, self.taken)
+        from >= end => Ok(())
+        // What comes in order needs no search.
+        if self.held.len() == 0 {
+            self.held.push!((from, bytes.slice(from - at, bytes.len())))
+            return Ok(())
+        }
+        // Between those that are held, only what is missing.
+        mut out: List((int, List(u8))) = []
+        for (begin, old) in replace(&mut self.held, []) {
+            if from < end and from < begin {
+                to := numbers.min(end, begin)
+                joined(&mut out, from, bytes.slice(from - at, to - at))
+                from = to
+            }
+            from = numbers.max(from, numbers.min(end, begin + old.len()))
+            joined(&mut out, begin, old)
+        }
+        if from < end { joined(&mut out, from, bytes.slice(from - at, end - at)) }
+        // Whoever leaves so many gaps wants to keep this side busy.
+        out.len() > most => Err(codes.Internal)
+        self.held = out
+        Ok(())
+    }
+    // The next bytes, `most` at most, and none when they did not come yet.
+    pub take! := (&mut self, most: int) -> List(u8) {
+        count := numbers.min(most, self.ready())
+        count <= 0 => []
+        (_, bytes) := self.held.remove!(0)
+        self.taken += count
+        count == bytes.len() => bytes
+        self.held.insert!(0, (self.taken, bytes.slice(count, bytes.len())))
+        bytes.slice(0, count)
+    }
+}
+// How many pieces with gaps between them are held.
+most := 1000
+// Adds a piece behind the last one, and to it when nothing is between them.
+joined := (out: &mut List((int, List(u8))), at: int, bytes: List(u8)) {
+    if out.last() is Some((begin, before)) and begin + before.len() == at {
+        (first, last) := out.pop!().expect("a piece")
+        mut whole := last
+        whole.extend!(&bytes)
+        out.push!((first, whole))
+        return
+    }
+    out.push!((at, bytes))
+}
+
+test "pieces in every order" {
+    whole: List(u8) = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    parts := [(0, 3), (2, 5), (5, 6), (4, 9), (9, 10)]
+    // Each order of five.
+    for order in 0..120 {
+        mut left := parts.copy()
+        mut code := order
+        mut all := Pieces.new()
+        for n in 0..5 {
+            (from, to) := left.remove!(code % (5 - n))
+            code /= 5 - n
+            all.push!(from, &whole.slice(from, to))?
+        }
+        all.finish!(10)?
+        all.is_whole() and not all.is_done()
+        all.take!(4) == [0, 1, 2, 3]
+        all.take!(100) == [4, 5, 6, 7, 8, 9]
+        all.is_done() and all.take!(1) == []
+        all.held.len() == 0
+    }
+}
+test "a gap, and what comes twice" {
+    mut all := Pieces.new()
+    all.push!(5, &[5, 6])?
+    all.ready() == 0 and all.take!(9) == []
+    all.push!(0, &[0, 1])?
+    all.take!(9) == [0, 1]
+    all.push!(0, &[9, 9, 2, 3, 4, 9, 9, 7])?
+    // What was held stays what it was.
+    all.take!(9) == [2, 3, 4, 5, 6, 7]
+    all.highest == 8
+}
+test "the end of a stream is where it is" {
+    mut all := Pieces.new()
+    all.push!(0, &[1, 2, 3])?
+    all.finish!(2) == Err(codes.FinalSize)
+    all.finish!(3)? == ()
+    all.finish!(3)? == ()
+    all.finish!(4) == Err(codes.FinalSize)
+    all.push!(3, &[1]) == Err(codes.FinalSize)
+}
+test "gaps without an end" {
+    mut all := Pieces.new()
+    for i in 0..most { all.push!(i * 2 + 1, &[1])? }
+    all.push!(most * 2 + 1, &[1]) == Err(codes.Internal)
+}

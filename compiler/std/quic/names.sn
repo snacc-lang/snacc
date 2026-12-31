@@ -1,0 +1,124 @@
+pub(std)
+
+use std.lists
+use std.quic.codes
+use std.quic.frames
+use std.quic.parameters
+
+// What the two sides of a connection call it, RFC 9000, 5.1. The other side can give more names for
+// itself, and take back those that it gave before.
+pub Names := (
+    own: List(u8)
+    // What the client called the server at first, and after a `Retry`.
+    first: List(u8)
+    again: Option(List(u8))
+    // What the other side is called now, and what it called itself in the handshake.
+    to: List(u8)
+    origin: List(u8)
+    number: int
+    // Those that it gave and that nobody used, and below which number all are taken back.
+    more: List(frames.Name)
+    retired: int
+    highest: int
+    // What the last bytes are of a datagram that says that it knows nothing of us any more, 10.3.
+    token: Option(List(u8))
+) {
+    // `first`: what the client called the server. `to`: what the other side is called.
+    pub new := (own: List(u8), first: List(u8), to: List(u8)) -> Names {
+        called := to.copy()
+        Names(own, first, None, to, called, 0, [], 0, 0, None)
+    }
+    // Whether a packet of the handshake is for us. The first ones have the name that the client
+    // made up for the server.
+    pub is_ours := (&self, to: &List(u8), is_client: bool) -> bool {
+        to == &self.own or (not is_client and to == &self.first)
+    }
+    // The other side says what it is called, with its first packet, 7.2.
+    pub call! := (&mut self, name: &List(u8)) {
+        if self.number > 0 { return }
+        self.to = name.copy()
+        self.origin = name.copy()
+    }
+    // The server wants to be called this, in a `Retry`.
+    pub again! := (&mut self, name: List(u8)) {
+        self.to = name.copy()
+        self.origin = name.copy()
+        self.again = Some(name)
+    }
+    // Whether the handshake says the same names as the packets did, 7.3.
+    pub fits := (&self, other: &parameters.Parameters) -> bool {
+        other.name != self.origin => False
+        &other.own is Some(it) => it.original == self.first and it.again == self.again
+        True
+    }
+    // Another name. The numbers are those that we use no more, which the other side has to hear.
+    pub push! := (&mut self, name: frames.Name) -> Result(List(int), codes.Code) {
+        // Who wants no name cannot give another.
+        self.origin.len() == 0 => Err(codes.Protocol)
+        mut out: List(int) = []
+        old := self.more.find((it) { it.number == name.number })
+        old is Some(at) and self.more[at] != name => Err(codes.Protocol)
+        if name.retired > self.retired { self.retired = name.retired }
+        is_new := name.number > self.highest
+        if old is None and is_new {
+            self.highest = name.number
+            self.more.push!(name)
+        } else if old is None and name.number < self.retired and name.number != self.number {
+            // It comes after it was taken back.
+            out.push!(name.number)
+        }
+        mut kept: List(frames.Name) = []
+        for one in replace(&mut self.more, []) {
+            if one.number < self.retired { out.push!(one.number) } else { kept.push!(one) }
+        }
+        self.more = kept
+        if self.number < self.retired {
+            if self.more.len() == 0 { return Err(codes.Protocol) }
+            out.push!(self.number)
+            next := self.more.remove!(0)
+            self.number = next.number
+            self.to = next.bytes.copy()
+            self.token = Some(next.token.copy())
+        }
+        // As many as `active_connection_id_limit` says, and the one in use is one of them.
+        self.more.len() + 1 > parameters.names => Err(codes.IdLimit)
+        Ok(out)
+    }
+    // Whether the other side says with this datagram that it knows nothing of us any more.
+    pub is_farewell := (&self, datagram: &List(u8)) -> bool {
+        Some(token) := &self.token else => return False
+        datagram.len() < 21 => False
+        end := datagram.len()
+        mut other := 0
+        for i in 0..frames.token {
+            other = bits.or(other, int(bits.xor(token[i], datagram[end - frames.token + i])))
+        }
+        other == 0
+    }
+}
+
+name := (number: int, retired: int) -> frames.Name {
+    frames.Name(number, retired, [u8(number)], List.repeat(u8(number), 16))
+}
+test "names that come and go" {
+    mut all := Names.new([1], [2], [3])
+    all.call!(&[4])
+    all.push!(name(1, 0))? == []
+    // Once more, as after a loss.
+    all.push!(name(1, 0))? == []
+    all.to == [4]
+    all.push!(name(2, 1))? == [0]
+    all.to == [1] and all.token == Some(List.repeat(1, 16))
+    mut last: List(u8) = List.repeat(9, 30)
+    not all.is_farewell(&last)
+    last.extend!(&List.repeat(1, 16))
+    all.is_farewell(&last)
+    // One too many, one that is another one, and one from who has none.
+    mut full := all.copy()
+    full.push!(name(3, 0)) == Err(codes.IdLimit)
+    mut wrong := name(2, 0)
+    wrong.bytes = [9]
+    all.push!(wrong) == Err(codes.Protocol)
+    mut none := Names.new([1], [2], [])
+    none.push!(name(1, 0)) == Err(codes.Protocol)
+}

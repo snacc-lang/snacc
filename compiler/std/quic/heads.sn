@@ -1,0 +1,214 @@
+pub(std)
+
+use std.encoding.hex
+use std.lists
+use std.quic.frames
+use std.quic.wire
+
+// What everybody can read of a packet, RFC 9000, 17.
+
+// The version that is here, RFC 9000.
+pub version := 1
+
+// A packet with a long head. Its number is at `at`, hidden, and it goes until `end`.
+pub Long := (
+    level: frames.Level
+    version: int
+    to: List(u8)
+    from: List(u8)
+    token: List(u8)
+    at: int
+    end: int
+)
+// What a packet is, as far as nobody needs a key for it.
+pub Head :=
+    Sealed(Long) |
+    // One of a connection that both know. It goes until the end of the datagram.
+    Short(to: List(u8), at: int) |
+    // The server speaks none of what the client asked for, but these.
+    Versions(to: List(u8), from: List(u8), all: List(int)) |
+    // The server wants to see `token` in a new first packet. `proof` is about all in front of it.
+    Retry(to: List(u8), from: List(u8), token: List(u8), proof: List(u8)) |
+    // Of another version, of which only this much is known.
+    Unknown(version: int, to: List(u8), from: List(u8))
+
+// How many bytes the proof in a `Retry` has.
+pub proof := 16
+
+// The head of the packet that begins at `at`. Names that this side gave have `size` bytes. None is
+// for what no packet looks like, and what is behind it in the datagram is lost as well.
+pub read := (datagram: &List(u8), at: int, size: int) -> Option(Head) {
+    mut from := wire.Reader(datagram, at)
+    first := from.byte!().ok()?
+    first < 0x40 => None
+    if first < 0x80 {
+        to := from.take!(size).ok()?
+        return Some(Short(to, from.at))
+    }
+    mut number := 0
+    for _ in 0..4 { number = number * 256 + from.byte!().ok()? }
+    (to, other) := (named(&mut from)?, named(&mut from)?)
+    if number == 0 {
+        mut all: List(int) = []
+        while from.left() >= 4 {
+            mut one := 0
+            for _ in 0..4 { one = one * 256 + from.byte!().ok()? }
+            all.push!(one)
+        }
+        if all.len() == 0 or not from.is_done() { return None }
+        return Some(Versions(to, other, all))
+    }
+    number != version => Some(Unknown(number, to, other))
+    first < 0xC0 or to.len() > frames.longest or other.len() > frames.longest => None
+    kind := bits.and(bits.shr(first, 4), 3)
+    if kind == 3 {
+        count := from.left() - proof
+        if count < 1 { return None }
+        token := from.take!(count).ok()?
+        return Some(Retry(to, other, token, from.take!(proof).ok()?))
+    }
+    token := { kind == 0 => from.block!().ok()?, [] }
+    count := from.number!().ok()?
+    count > from.left() => None
+    level := kind is { 0 => frames.Initial, 1 => frames.Early, _ => frames.Handshake }
+    Some(Sealed(Long(level, number, to, other, token, from.at, from.at + count)))
+}
+// Other versions may have longer names than this one, RFC 8999.
+named := (from: &mut wire.Reader) -> Option(List(u8)) {
+    size := from.byte!().ok()?
+    from.take!(size).ok()
+}
+// The head of a packet with a long one, its number at the end in `width` bytes. `count` is how many
+// bytes follow the number, sealed.
+pub long := (
+    level: frames.Level
+    to: &List(u8)
+    from: &List(u8)
+    token: &List(u8)
+    number: int
+    width: int
+    count: int
+) -> List(u8) {
+    kind := level is {
+        Initial => 0
+        Early => 1
+        Handshake => 2
+        Data => panic("data has a short head")
+    }
+    mut out := started(0xC0 + kind * 16 + width - 1, version, to, from)
+    if kind == 0 { wire.block(&mut out, token) }
+    wire.put(&mut out, width + count)
+    tail(&mut out, number, width)
+    out
+}
+// The head of a packet of data. `phase` changes with each new key, RFC 9001, 6.
+pub short := (to: &List(u8), number: int, width: int, phase: bool) -> List(u8) {
+    mut out: List(u8) = [u8(0x40 + { phase => 4, 0 } + width - 1)]
+    out.extend!(to)
+    tail(&mut out, number, width)
+    out
+}
+// Answers a client that asks for a version that is not here. `to` is how it called itself.
+pub versions := (to: &List(u8), from: &List(u8)) -> List(u8) {
+    mut out := started(0xC0, 0, to, from)
+    digits(&mut out, version)
+    out
+}
+// Asks a client to begin again with `token`. The proof has to follow.
+pub retry := (to: &List(u8), from: &List(u8), token: &List(u8)) -> List(u8) {
+    mut out := started(0xF0, version, to, from)
+    out.extend!(token)
+    out
+}
+started := (first: int, number: int, to: &List(u8), from: &List(u8)) -> List(u8) {
+    mut out: List(u8) = [u8(first)]
+    digits(&mut out, number)
+    for name in [to, from] {
+        out.push!(u8(name.len()))
+        out.extend!(name)
+    }
+    out
+}
+digits := (out: &mut List(u8), number: int) { tail(out, number, 4) }
+tail := (out: &mut List(u8), number: int, width: int) {
+    for i in 0..width { out.push!(u8.truncate(bits.shr(number, (width - 1 - i) * 8))) }
+}
+// How many bytes of a packet number have to be sent, when the other side is known to have `acked`,
+// or -1 for none: at least twice as many numbers as may be on the way, RFC 9000, A.2.
+pub width := (number: int, acked: int) -> int {
+    out := number - acked
+    out < 0x80 => 1
+    out < 0x8000 => 2
+    out < 0x80_0000 => 3
+    4
+}
+// The number whose last `width` bytes are `short`, when `newest` is the highest that came, or -1,
+// RFC 9000, A.3.
+pub whole := (short: int, width: int, newest: int) -> int {
+    next := newest + 1
+    window := bits.shl(1, width * 8)
+    out := next - next % window + short
+    out <= next - window / 2 and out < wire.largest + 1 - window => out + window
+    out > next + window / 2 and out >= window => out - window
+    out
+}
+
+test "the examples of RFC 9001, A.2 to A.5" {
+    client := long(
+        frames.Initial
+        &[0x83, 0x94, 0xC8, 0xF0, 0x3E, 0x51, 0x57, 0x08]
+        &[]
+        &[]
+        2
+        4
+        1178
+    )
+    client == hex.parse("c300000001088394c8f03e5157080000449e00000002")?
+    server := long(frames.Initial, &[], &hex.parse("f067a5502a4262b5")?, &[], 1, 2, 115)
+    server == hex.parse("c1000000010008f067a5502a4262b50040750001")?
+    short(&[], 654_360_564, 3, False) == [0x42, 0, 0xBF, 0xF4]
+    mut again := retry(&[], &hex.parse("f067a5502a4262b5")?, &"token".bytes())
+    again.extend!(&List.repeat(9, 16))
+    read(&again, 0, 0)?
+        == Retry([], hex.parse("f067a5502a4262b5")?, "token".bytes(), List.repeat(9, 16))
+}
+test "two packets in one datagram" {
+    mut out := long(frames.Handshake, &[1, 2], &[3], &[], 7, 1, 20)
+    out.extend!(&List.repeat(0, 20))
+    begun := out.len()
+    out.extend!(&short(&[1, 2], 9, 1, True))
+    Some(Sealed(one)) := read(&out, 0, 2) else => panic("no packet")
+    one == Long(frames.Handshake, 1, [1, 2], [3], [], begun - 21, begun)
+    read(&out, one.end, 2)? == Short([1, 2], begun + 3)
+    out[begun] == 0x44
+}
+test "what no packet looks like" {
+    whole := long(frames.Initial, &[1, 2], &[3], &[4, 5], 7, 1, 0)
+    for end in 0..whole.len() { read(&whole.slice(0, end), 0, 2) is None }
+    // Without the bit that is always set.
+    read(&[0x00, 1, 2, 3], 0, 2) is None
+    read(&[0x80, 0, 0, 0, 1, 0, 0, 1, 1], 0, 2) is None
+    // A name that is longer than any of this version, and the same of another one.
+    mut long_name: List(u8) = [0xE0, 0, 0, 0, 1, 21]
+    long_name.extend!(&List.repeat(0, 30))
+    read(&long_name, 0, 2) is None
+    long_name[4] = 2
+    read(&long_name, 0, 2)? == Unknown(2, List.repeat(0, 21), [])
+    read(&versions(&[3], &[1, 2]), 0, 2)? == Versions([3], [1, 2], [1])
+    read(&[0xC0, 0, 0, 0, 0, 0, 0], 0, 2) is None
+}
+test "numbers of packets" {
+    // RFC 9000, A.2 and A.3.
+    width(0xAC5C02, 0xABE8B3) == 2 and width(0xACE8FE, 0xABE8B3) == 3
+    whole(0x9B32, 2, 0xA82F30EA) == 0xA82F9B32
+    for newest in [-1, 0, 1, 127, 128, 129, 255, 256, 65_535, 0x1234_5678, wire.largest - 1] {
+        for more in [1, 2, 100, 127] {
+            number := newest + more
+            if number > wire.largest { continue }
+            count := width(number, newest)
+            whole(number % bits.shl(1, count * 8), count, newest) == number
+        }
+        // One that comes late.
+        if newest > 100 { whole((newest - 100) % 256, 1, newest) == newest - 100 }
+    }
+}

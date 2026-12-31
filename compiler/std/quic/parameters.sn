@@ -1,0 +1,205 @@
+pub(std)
+
+use std.numbers
+use std.quic.codes
+use std.quic.frames
+use std.quic.wire
+
+// What each side says about itself in the handshake, RFC 9000, 18.
+
+// What can only come from a server. `original` is the name that the client gave it at first, and
+// `again` the one in its `Retry`.
+pub Own := (original: List(u8), token: Option(List(u8)), again: Option(List(u8)))
+// Times are in milliseconds, as on the wire.
+pub Parameters := (
+    // How long nothing may come before the connection is over, and 0 for ever.
+    idle: int
+    // The longest datagram that this side takes.
+    payload: int
+    // How much may come at first: in all, in a stream of this side, of the other, and one way.
+    data: int
+    local: int
+    remote: int
+    single: int
+    // How many streams the other side may begin, both ways and one way.
+    both: int
+    one: int
+    // The delay in an `Acked` is counted in 2 to the power of this many microseconds.
+    exponent: int
+    delay: int
+    // Whether the other side has to stay at its address.
+    stays: bool
+    // How many names of the other side this one keeps.
+    names: int
+    // How this side called itself in its first packet.
+    name: List(u8)
+    own: Option(Own)
+) {
+    // What holds for everything that is not said.
+    pub usual := (name: List(u8)) -> Parameters {
+        Parameters(0, longest, 0, 0, 0, 0, 0, 0, 3, 25, False, names, name, None)
+    }
+    // As they go into the handshake.
+    pub write := (&self) -> List(u8) {
+        usual := Parameters.usual([])
+        mut out: List(u8) = []
+        for (id, value, other) in [
+            (0x01, self.idle, usual.idle)
+            (0x03, self.payload, usual.payload)
+            (0x04, self.data, usual.data)
+            (0x05, self.local, usual.local)
+            (0x06, self.remote, usual.remote)
+            (0x07, self.single, usual.single)
+            (0x08, self.both, usual.both)
+            (0x09, self.one, usual.one)
+            (0x0A, self.exponent, usual.exponent)
+            (0x0B, self.delay, usual.delay)
+            (0x0E, self.names, usual.names)
+        ] {
+            if value != other {
+                mut bytes: List(u8) = []
+                wire.put(&mut bytes, value)
+                one(&mut out, id, &bytes)
+            }
+        }
+        if self.stays { one(&mut out, 0x0C, &[]) }
+        one(&mut out, 0x0F, &self.name)
+        if &self.own is Some(own) {
+            one(&mut out, 0x00, &own.original)
+            if &own.token is Some(token) { one(&mut out, 0x02, token) }
+            if &own.again is Some(again) { one(&mut out, 0x10, again) }
+        }
+        out
+    }
+    // What the other side said. Every mistake in it ends the connection.
+    pub read := (bytes: &List(u8), is_server: bool) -> Result(Parameters, codes.Code) {
+        mut from := wire.Reader(bytes)
+        mut out := Parameters.usual([])
+        mut own := Own([], None, None)
+        mut seen: List(int) = []
+        while not from.is_done() {
+            id := from.number!().map_err(wrong)?
+            value := from.block!().map_err(wrong)?
+            if seen.has(id) { return Err(codes.TransportParameter) }
+            seen.push!(id)
+            if not is_server and (id is 0x00 | 0x02 | 0x0D | 0x10) {
+                return Err(codes.TransportParameter)
+            }
+            id is {
+                0x00 => own.original = named(value)?
+                0x01 => out.idle = numbers.min(number(&value)?, patience)
+                0x02 => {
+                    if value.len() != frames.token { return Err(codes.TransportParameter) }
+                    own.token = Some(value)
+                }
+                0x03 => out.payload = within(&value, least, wire.largest)?
+                0x04 => out.data = number(&value)?
+                0x05 => out.local = number(&value)?
+                0x06 => out.remote = number(&value)?
+                0x07 => out.single = number(&value)?
+                0x08 => out.both = within(&value, 0, frames.streams)?
+                0x09 => out.one = within(&value, 0, frames.streams)?
+                0x0A => out.exponent = within(&value, 0, 20)?
+                0x0B => out.delay = within(&value, 0, 0x3FFF)?
+                0x0C => {
+                    if value.len() > 0 { return Err(codes.TransportParameter) }
+                    out.stays = True
+                }
+                0x0E => out.names = within(&value, 2, wire.largest)?
+                0x0F => out.name = named(value)?
+                0x10 => own.again = Some(named(value)?)
+                // Another address of the server, which nobody here moves to, and what is not known.
+                _ => ()
+            }
+        }
+        // Both have to say how they called themselves, 7.3.
+        not seen.has(0x0F) or (is_server and not seen.has(0x00)) => Err(codes.TransportParameter)
+        if is_server { out.own = Some(own) }
+        Ok(out)
+    }
+}
+// The longest silence in milliseconds, 34 years, which still fits in nanoseconds.
+patience := bits.shl(1, 40)
+// The largest datagram of UDP over IPv6.
+longest := 65_527
+// The size of a datagram that every way has to take.
+pub least := 1200
+// How many names of the other side are kept, which is as few as is allowed.
+pub names := 2
+
+one := (out: &mut List(u8), id: int, value: &List(u8)) {
+    wire.put(out, id)
+    wire.block(out, value)
+}
+wrong := (_: codes.Code) -> codes.Code { codes.TransportParameter }
+number := (value: &List(u8)) -> Result(int, codes.Code) {
+    mut from := wire.Reader(value)
+    out := from.number!().map_err(wrong)?
+    from.is_done() => Ok(out)
+    Err(codes.TransportParameter)
+}
+within := (value: &List(u8), low: int, high: int) -> Result(int, codes.Code) {
+    out := number(value)?
+    out < low or out > high => Err(codes.TransportParameter)
+    Ok(out)
+}
+named := (value: List(u8)) -> Result(List(u8), codes.Code) {
+    value.len() > frames.longest => Err(codes.TransportParameter)
+    Ok(value)
+}
+
+test "there and back" {
+    mut all := Parameters.usual([1, 2, 3])
+    client := all.write()
+    client == [0x0F, 3, 1, 2, 3]
+    Parameters.read(&client, False)? == all
+    // A server has to say what it was called.
+    Parameters.read(&client, True) == Err(codes.TransportParameter)
+    all.idle = 30_000
+    all.payload = 1452
+    all.data = 1_000_000
+    all.both = 100
+    all.one = 3
+    all.stays = True
+    all.names = 4
+    all.own = Some(Own([9, 9], Some(List.repeat(7, 16)), Some([])))
+    server := all.write()
+    Parameters.read(&server, True)? == all
+    // And what only a server may say is wrong from a client.
+    Parameters.read(&server, False) == Err(codes.TransportParameter)
+    // What nobody knows is passed over.
+    mut more := client.copy()
+    more.extend!(&[0x1B, 2, 5, 5])
+    Parameters.read(&more, False)?.name == [1, 2, 3]
+}
+test "values that are wrong" {
+    name: List(u8) = [0x0F, 0]
+    Parameters.read(&name, False) is Ok(_)
+    for bytes in [
+        // Twice the same.
+        [0x0F, 0]
+        // A datagram that is too short, an exponent, a delay and a count of names.
+        [3, 2, 0x44, 0xAF]
+        [0x0A, 1, 21]
+        [0x0B, 4, 0x80, 0, 0x40, 0]
+        [0x0E, 1, 1]
+        // More streams than have numbers.
+        [8, 8, 0xD0, 0, 0, 0, 0, 0, 0, 1]
+        // A number with something behind it, and one that is cut.
+        [4, 2, 1, 1]
+        [4, 1, 0x40]
+        [4, 3, 1]
+        // Something in what has nothing.
+        [0x0C, 1, 0]
+    ] {
+        mut whole := name.copy()
+        for byte in bytes { whole.push!(u8(byte)) }
+        Parameters.read(&whole, False) == Err(codes.TransportParameter)
+    }
+    Parameters.read(&[], False) == Err(codes.TransportParameter)
+}
+test "a time without end is a long one" {
+    mut out := Parameters.usual([1])
+    out.idle = wire.largest
+    Parameters.read(&out.write(), False)?.idle == patience
+}

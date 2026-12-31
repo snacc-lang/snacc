@@ -1,0 +1,132 @@
+pub(std)
+
+use std.lists
+use std.numbers
+use std.quic.ranges
+
+// The bytes that one side sends in a stream, until the other side has them, RFC 9000, 3.1.
+
+// A part to put into a packet.
+pub Part := (at: int, bytes: List(u8), is_last: bool)
+// What a program gave to send, and how far it got.
+pub Sending := (
+    // All from `base` on that the program gave.
+    held: List(u8)
+    base: int
+    // Those behind `base` that arrived, and those that got lost.
+    arrived: ranges.Ranges
+    lost: ranges.Ranges
+    // What went out at least once ends here.
+    next: int
+    // How far the other side lets us go.
+    most: int
+    // Whether nothing more comes, whether the other side was told, and whether it knows.
+    is_finished: bool
+    is_told: bool
+    is_known: bool
+) {
+    // `most` is how much may go out at first.
+    pub new := (most: int) -> Sending {
+        Sending([], 0, ranges.Ranges.new(), ranges.Ranges.new(), 0, most, False, False, False)
+    }
+    // Where the bytes of the program end.
+    pub end := (&self) -> int { self.base + self.held.len() }
+    // How many bytes wait for the other side to have them.
+    pub waiting := (&self) -> int { self.held.len() }
+    // Adds bytes at the end.
+    pub push! := (&mut self, bytes: &List(u8)) { self.held.extend!(bytes) }
+    // Nothing follows.
+    pub finish! := (&mut self) { self.is_finished = True }
+    // Whether the other side has all of it.
+    pub is_done := (&self) -> bool { self.is_known and self.held.len() == 0 }
+    // How many bytes could go out that never did, whatever the connection allows.
+    pub fresh := (&self) -> int { numbers.min(self.end(), self.most) - self.next }
+    // Whether something could go out.
+    pub is_due := (&self) -> bool {
+        not self.lost.is_empty() or self.fresh() > 0 or (self.is_finished and not self.is_told)
+    }
+    // Whether the program has more than the other side lets us send.
+    pub is_blocked := (&self) -> bool { self.next == self.most and self.end() > self.most }
+    // The next part, with `room` bytes at most, and `more` at most that never went out: what got
+    // lost before counted already.
+    pub part! := (&mut self, room: int, more: int) -> Option(Part) {
+        if self.lost.all.first() is Some((from, to)) {
+            end := numbers.min(to, from + room)
+            if end == from { return None }
+            self.lost.cut!(from, end)
+            return Some(self.cut!(from, end))
+        }
+        count := numbers.min(numbers.min(room, more), self.fresh())
+        // An end alone needs no room for bytes.
+        count <= 0 and not (self.next == self.end() and self.is_finished and not self.is_told) =>
+            None
+        from := self.next
+        self.next += numbers.max(count, 0)
+        Some(self.cut!(from, self.next))
+    }
+    cut! := (&mut self, from: int, to: int) -> Part {
+        is_last := self.is_finished and to == self.end()
+        if is_last { self.is_told = True }
+        Part(from, self.held.slice(from - self.base, to - self.base), is_last)
+    }
+    // The other side has these.
+    pub arrived! := (&mut self, from: int, to: int, is_last: bool) {
+        if is_last { self.is_known = True }
+        self.lost.cut!(from, to)
+        self.arrived.push!(numbers.max(from, self.base), to)
+        if self.arrived.all.first() is Some((first, end)) and first == self.base {
+            self.arrived.cut!(first, end)
+            self.held = self.held.slice(end - self.base, self.held.len())
+            self.base = end
+        }
+    }
+    // These have to go out again, but for those that arrived in another packet.
+    pub lost! := (&mut self, from: int, to: int, is_last: bool) {
+        if is_last and not self.is_known { self.is_told = False }
+        self.lost.push!(numbers.max(from, self.base), to)
+        for (first, end) in &self.arrived.all { self.lost.cut!(first, end) }
+    }
+}
+
+test "in parts, with losses" {
+    mut all := Sending.new(8)
+    all.push!(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+    all.part!(3, 100)? == Part(0, [0, 1, 2], False)
+    all.part!(3, 2)? == Part(3, [3, 4], False)
+    all.part!(100, 100)? == Part(5, [5, 6, 7], False)
+    all.is_blocked() and all.part!(100, 100) is None
+    all.finish!()
+    all.part!(100, 100) is None
+    all.most = 20
+    all.part!(100, 100)? == Part(8, [8, 9], True)
+    not all.is_due()
+    // The second and the last one get lost, and the others arrive.
+    all.arrived!(5, 8, False)
+    all.arrived!(0, 3, False)
+    all.lost!(3, 5, False)
+    all.lost!(8, 10, True)
+    all.waiting() == 7
+    // What goes out again needs nothing from the connection.
+    all.part!(1, 0)? == Part(3, [3], False)
+    all.part!(9, 0)? == Part(4, [4], False)
+    all.part!(9, 0)? == Part(8, [8, 9], True)
+    all.arrived!(8, 10, True)
+    not all.is_done()
+    // It was not lost, only late.
+    all.arrived!(3, 5, False)
+    all.is_done()
+}
+test "an end without bytes" {
+    mut all := Sending.new(3)
+    all.part!(9, 9) is None
+    all.push!(&[1, 2, 3])
+    all.part!(9, 9)? == Part(0, [1, 2, 3], False)
+    all.finish!()
+    all.part!(0, 0)? == Part(3, [], True)
+    all.lost!(3, 3, True)
+    all.is_due() and all.part!(0, 0)? == Part(3, [], True)
+    all.arrived!(3, 3, True)
+    not all.is_done()
+    all.arrived!(0, 3, False)
+    all.is_done()
+}

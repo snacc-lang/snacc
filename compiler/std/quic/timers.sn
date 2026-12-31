@@ -1,0 +1,89 @@
+pub(std)
+
+use std.lists
+use std.numbers
+use std.quic.connection
+use std.quic.parameters
+use std.quic.recovery
+use std.time
+
+// What a connection does when time goes by, RFC 9000, 10 and RFC 9002, 6.
+
+connection.Connection {
+    // When to call `late!`, if nothing comes before.
+    pub alarm := (&self) -> Option(int) {
+        self.state is {
+            connection.Over => return None
+            connection.Closing(end) | connection.Draining(end) => return Some(end)
+            connection.Open => ()
+        }
+        mut out := self.silence()
+        soonest := (one: Option(int), other: Option(int)) -> Option(int) {
+            other is Some(b) => Some({ one is Some(a) => numbers.min(a, b), b })
+            one
+        }
+        is_stuck := not self.is_known and self.went + parameters.least > 3 * self.came
+        if not is_stuck {
+            out = soonest(out, self.recovery.alarm(self.is_done, self.is_sure, self.moment))
+        }
+        out = soonest(out, self.later)
+        if self.spaces[2].seen.owed is Some(since) {
+            out = soonest(out, Some(since + self.own.delay * time.millisecond))
+        }
+        out
+    }
+    // When it is over if nothing comes, 10.1.
+    silence := (&self) -> Option(int) {
+        theirs := { &self.other is Some(it) => it.idle, 0 }
+        least := {
+            theirs == 0 => self.own.idle
+            self.own.idle == 0 => theirs
+            numbers.min(theirs, self.own.idle)
+        }
+        least == 0 => None
+        Some(self.moment + numbers.max(least * time.millisecond, 3 * self.recovery.patience(True)))
+    }
+    // Does what is due by now.
+    pub late! := (&mut self, now: int) {
+        self.state is {
+            connection.Over => return
+            connection.Closing(at) | connection.Draining(at) => {
+                if at <= now { self.state = connection.Over }
+                return
+            }
+            connection.Open => ()
+        }
+        if self.silence() is Some(at) and at <= now {
+            self.state = connection.Over
+            self.end = Some(connection.Silent)
+            return
+        }
+        if self.later is Some(at) and at <= now { self.later = None }
+        alarm := self.recovery.alarm(self.is_done, self.is_sure, self.moment)
+        if alarm is None or (alarm is Some(at) and at > now) { return }
+        gone := self.recovery.late!(now)
+        for (level, all) in &gone {
+            for one in all { for kept in one.what { self.lost!(recovery.index(level), kept) } }
+        }
+        if gone.len() > 0 { return }
+        // Nothing came back, so something goes out that the other side has to answer, 6.2.4.
+        mut is_asked := False
+        for place in 0..3 {
+            if place == 2 and not self.is_done { continue }
+            first := self.recovery.spaces[place].sent.find((it) { it.is_asking })
+            if first is Some(at) {
+                self.probes[place] = 1
+                is_asked = True
+                for kept in self.recovery.spaces[place].sent[at].what.copy() {
+                    self.lost!(place, &kept)
+                }
+            } else if self.spaces[place].is_open() and self.spaces[place].says.is_due() {
+                // Later levels fill the way, and the other side cannot read them without this.
+                self.probes[place] = 1
+            }
+        }
+        if not is_asked { self.probes[{ self.spaces[1].is_open() => 1, 0 }] = 1 }
+        // The next time counts from here.
+        self.moment = { is_asked => self.moment, now }
+    }
+}

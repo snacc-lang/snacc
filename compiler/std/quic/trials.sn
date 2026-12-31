@@ -1,0 +1,464 @@
+pub(std)
+
+use std.crypto.tls
+use std.crypto.tls.carried
+use std.crypto.tls.packets
+use std.crypto.tls.talks
+use std.crypto.x509
+use std.lists
+use std.numbers
+use std.quic.codes
+use std.quic.connection
+use std.quic.frames
+use std.quic.heads
+use std.quic.meeting
+use std.quic.parameters
+use std.quic.timers
+use std.quic.wire
+use std.quic.writing
+use std.random
+use std.time
+
+// Both sides of a connection with each other, on a way that loses, doubles and changes datagrams.
+
+// A side with its handshake, for the tests.
+Side := (all: connection.Connection, talk: carried.Talk)
+// What both sides do on a way that loses, doubles, changes and mixes up datagrams.
+Way := (dice: random.Rng, loss: f64, late: List((int, bool, List(u8))), now: int, most: int) {
+    new := (seed: u64, loss: f64) -> Way {
+        Way(random.Rng.new(seed), loss, [], 0, 0)
+    }
+    send! := (&mut self, to_server: bool, datagram: List(u8)) {
+        self.most = numbers.max(datagram.len(), self.most)
+        if self.dice.chance!(self.loss) { return }
+        if self.dice.chance!(self.loss / 4.0) {
+            mut wrong := datagram.copy()
+            at := self.dice.below!(wrong.len())
+            wrong[at] = bits.xor(wrong[at], 16)
+            self.late.push!((self.now + 10 * time.millisecond, to_server, wrong))
+        }
+        if self.dice.chance!(self.loss) { self.delay!(to_server, datagram.copy()) }
+        self.delay!(to_server, datagram)
+    }
+    delay! := (&mut self, to_server: bool, datagram: List(u8)) {
+        more := { self.loss > 0.0 => self.dice.below!(8 * time.millisecond), 0 }
+        self.late.push!((self.now + 10 * time.millisecond + more, to_server, datagram))
+    }
+}
+own := (name: List(u8)) -> parameters.Parameters {
+    mut out := parameters.Parameters.usual(name)
+    out.idle = 30_000
+    out.data = 100_000
+    out.local = 50_000
+    out.remote = 50_000
+    out.single = 50_000
+    out.both = 10
+    out.one = 3
+    out
+}
+// Lets both do what they can now, and goes on to when something happens next. False when nothing
+// ever does.
+step := (one: &mut Side, two: &mut Side, way: &mut Way) -> bool {
+    while writing.next(&mut one.all, way.now) is Some(out) { way.send!(True, out) }
+    while writing.next(&mut two.all, way.now) is Some(out) { way.send!(False, out) }
+    mut times: List(int) = []
+    for (at, _, _) in &way.late { times.push!(at) }
+    if one.all.alarm() is Some(at) { times.push!(at) }
+    if two.all.alarm() is Some(at) { times.push!(at) }
+    times.len() == 0 => False
+    mut soonest := times[0]
+    for at in times { soonest = numbers.min(soonest, at) }
+    way.now = numbers.max(way.now, soonest)
+    mut rest: List((int, bool, List(u8))) = []
+    for (at, to_server, datagram) in replace(&mut way.late, []) {
+        if at > way.now {
+            rest.push!((at, to_server, datagram))
+        } else if to_server {
+            two.all.take!(&datagram, way.now)
+        } else {
+            one.all.take!(&datagram, way.now)
+        }
+    }
+    way.late = rest
+    one.all.late!(way.now)
+    two.all.late!(way.now)
+    meeting.go(&mut one.all, &mut one.talk, &talks.Dice(1), way.now)
+    meeting.go(&mut two.all, &mut two.talk, &talks.Dice(2), way.now)
+    True
+}
+// Sends `count` bytes there and back in each of three streams.
+echo := (one: &mut Side, two: &mut Side, way: &mut Way, count: int) {
+    mut whole: List(u8) = []
+    for i in 0..count { whole.push!(u8.truncate(i * 7 + i / 256)) }
+    meeting.go(&mut one.all, &mut one.talk, &talks.Dice(1), way.now)
+    while not one.all.is_ready {
+        if not step(one, two, way) or not (one.all.state is connection.Open) {
+            panic("no handshake: {one.all.end}")
+        }
+    }
+    mut ids: List(int) = []
+    for _ in 0..3 {
+        id := one.all.streams.begin!(True).expect("a stream")
+        one.all.streams.write!(id, &whole).expect("open")
+        one.all.streams.finish!(id).expect("open")
+        ids.push!(id)
+    }
+    mut open: List(int) = []
+    mut back: List(List(u8)) = [[], [], []]
+    mut done := 0
+    while done < 3 {
+        if not step(one, two, way) { panic("nothing happens any more") }
+        if not (one.all.state is connection.Open) { panic("{one.all.end}") }
+        while two.all.streams.next!() is Some(id) { open.push!(id) }
+        for id in open.copy() {
+            while two.all.streams.is_ready(id) {
+                Some(some) := two.all.streams.read!(id, 10_000).expect("bytes") else => {
+                    two.all.streams.finish!(id).expect("open")
+                    open = open.filter((it) { it != id })
+                    break
+                }
+                two.all.streams.write!(id, &some).expect("open")
+            }
+        }
+        for i in 0..3 {
+            while one.all.streams.is_ready(ids[i]) {
+                one.all.streams.read!(ids[i], 10_000) is {
+                    Ok(Some(some)) => back[i].extend!(&some)
+                    Ok(None) => done += 1
+                    // It is over since the last time.
+                    Err(_) => break
+                }
+            }
+        }
+    }
+    for some in &back { if some != &whole { panic("something else came back") } }
+}
+
+// A connection from its beginning until all came back.
+trial := (seed: int, loss: f64, count: int) -> Way {
+    roots := x509.Roots.from(&talks.root()).expect("roots")
+    identity := tls.Identity.load(&talks.server_chain(), &talks.server_key()).expect("a key")
+    first: List(u8) = [1, 2, 3, 4, 5, 6, 7, 8]
+    left := own([10, 11, 12, 13])
+    mut right := own([20, 21, 22, 23, 24])
+    right.own = Some(parameters.Own(first.copy(), None, None))
+    names := ["h3".bytes()]
+    to := carried.wants("example.org", &roots, talks.when(), names.copy(), left.write())
+    at := carried.gives(&identity, talks.when(), names, right.write())
+    mut one := Side(
+        connection.Connection.new(True, left.copy(), first.copy(), first.copy(), 0)
+        carried.Talk.client(&to, &talks.Dice(1))
+    )
+    mut two := Side(
+        connection.Connection.new(False, right, first, left.name.copy(), 0)
+        carried.Talk.server(&at)
+    )
+    mut way := Way.new(u64(seed), loss)
+    echo(&mut one, &mut two, &mut way, count)
+    way
+}
+test "a handshake and streams on a good way" {
+    way := trial(1, 0.0, 200_000)
+    way.most == 1200
+    // One round for the handshake, and then the windows make the rest.
+    way.now < 600 * time.millisecond
+}
+test "on a way that loses, doubles and changes" {
+    for seed in 0..20 { _ = trial(seed, 0.12, 40_000) }
+}
+// Both sides after a handshake on a good way, and that way.
+Pair := (one: connection.Connection, two: connection.Connection, now: int) {
+    // Everything both have to say, without delay, until nobody says more.
+    talk! := (&mut self) {
+        while {
+            mut is_quiet := True
+            while writing.next(&mut self.one, self.now) is Some(out) {
+                self.two.take!(&out, self.now)
+                is_quiet = False
+            }
+            while writing.next(&mut self.two, self.now) is Some(out) {
+                self.one.take!(&out, self.now)
+                is_quiet = False
+            }
+            if is_quiet { return }
+        }
+    }
+    // Lets time go by until both did what they had to.
+    wait! := (&mut self, time: int) {
+        end := self.now + time
+        while {
+            mut next := end
+            for alarm in [self.one.alarm(), self.two.alarm()] {
+                if alarm is Some(at) { next = numbers.min(next, at) }
+            }
+            self.now = numbers.max(self.now, next)
+            self.one.late!(self.now)
+            self.two.late!(self.now)
+            self.talk!()
+            if self.now >= end { return }
+        }
+    }
+}
+known := () -> Pair {
+    first: List(u8) = [1, 2, 3, 4, 5, 6, 7, 8]
+    left := own([10, 11, 12, 13])
+    mut right := own([20, 21, 22, 23, 24])
+    right.own = Some(parameters.Own(first.copy(), None, None))
+    roots := x509.Roots.from(&talks.root()).expect("roots")
+    identity := tls.Identity.load(&talks.server_chain(), &talks.server_key()).expect("a key")
+    names := ["h3".bytes()]
+    to := carried.wants("example.org", &roots, talks.when(), names.copy(), left.write())
+    at := carried.gives(&identity, talks.when(), names, right.write())
+    mut client := carried.Talk.client(&to, &talks.Dice(1))
+    mut server := carried.Talk.server(&at)
+    one := connection.Connection.new(True, left.copy(), first.copy(), first.copy(), 0)
+    two := connection.Connection.new(False, right, first, left.name.copy(), 0)
+    mut out := Pair(one, two, 0)
+    while not out.one.is_done {
+        meeting.go(&mut out.one, &mut client, &talks.Dice(1), 0)
+        while writing.next(&mut out.one, 0) is Some(some) { out.two.take!(&some, 0) }
+        meeting.go(&mut out.two, &mut server, &talks.Dice(2), 0)
+        while writing.next(&mut out.two, 0) is Some(some) { out.one.take!(&some, 0) }
+    }
+    out.wait!(100 * time.millisecond)
+    out
+}
+heard := (all: &connection.Connection) -> Option((int, bool, List(u8))) {
+    all.end is Some(connection.Said(end, ours)) => Some((end.code, ours, end.reason.copy()))
+    None
+}
+test "keys change in the middle, from either side" {
+    mut both := known()
+    id := both.one.streams.begin!(True)?
+    for i in 0..6 {
+        // Twice: whoever follows a change has to hear an answer before the next one.
+        for _ in 0..2 {
+            both.one.streams.write!(id, &[u8(i)])? == ()
+            both.wait!(100 * time.millisecond)
+            both.two.streams.read!(id, 9)?? == [u8(i)]
+            both.two.streams.write!(id, &[u8(i)])? == ()
+            both.wait!(100 * time.millisecond)
+            both.one.streams.read!(id, 9)?? == [u8(i)]
+        }
+        side := { i % 2 == 0 => &mut both.one, &mut both.two }
+        next := side.recovery.spaces[2].next
+        side.spaces[2].may_turn(side.recovery.spaces[2].acked)
+        side.spaces[2].turn!(next)
+    }
+    both.one.spaces[2].from > 0 and both.one.state is connection.Open
+}
+test "one side ends it, and the other hears why" {
+    mut both := known()
+    id := both.one.streams.begin!(True)?
+    both.one.streams.write!(id, &[1])? == ()
+    both.talk!()
+    both.one.close!(frames.End(77, None, "enough".bytes()), both.now)
+    both.talk!()
+    heard(&both.one)? == (77, True, "enough".bytes())
+    heard(&both.two)? == (77, False, "enough".bytes())
+    both.two.state is connection.Draining(_)
+    // What still comes is answered once each time, by who ended it, and by nobody else.
+    both.one.take!(&[0x40, 10, 11, 12, 13, 0, 0, 0, 0], both.now)
+    writing.next(&mut both.one, both.now) is Some(_)
+    writing.next(&mut both.one, both.now) is None
+    writing.next(&mut both.two, both.now) is None
+    both.wait!(10 * time.second)
+    both.one.state is connection.Over and both.two.state is connection.Over
+}
+test "silence ends it" {
+    mut both := known()
+    both.one.late!(both.now + 29 * time.second)
+    both.one.state is connection.Open
+    both.one.late!(both.now + 31 * time.second)
+    both.one.end is Some(connection.Silent)
+    writing.next(&mut both.one, both.now + 31 * time.second) is None
+}
+test "the other side knows nothing of it any more" {
+    mut both := known()
+    both.one.names.token = Some(List.repeat(5, 16))
+    mut out: List(u8) = [0x41]
+    out.extend!(&List.repeat(9, 30))
+    out.extend!(&List.repeat(5, 16))
+    both.one.take!(&out, both.now)
+    both.one.end is Some(connection.Forgotten)
+}
+test "what a side may not say ends the connection with its reason" {
+    fails := (frame: frames.Frame, why: codes.Code) -> bool {
+        mut both := known()
+        both.one.queue.push!(frame)
+        both.talk!()
+        heard(&both.two) == Some((why.number(), True, []))
+            and heard(&both.one) == Some((why.number(), False, []))
+    }
+    fails(frames.HandshakeDone, codes.Protocol)
+    fails(frames.Token([1]), codes.Protocol)
+    fails(frames.Retired(4), codes.Protocol)
+    fails(frames.Crypto(100_000, [1]), codes.CryptoBuffer)
+    fails(frames.Stream(400, 0, [1], False), codes.StreamLimit)
+    fails(frames.Stream(0, 60_000, [1], False), codes.FlowControl)
+    fails(frames.Acked(frames.Ack([(900, 900)], 0, None)), codes.Protocol)
+}
+test "a server sends no more than three times what came before it knows the client" {
+    first: List(u8) = [1, 2, 3, 4, 5, 6, 7, 8]
+    left := own([10, 11, 12, 13])
+    roots := x509.Roots.from(&talks.root())?
+    to := carried.wants("example.org", &roots, talks.when(), ["h3".bytes()], left.write())
+    mut one := connection.Connection.new(True, left.copy(), first.copy(), first.copy(), 0)
+    mut talk := carried.Talk.client(&to, &talks.Dice(1))
+    meeting.go(&mut one, &mut talk, &talks.Dice(1), 0)
+    mut right := own([20, 21, 22, 23, 24])
+    right.own = Some(parameters.Own(first.copy(), None, None))
+    mut two := connection.Connection.new(False, right, first, left.name.copy(), 0)
+    // A long answer to whoever sent only one datagram.
+    two.spaces[0].says.push!(&List.repeat(7, 20_000))
+    hello := writing.next(&mut one, 0)?
+    hello.len() == 1200
+    two.take!(&hello, 0)
+    mut sent := 0
+    mut now := 0
+    for _ in 0..200 {
+        while writing.next(&mut two, now) is Some(out) { sent += out.len() }
+        now += 100 * time.millisecond
+        two.late!(now)
+    }
+    sent == 3600
+}
+// A server that has all its keys and heard of a client, before any answer.
+began := () -> connection.Connection {
+    first: List(u8) = [1, 2, 3, 4, 5, 6, 7, 8]
+    mut out := connection.Connection.new(False, own([20, 21]), first, [10, 11], 0)
+    (keys, _) := packets.Keys.first(&[1])
+    out.spaces[1].writes = Some(keys.renewed())
+    out.spaces[2].writes = Some(keys)
+    out.is_known = True
+    out
+}
+test "what got lost goes out again while later levels fill the way" {
+    mut all := began()
+    all.spaces[0].says.push!(&List.repeat(7, 500))
+    all.spaces[1].says.push!(&List.repeat(8, 30_000))
+    mut now := 0
+    for _ in 0..100 {
+        while writing.next(&mut all, now) is Some(_) { }
+        now += time.millisecond
+    }
+    all.recovery.flying + 1200 > all.recovery.window
+    // The client has some later packet of the first level, but not this one, and cannot read
+    // others.
+    all.recovery.spaces[0].sent = []
+    all.spaces[0].says.lost!(0, 500, False)
+    now = all.alarm()?
+    all.late!(now)
+    writing.next(&mut all, now) is Some(_)
+    all.spaces[0].says.lost.is_empty()
+}
+test "a question alone in front of another packet" {
+    mut all := began()
+    all.is_ready = True
+    all.probes[1] = 1
+    all.queue.push!(frames.Ping)
+    out := writing.next(&mut all, 0)?
+    Some(heads.Sealed(head)) := heads.read(&out, 0, 2) else => panic("no packet")
+    head.level is frames.Handshake and head.end < out.len()
+}
+test "a server takes no first packet in a short datagram" {
+    first: List(u8) = [1, 2, 3, 4, 5, 6, 7, 8]
+    (keys, _) := packets.Keys.first(&first)
+    comes := (count: int) -> int {
+        text: List(u8) = List.repeat(1, count)
+        head := heads.long(frames.Initial, &first, &[10, 11], &[], 0, 1, count + 16)
+        mut all := connection.Connection.new(False, own([20, 21]), first.copy(), [10, 11], 0)
+        all.take!(&keys.seal(&head, 0, 1, &text), 0)
+        all.spaces[0].seen.newest()
+    }
+    comes(100) == -1 and comes(1200) == 0
+}
+test "who ended it answers ever more rarely" {
+    mut both := known()
+    both.one.close!(frames.End(1, None, []), both.now)
+    _ = writing.next(&mut both.one, both.now)
+    mut count := 0
+    for _ in 0..1000 {
+        both.one.take!(&[0x40, 10, 11, 12, 13, 0, 0, 0, 0], both.now)
+        if writing.next(&mut both.one, both.now) is Some(_) { count += 1 }
+    }
+    count == 10
+}
+test "a server that wants to see a token first" {
+    first: List(u8) = [1, 2, 3, 4, 5, 6, 7, 8]
+    left := own([10, 11, 12, 13])
+    mut one := connection.Connection.new(True, left.copy(), first.copy(), first.copy(), 0)
+    one.spaces[0].says.push!(&List.repeat(7, 300))
+    _ = writing.next(&mut one, 0)?
+    mut out := heads.retry(&left.name, &[30, 31], &"token".bytes())
+    mut wrong := out.copy()
+    wrong.extend!(&List.repeat(0, 16))
+    one.take!(&wrong, 0)
+    one.token.len() == 0
+    proof := packets.proof(&first, &out)
+    out.extend!(&proof)
+    one.take!(&out, 0)
+    again := writing.next(&mut one, 0)?
+    Some(heads.Sealed(head)) := heads.read(&again, 0, 0) else => panic("no packet")
+    head.to == [30, 31] and head.token == "token".bytes()
+    // With the keys of the new name, the next number, and all of the hello.
+    (keys, _) := packets.Keys.first(&[30, 31])
+    bare := keys.bare(&again, head.at)?
+    bare.short == 1
+    text := keys.open(&bare, 1, &again)?
+    mut from := wire.Reader(&text)
+    frames.read(&mut from)? == frames.Crypto(0, List.repeat(7, 300))
+}
+test "whatever comes, nobody stops" {
+    mut dice := random.Rng.new(3)
+    for _ in 0..30 {
+        mut both := known()
+        id := both.one.streams.begin!(True)?
+        both.one.streams.write!(id, &List.repeat(1, 3000))? == ()
+        for _ in 0..100 {
+            mut out := writing.next(&mut both.one, both.now).or(dice.bytes!(dice.below!(60)))
+            for _ in 0..dice.below!(3) {
+                if out.len() > 0 { out[dice.below!(out.len())] = u8.truncate(dice.below!(256)) }
+            }
+            both.two.take!(&out.slice(0, dice.below!(out.len() + 1)), both.now)
+        }
+        both.two.state is connection.Open
+    }
+}
+// Any frames at all, sealed as they should be: what they say may be wrong, but it is only refused.
+test "whatever the other side says, nobody stops" {
+    mut dice := random.Rng.new(4)
+    for _ in 0..60 {
+        mut both := known()
+        for _ in 0..40 {
+            mut text := dice.bytes!(4 + dice.below!(30))
+            text[0] = u8(dice.below!(32))
+            number := both.one.recovery.spaces[2].next
+            both.one.recovery.spaces[2].next += 1
+            Some(keys) := &both.one.spaces[2].writes else => panic("no keys")
+            head := heads.short(&both.one.names.to, number, 4, both.one.spaces[2].phase)
+            both.two.take!(&keys.seal(&head, number, 4, &text), both.now)
+            _ = writing.next(&mut both.two, both.now)
+            both.two.late!(both.now)
+        }
+    }
+}
+test "many short streams, one after the other" {
+    mut both := known()
+    for i in 0..500 {
+        Some(id) := both.one.streams.begin!(True) else => panic("no stream after {i}")
+        both.one.streams.write!(id, &[1, 2, 3])? == ()
+        both.one.streams.finish!(id)? == ()
+        both.talk!()
+        both.two.streams.next!()? == id
+        both.two.streams.read!(id, 9)?? == [1, 2, 3]
+        both.two.streams.write!(id, &[4])? == ()
+        both.two.streams.finish!(id)? == ()
+        both.talk!()
+        both.one.streams.read!(id, 9)?? == [4]
+        both.one.streams.read!(id, 9)? is None
+        // It never looked for the end.
+        both.two.streams.stop!(id, 0)
+        both.wait!(30 * time.millisecond)
+    }
+}

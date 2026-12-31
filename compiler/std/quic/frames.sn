@@ -1,0 +1,306 @@
+pub(std)
+
+use std.lists
+use std.quic.codes
+use std.quic.wire
+
+// What is in a packet, RFC 9000, 19.
+
+// Which keys a packet is sealed with, 12.5.
+pub Level := Initial | Early | Handshake | Data
+
+// How many packets came with each mark that says how full the way is.
+pub Marks := (first: int, second: int, full: int)
+// The packets that came: ranges from the highest one down, each with its first and its last.
+pub Ack := (ranges: List((int, int)), delay: int, marks: Option(Marks))
+// Another name for the connection.
+pub Name := (number: int, retired: int, bytes: List(u8), token: List(u8))
+// Why the other side ended the connection. `by`: the kind of frame that was wrong, and `None` when
+// it is the program and not the protocol that ends it, with a code of its own.
+pub End := (code: int, by: Option(int), reason: List(u8))
+
+// One thing that a side says.
+pub Frame :=
+        // So many in a row.
+        Padding(int) |
+        Ping |
+        Acked(Ack) |
+        Reset(stream: int, code: int, size: int) |
+        // Asks the other side to send no more.
+        Stop(stream: int, code: int) |
+        Crypto(at: int, bytes: List(u8)) |
+        Token(List(u8)) |
+        Stream(stream: int, at: int, bytes: List(u8), is_last: bool) |
+        MaxData(int) |
+        MaxStreamData(stream: int, most: int) |
+        MaxStreams(most: int, both: bool) |
+        DataBlocked(int) |
+        StreamDataBlocked(stream: int, most: int) |
+        StreamsBlocked(most: int, both: bool) |
+        Named(Name) |
+        Retired(int) |
+        Challenge(List(u8)) |
+        Response(List(u8)) |
+        Ended(End) |
+        HandshakeDone {
+    // Whether the other side has to say that it came, 13.2.
+    pub is_asking := (&self) -> bool {
+        self is { Padding(_) | Acked(_) | Ended(_) => False, _ => True }
+    }
+    // Whether it may stand in a packet of this level, 12.4.
+    pub fits := (&self, level: Level) -> bool {
+        self is {
+            Padding(_) | Ping => True
+            Acked(_) | Crypto(_, _) => not (level is Early)
+            Ended(end) => level is Data or level is Early or end.by is Some(_)
+            Token(_) | Response(_) | HandshakeDone => level is Data
+            _ => level is Data or level is Early
+        }
+    }
+    // Appends it as it goes over the wire.
+    pub write := (&self, out: &mut List(u8)) {
+        self is {
+            Padding(count) => out.extend!(&List.repeat(0, count))
+            Ping => out.push!(1)
+            Acked(ack) => acked(out, &ack)
+            Reset(stream, code, size) => all(out, 4, &[stream, code, size])
+            Stop(stream, code) => all(out, 5, &[stream, code])
+            Crypto(at, bytes) => {
+                all(out, 6, &[at])
+                wire.block(out, &bytes)
+            }
+            Token(bytes) => {
+                out.push!(7)
+                wire.block(out, &bytes)
+            }
+            Stream(stream, at, bytes, is_last) => {
+                // With its length, so that another frame can follow.
+                kind := 0x0A + { at > 0 => 4, 0 } + { is_last => 1, 0 }
+                all(out, kind, &[stream])
+                if at > 0 { wire.put(out, at) }
+                wire.block(out, &bytes)
+            }
+            MaxData(most) => all(out, 0x10, &[most])
+            MaxStreamData(stream, most) => all(out, 0x11, &[stream, most])
+            MaxStreams(most, both) => all(out, { both => 0x12, 0x13 }, &[most])
+            DataBlocked(most) => all(out, 0x14, &[most])
+            StreamDataBlocked(stream, most) => all(out, 0x15, &[stream, most])
+            StreamsBlocked(most, both) => all(out, { both => 0x16, 0x17 }, &[most])
+            Named(name) => {
+                all(out, 0x18, &[name.number, name.retired])
+                out.push!(u8(name.bytes.len()))
+                out.extend!(&name.bytes)
+                out.extend!(&name.token)
+            }
+            Retired(number) => all(out, 0x19, &[number])
+            Challenge(bytes) => {
+                out.push!(0x1A)
+                out.extend!(&bytes)
+            }
+            Response(bytes) => {
+                out.push!(0x1B)
+                out.extend!(&bytes)
+            }
+            Ended(end) => {
+                end.by is {
+                    Some(kind) => all(out, 0x1C, &[end.code, kind])
+                    None => all(out, 0x1D, &[end.code])
+                }
+                wire.block(out, &end.reason)
+            }
+            HandshakeDone => out.push!(0x1E)
+        }
+    }
+}
+all := (out: &mut List(u8), kind: int, numbers: &List(int)) {
+    out.push!(u8(kind))
+    for number in numbers { wire.put(out, number) }
+}
+acked := (out: &mut List(u8), ack: &Ack) {
+    (first, last) := ack.ranges[0]
+    kind := { ack.marks is Some(_) => 3, 2 }
+    all(out, kind, &[last, ack.delay, ack.ranges.len() - 1, last - first])
+    mut before := first
+    for (low, high) in ack.ranges.slice(1, ack.ranges.len()) {
+        wire.put(out, before - high - 2)
+        wire.put(out, high - low)
+        before = low
+    }
+    if ack.marks is Some(marks) {
+        for count in [marks.first, marks.second, marks.full] { wire.put(out, count) }
+    }
+}
+// So many streams of a kind can have a number.
+pub streams := bits.shl(1, 60)
+// How long a name of a connection can be, 17.2.
+pub longest := 20
+// How many bytes a token has that ends a connection that nobody knows any more, 10.3.
+pub token := 16
+
+// The next frame. The error is the one that the connection ends with.
+pub read := (from: &mut wire.Reader) -> Result(Frame, codes.Code) {
+    // No kind has a number that needs two bytes, and a longer way to write it is not allowed.
+    kind := from.byte!()?
+    kind is {
+        0 => {
+            mut count := 1
+            while not from.is_done() and from.bytes[from.at] == 0 { from.at += 1, count += 1 }
+            Ok(Padding(count))
+        }
+        1 => Ok(Ping)
+        2 | 3 => Ok(Acked(ack(from, kind == 3)?))
+        4 => Ok(Reset(from.number!()?, from.number!()?, from.number!()?))
+        5 => Ok(Stop(from.number!()?, from.number!()?))
+        6 => {
+            at := from.number!()?
+            bytes := from.block!()?
+            at + bytes.len() > wire.largest => Err(codes.FrameEncoding)
+            Ok(Crypto(at, bytes))
+        }
+        7 => {
+            bytes := from.block!()?
+            bytes.len() == 0 => Err(codes.FrameEncoding)
+            Ok(Token(bytes))
+        }
+        flags and flags >= 8 and flags < 16 => {
+            stream := from.number!()?
+            at := { bits.and(flags, 4) != 0 => from.number!()?, 0 }
+            bytes := { bits.and(flags, 2) != 0 => from.block!()?, from.take!(from.left())? }
+            at + bytes.len() > wire.largest => Err(codes.FrameEncoding)
+            Ok(Stream(stream, at, bytes, bits.and(flags, 1) != 0))
+        }
+        0x10 => Ok(MaxData(from.number!()?))
+        0x11 => Ok(MaxStreamData(from.number!()?, from.number!()?))
+        0x12 | 0x13 => Ok(MaxStreams(count(from)?, kind == 0x12))
+        0x14 => Ok(DataBlocked(from.number!()?))
+        0x15 => Ok(StreamDataBlocked(from.number!()?, from.number!()?))
+        0x16 | 0x17 => Ok(StreamsBlocked(count(from)?, kind == 0x16))
+        0x18 => {
+            (number, retired) := (from.number!()?, from.number!()?)
+            size := from.byte!()?
+            retired > number or size < 1 or size > longest => Err(codes.FrameEncoding)
+            Ok(Named(Name(number, retired, from.take!(size)?, from.take!(token)?)))
+        }
+        0x19 => Ok(Retired(from.number!()?))
+        0x1A => Ok(Challenge(from.take!(8)?))
+        0x1B => Ok(Response(from.take!(8)?))
+        0x1C => Ok(Ended(End(from.number!()?, Some(from.number!()?), from.block!()?)))
+        0x1D => Ok(Ended(End(from.number!()?, None, from.block!()?)))
+        0x1E => Ok(HandshakeDone)
+        _ => Err(codes.FrameEncoding)
+    }
+}
+count := (from: &mut wire.Reader) -> Result(int, codes.Code) {
+    out := from.number!()?
+    out > streams => Err(codes.FrameEncoding)
+    Ok(out)
+}
+ack := (from: &mut wire.Reader, is_marked: bool) -> Result(Ack, codes.Code) {
+    mut last := from.number!()?
+    delay := from.number!()?
+    more := from.number!()?
+    // Each range has two numbers, so a count that cannot be true is refused at once.
+    more > from.left() / 2 => Err(codes.FrameEncoding)
+    mut ranges: List((int, int)) = []
+    for i in 0..more + 1 {
+        // From the first of the range before to the last of this one.
+        if i > 0 { last = last - from.number!()? - 2 }
+        first := last - from.number!()?
+        if first < 0 { return Err(codes.FrameEncoding) }
+        ranges.push!((first, last))
+        last = first
+    }
+    marks := {
+        is_marked => Some(Marks(from.number!()?, from.number!()?, from.number!()?))
+        None
+    }
+    Ok(Ack(ranges, delay, marks))
+}
+
+test "every frame, there and back, and cut off at each byte" {
+    name := Name(3, 1, [1, 2, 3, 4], List.repeat(7, 16))
+    each := [
+        Ping
+        Acked(Ack([(90, 100), (80, 88), (0, 70)], 25, None))
+        Acked(Ack([(5, 5)], 0, Some(Marks(1, 2, 70_000))))
+        Reset(4, 300, 70_000)
+        Stop(8, 1)
+        Crypto(1000, [1, 2])
+        Token([9])
+        Stream(4, 0, [1, 2, 3], False)
+        Stream(4, 5000, [], True)
+        MaxData(1_000_000)
+        MaxStreamData(4, 100)
+        MaxStreams(streams, True)
+        MaxStreams(7, False)
+        DataBlocked(9)
+        StreamDataBlocked(8, 1)
+        StreamsBlocked(1, True)
+        StreamsBlocked(2, False)
+        Named(name)
+        Retired(2)
+        Challenge([1, 2, 3, 4, 5, 6, 7, 8])
+        Response([1, 2, 3, 4, 5, 6, 7, 8])
+        Ended(End(10, Some(6), "no".bytes()))
+        Ended(End(256, None, []))
+        HandshakeDone
+        Padding(3)
+    ]
+    mut out: List(u8) = []
+    for frame in each { frame.write(&mut out) }
+    mut from := wire.Reader(&out)
+    for frame in each {
+        begun := from.at
+        read(&mut from)? == frame
+        for end in begun..from.at {
+            if frame is Padding(_) { break }
+            cut := out.slice(begun, end)
+            mut short := wire.Reader(&cut)
+            read(&mut short) == Err(codes.FrameEncoding)
+        }
+    }
+    from.is_done()
+}
+test "a stream that ends with its packet" {
+    bytes: List(u8) = [0x0D, 4, 9, 1, 2, 3]
+    mut from := wire.Reader(&bytes)
+    read(&mut from)? == Stream(4, 9, [1, 2, 3], True)
+}
+test "what no frame may say" {
+    for bytes in [
+        // A kind that is not there, and one that is written too long.
+        [0x1F]
+        [0x40, 1]
+        // A packet before the first one, in the first range and in a later one.
+        [2, 5, 0, 0, 6]
+        [2, 5, 0, 1, 2, 2, 0]
+        // More ranges than there is room for.
+        [2, 5, 0, 60, 0]
+        // A token of nothing.
+        [7, 0]
+        // More streams than have numbers.
+        [0x12, 0xD0, 0, 0, 0, 0, 0, 0, 1]
+        // An end behind the largest number.
+        [6, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 1, 0]
+        // A name without a byte, and one that ends more than there are.
+        [0x18, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        [0x18, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    ] {
+        whole := bytes.map((it) { u8(it) })
+        mut from := wire.Reader(&whole)
+        read(&mut from) == Err(codes.FrameEncoding)
+    }
+}
+test "where a frame may stand" {
+    for (frame, where) in [
+        (Ping, [True, True, True, True])
+        (Crypto(0, []), [True, False, True, True])
+        (Ended(End(0, Some(0), [])), [True, True, True, True])
+        (Ended(End(0, None, [])), [False, True, False, True])
+        (Stream(0, 0, [], True), [False, True, False, True])
+        (HandshakeDone, [False, False, False, True])
+    ] {
+        levels := [Initial, Early, Handshake, Data]
+        for i in 0..4 { frame.fits(levels[i]) == where[i] }
+    }
+}

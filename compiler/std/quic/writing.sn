@@ -1,0 +1,229 @@
+pub(std)
+
+use std.lists
+use std.numbers
+use std.quic.codes
+use std.quic.connection
+use std.quic.frames
+use std.quic.heads
+use std.quic.parameters
+use std.quic.recovery
+use std.quic.wire
+use std.time
+
+// What a connection sends next, RFC 9000, 12 to 14.
+
+// A packet that is not sealed yet.
+Draft := (place: int, number: int, text: List(u8), kept: List(connection.Kept), is_asking: bool)
+
+// The next datagram, if there is something to say and the way has room for it.
+pub next := (all: &mut connection.Connection, now: int) -> Option(List(u8)) {
+    all.state is {
+        connection.Over | connection.Draining(_) => return None
+        connection.Closing(_) => {
+            if not all.is_due { return None }
+            all.is_due = False
+            return farewell(all)
+        }
+        connection.Open => ()
+    }
+    size := parameters.least
+    // Nobody may be made to send much to someone who did not ask, 8.1.
+    not all.is_known and all.went + size > 3 * all.came => None
+    has_room := all.recovery.wait!(size, now) is {
+        Some(0) => True
+        Some(left) => {
+            all.later = Some(now + left)
+            False
+        }
+        None => False
+    }
+    mut drafts: List(Draft) = []
+    mut used := 0
+    for place in 0..3 {
+        if not all.spaces[place].is_open() { continue }
+        room := size - used - around(all, place, all.recovery.spaces[place].next, size)
+        if room < 64 { break }
+        if draft(all, place, room, has_room or all.probes[place] > 0, now) is Some(one) {
+            used += around(all, place, one.number, one.text.len()) + one.text.len()
+            drafts.push!(one)
+        }
+    }
+    drafts.len() == 0 => None
+    // The first packets fill a datagram, so that it is known that one of this size gets through.
+    is_first := drafts.any((one) { one.place == 0 and (all.is_client or one.is_asking) })
+    last := drafts.len() - 1
+    mut whole := 0
+    for one in &drafts {
+        whole += around(all, one.place, one.number, one.text.len()) + one.text.len()
+    }
+    mut missing := 0
+    if is_first and whole < size {
+        missing = size - whole
+        // With so many more it may take another byte to say how many.
+        before := around(all, drafts[last].place, drafts[last].number, drafts[last].text.len())
+        filled := drafts[last].text.len() + missing
+        missing -= around(all, drafts[last].place, drafts[last].number, filled) - before
+    }
+    drafts[last].text.extend!(&List.repeat(0, missing))
+    mut out: List(u8) = []
+    for i in 0..drafts.len() {
+        one := &drafts[i]
+        packet := sealed(all, one.place, one.number, &one.text)
+        what := one.kept.copy()
+        level := recovery.levels[one.place].copy()
+        counts := one.is_asking or (i == last and missing > 0)
+        all.recovery.send!(
+            level
+            recovery.Sent(one.number, now, packet.len(), one.is_asking, counts, what)
+        )
+        if one.is_asking {
+            all.probes[one.place] = 0
+            // The first question since something came keeps the connection alive, 10.1.
+            if not all.has_asked { all.has_asked = True, all.moment = now }
+        }
+        out.extend!(&packet)
+    }
+    all.went += out.len()
+    // Whoever has these keys needs no others for that, RFC 9001, 4.9.1.
+    if all.is_client and drafts.any((one) { one.place == 1 }) { all.close_level!(0) }
+    Some(out)
+}
+// How many bytes stand around `count` bytes in the packet with this number.
+around := (all: &connection.Connection, place: int, number: int, count: int) -> int {
+    to := all.names.to.len()
+    width := heads.width(number, all.recovery.spaces[place].acked)
+    // The mark behind it, and its number.
+    place == 2 => 1 + to + width + 16
+    // The kind, the version, both names, and how long all is.
+    long := 1 + 4 + 1 + to + 1 + all.own.name.len() + wire.width(width + count + 16) + width + 16
+    place == 0 => long + wire.width(all.token.len()) + all.token.len()
+    long
+}
+sealed := (all: &mut connection.Connection, place: int, number: int, text: &List(u8)) -> List(u8) {
+    width := heads.width(number, all.recovery.spaces[place].acked)
+    space := &all.spaces[place]
+    head := {
+        place == 2 => heads.short(&all.names.to, number, width, space.phase)
+        heads.long(
+            recovery.levels[place].copy()
+            &all.names.to
+            &all.own.name
+            &all.token
+            number
+            width
+            text.len() + 16
+        )
+    }
+    Some(keys) := &space.writes else => panic("a level that is open has keys")
+    out := keys.seal(&head, number, width, text)
+    all.spaces[place].sealed += 1
+    if place == 2
+            and all.is_done
+            and all.spaces[2].is_worn()
+            and all.spaces[2].may_turn(all.recovery.spaces[2].acked) {
+        all.spaces[2].turn!(number + 1)
+    }
+    out
+}
+// What to say at this level, in `room` bytes. Without `may_ask` only what came.
+draft := (
+    all: &mut connection.Connection
+    place: int
+    room: int
+    may_ask: bool
+    now: int
+) -> Option(Draft) {
+    mut text: List(u8) = []
+    mut kept: List(connection.Kept) = []
+    mut is_told := False
+    seen := &all.spaces[place].seen
+    if seen.owed is Some(since) {
+        frames.Acked(seen.ack(now, all.own.exponent)).write(&mut text)
+        // It waits for another one, but not for long, 13.2.
+        is_told = place < 2
+            or seen.asking >= 2
+            or all.spaces[place].is_urgent
+            or since + all.own.delay * time.millisecond <= now
+        kept.push!(connection.Told(seen.newest()))
+        if text.len() > room { text = [], kept = [], is_told = False }
+    }
+    before := text.len()
+    if may_ask { said(all, place, room, &mut text, &mut kept) }
+    if may_ask and text.len() == before and all.probes[place] > 0 { text.push!(1) }
+    is_asking := text.len() > before
+    not is_asking and not is_told => None
+    // A mask is worked out from what stands 4 bytes behind the beginning of the number.
+    text.extend!(&List.repeat(0, numbers.max(4 - text.len(), 0)))
+    if before > 0 {
+        all.spaces[place].seen.told!()
+        all.spaces[place].is_urgent = False
+    }
+    Some(Draft(place, all.recovery.spaces[place].next, text, kept, is_asking))
+}
+said := (
+    all: &mut connection.Connection
+    place: int
+    room: int
+    text: &mut List(u8)
+    kept: &mut List(connection.Kept)
+) {
+    // Its kind, where it is, and how long.
+    while room - text.len() > 11 {
+        Some(part) := all.spaces[place].says.part!(room - text.len() - 11, int.max()) else => break
+        end := part.at + part.bytes.len()
+        kept.push!(connection.Crypto(part.at, end))
+        frames.Crypto(part.at, part.bytes.copy()).write(text)
+    }
+    if place != 2 or not all.is_ready { return }
+    while {
+        all.queue.extend!(&replace(&mut all.streams.frames, []))
+        while all.queue.len() > 0 {
+            mut one: List(u8) = []
+            all.queue[0].write(&mut one)
+            if text.len() + one.len() > room { return }
+            text.extend!(&one)
+            kept.push!(connection.Frame(all.queue.remove!(0)))
+        }
+        Some(part) := all.streams.part!(room - text.len()) else => {
+            // It may have left word that the other side takes too little.
+            if all.streams.frames.len() == 0 { return }
+            continue
+        }
+        part.write(text)
+        { part } is {
+            frames.Stream(id, at, bytes, is_last) => {
+                kept.push!(connection.Stream(id, at, at + bytes.len(), is_last))
+            }
+            _ => panic("a part of a stream")
+        }
+    }
+}
+// Says that it is over, in packets of all levels that the other side could read, 10.2.3.
+farewell := (all: &mut connection.Connection) -> Option(List(u8)) {
+    Some(connection.Said(end, _)) := all.end.copy() else => return None
+    mut out: List(u8) = []
+    for place in 0..3 {
+        if not all.spaces[place].is_open() or (place == 2 and not all.is_ready) { continue }
+        // What the program says is only for who finished the handshake.
+        said := {
+            place < 2 and end.by is None => {
+                frames.End(codes.Application.number(), Some(0), [])
+            }
+            end.copy()
+        }
+        mut text: List(u8) = []
+        frames.Ended(said).write(&mut text)
+        if place == 0 {
+            head := around(all, 0, all.recovery.spaces[0].next, parameters.least)
+            missing := parameters.least - head - text.len()
+            text.extend!(&List.repeat(0, numbers.max(missing, 0)))
+        }
+        number := all.recovery.spaces[place].next
+        out.extend!(&sealed(all, place, number, &text))
+        all.recovery.spaces[place].next += 1
+    }
+    out.len() == 0 or (not all.is_known and all.went + out.len() > 3 * all.came) => None
+    all.went += out.len()
+    Some(out)
+}

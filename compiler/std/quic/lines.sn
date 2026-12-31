@@ -1,0 +1,337 @@
+pub(std)
+
+use std.lists
+use std.maps
+use std.net
+use std.numbers
+use std.quic.connection
+use std.quic.frames
+use std.quic.heads
+use std.quic.parameters
+use std.quic.timers
+use std.quic.writing
+use std.tasks.monitor
+use std.time
+
+// The connections of a socket, each behind a lock of its own, and the table that finds them.
+
+// One connection. `all` is None until somebody accepts it, and `before` came until then.
+pub Line := (
+    all: Option(connection.Connection)
+    before: List(List(u8))
+    // How the client called the server at first, and how it calls itself.
+    first: List(u8)
+    from: List(u8)
+    // The program has done with it: it goes away once all that was written has arrived.
+    is_left: bool
+    // The table knows of nothing that is due later than this.
+    told: Option(int)
+    // Whether one who waits here reads for all, and whether one is to do so.
+    is_leading: bool
+    turn: bool
+) {
+    // One that this side begins, or that came.
+    pub new := (all: Option(connection.Connection), first: List(u8), from: List(u8)) -> Line {
+        Line(all, [], first, from, False, None, False, False)
+    }
+    // Takes a datagram for it.
+    pub take! := (&mut self, datagram: List(u8), now: int) {
+        if &mut self.all is Some(all) { all.take!(&datagram, now), return }
+        if self.before.len() < 8 { self.before.push!(datagram) }
+    }
+    // Takes a datagram that bears no name if it says that the other side knows nothing of this one.
+    pub forgets! := (&mut self, datagram: &List(u8), now: int) -> bool {
+        if &mut self.all is Some(all) and all.names.is_farewell(datagram) {
+            all.take!(datagram, now)
+            return True
+        }
+        False
+    }
+    // Its time in the table came. False for one that nobody accepted in time.
+    pub ring! := (&mut self) -> bool {
+        self.told = None
+        if self.all is None { self.is_left = True }
+        self.all is Some(_)
+    }
+    // Does what is due and gives what goes out for it.
+    pub work! := (&mut self, now: int) -> Work {
+        mut out := Work([], None, False, False)
+        if &mut self.all is Some(all) {
+            was_open := all.state is connection.Open
+            all.late!(now)
+            if self.is_left and all.state is connection.Open and all.streams.is_idle() {
+                all.close!(frames.End(0, None, []), now)
+            }
+            while out.all.len() < burst and writing.next(all, now) is Some(some) {
+                out.all.push!(some)
+            }
+            is_open := all.state is connection.Open
+            out.wakes = self.is_leading and was_open and not is_open
+            out.is_over = self.is_left and all.state is connection.Over
+            if all.alarm() is Some(at) and is_before(at, &self.told) {
+                self.told = Some(at)
+                out.due = Some(at)
+            }
+        }
+        out
+    }
+}
+// What comes of `work!`: datagrams, a new time for the table, whether the one who reads has to look
+// again, and whether nothing is left to do.
+pub Work := (all: List(List(u8)), due: Option(int), wakes: bool, is_over: bool)
+// How many datagrams of one connection go out before others get their turn.
+pub burst := 64
+
+// Where a connection is found, by its number.
+pub Entry := (
+    id: int
+    to: net.Addr
+    names: List(List(u8))
+    line: Rc(monitor.Shared(Line))
+    due: Option(int)
+)
+// Where somebody waits: for a client, or for something of a connection.
+pub Spot := Door | At(Rc(monitor.Shared(Line)))
+// One who waits while somebody else reads.
+pub Waiter := (id: int, at: Spot)
+// A datagram for the connection with this number.
+pub Found := (id: int, to: net.Addr, line: Rc(monitor.Shared(Line)))
+// What a datagram is.
+pub Route :=
+    One(Found) |
+    // Perhaps one of these says that the other side forgot it, which bears no name.
+    Any(List(Found)) |
+    Answer(List(u8)) |
+    Nothing
+// The connections of a socket, and who reads for them.
+pub Table := (
+    // By their number, from the lowest one up.
+    all: List(Entry)
+    // Which one a datagram with this name is for.
+    names: maps.Map(List(u8), int)
+    next: int
+    // Those that clients began and nobody took yet, if they are wanted at all.
+    fresh: List(int)
+    is_open: bool
+    // Whether somebody reads for all, until when, and whether it was woken.
+    is_led: bool
+    until: Option(int)
+    is_rung: bool
+    // Those who wait meanwhile, and whether one who waits for clients is to read.
+    waiters: List(Waiter)
+    ticket: int
+    turn: bool
+) {
+    // Before the first one.
+    pub new := () -> Table {
+        Table([], maps.Map.new(), 0, [], False, False, None, False, [], 0, False)
+    }
+    // Where the connection with this number is in `all`.
+    place := (&self, id: int) -> Option(int) {
+        mut low := 0
+        mut high := self.all.len()
+        while low < high {
+            middle := (low + high) / 2
+            if self.all[middle].id < id { low = middle + 1 } else { high = middle }
+        }
+        low < self.all.len() and self.all[low].id == id => Some(low)
+        None
+    }
+    found := (&self, at: int) -> Found {
+        one := &self.all[at]
+        Found(one.id, one.to.copy(), one.line.copy())
+    }
+    // The connection with this number, unless it is gone.
+    pub get := (&self, id: int) -> Option(Found) { self.place(id).map((at) { self.found(at) }) }
+    // One more, which is called `name`.
+    pub push! := (
+        &mut self
+        to: net.Addr
+        name: List(u8)
+        line: Rc(monitor.Shared(Line))
+        due: Option(int)
+    ) -> Found {
+        id := self.next
+        self.next += 1
+        self.names.set!(name.copy(), id)
+        self.all.push!(Entry(id, to, [name], line, due))
+        self.found(self.all.len() - 1)
+    }
+    // Another name for it.
+    pub name! := (&mut self, id: int, name: List(u8)) {
+        if self.place(id) is Some(at) {
+            self.names.set!(name.copy(), id)
+            self.all[at].names.push!(name)
+            // It was accepted, and says itself from now on when something is due.
+            self.all[at].due = None
+        }
+    }
+    // Nothing is left to do for it.
+    pub remove! := (&mut self, id: int) {
+        Some(at) := self.place(id) else => return
+        for name in self.all.remove!(at).names {
+            if self.names.get(&name) is Some(other) and other == id {
+                _ = self.names.remove!(&name)
+            }
+        }
+        self.fresh = self.fresh.filter((it) { it != id })
+    }
+    // Something of it is due at this time. Whether the one who reads has to hear that.
+    pub tell! := (&mut self, id: int, due: int) -> bool {
+        if self.place(id) is Some(at) { self.all[at].due = earlier(&self.all[at].due, due) }
+        self.is_led and is_before(due, &self.until)
+    }
+    // Those with something to do by now, and when the next one has.
+    pub late! := (&mut self, now: int) -> List(Found) {
+        mut out: List(Found) = []
+        for at in 0..self.all.len() {
+            if self.all[at].due is Some(due) and due <= now {
+                self.all[at].due = None
+                out.push!(self.found(at))
+            }
+        }
+        out
+    }
+    // When something is due next.
+    pub alarm := (&self) -> Option(int) {
+        mut out: Option(int) = None
+        for one in &self.all { if one.due is Some(due) { out = earlier(&out, due) } }
+        out
+    }
+    // The turn to read for all, or the number of one who waits until it is free.
+    pub enter! := (&mut self, at: Spot) -> Option(int) {
+        if not self.is_led {
+            self.is_led = True
+            self.until = Some(0)
+            return None
+        }
+        self.ticket += 1
+        self.waiters.push!(Waiter(self.ticket, at))
+        Some(self.ticket)
+    }
+    // Whom to give the turn to read, when nobody has it.
+    pub follower! := (&mut self) -> Option(Rc(monitor.Shared(Line))) {
+        self.is_led or self.waiters.len() == 0 => None
+        &self.waiters[0].at is {
+            Door => {
+                self.turn = True
+                None
+            }
+            At(line) => Some(line.copy())
+        }
+    }
+    // Whom a datagram from this address is for. A server says itself how it is called, in `size`
+    // bytes.
+    pub route! := (&mut self, datagram: &List(u8), from: &net.Addr, now: int) -> Route {
+        Some(head) := heads.read(datagram, 0, size) else => return Nothing
+        mut hello: Option(List(u8)) = None
+        mut other: Option(List(u8)) = None
+        to := { head } is {
+            heads.Sealed(long) => {
+                if long.level is frames.Initial { hello = Some(long.from.copy()) }
+                long.to.copy()
+            }
+            heads.Short(name, _) => name
+            heads.Versions(name, _, _) => name
+            heads.Retry(name, _, _, _) => name
+            heads.Unknown(_, name, called) => {
+                other = Some(called)
+                name
+            }
+        }
+        found := { self.names.get(&to) is Some(id) => self.place(id), None }
+        // Nobody moves to another address here.
+        found is Some(at) => { &self.all[at].to == from => One(self.found(at)), Nothing }
+        begins := self.is_open and datagram.len() >= parameters.least
+        // A client that begins, 14.1 and 7.2 of RFC 9000, or that would with another version, 6.1.
+        begins and hello is Some(called) and to.len() >= 8 and self.fresh.len() < waiting => {
+            line := Line.new(None, to.copy(), called.copy())
+            one := self.push!(from.copy(), to, Rc(monitor.new(line)), Some(now + patience))
+            self.fresh.push!(one.id)
+            One(one)
+        }
+        begins and other is Some(called) => Answer(heads.versions(&called, &to))
+        mut out: List(Found) = []
+        if hello is None {
+            for at in 0..self.all.len() {
+                if &self.all[at].to == from { out.push!(self.found(at)) }
+            }
+        }
+        Any(out)
+    }
+}
+// None is never.
+is_before := (one: int, other: &Option(int)) -> bool {
+    other is { Some(at) => one < at, None => True }
+}
+earlier := (one: &Option(int), other: int) -> Option(int) {
+    Some({ one is Some(it) => numbers.min(it, other), other })
+}
+// How long the names are that this side gives itself.
+pub size := 8
+// How long one may wait to be accepted, since its client gives up at some time.
+patience := 30 * time.second
+// How many clients may wait to be accepted.
+waiting := 256
+
+here := net.Addr("127.0.0.1", 9)
+hello := (name: List(u8), number: int) -> List(u8) {
+    mut out := heads.long(frames.Initial, &name, &[7, 7], &[], 0, 1, 1300)
+    // The version is behind the first byte.
+    out[4] = u8(number)
+    out.extend!(&List.repeat(0, 1300))
+    out
+}
+test "clients that nobody accepts make room for others" {
+    mut all := Table.new()
+    all.route!(&hello(List.repeat(1, 8), 1), &here, 0) is Nothing | Any(_)
+    all.is_open = True
+    for i in 0..300 {
+        name: List(u8) = [1, 2, 3, 4, 5, 6, u8(i / 256), u8.truncate(i)]
+        is_new := all.route!(&hello(name, 1), &here, 0) is One(_)
+        is_new == (i < waiting)
+    }
+    all.fresh.len() == waiting and all.alarm() == Some(patience)
+    late := all.late!(patience)
+    late.len() == waiting
+    for one in &late {
+        not one.line.value().change((line) { line.ring!() })
+        all.remove!(one.id)
+    }
+    all.fresh == [] and all.names.len() == 0
+    all.route!(&hello([1, 2, 3, 4, 5, 6, 0, 0], 1), &here, patience) is One(_)
+}
+test "a client of another version hears which one is here" {
+    mut all := Table.new()
+    all.is_open = True
+    Answer(said) := all.route!(&hello([1, 2, 3, 4, 5, 6, 7, 8], 9), &here, 0) else => panic("none")
+    heads.read(&said, 0, size)? == heads.Versions([7, 7], [1, 2, 3, 4, 5, 6, 7, 8], [1])
+    // Nobody gets more for less.
+    all.route!(&hello([1, 2, 3, 4, 5, 6, 7, 8], 9).slice(0, 900), &here, 0) is Any(_)
+    all.all.len() == 0
+}
+test "one reads, and the next one that waits follows" {
+    mut all := Table.new()
+    line := Rc(monitor.new(Line.new(None, [], [])))
+    all.enter!(Door) is None
+    all.enter!(At(line.copy())) == Some(1)
+    all.follower!() is None
+    all.is_led = False
+    all.follower!() is Some(_)
+    all.enter!(Door) is None
+    // Only what is due before it wakes by itself matters to the one who reads.
+    id := all.push!(here.copy(), [1], line, None).id
+    all.until = Some(50)
+    not all.tell!(id, 60) and all.tell!(id, 40)
+    all.alarm() == Some(40)
+}
+test "an end on this side wakes the one who reads here" {
+    all := connection.Connection.new(True, parameters.Parameters.usual([1]), [2], [2], 0)
+    mut line := Line.new(Some(all), [], [])
+    line.is_leading = True
+    not line.work!(0).wakes
+    // The program has done with it, and nothing is on its way.
+    line.is_left = True
+    work := line.work!(0)
+    work.wakes and not work.is_over
+}

@@ -1,0 +1,404 @@
+use std.crypto.tls
+use std.crypto.tls.carried
+use std.crypto.x509
+use std.date
+use std.io
+use std.lists
+use std.net
+use std.numbers
+use std.os
+use std.quic.codes
+use std.quic.connection
+use std.quic.ends
+use std.quic.frames
+use std.quic.lines
+use std.quic.parameters
+use std.quic.streams
+use std.random
+use std.time
+
+// QUIC, RFC 9000: many streams in one connection over UDP, always with TLS 1.3.
+
+// Why a connection does not go on.
+pub Error :=
+        Io(io.Error) |
+        // One side did something that the protocol does not allow. `code` is of RFC 9000, 20.1, and
+        // from 0x100 on an alert of TLS.
+        Protocol(code: int, ours: bool) |
+        // The program of the other side, or of this one, ended it with a code of its own.
+        Closed(code: int, reason: str) |
+        // The other side ended this stream, or wants no more of it, with a code of its program.
+        Reset(int) |
+        Stopped(int) |
+        // This stream is over.
+        Over {
+    // The reason in words.
+    pub str := (&self) -> str {
+        self is {
+            Io(error) => "{error}"
+            Protocol(code, ours) => {
+                who := { ours => "this side", "the other side" }
+                why := {
+                    code >= 0x100 and code < 0x200 => "{tls.Alert.from(code - 0x100)}"
+                    "code {code}"
+                }
+                "{who} ended the connection: {why}"
+            }
+            Closed(code, reason) => "the connection was closed, code {code}: {reason}"
+            Reset(code) => "the other side gave the stream up, code {code}"
+            Stopped(code) => "the other side wants no more of the stream, code {code}"
+            Over => "the stream is over"
+        }
+    }
+}
+// How much one side lets the other do before it has to wait: bytes in all and in each stream, and
+// streams both ways and one way. After `idle` nanoseconds without a word it is over.
+pub Limits := (
+    data: int = 1_048_576
+    stream: int = 262_144
+    both: int = 100
+    one: int = 100
+    idle: int = 30 * time.second
+) {
+    parameters := (&self, name: List(u8)) -> parameters.Parameters {
+        mut out := parameters.Parameters.usual(name)
+        // None is for ever, so a part of a millisecond is a whole one.
+        out.idle = (self.idle + time.millisecond - 1) / time.millisecond
+        out.payload = ends.room
+        out.data = self.data
+        out.local = self.stream
+        out.remote = self.stream
+        out.single = self.stream
+        out.both = self.both
+        out.one = self.one
+        // Nobody moves to another address here.
+        out.stays = True
+        out
+    }
+}
+// A socket for any number of connections, those it begins and those that come. While nobody waits
+// for one of them, or for a client, nothing is read and nothing that got lost is sent again.
+pub Socket := priv (ends: ends.Socket) {
+    // Takes over a socket of `sys.net.udp`.
+    pub new := (udp: net.Udp) -> Result(Socket, io.Error) { Ok(Socket(ends.Socket.new(udp)?)) }
+    // The clients that come from now on, for `sys.tasks.from`.
+    pub arrivals := (&self) -> Arrivals { Arrivals(self) }
+}
+// A client that began a connection, for `Server.accept`.
+pub Arrival := priv (id: int)
+// All clients that come to a socket.
+pub Arrivals := priv (of: &Socket) {
+    // Waits for the next one. The error is the end of it.
+    pub next! := (&mut self) -> Option(Result(Arrival, io.Error)) {
+        self.of.ends.open()
+        while {
+            if self.of.ends.await() is Err(why) { return end(why) }
+            // Somebody else may be faster.
+            if self.of.ends.arrival() is Some(id) { return Some(Ok(Arrival(id))) }
+        }
+    }
+}
+// A task that is stopped has no error to tell.
+end := (why: io.Error) -> Option(Result(Arrival, io.Error)) {
+    why.kind == io.Stopped => None
+    Some(Err(why))
+}
+// Makes connections. `protocols` are the names of what is spoken in them, like `h3`, and both sides
+// need one in common. `timeout` is for a whole handshake.
+pub Client(R: random.Source, C: time.Clock) := (
+    roots: &x509.Roots
+    source: &R
+    clock: &C
+    protocols: List(str)
+    limits: Limits = Limits()
+    timeout: int = 10 * time.second
+) {
+    // `name` is what the certificate has to be for.
+    pub connect := (
+        &self
+        over: &Socket
+        to: net.Addr
+        name: &str
+    ) -> Result(Connection, Error) {
+        own := self.source.bytes(lines.size)
+        first := self.source.bytes(lines.size)
+        said := self.limits.parameters(own.copy())
+        wants := carried.wants(
+            name.copy()
+            self.roots
+            date.from_unix(self.clock.now())
+            self.protocols.map((it) { it.bytes() })
+            said.write()
+        )
+        mut talk := carried.Talk.client(&wants, self.source)
+        all := connection.Connection.new(True, said, first.copy(), first, os.clock(True))
+        one := over.ends.push(to, own, lines.Line.new(Some(all), [], []))
+        meet(Way(over, one), &mut talk, self.source, self.timeout)
+    }
+}
+// Answers clients.
+pub Server(R: random.Source, C: time.Clock) := (
+    identity: &tls.Identity
+    source: &R
+    clock: &C
+    protocols: List(str)
+    clients: Option(&x509.Roots) = None
+    limits: Limits = Limits()
+    timeout: int = 10 * time.second
+) {
+    // The handshake with a client that came.
+    pub accept := (&self, over: &Socket, one: Arrival) -> Result(Connection, Error) {
+        own := self.source.bytes(lines.size)
+        mut said := self.limits.parameters(own.copy())
+        Some(found) := over.ends.get(one.id) else => return Err(Over)
+        name := found.line.value().change((line) { line.first.copy() })
+        said.own = Some(parameters.Own(name, None, None))
+        gives := carried.gives(
+            self.identity
+            date.from_unix(self.clock.now())
+            self.protocols.map((it) { it.bytes() })
+            said.write()
+            self.clients
+        )
+        mut talk := carried.Talk.server(&gives)
+        over.ends.name(one.id, own)
+        is_here := over.ends.change(&found, said, (line, mine, now) {
+            line.is_left => False
+            mut all := connection.Connection.new(
+                False
+                mine
+                line.first.copy()
+                line.from.copy()
+                now
+            )
+            for datagram in replace(&mut line.before, []) { all.take!(&datagram, now) }
+            line.all = Some(all)
+            True
+        }).map_err(Io)?
+        not is_here => Err(Over)
+        meet(Way(over, found), &mut talk, self.source, self.timeout)
+    }
+}
+// The handshake, until both sides can speak. Without one nothing is left of the connection.
+meet := (
+    way: Way
+    talk: &mut carried.Talk
+    source: &random.Source
+    timeout: int
+) -> Result(Connection, Error) {
+    met(&way, talk, source, timeout) is {
+        Ok(_) => ()
+        Err(why) => { way.leave(), return Err(why) }
+    }
+    Some(spoken) := talk.protocol() else => panic("QUIC always has a protocol")
+    Ok(Connection(way, str.from(&spoken), talk.chain()))
+}
+met := (
+    way: &Way
+    talk: &mut carried.Talk
+    source: &random.Source
+    timeout: int
+) -> Result((), Error) {
+    end := os.clock(True) + timeout
+    while {
+        // Signatures and all other work of TLS, while others go on with this socket.
+        mut steps: List(carried.Step) = []
+        while talk.next!() is Some(step) { steps.push!(step) }
+        said := talk.transport()
+        (next, is_ready) := way.with_item(steps, (all, some, now) {
+            heard := all.feed!(some, &said, now)
+            (heard, all.is_ready)
+        })?
+        if next is Some((level, bytes)) {
+            if talk.take!(level, &bytes, source) is Err(alert) {
+                way.with((all, now) { all.fail!(codes.Crypto(alert), now) })?
+            }
+            continue
+        }
+        if is_ready { return Ok(()) }
+        if way.wait((all) { all.is_heard() }, Some(end)) is Err(why) {
+            _ = way.with((all, now) { all.fail!(codes.Refused, now) })
+            return Err(why)
+        }
+    }
+}
+// One connection of a socket.
+Way := (over: &Socket, one: lines.Found) {
+    // `wakes`: another task may wait for this.
+    with(R) := (
+        &self
+        by: (&mut connection.Connection, int) -> R
+        wakes: bool = False
+    ) -> Result(R, Error) {
+        self.with_item((), (all, _, now) { by(all, now) }, wakes)
+    }
+    // The same, with something that moves in.
+    with_item(I, R) := (
+        &self
+        item: I
+        by: (&mut connection.Connection, I, int) -> R
+        wakes: bool = False
+    ) -> Result(R, Error) {
+        got := self.over.ends.change(
+            &self.one
+            item
+            (line, it, now) {
+                if &mut line.all is Some(all) {
+                    if not (all.state is connection.Open) { return Err(ended(all)) }
+                    return Ok(by(all, it, now))
+                }
+                Err(Over)
+            }
+            wakes
+        )
+        got.map_err(Io)?
+    }
+    // Waits until it fits, or the connection is over.
+    wait := (
+        &self
+        fits: (&connection.Connection) -> bool
+        end: Option(int) = None
+    ) -> Result((), Error) {
+        self.over.ends.wait(
+            &self.one
+            (line) {
+                Some(all) := &line.all else => return True
+                not (all.state is connection.Open) or fits(all)
+            }
+            end
+        ).map_err(Io)
+    }
+    // The program has done with it.
+    leave := (&self) {
+        _ = self.over.ends.change(&self.one, (), (line, _, _) { line.is_left = True })
+    }
+}
+// A connection that is up. When it is dropped it ends, once the other side has all that was
+// written.
+pub Connection := priv (way: Way, spoken: str, chain: List(x509.Certificate)) {
+    pub drop! := (&mut self) { self.way.leave() }
+    // What both sides agreed to speak, one of the `protocols`.
+    pub protocol := (&self) -> str { self.spoken.copy() }
+    // The certificates of the other side, its own first, and none of a client that was not asked.
+    pub peer := (&self) -> List(x509.Certificate) { self.chain.copy() }
+    // A new stream, both ways or only from here. Waits while there are as many as the other side
+    // allows.
+    pub open := (&self, both: bool = True) -> Result(Stream, Error) {
+        while {
+            if self.way.with((all, _) { all.streams.begin!(both) })? is Some(id) {
+                return Ok(Stream(Way(self.way.over, self.way.one.copy()), id))
+            }
+            self.way.wait((all) {
+                count := &all.streams.ours[{ both => 0, 1 }]
+                count.begun < count.most
+            })?
+        }
+    }
+    // The next stream that the other side began.
+    pub accept := (&self) -> Result(Stream, Error) {
+        while {
+            if self.way.with((all, _) { all.streams.next!() })? is Some(id) {
+                return Ok(Stream(Way(self.way.over, self.way.one.copy()), id))
+            }
+            self.way.wait((all) { all.streams.fresh.len() > 0 })?
+        }
+    }
+    // Ends all its streams at once, whatever is on its way.
+    pub close := (&self, code: int, reason: str) {
+        _ = self.way.with(
+            (all, now) { all.close!(frames.End(code, None, reason.bytes()), now) }
+            True
+        )
+    }
+}
+// Why a connection is over.
+ended := (all: &connection.Connection) -> Error {
+    &all.end is {
+        Some(connection.Silent) => Io(io.Error("quic", io.TimedOut))
+        Some(connection.Forgotten) => Io(io.Error("quic", io.Closed))
+        Some(connection.Said(end, ours)) => {
+            end.by is {
+                Some(_) => Protocol(end.code, ours)
+                None => Closed(end.code, str.from(&end.reason))
+            }
+        }
+        None => Over
+    }
+}
+// How many bytes of a stream may wait to be sent.
+waiting := 262_144
+// Bytes in order, both ways or one way.
+pub Stream := priv (way: Way, id: int) {
+    // Nobody reads the rest, and what was not finished is given up with code 0: the other side
+    // would else take it for whole.
+    pub drop! := (&mut self) {
+        _ = self.way.with(
+            (all, _) {
+                if all.streams.refusal(self.id) is None { all.streams.reset!(self.id, 0) }
+                all.streams.stop!(self.id, 0)
+            }
+            True
+        )
+    }
+    // Its number, RFC 9000, 2.1.
+    pub number := (&self) -> int { self.id }
+    // Whether bytes go both ways.
+    pub is_both := (&self) -> bool { self.id % 4 < 2 }
+    // At most `most` bytes, and none at the end.
+    pub read := (&self, most: int) -> Result(List(u8), Error) {
+        count := io.step(most)
+        count == 0 => Ok([])
+        while {
+            got := self.way.with((all, _) { all.streams.read!(self.id, count) })?
+            { got } is {
+                Ok(None) => return Ok([])
+                Ok(Some(some)) => if some.len() > 0 { return Ok(some) }
+                Err(why) => return Err(broken(&why))
+            }
+            self.way.wait((all) { all.streams.is_ready(self.id) })?
+        }
+    }
+    // All of `bytes`, which may still be on their way after that. Waits while too much is.
+    pub write := (&self, bytes: &List(u8)) -> Result((), Error) {
+        mut at := 0
+        while at < bytes.len() {
+            to := numbers.min(at + waiting, bytes.len())
+            part := { to - at == bytes.len() => bytes.copy(), bytes.slice(at, to) }
+            self.way.wait((all) {
+                all.streams.waiting(self.id) < waiting or all.streams.refusal(self.id) is Some(_)
+            })?
+            got := self.way.with((all, _) { all.streams.write!(self.id, &part) })?
+            if got is Err(why) { return Err(broken(&why)) }
+            at = to
+        }
+        Ok(())
+    }
+    // Nothing follows.
+    pub finish := (&self) -> Result((), Error) {
+        self.way.with((all, _) { all.streams.finish!(self.id) }, True)?.map_err((why) {
+            broken(&why)
+        })
+    }
+    // Waits until the other side has all of it.
+    pub flush := (&self) -> Result((), Error) {
+        self.way.wait((all) {
+            all.streams.waiting(self.id) == 0
+        })?
+        self.way.with((_, _) { () })
+    }
+    // Gives up sending, with a code of the program.
+    pub reset := (&self, code: int) -> Result((), Error) {
+        self.way.with((all, _) { all.streams.reset!(self.id, code) }, True)
+    }
+    // Wants no more of what comes, with a code of the program.
+    pub stop := (&self, code: int) -> Result((), Error) {
+        self.way.with((all, _) { all.streams.stop!(self.id, code) }, True)
+    }
+}
+broken := (why: &streams.Broken) -> Error {
+    why is {
+        streams.Reset(code) => Reset(code)
+        streams.Stopped(code) => Stopped(code)
+        streams.Closed => Over
+    }
+}

@@ -1,0 +1,258 @@
+QUIC over sockets of this machine. What gets lost on the way is tried in `std/quic/trials.sn`.
+
+=== many streams at once, and connections that fail
+use std.crypto.tls
+use std.crypto.x509
+use std.io
+use std.net
+use std.quic
+use std.random
+use std.time
+// Made for this page. Nobody else may trust it, since everybody has the key.
+chain := "-----BEGIN CERTIFICATE-----\nMIIBYDCCARKgAwIBAgIUPtfjvnJMcnQpkq0crWOMguzobwwwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTczNDM5WhgPMjEyNjEyMDYxNzM0Mzla\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCNp5qJ4dRWB9KS0BKypP5s\nT76Q+9w+lVo0CSYqZvtOXqN4MHYwHQYDVR0OBBYEFGQd3bHbtJrnlg2CMtYUS9Ns\nkFtiMB8GA1UdIwQYMBaAFGQd3bHbtJrnlg2CMtYUS9NskFtiMBYGA1UdEQQPMA2C\nC2V4YW1wbGUub3JnMA4GA1UdDwEB/wQEAwIHgDAMBgNVHRMBAf8EAjAAMAUGAytl\ncANBAHOLXIhyvpWv1o7ABwdeqleVqpCi3fLXhKV8L8IY/V1gL8iXi0Zbb0QWPVGd\nOjFQAsuY0h1URhxTSohbgcCYFgk=\n-----END CERTIFICATE-----\n"
+key := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIPaR1oPLh60mHthlHgtaDVrqjqdxz4j4lYOoW2sPYoIL\n-----END PRIVATE KEY-----\n"
+
+count := 300_000
+at := (place: int, seed: int) -> u8 { u8.truncate(place * 31 + place / 251 + seed) }
+answer(R: random.Source, C: time.Clock) := (
+    server: &quic.Server(R, C)
+    socket: &quic.Socket
+    one: Result(quic.Arrival, io.Error)
+) -> Result((), quic.Error) {
+    link := server.accept(socket, one.map_err(quic.Io)?)?
+    while {
+        stream := link.accept()?
+        while {
+            some := stream.read(50_000)?
+            if some.len() == 0 { break }
+            stream.write(&some)?
+        }
+        stream.finish()?
+    }
+}
+echo := (link: &quic.Connection, seed: int) -> Result((), quic.Error) {
+    stream := link.open()?
+    mut sent := 0
+    mut seen := 0
+    while sent < count {
+        mut some: List(u8) = []
+        for i in 0..50_000 { some.push!(at(sent + i, seed)) }
+        stream.write(&some)?
+        sent += some.len()
+        while seen < sent {
+            for byte in &stream.read(50_000)? {
+                if byte != at(seen, seed) { panic("byte {seen} is wrong") }
+                seen += 1
+            }
+        }
+    }
+    stream.finish()?
+    stream.read(1)?.len() == 0 => Ok(())
+    panic("more came back")
+}
+main := (sys: System) -> Result {
+    identity := tls.Identity.load(&chain, &key).expect("a certificate and its key")
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    udp := sys.net.udp()?
+    to := net.Addr("127.0.0.1", udp.port()?)
+    door := quic.Socket.new(udp)?
+    server := quic.Server(&identity, &sys.random, &sys.clock, ["echo"])
+    which := [0, 1]
+    mut sides := sys.tasks.over(&which, 2, (side) -> Result(()) {
+        if side == 0 {
+            // It ends with the loop around it, once the client is done.
+            for _ in sys.tasks.from(door.arrivals(), 8, (one) { answer(&server, &door, one) }) { }
+            return Ok(())
+        }
+        socket := quic.Socket.new(sys.net.udp()?)?
+        client := quic.Client(&roots, &sys.random, &sys.clock, ["echo"])
+        first := client.connect(&socket, to.copy(), "example.org")?
+        second := client.connect(&socket, to.copy(), "example.org")?
+        for done in sys.tasks.over(&[1, 2, 3, 4, 5, 6], 6, (seed) {
+            echo({ seed % 2 == 0 => &first, &second }, seed)
+        }) { done? }
+        sys.stdout.print("all came back")
+        stream := first.open()?
+        first.close(7, "enough")
+        sys.stdout.print("{stream.write(&[1])}")
+        sys.stdout.print("{second.open()?.write(&[1])}")
+        client.connect(&socket, to.copy(), "example.com") is {
+            Err(why) => sys.stdout.print("{why}")
+            Ok(_) => sys.stdout.print("a wrong name")
+        }
+        other := quic.Client(&roots, &sys.random, &sys.clock, ["other"])
+        other.connect(&socket, to.copy(), "example.org") is {
+            Err(why) => sys.stdout.print("{why}")
+            Ok(_) => sys.stdout.print("a wrong protocol")
+        }
+        hasty := quic.Client(
+            &roots
+            &sys.random
+            &sys.clock
+            ["echo"]
+            timeout = 50 * time.millisecond
+        )
+        silent := sys.net.udp()?
+        hasty.connect(&socket, net.Addr("127.0.0.1", silent.port()?), "example.org") is {
+            Err(why) => sys.stdout.print("{why}")
+            Ok(_) => sys.stdout.print("nobody was there")
+        }
+        Ok(())
+    })
+    // The client is done first.
+    sides.next!().expect("a result")
+}
+threads
+prints
+all came back
+Err(the connection was closed, code 7: enough)
+Ok(())
+this side ended the connection: the certificate was refused
+the other side ended the connection: no protocol in common
+quic: timed out
+=== what one task waits for and another one takes away
+use std.crypto.tls
+use std.crypto.x509
+use std.net
+use std.quic
+use std.sort
+use std.time
+
+// Made for this page. Nobody else may trust it, since everybody has the key.
+chain :=
+    "-----BEGIN CERTIFICATE-----\nMIIBYDCCARKgAwIBAgIUPtfjvnJMcnQpkq0crWOMguzobwwwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTczNDM5WhgPMjEyNjEyMDYxNzM0Mzla\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCNp5qJ4dRWB9KS0BKypP5s\nT76Q+9w+lVo0CSYqZvtOXqN4MHYwHQYDVR0OBBYEFGQd3bHbtJrnlg2CMtYUS9Ns\nkFtiMB8GA1UdIwQYMBaAFGQd3bHbtJrnlg2CMtYUS9NskFtiMBYGA1UdEQQPMA2C\nC2V4YW1wbGUub3JnMA4GA1UdDwEB/wQEAwIHgDAMBgNVHRMBAf8EAjAAMAUGAytl\ncANBAHOLXIhyvpWv1o7ABwdeqleVqpCi3fLXhKV8L8IY/V1gL8iXi0Zbb0QWPVGd\nOjFQAsuY0h1URhxTSohbgcCYFgk=\n-----END CERTIFICATE-----\n"
+key :=
+    "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIPaR1oPLh60mHthlHgtaDVrqjqdxz4j4lYOoW2sPYoIL\n-----END PRIVATE KEY-----\n"
+
+main := (sys: System) -> Result {
+    identity := tls.Identity.load(&chain, &key).expect("a certificate and its key")
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    udp := sys.net.udp()?
+    to := net.Addr("127.0.0.1", udp.port()?)
+    door := quic.Socket.new(udp)?
+    server := quic.Server(&identity, &sys.random, &sys.clock, ["echo"])
+    which := [0, 1]
+    for done in sys.tasks.over(&which, 2, (side) -> Result(()) {
+        if side == 0 {
+            mut clients := door.arrivals()
+            link := server.accept(&door, clients.next!().expect("a client")?)?
+            // Three streams come, of which nobody reads anything, and then the end.
+            mut open: List(quic.Stream) = []
+            while link.accept() is Ok(one) { open.push!(one) }
+            return Ok(())
+        }
+        socket := quic.Socket.new(sys.net.udp()?)?
+        client := quic.Client(&roots, &sys.random, &sys.clock, ["echo"])
+        link := client.connect(&socket, to.copy(), "example.org")?
+        for way in ["stop", "reset", "close"] {
+            stream := link.open()?
+            stream.write(&[1])?
+            began := sys.clock.steady()
+            mut all: List(str) = []
+            for said in sys.tasks.over(&which, 2, (turn) -> str {
+                if turn == 0 {
+                    if way != "reset" { return "read {stream.read(9)}" }
+                    // More than the other side takes without reading.
+                    return "{stream.write(&List.repeat(1, 900_000))}"
+                }
+                _ = sys.clock.sleep(50 * time.millisecond)
+                way is {
+                    "stop" => "{stream.stop(3)}"
+                    "reset" => "{stream.reset(4)}"
+                    _ => { link.close(5, "enough"), "closed" }
+                }
+            }) { all.push!(said) }
+            sys.stdout.print("{way}: {all.sorted()}")
+            if sys.clock.steady() - began > 5 * time.second { sys.stdout.print("too late") }
+        }
+        Ok(())
+    }) { done? }
+    Ok(())
+}
+threads
+prints
+stop: ["Ok(())", "read Err(the stream is over)"]
+reset: ["Err(the stream is over)", "Ok(())"]
+close: ["closed", "read Err(the connection was closed, code 5: enough)"]
+=== whoever is told to read for all does so before it goes
+use std.crypto.tls
+use std.crypto.x509
+use std.io
+use std.net
+use std.quic
+use std.random
+use std.time
+
+// Made for this page. Nobody else may trust it, since everybody has the key.
+chain :=
+    "-----BEGIN CERTIFICATE-----\nMIIBYDCCARKgAwIBAgIUPtfjvnJMcnQpkq0crWOMguzobwwwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTczNDM5WhgPMjEyNjEyMDYxNzM0Mzla\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCNp5qJ4dRWB9KS0BKypP5s\nT76Q+9w+lVo0CSYqZvtOXqN4MHYwHQYDVR0OBBYEFGQd3bHbtJrnlg2CMtYUS9Ns\nkFtiMB8GA1UdIwQYMBaAFGQd3bHbtJrnlg2CMtYUS9NskFtiMBYGA1UdEQQPMA2C\nC2V4YW1wbGUub3JnMA4GA1UdDwEB/wQEAwIHgDAMBgNVHRMBAf8EAjAAMAUGAytl\ncANBAHOLXIhyvpWv1o7ABwdeqleVqpCi3fLXhKV8L8IY/V1gL8iXi0Zbb0QWPVGd\nOjFQAsuY0h1URhxTSohbgcCYFgk=\n-----END CERTIFICATE-----\n"
+key :=
+    "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIPaR1oPLh60mHthlHgtaDVrqjqdxz4j4lYOoW2sPYoIL\n-----END PRIVATE KEY-----\n"
+
+// Answers each stream after as many milliseconds as its first byte says.
+answer(R: random.Source, C: time.Clock) := (
+    server: &quic.Server(R, C)
+    door: &quic.Socket
+    one: Result(quic.Arrival, io.Error)
+) -> Result((), quic.Error) {
+    link := server.accept(door, one.map_err(quic.Io)?)?
+    mut open: List(quic.Stream) = []
+    while link.accept() is Ok(stream) {
+        got := stream.read(9)?
+        if got.len() > 0 and got[0] > 0 { _ = server.clock.sleep(int(got[0]) * time.millisecond) }
+        _ = stream.write(&got)
+        open.push!(stream)
+    }
+    Ok(())
+}
+main := (sys: System) -> Result {
+    identity := tls.Identity.load(&chain, &key).expect("a certificate and its key")
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    udp := sys.net.udp()?
+    to := net.Addr("127.0.0.1", udp.port()?)
+    door := quic.Socket.new(udp)?
+    limits := quic.Limits(both = 10_000)
+    server := quic.Server(&identity, &sys.random, &sys.clock, ["echo"], None, limits)
+    which := [0, 1]
+    mut sides := sys.tasks.over(&which, 2, (side) -> Result(()) {
+        if side == 0 {
+            for _ in sys.tasks.from(door.arrivals(), 2, (one) { answer(&server, &door, one) }) { }
+            return Ok(())
+        }
+        socket := quic.Socket.new(sys.net.udp()?)?
+        client := quic.Client(&roots, &sys.random, &sys.clock, ["echo"], limits)
+        link := client.connect(&socket, to.copy(), "example.org")?
+        mut slow := 0
+        turns := [0, 1, 2, 3]
+        for round in 0..200 {
+            first := link.open()?
+            second := link.open()?
+            third := link.open()?
+            began := sys.clock.steady()
+            // The third one waits for an answer that comes only after the other two are done.
+            for _ in sys.tasks.over(&turns, 4, (turn) -> str {
+                turn is {
+                    0 => "{first.read(9)}"
+                    1 => "{second.read(9)}"
+                    2 => "{third.read(9)}"
+                    _ => {
+                        _ = sys.clock.sleep(200 * time.microsecond)
+                        _ = second.finish()
+                        _ = first.write(&[0])
+                        _ = third.write(&[3])
+                        _ = sys.clock.sleep((round % 40) * 5 * time.microsecond)
+                        "{second.stop(1)}"
+                    }
+                }
+            }) { }
+            if sys.clock.steady() - began > 200 * time.millisecond { slow += 1 }
+        }
+        sys.stdout.print("{slow} of 200 rounds were slow")
+        link.close(0, "done")
+        Ok(())
+    })
+    sides.next!().expect("a result")
+}
+threads
+prints
+0 of 200 rounds were slow

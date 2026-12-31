@@ -1,0 +1,247 @@
+pub(std)
+
+use std.crypto.tls.alert
+use std.crypto.tls.client
+use std.crypto.tls.exchange
+use std.crypto.tls.handshake
+use std.crypto.tls.messages
+use std.crypto.tls.packets
+use std.crypto.tls.server
+use std.crypto.tls.signing
+use std.crypto.tls.steps
+use std.crypto.tls.suites
+use std.crypto.tls.talks
+use std.crypto.tls.tickets
+use std.crypto.x509
+use std.date
+use std.lists
+use std.quic.frames
+use std.random
+
+// A handshake that QUIC carries in its packets, without records, RFC 9001, 4.
+
+// What to do next, in this order.
+pub Step :=
+    Send(frames.Level, List(u8)) |
+    Reads(frames.Level, packets.Keys) |
+    Writes(frames.Level, packets.Keys) |
+    Done
+// What a client asks for, as `wants` makes it. It has to live as long as the handshake.
+pub Wants := priv (options: client.Options) {
+    // Whether both ask for the same.
+    pub == := (&self, other: &Self) -> bool { self.options == other.options }
+    // The same for every one, so that it tells nothing.
+    pub hash := (&self) -> int { 0 }
+}
+// What a server gives, as `gives` makes it.
+pub Gives := priv (options: server.Options) {
+    // Whether both give the same.
+    pub == := (&self, other: &Self) -> bool { self.options == other.options }
+    // The same for every one, so that it tells nothing.
+    pub hash := (&self) -> int { 0 }
+}
+
+// `own` is what this side says of itself, as `std.quic.parameters` writes it.
+pub wants := (
+    name: str
+    roots: &x509.Roots
+    at: date.Date
+    protocols: List(List(u8))
+    own: List(u8)
+    identity: Option(&signing.Identity) = None
+    ticket: Option(&tickets.Ticket) = None
+) -> Wants {
+    Wants(
+        client.Options(
+            name
+            roots
+            at
+            protocols
+            identity
+            exchange.usual()
+            suites.usual()
+            Some(own)
+            ticket
+            None
+            suites.V13
+        )
+    )
+}
+// The same for a server. Clients have to be of `clients` when there are any.
+pub gives := (
+    identity: &signing.Identity
+    at: date.Date
+    protocols: List(List(u8))
+    own: List(u8)
+    clients: Option(&x509.Roots) = None
+    keys: Option(&tickets.Keys) = None
+) -> Gives {
+    Gives(
+        server.Options(
+            identity
+            at
+            protocols
+            clients
+            exchange.usual()
+            suites.usual()
+            Some(own)
+            keys
+            None
+        )
+    )
+}
+// Which keys the next message has to come with.
+turn := (level: &steps.Level) -> frames.Level {
+    level is {
+        steps.Plain => frames.Initial
+        steps.Handshake => frames.Handshake
+        steps.Data => frames.Data
+    }
+}
+// One side of a handshake.
+pub Talk := priv (side: handshake.Side, level: frames.Level, held: List(u8), is_done: bool) {
+    // Whether both heard the same so far.
+    pub == := (&self, other: &Self) -> bool {
+        self.transport() == other.transport() and self.chain() == other.chain()
+    }
+    // The same for every one, so that it tells nothing.
+    pub hash := (&self) -> int { 0 }
+    // Begins as a client: its hello is the first step.
+    pub client := (wants: &Wants, source: &random.Source) -> Talk {
+        Talk(handshake.Ours(client.Client.new(&wants.options, source)), frames.Initial, [], False)
+    }
+    // Waits for a client.
+    pub server := (gives: &Gives) -> Talk {
+        Talk(handshake.Theirs(server.Server.new(&gives.options)), frames.Initial, [], False)
+    }
+    // What the other side said of itself, once it did. Before `Done` nobody vouches for it.
+    pub transport := (&self) -> Option(List(u8)) {
+        &self.side is {
+            handshake.Ours(it) => it.transport.copy()
+            handshake.Theirs(it) => it.transport.copy()
+        }
+    }
+    // The certificates that the other side showed, its own first.
+    pub chain := (&self) -> List(x509.Certificate) {
+        &self.side is {
+            handshake.Ours(it) => it.chain.copy()
+            handshake.Theirs(it) => it.chain.copy()
+        }
+    }
+    // The protocol that both speak.
+    pub protocol := (&self) -> Option(List(u8)) {
+        &self.side is {
+            handshake.Ours(it) => it.protocol.copy()
+            handshake.Theirs(it) => it.protocol.copy()
+        }
+    }
+    // What to do next.
+    pub next! := (&mut self) -> Option(Step) {
+        step := self.side.next!()?
+        Some(
+            { step } is {
+                steps.Send(level, message) => Send(turn(&level), message)
+                steps.Reads(level, suite, secret) => {
+                    self.level = turn(&level)
+                    Reads(turn(&level), packets.Keys.of(suite, secret))
+                }
+                steps.Writes(level, suite, secret) => {
+                    Writes(turn(&level), packets.Keys.of(suite, secret))
+                }
+                steps.Done => {
+                    self.is_done = True
+                    Done
+                }
+                steps.Refused(_) | steps.Opens(_) | steps.Seals(_) => {
+                    panic("only with a hidden name or TLS 1.2")
+                }
+            }
+        )
+    }
+    // The next bytes that came at this level. All steps have to be taken before. The error is an
+    // alert, by its number.
+    pub take! := (
+        &mut self
+        level: frames.Level
+        bytes: &List(u8)
+        source: &random.Source
+    ) -> Result((), int) {
+        bytes.len() == 0 => Ok(())
+        level != self.level => Err(alert.UnexpectedMessage.code())
+        self.held.extend!(bytes)
+        while self.held.len() >= 4 {
+            mut end := 4
+            for i in 1..4 { end += int(self.held[i]) * bits.shl(1, 8 * (3 - i)) }
+            if end > longest { return Err(alert.IllegalParameter.code()) }
+            if self.held.len() < end { return Ok(()) }
+            message := self.held.slice(0, end)
+            self.held = self.held.slice(end, self.held.len())
+            if self.is_done {
+                // Tickets, which a client may leave out. Keys of QUIC change in another way, 6.
+                if self.side is handshake.Theirs(_) or message[0] != messages.ticket {
+                    return Err(alert.UnexpectedMessage.code())
+                }
+                continue
+            }
+            self.side.take!(&message, source).map_err((why) { why.alert().code() })?
+            // Nothing may follow a message after which the keys change, 4.1.3.
+            if self.held.len() > 0 and self.changes() {
+                return Err(alert.UnexpectedMessage.code())
+            }
+        }
+        Ok(())
+    }
+    changes := (&self) -> bool {
+        steps := &self.side is {
+            handshake.Ours(it) => &it.steps
+            handshake.Theirs(it) => &it.steps
+        }
+        steps.any((one) { one is steps.Reads(_, _, _) })
+    }
+}
+// How long a message can be: chains of certificates are the longest.
+longest := 0x1_0000
+
+test "both sides, byte by byte" {
+    roots := x509.Roots.from(&talks.root())?
+    own := signing.Identity.load(&talks.server_chain(), &talks.server_key())?
+    names := ["h3".bytes()]
+    to := wants("example.org", &roots, talks.when(), names.copy(), [1, 2, 3])
+    at := gives(&own, talks.when(), names.copy(), [4, 5])
+    mut one := Talk.client(&to, &talks.Dice(1))
+    mut two := Talk.server(&at)
+    mut left: List(packets.Keys) = []
+    mut right: List(packets.Keys) = []
+    for _ in 0..3 {
+        while one.next!() is Some(step) {
+            { step } is {
+                Send(level, message) => {
+                    for byte in &message { two.take!(level, &[byte], &talks.Dice(2))? }
+                }
+                Reads(_, keys) | Writes(_, keys) => left.push!(keys)
+                Done => ()
+            }
+        }
+        while two.next!() is Some(step) {
+            { step } is {
+                Send(level, message) => {
+                    // Steps have to be taken before the next message.
+                    one.take!(level, &message, &talks.Dice(3))?
+                    if level is frames.Initial {
+                        while one.next!() is Some(Reads(_, keys) | Writes(_, keys)) {
+                            left.push!(keys)
+                        }
+                    }
+                }
+                Reads(_, keys) | Writes(_, keys) => right.push!(keys)
+                Done => ()
+            }
+        }
+    }
+    one.is_done and two.is_done
+    left.len() == 4 and right.len() == 4
+    two.transport() == Some([1, 2, 3]) and one.transport() == Some([4, 5])
+    one.protocol() == Some("h3".bytes())
+    one.take!(frames.Data, &[24, 0, 0, 1, 0], &talks.Dice(3)) == Err(10)
+    two.take!(frames.Handshake, &[1], &talks.Dice(3)) == Err(10)
+}
