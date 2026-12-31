@@ -31,7 +31,7 @@ Only what is used goes into a program. A few names are there without `use`, such
 | [std.encoding.csv](formats/csv.md) | rows, and records by the names in the header |
 | [std.encoding.dotenv](formats/dotenv.md) | `.env` files |
 | [std.encoding.binary](formats/binary.md) | integers in bytes |
-| [std.encoding.hex](formats/hex.md), [base64](formats/base64.md), [utf16](formats/utf16.md) | bytes as text, and text as bytes |
+| [std.encoding.hex](formats/hex.md), [base32](formats/base32.md), [base64](formats/base64.md), [utf16](formats/utf16.md) | bytes as text, and text as bytes |
 | [std.encoding.record, std.encoding.problem](formats/custom.md) | a format of your own |
 | [std.compress](formats/compress.md) | DEFLATE, zlib, gzip and Zstandard |
 | [std.archive](formats/archive.md) | tar and zip |

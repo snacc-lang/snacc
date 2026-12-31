@@ -13,6 +13,7 @@
 | `one.start(args, how = Options())` | `Result(Child, io.Error)`, while it goes on; `wait!()` on that gives what `capture` does |
 | `one.stream(args, how = Options())` | `Result(Stream, io.Error)`, with pipes for its input and output. Its stderr is inherited, unless `how` has `merged` |
 | `one.terminal(args, size = (80, 24), how = Options())` | a `Stream` to a program that finds a terminal of this size, `(width, height)`, as its input, output and error. `how.stdin` is typed into it, Ctrl-C (byte 3) interrupts it and Ctrl-D ends its input. `io.Unsupported` on Windows |
+| `sys.process.fork()` | `Result(Option(Child), io.Error)`, a copy of this program that goes on from here with all that it has in memory. It gets `None`, and `wait!()` on the `Child` gives what it wrote. See [copies](#copies) |
 | `sys.env.get(name)` | `Option(str)`. A function that only needs this takes a `&process.Env` |
 | `sys.env.temp()` | `str`, the directory for files that nobody keeps, for [`fs.temp_dir`](../../language/system.md) |
 | `sys.env.names()` | `List(str)`, of all that are set |
@@ -48,7 +49,7 @@ Nothing watches the clock by itself. A child that runs past its `timeout` is end
 | `poll!()` | `Result(Option(int), io.Error)`, the exit code, or `None` while it runs |
 | `signal(which)` | `Result((), io.Error)`, with `Terminate`, which asks it to end, `Kill`, which does not ask, `Hangup`, `Interrupt`, `Quit`, `User1` or `User2`. One that has ended hears nothing, and that is no error. On Windows `Terminate` and `Kill` both end it at once, and the others are `io.Unsupported` |
 
-A `Stream` is an `io.Reader` and an `io.Writer`, with `signal` as well. `close_stdin!()` closes its stdin. `wait!()` does that too, discards the rest of the output and returns the exit code. A pipe holds 64 KB: writing more than that without reading can deadlock, until `how.timeout` makes it `io.TimedOut`. `capture` cannot, since it uses files in memory.
+A `Stream` is an `io.Reader` and an `io.Writer`, with `signal` as well. `ready(within)` says whether reading would not wait, now or within so many nanoseconds. `close_stdin!()` closes its stdin. `wait!()` does that too, discards the rest of the output and returns the exit code. A pipe holds 64 KB: writing more than that without reading can deadlock, until `how.timeout` makes it `io.TimedOut`. `capture` cannot, since it uses files in memory.
 
 ```parts
 use std.io
@@ -65,6 +66,28 @@ answers := (one: &process.Program, questions: &List(str)) -> Result(List(str), i
         out.push!(line?)
     }
     Ok(out)
+}
+```
+
+## Copies
+A copy made by `fork` shares the memory of this program until one of them writes there, so it starts in a millisecond however much that is. What it changes is seen by nobody else, and a panic ends only the copy. That suits a program that holds much and answers questions which use it up.
+
+Only the thread that called goes on in the copy, whose stdin is empty. It has to end with `exit`, since what comes after `fork` is there twice. Files and connections that are open belong to both. Windows has nothing like it: there it is `io.Unsupported`.
+
+```parts
+use std.io
+use std.process
+
+// What is left of a list when the copy has used it up.
+used := (sys: &System, given: List(int)) -> Result(int, io.Error) {
+    mut all := given
+    Some(copy) := sys.process.fork()? else => {
+        while all.pop!() is Some(one) { sys.stdout.print("{one}") }
+        exit(0)
+    }
+    mut running := copy
+    _ = running.wait!()?
+    Ok(all.len())
 }
 ```
 

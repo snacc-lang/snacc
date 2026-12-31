@@ -36,10 +36,21 @@ main := (sys: System) -> Result((), io.Error) {
     sys.stdout.print("{much.status!()?}, {much.output()?.len()}")
     // One that is talked to.
     mut cat := sys.process.program("cat")?.stream(&[])?
+    waits := not cat.ready(0)?
     cat.write(&"line".bytes())?
+    sys.stdout.print("{waits and cat.ready(10 * time.second)?}")
     sys.stdout.print("{str.from(&cat.read(100)?)}")
     cat.close_stdin!()
     sys.stdout.print("{cat.wait!()?}")
+    // A copy of this program, which has its memory and changes only its own.
+    mut held := [1, 2, 3]
+    copied := sys.process.fork() is {
+        Ok(None) => { held.push!(4), sys.stdout.print("{held.len()}"), exit(5) }
+        Ok(Some(copy)) => { mut one := copy, Some(one.wait!()?) }
+        Err(_) => None
+    }
+    here := copied.map((it) { (it.code, it.stdout.trim(), held.len()) })
+    sys.stdout.print("{here == { process.system == "windows" => None, Some((5, "4", 3)) }}")
     // One out of memory, as a compiler would run what it made. These bytes are no program.
     sys.stdout.print("{sys.process.from_bytes("held", &[1, 2, 3])?.run(&[]) is Err(_)}")
     sys.stdout.print("{sys.env.get("PATH") is Some(_)} {sys.env.names().has("PATH")} {sys.env.temp() != ""}")
@@ -68,8 +79,10 @@ this True
 None
 143
 0, 5
+True
 line
 0
+True
 True
 True True True
 True

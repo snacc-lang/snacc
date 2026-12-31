@@ -3,7 +3,11 @@
 ## 0.1.0-alpha.1, not released yet
 The first version.
 
+- `std.encoding.record` and `std.encoding.problem` are public: [a format of your own](docs/library/formats/custom.md) honours the marks of JSON and has its errors. `str.from_slice`, `hmac.Digest.of` for a hash of your own, `std.encoding.base32`, `std.crypto.sha1`, and `sign_pkcs1` of `rsa`.
 - A method of a variant that is named by its type, `Shape.Dot.area()`, was refused.
+- `snacc lsp` and `check --watch` keep the program that was right last in memory and check only the bodies that changed: about 12 ms instead of 0.13 to 0.5 s in the compiler itself. Not on Windows.
+- `sys.process.fork()` gives a copy of the program with its memory, and a `Stream` says with `ready(within)` whether something came: [programs](docs/library/system/process.md#copies).
+- An interface that names a function twice is refused. It ended the compiler.
 - Chains like `filter(..).map(..).count(..)` are one loop without the lists in between, when nothing shows the difference: [lists](docs/library/collections/lists.md#chains).
 - `use std.cli.settings` reads a TOML file under the environment and the command line: [cli](docs/library/terminal/settings.md).
 - `std.terminal.progress` draws bars and spinners, and `std.terminal.ask` asks yes or no, one of several, a text or a password: [terminal](docs/library/terminal/terminal.md).
