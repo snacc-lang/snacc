@@ -104,7 +104,7 @@ main := (sys: System) -> Result((), io.Error) {
     sys.stdout.print("{io.read_str(&server)?}")
 
     notes := sys.net.unix("{dir.path()}/notes")
-    notes.take() is {
+    notes.bind() is {
         Err(why) => sys.stdout.print("{why.kind == io.Unsupported}")
         Ok(inbox) => {
             inbox.set_timeout(Some(5 * time.second))?

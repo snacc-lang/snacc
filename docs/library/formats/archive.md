@@ -22,7 +22,7 @@ An `archive.Entry` has these fields. All but `name` have a default.
 |---|---|
 | `name` | the path in the archive |
 | `bytes` | the content of a file |
-| `kind` | `File`, `Dir`, `Symlink` or `Link` (a hard link) |
+| `kind` | `File`, `Dir`, `Symlink` or `Hardlink` |
 | `target` | where a link points |
 | `mode` | `Option(int)`, the Unix permission bits |
 | `modified` | nanoseconds since 1970 |

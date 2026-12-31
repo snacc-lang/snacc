@@ -44,7 +44,7 @@ A Unix socket is a file through which programs on one machine talk. `sys.net.uni
 |---|---|
 | `unix.listen()` | `Result(Listener, io.Error)`, and creates the file |
 | `unix.connect(timeout = 30 * time.second)` | `Result(Stream, io.Error)`, the same stream as TCP, so HTTP and TLS work over it |
-| `unix.take()` | `Result(Inbox, io.Error)`, and creates the file. It takes datagrams |
+| `unix.bind()` | `Result(Inbox, io.Error)`, and creates the file. It takes datagrams |
 | `unix.datagrams(timeout = 30 * time.second)` | `Result(Datagrams, io.Error)`, which sends to an inbox |
 | `inbox.receive(most = 65_535)`, `inbox.set_timeout(Some(nanoseconds))` | `Result(List(u8), io.Error)`; `Result((), io.Error)` |
 
