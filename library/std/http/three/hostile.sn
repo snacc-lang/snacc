@@ -1,0 +1,317 @@
+pub(std)
+
+use std.crypto.tls
+use std.crypto.tls.carried
+use std.crypto.tls.talks
+use std.crypto.x509
+use std.http.messages
+use std.http.proxy
+use std.http.three
+use std.http.three.askers
+use std.io
+use std.lists
+use std.net
+use std.numbers
+use std.os
+use std.quic
+use std.quic.frames
+use std.quic.heads
+use std.quic.parameters
+use std.quic.wire
+use std.random
+use std.testing
+use std.time
+
+// Bytes that a side which means harm can say, at every place where they are read before or after
+// the keys are known. A seed always gives the same ones. What reads them may refuse them, but it
+// has to come to an end, and to say the same however the bytes are cut.
+
+// All of it for each of so many seeds. The error is what was wrong.
+pub tried := (from: int, count: int) -> Result((), str) {
+    stage := Stage.new()
+    for seed in from..from + count {
+        mut dice := random.Rng.new(u64(seed))
+        found := {
+            packets(&mut dice) is Err(why) => Some(why)
+            requests(&mut dice) is Err(why) => Some(why)
+            about(&mut dice) is Err(why) => Some(why)
+            stage.greets(&mut dice) is Err(why) => Some(why)
+            None
+        }
+        if found is Some(why) { return Err("seed {seed}: {why}") }
+    }
+    Ok(())
+}
+// The same from a server on this machine that our own client asks, so that all of it comes
+// together. Each question has to end, well or not, long before the client gives up.
+pub answered := (sys: &System, from: int, count: int) -> Result(()) {
+    roots := x509.Roots.from(&talks.root()).expect("roots")
+    own := tls.Identity.load(&talks.server_chain(), &talks.server_key()).expect("a key")
+    wire := sys.net.udp()?
+    port := wire.port()?
+    socket := quic.Socket.new(wire)?
+    server := quic.Server(&own, &sys.random, &sys.clock, ["h3"])
+    // One more task takes what the others give: they would wait for that.
+    once := [()]
+    _all := sys.tasks.over(&once, 1, (_) {
+        for _ in sys.tasks.from(Clients(socket.arrivals(), from), 8, (one) {
+            if server.accept(&socket, one.arrival) is Ok(link) { _ = harm(&link, one.seed) }
+        }) { }
+    })
+    here := quic.Socket.new(sys.net.udp()?)?
+    // The certificates are for that day.
+    day := testing.clock(talks.when().unix().expect("a day"))
+    client := quic.Client(&roots, &sys.random, &day, ["h3"])
+    waits := proxy.Timeouts(patience, patience, patience)
+    asked := [(":method", "GET"), (":scheme", "https"), (":authority", "a.b"), (":path", "/")]
+    for seed in from..from + count {
+        began := os.clock(True)
+        link := client.connect(&here, net.Addr("127.0.0.1", port), "example.org").map_err((why) {
+            why.str()
+        })?
+        if askers.Asker.new(link) is Some(one) {
+            for _ in 0..3 {
+                if one.is_ready()
+                        and one.ask(&asked, &messages.Bytes([]), False, &waits) is Ok(
+                            Some((_, body))
+                        ) {
+                    while body.read(1000) is Ok(some) and some.len() > 0 { }
+                }
+            }
+        }
+        if os.clock(True) - began >= patience {
+            return Err(io.Error("seed {seed}: a question does not end", io.TimedOut))
+        }
+    }
+    Ok(())
+}
+patience := 5 * time.second
+// Those that come, each with a seed of its own.
+Client := (arrival: quic.Arrival, seed: int)
+Clients := (all: quic.Arrivals, next: int) {
+    // The next one that came.
+    pub next! := (&mut self) -> Option(Client) {
+        while self.all.next!() is Some(one) {
+            self.next += 1
+            if one is Ok(arrival) { return Some(Client(arrival, self.next)) }
+        }
+        None
+    }
+}
+// Speaks HTTP/3 as it should not, until the client has enough of it.
+harm := (link: &quic.Connection, seed: int) -> Result((), quic.Error) {
+    mut dice := random.Rng.new(u64(seed))
+    mut kept: List(quic.Stream) = []
+    control := link.open(both = False)?
+    control.write(&maybe(&mut dice, three.hello(1000)))?
+    while {
+        stream := link.accept()?
+        if not stream.is_both() {
+            // Dropped, it would be one that nobody reads.
+            kept.push!(stream)
+            continue
+        }
+        _ = stream.write(&maybe(
+            &mut dice
+            joined(&[
+                three.fields_frame(&[(":status", "200"), ("content-length", "5")])
+                three.data_head(5)
+                "hello".bytes()
+            ])
+        ))
+        dice.below!(8) is {
+            0 => _ = stream.reset(dice.below!(400))
+            1 => _ = stream.stop(dice.below!(400))
+            2 => link.close(dice.below!(400), "")
+            _ => ()
+        }
+        _ = stream.finish()
+        if dice.chance!(0.2) {
+            _ = control.write(&maybe(&mut dice, three.goodbye(4 * dice.below!(9))))
+        }
+        // Until it has gone out, since a stream that is dropped is given up.
+        _ = stream.flush()
+    }
+}
+// The same half of the time.
+maybe := (dice: &mut random.Rng, bytes: List(u8)) -> List(u8) {
+    { dice.chance!(0.5) => spoil(dice, &bytes), bytes }
+}
+// Changes some of these: a byte, a part that is gone, doubled or put in, or the end.
+spoil := (dice: &mut random.Rng, bytes: &List(u8)) -> List(u8) {
+    mut out := bytes.copy()
+    for _ in 0..1 + dice.below!(3) {
+        if out.len() == 0 { return dice.bytes!(dice.below!(40)) }
+        at := dice.below!(out.len())
+        to := numbers.min(at + 1 + dice.below!(12), out.len())
+        dice.below!(6) is {
+            0 => out[at] = u8.truncate(dice.below!(256))
+            1 => out[at] = bits.xor(out[at], u8.truncate(bits.shl(1, dice.below!(8))))
+            // The largest of each width is where sums go over.
+            2 => out[at] = u8(dice.choose!(&[0, 0x3F, 0x40, 0x7F, 0x80, 0xBF, 0xC0, 0xFF]).or(0))
+            3 => out = joined(&[out.slice(0, at), out.slice(to, out.len())])
+            4 => out = joined(&[out.slice(0, to), out.slice(at, out.len())])
+            _ => out = joined(&[
+                out.slice(0, at)
+                dice.bytes!(dice.below!(9))
+                out.slice(at, out.len())
+            ])
+        }
+    }
+    out
+}
+joined := (all: &List(List(u8))) -> List(u8) {
+    mut out: List(u8) = []
+    for one in all { out.extend!(one) }
+    out
+}
+// What stands in front of packets, the frames in them, and what a side says of itself.
+packets := (dice: &mut random.Rng) -> Result((), str) {
+    name := dice.bytes!(dice.below!(21))
+    mut long := heads.long(frames.Initial, &name, &[7, 7], &dice.bytes!(dice.below!(30)), 0, 1, 60)
+    long.extend!(&dice.bytes!(60))
+    for one in [long, heads.versions(&name, &[1, 2, 3]), dice.bytes!(dice.below!(80))] {
+        some := spoil(dice, &one)
+        mut at := 0
+        while at < some.len() {
+            Some(head) := heads.read(&some, at, 8) else => break
+            Some(end) := head is {
+                heads.Sealed(it) => Some(it.end.copy())
+                _ => None
+            } else => break
+            if end <= at or end > some.len() { return Err("a packet ends at {end}") }
+            at = end
+        }
+        mut from := wire.Reader(&some)
+        while not from.is_done() {
+            before := from.at
+            if frames.read(&mut from) is Err(_) { break }
+            if from.at <= before or from.at > some.len() { return Err("a frame ends at {from.at}") }
+        }
+    }
+    own := parameters.Parameters.usual([1, 2, 3, 4])
+    for is_server in [True, False] {
+        _ = parameters.Parameters.read(&spoil(dice, &own.write()), is_server)
+    }
+    Ok(())
+}
+// Requests and answers with their bodies.
+requests := (dice: &mut random.Rng) -> Result((), str) {
+    mut fields: List((str, str)) = [("content-length", "5"), ("cookie", "a=b"), ("x", "é~\\")]
+    fields = fields.slice(dice.below!(3), 3)
+    asked := [(":method", "GET"), (":scheme", "https"), (":authority", "a.b"), (":path", "/")]
+    for is_client in [False, True] {
+        mut head := { is_client => [(":status", "200")], asked.copy() }
+        head.extend!(&fields)
+        good := joined(&[
+            three.fields_frame(&head)
+            three.data_head(5)
+            "hello".bytes()
+            three.fields_frame(&[("sum", "1")])
+        ])
+        // Short ones end where something else is still expected.
+        mut few: List(u8) = []
+        for _ in 0..dice.below!(6) {
+            few.push!(
+                u8(dice.choose!(&[0, 0, 0, 1, 0x20, 0x27, 0x50, 0x5F, 0x80, 0xD1, 0xFF]).or(0))
+            )
+        }
+        some := {
+            dice.chance!(0.3) => joined(&[[1, u8(few.len())], few])
+            spoil(dice, &good)
+        }
+        whole := three.heard(&some, some.len() + 1, is_client)
+        for step in [1, 1 + dice.below!(20)] {
+            cut := three.heard(&some, step, is_client)
+            if cut != whole { return Err("{some} is {whole}, and {cut} in pieces of {step}") }
+        }
+    }
+    Ok(())
+}
+// The streams about the connection.
+about := (dice: &mut random.Rng) -> Result((), str) {
+    hello := three.hello(dice.below!(100_000))
+    good := joined(&[
+        // Without the type of the stream.
+        hello.slice(1, hello.len())
+        three.goodbye(4 * dice.below!(100))
+        [0x21, 2, 1, 1]
+    ])
+    some := spoil(dice, &good)
+    for (kind, name) in [(three.Control, 0), (three.Encoder, 2), (three.Decoder, 3)] {
+        says := (step: int) -> str {
+            mut it := three.Peer.new(True)
+            _ = it.meet!(name)
+            mut at := 0
+            while at < some.len() {
+                to := numbers.min(at + step, some.len())
+                if it.take!(&kind, &some.slice(at, to)) is Err(code) { return "code {code}" }
+                at = to
+            }
+            "good, {it.away}"
+        }
+        whole := says(some.len() + 1)
+        for step in [1, 1 + dice.below!(9)] {
+            if says(step) != whole { return Err("{some}: {whole}, not in pieces of {step}") }
+        }
+    }
+    Ok(())
+}
+// A message of the handshake on its way. `asks`: it is one of the client.
+Said := (asks: bool, level: frames.Level, message: List(u8))
+// Both sides of a handshake, before one of them says what it should not.
+Stage := (roots: x509.Roots, own: tls.Identity) {
+    new := () -> Stage {
+        Stage(
+            x509.Roots.from(&talks.root()).expect("roots")
+            tls.Identity.load(&talks.server_chain(), &talks.server_key()).expect("a key")
+        )
+    }
+    // One message of the handshake is another one. Whoever hears it may not take it for good.
+    greets := (&self, dice: &mut random.Rng) -> Result((), str) {
+        // The hellos, three of the server in between, and what closes both sides.
+        wrong := dice.below!(7)
+        names := ["h3".bytes()]
+        wants := carried.wants("example.org", &self.roots, talks.when(), names.copy(), [1, 2])
+        gives := carried.gives(&self.own, talks.when(), names, [3])
+        mut one := carried.Talk.client(&wants, &talks.Dice(1))
+        mut two := carried.Talk.server(&gives)
+        mut on_way: List(Said) = []
+        mut count := 0
+        mut is_spoiled := False
+        mut liar := False
+        _ = goes(&mut one, True, &mut on_way)
+        while count < on_way.len() {
+            Said(from_client, level, message) := on_way[count].copy()
+            is_wrong := count == wrong
+            some := { is_wrong => spoil(dice, &message), message.copy() }
+            if some != message { is_spoiled = True }
+            if is_wrong { liar = from_client }
+            count += 1
+            side := { from_client => &mut two, &mut one }
+            // Whoever hears what is wrong ends it.
+            if side.take!(level, &some, &talks.Dice(3)) is Err(_) { return Ok(()) }
+            is_done := goes(side, not from_client, &mut on_way)
+            if is_done and is_spoiled and from_client == liar {
+                return Err("message {wrong} was another one, and whoever heard it is content")
+            }
+        }
+        Ok(())
+    }
+}
+// Takes all that this side has to do, and says whether it is done with the handshake.
+goes := (side: &mut carried.Talk, is_client: bool, out: &mut List(Said)) -> bool {
+    mut is_done := False
+    while side.next!() is Some(step) {
+        { step } is {
+            carried.Send(level, message) => out.push!(Said(is_client, level, message))
+            carried.Done => is_done = True
+            _ => ()
+        }
+    }
+    is_done
+}
+
+test "whatever comes, it is taken or refused, and the same in pieces of any size" {
+    tried(0, 150) == Ok(())
+}
