@@ -55,7 +55,7 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 | `open(both = True, ..)` | returns a new `Stream`, two-way or only from here. Waits when the other side allows no more. The other side hears of it with the first bytes |
 | `accept(..)` | returns the next `Stream` the other side opened |
 | `close(code, reason)` | ends it at once with all its streams. The other side gets both as `Closed`, after what came before |
-| `protocol()`, `peer()` | what both speak; the other side's certificates, its own first |
+| `protocol()`, `peer_certificates()` | what both speak; the other side's certificates, its own first |
 | `remote()` | the other side's address |
 
 | On a `Stream` | Does |
@@ -135,7 +135,7 @@ ask := (sys: &System, port: int) -> Result(str) {
     back := link.open()?
     back.stop(6)?
     out.push!("{last.number()} {last.is_both()} {last.write(&[1])}")
-    from := link.peer()[0].names()
+    from := link.peer_certificates()[0].names()
     link.close(0, "done")
     link.open() is { Ok(_) => out.push!("still open"), Err(why) => out.push!(why.str()) }
     Ok("{out} by {link.protocol()} from {from} at {link.remote().host}")

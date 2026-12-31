@@ -46,7 +46,7 @@ The first protocol of the server that the client also has is taken. If both name
 | `shutdown()` | says nothing more comes; you can still read. **Without it the other side has to treat the end as a cut** |
 | `set_timeout(read, write)`, `timeouts()` | of the stream below. A handshake leaves them as they were |
 | `protocol()` | the agreed protocol, `None` when one side named none |
-| `peer()` | the other side's certificates, its own first. Empty for a client that was not asked |
+| `peer_certificates()` | the other side's certificates, its own first. Empty for a client that was not asked |
 | `ticket()` | `Option(Ticket)` for the next connection. It arrives with data you read, and is given once |
 | `version()` | `tls.V13`, or `tls.V12` if allowed |
 | `is_resumed()`, `is_hidden()` | whether it resumed from a ticket; whether the name was hidden |
@@ -130,7 +130,7 @@ ask := (sys: &System, port: int) -> Result(str) {
     stream.set_timeout(read = Some(5 * time.second))?
     stream.write(&"hello".bytes())?
     stream.shutdown()?
-    Ok("{io.read_str(&stream)?} by {stream.protocol()} from {stream.peer()[0].names()}")
+    Ok("{io.read_str(&stream)?} by {stream.protocol()} from {stream.peer_certificates()[0].names()}")
 }
 
 main := (sys: System) -> Result(()) {
