@@ -1,5 +1,6 @@
 use std.date
 use std.lists
+use std.numbers
 use std.strings
 use std.strings.mismatch
 use std.time
@@ -11,26 +12,32 @@ pub Error := mismatch.Error
 
 // What `%` can name. The longer of two names that begin alike stands first.
 Field :=
-    Year | Monthname | Month3 | Month | Weekday3 | Weekday | Day | Hour | Minute | Millisecond |
-    Microsecond | Second | Nanosecond | Offset
+    Year | Monthname | Month3 | Month | Weekday3 | Weekday | Day | Hour12 | Hour | Half | Minute |
+    Millisecond | Microsecond | Second | Nanosecond | Offset
 
 // What has to stand where a field is read.
 Field {
+    // How many digits a number has that is short or not; 0 for all else.
+    width := (&self) -> int {
+        self is { Month | Day | Hour | Hour12 | Minute | Second => 2, _ => 0 }
+    }
     expected := (&self) -> str {
         self is {
             Monthname | Month3 => "the name of a month"
             Weekday | Weekday3 => "the name of a day"
             Offset => "`Z` or an offset"
+            Half => "`AM` or `PM`"
             _ => "a digit"
         }
     }
 }
 names := [
-    "year", "monthname", "month3", "month", "weekday3", "weekday", "day", "hour", "minute"
+    "year", "monthname", "month3", "month", "weekday3", "weekday", "day", "hour12", "hour", "ampm"
+    "minute"
     "millisecond", "microsecond", "second", "nanosecond", "offset"
 ]
 fields: List(Field) = [
-    Year, Monthname, Month3, Month, Weekday3, Weekday, Day, Hour, Minute, Millisecond
+    Year, Monthname, Month3, Month, Weekday3, Weekday, Day, Hour12, Hour, Half, Minute, Millisecond
     Microsecond, Second, Nanosecond, Offset
 ]
 months := [
@@ -39,7 +46,8 @@ months := [
 ]
 weekdays := ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
-Part := Text(str) | Named(Field)
+// `short` is a number without zeros in front.
+Part := Text(str) | Named(what: Field, short: bool)
 
 // A pattern that was read: `%` and the name of a part of a date, `%%` for a `%`, and all else as
 // it stands.
@@ -47,6 +55,8 @@ pub Layout := priv (parts: List(Part)) {
     // `%year` `%month` `%day` `%hour` `%minute` `%second` are numbers of a fixed width, as are
     // `%millisecond`, `%microsecond` and `%nanosecond`. `%monthname` and `%weekday` are English,
     // `%month3` and `%weekday3` their first three letters. `%offset` is the distance from UTC.
+    // `%hour12` goes from 1 to 12 and needs `%ampm`. `%-day` has no zero in front, and so have the
+    // other numbers of two digits.
     pub new := (pattern: &str) -> Result(Layout, Error) {
         mut parts: List(Part) = []
         mut taken: List(str) = []
@@ -64,22 +74,37 @@ pub Layout := priv (parts: List(Part)) {
                 at += 2
                 continue
             }
-            rest := pattern.slice(at + 1, pattern.len())
+            short := pattern.get(at + 1) == Some('-')
+            start := at + { short => 2, 1 }
+            rest := pattern.slice(start, pattern.len())
             mut found := 0
             while found < names.len() and not rest.starts_with(&names[found]) { found += 1 }
             if found == names.len() {
-                return Err(mismatch.at(pattern, at + 1, "the name of a part"))
+                return Err(mismatch.at(pattern, start, "the name of a part"))
             }
             // Each part once: the month is one, however it is written.
             what := names[found].strip_suffix("name").or(&names[found])
-            stem := what.strip_suffix("3").or(what)
-            if taken.has(&stem) { return Err(mismatch.at(pattern, at + 1, "a part not yet named")) }
+            stem := what.strip_suffix("3").or(what.strip_suffix("12").or(what))
+            if taken.has(&stem) { return Err(mismatch.at(pattern, start, "a part not yet named")) }
+            if short and fields[found].width() != 2 {
+                return Err(mismatch.at(pattern, start, "a number of two digits"))
+            }
             taken.push(stem)
             if text != "" { parts.push(Text(replace(&mut text, ""))) }
-            parts.push(Named(fields[found].copy()))
-            at += 1 + names[found].len()
+            parts.push(Named(fields[found].copy(), short))
+            at = start + names[found].len()
+            // `1` and `11` printed without a sign between them could be read as `11` and `1`.
+            if short
+                    and pattern.get(at) is Some(next)
+                    and (next.is_digit() or next == '%')
+                    and pattern.get(at + 1) != Some('%') {
+                return Err(mismatch.at(pattern, at, "a sign behind a number of any width"))
+            }
         }
         if text != "" { parts.push(Text(text)) }
+        twelve := parts.any((one) { one is Named(Hour12, _) })
+        twelve != parts.any((one) { one is Named(Half, _) }) =>
+            Err(mismatch.whole(pattern, "`%hour12` and `%ampm` together"))
         Ok(Layout(parts))
     }
     // The date as the pattern has it, with what is out of range carried over.
@@ -89,7 +114,7 @@ pub Layout := priv (parts: List(Part)) {
         for part in &self.parts {
             part is {
                 Text(text) => out.push_str(&text)
-                Named(field) => written(&of, &field, &mut out)
+                Named(field, short) => written(&of, &field, short, &mut out)
             }
         }
         str.from(&out)
@@ -105,9 +130,11 @@ pub Layout := priv (parts: List(Part)) {
         mut at := 0
         mut weekday: Option(int) = None
         mut ahead := 0
+        mut afternoon := 0
         // Parts of the second that were read, and how long one of each is.
         mut parts: List((value: int, long: int)) = []
         for part in &self.parts {
+            mut width := 2
             field := part is {
                 Text(word) => {
                     if not text.slice(at, text.len()).starts_with(&word) {
@@ -116,19 +143,22 @@ pub Layout := priv (parts: List(Part)) {
                     at += word.len()
                     continue
                 }
-                Named(field) => field
+                Named(field, short) => {
+                    // Zeros in front are read all the same.
+                    if short and not text.get(at + 1).or(' ').is_digit() { width = 1 }
+                    field
+                }
             }
             read := field is {
                 Year => number(text, &mut at, 4)
-                Month => number(text, &mut at, 2)
+                Month => number(text, &mut at, width)
                 Monthname => named(text, &mut at, &months, False)
                 Month3 => named(text, &mut at, &months, True)
-                Day => number(text, &mut at, 2)
+                Day => number(text, &mut at, width)
                 Weekday => named(text, &mut at, &weekdays, False)
                 Weekday3 => named(text, &mut at, &weekdays, True)
-                Hour => number(text, &mut at, 2)
-                Minute => number(text, &mut at, 2)
-                Second => number(text, &mut at, 2)
+                Hour | Hour12 | Minute | Second => number(text, &mut at, width)
+                Half => half(text, &mut at)
                 Millisecond => number(text, &mut at, 3)
                 Microsecond => number(text, &mut at, 6)
                 Nanosecond => number(text, &mut at, 9)
@@ -144,6 +174,9 @@ pub Layout := priv (parts: List(Part)) {
                 Weekday => weekday = Some(v)
                 Weekday3 => weekday = Some(v)
                 Hour => out.hour = v
+                // 12 stands before 1, and out of range it stays so.
+                Hour12 => out.hour = { v == 12 => 0, v == 0 or v > 12 => 24, v }
+                Half => afternoon = v
                 Minute => out.minute = v
                 Second => out.second = v
                 Millisecond => parts.push((value = v, long = time.millisecond))
@@ -158,6 +191,7 @@ pub Layout := priv (parts: List(Part)) {
         }
         parts.any((one) { out.nanosecond / one.long != one.value }) =>
             Err(mismatch.whole(text, "parts of a second that say the same"))
+        out.hour += afternoon
         out.month < 1 or out.month > 12 => Err(mismatch.whole(text, "a month from 1 to 12"))
         out.day < 1 or out.day > date.days_in(out.year, out.month) =>
             Err(mismatch.whole(text, "a day that the month has"))
@@ -190,19 +224,25 @@ number_of := (day: &date.Weekday) -> int {
         Sunday => 6
     }
 }
-written := (of: &date.Date, field: &Field, out: &mut List(u8)) {
+written := (of: &date.Date, field: &Field, short: bool, out: &mut List(u8)) {
     day := number_of(&of.weekday())
+    width := (n: int) -> int { { short and n < 10 => 1, 2 } }
     field is {
         Year => date.digits(of.year, 4, out)
-        Month => date.digits(of.month, 2, out)
+        Month => date.digits(of.month, width(of.month), out)
         Monthname => out.push_str(&months[of.month - 1])
         Month3 => out.push_slice(&months[of.month - 1], 0, 3)
-        Day => date.digits(of.day, 2, out)
+        Day => date.digits(of.day, width(of.day), out)
         Weekday => out.push_str(&weekdays[day])
         Weekday3 => out.push_slice(&weekdays[day], 0, 3)
-        Hour => date.digits(of.hour, 2, out)
-        Minute => date.digits(of.minute, 2, out)
-        Second => date.digits(of.second, 2, out)
+        Hour => date.digits(of.hour, width(of.hour), out)
+        Hour12 => {
+            hour := { of.hour % 12 == 0 => 12, of.hour % 12 }
+            date.digits(hour, width(hour), out)
+        }
+        Half => out.push_str({ of.hour < 12 => "AM", "PM" })
+        Minute => date.digits(of.minute, width(of.minute), out)
+        Second => date.digits(of.second, width(of.second), out)
         Millisecond => date.digits(of.nanosecond / 1_000_000, 3, out)
         Microsecond => date.digits(of.nanosecond / 1000, 6, out)
         Nanosecond => date.digits(of.nanosecond, 9, out)
@@ -219,6 +259,16 @@ number := (text: &str, at: &mut int, width: int) -> Option(int) {
         at += 1
     }
     Some(out)
+}
+// The hours that `AM` or `PM` adds.
+half := (text: &str, at: &mut int) -> Option(int) {
+    hours := text.slice(at, numbers.min(at + 2, text.len())) is {
+        "AM" => 0
+        "PM" => 12
+        _ => return None
+    }
+    at += 2
+    Some(hours)
 }
 // Which of the names stands at `at`, whole or by its first three letters.
 named := (text: &str, at: &mut int, all: &List(str), short: bool) -> Option(int) {
@@ -265,6 +315,33 @@ test "a date by a pattern, and back" {
         layout.print(&back) == text
     }
 }
+test "twelve hours, and no zeros in front" {
+    Ok(form) := Layout.new("%month3 %-day, %year %-hour12:%minute %ampm") else => panic("a pattern")
+    for (hour, text) in [
+        (0, "Jan 5, 2027 12:07 AM")
+        (1, "Jan 5, 2027 1:07 AM")
+        (12, "Jan 5, 2027 12:07 PM")
+        (15, "Jan 5, 2027 3:07 PM")
+        (23, "Jan 5, 2027 11:07 PM")
+    ] {
+        day := date.Date(2027, 1, 5, hour, 7)
+        form.print(&day) == text and form.parse(&text) == Ok(day)
+    }
+    for text in [
+        "Jan 5, 2027 0:07 AM"
+        "Jan 5, 2027 13:07 PM"
+        "Jan 5, 2027 3:07 pm"
+        "Jan 5, 2027 3:07 "
+    ] {
+        form.parse(&text) is Err(_)
+    }
+    Ok(short) := Layout.new("%year-%-month-%-day") else => panic("a pattern")
+    short.print(&date.Date(2026, 1, 15)) == "2026-1-15"
+    short.parse("2026-1-5") == Ok(date.Date(2026, 1, 5))
+    short.parse("2026-01-05") == Ok(date.Date(2026, 1, 5))
+    Ok(padded) := Layout.new("%hour12%ampm") else => panic("a pattern")
+    padded.print(&date.Date(2026, 1, 1, 15)) == "03PM"
+}
 test "what a pattern leaves out comes from where it is told" {
     Ok(clock) := Layout.new("%hour:%minute") else => panic("a pattern")
     clock.parse("23:59") == Ok(date.Date(1970, 1, 1, 23, 59))
@@ -307,6 +384,13 @@ test "a pattern with a mistake" {
         ("%month %monthname", 8)
         ("%day %day", 6)
         ("%weekday%weekday3", 9)
+        ("%hour %hour12 %ampm", 7)
+        ("%hour12", 0)
+        ("%hour %ampm", 0)
+        ("%-year", 2)
+        ("%-monthname", 2)
+        ("%-month%-day", 7)
+        ("%-day1", 5)
     ] {
         Layout.new(&pattern) is Err(why) and why.at == at
     }

@@ -31,6 +31,7 @@ done := (src: str) -> Result(str) {
 | a variant without fields | its name, `"Up"` |
 | a variant with fields | an object with one member: `{"Move": {"x": 1}}`, `{"Left": 3}` for one field without a name, `{"Both": [1, 2]}` for several |
 | `maps.Map(str, V)` | an object |
+| `big.Int`, `big.Decimal` | a number with all its digits |
 | `date.Date` | an RFC 3339 string, `"2026-01-02T00:00:00Z"`. A day without a time is read too |
 | `json.Value` | anything: `Null`, `Bool`, `Number` with its digits as written, `String`, `Array`, `Object` |
 | `json.Raw` | any JSON kept as written. `read()` parses it later into the type you ask for, and `str()` returns the text |

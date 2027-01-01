@@ -6,6 +6,8 @@
 
 ### Added
 - `Child.cpu()` says how much CPU time a program used, and `process.Options.cpu` limits it: [CPU time](https://github.com/snacc-lang/snacc/blob/main/docs/library/system/process/cpu.md).
+- Date layouts read and print `%hour12` with `%ampm`, and numbers without a zero in front, as in `%-day`.
+- JSON and CSV read and print `big.Int` and `big.Decimal` with all their digits.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.

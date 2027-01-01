@@ -45,7 +45,7 @@ A column goes to the field with the same name, or with that name in `@csv.Key`, 
 | Field | Cell |
 |---|---|
 | `str` | the text as it is |
-| integers, floats, `date.Date` | what the type's `parse` reads |
+| integers, floats, `big.Int`, `big.Decimal`, `date.Date` | what the type's `parse` reads |
 | `bool` | `true` or `false` |
 | variants without fields | the name of one |
 | `Option` | empty for `None`, so `Some("")` comes back as `None` |

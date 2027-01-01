@@ -48,6 +48,8 @@ Other forms than RFC 3339 go by a pattern, in which `%` and the name of a part s
 |---|---|
 | `%year` | four digits |
 | `%month`, `%day`, `%hour`, `%minute`, `%second` | two digits |
+| `%hour12`, `%ampm` | `01` to `12`, and `AM` or `PM`, always together |
+| `%-day`, `%-month`, `%-hour12` and so on | the numbers of two digits without a zero in front. One with zeros is read too |
 | `%millisecond`, `%microsecond`, `%nanosecond` | three, six and nine digits, of the same second |
 | `%monthname`, `%month3` | `September`, `Sep` |
 | `%weekday`, `%weekday3` | `Tuesday`, `Tue` |
@@ -59,7 +61,7 @@ Other forms than RFC 3339 go by a pattern, in which `%` and the name of a part s
 | `it.print(&day)` | `str` |
 | `it.parse(text, from)` | `Result(Date, layouts.Error)`. The whole text has to fit, and a weekday has to be that of the date. What the pattern leaves out is that of `from`, 1 January 1970 by default |
 
-The names are English and a number always has its width, so what is printed reads back the same.
+The names are English, and what is printed reads back the same. So behind a number without zeros there has to be a sign that is no digit.
 
 ```test
 use std.date
@@ -72,6 +74,10 @@ test "a pattern" {
     form.parse("Thu, 31 Dec 2026 23:05") == Ok(day)
     form.parse("Fri, 31 Dec 2026 23:05") is Err(_)
     form.parse("Thu, 31 Dec 2026 23:x5") is Err(why) and why.at == 20
+}
+test "twelve hours" {
+    Ok(form) := layouts.Layout.new("%month3 %-day, %year %-hour12:%minute %ampm") else => panic("pattern")
+    form.print(&date.Date(2027, 1, 5, 15, 7)) == "Jan 5, 2027 3:07 PM"
 }
 ```
 
