@@ -130,6 +130,7 @@
 - `swizzle` with places that are known before the program runs took `min` and `saturating_add` of signed lanes for ones without a sign.
 - WebAssembly: `numbers.rotate_left` and `rotate_right` of a `u32` doubled the code of everything before them, so a cipher could become too large to start.
 - WebAssembly: a full stack always says `stack overflow`, also in a function with a large frame.
+- On ARM, `--target x86_64-linux --level v3` stopped the compiler when a constant took many steps to work out.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
