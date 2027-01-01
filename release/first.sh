@@ -5,10 +5,10 @@ set -eu
 cd "$(dirname "$0")/.."; mkdir -p bin
 fail() { echo "build: $1" >&2; exit 1; }
 
-from=https://github.com/snacc-lang/snacc/releases/download/seed-1
+from=https://github.com/snacc-lang/snacc/releases/download/v0.1.0-alpha.1
 case $(uname -s)-$(uname -m) in
-    Linux-x86_64) name=snacc-0.1.0-alpha.1-x86_64-linux hash=157d09bb0fbebabad0f7f6fe8e430b892206b0a5f60a3fd4b4d561025823f592 ;;
-    Linux-aarch64) name=snacc-0.1.0-alpha.1-aarch64-linux hash=5e32ad0d9d5c257931c2c53d45979131884294b2434b2f045a2207feecb2adbd ;;
+    Linux-x86_64) name=snacc-0.1.0-alpha.1-x86_64-linux hash=f400ae54c485b3a103e857867ee6d352baad42658e9997756a64bfb971a33aeb ;;
+    Linux-aarch64) name=snacc-0.1.0-alpha.1-aarch64-linux hash=53f914ffe0d6df9bac795df1dc2bc2d4d8d37d0d3690861f1343731931f383f2 ;;
     *) fail "there is no compiler for $(uname -s) on $(uname -m) to start from, see docs/contributing/building.md" ;;
 esac
 if command -v sha256sum > /dev/null; then sum=sha256sum; else sum="shasum -a 256"; fi
