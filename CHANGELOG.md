@@ -63,6 +63,7 @@
 - `std.archive.zip`: a member whose method, sizes or sum differ between its header and the list is `Corrupt`.
 - `std.archive.tar`: a pax header for all members that follow counts.
 - A name whose IPv6 address never comes no longer holds up `Host.connect` on Linux: both are asked for at once, and once there is an IPv4 address the other has 50 ms left (RFC 8305).
+- Connecting to a host with several addresses no longer calls one connected that is still waiting, once another has failed. On Windows, where a refusal takes two seconds, a refused connection looked like a good one.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
