@@ -23,6 +23,7 @@
 - `big.Int.parse` and `big.Decimal.parse` take no `_` between digits and no `+` in front, as `int.parse` and `f64.parse` always did.
 - `std.http`: a server answers 421 to a whole URL with `https` over a connection without TLS. `request.url.scheme()` was `https` then.
 - `std.markdown`: headings have ids in a page only with `ids = Some("")`, or `Some("a-")` for a text in front of each. Without it a link to `#name` is written as its text. A comment of a stranger could stop a page before, with an id that was there or a link to one that was not.
+- `std.compress`: a `Decoder` refuses Zstandard that looks back more than 8 MiB, with an `io.TooLong`. `window` allows more. A frame of a few bytes could ask for a gigabyte before.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
@@ -55,6 +56,8 @@
 - `std.markdown`: links to a long definition no longer make a page thousands of times as large as its text.
 - `std.html`: an address of `data:image/` with a tab or a line end in its kind can no longer be SVG, which holds code. Only kinds of pictures that hold none are allowed.
 - `std.html`: a link to `#%C3%A7a` finds the id `ça`, and a `src` of `#name` needs no element.
+- `std.archive.zip`: a member whose method, sizes or sum differ between its header and the list is `Corrupt`.
+- `std.archive.tar`: a pax header for all members that follow counts.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

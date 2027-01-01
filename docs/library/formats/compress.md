@@ -18,13 +18,13 @@ The second argument picks another `Format`:
 - Gzip members and Zstandard frames that follow one another unpack into one result. Skippable Zstandard frames add nothing.
 - Other data after a complete file is `Invalid`.
 - A packed Zstandard frame records its size and has a checksum.
-- An `Error` is `Truncated`, `Invalid`, `WrongFormat(format)`, `WrongChecksum`, `WrongDictionary` or `TooLarge(most)`.
+- An `Error` is `Truncated`, `Invalid`, `WrongFormat(format)`, `WrongChecksum`, `WrongDictionary`, `TooLarge(most)` or, from a `Decoder`, `WideWindow(window, most)`.
 
 ## Streaming
 
 For data that arrives in pieces, use `compress.Encoder.new(compress.Gzip, tries = 8)`. `push(&bytes)` returns output from which everything pushed so far can be unpacked, and `finish()` returns the end of the stream.
 
-The other way, `compress.Decoder.new(from, compress.Gzip)` takes any `io.Reader` and is one, so it goes into `io.lines` or `tar.Reader` without holding either side in memory. It takes `most` and `dictionary` as `unpack` does. `read` gives what was flushed as soon as it came. Wrong data is an `io.Error` of kind `io.Corrupt`, more than `most` bytes one of kind `io.TooLong`, and both stay. An error of `from` is passed on.
+The other way, `compress.Decoder.new(from, compress.Gzip)` takes any `io.Reader` and is one, so it goes into `io.lines` or `tar.Reader` without holding either side in memory. It takes `most` and `dictionary` as `unpack` does, and `window`: how far back Zstandard may look, which is what has to be held, up to three times. The default of 8 MiB fits all that `zstd` writes up to level 19. For `--ultra` and `--long` take `128 * 1024 * 1024`. `read` gives what was flushed as soon as it came. Wrong data is an `io.Error` of kind `io.Corrupt`, more than `most` bytes or a wider window one of kind `io.TooLong`, and both stay. An error of `from` is passed on.
 
 ## Dictionaries
 

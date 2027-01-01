@@ -29,15 +29,17 @@ heads := 128 * 1024
 pub Decoder(R: io.Reader) := priv (from: R, state: monitor.Shared(State))
 Decoder(R: io.Reader) {
     // `most`, `format` and `dictionary` as in `compress.unpack`: more than `most` bytes in all
-    // end in `io.TooLong`.
+    // end in `io.TooLong`. So does Zstandard that looks back more than `window` bytes, of which up
+    // to three times as many are held. 8 MiB is what every reader takes.
     pub new := (
         from: R
         format: compress.Format = compress.Gzip
         most: int = 1024 * 1024 * 1024
         dictionary: &List(u8) = &none
+        window: int = 8 * 1024 * 1024
     ) -> Decoder(R) {
         if dictionary.len() > 0 { format.refuse_gzip() }
-        Decoder(from, monitor.new(State(format, most, dictionary.copy())))
+        Decoder(from, monitor.new(State(format, most, dictionary.copy(), window)))
     }
     // Up to `most` bytes, empty at the end of the packed data. Data that is wrong is
     // `io.Corrupt`, and stays so; an error of the source is passed on as it is.
@@ -54,6 +56,7 @@ State := (
     format: compress.Format
     most: int
     dictionary: List(u8)
+    window: int
     step: Step = Head
     // What came and is not taken yet, from `at` on.
     waits: List(u8) = []
@@ -92,7 +95,10 @@ State {
         Ok(out)
     }
     fail := (&mut self, error: compress.Error) {
-        kind := { error is compress.TooLarge(_) => io.TooLong, io.Corrupt }
+        kind := {
+            error is compress.TooLarge(_) | compress.WideWindow(_, _) => io.TooLong
+            io.Corrupt
+        }
         self.ready = []
         self.wrong = Some((error.str(), kind))
     }
@@ -131,7 +137,7 @@ State {
                 Ok(True)
             }
             compress.Zstd => {
-                self.step = Framed(pieces.Frames.new(&self.dictionary))
+                self.step = Framed(pieces.Frames.new(&self.dictionary, self.window))
                 Ok(True)
             }
             compress.Zlib => {
@@ -322,6 +328,21 @@ test "the limit holds, however the bytes come" {
             all(&packed, format, chunk, most = 1000) is Err(why) and why.kind == io.TooLong
         }
     }
+}
+test "a window that is too large is refused before anything is held for it" {
+    // A window of 16 MiB, one raw block of one byte, and the same with the size of the content.
+    wide := hex.parse("28b52ffd007009000061").or([])
+    single := hex.parse("28b52ffda00000000109000061").or([])
+    for (frame, size) in [(&wide, 16 * 1024 * 1024), (&single, 16 * 1024 * 1024)] {
+        for chunk in [1, 1000] {
+            all(frame, compress.Zstd, chunk) is Err(why)
+                and why.kind == io.TooLong
+                and why.what.has(size.str())
+        }
+    }
+    decoder := Decoder.new(testing.input(str.from(&wide)), compress.Zstd, window = 16 * 1024 * 1024)
+    decoder.read(9) == Ok("a".bytes())
+    compress.unpack(&wide, compress.Zstd) == Ok("a".bytes())
 }
 test "what is cut or changed is corrupt, and stays so" {
     text := "nothing that is broken, nothing that is broken stops the program".bytes()

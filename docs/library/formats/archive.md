@@ -40,7 +40,8 @@ An `archive.Entry` has these fields. All but `name` have a default.
 
 - A name that is empty or absolute, has a zero byte, or leads out of the directory with `..` is `Unsafe`.
 - Devices and sparse files in tar, and encrypted members or unknown compression methods in zip, are `Unsupported`.
-- A zip archive that two readers could take differently is `Corrupt`: a list of members that does not match its own count and size, or a name that differs at the data. So are members that overlap.
+- A zip archive that two readers could take differently is `Corrupt`: a list of members that does not match its own count and size, or a name, method, size or sum that differs at the data. So are members that overlap.
+- What a pax header says for all members that follow counts for each of them.
 - Members with the same name are all given. Which one counts is up to you.
 - `zip.read` checks each CRC, and returns `TooLarge` for more than `most` unpacked bytes, 1 GiB by default.
 

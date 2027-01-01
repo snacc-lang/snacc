@@ -3,6 +3,7 @@ use std.io
 use std.lists
 use std.numbers
 use std.strings
+use std.testing
 use std.time
 
 // Tar archives: ustar, with the long names and large numbers of pax and of GNU.
@@ -19,20 +20,21 @@ Extra := (
 Extra {
     // Takes in the bytes of a header that `is_extra`.
     take := (&mut self, flag: u8, bytes: &List(u8)) -> Result((), archive.Error) {
-        if flag == 'x' { records(bytes, self)? }
+        if flag == 'x' or flag == 'g' { records(bytes, self)? }
         if flag == 'L' { self.name = Some(field(bytes, 0, bytes.len())) }
         if flag == 'K' { self.target = Some(field(bytes, 0, bytes.len())) }
         Ok(())
     }
 }
 // Whether a header is about the entry that follows it: pax records, or a long name or target of
-// GNU.
-is_extra := (flag: u8) -> bool { flag == 'x' or flag == 'L' or flag == 'K' }
+// GNU. What `g` says holds for all that follow.
+is_extra := (flag: u8) -> bool { flag is 'x' | 'g' | 'L' | 'K' }
 
 // Every member. A name that leads out of the directory is refused, and so are devices and sparse
 // files.
 pub read := (src: &List(u8)) -> Result(List(archive.Entry), archive.Error) {
     mut out: List(archive.Entry) = []
+    mut every := Extra()
     mut extra := Extra()
     mut at := 0
     while at < src.len() {
@@ -49,14 +51,15 @@ pub read := (src: &List(u8)) -> Result(List(archive.Entry), archive.Error) {
         data := at
         at += numbers.round_up(size, block)
         if is_extra(flag) {
-            extra.take(flag, &src.slice(data, data + size))?
+            said := src.slice(data, data + size)
+            if flag == 'g' { every.take(flag, &said)? }
+            extra.take(flag, &said)?
             continue
         }
-        if flag == 'g' { continue }
         mut entry := described(src, data - block, &extra)?
         if entry.kind == archive.File { entry.bytes = src.slice(data, data + size) }
         out.push(entry)
-        extra = Extra()
+        extra = every.copy()
     }
     Ok(out)
 }
@@ -65,7 +68,7 @@ pub read := (src: &List(u8)) -> Result(List(archive.Entry), archive.Error) {
 // follows them, not about other records in between.
 size_of := (src: &List(u8), head: int, extra: &Extra) -> Result(int, archive.Error) {
     own := numeric_field(src, head + 124, 12)?
-    src[head + 156] is 'x' | 'g' | 'L' | 'K' => Ok(own)
+    is_extra(src[head + 156]) => Ok(own)
     Ok(extra.size.or(own))
 }
 // What the header at `head` says, without the bytes.
@@ -97,10 +100,16 @@ described := (src: &List(u8), head: int, extra: &Extra) -> Result(archive.Entry,
 // The most that records about one entry can take.
 records_most := 1024 * 1024
 // Reads an archive member by member from what need not fit in memory.
-pub Reader(R: io.Reader) := priv (from: R, unread: int, pad: int, done: bool)
+pub Reader(R: io.Reader) := priv (
+    from: R
+    unread: int
+    pad: int
+    done: bool
+    every: Extra
+)
 Reader(R: io.Reader) {
     // Starts at the first member.
-    pub new := (from: R) -> Reader(R) { Reader(from, 0, 0, False) }
+    pub new := (from: R) -> Reader(R) { Reader(from, 0, 0, False, Extra()) }
     // The next member, `None` behind the last one. Its `bytes` are empty: `read` gives them. What
     // was not read of the one before is left out.
     pub next := (&mut self) -> Result(Option(archive.Entry), archive.Error) {
@@ -108,7 +117,7 @@ Reader(R: io.Reader) {
         self.skip(self.unread + self.pad)?
         self.unread = 0
         self.pad = 0
-        mut extra := Extra()
+        mut extra := self.every.copy()
         while {
             head := archive.fill(&self.from, block)?
             if head.len() == 0 {
@@ -132,11 +141,8 @@ Reader(R: io.Reader) {
                 data := archive.fill(&self.from, size)?
                 if data.len() < size { return Err(archive.Truncated) }
                 self.skip(over)?
+                if flag == 'g' { self.every.take(flag, &data)? }
                 extra.take(flag, &data)?
-                continue
-            }
-            if flag == 'g' {
-                self.skip(size + over)?
                 continue
             }
             entry := described(&head, 0, &extra)?
@@ -363,6 +369,18 @@ records := (src: &List(u8), extra: &mut Extra) -> Result((), archive.Error) {
         Some((key, value)) := record.cut("=") else => return broken()
         // What follows would be a map of the holes and the data between them, not the file.
         if key.starts_with("GNU.sparse.") { return Err(archive.Unsupported("a sparse file")) }
+        // Without a value the header counts again.
+        if value == "" {
+            key is {
+                "path" => extra.name = None
+                "linkpath" => extra.target = None
+                "size" => extra.size = None
+                "mtime" => extra.modified = None
+                _ => { }
+            }
+            at = end
+            continue
+        }
         if key == "path" { extra.name = Some(value.copy()) }
         if key == "linkpath" { extra.target = Some(value.copy()) }
         if key == "size" {
@@ -416,6 +434,36 @@ test "records that lie" {
     of("10 a=bcde\n9223372036854775807 size=1\n") == broken
     of("-1 a=b\n") == broken and of("2 \n") == broken
     of("22 GNU.sparse.major=1\n") == Err(archive.Unsupported("a sparse file"))
+}
+test "what is said for all that follow counts for each, and the member itself wins" {
+    said := (out: &mut List(u8), flag: u8, text: &str) {
+        header(&mut out, "pax", flag, text.len(), 0x1A4, 0, "")
+        out.extend(&text.bytes())
+        pad(&mut out)
+    }
+    member := (name: str, bytes: str) -> List(u8) {
+        whole := write(&[archive.Entry(name, bytes.bytes())])
+        whole.slice(0, whole.len() - 2 * block)
+    }
+    mut out: List(u8) = []
+    // `git archive` has one, which changes nothing.
+    said(&mut out, 'g', "13 comment=a\n")
+    said(&mut out, 'g', "11 mtime=7\n")
+    out.extend(&member("a", "abc"))
+    said(&mut out, 'x', "11 mtime=9\n")
+    out.extend(&member("b", ""))
+    said(&mut out, 'x', "10 mtime=\n")
+    out.extend(&member("c", ""))
+    said(&mut out, 'g', "10 path=d\n")
+    out.extend(&member("e", ""))
+    out.extend(&List.repeat(0, 2 * block))
+    wanted := [("a", 7), ("b", 9), ("c", 0), ("d", 7)]
+    Ok(all) := read(&out) else => panic("unreadable")
+    all.map((it) { (it.name.copy(), it.modified / time.second) }) == wanted
+    mut from := Reader.new(testing.input(str.from(&out), chunk = 100))
+    mut streamed: List((str, int)) = []
+    while from.next()? is Some(it) { streamed.push((it.name.copy(), it.modified / time.second)) }
+    streamed == wanted
 }
 test "a directory as tar wrote it before ustar" {
     mut out: List(u8) = []
