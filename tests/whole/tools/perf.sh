@@ -7,7 +7,7 @@ esac
 while [ "$1" != -o ]; do shift; done
 echo samples > "$2"
 # A shell hears a signal while it waits, and not while a program runs in front of it.
-sleep 20 &
+sleep 600 &
 trap 'kill $!; exit 0' INT
 kill -INT $PPID
 wait
