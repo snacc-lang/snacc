@@ -62,6 +62,44 @@ main := (sys: System) -> Result(()) {
 
 `listen(8080)` is reached from this machine only, and `listen(8080, address = "0.0.0.0")` from all. The server has limits for what a stranger can send. Forms, cookies and WebSocket: [web](../library/network/web.md).
 
+A function or a record that takes a client names its two parameters, which `Client.new` fills from what it is given:
+
+```parts
+use std.http
+use std.random
+use std.time
+
+Api(R: random.Source, C: time.Clock) := (client: &http.Client(R, C), base: str)
+
+status(R: random.Source, C: time.Clock) := (api: &Api(R, C)) -> Result(int) {
+    Ok(api.client.get(&api.base)?.status)
+}
+```
+
+`run` takes its door, so a program that does something beside serving lends the listener with `incoming()`, and gives each side a task:
+
+```parts
+use std.http
+use std.net
+use std.tasks
+use std.time
+
+Job := Serves | Ticks
+
+both := (all: &tasks.Tasks, clock: &time.Clock, listener: &net.Listener) -> Result(()) {
+    for done in all.over(&[Serves, Ticks], 2, (job) -> Result(()) {
+        job is {
+            Serves => http.Server(all, clock).run(listener.incoming(), (_request) {
+                http.Response.plain("hello")
+            })?
+            Ticks => while { clock.sleep(time.second)? }
+        }
+        Ok(())
+    }) { done? }
+    Ok(())
+}
+```
+
 A router answers without a network, so a test needs no port:
 
 ```test
@@ -81,6 +119,30 @@ asked := (url: str) -> int {
 test "routes" {
     asked("http://localhost/hello/ada") == 200
     asked("http://localhost/nothing") == 404
+}
+```
+
+A test has no network, so a program that asks a server takes what does the asking as an [interface](../language/interfaces.md). The program hands it a client, and a test a handler:
+
+```test
+use std.http
+
+Source := interface { get: (&self, url: &str) -> Result(str) }
+
+// What a test hands over: the handler answers, and nothing is sent.
+Direct := (name: str) {
+    get := (&self, url: &str) -> Result(str) {
+        request := http.ServerRequest.from(http.Request(http.Get, url))?
+        asked := request.url.param("name").or("")
+        answer := http.Response.plain("{self.name} {asked}")
+        Bytes(bytes) := answer.body.copy() else => return Err("no body")
+        Ok(str.from(&bytes))
+    }
+}
+greeting(S: Source) := (from: &S) -> Result(str) { from.get("http://localhost/?name=ada") }
+
+test "without a network" {
+    greeting(&Direct("hello")) is Ok(text) and text == "hello ada"
 }
 ```
 

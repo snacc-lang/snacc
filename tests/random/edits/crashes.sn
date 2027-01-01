@@ -1,0 +1,196 @@
+use harness.cases
+use harness.judge
+use harness.sources
+use random.chance.choices
+use random.chance.search
+use random.chance.shrink
+use random.edits.mangled
+use random.edits.probed
+use std.fs
+use std.lists
+use std.paths
+use std.process
+use std.strings
+
+// Breaks programs and hands them to the commands. No command may stop, take without an end, or
+// answer differently when it is asked again.
+
+// What the suite tries, from the first seed on.
+count := 48
+// The seeds of one round of a search.
+size := 64
+
+Judged := (failure: Option(str), trace: shrink.Trace)
+
+pub right := (by: &judge.Judge) -> Result((), str) {
+    _ = tried(by, &corpus(by)?, 0, count)?
+    Ok(())
+}
+pub searched := (by: &judge.Judge, seed: int, seconds: int) -> Result(str, str) {
+    all := corpus(by)?
+    done := search.until(&by.sys, seed, seconds, size, (from) { tried(by, &all, from, size) })?
+    Ok(done.said)
+}
+// The files of each case and example.
+corpus := (by: &judge.Judge) -> Result(List(List(cases.File)), str) {
+    mut out: List(List(cases.File)) = []
+    dir := by.sys.fs.dir(cases.suite).map_err(describe)?
+    for file in dir.list(".").map_err(describe)? {
+        if not file.name.ends_with(".test") { continue }
+        text := fs.read_str(&dir, file.name).map_err(describe)?
+        for one in cases.read(file.name, &text)? {
+            out.push!(
+                one.files.map((it) {
+                    cases.File(
+                        { it.name.has(".") => it.name.copy(), "{it.name}.sn" }
+                        it.text.copy()
+                    )
+                })
+            )
+        }
+    }
+    for entry in by.sys.fs.list("examples/large").map_err(describe)? {
+        top := "examples/large/{entry.name}"
+        mut files: List(cases.File) = []
+        for path in fs.walk(&by.sys.fs, top).map_err(describe)?.files().map_err(describe)? {
+            text := fs.read_str(&by.sys.fs, "{top}/{path}").map_err(describe)?
+            files.push!(cases.File(path, text))
+        }
+        out.push!(files)
+    }
+    Ok(out)
+}
+describe(E: Error) := (e: E) -> str { e.str() }
+
+tried := (
+    by: &judge.Judge
+    programs: &List(List(cases.File))
+    from: int
+    many: int
+) -> Result((), str) {
+    all := search.beside(&by.sys, many, (i) {
+        judged(by, programs, choices.Choices.new(from + i))
+    })
+    for i in 0..many {
+        one := all[i].copy().map_err((why) { "seed {from + i}: {why}" })?
+        if one.failure is None { continue }
+        small := one.trace.copy().shrunk((some) { same(by, programs, some) })?
+        last := judged(by, programs, choices.Choices.replay(small.taken.copy()))?
+        first := one.failure.or("")
+        return Err("seed {from + i}: {last.failure.or("it comes and goes: {first}")}")
+    }
+    Ok(())
+}
+same := (
+    by: &judge.Judge
+    programs: &List(List(cases.File))
+    all: &List(List(int))
+) -> Result(Option((at: int, made: shrink.Trace)), str) {
+    done := search.beside(&by.sys, all.len(), (i) {
+        judged(by, programs, choices.Choices.replay(all[i].copy()))
+    })
+    for at in 0..done.len() {
+        one := done[at].copy()?
+        if one.failure is Some(_) { return Ok(Some((at = at, made = one.trace.copy()))) }
+    }
+    Ok(None)
+}
+judged := (
+    by: &judge.Judge
+    programs: &List(List(cases.File))
+    given: choices.Choices
+) -> Result(Judged, str) {
+    mut dice := given
+    mut files := programs[dice.below!(programs.len())].copy()
+    donors := &programs[dice.below!(programs.len())]
+    what := mangled.mangle(&mut files, &donors[0].text, &mut dice)
+    kept := by.sys.fs.temp_dir("bin").map_err(describe)?
+    failure := all_commands(by, &files, kept.path(), &mut dice) is {
+        Ok(_) => None
+        Err(why) => Some("{what}\n{why}\n=== files\n{cases.bundle(&files)}")
+    }
+    Ok(Judged(failure, shrink.Trace(dice.taken.copy(), dice.spans.copy())))
+}
+
+// Asks all of them. Each works in its own copy where it writes.
+all_commands := (
+    by: &judge.Judge
+    files: &List(cases.File)
+    kept: str
+    dice: &mut choices.Choices
+) -> Result((), str) {
+    top := paths.join(kept, "p")
+    sources.write(&by.sys.fs, files, top).map_err(describe)?
+    checked := ["check", top.copy(), "--errors", "--json"]
+    first := asked(by, &checked)?
+    again := asked(by, &checked)?
+    first.stdout != again.stdout or first.code != again.code =>
+        Err("it answers differently\n{first.stdout}=== and then\n{again.stdout}")
+    is_right := first.code == 0
+    _ = asked(by, &["check", top.copy()])?
+    laid := paths.join(kept, "f")
+    sources.write(&by.sys.fs, files, laid).map_err(describe)?
+    if asked(by, &["format", laid.copy()])?.code == 0 {
+        still := asked(by, &["format", "--check", laid.copy()])?
+        if still.code != 0 { return Err("formatted once more it changes: {still.stdout}") }
+        after := asked(by, &["check", laid, "--errors", "--json"])?
+        if after.code != first.code {
+            return Err(
+                "`format` changes what check says\n{first.stdout}=== to\n{after.stdout}"
+            )
+        }
+    }
+    fixed := paths.join(kept, "x")
+    sources.write(&by.sys.fs, files, fixed).map_err(describe)?
+    _ = asked(by, &["check", fixed.copy(), "--fix"])?
+    after := asked(by, &["check", fixed, "--errors"])?
+    is_right and after.code != 0 => Err("`check --fix` breaks a right program\n{after.stdout}")
+    _ = asked(by, &["doc", "--of", top.copy()])?
+    // A view says a line for each word, which for a file of millions is more than it may take.
+    mut size := 0
+    for one in files { size += one.text.len() }
+    is_small := size < 100_000
+    if is_small {
+        _ = asked(by, &["debug", "tokens", top.copy()])?
+        _ = asked(by, &["debug", "tree", top.copy()])?
+    }
+    _ = asked(by, &["query", "names", top.copy(), "--defined"])?
+    _ = asked(by, &["query", "modules", top.copy()])?
+    if is_right {
+        // These write the program as well, and go through all of it for what they say.
+        views: List(str) = { is_small => ["why", "constants", "passes"], [] }
+        for view in views {
+            _ = asked(by, &["debug", view, top.copy()])?
+        }
+        out := paths.join(kept, "out")
+        for more in [["--verify"], ["--tests"]] {
+            mut args := ["build", top.copy(), "--out", out.copy()]
+            args.extend!(&more)
+            built := asked(by, &args)?
+            // A program without `main` is right, and there is nothing to build.
+            if built.code != 0 and not built.stdout.has("main") {
+                return Err("`check` accepts what `build` refuses\n{built.stdout}")
+            }
+        }
+    }
+    probed.spoken(by, files, top, dice)
+}
+// What a command says, when it ends as a command does: done, or refused.
+pub(random.edits) asked := (
+    by: &judge.Judge
+    args: &List(str)
+    stdin: str = ""
+) -> Result(process.Captured, str) {
+    said := { "snacc {args.join(" ")}" }
+    got := by.snacc.capture(
+        args
+        process.Options(
+            stdin = stdin
+            merged = True
+            timeout = Some(by.time)
+            memory = by.memory
+        )
+    ).map_err((e) { "{said}: {e}" })?
+    got.code != 0 and got.code != 1 => Err("{said}: ends with {got.code}\n{got.stdout}")
+    Ok(got)
+}

@@ -37,6 +37,10 @@ milk: 1
 | `let`, `let mut` | `x :=`, `mut x :=` |
 | `struct`, `enum`, `impl` | `P := (x: int)`, `E := A \| B(int)`, and a [block of methods](../language/types.md#methods) |
 | `match v { Some(x) => .. }` | `v is { Some(x) => .. }` |
+| `Some(n) if n > 0 =>` | `Some(n) and n > 0 =>` |
+| `loop { }` | `while { }` |
+| `field: &str` | `field: str`: a `str` is copied, and costs no more than `&str` |
+| `unwrap_or`, `clone`, `contains` | `or`, `copy`, `has` of [`std.strings`](../library/text/strings.md) |
 | `if let Some(x) = v` | `if v is Some(x) { }` |
 | `let Some(x) = v else { return };` | `Some(x) := v else => return` |
 | `trait` | [`interface`](../language/interfaces.md). A type fits without `impl` |

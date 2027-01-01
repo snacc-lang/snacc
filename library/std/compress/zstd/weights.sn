@@ -2,6 +2,7 @@ pub(std.compress.zstd)
 
 use std.compress.zstd.backward
 use std.compress.zstd.fse
+use std.numbers
 
 // The weights of the Huffman codes of literals, RFC 8878 4.2, and the table they give.
 
@@ -73,15 +74,113 @@ pub Table := (quick: List(u16), width: int) {
         out: &mut List(u8)
     ) -> bool {
         Some(opened) := backward.Stream.of(bytes, from, to) else => return False
+        at := room(out, count)
         mut stream := opened
+        self.rest(&mut stream, at, count)
+    }
+    // Adds the `count` symbols of four streams, which lie between `ends`. Each of the first three
+    // has a quarter of them, rounded up, and the last one what is left.
+    pub quarters := (
+        &self
+        bytes: &List(u8)
+        ends: (int, int, int, int, int)
+        count: int
+        out: &mut List(u8)
+    ) -> bool {
+        (first, second, third, fourth, end) := ends
+        each := (count + 3) / 4
+        last := count - 3 * each
+        // What is read before a stream are the headers, or the stream before it.
+        first < 8 or last < 0 => False
+        Some(one) := backward.Stream.of(bytes, first, second) else => return False
+        Some(two) := backward.Stream.of(bytes, second, third) else => return False
+        Some(three) := backward.Stream.of(bytes, third, fourth) else => return False
+        Some(four) := backward.Stream.of(bytes, fourth, end) else => return False
+        at := room(out, count)
+        base := raw.word(raw.address(bytes))
+        look := 64 - self.width
+        mut a := one.shifted()
+        mut b := two.shifted()
+        mut c := three.shifted()
+        mut d := four.shifted()
+        mut i := base + one.at
+        mut j := base + two.at
+        mut k := base + three.at
+        mut l := base + four.at
         mut done := 0
+        // Five symbols of 11 bits at most, then whole bytes are taken again. That never goes more
+        // than 7 bytes back, and no further than the start of a stream is it asked for.
+        while done + 5 <= last
+                and i >= base + first
+                and j >= base + second
+                and k >= base + third
+                and l >= base + fourth {
+            (p, q) := (at + done, at + done + each)
+            (r, s) := (q + each, q + 2 * each)
+            a = self.symbol(a, look, p)
+            b = self.symbol(b, look, q)
+            c = self.symbol(c, look, r)
+            d = self.symbol(d, look, s)
+            a = self.symbol(a, look, p + 1)
+            b = self.symbol(b, look, q + 1)
+            c = self.symbol(c, look, r + 1)
+            d = self.symbol(d, look, s + 1)
+            a = self.symbol(a, look, p + 2)
+            b = self.symbol(b, look, q + 2)
+            c = self.symbol(c, look, r + 2)
+            d = self.symbol(d, look, s + 2)
+            a = self.symbol(a, look, p + 3)
+            b = self.symbol(b, look, q + 3)
+            c = self.symbol(c, look, r + 3)
+            d = self.symbol(d, look, s + 3)
+            a = self.symbol(a, look, p + 4)
+            b = self.symbol(b, look, q + 4)
+            c = self.symbol(c, look, r + 4)
+            d = self.symbol(d, look, s + 4)
+            next_a := again(i, a)
+            i = next_a.ip
+            a = next_a.held
+            next_b := again(j, b)
+            j = next_b.ip
+            b = next_b.held
+            next_c := again(k, c)
+            k = next_c.ip
+            c = next_c.held
+            next_d := again(l, d)
+            l = next_d.ip
+            d = next_d.held
+            done += 5
+        }
+        mut streams := [
+            backward.Stream.held(&one, i - base, a)
+            backward.Stream.held(&two, j - base, b)
+            backward.Stream.held(&three, k - base, c)
+            backward.Stream.held(&four, l - base, d)
+        ]
+        mut whole := True
+        for n in 0..4 {
+            size := { n == 3 => last, each }
+            whole = self.rest(&mut streams[n], at + n * each + done, size - done) and whole
+        }
+        whole
+    }
+    // Writes the symbol of the next bits of `held` to `at`, and gives what is left of them.
+    @Inline(Always)
+    symbol := (&self, held: int, look: int, at: int) -> int {
+        entry := int(self.quick[bits.shr(held, bits.and(look, 63))])
+        raw.write(at, u8.truncate(entry))
+        bits.shl(held, bits.and(bits.shr(entry, 8), 63))
+    }
+    // The last `count` symbols of a stream to `at`, and whether that used it up.
+    rest := (&self, stream: &mut backward.Stream, at: int, count: int) -> bool {
         width := self.width
+        mut done := 0
         while done + 5 <= count {
             stream.fill!()
-            for _ in 0..5 {
+            for n in 0..5 {
                 entry := int(self.quick[stream.peek(width)])
                 stream.skip!(entry / 256)
-                out.push!(u8.truncate(entry))
+                raw.write(at + done + n, u8.truncate(entry))
             }
             done += 5
         }
@@ -89,11 +188,25 @@ pub Table := (quick: List(u16), width: int) {
         while done < count {
             entry := int(self.quick[stream.peek(width)])
             stream.skip!(entry / 256)
-            out.push!(u8.truncate(entry))
+            raw.write(at + done, u8.truncate(entry))
             done += 1
         }
         stream.remaining() == 0
     }
+}
+// Makes `out` longer by `count`, and gives where that begins.
+room := (out: &mut List(u8), count: int) -> int {
+    len := out.len()
+    out.reserve!(count)
+    raw.put(raw.address(out) + 8, len + count)
+    raw.word(raw.address(out)) + len
+}
+// Takes the whole bytes that were used up, and reads 8 bytes from there on again.
+@Inline(Always)
+again := (ip: int, held: int) -> (ip: int, held: int) {
+    taken := numbers.trailing_zeros(held)
+    at := ip - bits.shr(taken, 3)
+    (ip = at, held = bits.shl(bits.or(raw.word(at), 1), bits.and(taken, 7)))
 }
 // Weights packed by FSE, with two states that take turns.
 packed := (bytes: &List(u8), from: int, to: int) -> Option(List(int)) {

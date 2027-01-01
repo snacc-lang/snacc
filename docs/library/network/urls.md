@@ -21,6 +21,7 @@ link := (page: &str, to: &str) -> Result(str, urls.Error) {
 | `user()`, `path()`, `query()`, `fragment()` | the part as written, with its escapes. All but the path are an `Option(str)` |
 | `segments()` | `List(str)`, the parts between the slashes, unescaped |
 | `pairs()` | `List((str, str))`, the query as a form writes it, unescaped |
+| `param(name)` | `Option(str)`, the first value of this name among the pairs |
 | `str()` | the URL as it was written |
 
 - `scheme()` and `host()` are in lower case, and the host has no escapes or brackets. `port()` is only there when written.
@@ -51,6 +52,7 @@ test "the parts of a URL" {
     one.host() == Some("example.org") and one.port() == Some(8443)
     one.path() == "/a%20b/c" and one.segments() == ["a b", "c"]
     one.query() == Some("q=x+y") and one.pairs() == [("q", "x y")]
+    one.param("q") == Some("x y") and one.param("p") == None
     one.fragment() == Some("top")
     one.without_user().str() == "https://example.org:8443/a%20b/c?q=x+y#top"
 }

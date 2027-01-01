@@ -48,6 +48,7 @@ Brotli is not offered, since std has none.
 
 `http.events(source)` answers with server-sent events for as long as `source.next()`, an `http.EventSource`, returns an `http.Event(data, name = "", id = "", retry = None)`.
 
+- `next` takes `&self`, and the source holds no reference. What changes from one call to the next is in a [`tasks.Shared`](../concurrency/tasks.md#tasksshared), and what it shares with the rest of the program in an `Rc`.
 - `next` can wait for an event. An empty event is a comment, which keeps the connection busy.
 - **The answer takes one of the server's connections while it lasts.** A server has at most `count - 1` of them at once, so one place is left to hear a shutdown, and says 503 to the next.
 - It holds no borrow, since it outlives the handler.

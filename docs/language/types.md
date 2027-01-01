@@ -43,6 +43,8 @@ none := Blank
 
 A pattern knows the type it is matched against, so it needs only the variant's name, whatever file the type is from and whatever other types share the name: `value is { Null => .., String(s) => .. }` for a `json.Value`.
 
+A value that stands where it is takes at most 16 MiB, and an `Array` at most 1 MiB. What is larger goes into a `List`.
+
 ## Leaving the type out
 Where a type is expected you don't have to repeat it. That is after `name: Type =`, in an argument, a field, an item, and in what a function returns.
 

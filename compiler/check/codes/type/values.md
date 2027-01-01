@@ -109,6 +109,21 @@ A tuple is taken apart that is none.
 f := (n: int) -> int { (a, b) := n, a + b }
 ```
 
+## `type.value.size`
+A record or a tuple is too large for the stack.
+
+```
+a := (1, 1, 1, 1, 1, 1, 1, 1)
+b := (a, a, a, a, a, a, a, a)
+c := (b, b, b, b, b, b, b, b)
+d := (c, c, c, c, c, c, c, c)
+e := (d, d, d, d, d, d, d, d)
+f := (e, e, e, e, e, e, e, e)
+g := (f, f, f, f, f, f, f, f)
+h := (g, g, g, g, g, g, g, g)
+main := (sys: System) { sys.stdout.print("{h}") }
+```
+
 ## `type.value.none`
 Every value of this type would need another one first, so there is none.
 

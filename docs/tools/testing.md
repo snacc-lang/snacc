@@ -31,7 +31,7 @@ A test also fails when it panics or ends the process itself. [What a failed test
 
 | Option | Does |
 |---|---|
-| `--only size` | runs tests whose name contains that |
+| `--only size` | runs tests whose name contains that; with `--exact`, the one with that name |
 | `--skip size` | leaves those out. It can stand several times, also beside `--only` |
 | `--shard 1/4` | runs the first of four parts of the tests, for machines that divide a run |
 | `--accept` | writes the [expected texts](#expected-texts-in-files) |

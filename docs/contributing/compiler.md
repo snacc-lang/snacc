@@ -26,7 +26,7 @@ A refusal is a value: a code, a place, and a tree of causes, each with a place o
 ## The middle form
 A function is a list of blocks. A block takes values, works out new ones, and ends in one jump. Each value is given once and never changes, which is what other compilers call SSA. Operations say what they mean, such as "add, and panic on overflow" or "an item of a list". None names a register.
 
-The passes take a form and leave a form. They remove work that was done already, checks that cannot fail, and work in a loop that is the same each round. Some loops become vectorized. `snacc build --verify` checks the form behind them, and when it is wrong, says which pass broke it. The suite builds every program that way.
+The passes take a form and leave a form. They remove work that was done already, checks that cannot fail, and work in a loop that is the same each round. Some loops become vectorized, and the same arithmetic on two neighbouring words becomes work on two lanes. `snacc build --verify` checks the form behind them, and when it is wrong, says which pass broke it. The suite builds every program that way.
 
 The same form is what runs behind an `@`. `compiler/interpreter/interpreter.sn` interprets it while compiling, so there is no second meaning of the language that could differ. Long calculations run as machine code in a process that may do nothing but compute.
 

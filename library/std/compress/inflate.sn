@@ -1,10 +1,13 @@
 pub(std)
 
+use std.compress
 use std.compress.copies
 use std.compress.huffman
 use std.compress.reader
 use std.compress.spans
 use std.lists
+use std.numbers
+use std.random
 
 // Inflate, RFC 1951.
 
@@ -40,10 +43,8 @@ pub Inflater := (
             if self.from.wrong is Some(_) { return }
             kind is {
                 0 => self.stored!()
-                1 => { _ = self.items!(&fixed.symbols, &fixed.distances) }
-                2 => if self.tables!() is Some((symbols, distances)) {
-                    _ = self.items!(&symbols, &distances)
-                }
+                1 => { _ = self.items!(&fixed) }
+                2 => if self.tables!() is Some(codes) { _ = self.items!(&codes) }
                 _ => self.wrong!(reader.Broken)
             }
         }
@@ -69,7 +70,7 @@ pub Inflater := (
         self.out.extend_slice!(self.from.bytes, self.from.at, self.from.at + size)
         self.from.at += size
     }
-    pub(std.compress) tables! := (&mut self) -> Option((huffman.Table, huffman.Table)) {
+    pub(std.compress) tables! := (&mut self) -> Option(Codes) {
         symbols := self.from.take!(5) + 257
         symbols > spans.symbols => self.broken!()
         distances := self.from.take!(5) + 1
@@ -98,16 +99,16 @@ pub Inflater := (
         Some(second) := huffman.Table.of(&all.slice(symbols, all.len())) else => {
             return self.broken!()
         }
-        Some((first, second))
+        // Few bytes are read faster one by one than the tables for more are made.
+        Some(Codes.of(first, second, self.from.bytes.len() - self.from.at >= worth))
     }
     broken!(T) := (&mut self) -> Option(T) { self.wrong!(reader.Broken), None }
     // The symbols of a block: False when it stopped before the end, to go on later.
-    pub(std.compress) items! := (
-        &mut self
-        symbols: &huffman.Table
-        distances: &huffman.Table
-    ) -> bool {
+    pub(std.compress) items! := (&mut self, codes: &Codes) -> bool {
+        (symbols, distances) := (&codes.symbols, &codes.distances)
         while {
+            // Almost all of a block; what is left, and what is rare or wrong, goes one by one.
+            if codes.literal.len() > 0 { self.quickly!(codes) }
             if self.out.len() >= self.pause { return False }
             self.from.fill!()
             // Fewer than the longest literal or match takes: the input ends here.
@@ -139,6 +140,85 @@ pub Inflater := (
             self.repeat!(back, count)
         }
     }
+    // The literals and matches for which the input, the room and a table of ten bits are
+    // enough, with what is held kept in registers.
+    quickly! := (&mut self, codes: &Codes) {
+        (literal, far) := (&codes.literal, &codes.far)
+        bytes := self.from.bytes
+        // A refill reads 8 bytes, and after it a literal or a match is whole.
+        last := bytes.len() - 8
+        mut len := self.out.len()
+        // No match ends beyond `most`.
+        stop := numbers.min(self.pause, self.most - 257)
+        if self.from.at > last or len >= stop { return }
+        if literal.len() != size or far.len() != size { return }
+        room := numbers.min(64 * 1024, 1024 + 8 * (bytes.len() - self.from.at))
+        self.out.reserve!(room)
+        end := numbers.min(stop, len + room - 272)
+        base := raw.word(raw.address(bytes))
+        to := raw.word(raw.address(&self.out))
+        near := raw.word(raw.address(literal))
+        away := raw.word(raw.address(far))
+        mut at := self.from.at
+        mut held := self.from.held
+        mut count := self.from.count
+        while len < end and at <= last {
+            held = bits.or(held, bits.shl(raw.word(base +% at), bits.and(count, 63)))
+            at +%= bits.shr(63 -% count, 3)
+            count = bits.or(count, 56)
+            mut one := look(near, held)
+            // Up to three literals out of one refill.
+            if bits.and(one, plain) != 0 {
+                raw.write(to +% len, u8.truncate(bits.shr(one, 16)))
+                len +%= 1
+                held = bits.shr(held, bits.and(one, 63))
+                count -%= bits.and(one, 63)
+                one = look(near, held)
+                if bits.and(one, plain) == 0 { continue }
+                raw.write(to +% len, u8.truncate(bits.shr(one, 16)))
+                len +%= 1
+                held = bits.shr(held, bits.and(one, 63))
+                count -%= bits.and(one, 63)
+                one = look(near, held)
+                if bits.and(one, plain) == 0 { continue }
+                raw.write(to +% len, u8.truncate(bits.shr(one, 16)))
+                len +%= 1
+                held = bits.shr(held, bits.and(one, 63))
+                count -%= bits.and(one, 63)
+                continue
+            }
+            if bits.and(one, rare) != 0 {
+                // A code of more than ten bits, or the end of the block.
+                one = entry(codes.symbols.find(held), &spans.lengths, spans.stop +% 1, True)
+                if bits.and(one, plain) != 0 {
+                    raw.write(to +% len, u8.truncate(bits.shr(one, 16)))
+                    len +%= 1
+                    held = bits.shr(held, bits.and(one, 63))
+                    count -%= bits.and(one, 63)
+                    continue
+                }
+                if bits.and(one, rare) != 0 { break }
+            }
+            used := bits.and(one, 63)
+            after := bits.shr(held, used)
+            mut other := look(away, after)
+            if bits.and(other, rare) != 0 {
+                other = entry(codes.distances.find(after), &spans.distances, 0, False)
+                if bits.and(other, rare) != 0 { break }
+            }
+            length := value(one, held)
+            back := value(other, after)
+            if back > len { break }
+            held = bits.shr(after, bits.and(other, 63))
+            count -%= used +% bits.and(other, 63)
+            copies.repeat(to +% len, back, length)
+            len +%= length
+        }
+        self.from.at = at
+        self.from.held = held
+        self.from.count = count
+        raw.put(raw.address(&self.out) + 8, len)
+    }
     // Whether all bits of the next literal or match are here; also true of what is no code.
     is_whole := (&self, symbols: &huffman.Table, distances: &huffman.Table) -> bool {
         held := self.from.held
@@ -158,14 +238,117 @@ pub Inflater := (
     // Goes on with what stands `back` bytes before the end.
     repeat! := (&mut self, back: int, count: int) {
         len := self.out.len()
-        self.out.reserve!(count + 7)
+        self.out.reserve!(count + 16)
         copies.repeat(raw.word(raw.address(&self.out)) + len, back, count)
         raw.put(raw.address(&self.out) + 8, len + count)
     }
 }
+// An entry of a quick table, by the next ten bits: in the lowest 8 how many bits the code and what
+// follows it take, in the next 4 those of the code alone, then what kind it is, and from bit 16 on
+// the literal, or the first value of a length or a distance.
+size := 1024
+plain := 0x1000
+rare := 0x2000
+
+// The entries of a code, whose symbols from `from` on stand for `values`. What is below, where
+// there are literals, is one.
+entries := (
+    table: &huffman.Table
+    values: &List(spans.Span)
+    from: int
+    literals: bool
+) -> List(int) {
+    mut out: List(int) = []
+    out.reserve!(size)
+    for found in &table.quick {
+        // A code that is too long for the table has 0 there.
+        held := { found == 0 => -1, int(found) }
+        out.push!(entry(held, values, from, literals))
+    }
+    out
+}
+// The entry of what `huffman.Table.find` gives: symbol * 16 + length, or -1 for none.
+entry := (found: int, values: &List(spans.Span), from: int, literals: bool) -> int {
+    found < 0 => rare
+    length := found % 16
+    symbol := found / 16
+    {
+        literals and symbol < spans.stop => plain + symbol * 0x10000 + length * 0x101
+        symbol >= from and symbol - from < values.len() => {
+            span := &values[symbol - from]
+            span.first * 0x10000 + length * 0x101 + span.extra
+        }
+        rare
+    }
+}
+@Inline(Always)
+look := (table: int, held: int) -> int {
+    raw.word(table + bits.and(held, size - 1) * 8)
+}
+// The first value of an entry and what follows its code.
+@Inline(Always)
+value := (entry: int, held: int) -> int {
+    used := bits.and(entry, 63)
+    code := bits.and(bits.shr(entry, 8), 15)
+    bits.shr(entry, 16) + bits.shr(bits.and(held, bits.shl(1, used) - 1), code)
+}
+// The codes of a block, and their tables for the quick way, which are empty where it is not taken.
+pub(std.compress) Codes := (
+    symbols: huffman.Table
+    distances: huffman.Table
+    literal: List(int)
+    far: List(int)
+) {
+    of := (symbols: huffman.Table, distances: huffman.Table, quick: bool) -> Codes {
+        mut literal: List(int) = []
+        mut far: List(int) = []
+        if quick {
+            literal = entries(&symbols, &spans.lengths, spans.stop + 1, True)
+            far = entries(&distances, &spans.distances, 0, False)
+        }
+        Codes(symbols, distances, literal, far)
+    }
+}
+// From so many bytes of input on the tables of the quick way pay.
+worth := 1024
 pub(std.compress) fixed := {
     (huffman.Table.of(&spans.fixed), huffman.Table.of(&spans.five)) is {
-        (Some(symbols), Some(distances)) => (symbols = symbols, distances = distances)
+        (Some(symbols), Some(distances)) => Codes.of(symbols, distances, True)
         _ => panic("the fixed codes are codes")
+    }
+}
+
+// Byte `i` of 16 is twice as frequent as the next, so the rarest have codes of over ten bits, and
+// what comes again is far away as often as near.
+skewed := (len: int) -> List(u8) {
+    mut dice := random.Rng.new(7)
+    mut out: List(u8) = []
+    while out.len() < len {
+        if out.len() > 100 and dice.below!(9) == 0 {
+            from := out.len() - 1 - dice.below!(numbers.min(out.len() - 1, 30_000))
+            for i in from..from + 3 + dice.below!(60) { out.push!(out[i]) }
+        }
+        out.push!(u8(numbers.leading_zeros(1 + dice.below!(65_535)) - 48))
+    }
+    out
+}
+test "long codes, and the limit to the byte" {
+    for len in [5000, 40_000] {
+        // It ends in the longest match there is.
+        mut text := skewed(len)
+        end := skewed(258)
+        text.extend!(&end)
+        text.extend!(&end)
+        mut packed := compress.pack(&text, compress.Deflate)
+        compress.unpack(&packed, compress.Deflate, most = text.len()) == Ok(text.copy())
+        // With bytes behind the end the quick way goes on to the last match.
+        packed.extend!(&List.repeat(0, 16))
+        // Wherever the limit falls in the last matches, nothing passes it.
+        for cut in 1..300 {
+            mut into := Inflater(reader.Reader(&packed, 0), text.len() - cut)
+            into.all!()
+            into.out.len() <= text.len() - cut
+            into.from.wrong == Some(reader.Large)
+        }
     }
 }

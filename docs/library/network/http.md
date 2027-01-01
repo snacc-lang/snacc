@@ -156,4 +156,4 @@ An `http.Error` says what it is with `str()`. An `http.Fault` has the `status()`
 
 ## Example
 
-Tested programs for the client, the server and headers are in [examples/http.md](examples/http.md).
+Tested programs for the client, the server and headers are in [examples/http.md](examples/http.md). How to name the type of a client, and to serve beside other work, is in the [guide](../../guide/network.md).

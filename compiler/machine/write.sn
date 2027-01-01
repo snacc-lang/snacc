@@ -96,6 +96,7 @@ pub function := (
         panic("the start of a program has no frame")
     }
     all_ways := flow.Places.new(&built)
+    rare := rare(&built, (call) { is_cold(code, code.calls[call].label) })
     mut w := operands.Work(
         built
         l
@@ -110,7 +111,7 @@ pub function := (
         all_ways
         operands.Touched(code.verify)
     )
-    blocks(&mut w, bare, bare and not f.first, not bare and not discreet)
+    blocks(&mut w, &rare, bare, bare and not f.first, not bare and not discreet)
     operands.Work(_, _, _, _, done, _, _, _, _, _, _, _, _, _, early) := w
     // What is written in front of the frame has registers of its own, which a caller loses too.
     ruined = bits.or(ruined, bits.and(early, code.machine.ruined))
@@ -133,7 +134,37 @@ is_bare := (f: &form.Form, given: &allocate.Homes) -> bool {
     True
 }
 
-order := (w: &operands.Work) -> List(int) {
+// The blocks that seldom run: those to which only a branch leads, and that call what is
+// `@Inline(Cold)` or end the program.
+rare := (f: &form.Form, is_cold: (int) -> bool) -> List(bool) {
+    mut out := List.repeat(False, f.blocks.len())
+    for b in &f.order {
+        block := &f.blocks[b]
+        if block.ways.len() != 1 or f.ops[f.blocks[block.ways[0]].to].what != form.Branch {
+            continue
+        }
+        out[b] = f.ops[block.to].what == form.Dead
+        for v in block.from..block.to {
+            op := &f.ops[v]
+            if op.what == form.Call and is_cold(op.n) { out[b] = True }
+        }
+    }
+    out
+}
+is_cold := (code: &machine.Code, label: int) -> bool {
+    number := code.numbers.get(label).or(-1)
+    number >= 0 and code.functions[number].keeps
+}
+
+// Those that seldom run are written behind all others, so what runs does not jump over them.
+order := (w: &operands.Work, rare: &List(bool)) -> List(int) {
+    all := rounds(w)
+    mut out := all.filter((b) { not rare[b] })
+    for b in &all { if rare[b] { out.push!(b) } }
+    out
+}
+// A loop asks at its end, and not at its head, whether there is another round.
+rounds := (w: &operands.Work) -> List(int) {
     w.f.loops.len() == 0 => w.f.order.copy()
     mut behind := Behind(List.repeat(-1, w.f.blocks.len()), List.repeat(-1, w.f.blocks.len()), [])
     mut moved := List.repeat(False, w.f.blocks.len())
@@ -190,17 +221,18 @@ calls_in := (w: &operands.Work, l: &form.Loop) -> bool {
     for v in l.from..l.to { if w.f.ops[v].what is form.Call | form.CallValue { return True } }
     False
 }
-// The block behind the last one of the loop that begins with the block at `i`, or -1.
-behind_loop := (w: &operands.Work, all: &List(int), i: int) -> int {
+// The block behind the last one of the loop that begins with the block at `i`, or -1. What seldom
+// runs does not count.
+behind_loop := (w: &operands.Work, all: &List(int), rare: &List(bool), i: int) -> int {
     l := w.f.blocks[all[i]].loop
     mut last := i
-    for k in i + 1..all.len() { if w.f.blocks[all[k]].loop == l { last = k } }
+    for k in i + 1..all.len() { if w.f.blocks[all[k]].loop == l and not rare[all[k]] { last = k } }
     { last + 1 < all.len() => all[last + 1], -1 }
 }
 // With `late` the stubs make the frame, and with `quick` what needs none leaves before it.
-blocks := (w: &mut operands.Work, bare: bool, late: bool, quick: bool) {
+blocks := (w: &mut operands.Work, rare: &List(bool), bare: bool, late: bool, quick: bool) {
     for _ in 0..w.f.blocks.len() { _ = w.body.spot!() }
-    mut all := order(w)
+    mut all := order(w, rare)
     if not bare {
         mut done := List.repeat(False, w.f.blocks.len())
         edge := { quick => shortcuts.ways(w, &mut done), None }
@@ -228,7 +260,7 @@ blocks := (w: &mut operands.Work, bare: bool, late: bool, quick: bool) {
         if tops[b] {
             // One that calls is only kept from crossing, since it has other things to wait for.
             to := { calls_in(w, &w.f.loops[w.f.blocks[b].loop]) => 1, w.machine.block }
-            w.body.align!(to, behind_loop(w, &all, i))
+            w.body.align!(to, behind_loop(w, &all, rare, i))
         }
         w.body.here!(b)
         if b == w.f.order[0] { given(w) }
@@ -374,4 +406,36 @@ branch := (w: &mut operands.Work, from: int, op: &form.Op, next: int) -> bool {
     w.body.here!(skip)
     w.touched.begin!()
     go(w, from, op.c, next)
+}
+
+// Whether the block 1 seldom runs, which calls 7 or ends with `last`. Either the block 0 asks
+// whether to go there, or it always does.
+seldom := (asks: bool, last: form.What, cold: int) -> bool {
+    op := (what: form.What, a: int, b: int, c: int, n: int) -> form.Op { form.Op(what, a, b, c, n) }
+    ops := [
+        op(form.Start, 0, 0, 0, 0)
+        op(form.Given, 0, 0, 0, 0)
+        { asks => op(form.Branch, 1, 1, 2, 0), op(form.Jump, 0, 0, 0, 1) }
+        op(form.Start, 0, 0, 0, 1)
+        op(form.Call, 0, 0, 0, 7)
+        op(last, 0, 0, 0, 2)
+        op(form.Start, 0, 0, 0, 2)
+        op(form.Leave, 0, 0, 0, 0)
+    ]
+    blocks := [
+        form.Block(0, 2, [], [], -1)
+        form.Block(3, 5, [0], [], -1)
+        form.Block(6, 7, { asks => [0, 1], [1] }, [], -1)
+    ]
+    f := form.Form(ops, [], blocks, [0, 1, 2], [], [], 0, 1, [])
+    all := rare(&f, (call) { call == cold })
+    not all[0] and not all[2] and all[1]
+}
+test "a block that calls what rarely runs, or that ends in a panic, seldom runs" {
+    seldom(True, form.Jump, cold = 7)
+    seldom(True, form.Dead, cold = 0)
+}
+test "but not with another call, or when nothing asks whether to go there" {
+    not seldom(True, form.Jump, cold = 0)
+    not seldom(False, form.Jump, cold = 7)
 }

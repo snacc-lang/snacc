@@ -5,7 +5,7 @@
 | Feature | What it does |
 |---|---|
 | errors | one per function, with the suggested fix as a quick fix. The code opens [what it means](https://snacc.bar/manual/errors/) |
-| completion | what can go where you type, also from modules you do not use yet, adding the `use`; the fields a call still takes, and the words that begin a line |
+| completion | what can go where you type, also from modules you do not use yet, and behind `maps.` too, adding the `use`; the fields a call still takes, and the words that begin a line |
 | signature help, hover | what a call takes and which argument is next; the definition and its comment |
 | go to | definition, type, types that fit an interface, references, call hierarchy |
 | rename | everywhere at once, checked first. Renaming a module renames its file |

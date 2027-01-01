@@ -12,19 +12,21 @@ The first version. It is an alpha: a program that works today may need changes f
 - Only `main` gets the outside world, and passes parts of it on: [system](https://github.com/snacc-lang/snacc/blob/main/docs/language/system.md).
 - Definitions are private to their file. `pub` shows them, and `pub(parser)` shows them to one module: [modules](https://github.com/snacc-lang/snacc/blob/main/docs/language/modules.md).
 - `Simd(T, n)` for many numbers at once, and functions that are compiled for each level of the CPU: [lanes](https://github.com/snacc-lang/snacc/blob/main/docs/language/lanes.md).
+- The compiler works on neighbouring fields and items as two lanes where both get the same arithmetic, with the same result to the bit.
 
 ### Commands
 - One executable with the compiler, the library and all tools. It compiles itself from its own sources.
 - `run`, `build`, `test`, `check`, `format`, `repl`, `eval`, `explain` and `doc`, and `--watch` for some of them, which checks only what changed: [commands](https://github.com/snacc-lang/snacc/blob/main/docs/tools/commands.md). At a terminal a build names the stage that works, and shells complete the names of tests and functions.
 - `package` creates and checks packages, and adds and updates those of others by address, version and hash. A release is a tag, and what breaks is never taken by itself: [packages](https://github.com/snacc-lang/snacc/blob/main/docs/tools/packages.md).
-- A refusal of what other languages write, or of a name spelled almost right, says what to write instead, also for whole lines such as `let x = 1`, `x => x * 2`, `User { name: "a" }` or a template string. A command line that lacks something is shown its usage, or the commands to choose from.
+- A refusal of what other languages write, or of a name spelled almost right, says what to write instead, also for whole lines such as `let x = 1`, `x => x * 2`, `User { name: "a" }` or a template string, and for habits such as `loop`, `Some(n) if ..` or `?` onto another error. A command line that lacks something is shown its usage, or the commands to choose from.
 - `check` finds more than errors, in seven layers with a level each, takes checks of your own, and writes most fixes with `--fix`: [checks](https://github.com/snacc-lang/snacc/blob/main/docs/tools/checks.md).
 - `test` has coverage, filters, shards, repeats, expected texts in files that `--accept` writes, tests for some systems, and reports as JSON and JUnit. A failure says where two large values differ, and which round of a loop it is: [testing](https://github.com/snacc-lang/snacc/blob/main/docs/tools/testing.md).
 - `test --fuzz TIME` searches for values that a `testing.counterexample` does not hold for, guided by which code they reach: [fuzzing](https://github.com/snacc-lang/snacc/blob/main/docs/tools/fuzzing.md).
 - A generic function whose machine code is the same for two types stands once in the program.
+- No memory is taken for a number inside a string, a slice that is only compared, a list written at a `for`, or a `replace` that finds nothing.
 - `profile` shows time, memory and size, with flame graphs and a timeline. `bench` compares with the last run: [bench](https://github.com/snacc-lang/snacc/blob/main/docs/tools/bench.md).
 - `build --debug` for `gdb`, `lldb` and `perf`, which find the sources from any directory: [debugging](https://github.com/snacc-lang/snacc/blob/main/docs/tools/debugging.md). `--guard` finds memory that `raw` or C uses wrongly: [raw](https://github.com/snacc-lang/snacc/blob/main/docs/language/raw.md#--guard).
-- `lsp` gives editors errors, completion (also of fields in a call and of keywords), renames, hovers and fixes, and keeps colors and outline while you type. After a change it checks only the bodies that changed, except on Windows: [editors](https://github.com/snacc-lang/snacc/blob/main/docs/tools/editors.md).
+- `lsp` gives editors errors, completion (also of fields in a call, of keywords and of modules that are not used yet, as in `maps.`), renames, hovers and fixes, and keeps colors and outline while you type. After a change it checks only the bodies that changed, except on Windows: [editors](https://github.com/snacc-lang/snacc/blob/main/docs/tools/editors.md).
 - `util bindings` writes the declarations of a C header: [bindings](https://github.com/snacc-lang/snacc/blob/main/docs/tools/bindings.md).
 - `doc --html` makes a website of a package or the library, with a search. `doc --all --json` lists every name with its kind, file and line, to make your own.
 - `==` works with the list or array of references on either side.
