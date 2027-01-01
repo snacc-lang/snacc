@@ -18,16 +18,24 @@ use std.time
 // Many sockets that tasks wait for. Whoever adds one goes on at once, on any thread.
 
 // The sockets, and a bell for those who wait.
-pub Watch := priv (of: pollers.Poller) {
+// Copies of it are the same.
+pub Watch := priv (of: Rc(pollers.Poller)) {
     // Waits for nothing yet.
-    pub new := () -> Result(Watch, io.Kind) { Ok(Watch(pollers.Poller.new()?)) }
-    // `wait` gives `key`, a number above 0, once, as soon as this one can be read or has ended. One
-    // that is closed before that may be given or not, so no key should come again.
-    pub add := (&self, file: &os.Handle, key: int) -> Result((), io.Kind) {
-        self.of.watch(file, key)
+    pub new := () -> Result(Watch, io.Kind) { Ok(Watch(Rc(pollers.Poller.new()?))) }
+    // `wait` gives `key`, a number above 0, once, as soon as this one can be read or has ended, or
+    // with `writes` also once there is room to write. The last call for a file counts, and it can
+    // be made while others wait. A key may come once more, and one that is closed before that may
+    // be given or not, so no key should be given to another one.
+    pub add := (
+        &self
+        file: &os.Handle
+        key: int
+        writes: bool = False
+    ) -> Result((), io.Kind) {
+        self.of.value().watch(file, key, writes)
     }
     // Wakes one task that waits, or the next one that does.
-    pub ring := (&self) { self.of.ring() }
+    pub ring := (&self) { self.of.value().ring() }
     // The key of one that is ready. None: the moment has come, somebody rang, or it was for
     // nothing. Any number of tasks can wait. A stop of their group does not end it.
     pub wait := (&self, until: &Option(int)) -> Result(Option(int), io.Kind) {
@@ -35,7 +43,7 @@ pub Watch := priv (of: pollers.Poller) {
         while {
             left := until is { Some(it) => numbers.max(it - os.clock(True), 0), None => int.max() }
             part := long.part(left)
-            got := self.of.take(part)
+            got := self.of.value().take(part)
             if got != Ok(None) or part == left {
                 long.end()
                 return Ok({ got? is { Some(0) => None, key => key } })
@@ -48,8 +56,12 @@ pub Watch := priv (of: pollers.Poller) {
         mut out: List(int) = []
         late := waits.after(time.minute)
         while {
-            Some(one) := self.wait(&Some({ out.len() < count => late, 0 }))? else => break
-            out.push!(one)
+            is_short := out.len() < count
+            self.wait(&Some({ is_short => late, 0 }))? is {
+                Some(one) => out.push!(one)
+                // Windows also says when it forgot what it was asked before.
+                None => if not is_short or os.clock(True) >= late { break }
+            }
         }
         Ok(out.sorted())
     }
@@ -93,6 +105,34 @@ test "each of many sockets is given once when something came, and again when it 
     for i in 0..ends.len() { if i != 3 and i != 97 { rest.push!(i + 1) } }
     for (far, _) in &ends { blocking.send(far, &[1])? }
     all.come(rest.len())? == rest
+}
+test "one is given once there is room to write, also when it was watched for reading before" {
+    all := Watch.new()?
+    ends := pairs(1)?
+    (far, near) := &ends[0]
+    near.set_nonblocking(True)?
+    all.add(near, 1)?
+    all.come(0)? == []
+    all.add(near, 1, writes = True)?
+    all.come(1)? == [1]
+    // Until the system takes no more.
+    full := List.repeat(u8(1), 1_048_576)
+    while blocking.send_now(near, &full)? > 0 { }
+    for _ in 0..100 { all.add(near, 1, writes = True)? }
+    all.come(0)? == []
+    mut left := 67_108_864
+    while left > 0
+            and blocking.receive_within(far, 1_048_576, 100 * time.millisecond)? is Some(got) {
+        left -= got.len()
+    }
+    all.come(1)?[0] == 1
+    // Something to read is heard of too.
+    while blocking.send_now(near, &full)? > 0 { }
+    all.add(near, 1, writes = True)?
+    _ = all.come(0)?
+    all.add(near, 1, writes = True)?
+    blocking.send(far, &[1])?
+    all.come(1)?[0] == 1
 }
 test "the end of the other side is given too" {
     all := Watch.new()?

@@ -2,6 +2,7 @@ pub(std.crypto)
 
 use std.crypto.secrets
 use std.crypto.tls.alert
+use std.crypto.tls.drips
 use std.crypto.tls.messages
 use std.crypto.tls.records
 use std.crypto.tls.suites
@@ -46,7 +47,8 @@ pub Error :=
 // Whether more can come: not behind the alert that ends it, and not behind a failure.
 Input := Open | Ended | Failed(io.Kind)
 Reading := (records: records.Incoming, held: List(u8), at: int, input: Input)
-Writing := (records: records.Outgoing, closed: bool)
+// `rest` was sealed and did not go yet, and has to before anything else.
+Writing := (records: records.Outgoing, closed: bool, rest: List(u8) = [])
 // What the reader leaves to be said. asked: the other side wants us to take a new key. refused: why
 // it ends. writers: how many write or wait for it, and will see both.
 Owed := (asked: bool, refused: Option(alert.Alert), writers: int)
@@ -87,19 +89,30 @@ pub Stream(S: Transport) := priv (
     }
     // Sends all of them.
     pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
-        self.write_by(bytes, (below, all) { below.write(all) })
+        done := self.speak((all) {
+            self.send(all, bytes, 0, (below, some) {
+                below.write(some)?
+                Ok(some.len())
+            })
+        })
+        done is Err(kind) => Err(io.Error(self.known.name.copy(), kind))
+        Ok(())
     }
-    // The same with `by` in place of a write to the stream below, such as one that does not wait.
-    // After an error of that nothing more goes out, since half a record may have.
-    pub(std) write_by := (
+    // Those from a place on, as far as `by` takes them, which writes to the stream below without a
+    // wait and says how much. Gives how many are on their way. Some of them may be held here, as
+    // `is_behind` says, and go with the next write, which can be one of nothing.
+    pub(std) write_now := (
         &self
         bytes: &List(u8)
-        by: (&S, &List(u8)) -> Result((), io.Error)
-    ) -> Result((), io.Error) {
-        self.speak((all) { self.send(all, bytes, by) }).map_err(
+        from: int
+        by: (&S, &List(u8)) -> Result(int, io.Error)
+    ) -> Result(int, io.Error) {
+        self.speak((all) { self.send(all, bytes, from, by) }).map_err(
             (kind) { io.Error(self.known.name.copy(), kind) }
         )
     }
+    // Whether something was written that the stream below did not take yet.
+    pub(std) is_behind := (&self) -> bool { self.writing.change((all) { all.rest.len() > 0 }) }
     // Says that nothing more comes. The other side needs it to know that nothing was cut.
     pub shutdown := (&self) -> Result((), io.Error) {
         self.speak((all) { self.finish(all, alert.CloseNotify) }).map_err(
@@ -230,7 +243,7 @@ pub Stream(S: Transport) := priv (
             _ => io.Closed
         }
     }
-    speak := (&self, by: (&mut Writing) -> Result((), io.Kind)) -> Result((), io.Kind) {
+    speak(R) := (&self, by: (&mut Writing) -> Result(R, io.Kind)) -> Result(R, io.Kind) {
         self.owed.change((it) { it.writers += 1 })
         out := self.writing.change((all) { self.is_refused(all) => Err(io.Closed), by(all) })
         // Refused while `by` was at it.
@@ -259,46 +272,64 @@ pub Stream(S: Transport) := priv (
         &self
         all: &mut Writing
         bytes: &List(u8)
-        by: (&S, &List(u8)) -> Result((), io.Error)
-    ) -> Result((), io.Kind) {
+        from: int
+        by: (&S, &List(u8)) -> Result(int, io.Error)
+    ) -> Result(int, io.Kind) {
         all.closed => Err(io.Closed)
+        all.rest.len() > 0 and not self.pass(all, [], by)? => Ok(0)
         mut out: List(u8) = []
         if self.owed.change((it) { replace(&mut it.asked, False) }) {
             all.records.renew!(&mut out, False)
         }
-        mut at := 0
+        mut at := from
         while at < bytes.len() {
             if self.is_refused(all) { return Err(io.Closed) }
             end := numbers.min(at + batch, bytes.len())
             all.records.write!(&mut out, records.data, &bytes.slice(at, end))
-            self.pass(all, &out, by)?
-            out = []
+            is_through := self.pass(all, replace(&mut out, []), by)?
             at = end
+            if not is_through { return Ok(at - from) }
         }
         // The new key was announced, though there was nothing to say with it.
-        out.len() > 0 => self.pass(all, &out, by)
-        Ok(())
+        if out.len() > 0 { _ = self.pass(all, out, by)? }
+        Ok(at - from)
     }
     finish := (&self, all: &mut Writing, why: alert.Alert) -> Result((), io.Kind) {
         all.closed => Ok(())
         mut out: List(u8) = []
         all.records.write!(&mut out, records.alerts, &said(&why))
-        done := self.pass(all, &out, (below, some) { below.write(some) })
+        done := self.pass(all, out, (below, some) {
+            below.write(some)?
+            Ok(some.len())
+        })
         all.closed = True
-        done
+        done is Err(kind) => Err(kind)
+        Ok(())
     }
-    // Half a record is worse than none: nothing can follow it.
+    // Whether all of it went, behind what was left. Half a record is worse than none: after an
+    // error nothing can follow it.
     pass := (
         &self
         all: &mut Writing
-        bytes: &List(u8)
-        by: (&S, &List(u8)) -> Result((), io.Error)
-    ) -> Result((), io.Kind) {
-        by(&self.below, bytes) is Err(error) => {
-            all.closed = True
-            Err(error.kind.copy())
+        bytes: List(u8)
+        by: (&S, &List(u8)) -> Result(int, io.Error)
+    ) -> Result(bool, io.Kind) {
+        whole := {
+            all.rest.len() == 0 => bytes
+            mut both := replace(&mut all.rest, [])
+            both.extend!(&bytes)
+            both
         }
-        Ok(())
+        by(&self.below, &whole) is {
+            Ok(count) => {
+                if count < whole.len() { all.rest = whole.slice(count, whole.len()) }
+                Ok(all.rest.len() == 0)
+            }
+            Err(error) => {
+                all.closed = True
+                Err(error.kind)
+            }
+        }
     }
 }
 // So many bytes go to the stream below at once.
@@ -367,39 +398,6 @@ pub over(S: Transport) := (
     )
 }
 
-// One byte for each read, a second later each time, and keeps what is written.
-pub(std.crypto.tls) Drip := (
-    says: List(u8)
-    at: monitor.Shared(int)
-    wrote: monitor.Shared(List(u8))
-) {
-    pub(std.crypto.tls) new := (says: List(u8)) -> Drip {
-        Drip(says, monitor.new(0), monitor.new([]))
-    }
-    read := (&self, _most: int) -> Result(List(u8), io.Error) {
-        at := self.at.change((it) { it += 1, it - 1 })
-        Ok([self.says[at % self.says.len()]])
-    }
-    write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
-        self.wrote.change((it) { it.extend!(bytes) })
-        Ok(())
-    }
-    set_timeout := (&self, _read: Option(int), _write: Option(int)) -> Result((), io.Error) {
-        Ok(())
-    }
-    timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { Ok((None, None)) }
-}
-// What is said, piece by piece.
-Pieces := (said: monitor.Shared(List(List(u8)))) {
-    read := (&self, _most: int) -> Result(List(u8), io.Error) {
-        self.said.change((all) { { all.len() == 0 => Ok([]), Ok(all.remove!(0)) } })
-    }
-    write := (&self, _bytes: &List(u8)) -> Result((), io.Error) { Ok(()) }
-    set_timeout := (&self, _read: Option(int), _write: Option(int)) -> Result((), io.Error) {
-        Ok(())
-    }
-    timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { Ok((None, None)) }
-}
 keyed := () -> (records.Incoming, records.Outgoing) {
     traffic := () -> suites.Traffic {
         suites.Traffic.of(suites.ChaCha20, secrets.Bytes(List.repeat(5, 32)))
@@ -410,12 +408,11 @@ keyed := () -> (records.Incoming, records.Outgoing) {
     from.traffic = Some(traffic())
     (into, from)
 }
+joined(S: Transport) := (below: S) -> Stream(S) {
+    over(below, keyed(), Known("example.org", [], None, 0, suites.V13, False, False, None))
+}
 test "a new key is announced by a write of nothing" {
-    stream := over(
-        Drip.new([0])
-        keyed()
-        Known("example.org", [], None, 0, suites.V13, False, False, None)
-    )
+    stream := joined(drips.Drip.new([0]))
     stream.write(&[]) is Ok(_)
     stream.below.wrote.get() == []
     stream.owed.change((it) { it.asked = True })
@@ -428,17 +425,32 @@ test "a new key is announced by a write of nothing" {
     into.renew!()?
     into.record!()? is Some((_, data)) and data == [7]
 }
+test "what there was no room for goes first with the next write, in the same order" {
+    stream := joined(drips.Drip.new([0]))
+    // Three bytes at a time, and then all.
+    few := (below: &drips.Drip, all: &List(u8)) -> Result(int, io.Error) {
+        below.write(&all.slice(0, numbers.min(3, all.len())))?
+        Ok(numbers.min(3, all.len()))
+    }
+    stream.write_now(&[1, 2, 3], 1, few) == Ok(2)
+    stream.is_behind()
+    stream.write_now(&[4], 0, few) == Ok(0)
+    stream.write_now(&[], 0, few) == Ok(0)
+    stream.write(&[4])?
+    not stream.is_behind()
+    (kept, _) := keyed()
+    mut into := kept
+    into.fill!(&stream.below.wrote.get())
+    into.record!()? is Some((_, data)) and data == [2, 3]
+    into.record!()? is Some((_, last)) and last == [4]
+}
 test "a record that came with another one is no silence" {
     (_, from) := keyed()
     mut outgoing := from
     mut both: List(u8) = []
     for text in ["a", "b"] { outgoing.write!(&mut both, records.data, &text.bytes()) }
     said := monitor.new([both.slice(0, both.len() - 1), both.slice(both.len() - 1, both.len())])
-    stream := over(
-        Pieces(said)
-        keyed()
-        Known("example.org", [], None, 0, suites.V13, False, False, None)
-    )
+    stream := joined(drips.Pieces(said))
     silent := () -> bool { stream.is_silent((_below) { True }) }
     silent()
     stream.read(9)? == "a".bytes()
@@ -446,22 +458,14 @@ test "a record that came with another one is no silence" {
     silent()
     stream.read(9)? == "b".bytes()
     whole := monitor.new([both])
-    other := over(
-        Pieces(whole)
-        keyed()
-        Known("example.org", [], None, 0, suites.V13, False, False, None)
-    )
+    other := joined(drips.Pieces(whole))
     other.read(9)? == "a".bytes()
     not other.is_silent((_below) { True })
     other.read(9)? == "b".bytes()
     other.is_silent((_below) { True })
 }
 test "nothing goes out after a refusal" {
-    stream := over(
-        Drip.new([9])
-        keyed()
-        Known("example.org", [], None, 0, suites.V13, False, False, None)
-    )
+    stream := joined(drips.Drip.new([9]))
     stream.read(1) is Err(error) and error.kind == io.Corrupt
     said := stream.below.wrote.get()
     said.len() > 0
@@ -474,11 +478,7 @@ test "the first read after an alert has its name" {
     (_, sealing) := keyed()
     mut from := sealing
     from.write!(&mut sent, records.alerts, &said(&alert.CertificateRequired))
-    stream := over(
-        Drip.new(sent)
-        keyed()
-        Known("example.org", [], None, 0, suites.V13, False, False, None)
-    )
+    stream := joined(drips.Drip.new(sent))
     mut why := io.Closed
     if stream.read(1) is Err(error) { why = error.kind.copy() }
     why == io.Alert("a certificate is required")

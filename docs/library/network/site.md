@@ -59,8 +59,8 @@ Brotli is not offered, since std has none.
 A topic is for events that many hear. The handler answers with `request.listen(&topic)`, and whoever has news calls `topic.send(&event)`, from any task. `topic.len()` says how many listen.
 
 - **Over HTTP/1.1 a listener holds no task and no worker**, like a silent connection: about 1 KB of the program's memory, 3 KB with TLS, and the system's socket. Over HTTP/2 and HTTP/3 it has the task of its request, with the limits of `http.events`.
-- `send` waits for nobody. A listener that does not take all of an event at once is let go, and so is one over HTTP/2 or HTTP/3 that is 64 events behind. A browser then connects again.
-- **Keep events small, below 64 KB.** Over HTTP/1.1 a listener gets an event only if the system has room for all of it at that moment: about 100 KB on a new connection. For more, send the address of what is new, and have the listener fetch it.
+- `send` waits for nobody. Who reads slowly gets the events later, however large they are, and all who wait for one share it. **A listener that is 64 events behind is let go**, and so is one over HTTP/1.1 that took nothing of them for `idle`. A browser then connects again.
+- `topic.close()` ends the answers, each behind what was sent before. Who asks to listen after that gets a 204, and a browser does not come again. A topic that is only dropped ends nobody's answer.
 - One that has heard nothing for `idle` gets a comment, which finds out who is gone. `served` hears of the answer when it begins, with a `size` of 0.
 - Of the `connections` one address has at most half for listeners and WebSockets together. The next gets a 503. [An example](examples/topic.md) is a server that says what is posted to it.
 

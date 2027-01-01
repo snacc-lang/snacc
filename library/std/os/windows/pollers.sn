@@ -15,7 +15,8 @@ use std.tasks.monitor
 
 // What the driver was asked for one socket. It writes to `room` until it has answered.
 Asked := (key: int, room: List(int))
-State := (asked: maps.Map(int, Asked), last: int)
+// `marks` has the last question for each key.
+State := (asked: maps.Map(int, Asked), marks: maps.Map(int, int), last: int)
 // `driver` is a handle that is no socket itself.
 pub Poller := priv (port: os.Handle, driver: os.Handle, state: monitor.Shared(State)) {
     // Waits for nothing yet.
@@ -26,7 +27,7 @@ pub Poller := priv (port: os.Handle, driver: os.Handle, state: monitor.Shared(St
         // It is the same port, which stays with its first owner.
         mut same := port_for(driver.number, port.number)?
         same.number = -1
-        Ok(Poller(port, driver, monitor.new(State(maps.Map.new(), 0))))
+        Ok(Poller(port, driver, monitor.new(State(maps.Map.new(), maps.Map.new(), 0))))
     }
     pub drop! := (&mut self) {
         _ = calls.ask(raw.imported("kernel32.dll", "CancelIoEx"), self.driver.number, 0)
@@ -35,21 +36,41 @@ pub Poller := priv (port: os.Handle, driver: os.Handle, state: monitor.Shared(St
             _ = self.take(int.max())
         }
     }
-    // Gives `key`, which is not 0, once, as soon as the socket can be read or has ended. One that
-    // is closed is given too.
-    pub watch := (&self, file: &os.Handle, key: int) -> Result((), io.Kind) {
+    // Gives `key`, which is not 0, once, as soon as the socket can be read or has ended, or with
+    // `writes` also once there is room to write. The last call for a key counts. One that is closed
+    // is given too.
+    pub watch := (
+        &self
+        file: &os.Handle
+        key: int
+        writes: bool = False
+    ) -> Result((), io.Kind) {
+        what := { writes => bits.or(os.to_read, os.to_write), os.to_read }
         self.state.change((all) -> Result((), io.Kind) {
-            // One key can be asked for again before its first answer was taken.
+            // One that was not answered yet is taken back, and its answer is for nobody: else each
+            // change would leave one more.
+            if all.marks.get(&key) is Some(mark) {
+                old := mark
+                _ = all.asked.change!(&old, (one) {
+                    one.key = 0
+                    calls.ask(
+                        raw.imported("kernel32.dll", "CancelIoEx")
+                        self.driver.number
+                        pointers.address(&one.room) + pipes.result * 8
+                    )
+                })
+            }
             all.last += 1
             one := Asked(key, List.repeat(0, pipes.words))
             at := pointers.address(&one.room)
             all.asked.set!(all.last, one)
             socket := file.number - 1
-            pipes.ask_driver(at, self.driver.number, socket, os.to_read, 0, all.last) is Err(why) =>
-                {
+            pipes.ask_driver(at, self.driver.number, socket, what, 0, all.last) is Err(why) => {
                 _ = all.asked.remove!(&all.last)
+                _ = all.marks.remove!(&key)
                 Err(why)
             }
+            all.marks.set!(&key, all.last)
             Ok(())
         })
     }
@@ -79,7 +100,9 @@ pub Poller := priv (port: os.Handle, driver: os.Handle, state: monitor.Shared(St
         mark == 0 => Err(calls.last())
         // The answer can also be that it failed, which whoever reads finds out.
         Ok(Some(self.state.change((all) {
-            all.asked.remove!(&mark) is { Some(Asked(key, _)) => key, None => 0 }
+            Some(Asked(key, _)) := all.asked.remove!(&mark) else => return 0
+            if all.marks.get(&key) == Some(&mark) { _ = all.marks.remove!(&key) }
+            key
         })))
     }
 }

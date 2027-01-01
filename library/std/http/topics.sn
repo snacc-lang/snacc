@@ -5,6 +5,7 @@ use std.http.hall
 use std.http.messages
 use std.http.one
 use std.http.requests
+use std.http.seats
 use std.http.server
 use std.http.sockets
 use std.http.wire
@@ -12,9 +13,11 @@ use std.io
 use std.lists
 use std.maps
 use std.net
+use std.numbers
 use std.os
 use std.tasks
 use std.tasks.monitor
+use std.tasks.watching
 use std.time
 
 // Events that many listen to. A listener of HTTP/1.1 waits for them without a task, like a
@@ -22,68 +25,144 @@ use std.time
 
 // One that is so many events behind has gone.
 behind := 64
+// So many bytes go to one before others have their turn.
+share := 1_048_576
 
-// A listener that has its task takes what is `Queued`. To one that is `Parked` they are written at
-// once: where, whether in chunks, and when the last one was. Who reads too slowly is taken out.
-// Those that are queued share each event, however large it is.
-Member := Queued(List(Rc(feed.Event))) | Parked(Rc(wire.Stream), bool, int)
+// A listener that has its task takes what is `Queued`. To one that is `Parked` they are written.
+// Those that wait are shared, however large they are.
+Member := Queued(List(Rc(Sent))) | Parked(Line)
 
 // An event, and its bytes as they are and as a chunk.
-Sent := (event: Rc(feed.Event), plain: List(u8), chunk: List(u8)) {
-    new := (event: &feed.Event) -> Sent {
+Sent := (event: feed.Event, plain: List(u8), chunk: List(u8)) {
+    new := (event: &feed.Event) -> Rc(Sent) {
         plain := event.str().bytes()
         chunk := one.chunked(&plain)
-        Sent(Rc(event.copy()), plain, chunk)
+        Rc(Sent(event.copy(), plain, chunk))
     }
 }
 
-Members := (next: int, all: maps.Map(int, Member))
-Members {
-    has_news := (&self, id: int) -> bool {
-        self.all.get(&id) is Some(Queued(waiting)) => waiting.len() > 0
+// Where the events of one that is parked go, and whether in chunks. `waiting` are those that it did
+// not take yet, and `done` how much of the first one it has. It took something at `last`.
+Line := (
+    stream: Rc(wire.Stream)
+    chunks: bool
+    last: int
+    waiting: List(Rc(Sent)) = []
+    done: int = 0
+    // What tells its server that there is room again, and the key that this gives.
+    caller: Option((watching.Watch, int)) = None
+    // Whether its end was said, behind all others.
+    is_told: bool = False
+) {
+    is_behind := (&self) -> bool {
+        self.waiting.len() > 0 or self.stream.value().is_behind()
+    }
+    // Also when there is no room for what the stream says at its end.
+    is_busy := (&self) -> bool {
+        self.is_behind() or (self.is_told and not self.stream.value().has_room())
+    }
+    // `pour!` with the end of the answer behind it.
+    finish! := (&mut self) -> bool {
+        if not self.is_told { self.waiting.push!(Rc(Sent(feed.Event(""), [], one.chunked(&[])))) }
+        self.is_told = True
+        self.pour!()
+    }
+    // Has its server look at it once something comes, or with `writes` once there is room.
+    call := (&self, writes: bool) -> Result((), io.Kind) {
+        // Otherwise its server works on it now, and asks when it is done.
+        Some((by, key)) := &self.caller else => return Ok(())
+        self.stream.value().watch(by, key, writes)
+    }
+    // Writes what waits, as far as there is room for it now and it is its turn. Whether it is still
+    // there.
+    pour! := (&mut self) -> bool {
+        mut left := share
+        while self.is_behind() and left > 0 {
+            bytes := self.waiting.get(0) is {
+                Some(it) => { self.chunks => &it.value().chunk, &it.value().plain }
+                None => &[]
+            }
+            Ok(count) := put(self.stream.value(), bytes, self.done, left) else => return False
+            left -= count
+            if count > 0 { self.last = os.clock(True) }
+            is_whole := self.done + count == bytes.len()
+            self.done += count
+            if is_whole and self.waiting.len() > 0 {
+                _ = self.waiting.remove!(0)
+                self.done = 0
+            }
+            if not is_whole or self.stream.value().is_behind() { break }
+        }
         True
     }
-    take! := (&mut self, id: int) -> Option(Rc(feed.Event)) {
+}
+// Writes at most so many of them from a place on, without a wait. Gives how many.
+put := (
+    stream: &wire.Stream
+    bytes: &List(u8)
+    from: int
+    most: int
+) -> Result(int, io.Error) {
+    end := numbers.min(numbers.add(from, most).or(bytes.len()), bytes.len())
+    stream is {
+        Plain(tcp) => {
+            from == 0 and end == bytes.len() => tcp.of.write_now(bytes)
+            tcp.of.write_now(&bytes.slice(from, end))
+        }
+        Sealed(it) => {
+            write := (below: &seats.Tcp, all: &List(u8)) -> Result(int, io.Error) {
+                below.of.write_now(all)
+            }
+            end == bytes.len() => it.write_now(bytes, from, write)
+            it.write_now(&bytes.slice(from, end), 0, write)
+        }
+        // `park` takes none of these.
+        Own(_) => Err(io.Error("topic", io.Unsupported))
+    }
+}
+
+Members := (next: int, all: maps.Map(int, Member), is_closed: bool = False)
+Members {
+    has_news := (&self, id: int) -> bool {
+        self.all.get(&id) is Some(Queued(waiting)) => waiting.len() > 0 or self.is_closed
+        True
+    }
+    take! := (&mut self, id: int) -> Option(Rc(Sent)) {
         self.all.change!(&id, (one) {
             &mut one is Queued(waiting) and waiting.len() > 0 => Some(waiting.remove!(0))
             None
         }).or(None)
     }
-    send! := (&mut self, sent: &Sent) {
+    send! := (&mut self, sent: &Rc(Sent)) {
         for id in &self.all.keys().copy() { self.give!(id, sent) }
     }
     // One event for one of them, which is taken out when it does not keep up.
-    give! := (&mut self, id: int, sent: &Sent) {
+    give! := (&mut self, id: int, sent: &Rc(Sent)) {
         stays := self.all.change!(&id, (one) {
             &mut one is {
                 Queued(waiting) => {
                     waiting.len() >= behind => False
-                    waiting.push!(sent.event.copy())
+                    waiting.push!(sent.copy())
                     True
                 }
-                Parked(stream, chunks, last) => {
-                    last = os.clock(True)
-                    passed(stream.value(), { chunks => &sent.chunk, &sent.plain })
+                Parked(line) => {
+                    // Its server ends.
+                    line.is_told => True
+                    line.waiting.len() >= behind => False
+                    was_behind := line.is_behind()
+                    line.waiting.push!(sent.copy())
+                    // It is called once there is room.
+                    was_behind => True
+                    line.last = os.clock(True)
+                    line.pour!() and (not line.is_behind() or line.call(True) is Ok(_))
                 }
             }
         })
         if stays != Some(False) { return }
-        if self.all.remove!(&id) is Some(Parked(stream, _, _)) { cut(stream.value()) }
+        if self.all.remove!(&id) is Some(Parked(line)) { cut(line.stream.value()) }
     }
 }
 
-// Writes it without a wait, or not at all: one that reads too slowly keeps nobody else waiting.
-passed := (stream: &wire.Stream, bytes: &List(u8)) -> bool {
-    stream is {
-        Plain(tcp) => tcp.of.write_now(bytes) == Ok(bytes.len())
-        Sealed(it) => it.write_by(bytes, (below, all) {
-            below.of.write_now(all)? == all.len() => Ok(())
-            Err(io.Error("topic", io.TimedOut))
-        }) is Ok(_)
-        // `park` takes none of these.
-        Own(_) => False
-    }
-}
 // Ends it without a word, which could wait. Its server hears of that, and gives back what it holds.
 cut := (stream: &wire.Stream) {
     stream is {
@@ -99,20 +178,36 @@ pub Topic := priv (members: Rc(monitor.Shared(Members))) {
     pub new := () -> Topic { Topic(Rc(monitor.new(Members(0, maps.Map.new())))) }
     // How many listen now.
     pub len := (&self) -> int { self.members.value().change((it) { it.all.len() }) }
-    // Gives it to all who listen. It does not wait for any of them: one that is behind is let go,
-    // and a browser then connects again.
+    // Gives it to all who listen. It does not wait for any of them: one that is 64 events behind is
+    // let go, and a browser then connects again. Nobody hears it once the topic is closed.
     pub send := (&self, event: &feed.Event) {
         sent := Sent.new(event)
-        self.members.value().change((it) { it.send!(&sent) })
+        self.members.value().change((it) { if not it.is_closed { it.send!(&sent) } })
     }
-    // One more listener, which takes its events with `next`, and what can park it.
-    pub(std.http) subscribe := (&self, idle: Option(int)) -> (Listener, Ticket) {
-        id := self.members.value().change((it) {
+    // Ends the answers of all who listen, each behind what was sent. Who asks to listen later gets
+    // a
+    // 204, after which a browser does not come again.
+    pub close := (&self) {
+        self.members.value().change((it) {
+            it.is_closed = True
+            for one in it.all.values() {
+                // One whose stream is broken has its server looking at it already.
+                if one is Parked(line) { _ = line.call(True) }
+            }
+        })
+    }
+    // One more listener, which takes its events with `next`, and what can park it. None once it is
+    // closed.
+    pub(std.http) subscribe := (&self, idle: Option(int)) -> Option((Listener, Ticket)) {
+        found := self.members.value().change((it) {
+            it.is_closed => None
             it.next += 1
             it.all.set!(&it.next, Queued([]))
-            it.next.copy()
+            Some(it.next.copy())
         })
-        (Listener(self.members.copy(), id, None, idle), Ticket(self.members.copy(), id))
+        found.map((id) {
+            (Listener(self.members.copy(), id, None, idle), Ticket(self.members.copy(), id))
+        })
     }
 }
 
@@ -128,11 +223,11 @@ pub Ticket := (members: Rc(monitor.Shared(Members)), id: int) {
         // Whoever reads what comes may have to answer, and a `send` would wait for that.
         _ = stream.value().set_timeout(Some(time.second), Some(time.microsecond))
         is_there := self.members.value().change((it) {
-            mut waiting: List(Rc(feed.Event)) = []
+            mut waiting: List(Rc(Sent)) = []
             while it.take!(self.id) is Some(event) { waiting.push!(event) }
             not it.all.has(&self.id) => False
-            it.all.set!(&self.id, Parked(stream.copy(), chunks, os.clock(True)))
-            for event in &waiting { it.give!(self.id, &Sent.new(event.value())) }
+            it.all.set!(&self.id, Parked(Line(stream.copy(), chunks, os.clock(True))))
+            for event in &waiting { it.give!(self.id, event) }
             True
         })
         { is_there => Some(Listener(self.members.copy(), self.id, Some(stream), None)), None }
@@ -153,12 +248,13 @@ pub Listener := priv (
         if &self.to is Some(to) and to.value().seat() is Some(seat) { seat.hushes() }
         self.members.value().change((it) {
             // The source of an answer leaves a member that is parked by now to that connection.
-            if self.to is Some(_) or not it.all.get(&self.id) is Some(Parked(_, _, _)) {
+            if self.to is Some(_) or not it.all.get(&self.id) is Some(Parked(_)) {
                 _ = it.all.remove!(&self.id)
             }
         })
     }
-    // The next event, which it waits for. None once it is behind or its task is stopped.
+    // The next event, which it waits for. None once it is behind, the topic is closed or its task
+    // is stopped.
     pub next := (&self) -> Option(feed.Event) {
         found := self.members.value().when(
             (it) { it.has_news(self.id) }
@@ -166,7 +262,7 @@ pub Listener := priv (
             timeout = self.idle.copy()
         )
         { found } is {
-            Ok(event) => event.map((it) { it.value().copy() })
+            Ok(event) => event.map((it) { it.value().event.copy() })
             // It finds out who is gone without a word.
             Err(why) => { why.kind == io.TimedOut => Some(feed.Event("")), None }
         }
@@ -175,35 +271,66 @@ pub Listener := priv (
     pub(std.http) stream := (&self) -> Option(&wire.Stream) {
         &self.to is { Some(it) => Some(it.value()), None => None }
     }
-    // Says a comment when nothing was said for `idle` nanoseconds. Gives until when it can wait, or
-    // None when it is gone.
-    heartbeat := (&self, idle: int) -> Option(int) {
+    // Has `by` give `key` once its server has to look at it.
+    pub(std.http) watch := (&self, by: &watching.Watch, key: int) -> Result((), io.Kind) {
         self.members.value().change((it) {
-            Some(Parked(_, _, last)) := it.all.get(&self.id) else => return None
+            is_closed := it.is_closed
+            it.all.change!(&self.id, (one) {
+                Parked(line) := &mut one else => return Err(io.Closed)
+                line.caller = Some((by.copy(), key))
+                // When there is room by now it is called at once. To ask here whether there is
+                // would be too late for `look`, and nobody would come back.
+                line.call(is_closed or line.is_told or line.is_behind())
+            }).or(Err(io.Closed))
+        })
+    }
+    // Writes what waits, and says a comment when nothing was said for `idle` nanoseconds.
+    look := (&self, is_closed: bool, is_over: bool, idle: int) -> Found {
+        self.members.value().change((it) {
+            is_last := is_closed or it.is_closed
             now := os.clock(True)
-            until := last + idle
-            now < until => Some(until)
-            it.give!(self.id, &Sent.new(&feed.Event("")))
-            { it.all.has(&self.id) => Some(now + idle), None }
+            found := it.all.change!(&self.id, (one) {
+                Parked(line) := &mut one else => return Lost
+                is_there := { is_last => line.finish!(), line.pour!() }
+                not is_there => Lost
+                until := line.last + idle
+                // It takes nothing, or has no more time for that.
+                line.is_busy() => { is_over or now >= until => Lost, Until(until) }
+                is_last => Ends
+                Until(until)
+            }).or(Lost)
+            found is Until(until) and now >= until => {
+                it.give!(self.id, &Sent.new(&feed.Event("")))
+                { it.all.has(&self.id) => Until(now + idle), Lost }
+            }
+            found
         })
     }
     // Ends the answer, and takes it from the topic. None when it does not take that now.
     pub(std.http) end := (&self) -> Option(Rc(wire.Stream)) {
         self.members.value().change((it) {
-            Some(Parked(stream, chunks, _)) := it.all.remove!(&self.id) else => return None
-            is_told := stream.value().has_room()
-                and (not chunks or passed(stream.value(), &one.chunked(&[])))
-            { is_told => Some(stream), None }
+            Some(Parked(of)) := it.all.remove!(&self.id) else => return None
+            mut line := of
+            line.finish!() and not line.is_busy() => Some(line.stream.copy())
+            None
         })
     }
 }
+// What is next for one that is parked: nothing until then, its end, or it is gone.
+Found := Until(int) | Ends | Lost
 
 // What a connection turns into after the answer to a request: a WebSocket, or a listener that
 // asked for that and then one that is parked.
 pub Turned := Socket(Rc(sockets.Socket)) | Asked(Ticket) | Listens(Rc(Listener))
 
 // Looks at one that is parked, which something came for or whose time has come.
-pub turn := (listener: Rc(Listener), is_closed: bool, idle: int) -> hall.Left {
+// Nobody comes in any more when it `is_closed`, and it has to go now when it `is_over`.
+pub turn := (
+    listener: Rc(Listener)
+    is_closed: bool
+    is_over: bool
+    idle: int
+) -> hall.Left {
     // It has nothing to say: what comes is thrown away, and the end says that it left.
     Some(stream) := listener.value().stream() else => return hall.Gone
     hall.silent(stream) is {
@@ -211,10 +338,10 @@ pub turn := (listener: Rc(Listener), is_closed: bool, idle: int) -> hall.Left {
         Some(False) => return hall.Gone
         None => return hall.More(hall.Listens(listener))
     }
-    is_closed => listener.value().end() is { Some(last) => hall.ends(last), None => hall.Gone }
-    listener.value().heartbeat(idle) is {
-        Some(until) => hall.Listening(listener, until)
-        None => hall.Gone
+    listener.value().look(is_closed, is_over, idle) is {
+        Until(until) => hall.Listening(listener, until)
+        Ends => listener.value().end() is { Some(last) => hall.ends(last), None => hall.Gone }
+        Lost => hall.Gone
     }
 }
 

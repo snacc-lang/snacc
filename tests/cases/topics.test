@@ -258,10 +258,11 @@ talk := (sys: &System, door: &net.Listener, news: &http.Topic) -> Result(()) {
         began := sys.clock.steady()
         news.send(&large)
         is_quick = sys.clock.steady() - began < 3 * time.second
-        if news.len() != 0 { break }
         if is_quick { break }
+        deaf = []
+        while news.len() > 0 { sys.clock.sleep(time.millisecond)? }
     }
-    sys.stdout.print("{news.len()} listen, quick: {is_quick}")
+    sys.stdout.print("quick: {is_quick}")
     door.close()
     Ok(())
 }
@@ -280,7 +281,7 @@ main := (sys: System) -> Result(()) {
 }
 threads
 prints
-0 listen, quick: True
+quick: True
 === whoever leaves an answer of events makes room, also when no event comes, over HTTP/1.1 and HTTP/2
 use std.crypto.tls
 use std.crypto.x509
@@ -393,3 +394,144 @@ main := (sys: System) -> Result(()) {
 threads
 prints
 own: True
+=== a listener that reads slowly gets every event, however large, and then the end of a topic that is closed
+use std.crypto.tls
+use std.crypto.x509
+use std.http
+use std.io
+use std.net
+use std.strings
+use std.tasks
+use std.time
+
+// Made for this test, for 127.0.0.1.
+chain := "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+key := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
+// The next piece of what comes over one of both.
+Ear := Plain(net.Stream) | Sealed(tls.Stream(net.Stream)) {
+    read := (&self) -> Result(List(u8), io.Error) {
+        self is { Plain(it) => it.read(65536), Sealed(it) => it.read(65536) }
+    }
+}
+talk := (sys: &System, door: &net.Listener, news: &http.Topic, secure: bool) -> Result(()) {
+    tcp := sys.net.host("127.0.0.1", door.port()?).connect()?
+    ask := "GET /live HTTP/1.1\r\nhost: a\r\n\r\n".bytes()
+    ear := {
+        secure => {
+            roots := x509.Roots.from(&chain).expect("a certificate")
+            one := tls.Client(&roots, &sys.random, &sys.clock).connect(tcp, "127.0.0.1")?
+            one.write(&ask)?
+            Ear.Sealed(one)
+        }
+        tcp.write(&ask)?
+        Ear.Plain(tcp)
+    }
+    while news.len() != 1 { sys.clock.sleep(time.millisecond)? }
+    // More than a system has room for, and the last one waits behind them.
+    for letter in ["a", "b", "c", "d"] { news.send(&http.Event(letter.repeat(8_000_000))) }
+    news.send(&http.Event("last"))
+    sys.stdout.print("{news.len()} listens")
+    news.close()
+    news.send(&http.Event("too late"))
+    mut said: List(u8) = []
+    while {
+        piece := ear.read()?
+        if piece.len() == 0 { break }
+        said.extend!(&piece)
+    }
+    all := str.from(&said)
+    for letter in ["a", "b", "c", "d"] { sys.stdout.print("{all.count(letter.repeat(1000))}") }
+    sys.stdout.print("{all.has("data: last\n\n")} {all.has("too late")} {all.ends_with("\r\n0\r\n\r\n")}")
+    while news.len() > 0 { sys.clock.sleep(time.millisecond)? }
+    again := sys.net.host("127.0.0.1", door.port()?).connect()?
+    if not secure {
+        again.write(&ask)?
+        sys.stdout.print("{str.from(&again.read(1000)?).lines()[0]}")
+    }
+    door.close()
+    Ok(())
+}
+run := (sys: &System, secure: bool) -> Result(()) {
+    identity := tls.Identity.from(&chain, &key).expect("a certificate and its key")
+    certified := tls.Server(&identity, &sys.random, &sys.clock)
+    news := http.Topic.new()
+    door := sys.net.listen(0)?
+    server := http.Server(&sys.tasks, &sys.clock, grace = 0)
+    for done in sys.tasks.over(&[True, False], 2, (is_server) -> Result(()) {
+        if not is_server { return talk(sys, &door, &news, secure) }
+        secure => server.run_tls(door.incoming(), &certified, (request) { request.listen(&news) }).map_err((why) { "{why}" })
+        server.run(door.incoming(), (request) { request.listen(&news) }).map_err((why) { "{why}" })
+    }) { done? }
+    Ok(())
+}
+main := (sys: System) -> Result(()) {
+    run(&sys, False)?
+    run(&sys, True)?
+    Ok(())
+}
+threads
+prints
+1 listens
+8000
+8000
+8000
+8000
+True False True
+HTTP/1.1 204 No Content
+1 listens
+8000
+8000
+8000
+8000
+True False True
+=== a listener that takes nothing goes after `idle`, and one over HTTP/2 hears the end of a topic
+use std.crypto.tls
+use std.crypto.x509
+use std.http
+use std.net
+use std.strings
+use std.tasks
+use std.time
+
+// Made for this test, for 127.0.0.1.
+chain := "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+key := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
+talk := (sys: &System, door: &net.Listener, news: &http.Topic) -> Result(()) {
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    base := sys.net.host("127.0.0.1", door.port()?)
+    client := tls.Client(&roots, &sys.random, &sys.clock)
+    deaf := client.connect(base.connect()?, "127.0.0.1")?
+    deaf.write(&"GET /live HTTP/1.1\r\nhost: a\r\n\r\n".bytes())?
+    while news.len() != 1 { sys.clock.sleep(time.millisecond)? }
+    news.send(&http.Event("x".repeat(20_000_000)))
+    began := sys.clock.steady()
+    while news.len() != 0 { sys.clock.sleep(time.millisecond)? }
+    took := sys.clock.steady() - began
+    sys.stdout.print("{took > time.second / 2} {took < 20 * time.second}")
+    good := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
+    answer := good.get("https://127.0.0.1:{door.port()?}/live")?
+    news.send(&http.Event("one"))
+    news.close()
+    sys.stdout.print("{str.from(&answer.body(1000)?).trim()}")
+    sys.stdout.print("{good.get("https://127.0.0.1:{door.port()?}/live")?.status}")
+    door.close()
+    Ok(())
+}
+main := (sys: System) -> Result(()) {
+    identity := tls.Identity.from(&chain, &key).expect("a certificate and its key")
+    secure := tls.Server(&identity, &sys.random, &sys.clock, protocols = ["h2", "http/1.1"])
+    news := http.Topic.new()
+    door := sys.net.listen(0)?
+    server := http.Server(&sys.tasks, &sys.clock, grace = 0, idle = time.second)
+    for done in sys.tasks.over(&[True, False], 2, (is_server) -> Result(()) {
+        if not is_server { return talk(&sys, &door, &news) }
+        server.run_tls(door.incoming(), &secure, (request) { request.listen(&news) })?
+        Ok(())
+    }) { done? }
+    Ok(())
+}
+threads
+prints
+True True
+data: one
+204
