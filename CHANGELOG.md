@@ -28,6 +28,7 @@
 - `std.compress`: a `Decoder` refuses Zstandard that looks back more than 8 MiB, with an `io.TooLong`. `window` allows more. A frame of a few bytes could ask for a gigabyte before.
 - A Unix socket belongs to a directory: `dir.socket("app.sock")?` in place of `sys.net.unix(path)`, which is gone. It can listen and connect, and cannot leave that directory, also when somebody swaps a link or a directory meanwhile. A link under the name itself is `BadPath`. `sys.net` reaches no file anymore.
 - The packages `postgres` and `redis` need `files = Some(&dir)` for a server behind a Unix socket.
+- **Breaks programs:** a name in a pattern that is the name of another field is refused, as in `Size(height, width) := s` for a `Size := (width: int, height: int)`: each got the value of the other.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

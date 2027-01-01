@@ -7,6 +7,17 @@ The number of parts is wrong.
 f := (o: Option(int)) -> bool { o is Some }
 ```
 
+## `pattern.field.order`
+A name in a pattern is that of another field.
+
+```
+Size := (width: int, height: int)
+f := (s: Size) -> int {
+    Size(height, width) := s
+    width - height
+}
+```
+
 ## `pattern.range.empty`
 The range ends before it begins.
 

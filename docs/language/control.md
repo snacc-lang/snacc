@@ -61,6 +61,7 @@ In a pattern:
 - A small name is always new, and a capital name is always an existing variant or type. To compare with an existing value, use `==`.
 - `0..10` matches the integers from 0 to 9, and `'a'..='z'` includes `'z'`. Ranges without gaps cover a type, so a `u8` needs no `_` after `0..128` and `128..=255`.
 - `..` after the parts says that the others don't matter: `Point(y = b, ..)`, `(first, ..)`. Without it a pattern names all of them, so a new field shows up wherever the type is taken apart.
+- Parts without `=` go by their place. So `Size(height, width)` is refused for a `Size := (width: int, height: int)`: write `Size(height = height, width = width)`, or the order of the type.
 - `|` joins patterns that bind the same names.
 - `and` adds a condition, and one with `or` takes parentheses: `Some(n) and (n < 0 or n > 9)`.
 
