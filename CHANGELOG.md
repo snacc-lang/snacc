@@ -127,6 +127,7 @@
 - Adding up an `i32` list into an `int` gave a wrong number on x86-64, from four items on.
 - A constant of a type with `drop` was taken when its parts were numbers, as in `held := Lock(3)`. It is refused like every other one.
 - The time to build a program doubled with each tuple that held another one twice, where the types were inferred: 22 levels took 21 s and take 0.3 s.
+- `swizzle` with places that are known before the program runs took `min` and `saturating_add` of signed lanes for ones without a sign.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
