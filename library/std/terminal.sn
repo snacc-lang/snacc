@@ -3,6 +3,7 @@ use std.numbers
 use std.os
 use std.os.terminals
 use std.pointers
+use std.process.catching
 use std.tasks.waits
 use std.terminal.keys
 use std.terminal.taken
@@ -13,54 +14,98 @@ use std.time
 // A key, and what was held down with it.
 pub Key := keys.Key
 pub Press := keys.Press
+// What `next!` gives, and what the mouse does.
+pub Event := keys.Event
+pub Pointer := keys.Pointer
+pub Button := keys.Button
+pub Act := keys.Act
 
 // So long after an escape nothing more belongs to it.
 patience := 50 * time.millisecond
 
 // Takes the terminal until nobody has the `Terminal` any more or the program ends, also by a panic
-// or a signal. With `screen` all of it is empty, and what was there comes back at the end.
+// or a signal. With `screen` all of it is empty, and what was there comes back at the end. With
+// `mouse` the terminal tells what the mouse does, and no longer marks text with it.
 pub open := (
     input: &io.Input
     output: &io.Output
     screen: bool = False
+    mouse: bool = False
 ) -> Result(Terminal, io.Error) {
-    made := taken.take(input.number(), output.number(), screen)
+    made := taken.take(input.number(), output.number(), screen, mouse)
     what := (kind: &io.Kind) -> str {
         kind == io.Unsupported => "stdin or stdout is no terminal"
         "terminal"
     }
-    Ok(Terminal(made.map_err((kind) { io.Error(what(&kind), kind) })?, []))
+    held := made.map_err((kind) { io.Error(what(&kind), kind) })?
+    size := held.dimensions()
+    Ok(Terminal(held, [], None, size))
 }
-// A terminal from `open`, whose keys come one by one; dropping it gives it back.
-pub Terminal := priv (taken: taken.Taken, held: List(u8)) {
-    // The next key. None when there was none within so many nanoseconds.
+// A terminal from `open`, whose keys come one by one; dropping it gives it back. `due` is when an
+// escape that stands in `held` is a key of its own, and `size` is the one that was told last.
+pub Terminal := priv (
+    taken: taken.Taken
+    held: List(u8)
+    due: Option(int)
+    size: Option((int, int))
+) {
+    // The next key. None when there was none within so many nanoseconds. Reports of the mouse are
+    // passed over, and a new size of the window stays for `next!`.
     pub key! := (&mut self, timeout: Option(int) = None) -> Result(Option(Press), io.Error) {
-        self.next!(&timeout).map_err((kind) { io.Error("terminal", kind) })
+        event := self.wait!(&timeout, False).map_err((kind) { io.Error("terminal", kind) })?
+        Ok({ event is Some(Typed(press)) => Some(press), None })
+    }
+    // The next key, report of the mouse or new size of the window. None when there was none within
+    // so many nanoseconds.
+    pub next! := (&mut self, timeout: Option(int) = None) -> Result(Option(Event), io.Error) {
+        self.wait!(&timeout, True).map_err((kind) { io.Error("terminal", kind) })
     }
     // Adds what was typed as it came, for what must not go through strings, such as a password.
     pub(std) typed! := (&mut self, out: &mut List(u8)) -> Result((), io.Error) {
-        _ = terminals.read(out, self.taken.input(), &None).map_err((kind) {
+        _ = terminals.read(out, self.taken.input(), None, &None).map_err((kind) {
             io.Error("terminal", kind)
         })?
         Ok(())
     }
-    next! := (&mut self, within: &Option(int)) -> Result(Option(Press), io.Kind) {
+    // With `all` it gives every event, and else only keys.
+    wait! := (&mut self, within: &Option(int), all: bool) -> Result(Option(Event), io.Kind) {
         until := within.map(waits.after)
         while {
-            if keys.next(&mut self.held, False) is Some(press) { return Ok(Some(press)) }
-            now := os.clock(True)
-            // It can be the key of that name, or the first byte of another.
+            if all {
+                size := self.taken.dimensions()
+                if size != self.size {
+                    self.size = size
+                    if size is Some((width, height)) { return Ok(Some(.Resized(width, height))) }
+                }
+            }
+            if keys.next(&mut self.held, False) is Some(event) {
+                if all or event is Typed(_) { return Ok(Some(event)) }
+                continue
+            }
+            // An escape can be the key of that name, or the first byte of another. The moment
+            // that says which stays over calls, so that a short wait comes to it too.
             is_escape := self.held.get(0) is Some(c) and c == 0x1B
-            soon := { is_escape => Some(now + patience), None }
+            soon := { is_escape => self.due.copy(), None }
             first := {
                 soon is Some(end) => Some(numbers.min(end, until.or(end)))
                 until.copy()
             }
-            if terminals.read(&mut self.held, self.taken.input(), &first)? { continue }
-            if soon is Some(end)
-                    and end <= os.clock(True)
-                    and keys.next(&mut self.held, True) is Some(press) {
-                return Ok(Some(press))
+            before := self.held.len()
+            if terminals.read(&mut self.held, self.taken.input(), self.taken.sizes(), &first)? {
+                if self.held.len() > before {
+                    self.due = Some(os.clock(True) + patience)
+                } else {
+                    self.taken.heard()?
+                }
+                continue
+            }
+            if soon is Some(end) and end <= os.clock(True) {
+                if keys.next(&mut self.held, True) is Some(event) {
+                    if all or event is Typed(_) { return Ok(Some(event)) }
+                    continue
+                }
+                // What is still not whole waits for more, and not for this moment again.
+                self.due = None
             }
             if until is Some(end) and end <= os.clock(True) { return Ok(None) }
         }
@@ -81,8 +126,8 @@ pub Kept := priv (input: int, output: int, before: List(int)) {
         now := List.repeat(0, terminals.words)
         if terminals.state(self.input, self.output, pointers.address(&now)) is Err(_) { return }
         if now == self.before { return }
-        // No more marks around a paste, and the cursor is seen.
-        _ = os.write_str(self.output, "\x1B[?2004l\x1B[?25h")
+        // No more reports of the mouse or marks around a paste, and the cursor is seen.
+        _ = os.write_str(self.output, "{taken.mouse_off}\x1B[?2004l\x1B[?25h")
         terminals.close(self.input, self.output, pointers.address(&self.before))
     }
 }
@@ -95,3 +140,41 @@ pub move_to := (column: int, row: int) -> str { "\x1B[{row + 1};{column + 1}H" }
 // What to print to hide the cursor and to show it.
 pub hide_cursor := "\x1B[?25l"
 pub show_cursor := "\x1B[?25h"
+
+// A terminal that nobody sees, whose outer end is where somebody types.
+pair := () -> Result((os.Handle, os.Handle, Terminal), io.Kind) {
+    (outer, inner) := terminals.sized(40, 10)?
+    held := taken.take(inner.number, inner.number, False, False)?
+    size := held.dimensions()
+    Ok((outer, inner, Terminal(held, [], None, size)))
+}
+test "a lone escape comes, however short each wait is" {
+    if terminals.window is Some(_) {
+        (outer, _inner, made) := pair()?
+        mut keys := made
+        os.write_str(outer.number, "\x1B")?
+        mut got: Option(Press) = None
+        for _ in 0..1000 {
+            got = keys.key!(Some(time.millisecond)).or(None)
+            if got is Some(_) { break }
+        }
+        got == Some(Press(Escape))
+    }
+}
+test "a new size is an event, and stays one until it is asked for" {
+    if terminals.window is Some(number) {
+        (outer, _inner, made) := pair()?
+        mut keys := made
+        os.write_str(outer.number, "a")?
+        terminals.resize(outer.number, 50, 12)?
+        // Nothing types in this terminal, so nothing tells this program: it is told here.
+        _ = catching.came(number)
+        keys.key!(Some(time.second)) == Ok(Some(Press(Char("a"))))
+        keys.next!(Some(time.second)) == Ok(Some(.Resized(50, 12)))
+        keys.next!(Some(0)) == Ok(None)
+        // One that comes while it waits.
+        terminals.resize(outer.number, 60, 12)?
+        _ = catching.came(number)
+        keys.next!(Some(time.second)) == Ok(Some(.Resized(60, 12)))
+    }
+}

@@ -30,7 +30,7 @@ To fit the `width` of `sys.stdout.dimensions()`, first columns without text go, 
 | `shorten(&text, room, cut = End, mark = "…")` | the text in `room` cells, with the mark for what is missing |
 | `wrap(&text, room)` | its lines, broken between words, or inside a word longer than a line |
 
-With `Some(&colors)`, `bar` shows progress instead: a line of `room` cells, green as far as it got. `width` counts two for `語` and for emoji drawn as pictures, and none for a combining mark.
+With `Some(&colors)`, `bar` shows progress instead: a line of `room` cells, green as far as it got. `width` counts two for `語` and for emoji drawn as pictures. It counts none for a mark that goes onto the letter before it, such as a vowel of Thai, and none for joiners and other characters that only steer the layout. A spacing mark, as in Devanagari, counts one.
 
 With `colors.ascii`, which [`detect`](ansi.md) sets for a locale without UTF-8, tables cut with `...` and bars use `=`, `-` and `#`.
 

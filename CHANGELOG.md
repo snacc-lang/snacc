@@ -42,7 +42,7 @@ The first version. It is an alpha: a program that works today may need changes f
 - **Files and processes**: directories that nothing leads out of, atomic writes, the times of files, locks, what changes in a whole tree, open files that a test keeps in memory, globs, other programs, copies of the running one, signals.
 - **Terminal**: command lines read into a type, with dates, networks, UUIDs and versions among its values, and completion for shells, prompts, progress bars, tables, colors, logs.
 - **Concurrency**: `std.parallel` for all cores, `sys.tasks` for work that waits, with queues, pools and shared values. Thousands of tasks take little more memory than they touch.
-- **Network**: TCP, UDP and Unix sockets, HTTP/1.1, HTTP/2 and [HTTP/3](https://github.com/snacc-lang/snacc/blob/main/docs/library/network/http3.md) with routes, forms, cookies and WebSocket, TLS 1.3, and QUIC, which is not settled and whose connections follow an address that changes, use longer datagrams where the way takes them, and hear marks of full routers.
+- **Network**: TCP, UDP and Unix sockets, HTTP/1.1, HTTP/2 and [HTTP/3](https://github.com/snacc-lang/snacc/blob/main/docs/library/network/http3.md) with routes whose handlers share a state, forms, cookies and WebSocket, TLS 1.3, and QUIC, which is not settled and whose connections follow an address that changes, use longer datagrams where the way takes them, and hear marks of full routers.
 - **Testing**: `testing.pipe` and `testing.listener` are connections in memory, for servers and clients without a port. `http.Error.status()` is the status that answers a body nobody could read.
 - **Cryptography**: SHA-2, SHA-3, BLAKE2b, BLAKE3, HMAC, HKDF, Argon2id, ChaCha20-Poly1305, AES-GCM and AES-GCM-SIV, X25519, Ed25519, their relatives on the curves of NIST and 448, RSA, ML-KEM, X-Wing, ML-DSA, SLH-DSA, HPKE. Nobody outside of the project has audited it.
 - **C**: functions, callbacks and records of C libraries: [C](https://github.com/snacc-lang/snacc/blob/main/docs/library/system/c.md).
@@ -56,7 +56,7 @@ The first version. It is an alpha: a program that works today may need changes f
 - `--target wasm32-wasi` makes a WebAssembly module, which Wasmtime and other runtimes of WASI run. It has no threads and no network: [WebAssembly](https://github.com/snacc-lang/snacc/blob/main/docs/tools/wasm.md).
 - Programs without an operating system for `x86_64-none` and `aarch64-none`: `main` gets the machine, interrupts arrive while a program waits, `devices.dma` is memory that a device uses by itself, a panic shows the calls that led to it, and `raw.emit` runs single instructions: [bare machines](https://github.com/snacc-lang/snacc/blob/main/docs/guide/bare.md).
 - Editor files for VS Code, Neovim, Helix, Zed and what reads TextMate or Chroma grammars.
-- `examples/` has nine small programs of one file, a shell for a bare machine, and six large programs: a search tool, a file server, a language server, a viewer for what fills a disk, a key-value server that speaks the protocol of Redis, and most of `jq`.
+- `examples/` has nine small programs of one file, a shell for a bare machine, and nine large programs: a search tool, a file server, a language server, a viewer for what fills a disk, a key-value server that speaks the protocol of Redis, most of `jq`, a JSON API, a site with sessions and an upload service.
 
 ### Known gaps
 - An Intel Mac was never tried. The suite for it runs with Rosetta.

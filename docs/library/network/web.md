@@ -1,35 +1,6 @@
-# Routes, forms, cookies and WebSocket
+# Forms, cookies and WebSocket
 
-What a web app needs on top of [`std.http`](http.md), in the same module.
-
-## Routes
-
-```
-use std.http
-
-answer := (request: &http.ServerRequest, router: &http.Router) -> http.Response { router.answer(request) }
-routes := () -> http.Router {
-    http.Router.new([
-        http.Route(http.Get, "/", (_request, _params) { http.Response.plain("hello") })
-        http.Route(http.Get, "/users/:id", (_request, params) { http.Response.plain(&params.get("id").or("")) })
-        http.Route(http.Get, "/files/*path", (_request, params) { http.Response.plain(&params.get("path").or("")) })
-    ])
-}
-```
-
-| Function | Returns |
-|---|---|
-| `http.Router.new(routes)` | a router. It panics for a path it cannot read, or two routes that mean the same |
-| `router.answer(&request)` | the handler's answer. 404 without a matching path, 405 with `allow` for another method |
-| `router.find(&request)` | the same, with `None` instead of 404 |
-| `params.get(name)` | `Option(str)`, the value in place of a name, unescaped. `None` when the route has no such name |
-
-- `:id` matches one non-empty part between slashes. `*path` at the end matches all that is left. `/files/*path` matches `/files/` with an empty value, but not `/files`.
-- **A word wins over a `:name`, and that over a `*name`, from left to right.** The order of the list does not matter.
-- `/a` and `/a/` are different paths. A GET route answers HEAD too, unless the path has its own HEAD route.
-- A path with `.` or `..` has no route, and `*path` does not match a part with an escaped slash.
-- **Open a path value below a `Dir`**, as with `sys.fs.dir("public")?.read(&path)`. A link, or on Windows a `\` or a drive, could leave a path you build yourself.
-- `http.ServerRequest.from(http.Request(..))` makes a request without a network, to test a handler. A handler that needs a store is written [where the store is](examples/web.md).
+What a web app needs on top of [`std.http`](http.md), in the same module. Which handler answers which path is in [routes](routes.md).
 
 ## Forms
 

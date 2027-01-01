@@ -37,6 +37,9 @@ The first two lines of each say what it is and how to run it.
 
 | Program | Is | Lines | Uses |
 |---|---|---|---|
+| [links](large/links) | a JSON API over a store, where writing takes a key | 160 | `http`, `json`, `tasks` |
+| [drop](large/drop) | an upload service with limits on size, rate and connections | 210 | `http`, `fs` |
+| [diary](large/diary) | a site where everybody signs in to a diary of their own | 230 | `http`, `html`, `argon2`, `tasks` |
 | [pantry](large/pantry) | a file server with listings, Markdown pages, uploads and a login | 900 | `http`, `html`, `markdown`, `compress`, `tls` |
 | [ini](large/ini) | a language server for INI files: errors, hover, completion, rename | 500 | `packages/lsp` |
 | [cheeks](large/cheeks) | a viewer for what fills your disk, on the whole screen | 1,000 | `terminal`, `layout`, `tasks`, `fs` |
@@ -47,6 +50,9 @@ The first two lines of each say what it is and how to run it.
 Something to try with each:
 
 ```sh
+LINKS_KEY=sesame snacc run examples/large/links  # then curl http://127.0.0.1:8080/links
+DROP_KEY=sesame snacc run examples/large/drop    # then curl -T a.txt with the key, see its README
+snacc run examples/large/diary                   # then open http://127.0.0.1:8080
 snacc run examples/large/pantry docs             # then open http://127.0.0.1:8080
 snacc run examples/large/cheeks ~                # ? shows the keys
 snacc run examples/large/kv serve                # then redis-cli, or `kv send get a`

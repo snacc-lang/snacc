@@ -28,38 +28,72 @@ pub Key :=
     Paste(str)
 // A key with the modifiers that were held.
 pub Press := (key: Key, ctrl: bool = False, alt: bool = False, shift: bool = False)
-// Takes one key off the front of `held`. None when more bytes have to come first. With `ended`
-// nothing comes soon, so an escape alone is the key of that name.
-pub next := (held: &mut List(u8), ended: bool) -> Option(Press) {
+
+// The buttons by what they do, which a hand can swap: `Primary` is the left one for most.
+pub Button := Primary | Middle | Secondary
+// `Drag` is a move with a button held.
+pub Act := Click(Button) | Release(Button) | Drag(Button) | WheelUp | WheelDown
+// What the mouse did, in which column and row, both from 0, and what was held.
+pub Pointer := (
+    x: int
+    y: int
+    act: Act
+    ctrl: bool = False
+    alt: bool = False
+    shift: bool = False
+)
+// What a terminal tells a program.
+pub Event :=
+    // A key or a paste.
+    Typed(Press) |
+    // Only of a terminal that was opened with `mouse`.
+    Mouse(Pointer) |
+    // The window has this size now.
+    Resized(width: int, height: int)
+
+// Takes one key or report of the mouse off the front of `held`. None when more bytes have to come
+// first. With `ended` nothing comes soon, so an escape alone is the key of that name.
+pub next := (held: &mut List(u8), ended: bool) -> Option(Event) {
     while held.len() > 0 {
         (found, size) := first(held, ended)?
         rest := held.slice(size, held.len())
         held = rest
         // A sequence that nobody knows is passed over.
-        if found is Some(press) { return Some(press) }
+        if found is Some(event) { return Some(event) }
     }
     None
 }
 escape := 0x1B
 paste := "\x1B[200~"
 pasted := "\x1B[201~"
-first := (held: &List(u8), ended: bool) -> Option((Option(Press), int)) {
+first := (held: &List(u8), ended: bool) -> Option((Option(Event), int)) {
     c := held[0]
     c != escape => plain(held, 0, ended)
-    held.len() == 1 => { ended => Some((Some(Press(Escape)), 1)), None }
+    held.len() == 1 => { ended => typed(1, Press(Escape)), None }
     held[1] == '[' => sequence(held, ended)
     if held[1] == 'O' {
         if held.len() == 2 {
-            return { ended => Some((Some(Press(Char("O"), alt = True)), 2)), None }
+            return { ended => typed(2, Press(Char("O"), alt = True)), None }
         }
-        return Some((letter(held[2]).map((key) { Press(key) }), 3))
+        return Some((letter(held[2]).map((key) -> Event { .Typed(Press(key)) }), 3))
     }
-    held[1] == escape => Some((Some(Press(Escape)), 1))
+    held[1] == escape => typed(1, Press(Escape))
     (found, size) := plain(held, 1, ended)?
-    Some((found.map((press) { Press(press.key, press.ctrl, True, press.shift) }), size))
+    Some((
+        found.map((event) -> Event {
+            event is {
+                Typed(press) => .Typed(Press(press.key, press.ctrl, True, press.shift))
+                _ => event.copy()
+            }
+        })
+        size
+    ))
+}
+typed := (size: int, press: Press) -> Option((Option(Event), int)) {
+    Some((Some(.Typed(press)), size))
 }
 // A character or a control byte at `at`, and where it ends.
-plain := (held: &List(u8), at: int, ended: bool) -> Option((Option(Press), int)) {
+plain := (held: &List(u8), at: int, ended: bool) -> Option((Option(Event), int)) {
     c := held[at]
     press := c is {
         '\r' | '\n' => Press(Enter)
@@ -70,25 +104,29 @@ plain := (held: &List(u8), at: int, ended: bool) -> Option((Option(Press), int))
             if c < ' ' {
                 // Ctrl and a letter, or one of `\ ] ^ _`.
                 name := str.from(&[c + { c < 27 => 0x60, 0x40 }])
-                return Some((Some(Press(Char(name), ctrl = True)), at + 1))
+                return typed(at + 1, Press(Char(name), ctrl = True))
             }
             size := { c < 0x80 => 1, c < 0xC2 => 1, c < 0xE0 => 2, c < 0xF0 => 3, c < 0xF5 => 4, 1 }
             if held.len() < at + size and not ended { return None }
             end := numbers.min(held.len(), at + size)
             text := str.from(&held.slice(at, end))
             // Bytes that are no character are passed over one by one.
-            return Some({ text.is_utf8() => (Some(Press(Char(text))), end), (None, at + 1) })
+            not text.is_utf8() => return Some((None, at + 1))
+            return typed(end, Press(Char(text)))
         }
     }
-    Some((Some(press), at + 1))
+    typed(at + 1, press)
 }
 // `ESC [`, numbers with `;` between them, and the byte that says what they are for.
-sequence := (held: &List(u8), ended: bool) -> Option((Option(Press), int)) {
+sequence := (held: &List(u8), ended: bool) -> Option((Option(Event), int)) {
     mut at := 2
     while at < held.len() and held[at] < 0x40 { at += 1 }
-    at == held.len() => { ended => Some((Some(Press(Char("["), alt = True)), 2)), None }
+    at == held.len() => { ended => typed(2, Press(Char("["), alt = True)), None }
     text := str.from(&held.slice(2, at))
     last := held[at]
+    text.strip_prefix("<") is Some(values) => Some((pointer(&values, last), at + 1))
+    // A report in the old form of three bytes behind it, from a terminal that knows no other.
+    last == 'M' and text == "" => { held.len() >= at + 4 => Some((None, at + 4)), None }
     text == "200" and last == '~' => whole_paste(held)
     numbers := text.split(";").map((part) { int.parse(part).or(0) })
     // One more than the sum of shift 1, alt 2 and ctrl 4.
@@ -100,20 +138,54 @@ sequence := (held: &List(u8), ended: bool) -> Option((Option(Press), int)) {
         last == 'Z' => Some(Tab)
         letter(last)
     }
-    press := found.map((key) {
-        Press(
+    event := found.map((key) -> Event {
+        .Typed(Press(
             key
             ctrl = bits.and(with, 4) != 0
             alt = bits.and(with, 2) != 0
             shift = last == 'Z' or bits.and(with, 1) != 0
-        )
+        ))
     })
-    Some((press, at + 1))
+    Some((event, at + 1))
 }
-whole_paste := (held: &List(u8)) -> Option((Option(Press), int)) {
+// A report as `ESC [ < code ; column ; row M`, with `m` for a button that was let go.
+pointer := (text: &str, last: u8) -> Option(Event) {
+    values := text.split(";").map((part) { int.parse(part) })
+    values.len() != 3 or (last != 'M' and last != 'm') => None
+    code := values[0].copy()?
+    button := bits.and(code, 3) is {
+        0 => Some(Button.Primary)
+        1 => Some(Button.Middle)
+        2 => Some(Button.Secondary)
+        _ => None
+    }
+    act: Act = {
+        bits.and(code, 64) != 0 => {
+            bits.and(code, 3) is {
+                0 => .WheelUp
+                1 => .WheelDown
+                // Wheels that go sideways.
+                _ => return None
+            }
+        }
+        held := button?
+        last == 'm' => .Release(held)
+        bits.and(code, 32) != 0 => .Drag(held),
+        .Click(held)
+    }
+    Some(.Mouse(Pointer(
+        values[1].copy()? - 1
+        values[2].copy()? - 1
+        act
+        ctrl = bits.and(code, 16) != 0
+        alt = bits.and(code, 8) != 0
+        shift = bits.and(code, 4) != 0
+    )))
+}
+whole_paste := (held: &List(u8)) -> Option((Option(Event), int)) {
     text := str.from(held)
     end := text.find(pasted)?
-    Some((Some(Press(Paste(text.slice(paste.len(), end)))), end + pasted.len()))
+    typed(end + pasted.len(), Press(Paste(text.slice(paste.len(), end))))
 }
 letter := (c: u8) -> Option(Key) {
     c is {
@@ -145,7 +217,9 @@ numbered := (n: int) -> Option(Key) {
 all := (text: &str) -> List(Press) {
     mut held := text.bytes()
     mut out: List(Press) = []
-    while next(&mut held, True) is Some(press) { out.push!(press) }
+    while next(&mut held, True) is Some(event) {
+        if event is Typed(press) { out.push!(press) }
+    }
     out
 }
 test "characters and control" {
@@ -178,6 +252,20 @@ test "sequences" {
     // Nobody knows these.
     all("\x1B[?1;2c\x1B[99~b") == [Press(Char("b"))]
 }
+test "the mouse" {
+    mut held :=
+        "\x1B[<0;3;4M\x1B[<0;3;4m\x1B[<32;5;6M\x1B[<65;1;1M\x1B[<20;2;2M\x1B[<66;1;1M\x1B[M !!a".bytes()
+    mut out: List(Event) = []
+    while next(&mut held, True) is Some(event) { out.push!(event) }
+    out == [
+        Event.Mouse(Pointer(2, 3, .Click(.Primary)))
+        Event.Mouse(Pointer(2, 3, .Release(.Primary)))
+        Event.Mouse(Pointer(4, 5, .Drag(.Primary)))
+        Event.Mouse(Pointer(0, 0, .WheelDown))
+        Event.Mouse(Pointer(1, 1, .Click(.Primary), ctrl = True, shift = True))
+        Event.Typed(Press(Char("a")))
+    ]
+}
 test "a paste is no keys" {
     all("\x1B[200~a\r\x1B[A\x1B[201~b") == [Press(Paste("a\r\x1B[A")), Press(Char("b"))]
 }
@@ -187,7 +275,9 @@ test "in any pieces" {
     mut out: List(Press) = []
     for c in &all {
         held.push!(c)
-        while next(&mut held, False) is Some(press) { out.push!(press) }
+        while next(&mut held, False) is Some(event) {
+            if event is Typed(press) { out.push!(press) }
+        }
     }
     out == [
         Press(Char("a"))

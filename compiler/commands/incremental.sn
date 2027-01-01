@@ -10,6 +10,7 @@ use commands.view.screen
 use compile
 use editor.complete
 use events
+use machine.target
 use packages.gather
 use packages.gather.given
 use packages.packages
@@ -19,7 +20,6 @@ use std.hash.xxh64
 use std.io
 use std.lists
 use std.paths
-use std.process
 use std.strings
 use syntax.source
 use syntax.source.finding
@@ -108,9 +108,9 @@ stamp := (files: &fs.Dir, path: &str) -> Stamp {
     path.ends_with("/") => Some(u64(fs.walk(files, path.copy()).ok()?.files().ok()?.len()))
     files.read(path).ok().map((it) { xxh64.of(&it) })
 }
-// `place` is where it stands. `number` is that of a file of the program, and -1 for one that is
+// `place` is where it stands. `number` is that of a file of the program, and none for one that is
 // held as a string or would mean another program if it were there.
-Watched := (place: str, name: str, number: int, stamp: Stamp, embedded: bool)
+Watched := (place: str, name: str, number: Option(int), stamp: Stamp, embedded: bool)
 // `open` are the texts that it was checked with in place of those on the disk.
 Base := (
     late: List(List(int))
@@ -128,7 +128,7 @@ Base := (
             is_open := self.held(&within) is Some(_)
             // One that changed since it was read is looked at with the first question.
             is_read := is_open or fs.read_str(&sys.fs, place).ok() == Some(file.text.copy())
-            self.watch!(sys, place, within, i)
+            self.watch!(sys, place, within, Some(i))
             if not is_read { self.watched[self.watched.len() - 1].stamp = None }
         }
         top := &files.files[files.first].dir
@@ -154,7 +154,7 @@ Base := (
         sys: &System
         place: str
         name: str
-        number: int = -1
+        number: Option(int) = None
         embedded: bool = False
     ) {
         self.watched.push!(Watched(place, name, number, stamp(&sys.fs, &place), embedded))
@@ -182,17 +182,18 @@ Base := (
                     it.path == one.name and it.embedded == one.embedded
                 }) is Some(i) => open[i].text.copy()
                 stamp(&sys.fs, &one.place) == one.stamp => continue
-                one.number < 0 => return None
+                one.number == None => return None
                 fs.read_str(&sys.fs, one.place).ok()?
             }
-            is_same := {
-                one.number < 0 => self.held(&one.name, one.embedded) == Some(text.copy())
-                c.tree.source.files[one.number].text == text
+            is_same := one.number is {
+                Some(number) => c.tree.source.files[number].text == text
+                None => self.held(&one.name, one.embedded) == Some(text.copy())
             }
             if is_same { continue }
+            Some(number) := one.number else => return None
             // One that says something about packages is read before any other.
-            if one.number < 0 or paths.name(&one.name) == "{packages.file}.sn" { return None }
-            out.push!(changed.Change(one.number, text))
+            if paths.name(&one.name) == "{packages.file}.sn" { return None }
+            out.push!(changed.Change(number, text))
         }
         Some(out)
     }
@@ -232,21 +233,17 @@ Base := (
         Some(changes) := self.typed(c, query, open, found) else => return Ok(unsure)
         changes.len() == 0 and then is Answered(_) and query == &None => Ok(Answer.Said(0, 0))
         json := c.tree.source.look.json
-        mut turn := 0
-        mut places: List(int) = []
-        // The turns with a mistake, for who asks for facts: a copy takes all the others again.
-        mut left: List(int) = []
+        mut rerun := Rerun(changes)
         mut said := ""
-        mut tries := complete.Tries()
         while {
             child := sys.process.fork().map_err(gather.io_text)?
-            if child is None { return Ok(Answer.Copy(changes, turn, places, left, tries)) }
+            if child is None { return Ok(Answer.Copy(rerun)) }
             mut running := child.expect("the copy has ended")
             got := running.wait!().map_err(gather.io_text)?
             text := { json => got.stdout.copy(), got.stderr.copy() }
             if got.code == complete.retry {
                 numbers := text.trim().split(" ").map((one) { int.parse(one).or(0) })
-                tries = complete.Tries(numbers[0], numbers.slice(1, numbers.len()))
+                rerun.tries = complete.Tries(numbers[0], numbers.slice(1, numbers.len()))
                 continue
             }
             if got.code == source.split {
@@ -256,15 +253,15 @@ Base := (
                 // What bodies in front of a mistake tell ends with their copy, so the next one
                 // starts over and leaves this one out.
                 number := int.parse(next).expect("a turn")
-                if query is Some(_) { left.push!(number) } else { turn = number }
-                places.push!(int.parse(at).expect("a place"))
+                if query is Some(_) { rerun.left.push!(number) } else { rerun.turn = number }
+                rerun.places.push!(int.parse(at).expect("a place"))
                 continue
             }
             // What a copy tells of its work stands alone.
             bodies := { json => int.parse(got.stderr.trim()).or(0), 0 }
             // One that broke off says that when it is checked from the start. Without a change this
             // was from the start.
-            if got.code != 0 and got.code != 1 and changes.len() > 0 { return Ok(unsure) }
+            if got.code != 0 and got.code != 1 and rerun.changes.len() > 0 { return Ok(unsure) }
             if query is Some(_) {
                 // A copy that says nothing may have ended before it came to the place, as at one
                 // in the head of a definition.
@@ -274,18 +271,14 @@ Base := (
                 return Ok(Answer.Said(got.code, bodies))
             }
             on.raw("{said}{text}")
-            return Ok(Answer.Said({ places.len() > 0 => 1, got.code }, bodies))
+            return Ok(Answer.Said({ rerun.places.len() > 0 => 1, got.code }, bodies))
         }
     }
-    // What the copy does, behind the turns up to `turn`.
+    // What the copy does.
     go_on := (
         &self
         checker: check.Checker
-        changes: &List(changed.Change)
-        turn: int
-        places: List(int)
-        left: List(int)
-        tries: &complete.Tries
+        rerun: &Rerun
         sys: &System
         from: &gather.Asked
         then: &Then
@@ -293,13 +286,16 @@ Base := (
         query: &Option(queries.Query)
     ) -> Never {
         mut c := checker
+        changes := &rerun.changes
         if changes.len() > 0 {
-            c.tree.source.rest.from = turn
-            c.tree.source.rest.said = places
-            if left.len() > 0 { c.tree.source.rest.after = source.Splits(0, left) }
+            c.tree.source.rest.from = rerun.turn
+            c.tree.source.rest.said = rerun.places.copy()
+            if rerun.left.len() > 0 {
+                c.tree.source.rest.after = source.Splits(0, rerun.left.copy())
+            }
         }
         if query is Some(asked) {
-            queries.work(sys, from, &mut c, &self.late, changes, asked, tries, on)
+            queries.work(sys, from, &mut c, &self.late, changes, asked, &rerun.tries, on)
         }
         if changes.len() > 0 {
             checked := changed.again(&mut c, &self.late, changes)
@@ -316,15 +312,18 @@ Base := (
 }
 
 // How a question ended, or that this is the copy that has to work it out.
-Answer :=
-    Said(code: int, bodies: int) |
-    Copy(
-        changes: List(changed.Change)
-        turn: int
-        places: List(int)
-        left: List(int)
-        tries: complete.Tries
-    )
+Answer := Said(code: int, bodies: int) | Copy(Rerun)
+
+// What a copy checks: the changed files, behind the turns up to `turn`. `places` are those of the
+// mistakes that earlier copies found, and `left` the turns with one, for who asks for facts: a copy
+// takes all the others again.
+Rerun := (
+    changes: List(changed.Change)
+    turn: int = 0
+    places: List(int) = []
+    left: List(int) = []
+    tries: complete.Tries = complete.Tries()
+)
 
 // The next line of the input. `came` is what stands behind the last one.
 line := (sys: &System, came: &mut str) -> Result(Option(str), io.Error) {
@@ -356,7 +355,7 @@ pub serve := (
     mut base := Base(changed.late(&checker), open.copy(), [])
     base.look!(&checker, sys)
     // A copy of a process is what Windows does not have, so there each check is from the start.
-    if process.system == "windows" {
+    if target.host.system() == target.Windows {
         done(on, then.finish(sys, from, checker, on)?)
         return Ok(0)
     }
@@ -366,19 +365,7 @@ pub serve := (
     while {
         base.answer(&checker, sys, then, on, &now, &query)? is {
             Said(code, bodies) => done(on, code, bodies)
-            Copy(changes, turn, places, left, tries) => base.go_on(
-                checker
-                &changes
-                turn
-                places
-                left
-                &tries
-                sys
-                from
-                then
-                on
-                &query
-            )
+            Copy(rerun) => base.go_on(checker, &rerun, sys, from, then, on, &query)
         }
         Some(next) := line(sys, &mut came).map_err(gather.io_text)? else => break
         asked := request(&next)?

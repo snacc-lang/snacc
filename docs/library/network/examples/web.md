@@ -1,6 +1,6 @@
 # std.http: routes, forms and cookies
 
-Tested programs for [routes, forms, cookies and WebSocket](../web.md). A handler is a function, so you can try it without a network:
+Tested programs for [routes](../routes.md), [forms, cookies and WebSocket](../web.md). A handler is a function, so you can try it without a network:
 
 ```test
 use std.http
@@ -10,19 +10,19 @@ use std.time
 // Signs in, and keeps what somebody uploads.
 site := () -> http.Router {
     http.Router.new([
-        http.Route(http.Post, "/in", (request, _params) { sign_in(request) })
-        http.Route(http.Get, "/me", (request, _params) {
+        http.Route(http.Post, "/in", sign_in)
+        http.Route(http.Get, "/me", (_, request, _) {
             request.headers.cookie("__Host-id") is {
                 Some(id) => http.Response.plain(&id)
                 None => http.Response.redirect("/in").expect("a place")
             }
         })
-        http.Route(http.Post, "/photos/:year", (request, params) {
+        http.Route(http.Post, "/photos/:year", (_, request, params) {
             http.Response.plain("{params.get("year").or("")}: {names(request).or("no form")}")
         })
     ])
 }
-sign_in := (request: &http.ServerRequest) -> http.Response {
+sign_in := (_: &(), request: &http.ServerRequest, _: &http.Params) -> http.Response {
     http.Form.read(request, 1000) is {
         Ok(form) => {
             if form.get("word") != Some("open sesame") { return http.Response.plain("no", status = 403) }
@@ -42,7 +42,7 @@ names := (request: &http.ServerRequest) -> Result(str, http.FormError) {
     Ok(out)
 }
 asked := (request: http.Request) -> http.Response {
-    site().answer(&http.ServerRequest.from(request).ok().expect("a request"))
+    site().answer(&(), &http.ServerRequest.from(request).ok().expect("a request"))
 }
 said := (answer: &http.Response) -> str {
     { answer.body is http.Bytes(bytes) => str.from(&bytes), "" }
@@ -123,7 +123,7 @@ main := (sys: System) -> Result(()) {
 Some(Text("hello Ada")) Some("greet") Some(Some(1000))
 ```
 
-A handler reads the names around it where they are, so it can't leave the function that has them. Make the router beside the store, or in a function that is given what to do with it. Then `main` and the tests share the routes:
+A [store behind routes](../routes.md#state-and-errors) is the state of the router, so `main` and the tests share the routes:
 
 ```test
 use std.http
@@ -131,27 +131,29 @@ use std.strings
 use std.tasks
 use std.testing
 
-routed(R) := (names: &tasks.Shared(List(str)), by: (&http.Router) -> R) -> R {
-    by(&http.Router.new([
-        http.Route(http.Get, "/names", (_request, _params) { http.Response.plain(names.get().join(" ")) })
-        http.Route(http.Post, "/names/:name", (_request, params) {
-            names.change_with(params.get("name").or(""), (all, name) { all.push!(name) })
-            http.Response.plain("", status = 201)
-        })
-    ]))
+Names := tasks.Shared(List(str))
+
+list := (names: &Names, _: &http.ServerRequest, _: &http.Params) -> http.Response {
+    http.Response.plain(&names.get().join(" "))
+}
+add := (names: &Names, _: &http.ServerRequest, params: &http.Params) -> http.Response {
+    names.change_with(params.get("name").or(""), (all, name) { all.push!(name) })
+    http.Response.plain("", status = 201)
+}
+routes := () -> http.Router(Names) {
+    http.Router.new([http.Route(http.Get, "/names", list), http.Route(http.Post, "/names/:name", add)])
 }
 serve := (sys: &System) -> Result(()) {
     names := sys.tasks.shared(["ada"])
     listener := sys.net.listen(8080)?
-    routed(&names, (router) {
-        http.Server(&sys.tasks, &sys.clock).run(listener.incoming(), (request) { router.answer(request) })
-    })?
+    api := routes()
+    http.Server(&sys.tasks, &sys.clock).run(listener, (request) { api.answer(&names, request) })?
     Ok(())
 }
 test "a store behind the routes" {
     names := testing.tasks(1).tasks.shared(["ada"])
     request := http.ServerRequest.from(http.Request(http.Post, "http://a/names/bob"))?
-    routed(&names, (router) { router.answer(&request).status }) == 201
+    routes().answer(&names, &request).status == 201
     names.get() == ["ada", "bob"]
 }
 ```

@@ -5,6 +5,7 @@ The compiler and all tools are in one program, `snacc`. Start with [commands](co
 | Page | For |
 |---|---|
 | [commands](commands.md) | every command and option |
+| [doc](doc.md) | what `snacc doc` shows, and which comment is whose |
 | [debugging](debugging.md) | panics, `gdb`, `lldb`, core files and `perf` |
 | [packages](packages.md) | `package.sn`, and code from others |
 | [format](format.md) | how `snacc format` lays out code |

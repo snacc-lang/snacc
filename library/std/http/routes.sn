@@ -7,12 +7,31 @@ use std.strings
 
 // Which handler answers which path.
 
+// What a handler can return: an answer, or a `Result` of two things that can. An error type of a
+// program says here, and nowhere else, which answer it is.
+pub Reply := interface { response: (self) -> messages.Response }
+
+messages.Response {
+    // Itself.
+    pub response := (self) -> messages.Response { self }
+}
+Result(T: Reply, E: Reply) {
+    // The answer of what is there.
+    pub response := (self) -> messages.Response {
+        { self } is {
+            Ok(out) => out.response()
+            Err(why) => why.response()
+        }
+    }
+}
+
 // `path` is one like `/users/:id` or `/files/*path`: `:id` stands for one segment, and `*path` at
-// the end for all that are left, which can be an empty one.
-pub Route := (
+// the end for all that are left, which can be an empty one. `by` is given the state that
+// `Router.answer` was given.
+pub Route(S, R: Reply) := (
     method: messages.Method
     path: str
-    by: (&requests.ServerRequest, &Params) -> messages.Response
+    by: (&S, &requests.ServerRequest, &Params) -> R
 )
 // What stood in the place of each name, without escapes.
 pub Params := priv (all: List((str, str))) {
@@ -87,9 +106,12 @@ Row := (at: int, steps: List(Step)) {
 }
 
 // Finds the handler of a request. A route with GET also answers HEAD.
-pub Router := priv (routes: List(Route), rows: List(Row)) {
+pub Router(S = (), R: Reply = messages.Response) := priv (
+    routes: List(Route(S, R))
+    rows: List(Row)
+) {
     // Panics when a path cannot be read, or when two routes mean the same.
-    pub new := (routes: List(Route)) -> Router {
+    pub new := (routes: List(Route(S, R))) -> Router(S, R) {
         mut rows: List(Row) = []
         for (i, route) in routes.enumerate() {
             row := Row.of(i, &route.path)
@@ -108,7 +130,11 @@ pub Router := priv (routes: List(Route), rows: List(Row)) {
         Router(routes, rows)
     }
     // None when there is no such path. One that is there, but not with this method, gets 405.
-    pub find := (&self, request: &requests.ServerRequest) -> Option(messages.Response) {
+    pub find := (
+        &self
+        state: &S
+        request: &requests.ServerRequest
+    ) -> Option(messages.Response) {
         mut parts := request.url.segments()
         // `http://a` asks for the same as `http://a/`.
         if parts.len() == 0 { parts.push!("") }
@@ -121,7 +147,7 @@ pub Router := priv (routes: List(Route), rows: List(Row)) {
             method := &route.method
             if request.method == method
                     or (request.method == messages.Head and method == messages.Get) {
-                return Some((route.by)(request, &params))
+                return Some((route.by)(state, request, &params).response())
             }
             allowed.push!(method.str())
             if method == messages.Get { allowed.push!("HEAD") }
@@ -132,22 +158,29 @@ pub Router := priv (routes: List(Route), rows: List(Row)) {
         Some(out)
     }
     // The same, with 404 for all others.
-    pub answer := (&self, request: &requests.ServerRequest) -> messages.Response {
-        self.find(request) is Some(out) => out
+    pub answer := (&self, state: &S, request: &requests.ServerRequest) -> messages.Response {
+        self.find(state, request) is Some(out) => out
         messages.Response.plain("not found", status = 404)
     }
-    asked := (&self, method: messages.Method, path: &str) -> str {
+    asked := (&self, state: &S, method: messages.Method, path: &str) -> str {
         request := requests.ServerRequest.from(messages.Request(method, "http://a{path}"))
             .ok()
             .expect("a URL")
-        out := self.answer(&request)
+        out := self.answer(state, &request)
         out.body is messages.Bytes(bytes) and out.status == 200 => str.from(&bytes)
         "{out.status} {out.headers.get("allow").or("")}".trim()
     }
 }
 
-named := (path: str) -> Route {
-    Route(messages.Get, path, (_request, params) { messages.Response.plain("{params.all}") })
+named := (path: str) -> Route((), messages.Response) {
+    Route(messages.Get, path, (_, _, params) { messages.Response.plain("{params.all}") })
+}
+// They answer with the state and a number of their own.
+first := (base: &int, _: &requests.ServerRequest, _: &Params) -> messages.Response {
+    messages.Response(base + 1)
+}
+second := (base: &int, _: &requests.ServerRequest, _: &Params) -> messages.Response {
+    messages.Response(base + 2)
 }
 test "a word wins over a name, and a name over the rest" {
     router := Router.new([
@@ -155,9 +188,9 @@ test "a word wins over a name, and a name over the rest" {
         named("/a/:xc/c")
         named("/:bd/b/d")
         named("/a/:x")
-        Route(messages.Get, "/a/b", (_request, _params) { messages.Response.plain("word") })
+        Route(messages.Get, "/a/b", (_, _, _) { messages.Response.plain("word") })
         named("/")
-        Route(messages.Get, "/a/", (_request, _params) { messages.Response.plain("slash") })
+        Route(messages.Get, "/a/", (_, _, _) { messages.Response.plain("slash") })
     ])
     for (path, wanted) in [
         ("", "[]")
@@ -177,29 +210,45 @@ test "a word wins over a name, and a name over the rest" {
         ("/x//y/z", "404")
         ("/x/y/z/", "[(\"all\", \"x/y/z/\")]")
     ] {
-        got := router.asked(messages.Get, path)
+        got := router.asked(&(), messages.Get, path)
         if got != wanted { panic("{path}: {got}") }
     }
 }
 test "what a path has no answer for" {
     router := Router.new([
-        named("/a")
-        Route(messages.Put, "/a", (_request, _params) { messages.Response(200) })
-        Route(messages.Post, "/b", (_request, _params) { messages.Response(200) })
+        Route(messages.Get, "/a", first)
+        Route(messages.Put, "/a", first)
+        Route(messages.Post, "/b", first)
     ])
-    router.asked(messages.Head, "/a") == "[]"
-    router.asked(messages.Delete, "/a") == "405 GET, HEAD, PUT"
-    router.asked(messages.Get, "/b") == "405 POST"
-    router.asked(messages.Get, "/c") == "404"
+    router.asked(&200, messages.Head, "/a") == "201"
+    router.asked(&200, messages.Delete, "/a") == "405 GET, HEAD, PUT"
+    router.asked(&200, messages.Get, "/b") == "405 POST"
+    router.asked(&200, messages.Get, "/c") == "404"
 }
 test "a route for HEAD wins in any order" {
-    get := () -> Route { Route(messages.Get, "/a", (_request, _params) { messages.Response(201) }) }
-    head := () -> Route {
-        Route(messages.Head, "/a", (_request, _params) { messages.Response(202) })
-    }
+    get := () -> Route(int, messages.Response) { Route(messages.Get, "/a", first) }
+    head := () -> Route(int, messages.Response) { Route(messages.Head, "/a", second) }
     for routes in [[get(), head()], [head(), get()]] {
         router := Router.new(routes.copy())
-        router.asked(messages.Head, "/a") == "202"
-        router.asked(messages.Get, "/a") == "201"
+        router.asked(&200, messages.Head, "/a") == "202"
+        router.asked(&200, messages.Get, "/a") == "201"
     }
+}
+// A handler says which answer its error is by the type of the error.
+Missing := (what: str) {
+    response := (self) -> messages.Response { messages.Response.plain(&self.what, status = 404) }
+}
+held := (names: &List(str), _: &requests.ServerRequest, params: &Params) -> Result(
+    messages.Response
+    Missing
+) {
+    name := params.get("name").or("")
+    not names.has(&name) => Err(Missing(name))
+    Ok(messages.Response(201))
+}
+test "state, and an error as an answer" {
+    router := Router.new([Route(messages.Get, "/:name", held)])
+    names := ["ada"]
+    router.asked(&names, messages.Get, "/ada") == "201"
+    router.asked(&names, messages.Get, "/bob") == "404"
 }

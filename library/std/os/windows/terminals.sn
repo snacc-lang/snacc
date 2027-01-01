@@ -23,13 +23,17 @@ pub state := (input: int, output: int, to: int) -> Result((), io.Kind) {
     calls.check(calls.ask(raw.imported("kernel32.dll", "GetConsoleMode"), os.real(output), to + 8))?
     Ok(())
 }
-// Gives each key at once and shows none, with the sequences of other systems for keys and for text.
-// What was before goes to `to`.
-pub open := (input: int, output: int, to: int) -> Result((), io.Kind) {
+// Gives each key at once and shows none, with the sequences of other systems for keys, the mouse
+// and text. What was before goes to `to`.
+pub open := (input: int, output: int, to: int, mouse: bool) -> Result((), io.Kind) {
     state(input, output, to)?
     (keys, text) := (os.real(input), os.real(output))
-    // No ENABLE_PROCESSED_INPUT, LINE_INPUT and ECHO_INPUT, but VIRTUAL_TERMINAL_INPUT.
-    now := bits.or(bits.and(calls.half(raw.word(to)), bits.not(7)), 0x200)
+    // No ENABLE_PROCESSED_INPUT, LINE_INPUT and ECHO_INPUT, but WINDOW_INPUT, which tells of a new
+    // size, and VIRTUAL_TERMINAL_INPUT.
+    mut now := bits.or(bits.and(calls.half(raw.word(to)), bits.not(7)), 0x208)
+    // The console marks text with the mouse itself until QUICK_EDIT_MODE goes, which only counts
+    // with EXTENDED_FLAGS. Without MOUSE_INPUT its reports come as sequences alone.
+    if mouse { now = bits.or(bits.and(now, bits.not(0x50)), 0x80) }
     calls.check(mode(keys, now))?
     // ENABLE_PROCESSED_OUTPUT and VIRTUAL_TERMINAL_PROCESSING.
     if calls.check(mode(text, bits.or(calls.half(raw.word(to + 8)), 5))) is Err(why) {
@@ -43,7 +47,10 @@ mode := (handle: int, to: int) -> int {
 }
 // Asks for no memory, since it can run in a thread of the console.
 pub close := (input: int, output: int, from: int) {
-    _ = mode(os.real(input), calls.half(raw.word(from)))
+    before := calls.half(raw.word(from))
+    // QUICK_EDIT_MODE comes back only with EXTENDED_FLAGS.
+    extended := { bits.and(before, 0x40) != 0 => 0x80, 0 }
+    _ = mode(os.real(input), bits.or(before, extended))
     _ = mode(os.real(output), calls.half(raw.word(from + 8)))
 }
 // Columns and rows: from the left of the window to the right and from its top to its bottom.
@@ -61,9 +68,17 @@ record := 20
 most := 128
 // Between two looks at whether the task was stopped, in milliseconds.
 pause := 50
-// Adds what was typed. False when nothing was before this moment. The console also says when a key
-// is let go, so a wait can end without anything to read.
-pub read := (out: &mut List(u8), input: int, until: &Option(int)) -> Result(bool, io.Kind) {
+// The console says a new size among what is typed, and no signal does.
+pub window: Option(int) = None
+// Adds what was typed. False when nothing was before this moment, and True with nothing added once
+// the window has another size. The console also says when a key is let go, so a wait can end
+// without anything to read.
+pub read := (
+    out: &mut List(u8)
+    input: int
+    _: Option(int)
+    until: &Option(int)
+) -> Result(bool, io.Kind) {
     room := List.repeat(0, most * record / 8)
     mut units: List(u8) = []
     while {
@@ -87,21 +102,34 @@ pub read := (out: &mut List(u8), input: int, until: &Option(int)) -> Result(bool
             most
             raw.address(&count)
         ))?
-        for i in 0..calls.half(count[0]) { typed(&mut units, pointers.address(&room) + i * record) }
+        mut resized := False
+        for i in 0..calls.half(count[0]) {
+            at := pointers.address(&room) + i * record
+            // WINDOW_BUFFER_SIZE_EVENT.
+            if wide.unit(at) == 4 { resized = True }
+            typed(&mut units, at)
+        }
         size := units.len() / 2
         // The second half of a pair comes as a key of its own.
         if size > 0 and not is_half(&units) {
             out.push_str!(wide.parse(pointers.address(&units), size))
             return Ok(True)
         }
+        if resized { return Ok(True) }
     }
 }
-// Adds the unit of a KEY_EVENT as often as it is repeated. One that is let go counts for Alt alone,
-// which gives the character of a number that was typed.
-typed := (units: &mut List(u8), at: int) {
-    unit := wide.unit(at + 14)
+// A console has no pair to resize.
+pub resize := (_: int, _: int, _: int) -> Result((), io.Kind) { Err(io.Unsupported) }
+// Whether the record at this address is a key with a character: one that is let go counts for Alt
+// alone, which gives the character of a number that was typed.
+pub has_character := (at: int) -> bool {
     is_down := raw.byte(at + 4) != 0
-    if wide.unit(at) != 1 or unit == 0 or not (is_down or wide.unit(at + 10) == 0x12) { return }
+    wide.unit(at) == 1 and wide.unit(at + 14) != 0 and (is_down or wide.unit(at + 10) == 0x12)
+}
+// Adds the unit of a key as often as it is repeated.
+typed := (units: &mut List(u8), at: int) {
+    if not has_character(at) { return }
+    unit := wide.unit(at + 14)
     for _ in 0..numbers.max(wide.unit(at + 8), 1) {
         units.push!(u8.truncate(unit))
         units.push!(u8.truncate(unit / 256))
@@ -146,29 +174,60 @@ open_console := (name: str) -> os.Handle {
 same := (one: &List(int), other: &List(int)) -> bool {
     calls.half(one[0]) == calls.half(other[0]) and calls.half(one[1]) == calls.half(other[1])
 }
-// Whether a key that is typed is read, once, and the console is then as it was before.
-echoes := (keys: int, text: int) -> Result(bool, io.Kind) {
-    (before, now) := (List.repeat(0, words), List.repeat(0, words))
-    open(keys, text, pointers.address(&before))?
-    typed := [1 + bits.shl(1, 32), 1 + bits.shl(0x41, 16) + bits.shl(0x61, 48), 0]
+// Puts a record in what a console has to say: its type, and for a key that it is down and what it
+// is, with its unit.
+say := (keys: int, first: int, second: int) -> Result((), io.Kind) {
+    one := [first, second, 0]
     count: Array(int, 1) = [0]
     calls.check(calls.ask(
         raw.imported("kernel32.dll", "WriteConsoleInputW")
         keys
-        pointers.address(&typed)
+        pointers.address(&one)
         1
         raw.address(&count)
-    ))?
+    ))
+}
+// A key that goes down, with the character that it gives.
+press := (keys: int, unit: int) -> Result((), io.Kind) {
+    say(keys, 1 + bits.shl(1, 32), 1 + bits.shl(unit, 48))
+}
+ready_now := (keys: int) -> Result(bool, io.Kind) {
+    waits.ready(keys, os.to_read, &Some(0), late = True)
+}
+// Whether a key that is typed is read, once, and the console is then as it was before.
+echoes := (keys: int, text: int) -> Result(bool, io.Kind) {
+    (before, now) := (List.repeat(0, words), List.repeat(0, words))
+    open(keys, text, pointers.address(&before), True)?
+    // One key is ready, without the end of a line.
+    nothing := not ready_now(keys)?
+    press(keys, 'a')?
+    is_one := ready_now(keys)?
     mut got: List(u8) = []
-    is_read := read(&mut got, keys, &None)? and not read(&mut got, keys, &Some(0))?
+    is_read := read(&mut got, keys, None, &None)? and not read(&mut got, keys, None, &Some(0))?
+    // A new size is heard, and adds nothing.
+    say(keys, 4, 0)?
+    is_told := read(&mut got, keys, None, &Some(0))? and got.len() == 1
     close(keys, text, pointers.address(&before))
-    open(keys, text, pointers.address(&now))?
+    open(keys, text, pointers.address(&now), False)?
     close(keys, text, pointers.address(&now))
-    Ok(is_read and got == ['a'] and same(&now, &before))
+    Ok(nothing and is_one and is_read and is_told and got == ['a'] and same(&now, &before))
+}
+// Whether a console that takes lines is ready only once one is whole.
+lines := (keys: int) -> Result(bool, io.Kind) {
+    press(keys, 'a')?
+    early := ready_now(keys)?
+    press(keys, '\r')?
+    Ok(not early and ready_now(keys)?)
 }
 test "what is typed into a console is read, and it is as it was before" {
     console() is {
         Some((keys, text)) => echoes(keys.number, text.number) == Ok(True)
         None => True
+    }
+}
+test "a console that takes lines is ready once one is whole" {
+    if console() is Some((keys, _)) {
+        _ = calls.ask(raw.imported("kernel32.dll", "FlushConsoleInputBuffer"), os.real(keys.number))
+        lines(keys.number) == Ok(True)
     }
 }

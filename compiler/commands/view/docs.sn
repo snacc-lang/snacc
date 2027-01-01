@@ -4,9 +4,10 @@ use check.facts.definitions
 use check.facts.said
 use check.types
 use check.typing.reading
-use commands.change.plan
 use commands.pages
 use commands.pages.guides
+use commands.view.docs.asked
+use commands.view.docs.text
 use commands.view.screen
 use compile
 use packages.about
@@ -14,93 +15,22 @@ use packages.gather
 use packages.library
 use packages.packages
 use std.ansi
-use std.layout
 use std.lists
 use std.maps
 use std.numbers
 use std.paths
 use std.sort
 use std.strings
+use syntax.comments
 use syntax.dotted
 use syntax.privacy
 use syntax.source
-use syntax.source.highlight
 use syntax.tree
 
 // `snacc doc`: what the library or a program defines for others, with the comment that stands above
 // it. It is read from the source, so it is never older than that.
 
-// `begins` is the first one of its module, and `about` the first comment of that file. `at` is
-// where it is written, seen from the package or from the library.
-pub Doc := (
-    module: str
-    about: str
-    begins: bool
-    name: str
-    kind: facts.What
-    says: str
-    doc: str
-    at: Place
-) {
-    pub line := (&self, paint: &ansi.Colors, width: int) -> str {
-        head := {
-            self.begins => {
-                about := reflowed(&self.about, width)
-                "{paint.bold(self.module)}\n{ about == "" => "", "{highlight.message(paint, &about)}\n" }\n"
-            }
-            ""
-        }
-        says := self.says.split("\n").map((one) { "  {highlight.line(paint, one)}" }).join("\n")
-        doc := reflowed(&self.doc, width - "    ".len())
-        "{head}{says}{ doc == "" => "", "\n    {highlight.message(paint, &doc).replace("\n", "\n    ")}" }"
-    }
-}
-Place := (file: str, line: int)
-// A comment is broken where its source was. In a narrower terminal its paragraphs are broken anew:
-// lines that are set in, the items of a list and rows of a table stay lines of their own.
-reflowed := (text: &str, room: int) -> str {
-    lines := text.split("\n")
-    room <= 0 or lines.all((line) { layout.width(line) <= room }) => text.copy()
-    mut out: List((text: str, code: bool)) = []
-    mut joins := False
-    mut fenced := False
-    for line in &lines {
-        is_fence := line.starts_with("```")
-        if is_fence { fenced = not fenced }
-        is_code := line.starts_with(" ") or (fenced and not is_fence)
-        own := is_code or is_fence or line == "" or line.starts_with("|")
-        if joins and not own and not line.starts_with("- ") {
-            out[out.len() - 1].text = "{out[out.len() - 1].text} {line}"
-        } else {
-            out.push!((text = line.copy(), code = is_code))
-        }
-        joins = not own
-    }
-    out.map((one) {
-        one.code => one.text.copy()
-        layout.wrap(one.text, room).join("\n")
-    }).join(
-        "\n"
-    )
-}
-test "what stands in a fence keeps its lines" {
-    reflowed(&"```\na := 1\nb := 2\n```\none\ntwo three", 8)
-        == "```\na := 1\nb := 2\n```\none two\nthree"
-}
-Module := (module: str, about: str) {
-    pub columns := () -> List(layout.Column) {
-        [layout.Column("module"), layout.Column("about", cut = layout.Wrap)]
-    }
-    pub row := (&self) -> layout.Row {
-        layout.Row(
-            [
-                layout.Cell(self.module.copy(), ansi.Name)
-                layout.Cell(self.about.split("\n")[0], ansi.Prose)
-            ]
-            0
-        )
-    }
-}
+pub Doc := text.Doc
 
 // What can be asked for by name: the modules, and what they define. With `whole` the modules as
 // `std.` begins them.
@@ -121,7 +51,7 @@ pub functions := (c: &check.Checker) -> List(str) {
 }
 pub show := (
     sys: &System
-    named: Option(str)
+    named: &List(str)
     of: Option(str)
     private: bool
     every: bool
@@ -130,85 +60,89 @@ pub show := (
     guide: Option(str)
     on: &screen.Screen
 ) -> Result(int, str) {
+    html is Some(_) and named.len() > 1 =>
+        Err("--html writes one package or all there is: name one package, or none")
+    mut asks: List(Option(asked.Listed)) = []
+    for name in named { asks.push!({ of == None => asked.listed(sys, name, on)?, None }) }
+    // What no package of its own has is looked for in one program, which is read once.
+    is_whole := html is Some(_) or named.len() == 0 or asks.any((one) { one is None })
+    theirs := { html is Some(_) and asks.len() == 1 => asks[0].copy(), None }
+    mut whole: List(Doc) = []
+    if is_whole { whole = read(sys, &of, &theirs, private, &from, on)? }
+    if html is Some(dir) {
+        title := { of is Some(path) => titled(sys, &path)?, "snacc" }
+        texts := { guide is Some(start) => guides.read(&sys.fs, &start)?, guides.Guides() }
+        count := pages.write(sys, &dir, &title, whole, texts)?
+        on.done("wrote", dir, [screen.counted(count, "page")])
+        return Ok(0)
+    }
+    if named.len() == 0 {
+        if of is Some(_) or every { told(on, &whole), return Ok(0) }
+        mut modules: List(text.Module) = []
+        for one in &whole { if one.begins { modules.push!(text.Module(one.module, one.about)) } }
+        on.table(&modules)
+        return Ok(0)
+    }
+    mut out: List(Doc) = []
+    mut missing: List(str) = []
+    for (i, name) in named.enumerate() {
+        done := &asks[i] is {
+            Some(it) => {
+                its := read(sys, &of, &Some(it.copy()), private, &from, on)?
+                asked.matched(&its, &it.asked, &mut out)
+            }
+            None => asked.matched(&whole, name, &mut out)
+        }
+        if done is Err(why) { missing.push!(why) }
+    }
+    missing.len() > 0 => Err(missing.join("\nerror: "))
+    told(on, &out)
+    Ok(0)
+}
+told := (on: &screen.Screen, all: &List(Doc)) {
+    if on.json {
+        // A program that shows the signature shows with it what the block asks.
+        for one in all {
+            mut whole := one.copy()
+            whole.says = whole.signature()
+            on.object(&whole)
+        }
+    } else {
+        on.texts(&text.grouped(all))
+    }
+}
+// All that the program here, the package at `of` or a package that the program uses defines.
+read := (
+    sys: &System
+    of: &Option(str)
+    theirs: &Option(asked.Listed)
+    private: bool
+    from: &Option(str)
+    on: &screen.Screen
+) -> Result(List(Doc), str) {
     plain := on.way()
-    theirs := { of == None => listed(sys, &named, on)?, None }
-    name := { theirs is Some(it) => Some(it.asked), named }
     known := of is {
         Some(path) => {
-            screen.fits(&path, on.json)?
-            compile.known(sys, gather.Asked(path, from), plain)?
+            screen.fits(path, on.json)?
+            compile.known(sys, gather.Asked(path.copy(), from.copy()), plain)?
         }
         None => theirs is {
             // What else the program here is made of can have a mistake, and is not looked at.
             Some(it) => compile.known(
                 sys
-                gather.Asked(library = from)
+                gather.Asked(library = from.copy())
                 gather.Way(
                     color = on.color
                     added = [source.Held("main.sn", "use {it.word}\nmain := () \{ \}\n")]
                 )
             )?
-            None => compile.held(sys, from, importing(sys, from)?, plain)?
+            None => compile.held(sys, from.copy(), importing(sys, from.copy())?, plain)?
         }
     }
-    all := found(&known, &{ of is Some(_) => Some(""), theirs.map((it) { it.name }) }, private)
+    of_one := { of is Some(_) => Some(""), theirs.map((it) { it.name.copy() }) }
+    all := found(&known, &of_one, private)
     all.len() == 0 and not private => Err("nothing here is `pub`: `--private` shows the rest")
-    if html is Some(dir) {
-        title := { of is Some(path) => titled(sys, &path)?, "snacc" }
-        texts := { guide is Some(start) => guides.read(&sys.fs, &start)?, guides.Guides() }
-        count := pages.write(sys, &dir, &title, all, texts)?
-        on.done("wrote", dir, [screen.counted(count, "page")])
-        return Ok(0)
-    }
-    Some(asked) := name else => {
-        if of is Some(_) or every { on.texts(&all), return Ok(0) }
-        mut modules: List(Module) = []
-        for one in &all { if one.begins { modules.push!(Module(one.module, one.about)) } }
-        on.table(&modules)
-        return Ok(0)
-    }
-    mut out: List(Doc) = []
-    mut names: List(str) = []
-    for one in all {
-        parts := one.name.split(".")
-        last := parts[parts.len() - 1]
-        module := dotted.Module(&dotted.parse(&one.module)).last()
-        // Also as it is asked for: behind its module.
-        for word in [one.name.copy(), last.copy(), "{module}.{last}"] {
-            if not names.has(&word) { names.push!(word) }
-        }
-        if not means(&asked, one) { continue }
-        begins := out.len() == 0 or out[out.len() - 1].module != one.module
-        out.push!(Doc(
-            one.module
-            { ends(&one.module, &asked) => one.about, "" }
-            begins
-            one.name
-            one.kind
-            one.says
-            one.doc
-            one.at
-        ))
-    }
-    out.len() == 0 =>
-        Err("no documentation for {asked}{ asked.nearest(&names) is { Some(near) => ", did you mean {near}?", None => "; snacc doc lists the modules" } }")
-    on.texts(&out)
-    Ok(0)
-}
-// A package that the program here uses, and what somebody asks of it, behind the word that the
-// program has for it.
-Listed := (name: str, word: str, asked: str)
-listed := (sys: &System, name: &Option(str), on: &screen.Screen) -> Result(Option(Listed), str) {
-    Some(asked) := name else => return Ok(None)
-    for one in &plan.own(sys, "", on)?.lines {
-        if not one.is_own() { continue }
-        for called in [&one.name, &one.word] {
-            if asked.strip_prefix(called) is Some(rest) and (rest == "" or rest[0] == '.') {
-                return Ok(Some(Listed(one.name, one.word, "{one.word}{rest}")))
-            }
-        }
-    }
-    Ok(None)
+    Ok(all)
 }
 // What the site of a package is called: like its directory.
 titled := (sys: &System, path: &str) -> Result(str, str) {
@@ -223,27 +157,52 @@ importing := (sys: &System, from: Option(str)) -> Result(str, str) {
     }
     Ok("{out}main := () \{ \}\n")
 }
-// Whether this word is the module, the name or its last part, or both together.
-means := (asked: &str, one: &Doc) -> bool {
-    bare := (name: &str) -> str { name.replace("!", "") }
-    word := bare(asked)
-    name := bare(&one.name)
-    ends(&one.module, asked) or name == word or name.ends_with(".{word}") => True
-    // `strings.trim` and `std.strings.str.trim` are the module and the name.
-    whole := "{bare(&one.module)}.{name}"
-    last := dotted.Module(&dotted.parse(&one.module)).last()
-    whole == word or "{last}.{name}" == word => True
-    parts := name.split(".")
-    // A type brings its functions, also where its module is said.
-    "{last}.{parts[parts.len() - 1]}" == word
-        or name.starts_with("{word}.")
-        or "{last}.{name}".starts_with("{word}.")
-}
-ends := (module: &str, asked: &str) -> bool { module == asked or module.ends_with(".{asked}") }
-
 // `at` is where it stands, or where the name stands that a type of an inner file has for others,
 // and `rank` its place among what belongs to that one. `from` is where it is written.
-Found := (at: int, rank: int, name: str, kind: facts.What, says: str, doc: str, from: int)
+// `comment` is where its comment begins, or -1.
+Found := (
+    at: int
+    rank: int
+    name: str
+    kind: facts.What
+    says: str
+    doc: str
+    from: int
+    comment: int
+    bound: str = ""
+)
+// The comment of a definition, and where it begins.
+remark := (c: &check.Checker, marked: &maps.Map(int, int), node: int) -> (str, int) {
+    mut known := comments.Known()
+    at := said.commented(c, marked, node, &mut known)
+    at < 0 => ("", -1)
+    (comments.text(&c.tree.source.files[c.tree.source.file_at(at)], at), at)
+}
+// The types of the block of a method, as `Map(K: Eq, V)`, when it asks more of them than the type
+// does: else nobody sees that `sum` is only there for a list of numbers.
+narrowed := (c: &check.Checker, one: &types.Member) -> str {
+    type := &c.types.declarations[one.own]
+    mut all: List(str) = []
+    mut asks := False
+    for i in 0..one.around.len() {
+        node := c.link(one.around.from + i)
+        bound := bound_of(c, node)
+        if bound != ""
+                and not (i < type.of.len() and bound_of(c, c.link(type.of.from + i)) == bound) {
+            asks = True
+        }
+        all.push!(c.tree.slice(c.tree.nodes[node].span))
+    }
+    asks => "{c.word(type.name)}({all.join(", ")})"
+    ""
+}
+// What a type parameter is bound by, or "".
+bound_of := (c: &check.Checker, node: int) -> str {
+    tree.TypeParameter(_, bounds, _) := c.kind(node) else => ""
+    mut out: List(str) = []
+    for i in bounds.from..bounds.to { out.push!(c.tree.slice(c.tree.nodes[c.link(i)].span)) }
+    out.join(" + ")
+}
 // Of the library, or of a package, "" for the one that is here. Of another one only that is there
 // which its `package.sn` shows.
 found := (c: &check.Checker, package: &Option(str), private: bool) -> List(Doc) {
@@ -278,14 +237,16 @@ found := (c: &check.Checker, package: &Option(str), private: bool) -> List(Doc) 
         name := "{owner}{word}"
         not wanted(node, &name) => None
         span := c.tree.nodes[node].span
+        (doc, comment) := remark(c, &marked, node)
         Some(Found(
             span.from
             0
             name
             what
             "{owner}{said.written(c, facts.Fact(span, what, type, facts.Node(node)), node, &word)}"
-            said.comment(c, &marked, node)
+            doc
             span.from
+            comment
         ))
     }
     mut unsaid: maps.Set(int) = maps.Set.new()
@@ -305,7 +266,7 @@ found := (c: &check.Checker, package: &Option(str), private: bool) -> List(Doc) 
             }
             it.says.copy()
         }
-        all.push!(Found(it.at, 0, it.name, it.kind, says, it.doc, it.from))
+        all.push!(Found(it.at, 0, it.name, it.kind, says, it.doc, it.from, it.comment))
     }
     mut brought: maps.Map(int, Found) = maps.Map.new()
     for one in &c.types.declarations {
@@ -320,6 +281,7 @@ found := (c: &check.Checker, package: &Option(str), private: bool) -> List(Doc) 
             open(c, one, c.tree.node(one.node).span.from, &raw.says, private)
             raw.doc.copy()
             raw.from
+            raw.comment
         )
         behind := { private => None, inner(c, one) }
         behind is {
@@ -328,9 +290,21 @@ found := (c: &check.Checker, package: &Option(str), private: bool) -> List(Doc) 
                 node := real.node
                 fact := facts.Fact(c.tree.nodes[node].span, facts.Type, -1, facts.Node(node))
                 after := said.rest(c, &fact, node)
-                doc := { it.doc == "" => said.comment(c, &marked, node), it.doc.copy() }
+                (doc, comment) := {
+                    it.doc == "" => remark(c, &marked, node)
+                    (it.doc.copy(), it.comment)
+                }
                 rest := open(c, real, after.from, &after.text, private)
-                whole := Found(it.at, 0, it.name, it.kind, "{it.name}{rest}", doc, fact.at.from)
+                whole := Found(
+                    it.at
+                    0
+                    it.name
+                    it.kind
+                    "{it.name}{rest}"
+                    doc
+                    fact.at.from
+                    comment
+                )
                 brought.set!(d, whole.copy())
                 all.push!(whole)
             }
@@ -348,14 +322,16 @@ found := (c: &check.Checker, package: &Option(str), private: bool) -> List(Doc) 
                 span := c.tree.nodes[node].span
                 word := c.word(one.called)
                 fact := facts.Fact(span, facts.Method, one.type, facts.Node(node))
+                (doc, comment) := remark(c, &marked, node)
                 all.push!(Found(
                     it.at
                     span.from
                     "{it.name}.{word}"
                     facts.Method
                     "{it.name}.{said.written(c, fact, node, &word)}"
-                    said.comment(c, &marked, node)
+                    doc
                     span.from
+                    comment
                 ))
                 continue
             }
@@ -370,7 +346,9 @@ found := (c: &check.Checker, package: &Option(str), private: bool) -> List(Doc) 
             ) is Some(
                 it
             ) {
-                all.push!(it)
+                mut whole := it
+                whole.bound = narrowed(c, one)
+                all.push!(whole)
             }
         }
     }
@@ -378,6 +356,7 @@ found := (c: &check.Checker, package: &Option(str), private: bool) -> List(Doc) 
     all.sort_by!((a, b) { a.at < b.at or (a.at == b.at and a.rank < b.rank) })
     mut out: List(Doc) = []
     mut last := -1
+    mut said_at := -1
     for one in all {
         number := files.file_at(one.at)
         file := &files.files[number]
@@ -387,6 +366,8 @@ found := (c: &check.Checker, package: &Option(str), private: bool) -> List(Doc) 
             and not (file.home == 0 and out.len() > 0 and out[out.len() - 1].module == "core")
         last = number
         spot := files.spot(one.from)
+        shared := one.comment >= 0 and one.comment == said_at
+        said_at = one.comment
         out.push!(
             Doc(
                 module
@@ -397,12 +378,18 @@ found := (c: &check.Checker, package: &Option(str), private: bool) -> List(Doc) 
                 // A stranger can have written it.
                 ansi.sanitize(one.says)
                 ansi.sanitize(one.doc)
-                Place("{files.files[spot.file].name}.sn", spot.line)
+                shared
+                ansi.sanitize(one.bound)
+                text.Place("{files.files[spot.file].name}.sn", spot.line)
             )
         )
     }
+    // `core` first, then by name: the order in which a program loads them says nothing. Within one
+    // the order is that of the source.
+    out.sort_by!((a, b) { order(&a.module) < order(&b.module) })
     out
 }
+order := (module: &str) -> str { { module == "core" => "", module.copy() } }
 // What a program writes for a file. A package of its own has the name that others use.
 called := (files: &source.Source, number: int) -> str {
     file := &files.files[number]
@@ -444,14 +431,19 @@ hidden := (c: &check.Checker, type: int, start: int) -> bool {
     }
     False
 }
-// Lines that all stand deeper than the first are one step in.
+// What is closed again stands as deep as its first line; other lines that all stand deeper than
+// the first are one step in.
 level := (says: &str) -> str {
     lines := says.split("\n")
     mut least := int.max()
     for line in lines.skip(1) { least = numbers.min(least, line.len() - line.trim_start().len()) }
-    not (least > step and least < int.max()) => says.copy()
+    // A list of variants can end in a bracket that closes only the last of them.
+    first := lines[0].trim_end()
+    closed := first.ends_with("(") or first.ends_with("\{") or first.ends_with("[")
+    kept := { closed => 0, step }
+    not (least > kept and least < int.max()) => says.copy()
     mut out := [lines[0].copy()]
-    for line in lines.skip(1) { out.push!(line.slice(least - step, line.len())) }
+    for line in lines.skip(1) { out.push!(line.slice(least - kept, line.len())) }
     out.join("\n")
 }
 step := 4
@@ -481,7 +473,7 @@ above := (text: &str) -> str {
     }
     mut out: List(str) = []
     while i < lines.len() and lines[i].starts_with("//") {
-        out.push!(said.plain(lines[i].slice(2, lines[i].len())))
+        out.push!(comments.plain(&lines[i].slice(2, lines[i].len())))
         i += 1
     }
     { i < lines.len() and lines[i] == "" => out.join("\n"), "" }

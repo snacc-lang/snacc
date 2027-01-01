@@ -36,7 +36,7 @@ main := (sys: System) -> Result(()) {
 Timeouts, limits on where a client may go, HTTP/2 and streams: [http](../library/network/http.md).
 
 ## A web server
-Routes are a list, a handler is a function from a request to a response. `snacc run server.sn`, then `curl http://127.0.0.1:8080/hello/ada`.
+Routes are a list, and a handler is a function of the shared state, the request and the names in the path. `snacc run server.sn`, then `curl http://127.0.0.1:8080/hello/ada`.
 
 ```parts
 use std.http
@@ -44,8 +44,8 @@ use std.net
 
 site := () -> http.Router {
     http.Router.new([
-        http.Route(http.Get, "/", (_request, _params) { http.Response.html("<h1>Hello</h1>") })
-        http.Route(http.Get, "/hello/:name", (_request, params) {
+        http.Route(http.Get, "/", (_, _, _) { http.Response.html("<h1>Hello</h1>") })
+        http.Route(http.Get, "/hello/:name", (_, _, params) {
             http.Response.plain("hello {params.get("name").or("")}")
         })
     ])
@@ -54,25 +54,35 @@ site := () -> http.Router {
 main := (sys: System) -> Result(()) {
     listener := sys.net.listen(8080)?
     routes := site()
-    http.Server(&sys.tasks, &sys.clock).run(listener, (request) { routes.answer(request) })?
+    http.Server(&sys.tasks, &sys.clock).run(listener, (request) { routes.answer(&(), request) })?
     Ok(())
 }
 ```
 
-`listen(8080)` is reached from this machine only, and `listen(8080, address = "0.0.0.0")` from all. The server has limits for what a stranger can send. Forms, cookies and WebSocket: [web](../library/network/web.md).
+`listen(8080)` is reached from this machine only, and `listen(8080, address = "0.0.0.0")` from all. The server has limits for what a stranger can send. Routes: [routes](../library/network/routes.md). Forms, cookies and WebSocket: [web](../library/network/web.md).
 
-A handler can use what stands around it, such as a store. Then the routes are made there too, since [such a function can't be returned](../language/functions.md#surrounding-names):
+What handlers share, such as a store, is the type in `http.Router(S)`, and comes with each request. What changes is a `Shared`, since many requests are answered at once:
 
 ```parts
 use std.http
+use std.tasks
+
+Visits := tasks.Shared(int)
+
+count := (visits: &Visits, _: &http.ServerRequest, _: &http.Params) -> http.Response {
+    http.Response.plain("{visits.change((n) { n += 1, n.copy() })}")
+}
+routes := () -> http.Router(Visits) { http.Router.new([http.Route(http.Get, "/", count)]) }
 
 main := (sys: System) -> Result(()) {
     visits := sys.tasks.shared(0)
-    routes := http.Router.new([http.Route(http.Get, "/", (_request, _params) { http.Response.plain("{visits.change((n) { n += 1, n.copy() })}") })])
-    http.Server(&sys.tasks, &sys.clock).run(sys.net.listen(8080)?, (request) { routes.answer(request) })?
+    site := routes()
+    http.Server(&sys.tasks, &sys.clock).run(sys.net.listen(8080)?, (request) { site.answer(&visits, request) })?
     Ok(())
 }
 ```
+
+Errors that become answers, and logins: [state and errors](../library/network/routes.md#state-and-errors).
 
 A function or a record that takes a client names its two parameters, which `Client.new` fills from what it is given:
 
@@ -112,26 +122,7 @@ both := (all: &tasks.Tasks, clock: &time.Clock, listener: &net.Listener) -> Resu
 }
 ```
 
-A router answers without a network, so a test needs no port:
-
-```test
-use std.http
-
-site := () -> http.Router {
-    http.Router.new([
-        http.Route(http.Get, "/hello/:name", (_request, params) {
-            http.Response.plain("hello {params.get("name").or("")}")
-        })
-    ])
-}
-asked := (url: str) -> int {
-    site().answer(&http.ServerRequest.from(http.Request(http.Get, url)).ok().expect("a request")).status
-}
-test "routes" {
-    asked("http://localhost/hello/ada") == 200
-    asked("http://localhost/nothing") == 404
-}
-```
+A router answers without a network, so a test needs no port: [tested programs](../library/network/examples/web.md).
 
 A test has no network, so a program that asks a server takes what does the asking as an [interface](../language/interfaces.md). The program hands it a client, and a test a handler:
 

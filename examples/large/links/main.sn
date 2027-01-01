@@ -1,0 +1,155 @@
+use std.encoding.json
+use std.http
+use std.maps
+use std.strings
+use std.tasks
+use std.testing
+
+// A JSON API over a store of links. Anybody reads, and who has the key writes.
+//
+//     LINKS_KEY=sesame snacc run examples/large/links
+//     curl http://127.0.0.1:8080/links
+//     curl -H 'authorization: Bearer sesame' -d '{"url": "https://example.org"}' \
+//         http://127.0.0.1:8080/links
+
+// What a client sends, and what it gets back.
+Link := (url: str, title: str = "")
+Saved := (id: int, url: str, title: str)
+Links := (all: maps.Map(int, Link) = maps.Map.new(), next: int = 1)
+// What the handlers share.
+App := (links: tasks.Shared(Links), key: http.Login) {
+    // Who may write. A handler asks with `?`, and a stranger gets the refusal of the login.
+    allowed := (&self, request: &http.ServerRequest) -> Result((), Failed) {
+        self.key.lets_in(&request.headers) => Ok(())
+        Err(Stranger(self.key.refusal()))
+    }
+}
+
+// Every way in which a request fails. `response` is the one place that says what a client gets.
+Failed :=
+        Stranger(http.Response) |
+        Missing |
+        Full |
+        Body(http.Error) |
+        Json(json.Error) |
+        Print(json.PrintError) {
+    response := (self) -> http.Response {
+        { self } is {
+            Stranger(refusal) => refusal
+            Missing => said(404, "no such link")
+            Full => said(507, "no room for more links")
+            Body(why) => said(why.status(), &why.str())
+            Json(why) => said(400, &why.str())
+            Print(why) => said(500, &why.str())
+        }
+    }
+}
+said := (status: int, why: &str) -> http.Response {
+    http.Response.plain("{why}\n", status = status)
+}
+
+// What a handler returns.
+Answer := Result(http.Response, Failed)
+sent(T) := (value: &T, status: int = 200) -> Answer {
+    Ok(http.Response.json(&json.print(value).map_err(Print)?, status))
+}
+
+// More are refused: a store in memory has an end.
+most := 10_000
+
+list := (app: &App, _: &http.ServerRequest, _: &http.Params) -> Answer {
+    all := app.links.change((links) {
+        mut out: List(Saved) = []
+        for (id, link) in links.all.pairs() {
+            out.push!(Saved(id, link.url.copy(), link.title.copy()))
+        }
+        out
+    })
+    sent(&all)
+}
+show := (app: &App, _: &http.ServerRequest, params: &http.Params) -> Answer {
+    id := named(params)?
+    found := app.links.change((links) {
+        links.all.get(id).map((link) { Saved(id, link.url.copy(), link.title.copy()) })
+    })
+    sent(&found.ok_or(Missing)?)
+}
+add := (app: &App, request: &http.ServerRequest, _: &http.Params) -> Answer {
+    app.allowed(request)?
+    text := str.from(&request.body(4_096).map_err(Body)?)
+    link: Link = json.parse(&text).map_err(Json)?
+    saved := app.links.change_with(link, (links, it) -> Result(Saved, Failed) {
+        links.all.len() >= most => Err(Full)
+        id := links.next
+        links.next += 1
+        saved := Saved(id, it.url.copy(), it.title.copy())
+        links.all.set!(id, it)
+        Ok(saved)
+    })?
+    sent(&saved, 201)
+}
+remove := (app: &App, request: &http.ServerRequest, params: &http.Params) -> Answer {
+    app.allowed(request)?
+    id := named(params)?
+    _ = app.links.change((links) { links.all.remove!(id) }).ok_or(Missing)?
+    Ok(http.Response(204))
+}
+
+// The number that `:id` stands for.
+named := (params: &http.Params) -> Result(int, Failed) {
+    int.parse(&params.get("id").or("")).ok_or(Missing)
+}
+
+routes := () -> http.Router(App, Answer) {
+    http.Router.new([
+        http.Route(http.Get, "/links", list)
+        http.Route(http.Post, "/links", add)
+        http.Route(http.Get, "/links/:id", show)
+        http.Route(http.Delete, "/links/:id", remove)
+    ])
+}
+
+main := (sys: System) -> Result {
+    Some(key) := sys.env.get("LINKS_KEY") else => return Err("set LINKS_KEY")
+    app := App(sys.tasks.shared(Links()), http.Login.bearer("links", &key))
+    api := routes()
+    door := sys.net.listen(8080)?
+    sys.stdout.print("http://127.0.0.1:8080/links")
+    http.Server(&sys.tasks, &sys.clock).run(door, (request) { api.answer(&app, request) })?
+    Ok(())
+}
+
+// Without a network: requests go in, answers come out.
+Told := (status: int, body: str)
+App {
+    asked := (
+        &self
+        method: http.Method
+        path: &str
+        body: str = ""
+        key: str = "sesame"
+    ) -> Told {
+        headers := http.Headers.from(&[("authorization", "Bearer {key}")]).expect("headers")
+        request := http.Request(method, "http://a{path}", headers, http.Bytes(body.bytes()))
+        out := routes().answer(self, &http.ServerRequest.from(request).ok().expect("a request"))
+        Told(out.status, { &out.body is http.Bytes(bytes) => str.from(bytes), "" })
+    }
+}
+test "links come and go" {
+    app := App(
+        testing.tasks(1).tasks.shared(Links())
+        http.Login.bearer("links", "sesame")
+    )
+    ask := (method: http.Method, path: &str, body: &str) -> Told {
+        app.asked(method, path, body)
+    }
+    added := ask(http.Post, "/links", "\{\"url\": \"u\"\}")
+    added.status == 201 and added.body == "\{\"id\":1,\"url\":\"u\",\"title\":\"\"\}"
+    ask(http.Get, "/links", "").body == "[\{\"id\":1,\"url\":\"u\",\"title\":\"\"\}]"
+    ask(http.Post, "/links", "\{\"link\": 1\}").status == 400
+    ask(http.Post, "/links", &" ".repeat(5_000)).status == 413
+    ask(http.Get, "/links/x", "").status == 404
+    ask(http.Delete, "/links/1", "").status == 204
+    ask(http.Delete, "/links/1", "").status == 404
+    app.asked(http.Post, "/links", "\{\"url\": \"u\"\}", key = "guess").status == 401
+}

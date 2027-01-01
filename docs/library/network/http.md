@@ -24,7 +24,7 @@ serve := (sys: &System) -> Result(()) {
 }
 ```
 
-See also [HTTP/3](http3.md), [routes, forms, cookies and WebSocket](web.md) and [files, events, rates and a client that stays](site.md).
+See also [HTTP/3](http3.md), [routes](routes.md), [forms, cookies and WebSocket](web.md) and [files, events, rates and a client that stays](site.md).
 
 ## The client
 

@@ -90,7 +90,7 @@ A `&str` is a piece or a whole string. Keeping one as a `str`, as `name = word.c
 ## How long a borrow lasts
 **A change ends the borrows in its way, and a name that held one can't be used after it.** A new value makes the name usable again. In a loop the next round counts as after, so what one round borrows into a name outside is still borrowed in the next.
 
-A type with a `drop!` that can look at the borrow needs it until its block ends. An iterator without a name lives until its loop is done.
+A type with a `drop!` that can look at the borrow needs it until its block ends. An iterator without a name lives until its loop is done. A value without a name that has such a `drop!` goes at the end of its line, or of its `if`, `match` or loop, and keeps what it borrows until then, also when only a number is taken from it.
 
 ```refused
 main.sn:3:8: cannot borrow `xs` while it is borrowed [borrow.value.busy]

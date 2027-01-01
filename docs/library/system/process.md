@@ -55,7 +55,7 @@ A `Program` is the right to start that one, with any arguments, directory and va
 
 `which` is `Terminate` (asks it to end), `Kill` (does not ask), `Hangup`, `Interrupt`, `Quit`, `User1` or `User2`. Signaling a child that has ended does nothing and is no error. On Windows `Terminate` and `Kill` both end it at once, and the others are `io.Unsupported`.
 
-A `Stream` is an `io.Reader` and an `io.Writer`, and also has `signal`. `ready(timeout)` says whether reading would not wait, now or within so many nanoseconds. `close_stdin!()` closes its stdin. `status!()` does that too, discards the rest of the output and returns the exit code.
+A `Stream` is an `io.Reader` and an `io.Writer`, and also has `signal`. `resize((width, height))` gives the terminal of one from `terminal` another size, as a dragged window does. `ready(timeout)` says whether reading would not wait, now or within so many nanoseconds. `close_stdin!()` closes its stdin. `status!()` does that too, discards the rest of the output and returns the exit code.
 
 `stop!(grace)` is that of a `Child`, and what the program still writes meanwhile is lost.
 

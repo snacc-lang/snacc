@@ -1,0 +1,227 @@
+use std.crypto.argon2
+use std.encoding.hex
+use std.html
+use std.http
+use std.lists
+use std.maps
+use std.random
+use std.secret
+use std.strings
+use std.tasks
+use std.testing
+use std.time
+
+// A site where everybody has a diary of their own, behind a name, a password and a session.
+//
+//     snacc run examples/large/diary    then open http://127.0.0.1:8080
+
+// What is kept. It is gone when the program ends.
+Data := (
+    // Name to password, as argon2id keeps it.
+    users: maps.Map(str, str) = maps.Map.new()
+    // The number in the cookie to the name of who has it.
+    sessions: maps.Map(str, str) = maps.Map.new()
+    // Name to entries, the oldest first.
+    pages: maps.Map(str, List(str)) = maps.Map.new()
+)
+// What all handlers share.
+App(R: random.Source) := (data: tasks.Shared(Data), random: &R, cost: argon2.Cost)
+// What the handlers of somebody who is signed in share: it cannot be made without a name.
+Member(R: random.Source) := (app: &App(R), name: str, id: str)
+
+Failed := Form(http.FormError) | Page(html.Error) | Taken | Wrong | Empty {
+    response := (self) -> http.Response {
+        (status, why) := { self } is {
+            Form(why) => (why.status(), why.str())
+            Page(why) => (500, why.str())
+            Taken => (409, "somebody has this name")
+            Wrong => (403, "no such name with this password")
+            Empty => (400, "a name and a password of 8 bytes, please")
+        }
+        http.Response.plain("{why}\n", status = status)
+    }
+}
+Answer := Result(http.Response, Failed)
+
+// A `__Host-` cookie is only for this host, and only over TLS or to `localhost`.
+cookie := "__Host-diary"
+
+shown := (title: str, parts: List(any html.Part)) -> Answer {
+    whole := html.html([html.head([html.charset(), html.title(title.copy())]), html.body(parts)])
+    Ok(http.Response.html(&html.print(&whole).map_err(Page)?))
+}
+home := (to: &str) -> Answer { Ok(http.Response.redirect(to).expect("a place")) }
+
+// Anybody gets these.
+front(R: random.Source) := (_: &App(R), _: &http.ServerRequest, _: &http.Params) -> Answer {
+    entry := (action: str, label: str) -> html.Element {
+        html.form(
+            [
+                html.input("name").flag("required")
+                html.input("password", kind = "password").flag("required")
+                html.button(label.copy(), submit = True)
+            ]
+            action = action.copy()
+        )
+    }
+    shown("Diary", [html.h1("Diary"), entry("/in", "Sign in"), entry("/join", "Join")])
+}
+join(R: random.Source) := (app: &App(R), request: &http.ServerRequest, _: &http.Params) -> Answer {
+    (name, password) := named(request)?
+    name == "" or password.len() < 8 => Err(Empty)
+    // Slow on purpose, so it is done before others are kept waiting for the data.
+    stored := argon2.stored(&secret.Secret.from(password.bytes()), app.random, app.cost)
+    is_new := app.data.change((data) {
+        data.users.has(&name) => False
+        data.users.set!(name, stored.copy())
+        True
+    })
+    is_new => app.signed(name)
+    Err(Taken)
+}
+enter(R: random.Source) := (app: &App(R), request: &http.ServerRequest, _: &http.Params) -> Answer {
+    (name, password) := named(request)?
+    stored := app.data.change((data) { data.users.get(&name).map((it) { it.copy() }) })
+        .ok_or(Wrong)?
+    is_right := argon2.matches(&stored, &secret.Secret.from(password.bytes()))
+    is_right is Ok(True) => app.signed(name)
+    Err(Wrong)
+}
+named := (request: &http.ServerRequest) -> Result((str, str), Failed) {
+    form := http.Form.read(request, 10_000).map_err(Form)?
+    Ok((form.get("name").or(""), form.get("password").or("")))
+}
+
+App(R: random.Source) {
+    // Starts a session. One who signs in again ends the one before.
+    signed := (&self, name: str) -> Answer {
+        id := hex.print(&self.random.bytes(16))
+        self.data.change((data) {
+            data.sessions.retain!((_, who) { who != name })
+            data.sessions.set!(id, name.copy())
+        })
+        mut out := home("/notes")?
+        // Not sent along with a form of another site, which is what `Lax` does.
+        _ = out.headers.set_cookie!(&http.Cookie(cookie.copy(), id, age = Some(time.day)))
+        Ok(out)
+    }
+    member := (&self, request: &http.ServerRequest) -> Option(Member(R)) {
+        id := request.headers.cookie(&cookie)?
+        name := self.data.change((data) { data.sessions.get(&id).map((it) { it.copy() }) })?
+        Some(Member(self, name, id))
+    }
+}
+
+// Only who is signed in gets these: they are given a `Member`.
+notes(R: random.Source) := (me: &Member(R), _: &http.ServerRequest, _: &http.Params) -> Answer {
+    entries := me.app.data.change((data) {
+        data.pages.get(&me.name).map((it) { it.copy() }).or([])
+    })
+    shown(me.name.copy(), [
+        html.h1(me.name.copy())
+        html.form([html.input("note"), html.button("Write", submit = True)], action = "/notes")
+        html.ul(entries.reversed().map((note) { html.li(note) }))
+        html.form(html.button("Sign out", submit = True), action = "/out")
+    ])
+}
+write(R: random.Source) := (
+    me: &Member(R)
+    request: &http.ServerRequest
+    _: &http.Params
+) -> Answer {
+    form := http.Form.read(request, 10_000).map_err(Form)?
+    note := form.get("note").or("")
+    if note.trim() != "" {
+        me.app.data.change_with(note, (data, it) {
+            data.pages.entry!(me.name, []).push!(it)
+        })
+    }
+    home("/notes")
+}
+leave(R: random.Source) := (me: &Member(R), _: &http.ServerRequest, _: &http.Params) -> Answer {
+    me.app.data.change((data) { _ = data.sessions.remove!(&me.id) })
+    mut out := home("/")?
+    _ = out.headers.set_cookie!(&http.Cookie.gone(cookie.copy()))
+    Ok(out)
+}
+
+Site(R: random.Source) := (
+    open: http.Router(App(R), Answer)
+    closed: http.Router(Member(R), Answer)
+) {
+    new := () -> Site(R) {
+        Site(
+            http.Router.new([
+                http.Route(http.Get, "/", front)
+                http.Route(http.Post, "/join", join)
+                http.Route(http.Post, "/in", enter)
+            ])
+            http.Router.new([
+                http.Route(http.Get, "/notes", notes)
+                http.Route(http.Post, "/notes", write)
+                http.Route(http.Post, "/out", leave)
+            ])
+        )
+    }
+    // What anybody gets comes first. The rest sends a stranger to the front.
+    answer := (&self, app: &App(R), request: &http.ServerRequest) -> http.Response {
+        self.open.find(app, request) is Some(out) => out
+        app.member(request) is Some(me) => self.closed.answer(&me, request)
+        http.Response.redirect("/").expect("a place")
+    }
+}
+
+main := (sys: System) -> Result {
+    app := App(sys.tasks.shared(Data()), &sys.random, argon2.Cost())
+    site: Site(random.Entropy) = Site.new()
+    // Each guess at a password costs an address one of these.
+    rate := http.Rate.new(&sys.clock, 10, burst = Some(30))
+    door := sys.net.listen(8080)?
+    sys.stdout.print("open http://127.0.0.1:8080")
+    http.Server(&sys.tasks, &sys.clock).run(door, (request) {
+        rate.answer(request, (it) { site.answer(&app, it) })
+    })?
+    Ok(())
+}
+
+// Without a network: requests go in, answers come out.
+asked := (request: http.Request) -> http.ServerRequest {
+    http.ServerRequest.from(request).ok().expect("a request")
+}
+test "a session from joining to signing out" {
+    random := testing.entropy(1)
+    // Cheap, since a test is no attacker.
+    app := App(
+        testing.tasks(1).tasks.shared(Data())
+        &random
+        argon2.Cost(memory = 64, passes = 1, lanes = 1)
+    )
+    site: Site(testing.Source) = Site.new()
+    send := (path: &str, pairs: List((str, str)), session: &str) -> http.Response {
+        mut request := http.Request.form("http://localhost{path}", &pairs)
+        _ = request.headers.set!("cookie", session)
+        site.answer(&app, &asked(request))
+    }
+    read := (path: &str, session: &str) -> (status: int, page: str) {
+        mut request := http.Request(http.Get, "http://localhost{path}")
+        _ = request.headers.set!("cookie", session)
+        out := site.answer(&app, &asked(request))
+        (out.status, { &out.body is http.Bytes(bytes) => str.from(bytes), "" })
+    }
+    ada := [("name", "ada"), ("password", "correct horse")]
+    send("/join", ada.copy(), "").status == 303
+    send("/join", ada.copy(), "").status == 409
+    send("/in", [("name", "ada"), ("password", "wrong horse")], "").status == 403
+    send("/join", [("name", "bob"), ("password", "short")], "").status == 400
+    entered := send("/in", ada, "")
+    line := entered.headers.get("set-cookie").expect("a cookie")
+    Some((session, _)) := line.cut(";") else => panic(line.copy())
+    send("/notes", [("note", "<tea>")], &session).status == 303
+    (status, page) := read("/notes", &session)
+    status == 200 and page.has("&lt;tea&gt;")
+    (away, _) := read("/notes", "__Host-diary=guess")
+    away == 303
+    send("/out", [], &session).status == 303
+    (after, _) := read("/notes", &session)
+    after == 303
+}

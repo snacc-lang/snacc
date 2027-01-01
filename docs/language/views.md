@@ -28,6 +28,8 @@ test "pieces of a line" {
 - A `List`, a record, a `Map` key and an `Option` can hold a view. Their type says so, as in `List(View(str))`.
 - A function can give a view of what it was given a `&` of, never of something of its own.
 
+A name that a pattern gives for a whole view, as `w` in `word is w`, is that view again. Nothing is copied, and `w` borrows what `word` borrows.
+
 ## Keeping the text around
 A view borrows what it is a piece of, by the rules for [references](references.md). While it is needed, the string can't change.
 

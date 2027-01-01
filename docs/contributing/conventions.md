@@ -88,7 +88,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[gate]** An attribute stands above a definition, so that the line begins with the name. A field, a parameter or a variant can have it in front.
 - **[gate]** Every file has the layout that `snacc format` gives: at most 100 characters on a line, and one item on each when they do not fit. Only a string can be longer.
 - **[gate]** A right, which is a type of `std` with `drop!` or a handle, has no field that others see.
-- **[gate]** A public name of `core` and `std` has a comment in front of it that says what its name and types do not. Definitions of one line that follow each other share one.
+- **[gate]** A public name of `core` and `std` has a comment in front of it that says what its name and types do not. Definitions of one line that follow each other without an empty line [share one](../tools/doc.md), and it has to fit all of them.
 - **[gate]** A public file of `std` begins with what it is for, with an empty line behind it: `snacc doc` lists it with that.
 - **[gate]** Each public function of a module of `std` has an example below a heading with the name of that module, in a block marked `test`, or in a program with its `output` below.
 - **[gate]** Only `compiler/syntax/dotted.sn` takes the path of a module apart or writes it with dots.

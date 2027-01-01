@@ -1,0 +1,209 @@
+use std.fs
+use std.http
+use std.io
+use std.lists
+use std.strings
+use std.testing
+use std.time
+
+// Takes and gives files over HTTP, within limits: who has the key, how often an address asks, how
+// large a file is.
+//
+//     DROP_KEY=sesame snacc run examples/large/drop
+//     curl -H 'authorization: Bearer sesame' -T photo.png http://127.0.0.1:8080/files/photo.png
+
+// What all handlers share. `most` is the size of the largest file.
+App(D: fs.Reader + fs.Writer) := (dir: D, key: http.Login, most: int)
+
+Failed := BadName | Taken | Missing | Large(int) | Cut(io.Error) | Disk(io.Error) {
+    response := (self) -> http.Response {
+        { self } is {
+            BadName => said(400, "this cannot be the name of a file here")
+            Taken => said(409, "there is a file of this name")
+            Missing => said(404, "no such file")
+            Large(most) => said(413, "more than {most} bytes")
+            Cut(why) => said(http.Error.Io(why).status(), &why.str())
+            // What went wrong on the disk is for the log of the server, not for a stranger.
+            Disk(why) => {
+                why.kind is io.Full => said(507, "no room left")
+                said(500, "the file could not be kept")
+            }
+        }
+    }
+}
+said := (status: int, why: &str) -> http.Response {
+    http.Response.plain("{why}\n", status = status)
+}
+Answer := Result(http.Response, Failed)
+
+// A name that starts with a dot is one that is still being written.
+named := (params: &http.Params) -> Result(str, Failed) {
+    name := params.get("name").or("")
+    is_name := name != ""
+        and not name.starts_with(".")
+        and name.len() <= 200
+        and name.is_utf8()
+        and not name.bytes().any((c) { c < ' ' or c == 0x7F or c.is_in("/\\:") })
+    is_name => Ok(name)
+    Err(BadName)
+}
+
+list(F: fs.Handle, D: fs.Reader + fs.Writer + fs.Opener(F)) := (
+    app: &App(D)
+    _: &http.ServerRequest
+    _: &http.Params
+) -> Answer {
+    names := app.dir.list(".").map_err(Disk)?
+    mut out := ""
+    for one in names {
+        if not one.name.starts_with(".") { out = "{out}{one.name}\n" }
+    }
+    Ok(http.Response.plain(&out))
+}
+get(F: fs.Handle, D: fs.Reader + fs.Writer + fs.Opener(F)) := (
+    app: &App(D)
+    _: &http.ServerRequest
+    params: &http.Params
+) -> Answer {
+    name := named(params)?
+    stat := { app.dir.stat(name) is Ok(it) and it.kind is File => Ok(it), Err(Missing) }?
+    reader := app.dir.reader(name, 0).map_err(Disk)?
+    mut out := http.Response(200, body = http.Body.from(Kept(reader), Some(stat.size)))
+    // A browser saves it and runs nothing that stands in it.
+    _ = out.headers.push!("content-type", "application/octet-stream")
+    _ = out.headers.push!("content-disposition", "attachment")
+    Ok(out)
+}
+Kept := (from: any io.Reader) {
+    read := (&self, most: int) -> Result(List(u8), io.Error) { self.from.read(most) }
+}
+
+put(F: fs.Handle, D: fs.Reader + fs.Writer + fs.Opener(F)) := (
+    app: &App(D)
+    request: &http.ServerRequest
+    params: &http.Params
+) -> Answer {
+    // Said before a byte of the body is read, when the client says how long it is.
+    request.headers.get("content-length") is Some(text) and int.parse(&text).or(0) > app.most =>
+        Err(Large(app.most))
+    name := named(params)?
+    part := ".{name}"
+    // Only one at a time writes a name: the second one cannot make the part.
+    file := app.dir.open(part.copy(), fs.New, 0x1a4).map_err((why) {
+        why.kind is io.Exists => Taken
+        Disk(why)
+    })?
+    done := app.keep(&file, request, &part, &name)
+    if done is Err(_) { _ = app.dir.remove(part) }
+    done?
+    Ok(http.Response(201))
+}
+App(D: fs.Reader + fs.Writer) {
+    // The whole file or nothing: it has its name only once it is all there.
+    keep(F: fs.Handle) := (
+        &self
+        file: &F
+        request: &http.ServerRequest
+        part: &str
+        name: &str
+    ) -> Result((), Failed) {
+        self.dir.has(name.copy()) => Err(Taken)
+        mut left := self.most
+        while {
+            bytes := request.read(65_536).map_err(Cut)?
+            if bytes.len() == 0 { break }
+            left -= bytes.len()
+            if left < 0 { return Err(Large(self.most)) }
+            file.write(&bytes).map_err(Disk)?
+        }
+        self.dir.rename(part.copy(), name.copy()).map_err(Disk)
+    }
+}
+remove(F: fs.Handle, D: fs.Reader + fs.Writer + fs.Opener(F)) := (
+    app: &App(D)
+    _: &http.ServerRequest
+    params: &http.Params
+) -> Answer {
+    app.dir.remove(named(params)?).map_err((why) {
+        why.kind is io.NotFound => Missing
+        Disk(why)
+    })?
+    Ok(http.Response(204))
+}
+
+routes(F: fs.Handle, D: fs.Reader + fs.Writer + fs.Opener(F)) := () -> http.Router(App(D), Answer) {
+    http.Router.new([
+        http.Route(http.Get, "/files", list)
+        http.Route(http.Get, "/files/:name", get)
+        http.Route(http.Put, "/files/:name", put)
+        http.Route(http.Delete, "/files/:name", remove)
+    ])
+}
+
+// The key before anything else, so a stranger learns nothing about what is there.
+guarded(F: fs.Handle, D: fs.Reader + fs.Writer + fs.Opener(F)) := (
+    files: &http.Router(App(D), Answer)
+    app: &App(D)
+    request: &http.ServerRequest
+) -> http.Response {
+    app.key.answer(request, (it) { files.answer(app, it) })
+}
+
+main := (sys: System) -> Result {
+    Some(key) := sys.env.get("DROP_KEY") else => return Err("set DROP_KEY")
+    sys.fs.make_dir("uploads").or(())
+    app := App(sys.fs.dir("uploads")?, http.Login.bearer("drop", &key), 100 * 1024 * 1024)
+    files: http.Router(App(fs.Dir), Answer) = routes()
+    rate := http.Rate.new(&sys.clock, 5, burst = Some(20))
+    door := sys.net.listen(8080)?
+    sys.stdout.print("http://127.0.0.1:8080/files")
+    // What a stranger can take is bounded before a handler sees anything.
+    server := http.Server(
+        &sys.tasks
+        &sys.clock
+        connections = 200
+        workers = 16
+        limits = http.Limits(size = 8_192, headers = 50)
+        body = 10 * time.second
+    )
+    server.run(door, (request) {
+        rate.answer(request, (it) { guarded(&files, &app, it) })
+    })?
+    Ok(())
+}
+
+// Without a network: requests go in, answers come out.
+asked := (
+    app: &App(testing.Dir)
+    method: http.Method
+    path: &str
+    body: str = ""
+    key: str = "sesame"
+) -> (status: int, body: str) {
+    headers := http.Headers.from(&[("authorization", "Bearer {key}")]).expect("headers")
+    request := http.Request(method, "http://a{path}", headers, http.Bytes(body.bytes()))
+    files: http.Router(App(testing.Dir), Answer) = routes()
+    out := guarded(&files, app, &http.ServerRequest.from(request).ok().expect("a request"))
+    (out.status, str.from(&out.body.piece(0, 1_000).ok().expect("a body")))
+}
+test "files come, go and stay small" {
+    app := App(testing.dir([]), http.Login.bearer("drop", "sesame"), 8)
+    (added, _) := asked(&app, http.Put, "/files/a", "12345678")
+    (again, _) := asked(&app, http.Put, "/files/a", "x")
+    (added, again) == (201, 409)
+    (status, text) := asked(&app, http.Get, "/files/a")
+    status == 200 and text == "12345678"
+    (large, _) := asked(&app, http.Put, "/files/b", "123456789")
+    large == 413
+    // Nothing is left of it.
+    (_, names) := asked(&app, http.Get, "/files")
+    names == "a\n"
+    (bad, _) := asked(&app, http.Put, "/files/.a", "x")
+    (slash, _) := asked(&app, http.Put, "/files/..%2Fa", "x")
+    (bad, slash) == (400, 400)
+    (stranger, _) := asked(&app, http.Get, "/files", key = "guess")
+    stranger == 401
+    (gone, _) := asked(&app, http.Delete, "/files/a")
+    (missing, _) := asked(&app, http.Get, "/files/a")
+    (gone, missing) == (204, 404)
+}

@@ -22,7 +22,7 @@ snacc format .     # format the source files
 | `snacc format PATH...` | format source files. `--check` only lists them |
 | `snacc repl` | type expressions one by one: [REPL](#repl) |
 | `snacc eval EXPRESSION` | run an expression and print its value |
-| `snacc doc NAME` | show the documentation of a module, type or function |
+| `snacc doc NAME..` | show the [documentation](doc.md) of modules, types or functions |
 | `snacc explain CODE` | explain an error, panic or check, with an example. The start of a code lists all that begin so |
 | `snacc bench PATH [ARGUMENT...]` | measure a program that calls [`std.bench`](bench.md), and show what changed since its last run |
 

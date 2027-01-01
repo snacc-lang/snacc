@@ -84,6 +84,7 @@ Only what is used goes into a program. A few names are there without `use`, such
 | [std.log](terminal/log.md) | log lines with a level and fields |
 | [std.terminal](terminal/terminal.md) | keys one by one, and the whole screen |
 | [std.terminal.line](terminal/line.md), [ask](terminal/ask.md), [progress](terminal/progress.md) | a prompt, questions, bars and spinners |
+| [std.terminal.editing](terminal/editing.md) | what each key does to a text, for a field of your own |
 
 ## Time
 | Module | For |
@@ -104,7 +105,8 @@ Only what is used goes into a program. A few names are there without `use`, such
 | [std.net.ip](network/ip.md) | addresses and networks |
 | [std.urls](network/urls.md) | URLs and their parts |
 | [std.http](network/http.md) | a client and a server, HTTP/1.1 and HTTP/2 |
-| [std.http, routes](network/web.md) | routes, forms, cookies and WebSocket |
+| [std.http, routes](network/routes.md) | which handler answers which path, shared state, errors as answers |
+| [std.http, forms](network/web.md) | forms, uploads, cookies and WebSocket |
 | [std.http, sites](network/site.md) | files, caching, events, rates, and a client with cookies and retries |
 | [std.crypto.tls](network/tls.md), [x509](network/x509.md) | encrypted streams, and certificates |
 | [std.http over QUIC](network/http3.md) | HTTP/3, for the same client and server |
