@@ -37,6 +37,8 @@ report := (
 - A `pub(..)` that says who sees the file stays in its first line, however long, with what is beside it.
 - Where a value after `@` could be read as an attribute of the next line, the comma stays.
 - Modules after `use` are sorted, within groups separated by empty lines.
+- Comments behind lines that follow each other at one depth stand in one column, two spaces behind the longest line. A blank line, a line with only a comment or a line without one ends the run, and so does a line that the column would push past `comments`.
+- A comment without room two spaces behind its line goes above it.
 - A long comment is refilled with the lines of its paragraph. A line that is indented or starts with a digit or `-` stands alone.
 - A single word that is too long, such as a string, stays as it is.
 
@@ -67,6 +69,6 @@ format := package.Format(width = 80, indent = 2)
 |---|---|---|
 | `width` | 100 | longest line |
 | `indent` | 4 | spaces per level, or 0 for a tab, which counts as 4 |
-| `comments` | 100 | longest line with a comment, or 0 to leave comments alone |
+| `comments` | 100 | longest line with a comment, or 0 for no limit, and no comment is moved or refilled |
 
 Your editor formats through [`snacc lsp`](editors.md), changing only lines that differ.

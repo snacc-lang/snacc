@@ -87,6 +87,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[review]** A number shows what it is. A size is a product, `64 * 1024`, a time comes from `std.time`, `20 * time.millisecond`, and flags are hexadecimal, `0x80000`.
 - **[gate]** An attribute stands above a definition, so that the line begins with the name. A field, a parameter or a variant can have it in front.
 - **[gate]** Every file has the layout that `snacc format` gives: at most 100 characters on a line, and one item on each when they do not fit. Only a string can be longer.
+- **[gate]** Comments behind lines of code that follow each other at one depth stand in one column, two spaces behind the longest of them: `snacc format` does it in a `.sn` file, and the code blocks of a page are written so.
 - **[gate]** A right, which is a type of `std` with `drop` or a handle, has no field that others see.
 - **[gate]** A public name of `core` and `std` has a comment in front of it that says what its name and types do not. Definitions of one line that follow each other without an empty line [share one](../tools/doc.md), and it has to fit all of them.
 - **[gate]** A public file of `std` begins with what it is for, with an empty line behind it: `snacc doc` lists it with that.
