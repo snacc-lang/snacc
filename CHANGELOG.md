@@ -48,6 +48,7 @@
 - Faster: JSON with much white space or many letters that are not ASCII parses in up to a third less time.
 - Faster: `hex` and `base64` parse a few bytes in half the time, and print in 10 to 25 % less.
 - `snacc lsp` answers its first question in about a quarter of the time: the library that it puts on the disk for an editor is written once, and not at each start.
+- Faster: a string that grows by `out = "{out}.."`, or a field of a record that does, moves into what it becomes. Threads do not count its owners for that, and a number in a string is not counted either.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
