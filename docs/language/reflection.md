@@ -31,6 +31,7 @@ size(T) := (value: &T) -> int {
 
 - In its arm, `T` *is* that type: `value` is an `int` in the first one, and you can add to it.
 - An interface holds for every type that fits it. A method counts only where the file that asks, or the one of the interface, may call it.
+- An interface can have names too: where `T is Listed(I)` holds, `I` is what the functions of `T` say. One that would be a borrow, like the `&int` of `Option(&int)`, doesn't hold.
 - `_` leaves a part open: `T is List(_)`. It only works in such a test.
 - A number in a type is found too: in the arm of `Array(I, n)`, `n` is the length.
 - `T is int` is a `bool`, so you can use it with `if`, `and`, `or`, `not` and in the arms of a block.
