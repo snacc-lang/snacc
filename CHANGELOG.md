@@ -32,6 +32,7 @@
 - **Breaks programs:** `copy()` also copies what a reference in an `Option` points at: `all.get(id).copy()` is an `Option(Note)`. Who wants the same reference again needs no `copy()`.
 - An argument of a copied type, written without `&`, is read where it stands, whether the function wants a value or a `&`. So `all.set(note.id, note)` is right.
 - **Breaks programs without a word:** where a function wants a `&int`, `f(n, { n = 3, 1 })` now gets the `n` from before the change, as it always did where an `int` is wanted. `f(&n, ..)` still gets the new one.
+- A literal beside a wrapping operator has to fit the type of the other side: `n +% 300` with a `u8` is refused, where it was worked out as an `int`. Write `int(n) +% 300` for that.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
@@ -68,6 +69,8 @@
 - `std.archive.tar`: a pax header for all members that follow counts.
 - A name whose IPv6 address never comes no longer holds up `Host.connect` on Linux: both are asked for at once, and once there is an IPv4 address the other has 50 ms left (RFC 8305).
 - Connecting to a host with several addresses no longer calls one connected that is still waiting, once another has failed. On Windows, where a refusal takes two seconds, a refused connection looked like a good one.
+- A block of arms or a match of whole literals gave a wrong float where one was wanted, as in `1.5 + { hit => 1, 0 }`.
+- `%`, `+%`, `-%` and `*%` between literals are refused where a float is wanted. `x: f64 = 7 % 2` was 0.0. `f64(7 % 2)` is refused too.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

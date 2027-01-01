@@ -32,7 +32,7 @@ You can also assign to a field or an item: `point.x = 3`, `xs[0] = 9`.
 
 **A result is exact, or the program panics.** This holds for `+ - * /` and `-n`, and dividing by zero panics too. `/` drops the fraction, toward zero. `%` is the remainder, with the sign of the left side: `-7 / 2` is `-3`, `-7 % 2` is `-1`.
 
-`1_000`, `0xFF` and `0b1010` are literals, and `'a'` is the `u8` of that character. A literal takes the type of the number next to it, or the type that's expected, if it fits. That also works in a list and between the arms of a block or a match, in any order: `[1, n]` is a list of the type of `n`.
+`1_000`, `0xFF` and `0b1010` are literals, and `'a'` is the `u8` of that character. A literal takes the type of the number next to it, or the type that's expected, if it fits. That also works in a list and between the arms of a block or a match, in any order: `[1, n]` is a list of the type of `n`. What is worked out from literals alone is a literal too: in `x: f64 = 7 / 2` both are floats, and `x` is 3.5.
 
 `u16.min()` and `u16.max()` are the limits of a type.
 
@@ -54,7 +54,7 @@ Going into a narrower type is written out:
 | `u16.truncate(n)` | keeps the low bits |
 
 ### Wrapping
-`+%`, `-%` and `*%` wrap around, for hashes and ciphers. They wrap at the type of their operands, and only the result is widened. A literal takes the type it's used at, so `x: u8 = 200 +% 100` wraps to 44, and `x: u32 = 200 +% 100` is 300:
+`+%`, `-%` and `*%` wrap around, for hashes and ciphers. They wrap at the type of their operands, and only the result is widened. A literal beside an operand has to fit its type: `n +% 300` is refused for a `u8`. Literals alone take the type they're used at, so `x: u8 = 200 +% 100` wraps to 44, and `x: u32 = 200 +% 100` is 300:
 
 ```
 sum := (a: u8, b: u8) -> u32 { a +% b }
@@ -65,7 +65,7 @@ test "it wraps before it is widened" { sum(200, 100) == 44 }
 ## Floats
 `f32` and `f64` are IEEE 754 floats. `1.5`, `1e9` and `2.5e-3` are literals, with a digit on both sides of the point. They are `f64` when nothing else is asked for. `x: f32 = 3` works too.
 
-**A result is rounded to the nearest float, and nothing panics.** `1.0 / 0` is infinite and `0.0 / 0` is a NaN, which is equal to nothing. All NaNs count as one: `x.bits()` gives the same number for each. You can compare floats with `==` and `<`, but a float isn't `Eq`, so it can't be a map key. There is no `%`.
+**A result is rounded to the nearest float, and nothing panics.** `1.0 / 0` is infinite and `0.0 / 0` is a NaN, which is equal to nothing. All NaNs count as one: `x.bits()` gives the same number for each. You can compare floats with `==` and `<`, but a float isn't `Eq`, so it can't be a map key. There is no `%` and no wrapping, so `x: f64 = 7 % 2` is refused too.
 
 An `f32` goes into an `f64` by itself. An integer that isn't a literal doesn't, since `7 / 2` would then be 3 or 3.5 depending on the expected type.
 
