@@ -50,6 +50,7 @@ Your own functions count the same as those of `std`. A chain still builds a list
 - before a step that can be observed, when the end may stop early;
 - when the items own memory and are not strings, as lists and maps do, or have a `drop!`;
 - when the end changes what it gets through `&mut`;
+- when what the end gives, or a name that it has over the rounds, points at an item, as in `.map((n) { "{n}!" }).map((s) { s.view(0, 1) })`;
 - when a function is stored in a name instead of written at the call.
 
 An `int` that the end adds up, as `sum` does, doesn't count as observable: if it overflows, the steps still run over the remaining items first, and then you get the panic.

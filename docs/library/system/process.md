@@ -1,6 +1,6 @@
 # std.process
 
-Run other programs, read environment variables and handle signals. `sys.process` is the right to start programs (see [system](../../language/system.md)), and `sys.env` has the environment variables.
+Run other programs, and read environment variables. `sys.process` is the right to start programs (see [system](../../language/system.md)), and `sys.env` has the environment variables.
 
 ## std.process
 
@@ -13,14 +13,13 @@ Run other programs, read environment variables and handle signals. `sys.process`
 | `one.spawn(args, how = Options())` | `Result(Child, io.Error)`, which shares your input and output |
 | `one.capture(args, how = Options())` | `Result(Captured, io.Error)` with `code: int`, `stdout: str` and `stderr: str` |
 | `one.start(args, how = Options())` | `Result(Child, io.Error)`, which runs beside yours |
-| `one.stream(args, how = Options())` | `Result(Stream, io.Error)`, with pipes for input and output |
-| `one.terminal(args, size = (80, 24), how = Options())` | a `Stream` to a program that sees a terminal of this `(width, height)` |
+| `one.stream(args, how = Options(), apart = False)` | `Result(Stream, io.Error)`, with pipes for input and output |
+| `one.terminal(args, size = (80, 24), how = Options(), raw = False)` | a `Stream` to a program that sees a [terminal](#at-a-terminal) of this `(width, height)` |
 | `sys.process.fork()` | `Result(Option(Child), io.Error)`, a [copy](#copies) of this program |
 
 - `program(name)` with no `/` finds what a shell would. With a path, it is looked up when it starts, from the directory where it starts.
 - `run` shares your output, and your input unless `how` has an `stdin`. `merged` changes nothing there.
-- `stream` inherits your stderr, unless `how` has `merged`.
-- `terminal` uses it as input, output and error. `how.stdin` is typed into it, Ctrl-C (byte 3) interrupts and Ctrl-D ends its input. It is `io.Unsupported` on Windows.
+- `stream` inherits your stderr, unless `how` has `merged`. With `apart = True` it gets a pipe of its own, for `read_either`.
 - A program that was started without some of its streams has nothing to read there, and what it prints is lost.
 
 A `Program` is the right to start that one, with any arguments, directory and variables, which for many programs means anything. A `Child` or `Stream` that is dropped while it runs is ended, and so is every child when your program ends.
@@ -48,16 +47,31 @@ A `Program` is the right to start that one, with any arguments, directory and va
 |---|---|
 | `wait!()` | `Result(Captured, io.Error)`, once it has ended |
 | `status!()` | `Result(int, io.Error)`, only the exit code, once it has ended |
+| `ending!()` | `Result(Ending, io.Error)`, the same as `process.Exited(code)` or `process.Killed(signal)` |
 | `output()` | `Result(List(u8), io.Error)`, what it wrote to stdout so far |
-| `poll!()` | `Result(Option(int), io.Error)`, the exit code, or `None` while it runs |
+| `poll!(timeout = 0)` | `Result(Option(int), io.Error)`, the exit code, or `None` while it still runs, now or after so many nanoseconds |
 | `signal(which)` | `Result((), io.Error)` |
+| `pid()` | `int`, the number that the system knows it by, as for a debugger |
 | `stop!(grace)` | `Result(int, io.Error)`, once it and [all that it started](#ending-all-of-it) have ended |
 
 `which` is `Terminate` (asks it to end), `Kill` (does not ask), `Hangup`, `Interrupt`, `Quit`, `User1` or `User2`. Signaling a child that has ended does nothing and is no error. On Windows `Terminate` and `Kill` both end it at once, and the others are `io.Unsupported`.
 
-A `Stream` is an `io.Reader` and an `io.Writer`, and also has `signal`. `resize((width, height))` gives the terminal of one from `terminal` another size, as a dragged window does. `ready(timeout)` says whether reading would not wait, now or within so many nanoseconds. `close_stdin!()` closes its stdin. `status!()` does that too, discards the rest of the output and returns the exit code.
+Only `ending!` tells a program that exits with 139 from one that signal 11 ended, for which `status!` gives 139 too. `code()` of an `Ending` is that one number. Windows has no signals, so there it is always `Exited`. A shell that runs a program for you exits with 139 itself when that one is killed.
 
-`stop!(grace)` is that of a `Child`, and what the program still writes meanwhile is lost.
+A `Stream` is an `io.Reader` and an `io.Writer`. `signal`, `poll!`, `pid`, `ending!` and `stop!` are those of a `Child`, and what the program writes while it is stopped is lost.
+
+| On a `Stream` | Returns |
+|---|---|
+| `ready(timeout)` | `Result(bool, io.Error)`, whether reading would not wait, now or within so many nanoseconds |
+| `write_within(bytes, timeout)` | `Result(int, io.Error)`, how many of them the program took within so many nanoseconds. `write` waits for all |
+| `close_stdin!()` | `Result((), io.Error)`. Its stdin has ended, and writing is `io.Closed`. At a [terminal](#at-a-terminal) it can fail |
+| `read_either(most, timeout = None)` | `Result(Said, io.Error)`: `Stdout(bytes)`, `Stderr(bytes)`, `Silent` when that many nanoseconds are over, or `Over` when both have ended |
+| `status!()` | `Result(int, io.Error)`, the exit code. It closes its stdin and discards the rest of the output |
+| `resize((width, height))` | `Result((), io.Error)`. Gives its terminal another size, as a dragged window does |
+
+A program with its stderr `apart` waits when nobody reads one of the two pipes, so read it with `read_either` only. What was written to both at about the same time can come in either order.
+
+With a timeout of 0, `write_within` writes what there is room for. Fewer than all are also written when an error comes behind them, which the next call gives: so go on with `bytes.slice(count, bytes.len())`.
 
 For a program that may never end, or say more than fits into memory, `limited(most, silence)` makes a `process.Limited` of the stream: at most so many bytes, and never so many nanoseconds without one. `next!()` waits 50 ms at most and gives `Bytes(all)`, `Quiet` for nothing yet, `Done`, or `TooMuch` or `TooSilent` when it was stopped. `moved!()` begins the silence again, `status!()` gives the exit code, and `stop!(grace)` ends it.
 
@@ -81,6 +95,25 @@ answers := (one: &process.Program, questions: &List(str)) -> Result(List(str), i
 }
 ```
 
+## At a terminal
+
+`terminal` starts a program that finds a terminal as its input, output and error, for one that behaves otherwise at a pipe. `how.stdin` is typed into it.
+
+The terminal does what one does: it shows what is typed again, writes `\r\n` for `\n`, and takes some bytes as keys. Enter is `\r`. Ctrl-C (byte 3) interrupts, Ctrl-D (byte 4) at the start of a line ends the input, and byte 127 takes back the one before. It holds a line until it ends, and loses what is longer than 4095 bytes on Linux, and less on macOS.
+
+`close_stdin!` types Ctrl-D twice, which also ends the input in the middle of a line. A program that takes each key as it is, as an editor does, decides by itself what ends it. There `close_stdin!` is `io.Unsupported`, and you write what that program wants.
+
+**With `raw = True` every byte goes through as it is, both ways.** No byte ends the input, so end such a program with `stop!`. One that sets up the terminal itself changes that again.
+
+On Windows this is a pseudoconsole (ConPTY), from Windows 10 1809 on:
+
+- It draws what the program shows anew, so the text comes with sequences that move and clear. Look for words in it, not for whole lines.
+- `raw = True` is `io.Unsupported`: a console never passes bytes on as they are.
+- Ctrl-Z and Enter end the input, only at the start of a line. `close_stdin!` types them, and cannot tell whether the program takes them so.
+- New versions first ask what the terminal can do (`\x1B[c`), and wait up to some seconds for the answer. A terminal behind [`terminal.raw`](../terminal/raw.md) gives it.
+
+To hand your own terminal over to such a program, see [`terminal.raw`](../terminal/raw.md).
+
 ## Copies
 
 `fork` makes a copy of this program that goes on from the same place with everything in memory. It returns `None` in the copy, and the `Child` in the original, whose `wait!()` gives what the copy wrote. That suits a program that holds much and answers questions which use it up. The [example](examples/process.md) has one.
@@ -97,7 +130,7 @@ A child that is not in the foreground leads its own process group (on Windows a 
 
 - A foreground child can read from the terminal, and Ctrl-C reaches it and what it starts.
 - A child in its own group that reads from the terminal is stopped by the system. A program that asks for a password needs `foreground = Some(True)`.
-- Ctrl-C ends your program and with it the child, but not what the child started. To end that too, catch the signal and pass it on with `signal`.
+- Ctrl-C ends your program and with it the child, but not what the child started. To end that too, [catch the signal](signals.md) and pass it on with `signal`.
 - The same holds when your program is killed, except on Windows, where the job ends as a whole. On macOS the child itself also goes on.
 
 Nothing watches the clock by itself. A child past its `timeout` is ended when `wait!` or `poll!` finds it so, or a `Stream` waits for it, and those give `io.TimedOut`. Reading and writing a `Stream` give `io.TimedOut` then too, but do not end it. A child that ended by itself, however long it took, gives its code later. A time below 0, as a `timeout` or a `grace`, is over at once.
@@ -113,40 +146,6 @@ Nothing watches the clock by itself. A child past its `timeout` is ended when `w
 | `sys.env.get(name)` | `Option(str)`. A function that only needs this takes a `&process.Env` |
 | `sys.env.temp()` | `str`, the directory for temporary files, for [`fs.temp_dir`](fs.md) |
 | `sys.env.names()` | `List(str)`, the names of all variables set |
-
-## Signals to this program
-
-`sys.signals` is the right to wait for a signal that would otherwise end your program, such as Ctrl-C.
-
-| Function | Returns |
-|---|---|
-| `sys.signals.catch(&[process.Interrupt, process.Terminate])` | `Result(Caught, io.Error)`. From then on these do not end the program |
-| `caught.wait(timeout = None)` | `Result(process.Signal, io.Error)`, the next one in the order they came |
-
-`wait` returns `io.TimedOut` after the timeout, or `io.Stopped` in a [task](../concurrency/tasks.md) that is stopped. `Some(0)` asks whether one is there.
-
-```parts
-use std.net
-use std.process
-use std.tasks
-
-Part := Serves | Ends
-// Answers until it is asked to end, and then finishes what it began.
-serve := (all: &tasks.Tasks, door: &net.Listener, caught: &process.Caught, answer: (net.Stream) -> ()) {
-    for _ in all.over(&[Serves, Ends], 2, (part) {
-        part is {
-            Serves => { while door.accept() is Ok(stream) { answer(stream) } }
-            Ends => { _ = caught.wait() }
-        }
-    }) { break }
-}
-```
-
-- When the `Caught` is dropped, its signals act as before. A signal that came but was not asked for is lost.
-- Each signal goes to one place: a second `catch` of it is `io.Busy`.
-- `Kill` cannot be caught and is `io.Unsupported`.
-- Programs you start do not inherit it. A terminal sends Ctrl-C to [foreground](#time-and-groups) children too.
-- On Windows `Interrupt` is Ctrl-C and Ctrl-Break. `Terminate` is a closed window, a logoff or a shutdown, and Windows ends the program itself some seconds after it. The others are `io.Unsupported`.
 
 ## Platforms
 

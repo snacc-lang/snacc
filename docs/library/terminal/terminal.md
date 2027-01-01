@@ -23,6 +23,8 @@ ask := (sys: &System) -> Result(bool, io.Error) {
 | `terminal.clear`, `terminal.clear_line`, `terminal.hide_cursor`, `terminal.show_cursor` | `str` to print, to empty the screen or the line, hide or show the cursor |
 | `terminal.keep(&input, &output)` | `Option(Kept)`, how the terminal is now, which dropping it puts back. `None` without a terminal |
 
+[`terminal.raw`](raw.md) hands the terminal over to another program.
+
 - `open` is `io.Unsupported` when one of the streams is no terminal, and `io.Busy` when it is already open.
 - `key!` and `next!` are `io.Closed` when nobody can type anymore.
 - `sys.stdout.dimensions()` says how much room there is. A program that waits in `next!` is told when that changes.
@@ -54,7 +56,7 @@ On Windows a change of the height alone can go unreported by the old console wit
 
 ## Restoring the terminal
 
-While it is open, typed text is not shown, and Ctrl-C is a key like any other. The terminal is restored, mouse and screen included, when the `Terminal` is dropped, and also when the program ends by a panic, `exit`, or a signal it does not [catch](../system/process.md). **Only `kill -9` leaves it as it is**: type `reset` then. Who starts a program that may be killed holds on to the terminal with `keep`, as `snacc run --watch` does.
+While it is open, typed text is not shown, and Ctrl-C is a key like any other. The terminal is restored, mouse and screen included, when the `Terminal` is dropped, and also when the program ends by a panic, `exit`, or a signal it does not [catch](../system/signals.md). **Only `kill -9` leaves it as it is**: type `reset` then. Who starts a program that may be killed holds on to the terminal with `keep`, as `snacc run --watch` does.
 
 ## Example
 

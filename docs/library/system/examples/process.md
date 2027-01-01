@@ -17,6 +17,10 @@ main := (sys: System) -> Result((), io.Error) {
         return Ok(())
     }
     if sys.args() == ["chats"] { while { sys.stdout.print("again") } }
+    if sys.args() == ["drawn"] {
+        if sys.stdout.dimensions() is Some((width, height)) { sys.stdout.print("{width}x{height}") }
+        return Ok(())
+    }
     if sys.args() == ["alone"] {
         sys.stdout.print("{sys.env.get("ONLY").or("")} {sys.env.get("PATH") is None}")
         return Ok(())
@@ -48,7 +52,9 @@ main := (sys: System) -> Result((), io.Error) {
     cat.write(&"line".bytes())?
     sys.stdout.print("{waits and cat.ready(10 * time.second)?}")
     sys.stdout.print("{str.from(&cat.read(100)?)}")
-    cat.close_stdin!()
+    // As much as it takes in a second, which for so little is all.
+    sys.stdout.print("{cat.write_within(&"more".bytes(), time.second)?} {cat.pid() > 0}")
+    cat.close_stdin!()?
     sys.stdout.print("{cat.status!()?}")
     // A copy of this program, which has its memory and changes only its own.
     mut held := [1, 2, 3]
@@ -67,15 +73,21 @@ main := (sys: System) -> Result((), io.Error) {
     _ = asked.read(100)?
     asked.signal(process.Terminate)?
     said := str.from(&asked.read(100)?).trim().copy()
-    // One that finds a terminal and reads it, which Windows cannot give yet.
-    mut drawn := True
-    if process.system != "windows" {
-        mut tty := sh.terminal(&["-c", "test -t 0 && test -t 1 && stty size"], (100, 30))?
-        drawn = str.from(&tty.read(100)?).trim() == "30 100" and tty.status!()? == 0
-        // As when a window is dragged.
-        tty.resize((80, 24))?
+    // One that finds a terminal. That of Windows draws, so there is more than these words.
+    mut tty := sys.process.current()?.terminal(&["drawn"], (100, 30))?
+    sys.stdout.print("{io.read_str(&tty)?.has("100x30")} {tty.status!()?}")
+    // As when a window is dragged.
+    tty.resize((80, 24))?
+    // One whose stderr is read by itself, and how it ended: with a code, or by a signal.
+    mut told := sh.stream(&["-c", "echo wrong >&2; exit 139"], apart = True)?
+    while {
+        told.read_either(100, Some(10 * time.second))? is {
+            process.Stderr(all) => sys.stdout.print("stderr: {str.from(&all)}", end = "")
+            process.Stdout(_) | process.Silent => ()
+            process.Over => break
+        }
     }
-    sys.stdout.print("{drawn}")
+    sys.stdout.print("{told.ending!()?}")
     wanted := { process.system == "windows" => ("", 143), ("Terminate", 0) }
     sys.stdout.print("{(said, asked.status!()?) == wanted}")
     // One that would never end, up to so many bytes.
@@ -109,11 +121,14 @@ True
 0, 5
 True
 line
+4 True
 0
 True
 True
 True True True
-True
+True 0
+stderr: wrong
+Exited(139)
 True
 too much
 True

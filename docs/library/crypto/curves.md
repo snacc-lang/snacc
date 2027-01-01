@@ -46,6 +46,8 @@ test "keys in files" {
     public := base64.parse("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAESiyY1P/fAQ+1c6nhF3gZ6OB0lo0M16ZYmlNaUnACgtmV0tH4o4wLBoutDsfTdg1scf8CpSXzKt/zgS3bdoXDSQ==")?
     own := ecdh.PrivateKey256.from_der(&private)?
     ecdh.PublicKey256.from_der(&public)?.bytes() == own.public().bytes()
+    ecdh.PrivateKey256.from_pem(&str.from(own.pem().reveal()))? == own
+    ecdh.PublicKey256.from_pem(&own.public().pem())? == own.public()
 }
 ```
 
@@ -88,7 +90,10 @@ test "a key from a file" {
     mut file: List(u8) = [0x30, 49, 2, 1, 1, 4, 32]
     file.extend!(&List.repeat(u8(1), 32))
     file.extend!(&[0xA0, 10, 6, 8, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 3, 1, 7])
-    ecdsa.PrivateKey256.from_der(&file)?.reveal() == &List.repeat(u8(1), 32)
+    key := ecdsa.PrivateKey256.from_der(&file)?
+    key.reveal() == &List.repeat(u8(1), 32)
+    ecdsa.PrivateKey256.from_pem(&str.from(key.pem().reveal()))? == key
+    ecdsa.PublicKey256.from_pem(&key.public().pem())? == key.public()
     // It says which curve it is for.
     ecdsa.PrivateKey384.from_der(&file) is None
 }

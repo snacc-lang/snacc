@@ -11,10 +11,12 @@ use machine.calls
 use machine.machine
 use machine.operands
 use machine.order
+use machine.rubbish
 use machine.select
 use machine.shortcuts
 use machine.target
 use std.lists
+use std.numbers
 
 // From the steps of a function to its bytes.
 
@@ -78,6 +80,7 @@ pub function := (
             }
         }
     }
+    if code.discreet.has(&f.label) { ruined = reals_kept(&out, &mut given, ruined) }
     ruined = bits.or(ruined, gives)
     mut held := 0
     mut all := 0
@@ -106,6 +109,7 @@ pub function := (
         out
         all_ways
         operands.Touched(code.verify)
+        rubbish = code.rubbish
     )
     blocks(&mut w, &rare, frame)
     w.body.settle!()
@@ -114,6 +118,24 @@ pub function := (
     operands.Work(body = done, ..) := w
     Written(done, ruined, held, all, asked)
 }
+// Gives each register for floats that is ruined a place in the frame, and what is ruined still. It
+// keeps all that the program uses of one.
+reals_kept := (out: &body.Body, given: &mut allocate.Homes, ruined: int) -> int {
+    words := kept_size(out) / step.word
+    mut left := ruined
+    for r in allocate.real_register..2 * allocate.real_register {
+        if bits.and(ruined, allocate.bit(r)) == 0 { continue }
+        given.words += words
+        given.reals.push!((
+            register = r - allocate.real_register
+            at = -given.words * step.word
+        ))
+        left = bits.and(left, bits.not(allocate.bit(r)))
+    }
+    left
+}
+// How many bytes of a register for floats are used at the level of a function.
+kept_size := (of: &body.Body) -> int { { of.cpu.clears(of.level) => 32, 16 } }
 // When a function makes its frame. Never: it begins the program. Failing: in front of the call of a
 // check that fails, and nowhere else. Late: behind the ways out that need none. First: before all.
 Frame := Never | Failing | Late | First {
@@ -174,22 +196,15 @@ calls_in := (w: &operands.Work, l: &form.Loop) -> bool {
     for v in l.from..l.to { if w.f.ops[v].what is form.Call | form.CallValue { return True } }
     False
 }
-// The block behind the last one of the loop that begins with the block at `i`. What seldom runs or
-// leaves it does not count.
-behind_loop := (
-    w: &operands.Work
-    all: &List(int)
-    rare: &List(bool)
-    left: &List(int)
-    i: int
-) -> Option(int) {
-    l := w.f.blocks[all[i]].loop
-    mut last := i
-    for k in i + 1..all.len() {
-        b := all[k]
-        if w.f.blocks[b].loop == l and not rare[b] and left[b] < 0 { last = k }
+// Where the last block of each loop stands in `all`, or -1. What seldom runs or leaves it does not
+// count.
+lasts := (f: &form.Form, all: &List(int), rare: &List(bool), left: &List(int)) -> List(int) {
+    mut out := List.repeat(-1, f.loops.len())
+    for (i, b) in all.enumerate() {
+        l := f.blocks[b].loop
+        if l >= 0 and not rare[b] and left[b] < 0 { out[l] = i }
     }
-    all.get(last + 1)
+    out
 }
 blocks := (w: &mut operands.Work, rare: &List(bool), frame: Frame) {
     for _ in 0..w.f.blocks.len() { _ = w.body.spot!() }
@@ -202,6 +217,10 @@ blocks := (w: &mut operands.Work, rare: &List(bool), frame: Frame) {
         all = all.filter((b) { not done[b] })
         w.body.frame!(machine.Made)
         target.enter(w)
+        size := kept_size(&w.body)
+        for (register, at) in w.homes.reals.copy() {
+            target.store_wide(w, w.in_frame(at), register, size)
+        }
         if edge is Some((from, to)) { given(w), _ = go(w, from, to, all[0]) }
     }
     mut picked: List(Option(select.Select)) = List.repeat(None, w.f.blocks.len())
@@ -215,14 +234,16 @@ blocks := (w: &mut operands.Work, rare: &List(bool), frame: Frame) {
     }
     all.retain!((b) { not gone[b] })
     tops := tops(w, &all)
+    lasts := lasts(&w.f, &all, rare, &left)
     mut way_out := -1
     for i in 0..all.len() {
         b := all[i]
         next := { i + 1 < all.len() => all[i + 1], -1 }
         if tops[b] {
             // One that calls is only kept from crossing, since it has other things to wait for.
-            to := { calls_in(w, &w.f.loops[w.f.blocks[b].loop]) => 1, w.machine.block }
-            w.body.align!(to, behind_loop(w, &all, rare, &left, i))
+            l := w.f.blocks[b].loop
+            to := { calls_in(w, &w.f.loops[l]) => 1, w.machine.block }
+            w.body.align!(to, all.get(numbers.max(i, lasts[l]) + 1))
         }
         w.body.here!(b)
         if b == w.f.order[0] { given(w) }
@@ -242,7 +263,9 @@ blocks := (w: &mut operands.Work, rare: &List(bool), frame: Frame) {
                 form.Call | form.CallValue => calls.emit_call(w, v, w.f.returns(v, to))
                 form.Phi | form.Start | form.Gained | form.Given | form.Around | form.Gift => ()
                 _ => if not op.what.stands_nowhere() and not w.l.folded[v] {
+                    if w.rubbish { rubbish.before(w, v) }
                     target.operation(w, v)
+                    if w.rubbish { rubbish.behind(w, v) }
                 }
             }
             if not keeps and w.known != Some(v) { w.known = None }
@@ -265,13 +288,17 @@ blocks := (w: &mut operands.Work, rare: &List(bool), frame: Frame) {
             form.Leave => {
                 results(w, op)
                 // Giving several registers back is done in one place.
-                long := w.homes.saved.len() > 1
+                long := w.homes.saved.len() + w.homes.reals.len() > 1
                 if not frame.is_made() {
                     target.back(w)
                 } else if long and way_out >= 0 {
                     w.body.go!(body.always, way_out)
                 } else {
                     if long { way_out = w.body.spot!(), w.body.here!(way_out) }
+                    size := kept_size(&w.body)
+                    for (register, at) in w.homes.reals.copy() {
+                        target.fill_wide(w, register, operands.Span(w.in_frame(at), size))
+                    }
                     target.leave(w)
                 }
                 False

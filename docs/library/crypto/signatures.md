@@ -35,6 +35,8 @@ test "kept and sent" {
     mut file: List(u8) = [0x30, 46, 2, 1, 0, 0x30, 5, 6, 3, 0x2B, 0x65, 112, 4, 34, 4, 32]
     file.extend!(key.reveal())
     ed25519.PrivateKey.from_der(&file)? == key
+    ed25519.PrivateKey.from_pem(&str.from(key.pem().reveal()))? == key
+    ed25519.PublicKey.from_pem(&key.public().pem())? == key.public()
     public := ed25519.PublicKey.from(&key.public().bytes())?
     signature := ed25519.Signature.from(&key.sign(&[]).bytes())?
     public.verifies(&[], &signature)
@@ -84,6 +86,8 @@ test "kept and sent" {
     file.extend!(&[4, 34, 0x80, 32])
     file.extend!(key.reveal())
     mldsa.PrivateKey44.from_der(&file)? == key
+    mldsa.PrivateKey44.from_pem(&str.from(key.pem().reveal()))? == key
+    mldsa.PublicKey44.from_pem(&key.public().pem())? == key.public()
     public := mldsa.PublicKey44.from(&key.public().bytes())?
     signature := mldsa.Signature44.from(&key.sign_deterministic(&[]).bytes())?
     public.verifies(&[], &signature)
@@ -107,7 +111,7 @@ SLH-DSA rests on its hash alone, so take it for what has to hold for decades, su
 - Those with `f` sign some ten times faster, in about a tenth of a second. Those with `s` take about a second or more, and have the smaller signatures. Verifying is fast with all of them.
 - `slhdsa.PrivateKey.random(kind, &sys.random)`, and `from(kind, &bytes)` for each of the three types. The bytes do not say of which kind they are, so keep it beside them.
 - `sign`, `sign_deterministic` and `verifies` are those of ML-DSA.
-- `PrivateKey.from_der` and `PublicKey.from_der` read PKCS #8 and SubjectPublicKeyInfo, as `openssl genpkey -algorithm SLH-DSA-SHA2-128s` writes them. These say the kind, so none is asked.
+- [Files with a key](keys.md#keys-in-files), as `openssl genpkey -algorithm SLH-DSA-SHA2-128s` writes them, say the kind, so `from_der` and `from_pem` ask for none.
 
 ```test
 use std.crypto.slhdsa
@@ -134,6 +138,8 @@ test "signed, checked and kept" {
     mut file: List(u8) = [0x30, 48, 0x30, 11, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 3, 27, 3, 33, 0]
     file.extend!(&[u8(7)].concat(&List.repeat(u8(7), 31)))
     slhdsa.PublicKey.from_der(&file) is Some(_)
+    slhdsa.PrivateKey.from_pem(&str.from(key.pem().reveal()))? == key
+    slhdsa.PublicKey.from_pem(&key.public().pem())? == key.public()
 }
 test "the same signature each time" {
     key := slhdsa.PrivateKey.random(slhdsa.Kind.Sha128f, &testing.entropy(2))

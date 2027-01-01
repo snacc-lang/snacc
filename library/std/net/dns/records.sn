@@ -1,0 +1,148 @@
+pub(std)
+
+use std.encoding.binary
+use std.lists
+use std.net.dns.labels
+use std.net.dns.messages
+use std.net.ip
+use std.sort
+use std.strings
+
+// What the records of DNS say, each kind read from the data of one.
+
+// One text in the pieces of at most 255 bytes in which it is kept.
+pub Txt := (parts: List(str)) {
+    // All of it, which is what SPF, DKIM and most others mean.
+    pub str := (&self) -> str { self.parts.join("") }
+}
+// Who takes the mail of a name. The host `.` says that nobody does, RFC 7505.
+pub Mx := (preference: int, host: str)
+// Where a service runs. The host `.` says that it does not, RFC 2782.
+pub Srv := (priority: int, weight: int, port: int, host: str)
+// Who may give certificates for a name, RFC 8659. Whoever does not know the tag of one that is
+// critical may give none.
+pub Caa := (is_critical: bool, tag: str, value: str)
+// Which certificate a service has, RFC 6698.
+pub Tlsa := (usage: int, selector: int, matching: int, data: List(u8))
+
+Record := messages.Record
+// Of IPv4 or IPv6. Each of these is None for data that is no such record.
+pub address := (all: &List(u8), of: &Record) -> Option(str) {
+    of.size != { of.kind == messages.a => 4, 16 } => None
+    Some(ip.print(&all.slice(of.at, of.end())))
+}
+// Of CNAME, NS and PTR, which hold a name alone.
+pub host := (all: &List(u8), of: &Record) -> Option(str) {
+    Some(labels.print(&messages.name_in(all, of, 0)?))
+}
+// Of TXT.
+pub txt := (all: &List(u8), of: &Record) -> Option(Txt) {
+    mut parts: List(str) = []
+    mut at := of.at
+    while at < of.end() {
+        next := at + 1 + int(all[at])
+        if next > of.end() { return None }
+        parts.push!(str.from(&all.slice(at + 1, next)))
+        at = next
+    }
+    parts.len() == 0 => None
+    Some(Txt(parts))
+}
+// Of MX.
+pub mx := (all: &List(u8), of: &Record) -> Option(Mx) {
+    host := messages.name_in(all, of, 2)?
+    Some(Mx(number(all, of.at), labels.print(&host)))
+}
+// Of SRV.
+pub srv := (all: &List(u8), of: &Record) -> Option(Srv) {
+    host := messages.name_in(all, of, 6)?
+    Some(Srv(
+        number(all, of.at)
+        number(all, of.at + 2)
+        number(all, of.at + 4)
+        labels.print(&host)
+    ))
+}
+// Of CAA.
+pub caa := (all: &List(u8), of: &Record) -> Option(Caa) {
+    of.size < 2 => None
+    from := of.at + 2
+    to := from + int(all[of.at + 1])
+    to == from or to > of.end() => None
+    tag := all.slice(from, to)
+    not tag.all((c) { c.is_letter() or c.is_digit() }) => None
+    Some(Caa(
+        all[of.at] >= 0x80
+        str.from(&tag).lower()
+        str.from(&all.slice(to, of.end()))
+    ))
+}
+// Of TLSA.
+pub tlsa := (all: &List(u8), of: &Record) -> Option(Tlsa) {
+    of.size < 4 => None
+    Some(Tlsa(
+        int(all[of.at])
+        int(all[of.at + 1])
+        int(all[of.at + 2])
+        all.slice(of.at + 3, of.end())
+    ))
+}
+number := (all: &List(u8), at: int) -> int {
+    found: u16 = binary.read(all, at, binary.Big)
+    int(found)
+}
+
+// `below` gives a number below another one, by chance.
+// The best first, and equal ones in any order, so that they share the work.
+pub by_preference := (all: List(Mx), below: (int) -> int) -> List(Mx) {
+    mut out := all
+    for i in 1..out.len() { out.swap!(i, below(i + 1)) }
+    out.sort_on!((one) { one.preference })
+    out
+}
+// As RFC 2782 wants it: the lowest priority first, and among equal ones a larger weight is more
+// often in front.
+pub by_weight := (all: List(Srv), below: (int) -> int) -> List(Srv) {
+    mut left := all
+    // Those without a weight have their small chance only when they stand in front.
+    left.sort_by!((a, b) { (a.priority, a.weight) < (b.priority, b.weight) })
+    mut out: List(Srv) = []
+    while left.len() > 0 {
+        first := left[0].priority
+        mut sum := 0
+        for one in &left { if one.priority == first { sum += one.weight } }
+        drawn := below(sum + 1)
+        mut at := 0
+        mut run := left[0].weight
+        while run < drawn {
+            at += 1
+            run += left[at].weight
+        }
+        out.push!(left.remove!(at))
+    }
+    out
+}
+
+test "servers come in the order of their weight" {
+    one := (priority: int, weight: int) -> Srv { Srv(priority, weight, 1, "{priority}-{weight}") }
+    all := [one(2, 0), one(1, 10), one(1, 0), one(1, 30)]
+    names := (below: (int) -> int) -> List(str) {
+        by_weight(all.copy(), below).map((it) { it.host.copy() })
+    }
+    names((_) { 0 }) == ["1-0", "1-10", "1-30", "2-0"]
+    names((most) { most - 1 }) == ["1-30", "1-10", "1-0", "2-0"]
+}
+test "data that is no such record" {
+    at := (size: int) -> Record { Record([], 0, 0, 0, size) }
+    txt(&[], &at(0)) == None and txt(&[3, 'a'], &at(2)) == None
+    txt(&[1, 'a', 0, 1, 'b'], &at(5)).map((it) { it.str() }) == Some("ab")
+    mx(&[0, 1], &at(2)) == None and mx(&[0, 1, 0], &at(3)) == Some(Mx(1, "."))
+    // The name ends before the data does.
+    mx(&[0, 1, 0, 0], &at(4)) == None
+    srv(&[0, 1, 0, 2, 0, 3, 1, 'a', 0], &at(9)) == Some(Srv(1, 2, 3, "a"))
+    srv(&[0, 1, 0, 2, 0, 3], &at(6)) == None
+    caa(&[128, 2, 'I', 's', 'x'], &at(5)) == Some(Caa(True, "is", "x"))
+    caa(&[0, 0], &at(2)) == None and caa(&[0, 4, 'a'], &at(3)) == None
+    tlsa(&[3, 1, 1], &at(3)) == None and tlsa(&[3, 1, 1, 9], &at(4)) == Some(Tlsa(3, 1, 1, [9]))
+    address(&[1, 2, 3], &Record([], messages.a, 0, 0, 3)) == None
+}

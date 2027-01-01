@@ -16,7 +16,7 @@ done := (src: str) -> Result(str) {
 
 | Function | Gives |
 |---|---|
-| `parse(src: str, depth: int = 128)` | `Result(T, json.Error)`, where `T` is the type you expect. `depth` limits how deeply lists and objects nest |
+| `parse(src: str, depth: int = 128)` | `Result(T, json.Error)`, where `T` is the type you expect. `depth` limits how deeply lists and objects nest; each level takes some of the stack, so raise it only as far as you need |
 | `print(value: &T, indent: int = 0)` | `Result(str, json.PrintError)`. With no indent it is one line without spaces. A NaN, an infinity or a string that is not UTF-8 is an error with the path to it, `[0].title: invalid UTF-8` |
 | `value(of: &T)` | `Result(json.Value, json.PrintError)`, what `print` would write, as a value |
 | `from(value: &json.Value)` | `Result(T, json.Error)`. Use it when you only learn the type while reading, such as from a `kind` member |

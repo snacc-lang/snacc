@@ -4,13 +4,15 @@ RSA signatures (RFC 8017), for certificates and keys that already exist. **For a
 
 | Function | Does |
 |---|---|
-| `PrivateKey.from_der(&bytes)` | reads PKCS #8 or PKCS #1, which PEM calls `PRIVATE KEY` and `RSA PRIVATE KEY` |
+| `PrivateKey.from_der`, `.from_pem`, `key.der()`, `.pem()` | [as for every key](keys.md#keys-in-files) |
 | `key.public()` | the public key |
 | `key.sign(&message, hash, &sys.random)` | RSASSA-PSS, with a salt as long as the hash |
 | `key.sign_pkcs1(&message, hash)` | PKCS #1 v1.5, for protocols that ask for it, such as `RS256` of JSON Web Tokens. The same signature each time |
-| `signature.bytes()`, `Signature.from(&bytes)` | the bytes that are sent. `None` for fewer than 256 or more than 1024 |
-| `PublicKey.from_der(&bytes)` | a SubjectPublicKeyInfo, which PEM calls `PUBLIC KEY` |
+| `signature.bytes()`, `Signature.from(&bytes)` | the bytes that are sent. `None` for fewer than 128 or more than 1024 |
+| `PublicKey.from_der`, `.from_pem`, `public.der()`, `.pem()` | [as for every key](keys.md#keys-in-files) |
 | `PublicKey.from(&modulus, exponent)` | from a big-endian modulus, as in a JSON Web Key |
+| `public.parts()` | both again, as `(modulus, exponent)` |
+| `WeakKey.from_der`, `.from_pem`, `.from` | [a public key from 1024 bits on](#weak-keys), which only checks |
 | `public.verifies(&message, &signature, hash)` | checks a PSS signature with a salt as long as the hash |
 | `public.verifies_pkcs1(&message, &signature, hash)` | checks PKCS #1 v1.5, which most certificates still use |
 
@@ -22,9 +24,16 @@ RSA signatures (RFC 8017), for certificates and keys that already exist. **For a
 
 - a modulus below 2048 or above 8192 bits
 - an exponent that is even, below 3 or above 32 bits
+- a key from the chips of Infineon that ROCA broke (CVE-2017-15361), whatever its length. A `WeakKey` is not one either
 - more than two primes, primes whose lengths differ by too many bits, or primes that do not fit the rest of the key
 
 The private exponent itself is not checked, since the primes have their own.
+
+## Weak keys
+
+Some protocols still ask to check what a shorter key signed, such as DKIM for mail (RFC 8301). `rsa.WeakKey` is a public key of 1024 to 8192 bits with `verifies`, `verifies_pkcs1` and `bits()`, and nothing else. It is a type of its own, so each place that accepts such keys says so, and a function that takes a `PublicKey` never gets one. There is no weak key that signs.
+
+**Who can pay for the computing breaks 1024 bits and signs as somebody else.** Take a `WeakKey` only where the protocol says so, and treat "right" as a hint.
 
 ## PSS keys and safety
 
@@ -62,11 +71,16 @@ test "a signature with PSS" {
     key.str() == "PrivateKey"
     old := key.sign_pkcs1(&message, rsa.Hash.Sha256)
     public.verifies_pkcs1(&message, &old, rsa.Hash.Sha256)
+    rsa.PublicKey.from_pem(&public.pem())?.der() == public.der()
+    (modulus, exponent) := public.parts()
+    rsa.PublicKey.from(&modulus, exponent)?.der() == public.der()
 }
 test "what is no key" {
     rsa.PublicKey.from_der(&[0x30, 0]) is None
-    // 1024 bits.
+    // 1024 bits, and one bit less.
     rsa.PublicKey.from(&List.repeat(u8(255), 128), 0x10001) is None
+    rsa.WeakKey.from(&List.repeat(u8(255), 128), 0x10001)?.bits() == 1024
+    rsa.WeakKey.from(&[127].concat(&List.repeat(u8(255), 127)), 0x10001) is None
     rsa.PublicKey.from(&List.repeat(u8(255), 256), 0x10001) is Some(_)
 }
 ```

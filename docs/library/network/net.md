@@ -20,7 +20,7 @@ ask := (host: &net.Host, what: str) -> Result(str) {
 |---|---|
 | `sys.net.host(name, port)` | a `Host`, the right to connect to this port of this machine only |
 | `host.connect(timeout = 30 * time.second)` | `Result(Stream, io.Error)` |
-| `sys.net.resolve(name, timeout = 30 * time.second)` | `Result(List(str), io.Error)`, the addresses of a host name |
+| `sys.net.resolve(name, timeout = 30 * time.second)` | `Result(List(str), io.Error)`, the addresses of a host name. For other records see [`std.net.dns`](dns.md) |
 
 `connect` looks up the address of the name and tries each one, IPv4 and IPv6. All of that takes `timeout` at most, and the other side may stay silent that long later too.
 
@@ -49,11 +49,13 @@ A `Stream` is an `io.Reader` and an `io.Writer`, and it closes when it is droppe
 | On a `Stream` | Does |
 |---|---|
 | `shutdown()` | says that nothing more will be sent from here |
-| `peer_addr()` | returns a `Result(Addr, io.Error)` with `host` and `port` |
+| `peer_addr()`, `own_addr()` | return a `Result(Addr, io.Error)` with `host` and `port`, of the other end and of this one |
 | `set_timeout(read = Some(nanoseconds), write = Some(nanoseconds))` | sets the timeouts, after which reading and writing are `io.TimedOut`. A side you leave out gets none |
 | `timeouts()` | returns both timeouts |
+| `ready(timeout)` | returns a `Result(bool, io.Error)`, whether reading would not wait, now or within so many nanoseconds |
+| `write_within(bytes, timeout)` | returns a `Result(int, io.Error)`, how many of them went within so many nanoseconds |
 
-An accepted stream has no timeouts.
+An accepted stream has no timeouts. After a `write` that was `io.TimedOut` nobody knows how much went: `write_within` says it, and [that of a program](../system/process.md#while-it-runs) works the same.
 
 ## Example
 

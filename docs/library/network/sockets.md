@@ -51,7 +51,7 @@ A Unix socket is a file through which programs on one machine talk. `sys.net.uni
 - The file is removed with its `Listener` or `Inbox`. If a program was killed the file stays, and the next `listen` is `io.Busy`. Once you know nobody listens, remove it with `sys.fs.remove(path)`.
 - Whoever can write to the file can connect. To keep others out, on every system, put it in a directory only its owner may enter.
 - 128 clients can wait for a listener. More wait on Linux until there is room, and are `io.Refused` elsewhere.
-- `port()` and `peer_addr()` are `io.BadAddress`, since there is none.
+- `port()`, `peer_addr()` and `own_addr()` are `io.BadAddress`, since there is none.
 - A datagram of up to 60,000 bytes fits on Linux and macOS.
 - Datagrams are not lost here. A sender faster than the receiver waits, up to `timeout`. There is no reply to one; use streams for that.
 - Windows only has streams: `bind` and `datagrams` are `io.Unsupported`.

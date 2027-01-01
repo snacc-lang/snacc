@@ -14,7 +14,9 @@ use generate.bodies.values
 use generate.constants.silent
 use generate.debug.sites
 use generate.generate
+use generate.inline.beginning
 use generate.inline.inline
+use generate.inline.lasting
 use generate.inline.lent
 use generate.memory.frame
 use generate.memory.owners
@@ -43,8 +45,14 @@ pub Scene := (
 )
 // The call that gives the items, how many calls further down are written into the same loop,
 // whether the sum of the end is checked behind the loop, and whether there are as many items as
-// the first list has.
-pub From := (call: int, more: int, late: bool = False, counted: bool = False)
+// the first list has. `made` is where that stands when it has no name.
+pub From := (
+    call: int
+    more: int
+    late: bool = False
+    counted: bool = False
+    made: Option(int) = None
+)
 // The parameter whose items come from a call, which was written where `at` says.
 pub Feed := (param: int, from: From, at: Rc(Scene))
 // What runs in place of the push at `push`: the body of the loop whose name is `id`.
@@ -52,9 +60,17 @@ pub Sink := (push: int, id: int, body: int, at: Scene, sum: Option(sums.Late) = 
 pub State := (feeds: List(Feed) = [], sinks: List(Sink) = [])
 
 // A function that walks its `self` once: whether that may stop early, and whether it may show.
-Walk := (early: bool, loud: bool, sum: bool)
-// One that only pushes what it makes of the items: the loop, the push, and what it is given.
-pub Step := (callee: generate.Callee, each: int, push: int, loud: bool, every: bool)
+// `lasting` are the types of what is there for more than one round: its names and what it gives.
+Walk := (early: bool, loud: bool, sum: bool, lasting: List(int))
+// One that only pushes what it makes of the items, which are of the type `made`.
+pub Step := (
+    callee: generate.Callee
+    each: int
+    push: int
+    loud: bool
+    every: bool
+    made: int
+)
 
 // The call that this one takes its items from, and how many calls further down are written into
 // the same loop. At most one part of a chain may show what it does, and then none before it may be
@@ -64,7 +80,7 @@ pub plan := (g: &mut generate.Generator, e: int, callee: generate.Callee) -> Opt
     tree.Call(of, items) := g.kind(e) else => return None
     tree.Field(base, _) := g.kind(of) else => return None
     not g.c.fact(e) is check.IsDot(_, _, _) => None
-    call := unwrapped(g, base)
+    call := beginning.unwrapped(g, base)
     // Most calls are not made on a call, and nothing more is asked about those.
     not g.kind(call) is tree.Call(_, _) => None
     inline.unfit(g, callee) is Some(_) => None
@@ -79,10 +95,12 @@ pub plan := (g: &mut generate.Generator, e: int, callee: generate.Callee) -> Opt
         Some(step) := producer(g, at) else => break
         if step.loud { louds += 1 }
         if louds > 1 or (walk.early and step.loud) { break }
+        // An item ends with its round, so nothing that stays longer may point at one.
+        if lasting.points(g, &walk.lasting, step.made) { break }
         if step.loud and walk.loud and walk.sum { late = True }
         every = every and step.every
         links += 1
-        at = source(g, at)
+        at = beginning.source(g, at)
     }
     links == 0 => None
     // What else it is given is worked out before the items are made, and after them as it stands.
@@ -98,23 +116,12 @@ pub plan := (g: &mut generate.Generator, e: int, callee: generate.Callee) -> Opt
     counted := every and frame.is_spot(g, at) and natives.is_list(g, at)
     Some(From(call, links - 1, late, counted))
 }
-unwrapped := (g: &generate.Generator, e: int) -> int {
-    g.kind(e) is tree.Borrow(False, of) => unwrapped(g, of)
-    tree.Parens(of) := g.kind(e) else => e
-    unwrapped(g, of)
-}
-// What the call is made on.
-source := (g: &generate.Generator, call: int) -> int {
-    tree.Call(of, _) := g.kind(call) else => return 0
-    g.kind(of) is { tree.Field(base, _) => unwrapped(g, base), _ => 0 }
-}
-
 body_of := (g: &generate.Generator, function: int) -> tree.Span {
     tree.Function(_, _, body) := g.kind(function) else => return tree.Span(0, 0)
     g.kind(body) is { tree.Block(all) => all, _ => tree.Span(0, 0) }
 }
 local := (g: &mut generate.Generator, e: int) -> Option(int) {
-    name := unwrapped(g, e)
+    name := beginning.unwrapped(g, e)
     g.kind(name) is tree.Name(_) and g.c.fact(name) is check.IsLocal(id) =>
         Some(frame.last_of(g, id))
     None
@@ -159,6 +166,7 @@ consumer := (g: &mut generate.Generator, e: int, callee: generate.Callee) -> Opt
     closures := given(g, e, callee)?
     (names, arguments) := (g.frame.names, g.frame.arguments)
     mut fresh: List(int) = []
+    mut stays := [g.real!(g.c.typed_at(e))]
     mut out: Option(Walk) = None
     mut spare := 0
     mut fine := True
@@ -177,12 +185,13 @@ consumer := (g: &mut generate.Generator, e: int, callee: generate.Callee) -> Opt
                 sum := loud
                     and sums.of(g, body) is Some(one)
                     and not silent.is_loud(g, one.by, &closures, &fresh)
-                out = Some(Walk(early, loud, sum))
+                out = Some(Walk(early, loud, sum, stays.copy()))
             }
             tree.Variable(_, _, value) and out is None => {
                 if silent.is_loud(g, value, &closures, &fresh) { fine = False }
-                if begins(g, value) and g.c.fact(line) is check.IsLocal(id) {
-                    fresh.push!(frame.last_of(g, id))
+                if g.c.fact(line) is check.IsLocal(id) {
+                    if begins(g, value) { fresh.push!(frame.last_of(g, id)) }
+                    stays.push!(g.real!(g.c.local(id).type))
                 }
             }
             // Room that is asked for ahead shows nowhere.
@@ -299,7 +308,7 @@ loop_of := (
     not is_carried(g, made) => None
     owners.owns(g, made) and not g.kind(pushed) is tree.Call(_, _) => None
     if silent.is_loud(g, pushed, closures, &[]) { loud = True }
-    Some(Step(callee, each, line, loud, every))
+    Some(Step(callee, each, line, loud, every, made))
 }
 // Whether items of this type can go from step to step: dropping one shows nothing.
 is_carried := (g: &mut generate.Generator, type: int) -> bool {
@@ -356,11 +365,9 @@ pub feed := (g: &mut generate.Generator, function: int, places: &List(passing.Pl
 }
 // Where the list stands that the first step of a chain walks.
 first := (g: &mut generate.Generator, from: &From, at: &Rc(Scene)) -> int {
-    mut base := from.call
-    for _ in 0..from.more + 1 { base = source(g, base) }
     here := now(g)
     go(g, at.value())
-    slot := receiver_of(g, base)
+    slot := beginning.receiver(g, beginning.of(g, from))
     go(g, &here)
     slot
 }
@@ -371,22 +378,29 @@ feed_from := (g: &mut generate.Generator, param: int, from: From, at: Rc(Scene))
 // its push.
 pub each := (g: &mut generate.Generator, e: int, over: int, body: int) -> bool {
     g.frame.fusing.feeds.len() == 0 => False
+    // A worker that met what only the program can do writes nothing of use, and no longer knows
+    // what it calls.
+    g.requests.alone => True
     Some(id) := local(g, over) else => return False
     Some(i) := g.frame.fusing.feeds.find_last((one) { one.param == id }) else => return False
     Feed(_, from, at) := g.frame.fusing.feeds[i].copy()
-    From(call, more, late, _) := from
+    From(call, more, late, _, made) := from
     loop_id := g.c.fact(e) is { check.IsLocal(l) => l, _ => 0 }
     here := now(g)
     sum := { late => sums.begin(g, body), None }
     go(g, at.value())
     Some(step) := producer(g, call) else => panic("the producer was one when it was planned")
     closures := given(g, call, step.callee)
-    base := source(g, call)
+    base := beginning.source(g, call)
     mut lends: List(lent.Lent) = []
     if closures is Some(all) {
         for one in &all { lends.push!(lent.lend(g, one.value, one.id)) }
     }
-    place := { more == 0 => Some(receiver_of(g, base)), None }
+    place := {
+        more > 0 => None
+        made is Some(slot) => Some(slot)
+        Some(beginning.receiver(g, base))
+    }
     g.trail.around = at.value().around
     _ = sites.within(g, call, step.callee.function)
     g.frame.inside.push!(step.callee.function)
@@ -394,7 +408,7 @@ pub each := (g: &mut generate.Generator, e: int, over: int, body: int) -> bool {
     parameters := passing.parameters_of(g, step.callee.function)
     self_id := g.c.types.at(parameters, 0)
     // The call below was written where this one was.
-    if more > 0 { feed_from(g, self_id, From(base, more - 1), at) }
+    if more > 0 { feed_from(g, self_id, From(base, more - 1, made = made), at) }
     g.frame.names = step.callee.names
     g.frame.arguments = step.callee.arguments
     if place is Some(slot) { g.spots.set!(self_id, generate.Slot(slot)) }
@@ -469,11 +483,6 @@ push := (g: &mut generate.Generator, e: int) {
     at.said = g.spots.snapshot()
     go(g, &there)
     g.frame.fusing.sinks.push!(Sink(sink.push, sink.id, sink.body, at, sink.sum.copy()))
-}
-// Where the list stands that a method of it is made on.
-receiver_of := (g: &mut generate.Generator, base: int) -> int {
-    at := frame.steady(g, frame.follow(g, frame.find_spot(g, base), False))
-    passing.receiver(g, at, False)
 }
 // What is written at a call whose items are fed is written out, however long.
 pub lend_all := (g: &generate.Generator, e: int, lends: &mut List(int)) {

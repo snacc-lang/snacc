@@ -1,0 +1,375 @@
+pub(std)
+
+use std.io
+use std.lists
+use std.numbers
+use std.os
+use std.os.children
+use std.os.files
+use std.os.screens
+use std.pointers
+use std.process
+use std.process.codes
+use std.process.ending
+use std.process.environment
+use std.process.limits
+use std.process.trees
+use std.tasks.waits
+use std.time
+
+// A program that was started, alone and with both ends of what it reads and writes.
+
+// Killed on drop, with its group. `screen` is the outer end of its terminal.
+pub Child := priv (
+    name: str
+    child: int
+    files: List(os.Handle)
+    deadline: Option(int)
+    code: Option(Result(codes.Ending, io.Kind))
+    screen: Option(int)
+) {
+    // One that was just started, as `children` knows it, with what it writes to in `files`.
+    pub(std) of := (
+        name: str
+        child: int
+        files: List(os.Handle) = []
+        deadline: Option(int) = None
+        screen: Option(int) = None
+    ) -> Child {
+        Child(name, child, files, deadline, None, screen)
+    }
+    // Kills the program when it still runs.
+    pub drop! := (&mut self) {
+        if self.code is None { _ = ending.killed(self.child, &self.screen) }
+    }
+    // Timeout kills and gives TimedOut.
+    pub wait! := (&mut self) -> Result(process.Captured, io.Error) {
+        code := self.status!()?
+        Ok(process.Captured(code, str.from(&self.output()?), str.from(&self.written(2)?)))
+    }
+    // The exit code, or None while it runs, now or after so many nanoseconds. One that runs past
+    // its time is ended here.
+    pub poll! := (&mut self, timeout: int = 0) -> Result(Option(int), io.Error) {
+        if self.code is None {
+            if timeout > 0 {
+                until := Some(self.within(timeout))
+                _ = io.about(&self.name, environment.wait_until(self.child, &until))?
+            }
+            if io.about(&self.name, os.poll(self.child))? is Some(how) {
+                self.code = Some(Ok(how))
+            } else if self.deadline is Some(end) and os.clock(True) >= end {
+                self.code = Some(ending.cut(self.child, &self.screen))
+            }
+        }
+        self.code is {
+            Some(before) => Ok(Some(io.about(&self.name, before)?.code()))
+            None => Ok(None)
+        }
+    }
+    // So many nanoseconds from now, or the end of its time when that is sooner.
+    within := (&self, timeout: int) -> int {
+        own := waits.after(timeout)
+        self.deadline is { Some(end) => numbers.min(own, end), None => own }
+    }
+    // The number that the system knows it by, as for a debugger. Once it has ended and was asked
+    // for its code, another program can get the same.
+    pub pid := (&self) -> int { children.number(self.child) }
+    // No-op after exit.
+    pub signal := (&self, which: process.Signal) -> Result((), io.Error) {
+        self.code is Some(_) => Ok(())
+        io.about(&self.name, children.signal(self.child, which.signal_number()))
+    }
+    // Asks it and all that it started to end, with `Terminate`, and after `grace` nanoseconds kills
+    // what still runs. Gives its exit code.
+    pub stop! := (&mut self, grace: int) -> Result(int, io.Error) {
+        self.code is Some(_) => self.status!()
+        self.code = Some(Ok(self.stopped(grace, () { os.sleep(time.millisecond) })?))
+        self.status!()
+    }
+    // Ends a program and all that it started, with a `pause` between two looks at them.
+    stopped := (
+        &self
+        grace: int
+        pause: () -> ()
+    ) -> Result(codes.Ending, io.Error) {
+        asks := process.Terminate.signal_number()
+        // Who is gone leaves those it started to the system, so all are noted before any is asked.
+        until := waits.after(grace)
+        mut tree := trees.Tree.of(self.child, until)
+        tree.ask!(asks)
+        mut code: Option(codes.Ending) = None
+        while os.clock(True) < until {
+            if code == None { code = io.about(&self.name, os.poll(self.child))? }
+            if tree.ended!(asks) and code != None { break }
+            pause()
+        }
+        gone := waits.after(grace)
+        tree.kill!(gone)
+        last := code is {
+            Some(it) => it
+            None => io.about(&self.name, ending.killed(self.child, &self.screen))?
+        }
+        // The system takes a moment over each, and whoever comes next may want what they held.
+        while not tree.ended!(9) and os.clock(True) < gone { os.sleep(time.millisecond) }
+        Ok(last)
+    }
+    // Waits too, and gives only the exit code.
+    pub status! := (&mut self) -> Result(int, io.Error) { Ok(self.ending!()?.code()) }
+    // The same, and tells a signal that ended it from a code of its own, as 139 from signal 11.
+    pub ending! := (&mut self) -> Result(codes.Ending, io.Error) {
+        if self.code is None {
+            self.code = Some(ending.await(self.child, &self.deadline, &self.screen))
+        }
+        self.code is {
+            Some(before) => io.about(&self.name, before)
+            None => panic("a program that has ended without a code")
+        }
+    }
+    // What it wrote to its stdout so far, as bytes.
+    pub output := (&self) -> Result(List(u8), io.Error) { self.written(1) }
+    // One from `spawn` keeps nothing of what it writes.
+    written := (&self, i: int) -> Result(List(u8), io.Error) {
+        self.files.len() == 0 => Ok([])
+        io.about(&self.name, files.written(&self.files[i]))
+    }
+}
+// What a program said next, and where, or nothing yet, or that it closed both.
+pub Said := Stdout(List(u8)) | Stderr(List(u8)) | Silent | Over
+// Killed when dropped. A pipe holds 64 KB: writing more without reading can deadlock. `to` is its
+// stdin and `from` its stdout, or its terminal has a `screen` for the first. `apart` is its stderr,
+// when that is read by itself.
+pub Stream := priv (
+    run: Child
+    to: Option(os.Handle)
+    from: os.Handle
+    apart: Option(os.Handle)
+    screen: Option(screens.Screen)
+    // Nothing more is written.
+    is_over: bool = False
+) {
+    pub(std) of := (
+        run: Child
+        from: os.Handle
+        to: Option(os.Handle) = None
+        apart: Option(os.Handle) = None
+        screen: Option(screens.Screen) = None
+    ) -> Stream {
+        Stream(run, to, from, apart, screen)
+    }
+    // What the child has written, up to `most` bytes and 1 MiB; empty when it is done.
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) {
+        mut out: List(u8) = []
+        done := {
+            self.is_held() => self.shown(&mut out, io.step(most))
+            environment.read(&mut out, &self.from, io.step(most), &self.run.deadline)
+        }
+        // EIO is the end of a terminal that nobody has open any more.
+        self.screen is Some(_) and done is Err(io.Other(5)) => Ok(out)
+        io.about(&self.run.name, done)?
+        Ok(out)
+    }
+    // What comes next on its stdout or stderr, whichever has something, and stdout when both do.
+    // `Silent` once so many nanoseconds are over. Without `apart` all is `Stdout`.
+    pub read_either := (
+        &self
+        most: int
+        timeout: Option(int) = None
+    ) -> Result(Said, io.Error) {
+        Some(apart) := &self.apart else => {
+            if timeout is Some(time) and not self.ready(time)? { return Ok(Silent) }
+            piece := self.read(most)?
+            return Ok({ piece.len() == 0 => Over, Stdout(piece) })
+        }
+        io.about(&self.run.name, self.either(apart, io.step(most), timeout))
+    }
+    either := (
+        &self
+        apart: &os.Handle
+        most: int
+        timeout: Option(int)
+    ) -> Result(Said, io.Kind) {
+        until := timeout is {
+            Some(time) => Some(self.run.within(time))
+            None => self.run.deadline.copy()
+        }
+        mut out_ended := False
+        mut err_ended := False
+        while not out_ended or not err_ended {
+            mut files: List(int) = []
+            if not out_ended { files.push!(self.from.number) }
+            if not err_ended { files.push!(apart.number) }
+            if not waits.any_ready(&files, os.to_read, &until, late = timeout is Some(_))? {
+                is_late := self.run.deadline is Some(end) and end <= os.clock(True)
+                return { is_late => Err(io.TimedOut), Ok(Silent) }
+            }
+            // No count: another task was faster. A count of 0 is the end.
+            mut piece: List(u8) = []
+            if not out_ended and os.read_now(&mut piece, &self.from, most)? is Some(count) {
+                count > 0 => return Ok(Stdout(piece))
+                out_ended = True
+            }
+            if not err_ended and os.read_now(&mut piece, apart, most)? is Some(count) {
+                count > 0 => return Ok(Stderr(piece))
+                err_ended = True
+            }
+        }
+        Ok(Over)
+    }
+    // Gives the terminal of a program from `terminal` another size, which it is told of as when a
+    // window is dragged. `Unsupported` for any other stream.
+    pub resize := (&self, size: (width: int, height: int)) -> Result((), io.Error) {
+        process.in_bounds(size)
+        io.about(
+            &self.run.name
+            &self.screen is {
+                Some(screen) => screen.resize(size.width, size.height)
+                None => Err(io.Unsupported)
+            }
+        )
+    }
+    // Whether `read` would not wait, now or within so many nanoseconds.
+    pub ready := (&self, timeout: int) -> Result(bool, io.Error) {
+        until := waits.after(timeout)
+        io.about(
+            &self.run.name
+            {
+                self.is_held() => self.comes(&Some(until), True)
+                waits.ready(self.from.number, os.to_read, &Some(until), late = True)
+            }
+        )
+    }
+    // Whether nobody hears of the end of what was written, but only of the end of the program.
+    is_held := (&self) -> bool { screens.is_held and self.screen is Some(_) }
+    has_ended := (&self) -> bool {
+        // Nobody can wait for it once its code is known.
+        self.run.code is Some(_) or environment.wait_until(self.run.child, &Some(0)) == Ok(True)
+    }
+    // Lets go of the terminal of a program that has ended. Whether its output then has an end.
+    leaves := (&self) -> Result(bool, io.Kind) {
+        &self.screen is { Some(screen) => screen.leave(), None => Ok(True) }
+    }
+    comes := (&self, until: &Option(int), late: bool) -> Result(bool, io.Kind) {
+        while {
+            if self.has_ended() {
+                self.leaves()? => return waits.ready(self.from.number, os.to_read, until, late)
+                // Its last words are there.
+                return Ok(True)
+            }
+            ended := children.watch(self.run.child)?
+            if not waits.any_ready(&[self.from.number, ended.number], os.to_read, until, late)? {
+                return Ok(False)
+            }
+            if waits.ready(self.from.number, os.to_read, &Some(0), late = True)? { return Ok(True) }
+        }
+    }
+    // Nothing once it has ended and all was read.
+    shown := (&self, out: &mut List(u8), most: int) -> Result((), io.Kind) {
+        while {
+            not self.comes(&self.run.deadline, False)? => return Err(io.TimedOut)
+            // Asked first, since the last words can come right before the end.
+            is_last := self.has_ended() and not self.leaves()?
+            if os.read_now(&mut out, &self.from, most)? is Some(_) or is_last { return Ok(()) }
+        }
+    }
+    // To its stdin; `Closed` after `close_stdin!`, or when `Options.stdin` was given.
+    pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        io.about(&self.run.name, environment.write(self.input()?, bytes, &self.run.deadline))
+    }
+    // As many as it takes within so many nanoseconds, or has room for now, and how many those were.
+    // Fewer also come before an error, which the next call gives.
+    pub write_within := (&self, bytes: &List(u8), timeout: int) -> Result(int, io.Error) {
+        input := self.input()?
+        until := self.run.within(timeout)
+        count := io.about(
+            &self.run.name
+            waits.written(input.number, bytes.len(), until, (at) {
+                input.write_now(pointers.address(bytes) + at, bytes.len() - at)
+            })
+        )?
+        is_late := self.run.deadline is Some(end) and end <= os.clock(True)
+        { count == 0 and is_late => Err(io.Error(self.run.name, io.TimedOut)), Ok(count) }
+    }
+    // Where its stdin is written.
+    input := (&self) -> Result(&os.Handle, io.Error) {
+        if not self.is_over {
+            if &self.screen is Some(screen) {
+                return Ok(screen.keys() is { Some(file) => file, None => &self.from })
+            }
+            if &self.to is Some(file) { return Ok(file) }
+        }
+        Err(io.Error(self.run.name, io.Closed))
+    }
+    // Ends its stdin. At a terminal this types what ends it there, which is an error while the
+    // program takes each key as it is: then only the program knows what would.
+    pub close_stdin! := (&mut self) -> Result((), io.Error) {
+        if not self.is_over and &self.screen is Some(screen) and not self.has_ended() {
+            Some(keys) := screen.last_keys() else => {
+                what :=
+                    "the end of input at a terminal where {self.run.name} takes each key as it is"
+                return Err(io.Error(what, io.Unsupported))
+            }
+            // EIO or `Closed` when it ended meanwhile.
+            if self.write(&keys) is Err(why) and not why.kind is io.Other(5) | io.Closed {
+                return Err(why)
+            }
+        }
+        self.to = None
+        self.is_over = True
+        Ok(())
+    }
+    // As those of `Child`. At a terminal of macOS a program ends only once all it wrote was read.
+    pub pid := (&self) -> int { self.run.pid() }
+    // Now or after so many nanoseconds.
+    pub poll! := (&mut self, timeout: int = 0) -> Result(Option(int), io.Error) {
+        self.run.poll!(timeout)
+    }
+    // Sends it a signal.
+    pub signal := (&self, which: process.Signal) -> Result((), io.Error) { self.run.signal(which) }
+    // As `Child.stop!`. What it still says is lost.
+    pub stop! := (&mut self, grace: int) -> Result(int, io.Error) {
+        self.run.code is Some(_) => self.run.status!()
+        self.run.code = Some(Ok(self.run.stopped(grace, () { self.skip() })?))
+        self.run.status!()
+    }
+    // A moment in which it finds room in the pipe, which it may wait for before it can end.
+    skip := (&self) {
+        self.read_either(64 * 1024, Some(time.millisecond)) is {
+            Ok(Over) | Err(_) => os.sleep(time.millisecond)
+            Ok(_) => ()
+        }
+    }
+    // For a program that nobody trusts to end, or to say only what fits into memory. Its stderr
+    // must not be apart, since nobody would read it.
+    pub limited := (self, most: int, silence: int) -> process.Limited {
+        if self.apart is Some(_) { panic("`limited` reads one stream: use `merged`, not `apart`") }
+        limits.begin(self, most, silence)
+    }
+    // Ends its stdin, discards its output and returns the exit code. At a terminal where it takes
+    // each key as it is, nothing ends its stdin.
+    pub status! := (&mut self) -> Result(int, io.Error) { Ok(self.ending!()?.code()) }
+    // The same, and tells a signal that ended it from a code of its own.
+    pub ending! := (&mut self) -> Result(codes.Ending, io.Error) {
+        mut keys: List(u8) = []
+        if not self.is_over and &self.screen is Some(screen) and not self.has_ended() {
+            keys = screen.last_keys().or([])
+        }
+        self.to = None
+        while self.run.code is None {
+            // No `write`, since a program that waits for somebody who reads takes nothing. An error
+            // says that it has ended or that its time is up, as the read does.
+            if keys.len() > 0 {
+                count := self.write_within(&keys, 0).or(keys.len())
+                keys = keys.slice(count, keys.len())
+            }
+            pause := { keys.len() > 0 => Some(time.millisecond), None }
+            self.read_either(64 * 1024, pause) is {
+                Ok(Over) => break
+                Ok(_) => ()
+                Err(error) and error.kind == io.TimedOut => break
+                Err(error) => return Err(error)
+            }
+        }
+        self.is_over = True
+        self.run.ending!()
+    }
+}

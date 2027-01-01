@@ -1,13 +1,17 @@
+use std.crypto.armor
 use std.crypto.der
 use std.crypto.identifiers
 use std.crypto.modulus
 use std.crypto.pkcs8
+use std.crypto.rsa.broken
+use std.crypto.rsa.padding
 use std.crypto.secrets
 use std.crypto.sha.hash
 use std.crypto.spki
 use std.encoding.binary
 use std.lists
 use std.random
+use std.secret
 
 // RSA, RFC 8017: signatures with PSS, and checking the older ones of PKCS #1 v1.5.
 
@@ -15,26 +19,53 @@ use std.random
 pub Hash := hash.Hash
 
 // What a key may sign: anything with `rsaEncryption`, and only PSS with `rsassaPss`, RFC 4055,
-// which can also name the one hash.
-pub(std.crypto) Limit := Any | Pss | Only(Hash)
+// which can also name the one hash, and how long the salt is at least.
+pub(std.crypto) Limit := Any | Pss | Only(Hash, int) {
+    // The AlgorithmIdentifier that says it: the name, and what stands behind it.
+    written := (&self) -> (List(u8), List(u8)) {
+        self is {
+            Any => (identifiers.rsa.copy(), der.value(der.null, &[]))
+            Pss => (identifiers.pss.copy(), [])
+            Only(hash, salt) => (identifiers.pss.copy(), parameters(hash, salt))
+        }
+    }
+}
+
+// The fewest bits of a key that is good today, and of one that is only looked at: RFC 8301 wants
+// those of mail checked down to there.
+strong := 2048
+weak := 1024
 
 // A modulus of 2048 to 8192 bits.
 pub PublicKey := priv (width: Width, exponent: int, bits: int, limit: Limit = Any) {
-    // From the DER of a SubjectPublicKeyInfo, which begins with `BEGIN PUBLIC KEY` in PEM.
-    pub from_der := (bytes: &List(u8)) -> Option(PublicKey) {
-        Some(more) := spki.parameters(bytes, &identifiers.pss) else => {
-            return read(&spki.open(bytes, &identifiers.rsa, &der.value(der.null, &[]))?)
-        }
-        mut out := read(&spki.open(bytes, &identifiers.pss, &more)?)?
-        out.limit = limit(&more)?
-        Some(out)
+    // From the DER of a SubjectPublicKeyInfo, `BEGIN PUBLIC KEY` in PEM, or of PKCS #1,
+    // `BEGIN RSA PUBLIC KEY`.
+    pub from_der := (bytes: &List(u8)) -> Option(PublicKey) { read(bytes, strong) }
+    // From the first of these blocks in a text.
+    pub from_pem := (text: &str) -> Option(PublicKey) { PublicKey.from_der(&armor.public(text)?) }
+    // Certificates have only the first form.
+    pub(std.crypto) from_info := (bytes: &List(u8)) -> Option(PublicKey) {
+        read_info(bytes, strong)
     }
     // From both numbers, the high byte first.
     pub from := (modulus: &List(u8), exponent: int) -> Option(PublicKey) {
-        mut from := 0
-        while from < modulus.len() and modulus[from] == 0 { from += 1 }
-        from_modulus(&modulus.slice(from, modulus.len()), exponent)
+        from_modulus(&trimmed(modulus), exponent, strong)
     }
+    // Both numbers, as `from` takes them and a JSON Web Key has them. The first byte of the modulus
+    // is not 0.
+    pub parts := (&self) -> (modulus: List(u8), exponent: int) {
+        (modulus = self.width.bytes(), exponent = self.exponent)
+    }
+    // A SubjectPublicKeyInfo, which `from_der` and every other program reads.
+    pub der := (&self) -> List(u8) {
+        mut exponent: List(u8) = []
+        binary.push_uint(&mut exponent, u64(self.exponent), 4, binary.Big)
+        both := der.number(&self.width.bytes()).concat(&der.number(&exponent))
+        (name, more) := self.limit.written()
+        spki.wrap(&der.value(der.sequence, &both), &name, &more)
+    }
+    // The same as text, `BEGIN PUBLIC KEY`.
+    pub pem := (&self) -> str { armor.print(self.der()) }
     // RSASSA-PSS with a salt as long as the hash, as TLS and certificates have it.
     pub verifies := (&self, message: &List(u8), signature: &Signature, hash: Hash) -> bool {
         not self.allows(hash) => False
@@ -42,25 +73,54 @@ pub PublicKey := priv (width: Width, exponent: int, bits: int, limit: Limit = An
         // One bit fewer than the modulus, which can be a byte fewer.
         size := (self.bits + 6) / 8
         size < all.len() and all[0] != 0 => False
-        is_padded(&all.slice(all.len() - size, all.len()), &hash.of(message), hash, self.bits - 1)
+        padding.is_padded(
+            &all.slice(all.len() - size, all.len())
+            &hash.of(message)
+            hash
+            self.bits - 1
+        )
     }
     // RSASSA-PKCS1-v1_5, which certificates still have.
     pub verifies_pkcs1 := (&self, message: &List(u8), signature: &Signature, hash: Hash) -> bool {
         self.is_pss() => False
         Some(all) := self.width.raised(&signature.content, self.exponent) else => return False
         // What it has to be is made, and never what it is read.
-        all == filled(&hash.of(message), hash, all.len())
+        all == padding.filled(&hash.of(message), hash, all.len())
     }
     // Whether it is a key of `rsassaPss`.
     pub(std.crypto) is_pss := (&self) -> bool { not (self.limit is Any) }
     // Whether PSS with this hash is in its limits.
     pub(std.crypto) allows := (&self, hash: Hash) -> bool {
-        self.limit is { Only(own) => own == hash, _ => True }
+        self.limit is { Only(own, _) => own == hash, _ => True }
+    }
+}
+// A public key of 1024 to 8192 bits, for what old systems signed and still sign. Below 2048 bits
+// who has much money can sign in the name of somebody else, so it only checks, and no function that
+// wants a `PublicKey` takes it.
+pub WeakKey := priv (key: PublicKey) {
+    // As that of a `PublicKey`, and so are the others.
+    pub from_der := (bytes: &List(u8)) -> Option(WeakKey) { Some(WeakKey(read(bytes, weak)?)) }
+    // From the first block that fits.
+    pub from_pem := (text: &str) -> Option(WeakKey) { WeakKey.from_der(&armor.public(text)?) }
+    // From both numbers.
+    pub from := (modulus: &List(u8), exponent: int) -> Option(WeakKey) {
+        Some(WeakKey(from_modulus(&trimmed(modulus), exponent, weak)?))
+    }
+    // How many bits the modulus has, for a limit of one's own.
+    pub bits := (&self) -> int { self.key.bits }
+    // PSS.
+    pub verifies := (&self, message: &List(u8), signature: &Signature, hash: Hash) -> bool {
+        self.key.verifies(message, signature, hash)
+    }
+    // PKCS #1 v1.5.
+    pub verifies_pkcs1 := (&self, message: &List(u8), signature: &Signature, hash: Hash) -> bool {
+        self.key.verifies_pkcs1(message, signature, hash)
     }
 }
 
-// A key of two primes.
-pub PrivateKey := priv (halves: Halves, counterpart: PublicKey) {
+// A key of two primes, of 2048 to 8192 bits. `content` is its RSAPrivateKey, since the numbers that
+// sign are not all that others want to read.
+pub PrivateKey := priv (halves: Halves, counterpart: PublicKey, content: secrets.Bytes) {
     // From the DER of PKCS #8, `BEGIN PRIVATE KEY`, or PKCS #1, `BEGIN RSA PRIVATE KEY`. None also
     // for one whose numbers do not belong together.
     pub from_der := (bytes: &List(u8)) -> Option(PrivateKey) {
@@ -71,8 +131,9 @@ pub PrivateKey := priv (halves: Halves, counterpart: PublicKey) {
         }
         own := { &pss is Some(it) => limit(it)?, Limit.Any }
         opened := pkcs8.open(bytes, name, more)
-        (content, beside) := opened.or((der.Reader.of(bytes), None))
-        mut all := content
+        (inner, beside) := opened.or((der.Reader.of(bytes), None))
+        content := secrets.Bytes(inner.rest())
+        mut all := inner
         mut info := all.next!(der.sequence)?
         info.natural!()? != [0] or not all.is_done() => None
         if beside is Some(it) {
@@ -82,10 +143,22 @@ pub PrivateKey := priv (halves: Halves, counterpart: PublicKey) {
             both.extend!(&rest.whole!()?)
             if it != der.value(der.sequence, &both) { return None }
         }
-        mut out := parsed(&mut info)?
-        out.counterpart.limit = own
-        Some(out)
+        (halves, public) := parsed(&mut info)?
+        mut counterpart := public
+        counterpart.limit = own
+        Some(PrivateKey(halves, counterpart, content))
     }
+    // From the first of these blocks in a text.
+    pub from_pem := (text: &str) -> Option(PrivateKey) {
+        PrivateKey.from_der(&armor.private(text)?.list)
+    }
+    // PKCS #8, which `from_der` and every other program reads. Only its `reveal()` gives the bytes.
+    pub der := (&self) -> secret.Secret(List(u8)) {
+        (name, more) := self.counterpart.limit.written()
+        pkcs8.wrap(&self.content.list, &name, &more)
+    }
+    // The same as the bytes of a text, `BEGIN PRIVATE KEY`.
+    pub pem := (&self) -> secret.Secret(List(u8)) { armor.hidden(&self.der()) }
     // Never the secret bytes.
     pub str := (&self) -> str { "PrivateKey" }
     // The public halves say it: a modulus and an exponent leave nothing open. No secret is read.
@@ -100,7 +173,7 @@ pub PrivateKey := priv (halves: Halves, counterpart: PublicKey) {
         if not key.allows(hash) { panic("this key does not sign with that hash") }
         salt := secrets.drawn(source, hash.len())
         size := (key.bits + 6) / 8
-        padded := padding(&hash.of(message), &salt.list, hash, key.bits - 1)
+        padded := padding.salted(&hash.of(message), &salt.list, hash, key.bits - 1)
         mut whole := List.repeat(u8(0), key.width.len() - size)
         whole.extend!(&padded)
         Signature(self.halves.raised(&whole, key))
@@ -110,7 +183,9 @@ pub PrivateKey := priv (halves: Halves, counterpart: PublicKey) {
     pub sign_pkcs1 := (&self, message: &List(u8), hash: Hash) -> Signature {
         key := &self.counterpart
         if key.is_pss() { panic("this key signs only with PSS") }
-        Signature(self.halves.raised(&filled(&hash.of(message), hash, key.width.len()), key))
+        Signature(
+            self.halves.raised(&padding.filled(&hash.of(message), hash, key.width.len()), key)
+        )
     }
 }
 
@@ -118,7 +193,7 @@ pub PrivateKey := priv (halves: Halves, counterpart: PublicKey) {
 pub Signature := priv (content: List(u8)) {
     // None for a length that no key here has.
     pub from := (bytes: &List(u8)) -> Option(Signature) {
-        bytes.len() < 256 or bytes.len() > 1024 => None
+        bytes.len() < weak / 8 or bytes.len() > 1024 => None
         Some(Signature(bytes.copy()))
     }
     // To send it or to keep it.
@@ -132,6 +207,15 @@ Width := Short(Whole(40)) | Middle(Whole(60)) | Long(Whole(80)) | Longest(Whole(
         modulus.len() <= 384 => Width.Middle(Whole.of(modulus))
         modulus.len() <= 512 => Width.Long(Whole.of(modulus))
         Width.Longest(Whole.of(modulus))
+    }
+    // The modulus, the high byte first.
+    bytes := (&self) -> List(u8) {
+        self is {
+            Short(it) => modulus.falling(&it.modulus.at, it.size)
+            Middle(it) => modulus.falling(&it.modulus.at, it.size)
+            Long(it) => modulus.falling(&it.modulus.at, it.size)
+            Longest(it) => modulus.falling(&it.modulus.at, it.size)
+        }
     }
     len := (&self) -> int {
         self is {
@@ -270,13 +354,26 @@ pub(std.crypto) limit := (parameters: &List(u8)) -> Option(Limit) {
     mut mask := second.next!(der.sequence)?
     mask.next!(der.identifier)?.rest() != identifiers.mgf1 => None
     hash_named(&mut mask)? != hash => None
+    mut salt := usual
     if fields.maybe!(0xA2) is Some(it) {
-        mut salt := it
-        if small(&salt.natural!()?)? > hash.len() or not salt.is_done() { return None }
+        mut one := it
+        salt = small(&one.natural!()?)?
+        if salt > hash.len() or not one.is_done() { return None }
     }
     is_whole := first.is_done() and mask.is_done() and second.is_done()
-    is_whole and fields.is_done() and all.is_done() => Some(Limit.Only(hash))
+    is_whole and fields.is_done() and all.is_done() => Some(Limit.Only(hash, salt))
     None
+}
+// How long a salt is when nothing is said.
+usual := 20
+// RSASSA-PSS-params with this hash for the message and the mask.
+pub(std.crypto) parameters := (hash: Hash, salt: int) -> List(u8) {
+    kind := hash is { Sha256 => 1, Sha384 => 2, Sha512 => 3 }
+    hashing := der.algorithm(&identifiers.sha2.concat(&[u8(kind)]), &der.value(der.null, &[]))
+    mut out := der.value(0xA0, &hashing)
+    out.extend!(&der.value(0xA1, &der.algorithm(&identifiers.mgf1, &hashing)))
+    if salt != usual { out.extend!(&der.value(0xA2, &der.number(&[u8(salt)]))) }
+    der.value(der.sequence, &out)
 }
 // The AlgorithmIdentifier of a hash, with a null behind its name or without.
 hash_named := (from: &mut der.Reader) -> Option(Hash) {
@@ -292,13 +389,28 @@ hash_named := (from: &mut der.Reader) -> Option(Hash) {
         _ => None
     }
 }
+// A key of at least so many bits in either form, which nobody can mix up: the one begins with a
+// sequence, and the other with a number.
+read := (bytes: &List(u8), least: int) -> Option(PublicKey) {
+    read_info(bytes, least) is Some(key) => Some(key)
+    numbers(bytes, least)
+}
+read_info := (bytes: &List(u8), least: int) -> Option(PublicKey) {
+    Some(more) := spki.parameters(bytes, &identifiers.pss) else => {
+        content := spki.open(bytes, &identifiers.rsa, &der.value(der.null, &[]))?
+        return numbers(&content, least)
+    }
+    mut out := numbers(&spki.open(bytes, &identifiers.pss, &more)?, least)?
+    out.limit = limit(&more)?
+    Some(out)
+}
 // RSAPublicKey, with nothing behind it.
-read := (bytes: &List(u8)) -> Option(PublicKey) {
+numbers := (bytes: &List(u8), least: int) -> Option(PublicKey) {
     mut content := der.Reader.of(bytes)
     mut both := content.next!(der.sequence)?
     modulus := both.natural!()?
     exponent := small(&both.natural!()?)?
-    both.is_done() and content.is_done() => from_modulus(&modulus, exponent)
+    both.is_done() and content.is_done() => from_modulus(&modulus, exponent, least)
     None
 }
 // How many bits a number has, whose first byte is not 0 unless it is the only one.
@@ -311,20 +423,23 @@ small := (bytes: &List(u8)) -> Option(int) {
     bytes.len() > 4 => None
     Some(int.truncate(binary.read_uint(bytes, 0, bytes.len(), binary.Big)))
 }
-// Of a modulus without zeros in front.
-from_modulus := (modulus: &List(u8), exponent: int) -> Option(PublicKey) {
+// Without zeros in front.
+trimmed := (bytes: &List(u8)) -> List(u8) { bytes.skip_while((byte) { byte == 0 }) }
+// Of a modulus without zeros in front, and with at least so many bits.
+from_modulus := (modulus: &List(u8), exponent: int, least: int) -> Option(PublicKey) {
     size := modulus.len()
-    size < 256 or size > 1024 => None
+    size < least / 8 or size > 1024 => None
     count := width(modulus)
     // 3 is still in old roots, and does no harm where the padding is compared as a whole.
-    count < 2048 or modulus[size - 1] % 2 == 0 => None
+    count < least or modulus[size - 1] % 2 == 0 => None
     exponent < 3 or exponent % 2 == 0 or exponent > 0xFFFF_FFFF => None
+    broken.is_known(modulus) => None
     Some(PublicKey(Width.of(modulus), exponent, count))
 }
 // What follows the version in an RSAPrivateKey.
-parsed := (info: &mut der.Reader) -> Option(PrivateKey) {
+parsed := (info: &mut der.Reader) -> Option((Halves, PublicKey)) {
     modulus := info.natural!()?
-    public := from_modulus(&modulus, small(&info.natural!()?)?)?
+    public := from_modulus(&modulus, small(&info.natural!()?)?, strong)?
     // The whole exponent is of no use next to those of the primes.
     _ = secrets.Bytes(info.natural!()?)
     mut all: List(secrets.Bytes) = []
@@ -342,63 +457,8 @@ parsed := (info: &mut der.Reader) -> Option(PrivateKey) {
         mut tried := List.repeat(u8(0), modulus.len())
         tried[modulus.len() - 1] = 2
         public.width.raised(&halves.tried(&tried, &public), public.exponent)? == tried =>
-            Some(PrivateKey(halves, public))
+            Some((halves, public))
         None
     }
     None
-}
-
-// EMSA-PKCS1-v1_5: zeros and ones up to a DigestInfo, whose bytes are the same for each hash but
-// for three.
-filled := (digest: &List(u8), hash: Hash, size: int) -> List(u8) {
-    kind := hash is { Sha256 => 1, Sha384 => 2, Sha512 => 3 }
-    mut name := identifiers.sha2.copy()
-    name.push!(u8(kind))
-    mut both := der.value(der.identifier, &name)
-    both.extend!(&der.value(der.null, &[]))
-    mut content := der.value(der.sequence, &both)
-    content.extend!(&der.value(der.octets, digest))
-    info := der.value(der.sequence, &content)
-    mut out: List(u8) = [0, 1]
-    out.extend!(&List.repeat(u8(255), size - info.len() - 3))
-    out.push!(0)
-    out.extend!(&info)
-    out
-}
-// EMSA-PSS for so many bits. RFC 8017, 9.1.1.
-padding := (digest: &List(u8), salt: &List(u8), hash: Hash, count: int) -> List(u8) {
-    size := (count + 7) / 8
-    sum := hash.of(&List.repeat(u8(0), 8).concat(digest).concat(salt))
-    mut out := List.repeat(u8(0), size - salt.len() - sum.len() - 2)
-    out.push!(1)
-    out.extend!(salt)
-    mask(&mut out, &sum, hash, size * 8 - count)
-    out.extend!(&sum)
-    out.push!(0xBC)
-    out
-}
-// 9.1.2. Nothing here is a secret.
-is_padded := (all: &List(u8), digest: &List(u8), hash: Hash, count: int) -> bool {
-    size := hash.len()
-    end := all.len() - size - 1
-    all[all.len() - 1] != 0xBC => False
-    // The bits that are too many.
-    bits.shr(int(all[0]), 8 - (all.len() * 8 - count)) != 0 => False
-    sum := all.slice(end, end + size)
-    mut front := all.slice(0, end)
-    mask(&mut front, &sum, hash, all.len() * 8 - count)
-    // All else follows from the salt.
-    padding(digest, &front.slice(end - size, end), hash, count) == all
-}
-// MGF1 over it, and without the bits that are too many.
-mask := (out: &mut List(u8), seed: &List(u8), hash: Hash, over: int) {
-    mut at := 0
-    mut block: u8 = 0
-    while at < out.len() {
-        for one in hash.of(&seed.concat(&[0, 0, 0, block])) {
-            if at < out.len() { out[at] = bits.xor(out[at], one), at += 1 }
-        }
-        block += 1
-    }
-    out[0] = bits.and(out[0], bits.shr(u8(255), over))
 }

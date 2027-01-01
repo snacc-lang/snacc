@@ -70,7 +70,7 @@ Only what is used goes into a program. A few names are there without `use`, such
 | [std.io](system/io.md) | streams, and the error that all of these share |
 | [std.paths](system/paths.md) | paths as strings |
 | [std.paths.glob, std.paths.ignore](system/glob.md) | patterns over paths, and the rules of `.gitignore` |
-| [std.process](system/process.md) | other programs, variables of the environment, signals |
+| [std.process](system/process.md) | other programs, variables of the environment, [signals](system/signals.md) |
 | [std.c](system/c.md) | functions of C libraries |
 | [std.hardware, std.boards](system/hardware.md) | a machine without an operating system |
 
@@ -82,7 +82,7 @@ Only what is used goes into a program. A few names are there without `use`, such
 | [std.ansi](terminal/ansi.md) | colors and links |
 | [std.layout](terminal/layout.md) | tables, shares and sizes for people |
 | [std.log](terminal/log.md) | log lines with a level and fields |
-| [std.terminal](terminal/terminal.md) | keys one by one, and the whole screen |
+| [std.terminal](terminal/terminal.md) | keys one by one, the whole screen, and a terminal [for another program](terminal/raw.md) |
 | [std.terminal.line](terminal/line.md), [ask](terminal/ask.md), [progress](terminal/progress.md) | a prompt, questions, bars and spinners |
 | [std.terminal.editing](terminal/editing.md) | what each key does to a text, for a field of your own |
 
@@ -102,6 +102,7 @@ Only what is used goes into a program. A few names are there without `use`, such
 | Module | For |
 |---|---|
 | [std.net](network/net.md), [sockets](network/sockets.md) | TCP, UDP and Unix sockets |
+| [std.net.dns](network/dns.md) | the records of DNS: mail servers, texts, services and the rest |
 | [std.net.ip](network/ip.md) | addresses and networks |
 | [std.urls](network/urls.md) | URLs and their parts |
 | [std.http](network/http.md) | a client and a server, HTTP/1.1 and HTTP/2 |

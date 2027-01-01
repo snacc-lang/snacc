@@ -1,0 +1,127 @@
+pub(std)
+
+use std.encoding.binary
+use std.io
+use std.net.blocking
+use std.net.dns.messages
+use std.net.ip
+use std.numbers
+use std.os
+use std.os.sockets
+use std.strings
+use std.time
+
+// Asking one server of DNS: a datagram first, and a stream when the answer does not fit into one.
+
+// How long the first try takes.
+pub wait := 2 * time.second
+
+// Where one is.
+pub Server := (address: List(u8), port: int = 53) {
+    // As the system wants it.
+    pub name := (&self) -> List(u8) { sockets.sockaddr(&self.address, self.port) }
+}
+
+// The answer to this question, or why none came within `wait` and before `until`. `open` makes the
+// socket, for a stream or not.
+pub asked := (
+    question: &messages.Question
+    server: &Server
+    until: int
+    wait: int
+    open: (bool) -> Result(os.Handle, io.Kind)
+) -> Result(List(u8), io.Kind) {
+    whole((streams) {
+        held(question, server, streams, numbers.min(os.clock(True) + wait, until), open)
+    })
+}
+// An answer that does not fit into a datagram is cut, and is asked for again over TCP, RFC 7766.
+whole := (by: (bool) -> Result(List(u8), io.Kind)) -> Result(List(u8), io.Kind) {
+    first := by(False)?
+    messages.is_cut(&first) => by(True)
+    Ok(first)
+}
+// Sends the question, and waits for what answers it. In a stream each message has its length in
+// front.
+held := (
+    question: &messages.Question
+    server: &Server
+    streams: bool
+    ends: int
+    open: (bool) -> Result(os.Handle, io.Kind)
+) -> Result(List(u8), io.Kind) {
+    to := server.name()
+    socket := open(streams)?
+    blocking.connect(&socket, &to, ends)?
+    limit(&socket, ends)?
+    mut sent: List(u8) = []
+    if streams { binary.push(&mut sent, u16.truncate(question.bytes.len()), binary.Big) }
+    sent.extend!(&question.bytes)
+    blocking.send(&socket, &sent)?
+    while {
+        mut answer: List(u8) = []
+        if streams {
+            size: u16 = binary.read(&exactly(&socket, 2, ends)?, 0, binary.Big)
+            answer = exactly(&socket, int(size), ends)?
+        } else {
+            limit(&socket, ends)?
+            answer = blocking.receive(&socket, 64 * 1024)?
+        }
+        // Another one can be forged, and the right one still come.
+        if messages.is_answer(&answer, question) { return Ok(answer) }
+    }
+}
+limit := (socket: &os.Handle, ends: int) -> Result((), io.Kind) {
+    left := ends - os.clock(True)
+    left <= 0 => Err(io.TimedOut)
+    blocking.set_timeout(socket, &Some(left), &Some(left))
+}
+exactly := (socket: &os.Handle, size: int, ends: int) -> Result(List(u8), io.Kind) {
+    mut out: List(u8) = []
+    while out.len() < size {
+        limit(socket, ends)?
+        before := out.len()
+        out.extend!(&blocking.receive(socket, size - before)?)
+        if out.len() == before { return Err(io.Closed) }
+    }
+    Ok(out)
+}
+
+// The servers in the text of an `/etc/resolv.conf`, and this machine where it has none, as its
+// manual says. An `fe80:` address needs a network that no address here can name, so it is passed
+// over.
+pub listed := (text: &str) -> List(List(u8)) {
+    mut out: List(List(u8)) = []
+    for words in fields(text) {
+        if words.len() > 1 and words[0] == "nameserver" and ip.parse(words[1]) is Ok(one) {
+            out.push!(one)
+        }
+    }
+    if out.len() == 0 { out.push!([127, 0, 0, 1]) }
+    out
+}
+// The words of each line, without what stands behind a `#`.
+pub fields := (text: &str) -> List(List(str)) {
+    mut out: List(List(str)) = []
+    for line in text.split("\n") {
+        mut words: List(str) = []
+        for part in line.split("#")[0].split(" ") {
+            for word in part.split("\t") { if word != "" { words.push!(word) } }
+        }
+        if words.len() > 0 { out.push!(words) }
+    }
+    out
+}
+
+test "a cut answer is asked for again" {
+    by := (streams: bool) -> Result(List(u8), io.Kind) {
+        Ok({ streams => [7, 7, 0x81, 0, 1], [7, 7, 0x83, 0] })
+    }
+    whole(by) == Ok([7, 7, 0x81, 0, 1])
+}
+test "the servers of a file" {
+    text :=
+        "; old\n# nameserver 1.1.1.1\nsearch a b\nnameserver\t192.0.2.1 # here\nnameserver ::1\nnameserver fe80::1%eth0\n"
+    listed(text) == [[192, 0, 2, 1], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]]
+    listed("") == [[127, 0, 0, 1]]
+}

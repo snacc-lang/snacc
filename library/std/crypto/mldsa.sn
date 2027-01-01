@@ -1,8 +1,10 @@
+use std.crypto.armor
 use std.crypto.constant
 use std.crypto.der
 use std.crypto.identifiers
 use std.crypto.mldsa.ring
 use std.crypto.mldsa.rounding
+use std.crypto.mldsa.sampling
 use std.crypto.packing
 use std.crypto.pkcs8
 use std.crypto.secrets
@@ -11,6 +13,7 @@ use std.crypto.spki
 use std.crypto.words
 use std.lists
 use std.random
+use std.secret
 
 // ML-DSA, FIPS 204: signatures that a quantum computer does not forge either.
 
@@ -76,8 +79,18 @@ pub PrivateKey(k: int) := priv (
         not all.is_done() or (public is Some(it) and it != out.counterpart.content) => None
         Some(out)
     }
+    // From the first `BEGIN PRIVATE KEY` in a text, or an older block that `from_der` reads.
+    pub from_pem := (text: &str) -> Option(PrivateKey(k)) {
+        PrivateKey.from_der(&armor.private(text)?.list)
+    }
     // What it was made from, to keep it somewhere. It is a secret there too.
     pub reveal := (&self) -> &List(u8) { &self.content.list }
+    // PKCS #8, which `from_der` and every other program reads. Only its `reveal()` gives the bytes.
+    pub der := (&self) -> secret.Secret(List(u8)) {
+        pkcs8.wrap(&boxed(&self.content).list, &identifiers.mldsa(k))
+    }
+    // The same as the bytes of a text, `BEGIN PRIVATE KEY`.
+    pub pem := (&self) -> secret.Secret(List(u8)) { armor.hidden(&self.der()) }
     // Never the secret bytes.
     pub str := (&self) -> str { "PrivateKey" }
     // Constant time. A long key is not equal to the short one that it came from.
@@ -128,6 +141,10 @@ short(k: int) := (from: der.Reader) -> Option(PrivateKey(k)) {
     seed.list.len() == 32 => Some(expanded(seed))
     None
 }
+// As PKCS #8 has it: the short form with a tag of its own, RFC 9881.
+boxed := (content: &secrets.Bytes) -> secrets.Bytes {
+    secrets.Bytes(der.value({ content.list.len() == 32 => u8(0x80), der.octets }, &content.list))
+}
 // What everybody may know.
 pub PublicKey(k: int) := priv (
     content: List(u8)
@@ -144,8 +161,16 @@ pub PublicKey(k: int) := priv (
     pub from_der := (bytes: &List(u8)) -> Option(PublicKey(k)) {
         PublicKey.from(&spki.open(bytes, &identifiers.mldsa(k))?)
     }
+    // From the first `BEGIN PUBLIC KEY` in a text.
+    pub from_pem := (text: &str) -> Option(PublicKey(k)) {
+        PublicKey.from_der(&armor.public(text)?)
+    }
     // To send it or to keep it.
     pub bytes := (&self) -> List(u8) { self.content.copy() }
+    // What `from_der` reads, and every other program.
+    pub der := (&self) -> List(u8) { spki.wrap(&self.content, &identifiers.mldsa(k)) }
+    // The same as text, `BEGIN PUBLIC KEY`.
+    pub pem := (&self) -> str { armor.print(self.der()) }
     // Whether the private key for this one signed the message, with the same context.
     pub verifies := (
         &self
@@ -166,7 +191,7 @@ pub PublicKey(k: int) := priv (
             answer.push!(one)
         }
         code := bytes.slice(0, set.code)
-        mut ball := ball(&code, set.ones)
+        mut ball := sampling.ball(&code, set.ones)
         ball.transform!()
         mut upper: List(u8) = []
         for i in 0..k {
@@ -282,7 +307,7 @@ Set := (
         }
         mut out := secrets.room(self.len())
         out.extend!(&hashed([name, &packed], self.code))
-        mut ball := ball(&out, self.ones)
+        mut ball := sampling.ball(&out, self.ones)
         ball.transform!()
         mut shows: u64 = 0
         for i in 0..self.l {
@@ -393,7 +418,7 @@ expanded(k: int) := (seed: secrets.Bytes) -> PrivateKey(k) {
     hidden := all.slice(32, 96)
     open := all.list.slice(0, 32)
     mut small := zeros(set.l + k)
-    for i in 0..set.l + k { small[i] = narrow(&hidden.list, i, set.small) }
+    for i in 0..set.l + k { small[i] = sampling.narrow(&hidden.list, i, set.small) }
     matrix := ring.matrix(&open, k, set.l)
     out: PrivateKey(k) = set.joined(seed, all.slice(96, 128), &open, matrix, &small)
     wipe_all(&mut small)
@@ -441,58 +466,4 @@ long(k: int) := (bytes: &List(u8)) -> Option(PrivateKey(k)) {
     )
     same.reveal() => Some(out)
     None
-}
-// The secret polynomial with this number.
-narrow := (seed: &List(u8), number: int, small: int) -> ring.Poly {
-    mut out := picked(seed, number, { small == 2 => 15, 9 })
-    for i in 0..256 {
-        one := u64(out.at[i])
-        // Modulo 5 for those up to 14.
-        rest := { small == 2 => one -% bits.shr(one *% 205, 10) *% 5, one }
-        out.at[i] = u32.truncate(rest)
-    }
-    out.under(small)
-}
-// Halves of bytes that are below `most`. How many are not shows, and nothing of the others.
-picked := (seed: &List(u8), number: int, most: int) -> ring.Poly {
-    mut hasher := sha3.Shake256.new()
-    hasher.push!(seed)
-    hasher.push!(&[u8(number), 0])
-    mut out := ring.Poly.zero()
-    mut stream := hasher.stream()
-    hasher.wipe!()
-    mut got := 0
-    mut at := 0
-    while got < 256 {
-        if at == stream.block.len() { stream.next!(), at = 0 }
-        for half in [bits.and(stream.block[at], 15), bits.shr(stream.block[at], 4)] {
-            if half < most and got < 256 { out.at[got] = u32(half), got += 1 }
-        }
-        at += 1
-    }
-    out
-}
-// The challenge: so many numbers that are 1 or -1. A signature shows its own, and how long this
-// takes shows a little of one that is thrown away, as with the reference.
-ball := (code: &List(u8), ones: int) -> ring.Poly {
-    mut hasher := sha3.Shake256.new()
-    hasher.push!(code)
-    mut stream := hasher.stream()
-    // Its first eight bytes are the signs.
-    signs := stream.block.slice(0, 8)
-    mut out := ring.Poly.zero()
-    mut at := 8
-    for i in 256 - ones..256 {
-        while {
-            if at == stream.block.len() { stream.next!(), at = 0 }
-            at += 1
-            if int(stream.block[at - 1]) <= i { break }
-        }
-        to := int(stream.block[at - 1])
-        n := i - (256 - ones)
-        out.at[i] = out.at[to]
-        minus := bits.and(bits.shr(signs[n / 8], n % 8), 1) == 1
-        out.at[to] = { minus => u32(ring.modulus - 1), 1 }
-    }
-    out
 }

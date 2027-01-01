@@ -31,18 +31,48 @@ test "made and kept" {
 
 ## Keys in files
 
-Programs like OpenSSL store keys as PEM, which [`pem.parse(&text)`](../network/x509.md#stdcryptopem) turns into blocks.
+Every asymmetric key type of `std.crypto` is read and written in the same way, and byte for byte as OpenSSL writes it:
 
-- `PrivateKey.from_der(&block.bytes)` reads PKCS #8 (`BEGIN PRIVATE KEY`). For `ecdh`, `ecdsa` and `rsa` it also reads the older `BEGIN EC PRIVATE KEY` and `BEGIN RSA PRIVATE KEY`.
-- `PublicKey.from_der(&block.bytes)` reads `BEGIN PUBLIC KEY`. A curve point has to be in its long form.
+| | Public key | Private key |
+|---|---|---|
+| its own bytes | `T.from(&bytes)`, `bytes()` | `T.from(&bytes)`, `reveal()` |
+| DER | `T.from_der(&bytes)`, `der()` | `T.from_der(&bytes)`, `der()` |
+| PEM, which is DER as text | `T.from_pem(&text)`, `pem()` | `T.from_pem(&text)`, `pem()` |
 
-Both exist in `ed25519`, `ed448`, `x25519`, `x448`, `ecdsa`, `ecdh`, `rsa` and `mldsa`. They return `None` for:
+- `from` and the others return an `Option`. `from_pem` takes the first block that fits, and ignores text around it.
+- `der()` of a public key is a SubjectPublicKeyInfo (`BEGIN PUBLIC KEY`), and that of a private key is PKCS #8 (`BEGIN PRIVATE KEY`).
+- **A private key comes out as a [`Secret`](secret.md)**: it cannot be printed, and only its `reveal()` gives the bytes, which is the word to search for in a program. What `reveal` lends is not wiped once you copy it, and a file is as secret as whoever may read it.
+- The older `BEGIN EC PRIVATE KEY`, `BEGIN RSA PRIVATE KEY` and `BEGIN RSA PUBLIC KEY` are read too, and never written.
+
+[RSA](rsa.md) has no bytes of its own: `PublicKey.from(&modulus, exponent)` and `parts()` are its two numbers. [SLH-DSA](signatures.md) has several kinds, and `from` asks for it.
+
+They return `None` for:
 
 - a key of another kind or curve
 - a key with a password (`BEGIN ENCRYPTED PRIVATE KEY`)
-- a curve written out instead of named
+- a curve written out instead of named, or a curve point in its short form
 - [sizes that `rsa` does not support](rsa.md#keys-that-are-refused)
 - a public key inside a private key file that does not belong to it
 - a file that is no key
 
-The text and the blocks are not wiped.
+There is no JSON Web Key here, since it is JSON with rules about its use. `parts()` and `bytes()` give what belongs into one.
+
+```test
+use std.crypto.ed25519
+use std.strings
+use std.testing
+
+test "a key as a file" {
+    key := ed25519.PrivateKey.random(&testing.entropy(1))
+    public := key.public().pem()
+    public.starts_with("-----BEGIN PUBLIC KEY-----\n")
+    ed25519.PublicKey.from_pem(&public)? == key.public()
+    secret := key.pem()
+    // In a program: `sys.fs.write("key.pem", secret.reveal())`, for a file that only you can read.
+    text := str.from(secret.reveal())
+    text.starts_with("-----BEGIN PRIVATE KEY-----\n")
+    ed25519.PrivateKey.from_pem(&text)? == key
+    // The one is not taken for the other.
+    ed25519.PrivateKey.from_pem(&public) is None and ed25519.PublicKey.from_pem(&text) is None
+}
+```

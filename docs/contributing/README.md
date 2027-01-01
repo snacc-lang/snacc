@@ -15,6 +15,7 @@ For a larger change, open an issue first, so nobody works for nothing.
 | Page | For |
 |---|---|
 | [compiler](compiler.md) | how it works, and where to look |
+| [values](values.md) | which bits of a value are known in a register |
 | [building](building.md) | the seed, and how to check it |
 | [conventions](conventions.md) | the rules for code, messages and pages |
 | [the suite](../../tests/README.md) | what it judges, and how to write a case |

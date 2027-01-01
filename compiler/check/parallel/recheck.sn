@@ -3,6 +3,7 @@ use check.check
 use check.definitions.entries
 use check.definitions.functions
 use check.definitions.presets
+use check.parallel.met
 use check.types
 use check.types.marked
 use check.types.operations
@@ -15,16 +16,35 @@ use syntax.tree
 // calls it gets values of such a parameter from it, and takes them for some that it gave.
 pub About := (at: int, name: int, holding: str, hands: bool)
 
+// A function with type parameters that is used at a node: a member, or -1 and a value of a file.
+// `arguments` are the types it is used with. `relayed`: what uses it is checked again itself, so it
+// knows its own type parameters only by what they hold. `asked`: only a test for an interface
+// can call it, see `parallel/met.sn`.
+pub Used := (
+    member: int
+    value: int
+    arguments: tree.Span
+    at: int
+    relayed: bool = False
+    asked: bool = False
+)
+
 // A function of a type is used. The type has to fit what its block asks for. A function with type
 // parameters is right for a T without references: used with one that holds some, it is checked
 // again for that.
 pub(check) uses := (c: &mut check.Checker, m: &types.Member, type: int, own: tree.Span, e: int) {
     bounds(c, m, type, e)
-    if m.own == types.everybody { return }
+    if m.own == types.everybody {
+        // The order of a tuple is that of its parts, which core asks for.
+        if m.name == c.words.less {
+            c.used.push!(Used(-1, fits.by_core(c, m.name), c.types.span!(&[type]), e))
+        }
+        return
+    }
     types.Known(d, arguments) := c.types.see(type) else => return
     if c.types.find_member(d, m.name) is Some(i) {
         all := c.types.joined!(filled(m, arguments), own)
-        if all.len() > 0 { c.used.push!(check.Used(i, -1, all, e)) }
+        if all.len() > 0 { c.used.push!(Used(i, -1, all, e)) }
     }
 }
 pub(check) bounds := (c: &mut check.Checker, m: &types.Member, type: int, e: int) {
@@ -32,8 +52,8 @@ pub(check) bounds := (c: &mut check.Checker, m: &types.Member, type: int, e: int
         wishes.bound(c, arguments, m.around, around(c, m, type), e)
     }
 }
-// Nobody calls `drop!`, `equal` and `hash` by name, and a value can go, be compared or be a key
-// wherever it gets to. So whoever makes one uses them.
+// Nobody calls `drop!`, `equal`, `hash` and `str` by name, and a value can go, be compared, be a
+// key or be shown wherever it gets to, also inside of another one. So whoever makes one uses them.
 pub(check) use_hooks := (c: &mut check.Checker, type: int, e: int) {
     types.Known(d, arguments) := c.types.see(type) else => return
     if arguments.len() == 0 { return }
@@ -42,9 +62,10 @@ pub(check) use_hooks := (c: &mut check.Checker, type: int, e: int) {
         (c.words.drop, declaration.drop == types.Filled)
         (c.words.equal, declaration.equals)
         (c.words.hash, declaration.equals)
+        (c.words.text, True)
     ] {
         if there and c.types.find_member(d, name) is Some(i) {
-            c.used.push!(check.Used(i, -1, arguments, e))
+            c.used.push!(Used(i, -1, arguments, e))
         }
     }
 }
@@ -88,30 +109,39 @@ pub(check) settle := (c: &mut check.Checker) {
                 ))
             }
         }
-        arguments := holding(c, one)
-        at := { c.about is Some(a) => a.at, one.at }
-        if any_holds(c, arguments) and not is_there(c, one, arguments) {
-            c.pending.push!(
-                check.Used(one.member, one.value, arguments, at, relayed = c.about is Some(_))
-            )
-        }
+        for j in one.arguments.from..one.arguments.to { met.note(c, c.types.links[j], one.at) }
+        later(c, &one)
     }
     c.used.truncate!(c.body.used)
 }
-missing := (c: &check.Checker, one: &check.Used, j: int) -> str {
+// Has the function checked again when it is used with what holds references or cannot be copied.
+pub(check) later := (c: &mut check.Checker, one: &Used) {
+    if not any_holds(c, one.arguments) { return }
+    arguments := holding(c, one)
+    if not any_holds(c, arguments) or is_there(c, one, arguments) { return }
+    c.pending.push!(Used(
+        one.member
+        one.value
+        arguments
+        { c.about is Some(a) => a.at, one.at }
+        relayed = c.about is Some(_)
+        asked = one.asked
+    ))
+}
+missing := (c: &check.Checker, one: &Used, j: int) -> str {
     name := parameter(c, one, j - one.arguments.from)
     operations.from_only(&c.types, c.types.links[j]) is Some(said) =>
         "cannot infer `{name}` from `{c.show(said)}`: it has to stand alone in a parameter or the result"
     "cannot infer `{name}`"
 }
-parameter := (c: &check.Checker, one: &check.Used, i: int) -> str {
+parameter := (c: &check.Checker, one: &Used, i: int) -> str {
     one.member < 0 => c.word(c.types.at(c.values[one.value].of, i))
     m := &c.types.members[one.member]
     i < m.outer.len() => c.word(c.types.at(m.outer, i))
     c.word(c.types.at(m.of, i - m.outer.len()))
 }
 // The type parameters of the function, marked where they are given references.
-holding := (c: &mut check.Checker, one: &check.Used) -> tree.Span {
+holding := (c: &mut check.Checker, one: &Used) -> tree.Span {
     if one.member < 0 {
         value := c.values[one.value]
         return entries.rigid(c, check.of_file(value.file), value.bounds, one.arguments)
@@ -136,35 +166,47 @@ any_holds := (c: &mut check.Checker, arguments: tree.Span) -> bool {
     for i in arguments.from..arguments.to { if c.types.holding!(c.types.links[i]) { return True } }
     False
 }
-is_there := (c: &check.Checker, one: &check.Used, arguments: tree.Span) -> bool {
+is_there := (c: &check.Checker, one: &Used, arguments: tree.Span) -> bool {
     c.pending.any((other) {
         other.member == one.member
             and other.value == one.value
             and other.relayed == (c.about is Some(_))
+            and other.asked == one.asked
             and c.types.list(other.arguments) == c.types.list(arguments)
     })
 }
 // Checks what is pending, and what that uses in turn. The generator needs what the first check
 // found out, so that is put back.
 pub(check) recheck_all := (c: &mut check.Checker) {
-    mut i := 0
-    while i < c.pending.len() {
-        one := c.pending[i]
-        // One that waited is checked as it is written first, and that is kept.
-        c.about = None
-        if one.member < 0 {
-            bodies.value(c, one.value)
-        } else {
-            bodies.member(c, c.types.members[one.member])
+    mut next := 0
+    mut waiting: List(Used) = []
+    mut some := True
+    while some {
+        while next < c.pending.len() {
+            one := c.pending[next]
+            next += 1
+            if one.asked { waiting.push!(one) } else { again(c, one) }
         }
-        c.notes.before = Some([])
-        body(c, one)
-        c.notes.restore!()
-        i += 1
+        (found, others) := met.split(c, &waiting)
+        for one in &found { again(c, one) }
+        waiting = others
+        some = found.len() > 0
     }
     c.about = None
 }
-body := (c: &mut check.Checker, one: check.Used) {
+again := (c: &mut check.Checker, one: &Used) {
+    // One that waited is checked as it is written first, and that is kept.
+    c.about = None
+    if one.member < 0 {
+        bodies.value(c, one.value)
+    } else {
+        bodies.member(c, c.types.members[one.member])
+    }
+    c.notes.before = Some([])
+    body(c, one.copy())
+    c.notes.restore!()
+}
+body := (c: &mut check.Checker, one: Used) {
     c.worked.truncate!(0)
     if one.member < 0 {
         value := c.values[one.value]
@@ -186,7 +228,7 @@ body := (c: &mut check.Checker, one: check.Used) {
     c.about = Some(about(c, &one, m.called, whole))
     bodies.function_body(c, bodies.defined(c, &m), whole, where, c.spelled.len())
 }
-about := (c: &mut check.Checker, one: &check.Used, name: int, whole: int) -> About {
+about := (c: &mut check.Checker, one: &Used, name: int, whole: int) -> About {
     mut hands := False
     if one.relayed and c.types.see(whole) is types.Arrow(parameters, gives) {
         hands = c.types.leads!(gives)
@@ -203,10 +245,10 @@ special_names := (c: &check.Checker, arguments: tree.Span) -> str {
     mut out := ""
     mut lent := False
     for i in arguments.from..arguments.to {
-        if c.types.see(c.types.links[i]) is types.Rigid(name, _, held, unique)
-                and (held != marked.Held.Free or unique) {
+        if c.types.see(c.types.links[i]) is types.Rigid(name, _, _, inner)
+                and not inner.is_clear() {
             out = { out.len() == 0 => "`{c.word(name)}`", "{out} and `{c.word(name)}`" }
-            if held != marked.Held.Free { lent = True }
+            if inner.held != marked.Held.Free { lent = True }
         }
     }
     "{ lent => "a reference", "a type that cannot be copied" } in {out}"

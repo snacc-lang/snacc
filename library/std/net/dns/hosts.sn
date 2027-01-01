@@ -1,0 +1,163 @@
+pub(std)
+
+use std.io
+use std.lists
+use std.net.dns.exchange
+use std.net.dns.messages
+use std.net.ip
+use std.os
+use std.os.names
+use std.os.sockets
+use std.strings
+
+// The addresses of a host, for who connects to it. The system is asked where it has a way of its
+// own, and `/etc/hosts` counts.
+
+tries := 2
+
+// `until`: monotonic deadline.
+pub resolve := (name: &str, until: int) -> Result(List(List(u8)), io.Kind) {
+    ip.parse(name) is Ok(one) => Ok([one])
+    not is_name(name) => Err(io.BadPath)
+    names.resolve(name, until)
+}
+// A dot at the end says that the name is complete.
+is_name := (name: &str) -> bool {
+    all := name.strip_suffix(".").or(name)
+    all.len() <= messages.longest and all.split(".").all((part) {
+        part.len() > 0 and part.len() <= 63
+    })
+}
+labels := (name: &str) -> List(u8) {
+    mut out: List(u8) = []
+    for part in name.split(".") { out.push!(u8.truncate(part.len())), out.extend!(&part.bytes()) }
+    out
+}
+// Asks these servers.
+pub ask := (name: &str, servers: &List(List(u8)), until: int) -> Result(List(List(u8)), io.Kind) {
+    mut last := io.TimedOut
+    for _ in 0..tries {
+        for server in servers {
+            both(name, server, until) is {
+                Ok(found) => return { found.len() == 0 => Err(io.UnknownHost), Ok(found) }
+                Err(kind) => last = kind
+            }
+        }
+    }
+    Err(last)
+}
+// One family that does not answer costs no address of the other.
+both := (name: &str, server: &List(u8), until: int) -> Result(List(List(u8)), io.Kind) {
+    either(query(name, server, messages.a, until), query(name, server, messages.aaaa, until))
+}
+// A failure counts only when there is no address, so that the next server is asked.
+either := (
+    a: Result(List(List(u8)), io.Kind)
+    b: Result(List(List(u8)), io.Kind)
+) -> Result(List(List(u8)), io.Kind) {
+    mut out: List(List(u8)) = []
+    mut failed: Option(io.Kind) = None
+    for one in [a, b] {
+        one is {
+            Ok(found) => out.extend!(&found)
+            Err(kind) => failed = Some(kind)
+        }
+    }
+    out.len() == 0 and failed is Some(kind) => Err(kind)
+    Ok(out)
+}
+query := (
+    name: &str
+    server: &List(u8)
+    kind: int
+    until: int
+) -> Result(List(List(u8)), io.Kind) {
+    question := messages.question(&labels(name), kind, &os.random(2), False)
+    one := exchange.Server(server.copy())
+    answer := exchange.asked(&question, &one, until, exchange.wait, (streams) {
+        sockets.open_socket(&one.name(), streams)
+    })?
+    answers(&answer, kind)
+}
+// Untrusted input. Only what stands under the name that was asked for counts, or under the one
+// that a chain of CNAMEs leads to from there. A message that is cut is corrupt.
+pub answers := (answer: &List(u8), kind: int) -> Result(List(List(u8)), io.Kind) {
+    messages.code(answer) is {
+        0 => ()
+        3 => return Ok([])
+        code => return Err(io.Other(code))
+    }
+    Some((asked, records)) := messages.listed(answer) else => return Err(io.Corrupt)
+    Some((name, _)) := messages.followed(answer, &records, asked) else => return Ok([])
+    size := { kind == messages.a => 4, 16 }
+    mut out: List(List(u8)) = []
+    for one in &records {
+        if one.kind == kind and one.size == size and messages.is_same(&one.owner, &name) {
+            out.push!(answer.slice(one.at, one.end()))
+        }
+    }
+    Ok(out)
+}
+// ASCII letters count the same in either case.
+pub is_same := (a: &str, b: &str) -> bool { messages.is_same(&a.bytes(), &b.bytes()) }
+
+test "an answer" {
+    head: List(u8) = [7, 7, 129, 128, 0, 1, 0, 2, 0, 0, 0, 0, 1, 'a', 0, 0, 1, 0, 1]
+    mut answer := head.copy()
+    // Another name for it, and then where that is.
+    answer.extend!(&[
+        192, 12, 0, 5, 0, 1, 0, 0, 0, 9, 0, 4, 1, 'b', 192, 12, 192, 31, 0, 1, 0, 1, 0, 0, 0, 9, 0
+        4, 10, 0, 0, 7
+    ])
+    answers(&answer, messages.a) == Ok([[10, 0, 0, 7]])
+    answers(&answer, messages.aaaa) == Ok([])
+    // Cut anywhere.
+    answers(&head, messages.a) == Err(io.Corrupt)
+    mut torn := answer.copy()
+    while torn.len() > 4 {
+        _ = torn.pop!()
+        answers(&torn, messages.a) == Err(io.Corrupt)
+    }
+}
+test "an address under another name or of another class is none" {
+    record := (owner: u8, address: u8, class: u8) -> List(u8) {
+        [1, owner, 0, 0, 1, 0, class, 0, 0, 0, 9, 0, 4, 10, 0, 0, address]
+    }
+    mut answer: List(u8) = [7, 7, 129, 128, 0, 1, 0, 3, 0, 0, 0, 0, 1, 'a', 0, 0, 1, 0, 1]
+    answer.extend!(&record('x', 1, 1))
+    answer.extend!(&record('A', 2, 1))
+    answer.extend!(&record('a', 3, 3))
+    answers(&answer, messages.a) == Ok([[10, 0, 0, 2]])
+}
+test "a chain of names that is too long leads nowhere" {
+    led := (count: int) -> List(u8) {
+        mut out: List(u8) = [7, 7, 129, 128, 0, 1, 0, u8(count + 1), 0, 0, 0, 0, 1, 'a', 0, 0]
+        out.extend!(&[1, 0, 1])
+        mut name: u8 = 'a'
+        for _ in 0..count {
+            out.extend!(&[1, name, 0, 0, 5, 0, 1, 0, 0, 0, 9, 0, 3, 1, name + 1, 0])
+            name += 1
+        }
+        out.extend!(&[1, name, 0, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 10, 0, 0, 7])
+        out
+    }
+    answers(&led(messages.furthest), messages.a) == Ok([[10, 0, 0, 7]])
+    answers(&led(messages.furthest + 1), messages.a) == Ok([])
+}
+test "one family that fails leaves the other" {
+    found: Result(List(List(u8)), io.Kind) = Ok([[1]])
+    none: Result(List(List(u8)), io.Kind) = Ok([])
+    silent: Result(List(List(u8)), io.Kind) = Err(io.TimedOut)
+    either(found.copy(), silent.copy()) == Ok([[1]])
+    either(silent.copy(), found) == Ok([[1]])
+    either(none.copy(), silent.copy()) == Err(io.TimedOut)
+    either(silent.copy(), silent) == Err(io.TimedOut)
+    either(none.copy(), none) == Ok([])
+}
+test "a name may end with a dot, and has a length" {
+    label := "a".repeat(63)
+    longest := "{label}.{label}.{label}.{"a".repeat(61)}"
+    is_name("example.test.") and is_name(&longest) and is_name(&"{longest}.")
+    not is_name(&"{longest}a")
+    not is_name("a..b") and not is_name("a..") and not is_name(".") and not is_name("")
+}

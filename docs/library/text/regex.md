@@ -28,6 +28,7 @@ groups, 1000 groups with the whole match as one, a repeat count over 100_000, or
 | `find_all(text)` | all matches that don't overlap, one by one |
 | `count(text)` | how many there are, faster than iterating over them |
 | `captures(text)`, `captures_all(text)` | the groups, read with `get(1)`, `named("key")` or `span(1)`. `expand("$2 $1")` fills in a replacement |
+| `str()` | the pattern as it was written, without its flags |
 | `groups()`, `group("key")`, `name(2)` | the number of groups, the number of a name, the name of a number |
 | `split(text)` | the pieces between the matches |
 | `replace(text, with)` | replaces matches. `with` can use `$1`, `$name`, `${name}` and `$$`. `limit` stops after the first few |

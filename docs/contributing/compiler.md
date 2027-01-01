@@ -33,12 +33,14 @@ The same form is what runs behind an `@`. `compiler/interpreter/interpreter.sn` 
 Generic functions are written once for each set of types, with every value in its real size. A function that nobody calls is not written at all. Where two of one generic function come out as the same machine code, as for types of one layout, the program has it once (`machine/folding.sn`), and a trace names the same places either way.
 
 ## Machines and systems
-`compiler/machine/target.sn` is the only file that knows which machines there are. `x86/`, `arm/` and `wasm/` pick and write the instructions. Giving out registers, laying out a call and the program is shared, in `compiler/machine/`. The file is written by [`packages/object`](../../packages/object/README.md), which others can use as well.
+`compiler/machine/target.sn` is the only file that knows which machines there are. `x86/`, `arm/` and `wasm/` pick and write the instructions. Giving out registers, laying out a call and the program is shared, in `compiler/machine/`. What they may take for granted of a value in a register is in [values](values.md). The file is written by [`packages/object`](../../packages/object/README.md), which others can use as well.
 
 What differs between Linux, Windows and macOS is in `std/os/`, one directory for each with the same names. The compiler makes programs for all of them on any of them, without a linker.
 
 ## The library inside
 `core` and `std` are in the compiler as a constant, already read and checked, and what nearly every program needs of them is compiled too. That is why a small program builds in milliseconds. When you change the library, use `--library library`, which reads the files instead.
+
+A program of `snacc test` runs one test at a time and hands the values of a failed assertion to the compiler, which puts them into words (`library/core/tests/told.sn`). So no such program is compiled with the code for that. The one of `snacc build --tests` has it (`library/core/tests/alone.sn`).
 
 Making this constant is most of the time that the compiler takes to build itself.
 

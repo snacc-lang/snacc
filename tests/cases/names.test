@@ -1,0 +1,176 @@
+Questions of DNS, all to a server of their own on this machine.
+=== every way in which a server answers, and every way in which it does not
+threads
+use std.encoding.binary
+use std.io
+use std.lists
+use std.net
+use std.net.dns
+use std.strings
+use std.time
+use std.tasks
+
+// The question in a message, up to its end.
+end := (asked: &List(u8)) -> int {
+    mut at := 12
+    while asked[at] != 0 { at += 1 + int(asked[at]) }
+    at + 5
+}
+// An answer with these records, each behind the name that was asked for. `flags` are its third and
+// fourth byte.
+answer := (asked: &List(u8), flags: (u8, u8), records: &List(List(u8))) -> List(u8) {
+    (first, second) := flags
+    mut out := asked.slice(0, 2)
+    out.extend!(&[first, second, 0, 1, 0, u8(records.len()), 0, 0, 0, 0])
+    out.extend!(&asked.slice(12, end(asked)))
+    for one in records { out.extend!(&one) }
+    out
+}
+// A record of this kind under the name at `owner`, which holds for so many seconds.
+record := (owner: u8, kind: u8, ttl: u8, held: &List(u8)) -> List(u8) {
+    [192, owner, 0, kind, 0, 1, 0, 0, 0, ttl, 0, u8(held.len())].concat(held)
+}
+text := (words: &str) -> List(u8) { [u8(words.len())].concat(&words.bytes()) }
+good: (u8, u8) = (0x81, 0xA0)
+// What goes back for a question over a stream or not.
+answers := (asked: &List(u8), is_stream: bool) -> List(List(u8)) {
+    name := str.from(&asked.slice(13, 13 + int(asked[12])))
+    has_edns := asked[11] == 1
+    one := (words: &str) -> List(u8) { answer(asked, good, &[record(12, 16, 9, &text(words))]) }
+    name is {
+        "plain" => [one(&"with EDNS: {has_edns}")]
+        "long" => {
+            is_stream => [one("over TCP")]
+            [answer(asked, (0x83, 0x80), &[])]
+        }
+        "forged" => {
+            mut other := one("forged")
+            other[0] = u8.truncate(int(other[0]) + 1)
+            mut another := one("forged")
+            another[13] = 'F' + 1
+            [other, another, one("the right one")]
+        }
+        "old" => { has_edns => [answer(asked, (0x81, 0x81), &[])], [one("without EDNS")] }
+        "nobody" => [answer(asked, (0x81, 0x83), &[])]
+        "empty" => [answer(asked, (0x81, 0x80), &[])]
+        "failed" => [answer(asked, (0x81, 0x82), &[])]
+        "refused" => [answer(asked, (0x81, 0x85), &[])]
+        // It names nobody, holds nothing and looks nothing up.
+        "referral" => [answer(asked, (0x80, 0), &[])]
+        "alias" => {
+            // The name of the alias begins behind the head of its record.
+            at := u8(end(asked) + 12)
+            [answer(asked, good, &[
+                record(12, 5, 7, &[6, 't', 'a', 'r', 'g', 'e', 't', 0])
+                record(at, 16, 9, &text("at the target"))
+                record(12, 16, 9, &text("of somebody else"))
+            ])]
+        }
+        "circle" => [answer(asked, good, &[record(12, 5, 9, &[192, 12])])]
+        "broken" => [answer(asked, good, &[record(12, 16, 9, &[9, 'a'])])]
+        "mail" => [answer(asked, good, &[
+            record(12, 15, 9, &[0, 20, 1, 'b', 0])
+            record(12, 15, 9, &[0, 10, 1, 'a', 192, 12])
+        ])]
+        _ => []
+    }
+}
+datagrams := (udp: &net.Udp) -> Result(()) {
+    while {
+        got := udp.receive()?
+        got.bytes.len() == 0 => return Ok(())
+        for one in answers(&got.bytes, False) { udp.send(&one, &got.from)? }
+    }
+}
+streams := (door: &net.Listener) -> Result(()) {
+    for stream in door.incoming() {
+        one := stream?
+        size: u16 = binary.read(&one.read(2)?, 0, binary.Big)
+        for it in answers(&one.read(int(size))?, True) {
+            mut out: List(u8) = []
+            binary.push(&mut out, u16.truncate(it.len()), binary.Big)
+            one.write(&out.concat(&it))?
+        }
+    }
+    Ok(())
+}
+// The same port for both.
+doors := (all: &net.Net) -> Result((net.Listener, net.Udp)) {
+    while {
+        door := all.listen(0)?
+        all.udp(door.port()?) is {
+            Ok(udp) => return Ok((door, udp))
+            Err(why) => { if why.kind != io.Busy { return Err(why) } }
+        }
+    }
+}
+shown(T) := (found: Result(dns.Answer(T), dns.Error)) -> str {
+    found is {
+        Ok(it) => "{it.name} {it.ttl / time.second} {it.is_checked} {it.records}"
+        Err(why) => why.str()
+    }
+}
+client := (all: &net.Net, port: int) -> Result(str) {
+    here := net.Addr("127.0.0.1", port)
+    names := dns.resolver(all, servers = Some([here.copy()]), timeout = time.minute)?
+    mut out: List(str) = []
+    for name in [
+        "plain", "long", "forged", "old", "nobody", "empty", "failed", "refused", "referral", "alias"
+        "circle", "broken"
+    ] { out.push!(shown(names.txt(name))) }
+    out.push!(shown(names.mx("mail")))
+    out.push!(shown(names.cname("alias")))
+    out.push!(shown(names.a("plain")))
+    out.push!(shown(names.txt("not a name")))
+    quick := dns.resolver(all, servers = Some([here.copy()]), timeout = 50 * time.millisecond)?
+    out.push!(shown(quick.txt("silent")))
+    // Nobody is at the first one.
+    gone := { it := all.udp()?, it.port()? }
+    two := dns.resolver(all, servers = Some([net.Addr("127.0.0.1", gone), here]), timeout = time.minute)?
+    out.push!(shown(two.txt("plain")))
+    out.push!(shown(dns.resolver(all, servers = Some([]))?.txt("plain")))
+    wrong := dns.resolver(all, servers = Some([net.Addr("localhost", 53)])) is Err(why) and why.kind == io.BadAddress
+    out.push!("{wrong}")
+    Ok(out.join("\n"))
+}
+main := (sys: System) -> Result {
+    (door, udp) := doors(&sys.net)?
+    port := udp.port()?
+    for said in sys.tasks.over(&[0, 1, 2], 3, (which: &int) -> Result(str) {
+        which is {
+            0 => {
+                out := client(&sys.net, port)
+                door.close()
+                sys.net.udp()?.send(&[], &net.Addr("127.0.0.1", port))?
+                out
+            }
+            1 => { datagrams(&udp)?, Ok("") }
+            _ => { streams(&door)?, Ok("") }
+        }
+    }) {
+        words := said?
+        if words != "" { sys.stdout.print("{words}") }
+    }
+    Ok(())
+}
+prints
+plain 9 True [with EDNS: True]
+long 9 True [over TCP]
+forged 9 True [the right one]
+old 9 True [without EDNS]
+nobody: no such name
+empty: no such record
+failed: the server failed
+refused: the server refused
+referral: the server refused
+target 7 True [at the target]
+circle: the answer is broken
+broken: the answer is broken
+mail 9 True [Mx(preference = 10, host = "a.mail"), Mx(preference = 20, host = "b")]
+alias 7 True ["target"]
+plain: no such record
+not a name: not a valid name
+silent: no server answered in time
+plain 9 True [with EDNS: True]
+plain: this machine has no server of DNS
+True

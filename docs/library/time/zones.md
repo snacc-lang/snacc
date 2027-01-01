@@ -30,6 +30,7 @@ meeting := (sys: System) -> Result {
 | `zones.system(&sys.fs, &sys.env)` | the system's zone: from `TZ` (a name, a path or a rule), else `/etc/localtime`. It never falls back to UTC |
 | `zones.system_name(&sys.fs, &sys.env)` | `Result(str, io.Error)`, only its name |
 | `zones.utc()` | the zone `UTC` |
+| `zones.fixed(ahead)` | `Option(Zone)`, always that many nanoseconds ahead of UTC, or behind it below 0. `None` from 24 hours on, and for a part of a second |
 
 ## Using a zone
 
@@ -110,6 +111,12 @@ test "a text with a distance" {
     Ok(at) := zones.parse("2026-03-29T03:30:00+02:00") else => panic("no time")
     at.offset() == 2 * time.hour and at.date() == date.Date(2026, 3, 29, 3, 30)
     zones.utc().at(at.unix()).str() == "2026-03-29T01:30:00Z"
+}
+test "a distance without a text" {
+    nepal := zones.fixed(5 * time.hour + 45 * time.minute)?
+    nepal.at(0).str() == "1970-01-01T05:45:00+05:45" and nepal.name() == "+05:45"
+    nepal.resolve(&date.Date(1970, 1, 1, 5, 45))?.single()?.unix() == 0
+    zones.fixed(24 * time.hour) is None
 }
 ```
 

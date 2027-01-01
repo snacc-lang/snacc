@@ -36,6 +36,8 @@ test "kept and sent" {
     public := base64.parse("MCowBQYDK2VuAyEA/4hrrY2XWQj4vllk3M/lINar1oF7NmbNKuwWKtRl5ho=")?
     own := x25519.PrivateKey.from_der(&private)?
     x25519.PublicKey.from_der(&public)?.bytes() == own.public().bytes()
+    x25519.PrivateKey.from_pem(&str.from(key.pem().reveal()))? == key
+    x25519.PublicKey.from_pem(&key.public().pem())? == key.public()
     // A key of low order.
     key.shared(&x25519.PublicKey.from(&List.repeat(u8(0), 32))?) == None
 }

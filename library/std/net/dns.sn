@@ -1,313 +1,303 @@
-pub(std)
-
 use std.encoding.binary
 use std.io
 use std.lists
-use std.net.blocking
+use std.net
+use std.net.dns.exchange
+use std.net.dns.labels
+use std.net.dns.messages
+use std.net.dns.ports
+use std.net.dns.records
 use std.net.ip
 use std.numbers
 use std.os
 use std.os.names
-use std.os.sockets
 use std.strings
+use std.testing
 use std.time
 
-// DNS resolver, RFC 1035.
-wait := 2 * time.second
-tries := 2
-port := 53
-a := 1
-aaaa := 28
-cname := 5
-// The most that fits into the 255 bytes of a name on the wire, without the dot of the root.
-longest := 253
+// What DNS says about a name: addresses, mail servers, texts and the rest, RFC 1035.
 
-// `until`: monotonic deadline.
-pub resolve := (name: &str, until: int) -> Result(List(List(u8)), io.Kind) {
-    ip.parse(name) is Ok(one) => Ok([one])
-    not is_name(name) => Err(io.BadPath)
-    names.resolve(name, until)
+// Of which name, and what went wrong.
+pub Error := (name: str, kind: Kind) {
+    pub str := (&self) -> str { "{self.name}: {self.kind}" }
 }
-// A dot at the end says that the name is complete.
-is_name := (name: &str) -> bool {
-    all := name.strip_suffix(".").or(name)
-    all.len() <= longest and all.split(".").all((part) { part.len() > 0 and part.len() <= 63 })
+// `NoName`: nobody has it. `NoRecord`: somebody has it, and nothing of this kind stands there.
+pub Kind :=
+        BadName |
+        NoName |
+        NoRecord |
+        // All servers failed, the last one with this code of DNS: 2 is a failure, and 5 says that
+        // it does not want to. One that only names other servers counts as the second.
+        Failed(int) |
+        TimedOut |
+        Corrupt |
+        NoServer |
+        System(io.Kind) {
+    pub str := (&self) -> str {
+        self is {
+            BadName => "not a valid name"
+            NoName => "no such name"
+            NoRecord => "no such record"
+            Failed(2) => "the server failed"
+            Failed(5) => "the server refused"
+            Failed(code) => "the server failed with code {code}"
+            TimedOut => "no server answered in time"
+            Corrupt => "the answer is broken"
+            NoServer => "this machine has no server of DNS"
+            System(kind) => kind.str()
+        }
+    }
 }
-// Asks these servers.
-pub ask := (name: &str, servers: &List(List(u8)), until: int) -> Result(List(List(u8)), io.Kind) {
-    mut last := io.TimedOut
-    for _ in 0..tries {
-        for server in servers {
-            both(name, server, until) is {
-                Ok(found) => return { found.len() == 0 => Err(io.UnknownHost), Ok(found) }
-                Err(kind) => last = kind
+// At least one record. `name` is whose they are: the one asked for, or where its aliases lead.
+// `ttl` is how long all of this holds, in nanoseconds. `is_checked` is the word of the server that
+// the signatures of DNSSEC are right, and worth as much as the way to it is safe.
+pub Answer(T) := (name: str, ttl: int, is_checked: bool, records: List(T))
+pub Txt := records.Txt
+pub Mx := records.Mx
+pub Srv := records.Srv
+pub Caa := records.Caa
+pub Tlsa := records.Tlsa
+
+// An answer whose records are not read yet.
+Reply := (name: str, ttl: int, bytes: List(u8), found: List(messages.Record))
+
+// The right to look names up, and no other. It asks the servers of the system as they are at each
+// question, or `servers`. `timeout` is for a whole question.
+pub resolver := (
+    _: &net.Net
+    servers: Option(List(net.Addr)) = None
+    timeout: int = 10 * time.second
+) -> Result(Resolver, io.Error) {
+    Some(given) := servers else => return Ok(Resolver(None, timeout))
+    mut all: List(exchange.Server) = []
+    for one in &given {
+        Ok(address) := ip.parse(&one.host) else => return Err(io.Error("{one}", io.BadAddress))
+        if one.port < 1 or one.port > 0xFFFF { return Err(io.Error("{one}", io.BadAddress)) }
+        all.push!(exchange.Server(address, one.port))
+    }
+    Ok(Resolver(Some(all), timeout))
+}
+// What `resolver` gives. Every question goes out anew. A name is always complete: nothing is put
+// behind it, and `/etc/hosts` does not count.
+pub Resolver := priv (servers: Option(List(exchange.Server)), timeout: int) {
+    pub drop! := (&mut self) { }
+    // IPv4 addresses.
+    pub a := (&self, name: &str) -> Result(Answer(str), Error) {
+        self.read(name, messages.a, records.address)
+    }
+    // IPv6 addresses.
+    pub aaaa := (&self, name: &str) -> Result(Answer(str), Error) {
+        self.read(name, messages.aaaa, records.address)
+    }
+    // Texts, such as those of SPF and DKIM.
+    pub txt := (&self, name: &str) -> Result(Answer(Txt), Error) {
+        self.read(name, 16, records.txt)
+    }
+    // Mail servers, in the order to try them.
+    pub mx := (&self, name: &str) -> Result(Answer(Mx), Error) {
+        mut out := self.read(name, 15, records.mx)?
+        out.records = records.by_preference(replace(&mut out.records, []), below)
+        Ok(out)
+    }
+    // Servers of a service such as `_imaps._tcp.example.com`, in the order to try them.
+    pub srv := (&self, name: &str) -> Result(Answer(Srv), Error) {
+        mut out := self.read(name, 33, records.srv)?
+        out.records = records.by_weight(replace(&mut out.records, []), below)
+        Ok(out)
+    }
+    // What the name itself is an alias for. The others follow aliases on their own.
+    pub cname := (&self, name: &str) -> Result(Answer(str), Error) {
+        self.read(name, messages.alias, records.host)
+    }
+    // The names of an address, which `dns.reverse` turns into the one to ask for.
+    pub ptr := (&self, name: &str) -> Result(Answer(str), Error) {
+        self.read(name, 12, records.host)
+    }
+    // The servers that hold this zone.
+    pub ns := (&self, name: &str) -> Result(Answer(str), Error) { self.read(name, 2, records.host) }
+    // Who may give certificates, as it stands at this name alone. Without any, those of the name
+    // above count, RFC 8659.
+    pub caa := (&self, name: &str) -> Result(Answer(Caa), Error) {
+        self.read(name, 257, records.caa)
+    }
+    // Certificates of a service such as `_25._tcp.mail.example.com`. Only good when `is_checked`.
+    pub tlsa := (&self, name: &str) -> Result(Answer(Tlsa), Error) {
+        self.read(name, 52, records.tlsa)
+    }
+    // The data of any other kind, by its number. Names in kinds as old as SOA can be cut short
+    // there in a way that only the whole answer explains.
+    pub ask := (&self, name: &str, kind: int) -> Result(Answer(List(u8)), Error) {
+        if kind < 1 or kind > 0xFFFF { panic("no kind of record has the number {kind}") }
+        self.read(name, kind, (all, of) { Some(all.slice(of.at, of.end())) })
+    }
+    read(T) := (
+        &self
+        name: &str
+        kind: int
+        by: (&List(u8), &messages.Record) -> Option(T)
+    ) -> Result(Answer(T), Error) {
+        about := (why: Kind) -> Error { Error(name.copy(), why) }
+        reply := self.reply(name, kind).map_err(about)?
+        mut out: List(T) = []
+        for one in &reply.found {
+            out.push!(by(&reply.bytes, one).ok_or(Corrupt).map_err(about)?)
+        }
+        Ok(Answer(reply.name.copy(), reply.ttl, messages.is_checked(&reply.bytes), out))
+    }
+    reply := (&self, name: &str, kind: int) -> Result(Reply, Kind) {
+        asked := labels.parse(name).ok_or(BadName)?
+        until := os.clock(True) + self.timeout
+        all := self.servers is {
+            Some(given) => given.copy()
+            None => names.servers().map_err(System)?.map((one) { exchange.Server(one.copy()) })
+        }
+        all.len() == 0 => Err(NoServer)
+        mut last := TimedOut
+        mut wait := exchange.wait
+        // A datagram gets lost now and then, so a server that is silent is asked again, and given
+        // more time. Who said something would say it again.
+        for round in 0..3 {
+            mut is_silent := False
+            for server in &all {
+                if os.clock(True) >= until { return Err(TimedOut) }
+                // Some networks swallow what has EDNS.
+                told(&asked, kind, server, until, wait, round == 0) is {
+                    Ok(reply) => return Ok(reply)
+                    Err(why) => {
+                        if why is (NoName | NoRecord | System(io.Stopped)) { return Err(why) }
+                        is_silent = is_silent or why == TimedOut
+                        last = why
+                    }
+                }
             }
+            if not is_silent { return Err(last) }
+            wait *= 2
         }
+        Err(last)
     }
-    Err(last)
 }
-// One family that does not answer costs no address of the other.
-both := (name: &str, server: &List(u8), until: int) -> Result(List(List(u8)), io.Kind) {
-    either(query(name, server, a, until), query(name, server, aaaa, until))
-}
-// A failure counts only when there is no address, so that the next server is asked.
-either := (
-    a: Result(List(List(u8)), io.Kind)
-    b: Result(List(List(u8)), io.Kind)
-) -> Result(List(List(u8)), io.Kind) {
-    mut out: List(List(u8)) = []
-    mut failed: Option(io.Kind) = None
-    for one in [a, b] {
-        one is {
-            Ok(found) => out.extend!(&found)
-            Err(kind) => failed = Some(kind)
-        }
-    }
-    out.len() == 0 and failed is Some(kind) => Err(kind)
-    Ok(out)
-}
-query := (
-    name: &str
-    server: &List(u8)
+// What one server says.
+told := (
+    name: &List(u8)
     kind: int
+    server: &exchange.Server
     until: int
-) -> Result(List(List(u8)), io.Kind) {
-    question := packet(name, kind, &os.random(2))
-    answer := whole((streams) { exchange(&question, server, streams, until) })?
-    answers(&answer, kind)
+    wait: int
+    extended: bool
+) -> Result(Reply, Kind) {
+    question := messages.question(name, kind, &os.random(2), extended, True)
+    answer := exchange.asked(&question, server, until, wait, (streams) {
+        ports.open(server, streams)
+    }).map_err((why) {
+        { why == io.TimedOut => TimedOut, System(why) }
+    })?
+    // An old server does not know EDNS, and says so in one of two ways.
+    extended and messages.code(&answer) is (1 | 4) => told(name, kind, server, until, wait, False)
+    judged(answer, kind)
 }
-// An answer that does not fit into a datagram is cut, and is asked for again over TCP, RFC 7766.
-whole := (by: (bool) -> Result(List(u8), io.Kind)) -> Result(List(u8), io.Kind) {
-    first := by(False)?
-    bits.and(first[2], 2) == 0 => Ok(first)
-    by(True)
-}
-// Sends the question, and waits for what answers it. In a stream each message has its length in
-// front.
-exchange := (
-    question: &List(u8)
-    server: &List(u8)
-    streams: bool
-    until: int
-) -> Result(List(u8), io.Kind) {
-    ends := numbers.min(os.clock(True) + wait, until)
-    to := sockets.sockaddr(server, port)
-    socket := sockets.open_socket(&to, streams)?
-    blocking.connect(&socket, &to, ends)?
-    limit(&socket, ends)?
-    mut sent: List(u8) = []
-    if streams { binary.push(&mut sent, u16.truncate(question.len()), binary.Big) }
-    sent.extend!(question)
-    blocking.send(&socket, &sent)?
-    while {
-        mut answer: List(u8) = []
-        if streams {
-            size: u16 = binary.read(&exactly(&socket, 2, ends)?, 0, binary.Big)
-            answer = exactly(&socket, int(size), ends)?
-        } else {
-            limit(&socket, ends)?
-            answer = blocking.receive(&socket, 64 * 1024)?
-        }
-        if is_answer(&answer, question) { return Ok(answer) }
-    }
-}
-limit := (socket: &os.Handle, ends: int) -> Result((), io.Kind) {
-    left := ends - os.clock(True)
-    left <= 0 => Err(io.TimedOut)
-    blocking.set_timeout(socket, &Some(left), &Some(left))
-}
-exactly := (socket: &os.Handle, size: int, ends: int) -> Result(List(u8), io.Kind) {
-    mut out: List(u8) = []
-    while out.len() < size {
-        limit(socket, ends)?
-        before := out.len()
-        out.extend!(&blocking.receive(socket, size - before)?)
-        if out.len() == before { return Err(io.Closed) }
-    }
-    Ok(out)
-}
-// Check id, QR bit and question.
-is_answer := (answer: &List(u8), question: &List(u8)) -> bool {
-    answer.len() < question.len()
-        or answer[0] != question[0]
-        or answer[1] != question[1]
-        or answer[2] < 0x80
-        or binary.get(answer, 4, binary.Big) != Some(u16(1)) => False
-    for i in 12..question.len() { if lower(answer[i]) != lower(question[i]) { return False } }
-    True
-}
-packet := (name: &str, kind: int, number: &List(u8)) -> List(u8) {
-    mut out := number.copy()
-    out.extend!(&[1, 0, 0, 1, 0, 0, 0, 0, 0, 0])
-    for part in name.split(".") { out.push!(u8.truncate(part.len())), out.extend!(&part.bytes()) }
-    out.extend!(&[0, 0, u8.truncate(kind), 0, 1])
-    out
-}
-// Untrusted input. Only what stands under the name that was asked for counts, or under the one
-// that a chain of CNAMEs leads to from there. A message that is cut is corrupt.
-pub answers := (answer: &List(u8), kind: int) -> Result(List(List(u8)), io.Kind) {
-    Some(flags) := answer.get(3) else => return Err(io.Corrupt)
-    bits.and(flags, 15) is {
+// Untrusted input: the records of one kind that belong to the question of an answer.
+judged := (answer: List(u8), kind: int) -> Result(Reply, Kind) {
+    messages.code(&answer) is {
         0 => ()
-        3 => return Ok([])
-        code => return Err(io.Other(int(code)))
+        3 => return Err(NoName)
+        code => return Err(Failed(code))
     }
-    Some((asked, records)) := listed(answer) else => return Err(io.Corrupt)
-    mut name := asked
-    // Each step looks at all records, so a long chain costs much. One in a circle ends too.
-    for _ in 0..furthest {
-        for one in &records {
-            if one.kind == cname
-                    and one.owner == name
-                    and read_name(answer, one.at) is Some((target, _)) {
-                name = target
-                break
+    (own, all) := messages.listed(&answer).ok_or(Corrupt)?
+    all.len() == 0 and messages.is_referral(&answer) => Err(Failed(5))
+    mut owner := own
+    mut ttl := messages.forever
+    if kind != messages.alias {
+        (target, left) := messages.followed(&answer, &all, owner).ok_or(Corrupt)?
+        owner = target
+        ttl = left
+    }
+    mut found: List(messages.Record) = []
+    for one in &all {
+        if one.kind == kind and messages.is_same(&one.owner, &owner) {
+            ttl = numbers.min(ttl, one.ttl)
+            found.push!(one.copy())
+        }
+    }
+    found.len() == 0 => Err(NoRecord)
+    Ok(Reply(labels.print(&owner), ttl * time.second, answer, found))
+}
+// By chance, and less than `limit`, which is small: the rest of a division does not show.
+below := (limit: int) -> int {
+    drawn: u32 = binary.read(&os.random(4), 0, binary.Big)
+    int(drawn) % limit
+}
+
+// The name under which the names of an address stand, for `ptr`.
+pub reverse := (address: &str) -> Result(str, ip.Error) {
+    bytes := ip.unmapped(&ip.parse(address)?)
+    mut parts: List(str) = []
+    for i in 0..bytes.len() {
+        one := int(bytes[bytes.len() - 1 - i])
+        if bytes.len() == 4 {
+            parts.push!(one.str())
+        } else {
+            parts.push!(numbers.print(one % 16, 16))
+            parts.push!(numbers.print(one / 16, 16))
+        }
+    }
+    zone := { bytes.len() == 4 => "in-addr", "ip6" }
+    Ok("{parts.join(".")}.{zone}.arpa")
+}
+
+test "whatever is changed in an answer, each kind is read or refused" {
+    // An alias, and then a name that points back, as it stands in most kinds.
+    seed := (kind: int, data: &List(u8)) -> List(u8) {
+        mut out: List(u8) = [7, 7, 129, 128, 0, 1, 0, 2, 0, 0, 0, 0, 1, 'a', 0]
+        asked: List(u8) = [u8(kind / 256), u8(kind % 256), 0, 1]
+        out.extend!(&asked)
+        out.extend!(&[192, 12, 0, 5, 0, 1, 0, 0, 0, 9, 0, 4, 1, 'b', 192, 12])
+        out.extend!(&[192, 31])
+        out.extend!(&asked)
+        out.extend!(&[0, 0, 0, 9, 0, u8(data.len())])
+        out.concat(data)
+    }
+    counts := (answer: List(u8), kind: int) -> bool {
+        Ok(reply) := judged(answer, kind) else => return False
+        mut out := True
+        for one in &reply.found {
+            all := &reply.bytes
+            out = out and kind is {
+                1 | 28 => records.address(all, one) is Some(_)
+                15 => records.mx(all, one) is Some(_)
+                16 => records.txt(all, one) is Some(_)
+                33 => records.srv(all, one) is Some(_)
+                52 => records.tlsa(all, one) is Some(_)
+                257 => records.caa(all, one) is Some(_)
+                _ => records.host(all, one) is Some(_)
             }
         }
-    }
-    mut out: List(List(u8)) = []
-    for one in &records {
-        if one.owner == name and one.kind == kind and one.size == { kind == a => 4, 16 } {
-            out.push!(answer.slice(one.at, one.at + one.size))
-        }
-    }
-    Ok(out)
-}
-Record := (owner: List(u8), kind: int, at: int, size: int)
-// The name that was asked for and the records of the answer, or `None` where one is not all there.
-listed := (answer: &List(u8)) -> Option((List(u8), List(Record))) {
-    count: u16 = binary.get(answer, 6, binary.Big)?
-    (asked, after) := read_name(answer, 12)?
-    mut records: List(Record) = []
-    mut at := after + 4
-    at > answer.len() => None
-    for _ in 0..int(count) {
-        (owner, fixed) := read_name(answer, at)?
-        found: u16 = binary.get(answer, fixed, binary.Big)?
-        size: u16 = binary.get(answer, fixed + 8, binary.Big)?
-        at = fixed + 10 + int(size)
-        if at > answer.len() { return None }
-        records.push!(Record(owner, int(found), fixed + 10, int(size)))
-    }
-    Some((asked, records))
-}
-// The name that begins here, written out and in lower case, and where what follows it begins. A
-// pointer only leads back, so this ends.
-read_name := (answer: &List(u8), from: int) -> Option((List(u8), int)) {
-    mut out: List(u8) = []
-    mut at := from
-    mut floor := from
-    mut after := 0
-    while at < answer.len() {
-        size := int(answer[at])
-        if size == 0 { return Some((out, { after == 0 => at + 1, after })) }
-        if size >= 192 {
-            pointer: u16 = binary.get(answer, at, binary.Big)?
-            to := int(pointer) - 0xC000
-            if to >= floor { return None }
-            if after == 0 { after = at + 2 }
-            floor = to
-            at = to
-        } else {
-            next := at + size + 1
-            if size > 63 or next > answer.len() or out.len() + size > longest { return None }
-            for i in at..next { out.push!(lower(answer[i])) }
-            at = next
-        }
-    }
-    None
-}
-
-// ASCII letters count the same in either case.
-pub is_same := (a: &str, b: &str) -> bool {
-    a.len() != b.len() => False
-    for i in 0..a.len() { if lower(a[i]) != lower(b[i]) { return False } }
-    True
-}
-lower := (c: u8) -> u8 { c >= 'A' and c <= 'Z' => c + 32, c }
-
-test "an answer belongs to its question" {
-    question := packet("a.b", a, &[7, 7])
-    mut answer := question.copy()
-    answer[2] = 0x81
-    answer[13] = 'A'
-    is_answer(&answer, &question)
-    not is_answer(&question, &question)
-    not is_answer(&answer, &packet("a.b", a, &[7, 8]))
-    not is_answer(&answer, &packet("a.c", a, &[7, 7]))
-    not is_answer(&answer, &packet("a.b", aaaa, &[7, 7]))
-    not is_answer(&[7, 7, 0x81], &question)
-}
-test "an answer" {
-    head: List(u8) = [7, 7, 129, 128, 0, 1, 0, 2, 0, 0, 0, 0, 1, 'a', 0, 0, 1, 0, 1]
-    mut answer := head.copy()
-    // Another name for it, and then where that is.
-    answer.extend!(&[
-        192, 12, 0, 5, 0, 1, 0, 0, 0, 9, 0, 4, 1, 'b', 192, 12, 192, 31, 0, 1, 0, 1, 0, 0, 0, 9, 0
-        4, 10, 0, 0, 7
-    ])
-    answers(&answer, a) == Ok([[10, 0, 0, 7]])
-    answers(&answer, aaaa) == Ok([])
-    // Cut anywhere.
-    answers(&head, a) == Err(io.Corrupt)
-    mut torn := answer.copy()
-    while torn.len() > 0 {
-        _ = torn.pop!()
-        answers(&torn, a) == Err(io.Corrupt)
-    }
-}
-test "an address under another name is none" {
-    record := (owner: u8, address: u8) -> List(u8) {
-        [1, owner, 0, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 10, 0, 0, address]
-    }
-    mut answer: List(u8) = [7, 7, 129, 128, 0, 1, 0, 2, 0, 0, 0, 0, 1, 'a', 0, 0, 1, 0, 1]
-    answer.extend!(&record('x', 1))
-    answer.extend!(&record('A', 2))
-    answers(&answer, a) == Ok([[10, 0, 0, 2]])
-}
-test "a chain of names that is too long leads nowhere" {
-    led := (count: int) -> List(u8) {
-        mut out: List(u8) = [7, 7, 129, 128, 0, 1, 0, u8(count + 1), 0, 0, 0, 0, 1, 'a', 0, 0]
-        out.extend!(&[1, 0, 1])
-        mut name: u8 = 'a'
-        for _ in 0..count {
-            out.extend!(&[1, name, 0, 0, 5, 0, 1, 0, 0, 0, 9, 0, 3, 1, name + 1, 0])
-            name += 1
-        }
-        out.extend!(&[1, name, 0, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 10, 0, 0, 7])
         out
     }
-    answers(&led(furthest), a) == Ok([[10, 0, 0, 7]])
-    answers(&led(furthest + 1), a) == Ok([])
-}
-// How many CNAMEs may lead from the name that was asked for to its address.
-furthest := 16
-test "a name that points at itself or ahead ends" {
-    read_name(&[192, 0], 0) == None
-    read_name(&[1, 'a', 192, 0], 0) == None
-    read_name(&[192, 2, 0], 0) == None
-    read_name(&[0, 1, 'B', 192, 0], 1) == Some(([1, 'b'], 5))
-}
-test "one family that fails leaves the other" {
-    found: Result(List(List(u8)), io.Kind) = Ok([[1]])
-    none: Result(List(List(u8)), io.Kind) = Ok([])
-    silent: Result(List(List(u8)), io.Kind) = Err(io.TimedOut)
-    either(found.copy(), silent.copy()) == Ok([[1]])
-    either(silent.copy(), found) == Ok([[1]])
-    either(none.copy(), silent.copy()) == Err(io.TimedOut)
-    either(silent.copy(), silent) == Err(io.TimedOut)
-    either(none.copy(), none) == Ok([])
-}
-test "a cut answer is asked for again" {
-    by := (streams: bool) -> Result(List(u8), io.Kind) {
-        Ok({ streams => [7, 7, 0x81, 0, 1], [7, 7, 0x83, 0] })
+    kinds: List((int, List(u8))) = [
+        (1, [10, 0, 0, 7])
+        (12, [1, 'c', 192, 12])
+        (15, [0, 1, 1, 'c', 192, 31])
+        (16, [1, 'x', 3, 'a', 'b', 'c'])
+        (33, [0, 1, 0, 2, 0, 3, 1, 'c', 192, 31])
+        (52, [3, 1, 1, 9, 9])
+        (257, [0, 3, 'i', 'o', 'd', 'x'])
+    ]
+    for (kind, data) in &kinds {
+        good := seed(kind, data)
+        counts(good.copy(), kind)
+        testing.counterexample(
+            (it: &(List((u32, u8)), u32)) {
+                (edits, keep) := it
+                answer := testing.changed(&good, edits, keep)
+                answer.len() < 12 or { _ = counts(answer, kind), True }
+            }
+            tries = 2000
+        ) == None
     }
-    whole(by) == Ok([7, 7, 0x81, 0, 1])
 }
-test "a name may end with a dot, and has a length" {
-    label := "a".repeat(63)
-    longest := "{label}.{label}.{label}.{"a".repeat(61)}"
-    is_name("example.test.") and is_name(&longest) and is_name(&"{longest}.")
-    not is_name(&"{longest}a")
-    not is_name("a..b") and not is_name("a..") and not is_name(".") and not is_name("")
+test "the name of an address" {
+    reverse("192.0.2.7")? == "7.2.0.192.in-addr.arpa"
+    reverse("::ffff:192.0.2.7")? == "7.2.0.192.in-addr.arpa"
+    reverse("2001:db8::1")? == "1.{"0.".repeat(23)}8.b.d.0.1.0.0.2.ip6.arpa"
+    reverse("a") is Err(_)
 }

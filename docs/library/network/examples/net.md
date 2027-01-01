@@ -17,7 +17,10 @@ main := (sys: System) -> Result((), io.Error) {
     // Nothing more comes, so the other end reads until here.
     client.shutdown()?
     sys.stdout.print("{io.read_str(&server)?} from {server.peer_addr()?.host}")
-    server.write(&"bye".bytes())?
+    sys.stdout.print("{server.own_addr()? == client.peer_addr()?}")
+    // How much of it went in a second, and whether the client has something within five.
+    sent := server.write_within(&"bye".bytes(), time.second)?
+    sys.stdout.print("{sent} {client.ready(5 * time.second)?}")
     sys.stdout.print("{str.from(&client.read(100)?)}")
     sys.stdout.print("{sys.net.resolve("127.0.0.1")?}")
     Ok(())
@@ -26,6 +29,8 @@ main := (sys: System) -> Result((), io.Error) {
 ```output
 True
 hello from 127.0.0.1
+True
+3 True
 bye
 ["127.0.0.1"]
 ```

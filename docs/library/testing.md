@@ -50,6 +50,8 @@ test "a log grows" {
 
 Nothing comes back from a panic, so `work` runs in a process of its own: the same test, from its start up to this call. What `work` changes is therefore not seen behind it, and a test with many calls runs its beginning as often. It is for the thread of the test itself, not for a task.
 
+A test that `snacc test` runs hands over the values of an assertion that failed as they are, so that its program is small and compiles fast. `testing.worded(said)` puts them into words in what the test wrote. Only a tool that starts such a program itself needs that. The one of `snacc build --tests` writes the words itself.
+
 ## Systems
 
 `@testing.Only([.Linux])` in front of a test names each `testing.Platform` it is for: `Linux`, `Windows`, `Macos`. [On another one it is skipped](../tools/testing.md#tests-for-some-systems).
@@ -79,8 +81,7 @@ greeting := (dir: &fs.Reader, env: &process.Env) -> Result(str, io.Error) { Ok("
 test "files and variables" {
     dir := testing.dir([("greeting.txt", "hello")])
     env := testing.env([("USER", "ada")])
-    greeting(&dir, &env)? == "hello ada"
-    env.names() == ["USER"]
+    greeting(&dir, &env)? == "hello ada" and env.names() == ["USER"]
     dir.make_dir("a")?
     dir.write("a/b.txt", &"b".bytes())?
     dir.write_atomic("a/b.txt", &"c".bytes())?
@@ -94,14 +95,12 @@ test "files and variables" {
     dir.read_into("a/d.txt", &mut out)? == () and out.len() == 5
     dir.canonicalize("a/../a/d.txt")? == "a/d.txt"
     dir.remove_all("a/d.txt")?
-    dir.list("a")?.len() == 0
-    not dir.has("a/c.txt")
+    dir.list("a")?.len() == 0 and not dir.has("a/c.txt")
 }
 test "time stands still" {
     clock := testing.clock(5)
     clock.sleep(time.second)?
-    clock.now() == time.second + 5
-    clock.steady() == time.second + 5
+    clock.now() == time.second + 5 and clock.steady() == clock.now()
 }
 test "streams" {
     from := testing.input("abc", chunk = 2)
@@ -129,6 +128,7 @@ test "a panic is a value" {
     testing.panics(() { panic("no more") }) == Some("no more")
     testing.panics(() { xs[1] }) == None
 }
+test "nothing was handed over" { testing.worded("1 passed\n") == "1 passed\n" }
 @testing.Only([.Linux, .Macos, .Windows])
 test "for each system" { testing.Platform.Macos.str() == "macOS" }
 test "values by chance" {

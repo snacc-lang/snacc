@@ -331,7 +331,7 @@ main := (sys: System) -> Result((), any Error) {
     mut other := sys.process.current()?.stream(&["other"])?
     first := str.from(&other.read(99)?)
     other.write(&"hello".bytes())?
-    other.close_stdin!()
+    other.close_stdin!()?
     sys.stdout.print("{first}{str.from(&other.read(99)?)}", end = "")
     Ok(())
 }
@@ -389,7 +389,7 @@ main := (sys: System) -> Result {
     // Little enough for the small pipes of a user who has many of them.
     large := List.repeat(u8(7), 6000)
     last.write(&large)?
-    last.close_stdin!()
+    last.close_stdin!()?
     sys.stdout.print("{io.read_all(&last)? == large}")
     Ok(())
 }
@@ -665,3 +665,193 @@ asked profile memory
 
 held  share  pieces  function
  0 B  100.0%  0  together
+
+=== a program that is talked with says that it has ended, and takes what it takes in time
+use std.io
+use std.lists
+use std.process
+use std.strings
+use std.time
+main := (sys: System) -> Result {
+    sh := sys.process.program("sh")?
+    much := List.repeat(u8('x'), 1024 * 1024)
+    // It reads one line and then nothing.
+    mut deaf := sh.stream(&["-c", "read line; echo $line; exec sleep 60"])?
+    deaf.write(&"go\n".bytes())?
+    sys.stdout.print("{str.from(&deaf.read(9)?).trim()} {deaf.poll!()?} {deaf.poll!(time.millisecond)?}")
+    first := deaf.write_within(&much, 20 * time.millisecond)?
+    sys.stdout.print("{first > 0 and first < much.len()} {deaf.write_within(&much, 0)?}")
+    deaf.signal(process.Kill)?
+    sys.stdout.print("{deaf.poll!(time.minute)?} {deaf.status!()?}")
+    // The number that the system knows it by, as the program sees it.
+    mut known := sh.stream(&["-c", "echo $$"])?
+    sys.stdout.print("{str.from(&known.read(99)?).trim() == known.pid().str()}")
+    sys.stdout.print("{deaf.write_within(&much, time.minute) is Err(why) and why.kind == io.Closed}")
+    // All of what went is what comes, in however many pieces.
+    mut count := sh.stream(&["-c", "sleep 0.1; exec wc -c"])?
+    mut at := 0
+    while at < much.len() { at += count.write_within(&much.slice(at, much.len()), time.millisecond)? }
+    count.close_stdin!()?
+    sys.stdout.print("{str.from(&count.read(99)?).trim()}")
+    // The time that the program has is over before that of the write.
+    mut late := sh.stream(&["-c", "exec sleep 60"], process.Options(timeout = Some(50 * time.millisecond)))?
+    _ = late.write_within(&much, time.minute)?
+    sys.stdout.print("{late.write_within(&much, time.minute) is Err(why) and why.kind == io.TimedOut}")
+    sys.stdout.print("{late.poll!(time.minute) is Err(why) and why.kind == io.TimedOut}")
+    // At a terminal too, and what it said last is still there.
+    mut done := sh.terminal(&["-c", "echo last; exit 3"])?
+    sys.stdout.print("{done.ready(time.minute)?} {io.read_str(&done)?.trim()} {done.read(99)?.len()}")
+    sys.stdout.print("{done.poll!(time.minute)?} {done.ready(0)?} {done.read(99)?.len()}")
+    Ok(())
+}
+on linux macos
+prints
+go None None
+True 0
+Some(137) 137
+True
+True
+1048576
+True
+True
+True last 0
+Some(3) True 0
+
+=== a raw terminal passes every byte on as it is, both ways
+use std.io
+use std.lists
+use std.process
+use std.ranges
+use std.strings
+exactly := (from: &process.Stream, most: int) -> Result(List(u8), io.Error) {
+    mut out: List(u8) = []
+    while out.len() < most {
+        piece := from.read(most - out.len())?
+        piece.len() == 0 => return Ok(out)
+        out.extend!(&piece)
+    }
+    Ok(out)
+}
+main := (sys: System) -> Result {
+    sh := sys.process.program("sh")?
+    all: List(u8) = (0..256).list().map((n) { u8(n) })
+    for raw in [True, False] {
+        mut cat := sh.terminal(&["-c", "echo; exec cat"], raw = raw)?
+        sys.stdout.print("{exactly(&cat, { raw => 1, 2 })?}")
+        if raw {
+            cat.write(&all)?
+            sys.stdout.print("{exactly(&cat, 256)? == all}")
+        } else {
+            // Here byte 4 is a key, which ends the input.
+            cat.write(&[4])?
+            sys.stdout.print("{cat.status!()?}")
+        }
+    }
+    Ok(())
+}
+on linux macos
+prints
+[10]
+True
+[13, 10]
+0
+
+=== what a program writes to stderr can be read by itself, beside its stdout
+use std.io
+use std.process
+use std.strings
+use std.time
+main := (sys: System) -> Result {
+    sh := sys.process.program("sh")?
+    // More than a pipe holds on each, and the one is closed before the other has all.
+    mut one := sh.stream(&["-c", "read l; echo $l; head -c 200000 /dev/zero >&2; exec >&-; sleep 0.2; echo last >&2; exit 4"], apart = True)?
+    sys.stdout.print("{one.read_either(9, Some(0))?}")
+    one.write(&"go\n".bytes())?
+    mut out := ""
+    mut other := 0
+    mut end := ""
+    while {
+        one.read_either(64 * 1024, Some(time.minute))? is {
+            process.Stdout(all) => { out = "{out}{str.from(&all)}" }
+            process.Stderr(all) => { other += all.len(), end = str.from(&all) }
+            process.Silent => panic("nothing for a minute")
+            process.Over => break
+        }
+    }
+    sys.stdout.print("{out.trim()} {other} {end.ends_with("last\n")} {one.status!()?}")
+    // Nobody reads either of them.
+    mut full := sh.stream(&["-c", "head -c 200000 /dev/zero >&2; head -c 200000 /dev/zero; exit 5"], apart = True)?
+    sys.stdout.print("{full.status!()?}")
+    // Without it all is its stdout.
+    plain := sh.stream(&["-c", "echo a; echo b >&2"], process.Options(merged = True))?
+    sys.stdout.print("{plain.read_either(2)?} {plain.read_either(2)?} {plain.read_either(2)?}")
+    mut late := sh.stream(&["-c", "exec sleep 60"], process.Options(timeout = Some(50 * time.millisecond)), apart = True)?
+    sys.stdout.print("{late.read_either(9, Some(time.minute)) is Err(why) and why.kind == io.TimedOut}")
+    Ok(())
+}
+on linux macos
+prints
+Silent
+go 200005 True 4
+5
+Stdout([97, 10]) Stdout([98, 10]) Over
+True
+
+=== the end of input at a terminal is typed, or an error where it cannot be
+use std.io
+use std.process
+use std.strings
+use std.time
+main := (sys: System) -> Result {
+    sh := sys.process.program("sh")?
+    // In the middle of a line, where one Ctrl-D alone ends nothing.
+    for typed in ["ab", "ab\n", ""] {
+        mut cat := sh.terminal(&["-c", "stty -echo; echo; cat; exit 3"])?
+        _ = cat.read(2)?
+        cat.write(&typed.bytes())?
+        cat.close_stdin!()?
+        sys.stdout.print("{io.read_str(&cat)?.bytes()} {cat.write(&[1]) is Err(why) and why.kind == io.Closed} {cat.status!()?}")
+    }
+    // Here byte 4 is one like any other.
+    mut bare := sh.terminal(&["-c", "echo; exec cat"], raw = True)?
+    _ = bare.read(1)?
+    if bare.close_stdin!() is Err(why) { sys.stdout.print("{why}") }
+    bare.write(&[7])?
+    sys.stdout.print("{bare.read(9)?} {bare.stop!(time.second)?}")
+    bare.close_stdin!()?
+    // It writes more than there is room for before it reads, and nobody reads.
+    mut full := sh.terminal(&["-c", "head -c 200000 /dev/zero; cat; exit 5"])?
+    sys.stdout.print("{full.status!()?}")
+    Ok(())
+}
+on linux macos
+prints
+[97, 98] True 3
+[97, 98, 13, 10] True 3
+[] True 3
+the end of input at a terminal where sh takes each key as it is: not supported by this system
+[7] 143
+5
+
+=== a code of 139 and signal 11 are two ways to end
+use std.process
+use std.strings
+main := (sys: System) -> Result {
+    sh := sys.process.program("sh")?
+    for how in ["exit 139", "kill -SEGV $$", "exit 0"] {
+        mut child := sh.start(&["-c", how])?
+        mut stream := sh.stream(&["-c", how])?
+        mut screen := sh.terminal(&["-c", how])?
+        sys.stdout.print("{child.ending!()?} {stream.ending!()?} {screen.ending!()?} {child.status!()?} {child.wait!()?.code} {child.ending!()?.code()}")
+    }
+    mut slow := sh.start(&["-c", "exec sleep 60"])?
+    slow.signal(process.Kill)?
+    sys.stdout.print("{slow.ending!()? is { process.Exited(code) => "code {code}", process.Killed(signal) => "signal {signal}" }}")
+    Ok(())
+}
+on linux macos
+prints
+Exited(139) Exited(139) Exited(139) 139 139 139
+Killed(11) Killed(11) Killed(11) 139 139 139
+Exited(0) Exited(0) Exited(0) 0 0 0
+signal 9

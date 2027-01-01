@@ -42,7 +42,7 @@ The first protocol of the server that the client also has is taken. If both name
 
 | On a `Stream` | Does |
 |---|---|
-| `read(most)`, `write(&bytes)` | like any stream, so [`std.io`](../system/io.md) works. One task can read while another writes |
+| `read(most)`, `write(&bytes)`, `ready(timeout)` | like those of a [`net.Stream`](net.md#streams), so [`std.io`](../system/io.md) works. `ready` is `False` while only a part of a record is there. One task can read while another writes |
 | `shutdown()` | says nothing more comes; you can still read. **Without it the other side has to treat the end as a cut** |
 | `set_timeout(read, write)`, `timeouts()` | of the stream below. A handshake leaves them as they were |
 | `protocol()` | the agreed protocol, `None` when one side named none |
@@ -130,7 +130,7 @@ ask := (sys: &System, port: int) -> Result(str) {
     stream.set_timeout(read = Some(5 * time.second))?
     stream.write(&"hello".bytes())?
     stream.shutdown()?
-    Ok("{io.read_str(&stream)?} by {stream.protocol()} from {stream.peer_certificates()[0].names()}")
+    Ok("{stream.ready(5 * time.second)?} {io.read_str(&stream)?} by {stream.protocol()} from {stream.peer_certificates()[0].names()}")
 }
 
 main := (sys: System) -> Result(()) {
@@ -147,7 +147,7 @@ main := (sys: System) -> Result(()) {
 }
 ```
 ```output
-hello by Some("echo") from ["example.org"]
+True hello by Some("echo") from ["example.org"]
 ```
 
 ```test

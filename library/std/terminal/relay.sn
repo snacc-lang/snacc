@@ -1,0 +1,148 @@
+pub(std)
+
+use std.io
+use std.lists
+use std.os
+use std.os.terminals
+use std.tasks
+use std.tasks.waits
+use std.terminal.taken
+use std.time
+
+// A terminal that is handed over to another program, here or behind a connection: what is typed
+// goes there as it is, and what comes from there is shown as it is.
+
+// What a user does: bytes as they were typed, or the size that the window has now.
+pub Input := Bytes(List(u8)) | Size(width: int, height: int)
+// The other side, as `process.Stream` and `net.Stream` are. An empty read is its end.
+pub Peer := interface {
+    read: (&self, most: int) -> Result(List(u8), io.Error)
+    write: (&self, bytes: &List(u8)) -> Result((), io.Error)
+}
+// How a relay ends: with the other side, or by the key for it. `rest` was typed right behind that
+// key, and `sent` is whether the other side took all that was typed before it.
+pub Relayed := Ended | Quit(rest: List(u8), sent: bool)
+
+// The terminal of this program, whose keys mean nothing here. Dropping it gives it back. `size` is
+// the one that was told last.
+pub Raw := priv (taken: taken.Taken, size: Option((int, int))) {
+    // What is typed next, or a new size of the window, of which several can come as one. None when
+    // there was neither within so many nanoseconds. `Closed` when nobody can type any more.
+    pub next! := (&mut self, timeout: Option(int) = None) -> Result(Option(Input), io.Error) {
+        next(&self.taken, &mut self.size, &timeout.map(waits.after))
+    }
+    // Sends what is typed to the other side and shows what comes from there, until that ends or
+    // somebody types `quit`. `resized` is called first with the size of the window, and again each
+    // time that it changes. An error of either side ends it too, such as `TimedOut` from a stream
+    // that has a timeout.
+    pub relay := (
+        &self
+        peer: &Peer
+        tasks: &tasks.Tasks
+        resized: ((width: int, height: int)) -> Result((), io.Error)
+        quit: Option(u8) = None
+    ) -> Result(Relayed, io.Error) {
+        size := self.taken.dimensions()
+        if size is Some((width, height)) { resized((width = width, height = height))? }
+        line := tasks.shared(Line([], Idle))
+        for done in tasks.together(&[Types, Sends, Shows], (side) {
+            side is {
+                Types => types(&self.taken, size.copy(), &line, resized, quit.copy())
+                Sends => sends(&line, peer)
+                Shows => shows(peer, self.taken.output())
+            }
+        })? { if done? is Some(end) { return Ok(end) } }
+        panic("the one that shows ends with an end")
+    }
+}
+// For a terminal that was just taken.
+pub begin := (taken: taken.Taken) -> Raw {
+    size := taken.dimensions()
+    Raw(taken, size)
+}
+next := (
+    from: &taken.Taken
+    size: &mut Option((int, int))
+    until: &Option(int)
+) -> Result(Option(Input), io.Error) {
+    failed := (kind: io.Kind) -> io.Error { io.Error("terminal", kind) }
+    while {
+        now := from.dimensions()
+        if now != size {
+            size = now
+            if now is Some((width, height)) { return Ok(Some(Size(width, height))) }
+        }
+        mut out: List(u8) = []
+        not terminals.read(&mut out, from.input(), from.sizes(), until).map_err(failed)? =>
+            return Ok(None)
+        if out.len() > 0 { return Ok(Some(Bytes(out))) }
+        from.heard().map_err(failed)?
+    }
+}
+
+// Three tasks: a side that takes nothing holds up neither what it says nor the key that ends this.
+Side := Types | Sends | Shows
+// What was typed and is on its way. `Gone`: the other side takes nothing more.
+Line := (typed: List(u8), sender: Sender)
+Sender := Idle | Sending | Gone
+// How long the other side has for what was typed in front of the key.
+patience := time.second
+
+types := (
+    from: &taken.Taken
+    first: Option((int, int))
+    line: &tasks.Shared(Line)
+    resized: ((width: int, height: int)) -> Result((), io.Error)
+    quit: Option(u8)
+) -> Result(Option(Relayed), io.Error) {
+    mut size := first
+    while {
+        Some(input) := next(from, &mut size, &None)? else => continue
+        input is {
+            Size(width, height) => resized((width = width, height = height))?
+            Bytes(all) => {
+                key := quit is { Some(key) => all.find((c) { c == key }), None => None }
+                end := key.or(all.len())
+                line.change((it) { it.typed.extend_slice!(&all, 0, end) })
+                if key is Some(at) {
+                    return Ok(Some(Quit(all.slice(at + 1, all.len()), last(line)?)))
+                }
+            }
+        }
+    }
+}
+// Whether all goes that was typed.
+last := (line: &tasks.Shared(Line)) -> Result(bool, io.Error) {
+    line.when(
+        (it) { it.sender is Gone or (it.sender is Idle and it.typed.len() == 0) }
+        (it) { it.typed.len() == 0 and it.sender is Idle }
+        timeout = Some(patience)
+    ) is {
+        Err(why) and why.kind == io.TimedOut => Ok(False)
+        other => other
+    }
+}
+sends := (line: &tasks.Shared(Line), to: &Peer) -> Result(Option(Relayed), io.Error) {
+    while {
+        piece := line.when((it) { it.typed.len() > 0 }, (it) {
+            it.sender = Sending
+            replace(&mut it.typed, [])
+        })?
+        to.write(&piece) is {
+            Ok(_) => line.change((it) { it.sender = Idle })
+            // It can have said something before it went, which is shown up to its end.
+            Err(why) and why.kind == io.Closed => {
+                line.change((it) { it.sender = Gone })
+                return Ok(None)
+            }
+            Err(why) => return Err(why)
+        }
+    }
+}
+shows := (from: &Peer, output: int) -> Result(Option(Relayed), io.Error) {
+    while {
+        piece := from.read(64 * 1024)?
+        piece.len() == 0 => return Ok(Some(Ended))
+        os.write_bytes(output, &piece).map_err((kind) { io.Error("stdout", kind) })?
+    }
+}

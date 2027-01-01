@@ -143,7 +143,7 @@ It can't find these:
 
 - **What C reads and writes itself**, except for the traces above, and memory that C allocated, stacks and constants. All of that is let through.
 - **An address that lands in another piece** that is in use.
-- **Reading what was never written**. New memory is filled with `0x5A` and freed memory with `0x5D`, so such a value stands out.
+- **Reading what was never written**. New memory is filled with `0x5A` and freed memory with `0x5D`, so such a value stands out. What a register has above a small value is filled too.
 - **Room of a list that holds no item yet.** It belongs to the piece. `c.Memory` has whole words, so up to 7 bytes after a smaller one are let through.
 - **What was freed long ago.** Freed memory waits before it is used again, up to 16 MB for each of 16 groups of threads.
 

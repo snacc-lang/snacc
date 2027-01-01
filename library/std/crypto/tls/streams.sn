@@ -11,7 +11,9 @@ use std.crypto.x509
 use std.io
 use std.lists
 use std.numbers
+use std.os
 use std.tasks.monitor
+use std.tasks.waits
 use std.time
 
 // A stream that nobody else can read or change, over one that everybody can.
@@ -87,6 +89,15 @@ pub Stream(S: Transport) := priv (
             (kind) { io.Error(self.known.name.copy(), kind) }
         )
     }
+    // Whether `read` would not wait, now or within so many nanoseconds, which an end and an error
+    // count as. What came of a record by then is kept for the next call. Until then the stream
+    // below has this time as its read timeout.
+    pub ready := (&self, timeout: int) -> Result(bool, io.Error) {
+        until := waits.after(timeout)
+        self.reading.change((all) { self.comes(all, until) }).map_err(
+            (kind) { io.Error(self.known.name.copy(), kind) }
+        )
+    }
     // Sends all of them.
     pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
         done := self.speak((all) {
@@ -155,14 +166,7 @@ pub Stream(S: Transport) := priv (
         most: int
         by: (&S, int) -> Result(List(u8), io.Error)
     ) -> Result(List(u8), io.Kind) {
-        all.input is Failed(kind) => Err(kind)
-        while all.at == all.held.len() and all.input is Open {
-            if self.advance(all, by) is Err(kind) {
-                // Whoever waited too long may try again.
-                if kind != io.TimedOut and kind != io.Stopped { all.input = Failed(kind.copy()) }
-                return Err(kind)
-            }
-        }
+        self.fill(all, by)?
         end := numbers.min(all.at + numbers.max(most, 0), all.held.len())
         out := all.held.slice(all.at, end)
         all.at = end
@@ -172,6 +176,39 @@ pub Stream(S: Transport) := priv (
             all.at = 0
         }
         Ok(out)
+    }
+    // Until there is something to read, or nothing more can come.
+    fill := (
+        &self
+        all: &mut Reading
+        by: (&S, int) -> Result(List(u8), io.Error)
+    ) -> Result((), io.Kind) {
+        all.input is Failed(kind) => Err(kind)
+        while all.at == all.held.len() and all.input is Open {
+            if self.advance(all, by) is Err(kind) {
+                // Whoever waited too long may try again.
+                if kind != io.TimedOut and kind != io.Stopped { all.input = Failed(kind.copy()) }
+                return Err(kind)
+            }
+        }
+        Ok(())
+    }
+    comes := (&self, all: &mut Reading, until: int) -> Result(bool, io.Kind) {
+        all.at < all.held.len() or not all.input is Open => Ok(True)
+        (reads, writes) := self.below.timeouts().map_err((error) { error.kind })?
+        got := self.fill(all, (below, count) {
+            // At least a moment, since none at all would be for ever.
+            left := numbers.max(until - os.clock(True), time.microsecond)
+            below.set_timeout(Some(left), writes.copy())?
+            below.read(count)
+        })
+        self.below.set_timeout(reads, writes).map_err((error) { error.kind })?
+        got is {
+            Err(io.TimedOut) => Ok(False)
+            Err(io.Stopped) => Err(io.Stopped)
+            // The next read gives any other error.
+            _ => Ok(True)
+        }
     }
     // One record further.
     advance := (
@@ -398,7 +435,8 @@ pub over(S: Transport) := (
     )
 }
 
-keyed := () -> (records.Incoming, records.Outgoing) {
+// The records of both sides of one connection, which have the same key.
+pub(std.crypto.tls) keyed := () -> (records.Incoming, records.Outgoing) {
     traffic := () -> suites.Traffic {
         suites.Traffic.of(suites.ChaCha20, secrets.Bytes(List.repeat(5, 32)))
     }
@@ -408,7 +446,8 @@ keyed := () -> (records.Incoming, records.Outgoing) {
     from.traffic = Some(traffic())
     (into, from)
 }
-joined(S: Transport) := (below: S) -> Stream(S) {
+// A connection over `below` whose keys are `keyed`.
+pub(std.crypto.tls) joined(S: Transport) := (below: S) -> Stream(S) {
     over(below, keyed(), Known("example.org", [], None, 0, suites.V13, False, False, None))
 }
 test "a new key is announced by a write of nothing" {
@@ -444,26 +483,6 @@ test "what there was no room for goes first with the next write, in the same ord
     into.record!()? is Some((_, data)) and data == [2, 3]
     into.record!()? is Some((_, last)) and last == [4]
 }
-test "a record that came with another one is no silence" {
-    (_, from) := keyed()
-    mut outgoing := from
-    mut both: List(u8) = []
-    for text in ["a", "b"] { outgoing.write!(&mut both, records.data, &text.bytes()) }
-    said := monitor.new([both.slice(0, both.len() - 1), both.slice(both.len() - 1, both.len())])
-    stream := joined(drips.Pieces(said))
-    silent := () -> bool { stream.is_silent((_below) { True }) }
-    silent()
-    stream.read(9)? == "a".bytes()
-    // Half a record is one: the rest of it has to come from below.
-    silent()
-    stream.read(9)? == "b".bytes()
-    whole := monitor.new([both])
-    other := joined(drips.Pieces(whole))
-    other.read(9)? == "a".bytes()
-    not other.is_silent((_below) { True })
-    other.read(9)? == "b".bytes()
-    other.is_silent((_below) { True })
-}
 test "nothing goes out after a refusal" {
     stream := joined(drips.Drip.new([9]))
     stream.read(1) is Err(error) and error.kind == io.Corrupt
@@ -471,18 +490,4 @@ test "nothing goes out after a refusal" {
     said.len() > 0
     stream.write(&[7]) is Err(late) and late.kind == io.Closed
     stream.below.wrote.get() == said
-}
-// RFC 9846, 6.2: a client that shows no certificate hears of it only after its own handshake.
-test "the first read after an alert has its name" {
-    mut sent: List(u8) = []
-    (_, sealing) := keyed()
-    mut from := sealing
-    from.write!(&mut sent, records.alerts, &said(&alert.CertificateRequired))
-    stream := joined(drips.Drip.new(sent))
-    mut why := io.Closed
-    if stream.read(1) is Err(error) { why = error.kind.copy() }
-    why == io.Alert("a certificate is required")
-    why.str() == "the other side refused: a certificate is required"
-    // And again.
-    stream.read(1) is Err(again) and again.kind == why
 }

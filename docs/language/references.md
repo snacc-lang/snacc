@@ -83,7 +83,7 @@ That has a cost for a record with a function in it, such as a queue of jobs. The
 
 A `&str` is a piece or a whole string. Keeping one as a `str`, as `name = word.copy()` with `word: &str` does, and taking what `get` or `last` gives out of a list of strings, copies the bytes.
 
-**A `T` holds no references.** When a generic function is used with a `T` that does, it is checked again, and a refusal names both the use and the line in the function that doesn't fit. A record with a `&` or a function in it isn't assigned through a `&mut T`: `replace` and `swap!` refuse it too. A list, or a view, can be.
+**A `T` holds no references.** When a generic function is used with a `T` that does, it is checked again, and a refusal names both the use and the line in the function that doesn't fit. So is what nobody calls by name: a `str`, a `<` or a method that `T is Doer` can find. A record with a `&` or a function in it isn't assigned through a `&mut T`: `replace` and `swap!` refuse it too. A list, or a view, can be.
 
 **A value can borrow from itself**, as `r.first = Some(&r.all)` does, and then it stays where it is: it can't be moved, and with a `drop!` that could look at the borrow it can't be made at all. A new value can't point into the one that it replaces.
 

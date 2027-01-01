@@ -1,0 +1,197 @@
+pub(std)
+
+use std.encoding.binary
+use std.lists
+
+// What goes to a DNS server and what comes back, RFC 1035. A name here is as it stands in a
+// message: each label behind its length, without the 0 at the end.
+
+// Kinds of records that the reader itself knows.
+pub a := 1
+pub aaaa := 28
+pub alias := 5
+// The most that fits into the 255 bytes of a name, without the dot of the root.
+pub longest := 253
+// The longest that a record can hold, in seconds.
+pub forever := 0x7FFF_FFFF
+// How many aliases may lead from the name that was asked for to its records. BIND stops there too.
+pub furthest := 16
+// What EDNS says to have room for, which gets through nearly every network in one piece.
+room: u16 = 1232
+
+// A message, and where the question in it ends.
+pub Question := (bytes: List(u8), end: int)
+// `number` are two bytes that nobody can guess. With `extended` it is one of EDNS, RFC 6891, and
+// with `curious` it asks to hear whether the server checked the signatures, RFC 6840.
+pub question := (
+    name: &List(u8)
+    kind: int
+    number: &List(u8)
+    extended: bool
+    curious: bool = False
+) -> Question {
+    mut out := number.copy()
+    out.extend!(&[1, { curious => 0x20, 0 }, 0, 1, 0, 0, 0, 0, 0, { extended => 1, 0 }])
+    out.extend!(name)
+    out.push!(0)
+    binary.push(&mut out, u16.truncate(kind), binary.Big)
+    out.extend!(&[0, 1])
+    end := out.len()
+    if extended {
+        // A record of the kind 41 for the root.
+        out.extend!(&[0, 0, 41])
+        binary.push(&mut out, room, binary.Big)
+        out.extend!(&[0, 0, 0, 0, 0, 0])
+    }
+    Question(out, end)
+}
+// Whether it has the number and the question of ours, and is an answer.
+pub is_answer := (answer: &List(u8), question: &Question) -> bool {
+    asked := &question.bytes
+    answer.len() < question.end
+        or answer[0] != asked[0]
+        or answer[1] != asked[1]
+        or answer[2] < 0x80
+        or binary.get(answer, 4, binary.Big) != Some(u16(1)) => False
+    for i in 12..question.end { if lower(answer[i]) != lower(asked[i]) { return False } }
+    True
+}
+// Whether the rest did not fit.
+pub is_cut := (answer: &List(u8)) -> bool { bits.and(answer[2], 2) != 0 }
+// Whether the server says that the signatures are right.
+pub is_checked := (answer: &List(u8)) -> bool { bits.and(answer[3], 0x20) != 0 }
+// Whether the server neither holds the name nor looks it up for others.
+pub is_referral := (answer: &List(u8)) -> bool { answer[2] % 8 < 4 and answer[3] < 0x80 }
+// The low four bits of its error, 0 for none.
+pub code := (answer: &List(u8)) -> int { int(bits.and(answer[3], 15)) }
+
+// A record of an answer: whose it is, and where its data stands.
+pub Record := (owner: List(u8), kind: int, ttl: int, at: int, size: int) {
+    // Where the data ends.
+    pub end := (&self) -> int { self.at + self.size }
+}
+// The name that was asked for and the records of the answer, or `None` where one is not all there.
+pub listed := (answer: &List(u8)) -> Option((List(u8), List(Record))) {
+    count: u16 = binary.get(answer, 6, binary.Big)?
+    (asked, after) := name_at(answer, 12)?
+    mut records: List(Record) = []
+    mut at := after + 4
+    at > answer.len() => None
+    for _ in 0..int(count) {
+        (owner, fixed) := name_at(answer, at)?
+        kind: u16 = binary.get(answer, fixed, binary.Big)?
+        class: u16 = binary.get(answer, fixed + 2, binary.Big)?
+        ttl: u32 = binary.get(answer, fixed + 4, binary.Big)?
+        size: u16 = binary.get(answer, fixed + 8, binary.Big)?
+        at = fixed + 10 + int(size)
+        if at > answer.len() { return None }
+        // Another class is another world, and none was asked for.
+        if class == 1 {
+            // With the highest bit it is 0, RFC 2181.
+            seconds := { ttl < 0x8000_0000 => int(ttl), 0 }
+            records.push!(Record(owner, int(kind), seconds, fixed + 10, int(size)))
+        }
+    }
+    Some((asked, records))
+}
+// Where aliases lead from this name, and how long that holds at most, in seconds. None when it goes
+// on for too long, as in a circle.
+pub followed := (
+    answer: &List(u8)
+    records: &List(Record)
+    asked: List(u8)
+) -> Option((List(u8), int)) {
+    mut name := asked
+    mut ttl := forever
+    // Each step looks at all records, so a long chain costs much.
+    for step in 0..furthest + 1 {
+        Some(at) := records.find((one) { one.kind == alias and is_same(&one.owner, &name) }) else =>
+            return Some((name, ttl))
+        if step == furthest { return None }
+        one := &records[at]
+        name = name_in(answer, one, 0)?
+        if one.ttl < ttl { ttl = one.ttl }
+    }
+    None
+}
+// The name that the data of a record ends with, from its byte `skip` on.
+pub name_in := (answer: &List(u8), record: &Record, skip: int) -> Option(List(u8)) {
+    record.size <= skip => None
+    (name, end) := name_at(answer, record.at + skip)?
+    end == record.end() => Some(name)
+    None
+}
+// The name that begins here, and where what follows it begins. A pointer only leads back, so this
+// ends. More of them than a name has labels are there to cost time.
+pub name_at := (answer: &List(u8), from: int) -> Option((List(u8), int)) {
+    mut out: List(u8) = []
+    mut at := from
+    mut floor := from
+    mut after := 0
+    mut jumps := 0
+    while at < answer.len() {
+        size := int(answer[at])
+        if size == 0 { return Some((out, { after == 0 => at + 1, after })) }
+        if size >= 192 {
+            pointer: u16 = binary.get(answer, at, binary.Big)?
+            to := int(pointer) - 0xC000
+            jumps += 1
+            if to >= floor or jumps > longest / 2 { return None }
+            if after == 0 { after = at + 2 }
+            floor = to
+            at = to
+        } else {
+            next := at + size + 1
+            if size > 63 or next > answer.len() or out.len() + size > longest { return None }
+            out.extend_slice!(answer, at, next)
+            at = next
+        }
+    }
+    None
+}
+
+// Whether two names are one. ASCII letters count the same in either case, and no length of a label
+// is one.
+pub is_same := (a: &List(u8), b: &List(u8)) -> bool {
+    a.len() != b.len() => False
+    for i in 0..a.len() { if lower(a[i]) != lower(b[i]) { return False } }
+    True
+}
+lower := (c: u8) -> u8 { c >= 'A' and c <= 'Z' => c + 32, c }
+
+test "an answer belongs to its question" {
+    own := question(&[1, 'a', 1, 'b'], a, &[7, 7], False)
+    mut answer := own.bytes.copy()
+    answer[2] = 0x81
+    answer[13] = 'A'
+    is_answer(&answer, &own) and not is_answer(&own.bytes, &own)
+    // What EDNS adds is no part of the question.
+    is_answer(&answer, &question(&[1, 'a', 1, 'b'], a, &[7, 7], True))
+    not is_answer(&answer, &question(&[1, 'a', 1, 'b'], a, &[7, 8], False))
+    not is_answer(&answer, &question(&[1, 'a', 1, 'c'], a, &[7, 7], False))
+    not is_answer(&answer, &question(&[1, 'a', 1, 'b'], aaaa, &[7, 7], False))
+    not is_answer(&[7, 7, 0x81], &own)
+}
+test "a name that points at itself, ahead or too often ends" {
+    name_at(&[192, 0], 0) == None
+    name_at(&[1, 'a', 192, 0], 0) == None
+    name_at(&[192, 2, 0], 0) == None
+    name_at(&[0, 1, 'B', 192, 0], 1) == Some(([1, 'B'], 5))
+    // Each points at the one in front of it.
+    led := (count: int) -> List(u8) {
+        mut out: List(u8) = [1, 'a', 0]
+        for i in 0..count { out.extend!(&[192, { i == 0 => 0, u8(1 + 2 * i) }]) }
+        out
+    }
+    name_at(&led(126), 3 + 2 * 125) is Some(_) and name_at(&led(127), 3 + 2 * 126) == None
+}
+test "a name has at most 255 bytes" {
+    label := List.repeat(u8(63), 1).concat(&List.repeat('a', 63))
+    mut name := label.concat(&label).concat(&label)
+    whole := name.concat(&[61]).concat(&List.repeat('a', 61)).concat(&[0])
+    whole.len() == 255 and name_at(&whole, 0) is Some(_)
+    name.extend!(&[62])
+    name.extend!(&List.repeat('a', 62))
+    name.push!(0)
+    name_at(&name, 0) == None
+}

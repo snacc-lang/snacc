@@ -9,6 +9,7 @@ use std.os.files
 use std.os.separators
 use std.os.wide
 use std.pointers
+use std.process.codes
 use std.process.environment
 use std.strings
 
@@ -89,7 +90,7 @@ job_object := (with: &environment.Spawn) -> Result(os.Handle, io.Kind) {
         job
         0x2000 + {
             with.confined => 8
-            with.grouped => 0
+            with.grouped or with.terminal => 0
             0x1000
         } + {
             with.memory is Some(_) => 0x100
@@ -128,10 +129,13 @@ pub spawn := (path: &str, with: &environment.Spawn) -> Result(int, io.Kind) {
     line := wide.print(quoted(&with.args)?)?
     variables := block(with)?
     dir := { place == "" => [], wide.print(place)? }
+    // One that may open nothing cannot open a console.
+    with.confined and with.terminal => Err(io.Unsupported)
     // Only these go to the child, so that no other thread passes one on by accident.
     mut held: List(os.Handle) = []
     mut streams: List(int) = []
-    for i in 0..3 {
+    // The console gives the streams, where this does not say any.
+    for i in 0..({ with.terminal => 0, 3 }) {
         handle := os.real({ i < with.streams.len() => with.streams[i], i })
         if os.is_missing(handle) { streams.push!(0), continue }
         one := copied(handle, True)?
@@ -155,15 +159,20 @@ pub spawn := (path: &str, with: &environment.Spawn) -> Result(int, io.Kind) {
         0
         raw.address(&size)
     ))?
-    // PROC_THREAD_ATTRIBUTE_HANDLE_LIST.
-    if passed.len() > 0 {
+    // PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, which is the value itself, or
+    // PROC_THREAD_ATTRIBUTE_HANDLE_LIST, which is where they are.
+    (attribute, at, size_of) := {
+        with.terminal => (0x20016, with.streams[0], 8)
+        (0x20002, pointers.address(&passed), passed.len() * 8)
+    }
+    if size_of > 0 {
         calls.check(calls.ask(
             raw.imported("kernel32.dll", "UpdateProcThreadAttribute")
             pointers.address(&attributes)
             0
-            0x20002
-            pointers.address(&passed)
-            passed.len() * 8
+            attribute
+            at
+            size_of
             0
             0
         ))?
@@ -172,7 +181,7 @@ pub spawn := (path: &str, with: &environment.Spawn) -> Result(int, io.Kind) {
     mut start: Array(int, 14) = Array.repeat(0)
     start[0] = 112
     start[7] = bits.shl(0x100, 32)
-    for i in 0..3 { start[10 + i] = streams[i] }
+    for (i, one) in streams.enumerate() { start[10 + i] = one }
     start[13] = pointers.address(&attributes)
     made: Array(int, 3) = [0, 0, 0]
     job := job_object(with)?
@@ -253,7 +262,14 @@ ended := (child: int, code: int) {
     _ = calls.ask(raw.imported("kernel32.dll", "TerminateJobObject"), bits.shr(child, 32), code)
 }
 // Kill and reap. The code is that of a program that SIGKILL ended.
-pub kill := (child: int) -> Result(int, io.Kind) { ended(child, 137), os.wait(child) }
+pub kill := (child: int) -> Result(codes.Ending, io.Kind) {
+    ended(child, 137)
+    os.wait(child)
+}
+// The number of a child for people and other programs, from what `spawn` gave.
+pub number := (child: int) -> int {
+    calls.half(calls.ask(raw.imported("kernel32.dll", "GetProcessId"), calls.half(child)))
+}
 // Windows can only end a program.
 pub signal := (child: int, number: int) -> Result((), io.Kind) {
     number != 9 and number != 15 => Err(io.Unsupported)
