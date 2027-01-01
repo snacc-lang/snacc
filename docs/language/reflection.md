@@ -33,6 +33,7 @@ size(T) := (value: &T) -> int {
 - An interface holds for every type that fits it. A method counts only where the file that asks, or the one of the interface, may call it.
 - An interface can have names too: where `T is Listed(I)` holds, `I` is what the functions of `T` say. One that would be a borrow, like the `&int` of `Option(&int)`, doesn't hold.
 - `_` leaves a part open: `T is List(_)`. It only works in such a test.
+- `T is (A, B)` is for a tuple without names. One with names is another type: `T is (x: A, y: B)`.
 - A number in a type is found too: in the arm of `Array(I, n)`, `n` is the length.
 - `T is int` is a `bool`, so you can use it with `if`, `and`, `or`, `not` and in the arms of a block.
 - The first arm that holds is taken, and the last one has to be `_`. An arm that can never be taken, since one above holds for all of its types, is refused.

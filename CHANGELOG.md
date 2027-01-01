@@ -70,6 +70,7 @@
 - Faster: `List.search` takes 20 to 40 % of the time in lists of up to 10 000 items, and a `TreeMap` of 1000 keys finds one in half the time on ARM and Intel. A list of 160 MB is searched a quarter slower.
 - A variant is as visible as its type. One of a type without `pub` could be made and matched in other files, by its name alone or behind the type, and is refused now. Give the type a `pub`, or a second name that has one.
 - The condition of an arm is asked for each way of a `|` that fits, as in Rust: `(1, 9)` fits `(n, _) | (_, n) and n > 5`. It was asked for the first way only.
+- `T is (A, B)` no longer holds for a tuple with names, which is another type. Write `T is (x: A, y: B)` for that.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
