@@ -21,6 +21,7 @@
 - `c.errno()` and `c.set_errno()` are only for files that may use `raw`.
 - `tasks.Semaphore.new(n)` is `sys.tasks.semaphore(n)`, since waiting for one needs the right to.
 - `big.Int.parse` and `big.Decimal.parse` take no `_` between digits and no `+` in front, as `int.parse` and `f64.parse` always did.
+- `std.http`: a server answers 421 to a whole URL with `https` over a connection without TLS. `request.url.scheme()` was `https` then.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
@@ -47,6 +48,9 @@
 - Dividing a large `big.Int` that comes out even no longer panics, as in printing a power of ten with thousands of digits.
 - `snacc lsp` keeps what it knows when you open or close a file of the program, and while you type it finishes the check that runs instead of starting over with each key.
 - Two ways to read freed memory that the checker let pass: a name that had moved counted as given a new value when only the test of a match arm did that, in `Some(x) and { xs = [x], x > 1 }`, or only a `for` over the fields of a variant that has none.
+- `std.http`: a client that says over HTTP/2 that it begins nothing more still gets its answers, such as Node with `close()`.
+- `std.http`: a client waits over HTTP/2 as long as its `Timeouts` say for a server that reads nothing, and not for 30 s or 60 s.
+- `std.http`: a cookie with a date that does not exist, like 31 February, stays until the client ends, as in browsers.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
