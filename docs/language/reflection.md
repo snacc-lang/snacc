@@ -36,7 +36,7 @@ size(T) := (value: &T) -> int {
 - `T is int` is a `bool`, so you can use it with `if`, `and`, `or`, `not` and in the arms of a block.
 - The first arm that holds is taken, and the last one has to be `_`. An arm that can never be taken, since one above holds for all of its types, is refused.
 - What only an arm knows stays in it: a list outside it can't take items of type `I`.
-- A type with `drop` is never recognized. So a function can't get more out of a file or a directory than its parameters say: `T is fs.Dir` is refused, and `T is fs.Writer` doesn't hold for one.
+- **A right is never recognized**, and neither is what may lead to one. That is a type with `drop`, a function, an `any`, and every type that reaches one of these through a field, a `&`, a list or an `Rc`. `T is fs.Dir` and `T is &fs.Dir` are refused, and `T is fs.Writer` doesn't hold for a directory or for your own type around one. An interface that asks for nothing but `str`, `<`, `==` or `hash` still does. So a function can't get more out of a `&fs.Reader` than reading, whatever its caller put behind it.
 
 A function is checked once, for any `T`, with every arm. So a mistake in an arm is found even if nothing uses it.
 
@@ -120,7 +120,7 @@ listed := () -> List(str) {
 | `f.value()` | the function, when it is of the type that is expected |
 | `m.functions.len()` | how many there are |
 
-`f.value()` is `None` for a function of another type, and for one with type parameters. Functions without `pub` are not listed, and neither are second names for a function from elsewhere.
+`f.value()` is `None` for a function of another type, and for one with type parameters. So it is when you ask for a function that takes a `T`, and `T` stands for [a right](#testing-which-type-it-is). `attr()` does the same. Functions without `pub` are not listed, and neither are second names for a function from elsewhere.
 
 ## What stays closed
 A field with `priv` is not in `v.fields` outside its file. `v.sealed` says that there is one, and `v.new` is refused for a type that has one. So nobody can make a capability this way.

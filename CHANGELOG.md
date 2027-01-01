@@ -15,6 +15,7 @@
 - `check` also finds `sorted`, `sorted_by` and `sorted_on` of a list that nobody uses afterwards, and `--fix` sorts it in place.
 - A program can no longer give a type of the library a `str` of its own: strings passed it by without a word.
 - A condition behind a pattern has the rule of every other: `Some(n) and (n < 0 or n > 9)` needs its parentheses.
+- `T is Type`, `T is Interface` and `f.value()` say no, and give nothing, for a type that holds a right, a function or an `any`. Nobody learns behind a `&fs.Reader` that it can write as well. Take what you need as a parameter with its own type instead.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
@@ -26,6 +27,7 @@
 - A client over HTTP/3 leaves each address of a host a share of the time to connect.
 - A timeout of `int.max()` no longer panics with an integer overflow over HTTP/3, through a proxy, at a server, in a topic, at a closing WebSocket or in a DNS lookup.
 - A program at a terminal of its own (`Program.terminal`) starts with no signal ignored or held back, so Ctrl-C reaches it even when the program that starts it ignores signals, on Linux and macOS.
+- A function with a `&fs.Reader` could write, when the directory stood in another type, a list, a function or an `any`.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

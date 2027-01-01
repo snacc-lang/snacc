@@ -50,7 +50,7 @@ What comes with a right:
 - **A host is a name**, looked up at each connection. Whoever answers for the name decides which machine that is.
 - **Streams reach the terminal** as bytes, so they can send it any command it takes.
 - `sys.env` is all variables, secrets among them. Hand over a value instead, or an `Env` of your own.
-- A type that wraps a right to narrow it keeps it `priv`, or generic code finds the field.
+- A type that wraps a right to narrow it keeps it `priv`, or whoever gets a value of that type uses the field.
 
 ## Threads
 The same idea splits threads in two.

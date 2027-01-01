@@ -66,7 +66,7 @@ main := () { _ = f([1]) }
 ```
 
 ## `type.assert.unique`
-A test asks for a type that has `drop`.
+A test asks for a type that has `drop`, or that leads to one: through a field, a `&`, a function or an `any`.
 
 ```
 use std.fs
