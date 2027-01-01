@@ -100,7 +100,7 @@ use std.time
 
 main := (sys: System) -> Result((), io.Error) {
     dir := sys.fs.temp_dir(".")?
-    unix := sys.net.unix("{dir.path()}/talk")
+    unix := dir.dir().socket("talk")?
     listener := unix.listen()?
     client := unix.connect(timeout = 5 * time.second)?
     server := listener.accept()?
@@ -108,7 +108,7 @@ main := (sys: System) -> Result((), io.Error) {
     client.shutdown()?
     sys.stdout.print("{io.read_str(&server)?}")
 
-    notes := sys.net.unix("{dir.path()}/notes")
+    notes := dir.dir().socket("notes")?
     notes.bind() is {
         Err(why) => sys.stdout.print("{why.kind == io.Unsupported}")
         Ok(inbox) => {

@@ -2,13 +2,17 @@ pub(std)
 
 use std.encoding.binary
 use std.io
+use std.lists
 use std.net.blocking
 use std.net.dns.messages
 use std.net.ip
 use std.numbers
+use std.numbers.integers
 use std.os
 use std.os.sockets
 use std.strings
+use std.tasks.running
+use std.tasks.waits
 use std.time
 
 // Asking one server of DNS: a datagram first, and a stream when the answer does not fit into one.
@@ -41,8 +45,98 @@ whole := (by: (bool) -> Result(List(u8), io.Kind)) -> Result(List(u8), io.Kind) 
     messages.is_cut(&first) => by(True)
     Ok(first)
 }
-// Sends the question, and waits for what answers it. In a stream each message has its length in
-// front.
+// How long the second of two answers may take once the first is good enough, RFC 8305, 3.
+pub delay := 50 * time.millisecond
+// What one server answers to two questions that are asked at once. One that gets no answer takes no
+// time from the other, and once the first answer is `enough`, the second has its `delay` left.
+pub both := (
+    questions: &(messages.Question, messages.Question)
+    server: &Server
+    until: int
+    wait: int
+    enough: (&List(u8)) -> bool
+    open: (bool) -> Result(os.Handle, io.Kind)
+) -> (Result(List(u8), io.Kind), Result(List(u8), io.Kind)) {
+    mut ends := numbers.min(integers.saturating_add(os.clock(True), wait), until)
+    (first, second) := questions
+    asked := [begun(first, server, False, ends, open), begun(second, server, False, ends, open)]
+    mut found: List(Option(Result(List(u8), io.Kind))) = asked.map((one) {
+        one is { Ok(_) => None, Err(why) => Some(Err(why)) }
+    })
+    while {
+        mut files: List(int) = []
+        for i in 0..2 {
+            if found[i] is None and &asked[i] is Ok(one) { files.push(one.number) }
+        }
+        if files.len() == 0 { break }
+        failed := waits.any_ready(&files, os.to_read, &Some(ends)) is {
+            Ok(True) => None
+            Ok(False) => Some(io.TimedOut)
+            Err(why) => Some(why)
+        }
+        for i in 0..2 {
+            Ok(socket) := &asked[i] else => continue
+            if found[i] is Some(_) { continue }
+            if &failed is Some(why) { found[i] = Some(Err(why)), continue }
+            blocking.receive_within(socket, 64 * 1024, 0) is {
+                // Another one can be forged, and the right one still come.
+                Ok(Some(answer)) => {
+                    wanted := { i == 0 => first, second }
+                    if not messages.is_answer(&answer, wanted) { continue }
+                    if i == 0 and enough(&answer) {
+                        ends = numbers.min(ends, os.clock(True) + delay)
+                    }
+                    found[i] = Some(Ok(answer))
+                }
+                Ok(None) => ()
+                Err(why) => found[i] = Some(Err(why))
+            }
+        }
+    }
+    last := found.pop().or(None).expect("an answer or an error")
+    (
+        entire(
+            found.pop().or(None).expect("an answer or an error")
+            first
+            server
+            until
+            wait
+            open
+        )
+        entire(last, second, server, until, wait, open)
+    )
+}
+// An answer that was cut, asked for again.
+entire := (
+    got: Result(List(u8), io.Kind)
+    question: &messages.Question
+    server: &Server
+    until: int
+    wait: int
+    open: (bool) -> Result(os.Handle, io.Kind)
+) -> Result(List(u8), io.Kind) {
+    got is Ok(answer) and messages.is_cut(&answer) =>
+        held(question, server, True, numbers.min(os.clock(True) + wait, until), open)
+    got
+}
+// Sends the question. In a stream each message has its length in front.
+begun := (
+    question: &messages.Question
+    server: &Server
+    streams: bool
+    ends: int
+    open: (bool) -> Result(os.Handle, io.Kind)
+) -> Result(os.Handle, io.Kind) {
+    socket := open(streams)?
+    blocking.connect(&socket, &server.name(), ends)?
+    limit(&socket, ends)?
+    mut sent: List(u8) = []
+    if streams { binary.push(&mut sent, u16.truncate(question.bytes.len()), binary.Big) }
+    sent.extend(&question.bytes)
+    blocking.send(&socket, &sent)?
+    Ok(socket)
+}
+// Sends the question, and waits for what answers it.
 held := (
     question: &messages.Question
     server: &Server
@@ -50,14 +144,7 @@ held := (
     ends: int
     open: (bool) -> Result(os.Handle, io.Kind)
 ) -> Result(List(u8), io.Kind) {
-    to := server.name()
-    socket := open(streams)?
-    blocking.connect(&socket, &to, ends)?
-    limit(&socket, ends)?
-    mut sent: List(u8) = []
-    if streams { binary.push(&mut sent, u16.truncate(question.bytes.len()), binary.Big) }
-    sent.extend(&question.bytes)
-    blocking.send(&socket, &sent)?
+    socket := begun(question, server, streams, ends, open)?
     while {
         mut answer: List(u8) = []
         if streams {
@@ -124,4 +211,41 @@ test "the servers of a file" {
         "; old\n# nameserver 1.1.1.1\nsearch a b\nnameserver\t192.0.2.1 # here\nnameserver ::1\nnameserver fe80::1%eth0\n"
     listed(text) == [[192, 0, 2, 1], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]]
     listed("") == [[127, 0, 0, 1]]
+}
+test "a question without an answer holds up the other one only as long as it must" {
+    here := Server([127, 0, 0, 1], 0)
+    server := sockets.open_socket(&here.name(), False)?
+    blocking.take(&server, &here.name())?
+    place := Server([127, 0, 0, 1], sockets.port_of(&server)?)
+    ask := (kind: int) -> messages.Question {
+        messages.question(&[1, 'a', 0], kind, &[7, u8.truncate(kind)], False)
+    }
+    for has_enough in [True, False] {
+        began := os.clock(True)
+        // Without enough all of this passes.
+        wait := { has_enough => time.minute, 4 * delay }
+        for side in running.plain().over(&[0, 1], 2, (side) -> Result(bool, io.Kind) {
+            if side == 0 {
+                // Both come, and only the first kind is answered.
+                for _ in 0..2 {
+                    (asked, from) := blocking.datagram(&server, 512)?
+                    if asked[1] != messages.a { continue }
+                    mut answer := asked.copy()
+                    answer[2] = 0x81
+                    blocking.post(&server, &answer, &from)?
+                }
+                return Ok(True)
+            }
+            (a, aaaa) := both(
+                &(ask(messages.a), ask(messages.aaaa))
+                &place
+                waits.after(time.minute)
+                wait
+                (_) { has_enough }
+                (streams) { sockets.open_socket(&place.name(), streams) }
+            )
+            Ok(a is Ok(_) and aaaa == Err(io.TimedOut))
+        }) { side == Ok(True) }
+        (os.clock(True) - began >= wait) != has_enough
+    }
 }

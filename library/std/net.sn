@@ -8,6 +8,7 @@ use std.net.racing
 use std.os
 use std.os.datagrams
 use std.os.files
+use std.os.local
 use std.os.sockets
 use std.pointers
 use std.strings
@@ -31,8 +32,6 @@ pub Net := priv (all: ()) {
         all := io.about(&name, hosts.resolve(name, waits.after(timeout)))?
         Ok(all.map(ip.print))
     }
-    // The right to one Unix socket, which is a file at `path`.
-    pub unix := (&self, path: str) -> Unix { Unix(path) }
     // Port 0: any; default is loopback only.
     pub listen := (&self, port: int, address: str = "127.0.0.1") -> Result(Listener, io.Error) {
         name := "{address}:{port}"
@@ -68,7 +67,7 @@ pub Host := priv (name: str, port: int) {
     reach := (&self, timeout: int, streams: bool) -> Result((os.Handle, str), io.Error) {
         name := "{self.name}:{self.port}"
         until := waits.after(timeout)
-        found := io.about(&name, hosts.resolve(self.name, until))?
+        found := io.about(&name, hosts.resolve(self.name, until, hurries = True))?
         mut all: List(List(u8)) = []
         for bytes in racing.ordered(found) {
             all.push(io.about(&name, numbered(&bytes, self.port))?)
@@ -353,8 +352,12 @@ pub Datagrams := priv (socket: os.Handle, name: str) {
     }
 }
 // A Unix socket: a file through which the programs of one machine talk. Whoever may write to the
-// file may connect.
-pub Unix := priv (path: str) {
+// file may connect. `Dir.socket` of `std.fs` gives one.
+pub Unix := priv (dir: Option(os.Handle), name: str, path: str) {
+    // That of this name in an open directory, or at any path without one.
+    pub(std.fs) at := (dir: Option(os.Handle), name: str, path: str) -> Unix {
+        Unix(dir, name, path)
+    }
     pub drop := (&mut self) { }
     // `timeout` bounds connect and each later wait.
     pub connect := (&self, timeout: int = 30 * time.second) -> Result(Stream, io.Error) {
@@ -363,11 +366,10 @@ pub Unix := priv (path: str) {
     // Makes the file, which goes away with the listener. `Busy` when there is one already, also
     // when nobody listens there any more.
     pub listen := (&self) -> Result(Listener, io.Error) {
-        to := io.about(&self.path, sockets.path_name(&self.path))?
-        socket := io.about(&self.path, sockets.open_socket(&to, True))?
-        io.about(&self.path, blocking.bind(&socket, &to))?
+        socket := self.made(True, (socket, to) { blocking.bind(socket, to) })?
+        file := self.file()?
         bell := io.about(&self.path, os.bell(False))?
-        Ok(Listener(Some(Place.of(self.path)), socket, self.path, Bell(bell)))
+        Ok(Listener(Some(file), socket, self.path, Bell(bell)))
     }
     // Sends datagrams to whoever takes them here. `Unsupported` on Windows.
     pub datagrams := (&self, timeout: int = 30 * time.second) -> Result(Datagrams, io.Error) {
@@ -375,14 +377,40 @@ pub Unix := priv (path: str) {
     }
     // Makes the file as `listen` does, and takes datagrams there. `Unsupported` on Windows.
     pub bind := (&self) -> Result(Inbox, io.Error) {
-        to := io.about(&self.path, sockets.path_name(&self.path))?
-        socket := io.about(&self.path, sockets.open_socket(&to, False))?
-        io.about(&self.path, blocking.take(&socket, &to))?
-        Ok(Inbox(Place.of(self.path), socket))
+        socket := self.made(False, blocking.take)?
+        Ok(Inbox(self.file()?, socket))
+    }
+    made := (
+        &self
+        streams: bool
+        by: (&os.Handle, &List(u8)) -> Result((), io.Kind)
+    ) -> Result(os.Handle, io.Error) {
+        io.about(
+            &self.path
+            local.at(&self.dir, &self.name, True, (to) {
+                socket := sockets.open_socket(to, streams)?
+                by(&socket, to)?
+                Ok(socket)
+            })
+        )
     }
     reach := (&self, timeout: int, streams: bool) -> Result(os.Handle, io.Error) {
-        to := io.about(&self.path, sockets.path_name(&self.path))?
-        io.about(&self.path, connect(&to, waits.after(timeout), streams, timeout))
+        until := waits.after(timeout)
+        io.about(
+            &self.path
+            local.at(&self.dir, &self.name, False, (to) {
+                connect(to, until, streams, timeout)
+            })
+        )
+    }
+    // What was made just now.
+    file := (&self) -> Result(Place, io.Error) {
+        dir := &self.dir is {
+            Some(_) => Some(io.about(&self.path, files.open_dir(&self.dir, "."))?)
+            None => None
+        }
+        made := identity(&dir, &self.name)
+        Ok(Place(dir, self.name, made, self.path))
     }
 }
 // The datagrams that others send to a Unix socket. None gets lost: who sends too many waits.
@@ -399,17 +427,21 @@ pub Inbox := priv (file: Place, socket: os.Handle) {
 }
 // The file of a Unix socket, which goes away with it, unless another one took its place. It stands
 // in front of the socket, which keeps others from its place until the file is gone.
-Place := priv (path: str, made: Option((disk: int, file: int))) {
-    of := (path: str) -> Place { Place(path, identity(&path)) }
+Place := priv (
+    dir: Option(os.Handle)
+    name: str
+    made: Option((disk: int, file: int))
+    path: str
+) {
     drop := (&mut self) {
-        if self.made is Some(_) and identity(&self.path) == self.made {
-            _ = files.remove(&None, &self.path)
+        if self.made is Some(_) and identity(&self.dir, &self.name) == self.made {
+            _ = files.remove(&self.dir, &self.name)
         }
     }
 }
 
-identity := (path: &str) -> Option((disk: int, file: int)) {
-    files.look(&None, path, follows = False) is { Ok(found) => Some(found.id), Err(_) => None }
+identity := (dir: &Option(os.Handle), name: &str) -> Option((disk: int, file: int)) {
+    files.look(dir, name, follows = False) is { Ok(found) => Some(found.id), Err(_) => None }
 }
 
 connect := (

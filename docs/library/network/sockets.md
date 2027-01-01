@@ -38,7 +38,7 @@ Anybody can send a datagram and fake the sender address. So a server should not 
 
 ## Unix sockets
 
-A Unix socket is a file through which programs on one machine talk. `sys.net.unix(path)` is the right to one. The path has at most 107 bytes (103 on macOS), else it is `io.TooLong`.
+A Unix socket is a file through which programs on one machine talk. So it belongs to a directory and not to `sys.net`: `dir.socket("app.sock")?` of a [`fs.Dir`](../system/fs.md) is the right to one name there, a `net.Unix`.
 
 | Function | Returns |
 |---|---|
@@ -48,7 +48,10 @@ A Unix socket is a file through which programs on one machine talk. `sys.net.uni
 | `unix.datagrams(timeout = 30 * time.second)` | `Result(Datagrams, io.Error)`, which sends to an inbox |
 | `inbox.receive(most = 65_535)`, `inbox.set_timeout(Some(nanoseconds))` | `Result(List(u8), io.Error)`; `Result((), io.Error)` |
 
-- The file is removed with its `Listener` or `Inbox`. If a program was killed the file stays, and the next `listen` is `io.Busy`. Once you know nobody listens, remove it with `sys.fs.remove(path)`.
+- The file is removed with its `Listener` or `Inbox`. If a program was killed the file stays, and the next `listen` is `io.Busy`. Once you know nobody listens, remove it with `dir.remove("app.sock")`.
+- **It doesn't leave its directory**, even when somebody renames that or puts a link in its place. The socket must not be a link itself, which is `io.BadPath`. `sys.fs.socket("/run/app.sock")?` has no such border and follows links.
+- On Linux this needs `/proc`, and is `io.Unsupported` without it. macOS and Windows can't connect to an open file. They look before and after whether the name was changed, and it is `io.Busy` if so.
+- The name has at most 80 bytes, or 103 on macOS. On Windows, and from `sys.fs`, all of the path has to fit into 107 bytes, or 103 on macOS. Longer ones are `io.TooLong`.
 - Whoever can write to the file can connect. To keep others out, on every system, put it in a directory only its owner may enter.
 - 128 clients can wait for a listener. More wait on Linux until there is room, and are `io.Refused` elsewhere.
 - `port()`, `peer_addr()` and `own_addr()` are `io.BadAddress`, since there is none.

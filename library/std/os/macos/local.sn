@@ -1,0 +1,85 @@
+pub(std)
+
+use std.encoding.hex
+use std.io
+use std.os
+use std.os.calls
+use std.os.files
+use std.os.sockets
+use std.pointers
+
+// Sockets below a directory on macOS, which has no `connectat` and no `bindat`. A thread can stand
+// in a directory of its own there, and a name is looked up from that.
+
+// Gives `by` a `sockaddr` for what stands under this single name of a directory, or with `makes`
+// for what it makes there. Without a directory the name is a path like any other, and links in it
+// are followed.
+pub at(T) := (
+    dir: &Option(os.Handle)
+    name: &str
+    makes: bool
+    by: (&List(u8)) -> Result(T, io.Kind)
+) -> Result(T, io.Kind) {
+    Some(above) := dir else => return by(&sockets.path_name(name)?)
+    // The name has to fit in the end, whatever it is made under.
+    to := sockets.path_name(name)?
+    makes => made(dir, above, name, by)
+    for _ in 0..tries {
+        before := seen(dir, above, name)?
+        out := within(above, () { by(&to) })
+        // `connect` follows a link. Whoever put one there and took it away again changed the
+        // directory, and then nobody gets to talk with what was found.
+        now := seen(dir, above, name)
+        if now == Ok(before) or (out is Err(_) and now is Ok(_)) { return out }
+    }
+    Err(io.Busy)
+}
+// How often others can change a directory just while something in it is connected.
+tries := 100
+// `bind` follows a link that leads nowhere, and makes the socket where that leads. So it gets a
+// name that nobody can know, and then the right one, which fails when that is taken.
+made(T) := (
+    dir: &Option(os.Handle)
+    above: &os.Handle
+    name: &str
+    by: (&List(u8)) -> Result(T, io.Kind)
+) -> Result(T, io.Kind) {
+    near := ".{hex.print(&os.random(8))}"
+    out := within(above, () { by(&sockets.path_name(&near)?) })?
+    (from, to) := (pointers.cstr(near)?, pointers.cstr(name)?)
+    // RENAME_EXCL.
+    moved := calls.check_unit(calls.done(calls.ask(
+        raw.imported("/usr/lib/libSystem.B.dylib", "renameatx_np")
+        above.number
+        pointers.address(&from)
+        above.number
+        pointers.address(&to)
+        4
+    )))
+    if moved is Err(why) {
+        _ = files.remove(dir, near)
+        return Err({ why == io.Exists => io.Busy, why })
+    }
+    Ok(out)
+}
+// What tells that nothing in the directory was moved, and which file stands there.
+Seen := (changed: (int, int), disk: int, file: int)
+seen := (dir: &Option(os.Handle), above: &os.Handle, name: &str) -> Result(Seen, io.Kind) {
+    changed := files.changed(above)?
+    one := files.look(dir, name, follows = False)?
+    one.kind is Symlink => Err(io.BadPath)
+    Ok(Seen(changed, one.id.disk, one.id.file))
+}
+// Calls `by` while this thread stands in the directory.
+within(T) := (above: &os.Handle, by: () -> Result(T, io.Kind)) -> Result(T, io.Kind) {
+    stand(above.number)?
+    out := by()
+    // Back to where the program is.
+    stand(-1)?
+    out
+}
+stand := (dir: int) -> Result((), io.Kind) {
+    calls.check_unit(calls.done(
+        calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "pthread_fchdir_np"), dir)
+    ))
+}

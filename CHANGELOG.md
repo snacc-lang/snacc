@@ -24,6 +24,8 @@
 - `std.http`: a server answers 421 to a whole URL with `https` over a connection without TLS. `request.url.scheme()` was `https` then.
 - `std.markdown`: headings have ids in a page only with `ids = Some("")`, or `Some("a-")` for a text in front of each. Without it a link to `#name` is written as its text. A comment of a stranger could stop a page before, with an id that was there or a link to one that was not.
 - `std.compress`: a `Decoder` refuses Zstandard that looks back more than 8 MiB, with an `io.TooLong`. `window` allows more. A frame of a few bytes could ask for a gigabyte before.
+- A Unix socket belongs to a directory: `dir.socket("app.sock")?` in place of `sys.net.unix(path)`, which is gone. It can listen and connect, and cannot leave that directory, also when somebody swaps a link or a directory meanwhile. A link under the name itself is `BadPath`. `sys.net` reaches no file anymore.
+- The packages `postgres` and `redis` need `files = Some(&dir)` for a server behind a Unix socket.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
@@ -58,6 +60,7 @@
 - `std.html`: a link to `#%C3%A7a` finds the id `ça`, and a `src` of `#name` needs no element.
 - `std.archive.zip`: a member whose method, sizes or sum differ between its header and the list is `Corrupt`.
 - `std.archive.tar`: a pax header for all members that follow counts.
+- A name whose IPv6 address never comes no longer holds up `Host.connect` on Linux: both are asked for at once, and once there is an IPv4 address the other has 50 ms left (RFC 8305).
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

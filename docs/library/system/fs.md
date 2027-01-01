@@ -34,6 +34,7 @@ The functions below are on a `Dir`. Those that can fail return a `Result` with a
 |---|---|
 | `dir(path)` | a `Dir` for what is below |
 | `child(path)` | the same for a directory itself: a link at the end of the path is `NotDir` |
+| `socket(path)` | a [Unix socket](../network/sockets.md#unix-sockets) of that name, to listen or connect |
 | `read(path)` | all of an ordinary file, as `List(u8)` |
 | `read_into(path, &mut out)` | `()`. Appends the file to `out` |
 | `reader(path, at = 0)` | an `any io.Reader` of the file, from byte `at` |
@@ -79,8 +80,7 @@ A `Stat` has:
 
 - `size`, `mode`, and `kind`, as that of an `Entry`
 - `modified`, `accessed`, `created`, in nanoseconds since 1970. [`set_times`](#files) sets the first two. `created` is an `Option`, since not every disk keeps it, and many do not record `accessed` exactly
-- `allocated`, the bytes it takes on disk
-- `links`, how many names it has
+- `allocated`, the bytes it takes on disk, and `links`, how many names it has
 - `id`, a pair of `disk` and `file` that is the same for two names of one file
 
 ## Walk a directory
