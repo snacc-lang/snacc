@@ -2,19 +2,19 @@ pub(generate)
 
 use generate.constants.comptime
 use generate.generate
+use generate.inline.reach
 use interpreter.interpreter
 use interpreter.memory
 use std.lists
 use std.maps
 use std.parallel
+use std.sort
 
-// Most constants take few steps and read no other one. All that wait are tried at once, on all
-// cores and before their turn. What one leaves is kept until then, so the program gets everything
-// in the same order, and the same, with one core and with many.
+// Most constants take few steps, and read none or only some that others work out as quickly. So all
+// that wait are worked out on all cores, and those again that came to one which was not there, once
+// it is. What one leaves goes into the program in the order of their numbers, so the program is the
+// same with one core and with many.
 
-// What came of one that was tried. Without any of this its turn is as if nobody had tried: it read
-// one that was not there yet, or something is wrong with it, which is said then.
-pub Tried := Left(memory.Memory) | Long
 // `new` counts the functions that nobody had made ready before it asked.
 Try := (
     number: int
@@ -24,23 +24,86 @@ Try := (
     end: End = Open
 )
 End := Open | Over | Ended(interpreter.End)
+// One that read the constant `other`.
+Blocked := (number: int, other: int)
 
+// What takes long becomes a program as soon as all is there that it can come to, whatever its
+// turn, so that they run beside each other. All that is not done then has its turn as if nobody had
+// tried: something is wrong with it, which is said then, or it can come to itself.
 pub all := (g: &mut generate.Generator, numbers: &List(int)) {
     rest := comptime.kept_back(g)
     // Without steps to keep back no program takes over, and the evaluator itself says what is
     // wrong.
     if rest == 0 { return }
+    mut due := numbers.copy()
+    mut blocked: List(Blocked) = []
+    while {
+        while due.len() > 0 {
+            waiting := comptime.waiting(g)
+            for one in tried(g, &due, &waiting, rest) {
+                Try(number, _, left, _, end) := one
+                end is {
+                    Over => comptime.keep(g, number, &left)
+                    Ended(interpreter.Wants(_)) | Ended(interpreter.Long) =>
+                        _ = g.early.long.push(number)
+                    Ended(interpreter.Astray(at)) and waiting.at(at) is Some(other) =>
+                        blocked.push(Blocked(number, other))
+                    _ => ()
+                }
+            }
+            due = freed(g, &mut blocked)
+        }
+        mut late := g.early.long.items().filter((one) { g.early.all[one].state is comptime.Waits })
+        mut wanted: maps.Set(int) = maps.Set.new()
+        mut in_turn := False
+        late.sort()
+        for number in &late {
+            Some(all) := reach.missing(g, g.early.all[number].label) else => {
+                in_turn = True
+                continue
+            }
+            if all.len() == 0 { comptime.start(g, number), continue }
+            // Those that can come to each other wait for nothing that runs by now.
+            if not g.early.started.any((one) { all.has(&one.number) }) { in_turn = True }
+            for one in all.items() { _ = wanted.push(one) }
+        }
+        if in_turn { return }
+        // What a program waits for comes first, since that one takes long itself.
+        if not g.early.started.any((one) { wanted.has(&one.number) }) {
+            for one in &blocked { _ = wanted.push(one.other) }
+        }
+        now := g.early.started.map((one) { one.number }).filter((one) { wanted.has(one) })
+        if now.len() == 0 { return }
+        for number in &now { comptime.harvest(g, number) }
+        due = freed(g, &mut blocked)
+    }
+}
+// Those that wait for nothing any more.
+freed := (g: &generate.Generator, blocked: &mut List(Blocked)) -> List(int) {
+    (free, others) := blocked.partition((one) {
+        g.early.all[one.other].state is comptime.Done(_)
+    })
+    _ = replace(blocked, others)
+    free.map((one) { one.number })
+}
+// How far each of them comes with what is there now.
+tried := (
+    g: &mut generate.Generator
+    numbers: &List(int)
+    waiting: &comptime.Waiting
+    rest: int
+) -> List(Try) {
+    mut out: List(Try) = []
     mut open := numbers.map((number) {
         one := g.early.all[number]
         Try(number, comptime.evaluator(g, one, False), memory.Memory.new(g.build.eval.memory))
     })
-    unmade := comptime.waiting(g)
     while open.len() > 0 {
         (code, tables, forms) := (&g.code, &g.early.tables, &g.early.forms)
         parallel.each(&mut open, (one) {
             one.end = one.by.run(
                 forms
-                memory.Fixed(code, tables, &unmade)
+                memory.Fixed(code, tables, &waiting.spans)
                 &mut one.left
                 rest
             ) is {
@@ -51,23 +114,18 @@ pub all := (g: &mut generate.Generator, numbers: &List(int)) {
         mut wanted: maps.Set(int) = maps.Set.new()
         mut next: List(Try) = []
         for one in replace(&mut open, []) {
-            one.end is {
-                Ended(interpreter.Wants(label)) and one.new < comptime.most_new => {
-                    _ = wanted.push(label)
-                    mut again := one
-                    again.new += 1
-                    next.push(again)
-                }
-                Ended(interpreter.Wants(_)) | Ended(interpreter.Long) =>
-                    g.early.tried.set(one.number, Long)
-                Over => {
-                    Try(number, _, left, _, _) := one
-                    g.early.tried.set(number, Left(left))
-                }
-                _ => ()
+            if one.end is Ended(interpreter.Wants(label)) and one.new < comptime.most_new {
+                _ = wanted.push(label)
+                mut again := one
+                again.new += 1
+                next.push(again)
+            } else {
+                out.push(one)
             }
         }
         comptime.form_all(g, wanted.items())
         open = next
     }
+    out.sort_on((one) { one.number })
+    out
 }
