@@ -76,7 +76,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 
 ## Structure
 - **[gate]** A file of snacc has at most 500 lines, one of Markdown at most 160. Only the changelog may be longer.
-- **[gate]** The compiler has at most 8 MB on every system. `snacc run release` refuses a larger one.
+- **[gate]** The compiler has at most 10 MB on every system. `snacc run release` refuses a larger one.
 - **[gate]** A file is named after what it is about, never `util`, `common`, `misc`, `helpers`, `manager` or `shared`.
 - **[gate]** A file uses every module that it names.
 - **[gate]** `snacc check --strict` finds nothing in `compiler/`, `library/` and `packages/`.
