@@ -97,6 +97,7 @@
 - A second `lock` on a `File` gives up the first one, also when it fails: this is now said.
 - Sentences of the docs and doc comments that were not true.
 - `suspect.secret` also finds a secret that got a name or was copied before it is compared, one in a text or as hex, and the code of an HMAC that is compared as text or bytes: `"sha256={hmac.of(..)}" == header`.
+- `snacc package add` and `update` no longer leave packages that use each other in a circle, which nothing builds with: a release that closes one is passed over, and your own name counts.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
