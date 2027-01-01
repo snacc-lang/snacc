@@ -97,7 +97,7 @@ All take `--json`.
 
 | Command | |
 |---|---|
-| `snacc profile cpu PATH` | where time goes, with `perf`: the top 20 functions, `--all` for every one |
+| `snacc profile cpu PATH` | where time goes, with `perf`: the top 20 functions, `--all` for every one. Ctrl-C ends a program that runs on, such as a server, and shows what was seen so far |
 | `snacc profile memory PATH` | which calls hold the [memory at its peak](#memory) |
 | `snacc profile size PATH` | code size. `--why NAME` says who needs a function |
 
