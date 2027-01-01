@@ -124,6 +124,7 @@
 - `check --fix` says "fixed" once the file is written.
 - A change of `self` is answered with `&mut self`, not with a copy that loses it.
 - Adding up an `i32` list into an `int` gave a wrong number on x86-64, from four items on.
+- A constant of a type with `drop` was taken when its parts were numbers, as in `held := Lock(3)`. It is refused like every other one.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
