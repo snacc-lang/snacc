@@ -121,8 +121,8 @@ expr        = "return" expr? | "break" | "continue" | either
 either      = both ("or" both)* | both ("and" both)*
 both        = "not" both | compare
 compare     = (name ".")* Name "is" (type | kinds) | range (("==" | "!=" | "<" | "<=" | ">" | ">=") range)? | range "is" (pattern | cases)
-cases       = "{" (pattern ("and" either)? "=>" result),* "}"
-kinds       = "{" ((type | "_") ("and" either)? "=>" result),* "}"
+cases       = "{" (pattern ("and" both)* "=>" result),* "}"
+kinds       = "{" ((type | "_") ("and" both)* "=>" result),* "}"
 result      = place becomes expr | expr
 becomes     = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "+%=" | "-%=" | "*%="
 range       = sum ((".." | "..=") sum)?

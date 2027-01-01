@@ -62,7 +62,7 @@ In a pattern:
 - `0..10` matches the integers from 0 to 9, and `'a'..='z'` includes `'z'`. Ranges without gaps cover a type, so a `u8` needs no `_` after `0..128` and `128..=255`.
 - `..` after the parts says that the others don't matter: `Point(y = b, ..)`, `(first, ..)`. Without it a pattern names all of them, so a new field shows up wherever the type is taken apart.
 - `|` joins patterns that bind the same names.
-- `and` adds a condition.
+- `and` adds a condition, and one with `or` takes parentheses: `Some(n) and (n < 0 or n > 9)`.
 
 After `=>` can also come a line that has no value: `None => best = 0`, `Some(n) => if n > best { best = n }`. This holds for every arm.
 

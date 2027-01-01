@@ -11,6 +11,7 @@
 - `run`, `build` and `test` say in one line at a terminal how many warnings and notes `snacc check` has.
 - `check` also finds `sorted`, `sorted_by` and `sorted_on` of a list that nobody uses afterwards, and `--fix` sorts it in place.
 - A program can no longer give a type of the library a `str` of its own: strings passed it by without a word.
+- A condition behind a pattern has the rule of every other: `Some(n) and (n < 0 or n > 9)` needs its parentheses.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
