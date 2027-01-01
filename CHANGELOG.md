@@ -65,6 +65,7 @@
 - `--guard`, and so `snacc test --guard`, is up to twice as fast where a program takes and gives back large pieces of memory.
 - Faster: a regular expression that begins with a digit, or another of a few rare characters, finds them 3 to 5 times as fast.
 - Faster: `xxh64.of` of 8 bytes takes a quarter of the time, and CRC-32, CRC-32C and CRC-64 of long input a third to a half less on ARM and Intel (5 to 8 % more on AMD Genoa).
+- Faster: SHA-256 of 64 bytes takes 40 % less time, HMAC 20 % and SHA-512 and SHA-1 15 %: the end of a hash is written at once.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
