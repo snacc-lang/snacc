@@ -53,6 +53,7 @@
 - Smaller: a list begins with what it is asked for, and then has twice as much each time it grows, where it could be four times.
 - Smaller: memory that pieces from 8 KiB to half a span gave back serves other sizes too, before more is taken from the system.
 - Faster: a string with pieces or numbers in it is put together with a quarter fewer instructions.
+- Faster: on Linux a program looks for the clock when it first asks for the time. One that never asks starts with 1,400 instructions instead of 3,300, and is 2 KB smaller.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
