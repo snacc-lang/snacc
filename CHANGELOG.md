@@ -40,6 +40,7 @@
 - `http.Client.only(&hosts)` and `http.Outside` are gone. Give the client a smaller `Net` in their place: `http.Client.new(&sys.net.only(&["api.org:443"])?, ..)`.
 - `io.Outside` reads `outside of what this right reaches`, since it is about the network too. It was `path escapes the directory`.
 - **Breaks programs that name `hmac.Digest` for what HMAC gives.** `hmac.of` and `hmac.Hasher` give an `hmac.Code(n)` and no longer an `hmac.Digest(n)`. Its `bytes()`, `str()` and `==` are the same, and `hmac.Code.parse(text)` and `.from(bytes)` read the code that somebody sent. A hash of your own still gives an `hmac.Digest`.
+- A program that uses JSON or CSV no longer reads `std.big` unless it uses it.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
