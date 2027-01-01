@@ -6,12 +6,14 @@ use std.io
 use std.lists
 use std.maps
 use std.paths
+use std.random
 use std.sort
 use std.strings
 use std.time
 
 // Talks to `snacc lsp` as an editor does and times each answer: it opens a file, types a line
-// letter by letter and asks what an editor asks on the way. From the root of the repository:
+// letter by letter and asks what an editor asks on the way. With `--edits` it types in functions of
+// all files below a directory, taken at random. From the root of the repository:
 // `snacc run bench/editor -- --snacc bin/snacc`.
 
 @cli.Name("editor") @cli.Help("How long an editor waits for the server, in milliseconds.")
@@ -23,6 +25,9 @@ Config := (
     @cli.Value("TEXT") @cli.Help("what is typed")
     typed: str = "total := c.tree.source.files.len()"
     @cli.Value("N") @cli.Help("how often all of it is done") rounds: int = 3
+    @cli.Value("N") @cli.Help("type in so many functions, taken at random") edits: int = 0
+    @cli.Value("DIR") @cli.Help("where those are") inside: str = "compiler"
+    @cli.Value("N") @cli.Help("which ones are taken") seed: int = 1
 )
 
 Position := (line: int, character: int)
@@ -71,6 +76,7 @@ Editor(R: io.Reader, W: io.Writer) := (
     times: maps.Map(str, List(int)) = maps.Map.new()
     // How many of the last published mistakes the file had.
     wrong: int = 0
+    refused: int = 0
 ) {
     keep := (&mut self, what: str, took: int) {
         mut all := self.times.remove(&what).or([])
@@ -81,7 +87,12 @@ Editor(R: io.Reader, W: io.Writer) := (
         message := self.wire.next()?.ok_or("the server ended")?
         if message is Request(one) and one.method == "textDocument/publishDiagnostics" {
             told: Diagnosed = one.read()?
-            if told.uri == self.uri { self.wrong = told.diagnostics.len() }
+            if told.uri == self.uri {
+                // A warning can come at any time.
+                self.wrong = told.diagnostics.count((it) {
+                    it.get("severity") == Some(&json.Value.Number("1"))
+                })
+            }
         }
         Ok(message)
     }
@@ -93,6 +104,11 @@ Editor(R: io.Reader, W: io.Writer) := (
         while {
             if self.heard()? is Response(got) and got.id == id {
                 self.keep(what, self.clock.steady() - began)
+                // Not every name can have another one.
+                if got.error() is Some(error) and method == "textDocument/rename" {
+                    self.refused += 1
+                    return Ok(error.message.copy())
+                }
                 if got.error() is Some(error) { return Err("{method}: {error.message}") }
                 return Ok(got.body.copy())
             }
@@ -116,27 +132,83 @@ Editor(R: io.Reader, W: io.Writer) := (
     at := (&self, line: int, character: int) -> At {
         At(Named(self.uri.copy()), Position(line, character))
     }
-    round := (&mut self, line: int, config: &Config) -> Result {
-        name := Named(self.uri.copy())
-        // A new line, and then the text, a key at a time.
-        end := Position(line - 1, self.lines[line - 1].len())
-        self.change(end, end, "\n    ")?
-        mut column := 4
-        for i in 0..config.typed.len() {
+    // Opens a file that the next changes are about.
+    open := (&mut self, path: &str, text: &str) -> Result {
+        self.uri = lsp.uri(path)
+        self.lines = text.split("\n").strs()
+        self.wrong = 0
+        self.wire.notify(
+            "textDocument/didOpen"
+            &Opened(Document(self.uri.copy(), text = text.copy()))
+        )?
+        Ok(())
+    }
+    // Types below a line, a key at a time, and asks after each what an editor asks. Gives the
+    // column behind it.
+    keys := (&mut self, line: int, from: int, typed: &str) -> Result(int) {
+        mut column := from
+        for i in 0..typed.len() {
             here := Position(line, column)
-            self.change(here, here, config.typed.slice(i, i + 1))?
+            self.change(here, here, typed.slice(i, i + 1))?
             column += 1
-            key := config.typed[i]
             _ = self.ask("completion", "textDocument/completion", &self.at(line, column))?
-            if key == '(' {
+            if typed[i] == '(' {
                 _ = self.ask("signature", "textDocument/signatureHelp", &self.at(line, column))?
             }
             _ = self.ask(
                 "semantic colors"
                 "textDocument/semanticTokens/full"
-                &Whole(name.copy())
+                &Whole(Named(self.uri.copy()))
             )?
         }
+        Ok(column)
+    }
+    // Somebody writes a line at the top of a function: a name of it with a dot, which goes again,
+    // and then something that is right.
+    edit := (&mut self, line: int, name: &str, dice: &mut random.Rng) -> Result {
+        end := Position(line - 1, self.lines[line - 1].len())
+        margin := self.lines[line - 1].len() - self.lines[line - 1].trim_start().len() + 4
+        self.change(end, end, "\n{" ".repeat(margin)}")?
+        behind := self.keys(line, margin, "{name}.")?
+        self.change(Position(line, margin), Position(line, behind), "")?
+        column := self.keys(line, margin, "zz := 1 + 2")?
+        // A name somewhere in the file.
+        mut on := self.at(line, margin)
+        row := dice.below(self.lines.len())
+        if letter(&self.lines[row]) is Some(at) {
+            on = self.at(row + { row >= line => 1, 0 }, at)
+        }
+        _ = self.ask("hover", "textDocument/hover", &on)?
+        _ = self.ask("definition", "textDocument/definition", &on)?
+        _ = self.ask(
+            "rename"
+            "textDocument/rename"
+            &Renamed(Named(self.uri.copy()), on.position.copy(), "other")
+        )?
+        self.mistake(line, column, margin)?
+        self.change(end, Position(line, column), "")?
+        Ok(())
+    }
+    // A mistake below a line, from the key that makes it to the mark, and back.
+    mistake := (&mut self, line: int, column: int, margin: int) -> Result {
+        tail := Position(line, column)
+        below := "{" ".repeat(margin)}_ = 1 + "
+        self.change(tail, tail, "\n{below}\"")?
+        quote := Position(line + 1, below.len() + 1)
+        mut began := self.clock.steady()
+        self.change(quote, quote, "\"")?
+        self.until("errors", True, began)?
+        _ = self.ask("hover, wrong file", "textDocument/hover", &self.at(line, margin + 1))?
+        began = self.clock.steady()
+        self.change(tail, Position(line + 1, below.len() + 2), "")?
+        self.until("errors gone", False, began)
+    }
+    round := (&mut self, line: int, config: &Config) -> Result {
+        name := Named(self.uri.copy())
+        // A new line, and then the text, a key at a time.
+        end := Position(line - 1, self.lines[line - 1].len())
+        self.change(end, end, "\n    ")?
+        column := self.keys(line, 4, &config.typed)?
         on := self.at(line, 5)
         _ = self.ask("hover", "textDocument/hover", &on)?
         _ = self.ask("definition", "textDocument/definition", &on)?
@@ -146,20 +218,41 @@ Editor(R: io.Reader, W: io.Writer) := (
             &Uses(name.copy(), on.position.copy())
         )?
         _ = self.ask("rename", "textDocument/rename", &Renamed(name, on.position.copy(), "other"))?
-        // A mistake, from the key that makes it to the mark, and back.
-        tail := Position(line, column)
-        self.change(tail, tail, "\n    _ = 1 + \"")?
-        mut began := self.clock.steady()
-        self.change(Position(line + 1, 13), Position(line + 1, 13), "\"")?
-        self.until("errors", True, began)?
-        _ = self.ask("hover, wrong file", "textDocument/hover", &self.at(line, 5))?
-        began = self.clock.steady()
-        self.change(tail, Position(line + 1, 14), "")?
-        self.until("errors gone", False, began)?
+        self.mistake(line, column, 4)?
         // The line goes again.
         self.change(end, Position(line, column), "")?
         Ok(())
     }
+}
+
+// Where the first word of a line stands, if it has one.
+letter := (line: &str) -> Option(int) {
+    line.trim_start().starts_with("//") => None
+    line.bytes().find((c) { (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') })
+}
+// The heads of functions that begin a block, each with the line below it and its first parameter.
+heads := (text: &str) -> List((line: int, name: str)) {
+    mut out: List((line: int, name: str)) = []
+    for (i, line) in text.split("\n").enumerate() {
+        if not line.ends_with("\{") or not line.has(" := (") { continue }
+        Some((_, behind)) := line.cut(" := (") else => continue
+        name := behind.trim_start("&").trim_start("mut ").split(",")[0].split(")")[0].split(":")[0]
+        if name != "" and letter(&name) == Some(0) and not name.has(" ") {
+            out.push((line = i + 1, name = name.copy()))
+        }
+    }
+    out
+}
+Place := (path: str, text: str, line: int, name: str)
+places := (sys: &System, inside: &str) -> Result(List(Place)) {
+    mut out: List(Place) = []
+    for name in fs.walk(&sys.fs, inside.copy())?.files()?.sorted() {
+        if not name.ends_with(".sn") { continue }
+        path := paths.join(inside, name)
+        text := fs.read_str(&sys.fs, path)?
+        for (line, first) in heads(&text) { out.push(Place(path.copy(), text.copy(), line, first)) }
+    }
+    Ok(out)
 }
 
 main := (sys: System) -> Result {
@@ -177,7 +270,7 @@ main := (sys: System) -> Result {
         lsp.connect(&server, &server)
         &sys.clock
         lsp.uri(&path)
-        lines
+        lines.strs()
     )
     began := sys.clock.steady()
     _ = editor.ask("initialize", "initialize", &Nothing())?
@@ -198,21 +291,41 @@ main := (sys: System) -> Result {
     editor.until("first check", True, sys.clock.steady())?
     editor.change(start, Position(1, 0), "")?
     editor.until("first right", False, sys.clock.steady())?
-    for _ in 0..config.rounds { editor.round(line, &config)? }
+    if config.edits == 0 {
+        for _ in 0..config.rounds { editor.round(line, &config)? }
+    } else {
+        all := places(&sys, &config.inside)?
+        mut dice := random.Rng.new(u64(config.seed))
+        mut last := ""
+        for _ in 0..config.edits {
+            at := dice.choose(&all).ok_or("no function in {config.inside}")?
+            if at.path != last {
+                if last != "" {
+                    editor.wire.notify(
+                        "textDocument/didClose"
+                        &Whole(Named(editor.uri.copy()))
+                    )?
+                }
+                editor.open(&paths.join(root, at.path), &at.text)?
+                last = at.path.copy()
+            }
+            editor.edit(at.line, &at.name, &mut dice)?
+        }
+    }
     // A server that counts nothing refuses this, and its times are told all the same.
     editor.ask("work", "snacc/work", &json.Null) is {
         Ok(work) => sys.stdout.print("work: {work}")
         Err(why) => sys.stdout.print("no counts of work: {why}")
     }
     sys.stdout.print(
-        "{"what".pad_end(20)}{"asked".pad_start(7)}{"median".pad_start(9)}{"worst".pad_start(9)}"
+        "{"what".pad_end(20)}{"asked".pad_start(7)}{"median".pad_start(9)}{"p99".pad_start(9)}{"worst".pad_start(9)}"
     )
     for name in editor.times.keys().sorted() {
         all := editor.times.get(&name).ok_or("no times")?.sorted()
         shown := (it: int) -> str { "{it / time.millisecond}.{(it / 100_000) % 10}".pad_start(9) }
         count := all.len().str().pad_start(7)
         sys.stdout.print(
-            "{name.pad_end(20)}{count}{shown(all[all.len() / 2])}{shown(all[all.len() - 1])}"
+            "{name.pad_end(20)}{count}{shown(all[all.len() / 2])}{shown(all[all.len() * 99 / 100])}{shown(all[all.len() - 1])}"
         )
     }
     Ok(())

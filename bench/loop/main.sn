@@ -1,0 +1,207 @@
+use programs
+use std.cli
+use std.fs
+use std.io
+use std.lists
+use std.paths
+use std.process
+use std.sort
+use std.strings
+use std.time
+
+// How long somebody waits after a change: for the first byte of `run`, for `check`, for `test`, and
+// for each of them under `--watch`. Before each time a number in one function of the program is
+// another one. The same programs are there in Go, Zig and Rust, for those of them that are
+// installed. From the root of the repository: `snacc run bench/loop -- --snacc bin/snacc`, in front
+// of it `taskset -c 0-3` for a machine with four cores.
+
+@cli.Name("loop") @cli.Help("How long somebody waits after a change, in milliseconds.")
+Config := (
+    @cli.Value("FILE") @cli.Help("the compiler that is measured") snacc: str = "bin/snacc"
+    @cli.Value("N") @cli.Help("how often each is asked") rounds: int = 15
+    @cli.Value("NAME") @cli.Help("only what has this in its name") only: Option(str)
+)
+
+// One thing that somebody asks for after a change. `edit` is the file that changes and `marked` the
+// text of it where the number goes. What stays is started once, and says `until` when it is done.
+Asked := (
+    name: str
+    dir: str
+    edit: str
+    marked: str
+    program: str
+    args: List(str)
+    until: Option(str) = None
+)
+Times := (first: List(int) = [], all: List(int) = [])
+
+Bench := (sys: &System, config: &Config, top: str) {
+    write := (&self, path: str, text: &str) -> Result {
+        whole := paths.join(self.top, path)
+        fs.make_dirs(&self.sys.fs, paths.dir(&whole))?
+        fs.write_str(&self.sys.fs, whole, text)?
+        Ok(())
+    }
+    // Waits for the first byte and for the end, or for `until`.
+    hear := (
+        &self
+        run: &process.Stream
+        began: int
+        until: &Option(str)
+    ) -> Result((int, int, str)) {
+        mut first := 0
+        mut said := ""
+        while {
+            if not run.ready(time.minute)? { return Err("nothing after a minute: {said}") }
+            piece := run.read(64 * 1024)?
+            now := self.sys.clock.steady() - began
+            if first == 0 { first = now }
+            if piece.len() == 0 {
+                until is Some(_) => return Err("it ended: {said}")
+                return Ok((first, now, said))
+            }
+            said = "{said}{str.from(&piece)}"
+            if until is Some(end) and said.has(&end) { return Ok((first, now, said)) }
+        }
+    }
+    measure := (&self, one: &Asked) -> Result {
+        self.config.only is Some(part) and not one.name.has(&part) => Ok(())
+        Ok(program) := self.sys.process.program(one.program.copy()) else => return Ok(())
+        dir := paths.join(self.top, &one.dir)
+        how := process.Options(merged = True, dir = dir)
+        mut times := Times()
+        change := (round: int) -> Result {
+            // No other run had this number, so no cache has the answer.
+            number := (self.sys.clock.now() / time.microsecond) % 1_000_000_000 + round
+            self.write(paths.join(&one.dir, &one.edit), one.marked.replace("@@", number.str()))
+        }
+        change(0)?
+        mut stays: Option(process.Stream) = None
+        // The first one fills the caches of those that have some.
+        for round in 0..self.config.rounds + 1 {
+            if one.until is None or stays is None {
+                if one.until is None { change(round)? }
+                began := self.sys.clock.steady()
+                mut run := program.stream(&one.args, how.copy())?
+                (first, all, said) := self.hear(&run, began, &one.until)?
+                if one.until is None {
+                    code := run.status()?
+                    if code != 0 { return Err("{one.name}: exit code {code}\n{said}") }
+                    if round > 0 { times.first.push(first), times.all.push(all) }
+                } else {
+                    stays = Some(run)
+                }
+                continue
+            }
+            Some(run) := &stays else => continue
+            // Nobody saves twice in this time, and the program has to be back at its watch.
+            self.sys.clock.sleep(50 * time.millisecond)?
+            began := self.sys.clock.steady()
+            change(round)?
+            (first, all, _) := self.hear(run, began, &one.until)?
+            times.first.push(first)
+            times.all.push(all)
+        }
+        self.sys.stdout.print("{one.name.pad_end(36)}{shown(&times.first)}{shown(&times.all)}")
+        Ok(())
+    }
+}
+// The least and the middle.
+shown := (all: &List(int)) -> str {
+    sorted := all.sorted()
+    (least, middle) := (sorted[0], sorted[sorted.len() / 2])
+    "{tenths(least)}{tenths(middle)}"
+}
+tenths := (it: int) -> str {
+    "{it / time.millisecond}.{(it / (time.millisecond / 10)) % 10}".pad_start(10)
+}
+
+Bench {
+    // The commands of each language for a program that stands in a directory.
+    asks := (&self, by: &programs.Language, size: &programs.Size) -> Result(List(Asked)) {
+        dir := "{by.name()}/{size.name}"
+        for file in by.beside() { self.write(paths.join(&dir, file.path), &file.text)? }
+        snacc := paths.join(self.sys.cwd()?, &self.config.snacc)
+        edit := by.file(size)
+        text := by.program(size)
+        mut out: List(Asked) = []
+        for (what, program, args) in by.commands(&snacc, size) {
+            out.push(Asked(
+                "{size.name}: {what}"
+                dir
+                edit
+                text
+                program
+                args
+            ))
+        }
+        if by is programs.Snacc {
+            for what in by.watched(size) {
+                out.push(Asked(
+                    "{size.name}: snacc {what} --watch"
+                    dir
+                    edit
+                    text
+                    snacc
+                    [what, "--watch"]
+                    Some("watching")
+                ))
+            }
+        }
+        Ok(out)
+    }
+    // Real programs of `examples/large`, which all say what they can do.
+    examples := (&self) -> Result(List(Asked)) {
+        snacc := paths.join(self.sys.cwd()?, &self.config.snacc)
+        mut out: List(Asked) = []
+        for name in ["nibble", "forage", "kv", "pantry", "cheeks"] {
+            from := "examples/large/{name}"
+            mut text := ""
+            for path in fs.walk(&self.sys.fs, from.copy())?.files()? {
+                one := self.sys.fs.read("{from}/{path}")?
+                if path == "main.sn" { text = str.from(&one) }
+                self.write("{name}/{path}", &str.from(&one))?
+            }
+            marked := programs.marked(&text).ok_or("no function in {from}/main.sn")?
+            for (what, args) in [
+                ("run", ["run", ".", "--help"])
+                ("check", ["check"])
+                ("check --errors", ["check", "--errors"])
+                ("test", ["test"])
+            ] {
+                out.push(Asked("{name}: snacc {what}", name, "main.sn", marked, snacc, args))
+            }
+            for what in ["check", "test"] {
+                out.push(Asked(
+                    "{name}: snacc {what} --watch"
+                    name
+                    "main.sn"
+                    marked
+                    snacc
+                    [what, "--watch"]
+                    Some("watching")
+                ))
+            }
+        }
+        Ok(out)
+    }
+}
+
+main := (sys: System) -> Result {
+    config: Config = cli.args(&sys)
+    temp := sys.fs.temp_dir(sys.env.temp())?
+    bench := Bench(&sys, &config, temp.path())
+    sys.stdout.print(
+        "{"".pad_end(36)}{"first byte".pad_start(20)}{"all of it".pad_start(20)}"
+    )
+    sys.stdout.print(
+        "{"".pad_end(36)}{"least".pad_start(10)}{"middle".pad_start(10)}{"least".pad_start(10)}{"middle".pad_start(10)}"
+    )
+    for size in &programs.sizes {
+        for by in &programs.languages {
+            for one in bench.asks(by, size)? { bench.measure(&one)? }
+        }
+    }
+    for one in bench.examples()? { bench.measure(&one)? }
+    Ok(())
+}

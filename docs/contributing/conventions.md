@@ -70,7 +70,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 | `library/` | `core` and `std` |
 | `packages/` | packages that others add, a directory for each; they keep the rules of `library/` |
 | `tests/` | `cases/` by hand, `random/` programs, `whole/` for what no case shows, `vectors/` of others, `rules/` for this page, `harness/` runs them: [the suite](../../tests/README.md) |
-| `bench/` | the same programs in `snacc/`, `c/` and `rust/`, and `std/` for the library |
+| `bench/` | the same programs in `snacc/`, `c/` and `rust/`, `std/` for the library, and `loop/` and `editor/` for how long somebody waits after a change |
 | `examples/` | programs to read and run: `small/` ones of a single file, and `large/` ones |
 | `editors/`, `release/` | files for editors, what makes a release, and `first.sh`, which fetches the compiler to start from |
 
