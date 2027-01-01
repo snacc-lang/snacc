@@ -33,6 +33,7 @@
 - An argument of a copied type, written without `&`, is read where it stands, whether the function wants a value or a `&`. So `all.set(note.id, note)` is right.
 - **Breaks programs without a word:** where a function wants a `&int`, `f(n, { n = 3, 1 })` now gets the `n` from before the change, as it always did where an `int` is wanted. `f(&n, ..)` still gets the new one.
 - A literal beside a wrapping operator has to fit the type of the other side: `n +% 300` with a `u8` is refused, where it was worked out as an `int`. Write `int(n) +% 300` for that.
+- `update` and `update --check` end with 1 when an address does not answer or a newer release is broken, and keep that package as it is.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
@@ -71,6 +72,9 @@
 - Connecting to a host with several addresses no longer calls one connected that is still waiting, once another has failed. On Windows, where a refusal takes two seconds, a refused connection looked like a good one.
 - A block of arms or a match of whole literals gave a wrong float where one was wanted, as in `1.5 + { hit => 1, 0 }`.
 - `%`, `+%`, `-%` and `*%` between literals are refused where a float is wanted. `x: f64 = 7 % 2` was 0.0. `f64(7 % 2)` is refused too.
+- `snacc package add` and `update` pass over a release that cannot be taken, say why, and try the one before it: a tag that does not match `version`, a newer snacc, or a dependency that breaks what else you use.
+- `update` brings the other packages up to date when one of them cannot be, and `update --check` shows what `update` does.
+- A dependency that only one package uses moves with that package, also to a version that breaks.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

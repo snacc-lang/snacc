@@ -1,4 +1,5 @@
 use commands.change.plan
+use commands.change.plan.choosing
 use commands.change.releasing
 use commands.view.screen
 use packages.git
@@ -9,6 +10,7 @@ use packages.store
 use std.ansi
 use std.layout
 use std.lists
+use std.maps
 use std.paths
 use std.strings
 use std.version
@@ -118,71 +120,80 @@ asked := (all: &List(lines.Line), names: &List(str)) -> Result(List(lines.Line),
     }
     Ok(out)
 }
-// Asks each address for the newest version that breaks nothing.
+// Asks each address for the newest version that breaks nothing. One that cannot be brought up to
+// date stays as it is, and the others go on.
 pub update := (sys: &System, names: &List(str), on: &screen.Screen) -> Result(int, str) {
     plan.apply(sys, on, (made) {
-        for one in asked(&made.lines, names)? {
-            // Another one can have changed it on the way, and then its line is looked up again.
-            lines.There(_, url, _, _, inside) := one.from.copy() else => continue
-            made.add(&url, &inside, &plan.Wish(part = Some(one.part)))?
-        }
+        for one in asked(&made.lines, names)? { bring_up(made, &one) }
         Ok(())
     })
 }
-// What `update` would change, and what breaks and so waits for a person. All of them are asked side
-// by side, since each one goes over the network.
+bring_up := (made: &mut plan.Plan, one: &lines.Line) {
+    // Another one can have changed it on the way, and then its line is looked up again.
+    lines.There(_, url, _, _, inside) := one.from.copy() else => return
+    had := made.kept()
+    Err(why) := made.add(&url, &inside, &plan.Wish(part = Some(one.part))) else => return
+    made.back(had)
+    made.failed = True
+    made.told.push(plan.Warned(one.name.copy(), "stays as it is: {why}"))
+}
+// What `update` would change, which is found by doing it without writing, and what breaks and so
+// waits for a person.
 pub outdated := (sys: &System, names: &List(str), on: &screen.Screen) -> Result(int, str) {
-    listed := asked(&plan.own(sys, "", on)?.lines, names)?
-    mut found: List(Option(Result(Outdated, str))) = List.repeat(None, listed.len())
-    mut places: List(int) = []
-    for i in 0..listed.len() { places.push(i) }
-    for (i, got) in sys.tasks.over(&places, sys.cores(), (i) {
-        (i.copy(), newer(sys, &listed[i], on))
-    }) {
-        found[i] = Some(got)
-    }
+    listed := plan.own(sys, "", on)?
+    wanted := asked(&listed.lines, names)?
+    mut made := plan.Plan(sys, on, "", listed.lines.copy())
+    made.text = plan.current(sys)?
+    ask_tags(sys, &wanted, &mut made)
     mut out: List(Outdated) = []
-    for one in found {
-        Some(got) := one else => continue
-        known := got.copy()?
-        for what in &known.told { on.warn(&known.name, what) }
-        if known.fits != "" or known.breaks != "" { out.push(known) }
+    mut failed := False
+    for one in &wanted {
+        lines.There(at, url, _, _, inside) := one.from.copy() else => continue
+        had := made.kept()
+        said := made.told.len()
+        offer := made.choose(&url, &inside, &plan.Wish(part = Some(one.part)))
+        if offer is Err(why) {
+            made.back(had)
+            failed = True
+            on.warn(one.name, why.str())
+            continue
+        }
+        for i in said..made.told.len() {
+            if made.told[i] is plan.Warned(name, what) { on.warn(name, what) }
+        }
+        mut fits := ""
+        if made.find(&one.name) is Some(i)
+                and plan.numbered(&made.lines[i]) is Some(now)
+                and releases.version_of(&at) != now {
+            fits = now.str()
+        }
+        breaks := offer is {
+            Ok(it) => it.breaks.map((number) { number.str() }).or("")
+            Err(_) => ""
+        }
+        if fits != "" or breaks != "" {
+            out.push(Outdated(one.name.copy(), at, fits, breaks))
+        }
     }
     on.table(&out)
-    if out.len() == 0 { on.fine("newest", "all packages") }
+    if out.len() == 0 and not failed { on.fine("newest", "all packages") }
     // What breaks is no work that waits: a program can stay where it is.
-    Ok({ out.any((one) { one.fits != "" }) => 1, 0 })
+    Ok({ failed or made.failed or out.any((one) { one.fits != "" }) => 1, 0 })
 }
-newer := (sys: &System, one: &lines.Line, on: &screen.Screen) -> Result(Outdated, str) {
-    lines.There(at, url, _, _, inside) := one.from.copy() else => return Err("{one.name} is local")
-    remote := git.tags(sys, &url).map_err((why) { "{one.name}: {plan.words(why)}" })?
-    tags := remote.tags.copy()
-    now := releases.version_of(&at)
-    // What `update` would take, which it may not: one can need a newer snacc.
-    best := releasing.best(sys, on, &url, &inside, &tags, &Some(now)).map_err((why) {
-        "{one.name}: {plan.words(why)}"
-    })?
-    fits := best.line is {
-        Some(it) => plan.numbered(&it).map((number) { number.str() }).or("")
-        None => ""
+// Each question goes over the network, so all are asked side by side. One that fails is asked again
+// in its turn, and said there.
+ask_tags := (sys: &System, wanted: &List(lines.Line), made: &mut plan.Plan) {
+    mut urls: maps.Set(str) = maps.Set.new()
+    for one in wanted {
+        if one.from is lines.There(_, url, _, _, _) { _ = urls.push(url) }
     }
-    mut told := best.newer.copy()
-    if &remote.moved is Some(to) { told.push("{url} redirects to {to}") }
-    releasing.tagged(one, &tags) is {
-        releasing.Same => ()
-        releasing.Moved(was, there) =>
-            told.push("the tag {releases.tag(&inside, &at)} moved from {plan.brief(&was)} to {plan.brief(&there)}")
-        releasing.Gone => told.push("the tag {releases.tag(&inside, &at)} is gone")
+    for (url, got) in sys.tasks.over(urls.items(), sys.cores(), (url) {
+        (url.copy(), git.tags(sys, url))
+    }) {
+        if got is Ok(remote) { made.known.set(url, remote.copy()) }
     }
-    Ok(Outdated(
-        one.name.copy()
-        at
-        fits
-        best.breaks.copy().or("")
-        told
-    ))
 }
-Outdated := (name: str, version: str, fits: str, breaks: str, told: List(str)) {
+Outdated := (name: str, version: str, fits: str, breaks: str) {
     pub columns := () -> List(layout.Column) {
         [
             layout.Column("package")

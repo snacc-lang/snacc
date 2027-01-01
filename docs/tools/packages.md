@@ -86,7 +86,7 @@ With the name of a listed package instead of a URL, `add` changes its version, o
 In CI, run `snacc package fetch` and then build. `fetch` never changes `package.sn` and takes only the files with the hashes there, so there is no lock file and no flag to freeze one. To keep the cache between runs, point `XDG_CACHE_HOME` at a directory and use `package.sn` as its key.
 ## Versions
 
-From 1.0 on the first number says that something breaks, and below that the middle one. `add` and `update` take the newest version that does not break and that your snacc can read. `snacc package update --check` shows what there is. It ends with 1 when `update` would change something, and with 0 when there is nothing or only what breaks:
+A release that cannot be taken [is passed over](packages/changes.md#a-release-that-is-passed-over). From 1.0 on the first number says that something breaks, and below that the middle one. `add` and `update` take the newest version that does not break and that your snacc can read. `snacc package update --check` shows what there is. It ends with 1 when `update` would change something or an address does not answer, and else with 0:
 
 | package | version | newest | breaks |
 |---|---|---|---|

@@ -269,20 +269,25 @@ test "tags, among what else is said" {
     heard(&"https://b.org/x", &said).moved == None
 }
 
+// Why there are no files: the way to them failed, or what is there is no package.
+pub Fault := Lost(str) | Unfit(str) {
+    pub str := (&self) -> str { self is { Lost(why) | Unfit(why) => why } }
+}
+lost := (error: any Error) -> Fault { Lost(error.str()) }
 // What came from an address: the commit, and the hash of the files in that directory.
 pub Fetched := (rev: str, hash: str)
 half := "new-"
 // Stores the files of a commit.
-pub fetch := (sys: &System, url: &str, commit: &str, inside: &str) -> Result(Fetched) {
-    top := store.place(&sys.env).ok_or("no package cache: `{store.variable()}` is not set")?
-    fs.make_dirs(&sys.fs, &top).context("cannot write the package cache")?
-    forgotten(sys, &top)?
+pub fetch := (sys: &System, url: &str, commit: &str, inside: &str) -> Result(Fetched, Fault) {
+    top := store.place(&sys.env).ok_or(Lost("no package cache: `{store.variable()}` is not set"))?
+    fs.make_dirs(&sys.fs, &top).context("cannot write the package cache").map_err(lost)?
+    forgotten(sys, &top).map_err(lost)?
     // Nobody else uses this one, and it gets its name when it is whole.
     own := paths.join(top, "{half}{sys.clock.now()}-{sys.random.seed()}")
-    sys.fs.make_dir(own).context("cannot write the package cache")?
+    sys.fs.make_dir(own).context("cannot write the package cache").map_err(lost)?
     got := into(sys, own, url, commit, inside)
-    if got is Ok(one) { store.put(&sys.fs, &top, own.copy(), &one.hash)? }
-    sys.fs.remove_all(own)?
+    if got is Ok(one) { store.put(&sys.fs, &top, own.copy(), &one.hash).map_err(lost)? }
+    sys.fs.remove_all(own).map_err((why) { Lost(why.str()) })?
     got
 }
 // Removes what a fetch left that was killed. One of the last day can still be at work.
@@ -294,7 +299,20 @@ forgotten := (sys: &System, top: &str) -> Result {
     }
     Ok(())
 }
-into := (sys: &System, dir: &str, url: &str, wanted: &str, inside: &str) -> Result(Fetched) {
+into := (
+    sys: &System
+    dir: &str
+    url: &str
+    wanted: &str
+    inside: &str
+) -> Result(Fetched, Fault) {
+    Some(git) := received(sys, dir, url, wanted).map_err(lost)? else => return Err(
+        Unfit("{url}: it sends more than {sent / (1024 * 1024)} MB")
+    )
+    laid(sys, &git, dir, url, wanted, inside).map_err((why) { Unfit(why.str()) })
+}
+// A repository in `dir` that has the commit, or None where the address sends too much for it.
+received := (sys: &System, dir: &str, url: &str, wanted: &str) -> Result(Option(Git)) {
     none := Git.new(sys)?
     patience := none.patience()
     git := none.make(dir, wanted)?
@@ -305,9 +323,8 @@ into := (sys: &System, dir: &str, url: &str, wanted: &str, inside: &str) -> Resu
         paths.join(dir, ".git/info/attributes")
         "* -text -eol -ident -filter -working-tree-encoding\n"
     )?
-    large := "{url}: it sends more than {sent / (1024 * 1024)} MB"
-    // Whether git got it, and what it said.
-    get := (more: List(str)) -> Result((bool, str)) {
+    // Whether git got it and what it said, or None when it is too much.
+    get := (more: List(str)) -> Result(Option((bool, str))) {
         mut args := ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"]
         args.extend(&more)
         mut it := git.runs(&args, patience)?
@@ -321,29 +338,39 @@ into := (sys: &System, dir: &str, url: &str, wanted: &str, inside: &str) -> Resu
             if size != before { it.from.moved() }
             if size > sent {
                 _ = it.from.stop(grace)?
-                return Err(large)
+                return Ok(None)
             }
         }
         code := it.from.status()?
         // The last of it can have come since.
-        weight(&sys.fs, dir) > sent => Err(large)
-        Ok((code == 0, str.from(&said)))
+        weight(&sys.fs, dir) > sent => Ok(None)
+        Ok(Some((code == 0, str.from(&said))))
     }
     // Most servers give a single commit. From others it has to be found among all there is. A part
     // of its number is no name to ask for, since a branch can be called like that.
-    (alone, _) := {
-        is_whole(wanted) => get(["--depth", "1", "--", url.copy(), wanted.copy()])?
-        (False, "")
+    if is_whole(wanted) {
+        Some((alone, _)) := get(["--depth", "1", "--", url.copy(), wanted.copy()])? else =>
+            return Ok(None)
+        if alone { return Ok(Some(git)) }
     }
-    if not alone {
-        (is_there, said) := get([
-            "--"
-            url.copy()
-            "+refs/heads/*:refs/all/heads/*"
-            "+refs/tags/*:refs/all/tags/*"
-        ])?
-        if not is_there { return Err(failed(&["fetch"], &said)) }
-    }
+    Some((is_there, said)) := get([
+        "--"
+        url.copy()
+        "+refs/heads/*:refs/all/heads/*"
+        "+refs/tags/*:refs/all/tags/*"
+    ])? else => return Ok(None)
+    not is_there => Err(failed(&["fetch"], &said))
+    Ok(Some(git))
+}
+// Writes the files of the commit to `dir`, and hashes them.
+laid := (
+    sys: &System
+    git: &Git
+    dir: &str
+    url: &str
+    wanted: &str
+    inside: &str
+) -> Result(Fetched) {
     rev := git.asks(&[
         "rev-parse"
         "--verify"

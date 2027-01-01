@@ -14,6 +14,17 @@ snacc check
 
 A mistake inside a package is shown with its name, as `ann/toml@1.0.0/package.sn:7:12`. Nobody can fix that in your program: tell whoever released it, or use a fork.
 
+## A release that is passed over
+
+`add` and `update` try the newest release first, and say why one was not taken before they try the
+one before it: its tag and `version` differ, it needs a newer snacc, or it needs another version of
+a package that something else in your program uses. For the last one the line has the command that
+moves both. A version that came along for one package alone moves with it. When nothing newer can
+be taken because something is wrong with it, `update` ends with 1.
+
+An address that does not answer leaves its packages as they are. The others are updated, and
+`update` ends with 1.
+
 ## A package that moved
 
 `add` and `update` say when an address redirects, and give the command that writes the new one down. Until then the old one is used.

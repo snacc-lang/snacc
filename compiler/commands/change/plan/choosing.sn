@@ -1,0 +1,188 @@
+pub(commands.change)
+
+use commands.change.plan
+use commands.change.releasing
+use packages.git
+use packages.lines
+use packages.releases
+use std.lists
+use std.strings
+use std.version
+
+// Which version of a package goes into the list. A release that cannot be taken never stops the
+// others: it is said, and the one before it is tried.
+
+// The newest release that only a person takes: it breaks, or needs what would.
+Offer := (breaks: Option(version.Version))
+// The plan as it was before a version was tried.
+Before := (text: str, lines: List(lines.Line), told: List(plan.Told))
+
+plan.Plan {
+    pub kept := (&self) -> Before { Before(self.text.copy(), self.lines.copy(), self.told.copy()) }
+    pub back := (&mut self, to: Before) {
+        Before(text, lines, told) := to
+        self.text = text
+        self.lines = lines
+        self.told = told
+    }
+    // Lists what is at an address in the way of `wish`, and says what only `--at` takes.
+    pub add := (&mut self, url: &str, inside: &str, wish: &plan.Wish) -> Result {
+        offer := self.choose(url, inside, wish)?
+        Some(it) := offer.breaks else => return Ok(())
+        Some(at) := self.lines.find((one) { plan.same(one, url, inside) }) else => return Ok(())
+        Some(mine) := plan.numbered(&self.lines[at]) else => return Ok(())
+        if wish.at is None and releases.breaks(&mine, &it) {
+            name := self.lines[at].name.copy()
+            self.told.push(plan.Warned(
+                name.copy()
+                "{it} is there, and breaks with {mine}: `snacc package add {name} --at {it}` takes it"
+            ))
+        }
+        Ok(())
+    }
+    // Without a version it takes the newest release that breaks nothing and can be taken.
+    pub choose := (&mut self, url: &str, inside: &str, wish: &plan.Wish) -> Result(Offer) {
+        self.down = False
+        remote := self.tags(url)?
+        tags := remote.tags.copy()
+        before := {
+            self.lines.find((one) { plan.same(one, url, inside) }) is Some(i) =>
+                Some(self.lines[i].copy())
+            None
+        }
+        if &before is Some(it) { self.watch(it, &tags, wish)? }
+        if &wish.at is Some(at) {
+            rev := releasing.commit(&tags, url, inside, at)?
+            got := self.taken(url, &rev, inside, &tags)?
+            if got.about.is_newer() {
+                self.told.push(plan.Warned(got.line.name.copy(), got.short()))
+            }
+            self.take(url, inside, wish, &before, got.line, &remote.moved)?
+            return Ok(Offer(None))
+        }
+        now := &before is { Some(it) => plan.numbered(it), None => None }
+        mut breaks := releasing.breaking(&tags, inside, &now)
+        name := &before is { Some(it) => it.name.copy(), None => url.copy() }
+        // Said before the next one is tried, since a release before this one can end the command.
+        mut passed: Option(str) = None
+        mut first: Option(str) = None
+        mut bad := False
+        mut done := False
+        for one in releasing.candidates(&tags, inside, &now) {
+            if passed is Some(why) { self.on.warn(name, why) }
+            passed = None
+            had := self.kept()
+            self.clash = None
+            got := self.attempt(url, inside, wish, &before, &one, &remote)
+            got is Ok(newer) => {
+                Some(short) := newer else => { done = True, break }
+                passed = Some(short)
+                continue
+            }
+            Err(why) := got else => continue
+            // A version is not at fault for an address that does not answer.
+            if self.down { return Err(why.str()) }
+            self.back(had)
+            if first is None { first = Some(why.str()) }
+            &self.clash is {
+                Some(it) => {
+                    passed = Some(
+                        "{one.version} needs {it.name} {it.wanted}, and the program has {it.has}: `snacc package add {it.name}@{it.wanted}` moves it"
+                    )
+                    if breaks is None or (breaks is Some(best) and best < one.version) {
+                        breaks = Some(one.version.copy())
+                    }
+                }
+                None => {
+                    bad = True
+                    passed = Some("{one.version} is not taken: {why}")
+                }
+            }
+        }
+        if not done {
+            before.copy() is {
+                Some(it) => {
+                    self.take(url, inside, wish, &before, it, &remote.moved)?
+                    // What is newer is there, and something is wrong with it.
+                    if bad { self.failed = True }
+                }
+                None => return Err(first.or(releasing.unreleased_at(url, inside, &tags, &passed)))
+            }
+        }
+        if passed is Some(why) { self.on.warn(name, why) }
+        Ok(Offer(breaks))
+    }
+    attempt := (
+        &mut self
+        url: &str
+        inside: &str
+        wish: &plan.Wish
+        before: &Option(lines.Line)
+        one: &releases.Release
+        remote: &git.Remote
+    ) -> Result(Option(str)) {
+        got := self.taken(url, &one.commit, inside, &remote.tags)?
+        got.about.is_newer() => Ok(Some(got.short()))
+        self.take(url, inside, wish, before, got.line.copy(), &remote.moved)?
+        Ok(None)
+    }
+    // Puts this line into the list, with what it needs.
+    take := (
+        &mut self
+        url: &str
+        inside: &str
+        wish: &plan.Wish
+        before: &Option(lines.Line)
+        given: lines.Line
+        moved: &Option(str)
+    ) -> Result {
+        mut line := given
+        old := { self.find(&line.name) is Some(i) => Some(self.lines[i].copy()), None }
+        before is Some(it) and it.name != line.name =>
+            Err("{it.name}: what is at {plan.address(it)} calls itself {line.name} now: `snacc package remove {it.name}` first, if that is the same package")
+        if &old is Some(it) {
+            if it.from is lines.Here {
+                return Err("{line.name} is the local package {it.dir}: `snacc package remove {line.name}` first")
+            }
+            if not plan.same(it, url, inside) and not self.decided {
+                return Err(
+                    "{line.name} comes from two addresses\n  {plan.address(it)}\n  {plan.address(&line)}\n`--at {plan.numbered(&line).map((n) { n.str() }).or("")}` puts the second in the place of the first, for all packages"
+                )
+            }
+            line.word = it.word.copy()
+        }
+        self.place(&mut line, &old, wish)?
+        if moved is Some(to) {
+            number := plan.numbered(&line).map((n) { n.str() }).or("VERSION")
+            self.told.push(
+                plan.Warned(line.name.copy(), releasing.redirected(url, to, inside, &number))
+            )
+        }
+        self.write(line, old)
+    }
+    // A release is what it was when somebody chose it. One whose tag is at another commit now has
+    // other files under the same version, and only a person who names that commit takes them.
+    watch := (&mut self, one: &lines.Line, tags: &List(git.Tag), wish: &plan.Wish) -> Result {
+        lines.There(version, url, _, _, inside) := one.from.copy() else => return Ok(())
+        change := releasing.tagged(one, tags)
+        if change is releasing.Gone {
+            self.told.push(plan.Warned(
+                one.name.copy()
+                "the tag {releases.tag(&inside, &version)} is gone, and your files stay: ask whoever released it why"
+            ))
+        }
+        releasing.Moved(was, now) := change else => return Ok(())
+        what :=
+            "the tag {releases.tag(&inside, &version)} moved from {plan.brief(&was)} to {plan.brief(&now)}"
+        take := "`snacc package add {one.name} --at {now}` takes the new files"
+        if &wish.at is Some(at) {
+            named := releasing.commit(tags, &url, &inside, at).or("")
+            if named == now and not now.starts_with(at) {
+                return Err("{one.name}: {what}: {take}")
+            }
+            return Ok(())
+        }
+        self.told.push(plan.Warned(one.name.copy(), "{what}, and yours stay: {take}"))
+        Ok(())
+    }
+}
