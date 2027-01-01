@@ -30,6 +30,7 @@ On a target [without an operating system](../guide/bare.md) `System` has one fie
 
 ## Rights
 - **A right only gets smaller.** `sys.fs.dir("notes")?` reaches what is below `notes`, and there is no way from it to what is above.
+- So does the network: `sys.net.only(&["api.org:443"])?` reaches one place.
 - **An interface hides the rest.** With a `&fs.Reader` you can read and nothing else, whatever is behind it: no [test](reflection.md#testing-which-type-it-is) finds out that it could also write. A string like `"{reader}"` shows the name of its type, and the fields of a type of yours that are not `priv`.
 - **What is lent comes back.** A `&dir` is gone when the call returns. None of this can be copied, and if you hand over `dir` itself, you no longer have it. What was made from it, like `dir.dir(".")`, stays with whoever the signature lets keep it.
 - **Nobody can make one.** The fields are private. `raw`, which reaches the machine, exists only in `core` and in the files of `std` that begin with `pub(...)`, and in [packages that the program allows](../tools/packages.md#rights).
@@ -43,7 +44,7 @@ Only `main` gets the one `System`, and nobody can make or copy it. Everything ou
 |---|---|---|
 | `stdin`, `stdout`, `stderr` | the streams | [std.io](../library/system/io.md) |
 | `fs` | the directory from which every path leads anywhere | [std.fs](../library/system/fs.md) |
-| `net` | other machines | [std.net](../library/network/net.md) |
+| `net` | other machines, and the ports of this one | [std.net](../library/network/net.md) |
 | `clock`, `random` | time, and what nobody can know before | [std.time](../library/time/time.md#stdtime), [std.random](../library/numbers/random.md) |
 | `process`, `env` | other programs, and the settings of the shell | [std.process](../library/system/process.md#stdprocess) |
 | `signals` | what asks this program to end, such as Ctrl-C | [std.process](../library/system/signals.md) |

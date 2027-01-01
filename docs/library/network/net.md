@@ -24,6 +24,36 @@ ask := (host: &net.Host, what: str) -> Result(str) {
 
 `connect` looks up the addresses of the name and tries one after the other, IPv4 and IPv6 in turn. One that is silent for 250 ms is not given up, but the next one is tried beside it, and the first that answers wins ([RFC 8305](https://www.rfc-editor.org/rfc/rfc8305)). All of that takes `timeout` at most, and the other side may stay silent that long later too. When no address works, the error is that of the first one.
 
+## A part of the network
+
+Code that talks to one service needs no more than that one.
+
+```parts
+use std.io
+use std.net
+
+main := (sys: System) -> Result(()) {
+    api := sys.net.only(&["api.example.org:443", "10.0.0.0/8:5432"])?
+    // Not one of them: this is `io.Outside`, and nobody looks the name up.
+    refused := api.host("example.org", 443).connect() is Err(why) and why.kind == io.Outside
+    sys.stdout.print("{refused}")
+    Ok(())
+}
+```
+
+| Function | Returns |
+|---|---|
+| `net.only(&places)` | a `Result(Net, ip.Error)` that reaches these places alone |
+| `net.host(name, port)` | a `Host`, which is one place |
+
+A place is a host and a port: `api.example.org:443`, `10.0.0.7:5432`, `[::1]:80`, a network like `10.0.0.0/8:443`, and `*` for any port. It holds for every protocol, [UDP and QUIC](sockets.md) too, and after a redirect.
+
+- **A name counts as it is asked for.** `api.example.org:443` lets nobody ask for its address. What the name resolves to is reached, also an address of your own network, and can be used by itself from then on. So list no name that somebody else decides over, when your network has services that believe everybody.
+- Other names are not even looked up, since a question is a message to whoever answers it. [`dns.resolver`](dns.md) needs its servers among the places, such as `127.0.0.53:53`.
+- To listen, list the address and port that `listen` gets. `udp()` on port 0 is always there, for who asks. A datagram goes to a place or nowhere, so a server on UDP also lists its clients, like `10.0.0.0/8:*`.
+- `only` of an `only` reaches what both have.
+- **A proxy reaches what it wants.** [`client.via`](site.md) needs the proxy among the places and what is asked for as well, but other code can tell the proxy anything.
+
 ## Listening
 
 | Function | Returns |

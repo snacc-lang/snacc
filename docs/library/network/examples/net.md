@@ -35,6 +35,29 @@ bye
 ["127.0.0.1"]
 ```
 
+A part of the network, and what is outside of it:
+
+```
+use std.io
+
+main := (sys: System) -> Result(()) {
+    listener := sys.net.listen(0)?
+    port := listener.port()?
+    mine := sys.net.only(&["localhost:{port}"])?
+    sys.stdout.print("{mine.host("localhost", port).connect() is Ok(_)}")
+    for (host, other) in [("127.0.0.2", port), ("localhost", port + 1), ("example.org", 443)] {
+        sys.stdout.print("{mine.host(host, other).connect() is Err(why) and why.kind == io.Outside}")
+    }
+    Ok(())
+}
+```
+```output
+True
+True
+True
+True
+```
+
 A listener that is closed:
 
 ```

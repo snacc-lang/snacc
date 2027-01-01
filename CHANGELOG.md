@@ -10,6 +10,7 @@
 - JSON and CSV read and print `big.Int` and `big.Decimal` with all their digits.
 - `snacc package tree` shows in `takes` what each package can be given to touch something, such as `fs.Reader` or `net.Net`, and `raw by NAME` for one that uses a package with `raw`.
 - The check `unused.raw` warns about a `raw = True` in `package.sn` that no file of that package needs, and `--fix` takes it out.
+- `sys.net.only(&["api.org:443", "10.0.0.0/8:5432", "[::1]:*"])?` gives a `Net` that reaches these places alone: in TCP, UDP, QUIC, HTTP and DNS, after a redirect, through a proxy, and where a server names another port for HTTP/3. What is elsewhere is `io.Outside`, and a name that is not listed is not even looked up.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.
@@ -34,6 +35,8 @@
 - **Breaks programs without a word:** where a function wants a `&int`, `f(n, { n = 3, 1 })` now gets the `n` from before the change, as it always did where an `int` is wanted. `f(&n, ..)` still gets the new one.
 - A literal beside a wrapping operator has to fit the type of the other side: `n +% 300` with a `u8` is refused, where it was worked out as an `int`. Write `int(n) +% 300` for that.
 - `update` and `update --check` end with 1 when an address does not answer or a newer release is broken, and keep that package as it is.
+- `http.Client.only(&hosts)` and `http.Outside` are gone. Give the client a smaller `Net` in their place: `http.Client.new(&sys.net.only(&["api.org:443"])?, ..)`.
+- `io.Outside` reads `outside of what this right reaches`, since it is about the network too. It was `path escapes the directory`.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

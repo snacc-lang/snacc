@@ -18,7 +18,7 @@ echo := (udp: &net.Udp) -> Result(()) {
 
 | Function | Returns |
 |---|---|
-| `sys.net.udp(port = 0, address = "127.0.0.1")` | `Result(Udp, io.Error)`, datagrams from and to anybody. Port 0 picks any free one |
+| `sys.net.udp(port = 0, address = "127.0.0.1")` | `Result(Udp, io.Error)`, datagrams from anybody, and to all that the `Net` [reaches](net.md#a-part-of-the-network). Port 0 picks any free one |
 | `udp.receive(most = 65_535)` | `Result(Datagram, io.Error)` with `bytes` and `from`, a `net.Addr` |
 | `udp.send(&bytes, &to)` | `Result((), io.Error)` |
 | `udp.port()` | `Result(int, io.Error)` |

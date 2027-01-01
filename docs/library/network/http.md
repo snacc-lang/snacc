@@ -33,7 +33,6 @@ See also [HTTP/3](http3.md), [routes](routes.md), [forms, cookies and WebSocket]
 | `Client.new(&net, &roots, &random, &clock, ..)` | a client that reuses its connections, also from several tasks. `roots` say [whom to trust](x509.md) |
 | `client.get(url)` | sends a GET |
 | `client.send(&request)` | sends an `http.Request(method, url, headers, body)`. The last two are optional |
-| `client.only(&hosts)` | asks these hosts alone, also by a redirect or a proxy (`via` comes first) |
 | `http.over(stream, &clock, &request)` | asks once over an existing stream, with HTTP/1.1 |
 
 | Option | Default |
@@ -41,6 +40,8 @@ See also [HTTP/3](http3.md), [routes](routes.md), [forms, cookies and WebSocket]
 | `timeout`: nanoseconds for each wait (a connection, a head, a piece of a body) | 30 seconds |
 | `redirects`: how many to follow. 0 returns them as answers | 10 |
 | `oldest`: `tls.V13` refuses servers with only TLS 1.2 | |
+
+**A client reaches what its `Net` reaches**, also when a server redirects it. Give it `&sys.net.only(&["api.example.org:443"])?` for a service that you know.
 
 The answer is a `ClientResponse` with `status`, `headers` and `url`, the one after all redirects. **Any status is an answer, not an error.**
 
@@ -51,7 +52,7 @@ The answer is a `ClientResponse` with `status`, `headers` and `url`, the one aft
 
 - Once a body is read, its connection is reused for the next request to the same origin. HTTP/2 takes many requests at once.
 - A 303, and a 301 or 302 after a POST, continue with GET and no body. Others repeat the request. A body from a reader can only be sent once, so there the redirect is the answer.
-- A redirect to another origin drops `authorization`, `cookie` and `proxy-authorization`. **It keeps all other headers, such as `x-api-key`**, as curl and Go do: use `redirects = 0` or `only` with those. One from `https` to `http` is an error.
+- A redirect to another origin drops `authorization`, `cookie` and `proxy-authorization`. **It keeps all other headers, such as `x-api-key`**, as curl and Go do: use `redirects = 0` or a `Net` of `only` with those. One from `https` to `http` is an error.
 - If a reused connection turns out to be closed, the request is sent again on another one, three times at most, if its method [can be repeated](#methods-and-bodies) and its body is no reader.
 - A URL with a name or password in it is refused. Use the `authorization` header.
 
@@ -145,8 +146,7 @@ An `http.Error` says what it is with `str()`. It and an `http.Fault` have the `s
 | `http.Error` | |
 |---|---|
 | `BadUrl(why)`, `BadMethod` | the request is wrong |
-| `Outside(host)` | a host not in `only` |
-| `Io(error)`, `Tls(error)` | the connection failed |
+| `Io(error)`, `Tls(error)` | the connection failed, or the `Net` of the client [does not reach that place](net.md#a-part-of-the-network), which is `io.Outside` |
 | `Malformed(why)` | it is no HTTP |
 | `Cut` | the connection ended before an answer |
 | `Redirects`, `Downgrade(url)` | too many redirects, or one from `https` to `http` |

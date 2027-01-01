@@ -32,9 +32,9 @@ answer := (request: &http.ServerRequest) -> http.Response {
 }
 ask := (sys: &System, port: int) -> Result(str) {
     roots := x509.Roots.system(&sys.fs)?
-    all := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
     // This one asks nobody else.
-    client := all.only(&["127.0.0.1"])
+    place := sys.net.only(&["127.0.0.1:{port}"])?
+    client := http.Client.new(&place, &roots, &sys.random, &sys.clock)
     base := "http://127.0.0.1:{port}"
     page := client.get("{base}/old")?
     mut out := "{page.status} {page.url.path()} {str.from(&page.body(1000)?)}"
@@ -43,7 +43,7 @@ ask := (sys: &System, port: int) -> Result(str) {
         got := client.send(&http.Request(http.Post, "{base}/count", headers.copy(), body))?
         out = "{out}\n{got.status} {str.from(&got.body(1000)?)}"
     }
-    Ok("{out}\n{client.get("https://example.org/") is Err(http.Outside(_))}")
+    Ok("{out}\n{client.get("https://example.org/") is Err(http.Io(why)) and why.kind == io.Outside}")
 }
 main := (sys: System) -> Result(()) {
     listener := sys.net.listen(0)?

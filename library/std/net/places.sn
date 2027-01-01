@@ -1,0 +1,188 @@
+pub(std)
+
+use std.lists
+use std.lru
+use std.net.dns.hosts
+use std.net.ip
+use std.strings
+use std.strings.mismatch
+use std.tasks.monitor
+
+// What a `Net` reaches that is not for everything.
+
+// A name in small letters and without the dot at its end, or addresses.
+Host := Named(str) | Within(ip.Network)
+// Without a port it is every one.
+Place := (host: Host, port: Option(int)) {
+    fits := (&self, port: int) -> bool { &self.port is { Some(own) => own == port, None => True } }
+    holds := (&self, address: &List(u8), port: int) -> bool {
+        &self.host is Within(all) and all.has(address) and self.fits(port)
+    }
+}
+// An address that this border let through, for this port or for every one.
+Passed := (address: List(u8), port: Option(int))
+// How many of those it remembers. A name can have more and more of them over time.
+most := 4096
+// The border around a `Net`, and the one around the `Net` that it came from.
+pub Border := (
+    places: List(Place)
+    above: Option(Rc(Border))
+    passed: monitor.Shared(lru.Cache(Passed, ()))
+) {
+    // The places of a list.
+    pub new := (
+        all: &List(str)
+        above: &Option(Rc(Border))
+    ) -> Result(Rc(Border), mismatch.Error) {
+        mut places: List(Place) = []
+        for text in all { places.push(parse(text)?) }
+        Ok(Rc(Border(places, above.copy(), monitor.new(lru.Cache.new(most)))))
+    }
+    // Whether this may be asked for, before a name is looked up: with `None` for any port.
+    pub asks := (&self, name: &str, port: Option(int)) -> bool {
+        &self.above is Some(above) and not above.value().asks(name, port) => False
+        ip.parse(name) is Ok(one) => {
+            // Without a port nothing is reached, and an address is not looked up.
+            port is { Some(at) => self.passes(&ip.unmapped(&one), at), None => True }
+        }
+        plain := plain(name)
+        self.places.any((one) {
+            one.host == Named(plain) and { port is Some(at) => one.fits(at), True }
+        })
+    }
+    // The name had these addresses. They can be used by themselves from then on, as datagrams do.
+    pub found := (&self, name: &str, all: &List(List(u8))) {
+        if &self.above is Some(above) { above.value().found(name, all) }
+        if ip.parse(name) is Ok(_) { return }
+        plain := plain(name)
+        self.passed.change((passed) {
+            for place in &self.places {
+                if place.host != Named(plain) { continue }
+                for one in all { _ = passed.set(&Passed(ip.unmapped(one), place.port), ()) }
+            }
+        })
+    }
+    // Whether something may go to this address and port.
+    pub reaches := (&self, address: &List(u8), port: int) -> bool {
+        &self.above is Some(above) and not above.value().reaches(address, port) => False
+        self.passes(&ip.unmapped(address), port)
+    }
+    // The same for this border alone.
+    passes := (&self, address: &List(u8), port: int) -> bool {
+        self.places.any((place) { place.holds(address, port) }) or self.passed.change((all) {
+            all.get(&Passed(address.copy(), Some(port))) is Some(_)
+                or all.get(&Passed(address.copy(), None)) is Some(_)
+        })
+    }
+    // Whether somebody may be waited for there. What a name had is no place of this machine.
+    pub listens := (&self, address: &List(u8), port: int) -> bool {
+        &self.above is Some(above) and not above.value().listens(address, port) => False
+        plain := ip.unmapped(address)
+        self.places.any((one) { one.holds(&plain, port) })
+    }
+}
+plain := (name: &str) -> str { name.strip_suffix(".").or(name).lower() }
+
+// `host:port`, `address:port`, `[address]:port`, or a network in place of the address.
+parse := (text: &str) -> Result(Place, mismatch.Error) {
+    text.find("://") is Some(at) => Err(mismatch.at(text, at, "`:` and a port"))
+    Some(at) := last(text, ':') else => return Err(mismatch.at(text, text.len(), "`:` and a port"))
+    is_long := text[0] == '['
+    is_long and text[at - 1] != ']' => Err(mismatch.at(text, text.len(), "`]:` and a port"))
+    (from, to) := { is_long => (1, at - 1), (0, at) }
+    name := text.slice(from, to)
+    not is_long and name.has(":") => Err(mismatch.whole(text, "an address of IPv6 in `[` and `]`"))
+    is_long and not name.has(":") => Err(mismatch.at(text, 1, "an address of IPv6"))
+    port := text.slice(at + 1, text.len())
+    number := {
+        port == "*" => None
+        port.len() > 0
+            and port.bytes().all((c) { c.is_digit() })
+            and int.parse(&port) is Some(n)
+            and n <= 0xFFFF => Some(n)
+        return Err(mismatch.number(text, at + 1, "a port or `*`"))
+    }
+    Ok(Place(
+        host(&name).map_err((why) { mismatch.Error(why.at + from, why.expected, why.found) })?
+        number
+    ))
+}
+host := (name: &str) -> Result(Host, mismatch.Error) {
+    name.has("/") => Ok(Within(ip.Network.parse(name)?))
+    ip.parse(name) is Ok(address) => {
+        one := ip.unmapped(&address)
+        Ok(Within(ip.Network.new(&one, one.len() * 8).expect("as long as it is")))
+    }
+    // Some systems take `127.1` and `1.0x7f` for addresses, so no name ends like that.
+    end := plain(name).split(".").last().or("")
+    is_number := end.starts_with("0x") or end.bytes().all((c) { c.is_digit() })
+    name.has(":") or is_number => ip.parse(name).map((_) { Named("") })
+    not hosts.is_name(name) => Err(mismatch.whole(name, "a host"))
+    Ok(Named(plain(name)))
+}
+last := (text: &str, c: u8) -> Option(int) {
+    for i in 1..text.len() + 1 { if text[text.len() - i] == c { return Some(text.len() - i) } }
+    None
+}
+
+test "a place" {
+    for (text, name) in [
+        ("api.org:443", "api.org")
+        ("API.org.:443", "api.org")
+        ("localhost:0", "localhost")
+        ("a_b.1st-c:443", "a_b.1st-c")
+    ] {
+        parse(text) is Ok(one) and one.host == Named(name)
+    }
+    for (text, network) in [
+        ("10.0.0.7:5432", "10.0.0.7/32")
+        ("10.1.2.3/8:443", "10.0.0.0/8")
+        ("[::1]:80", "::1/128")
+        ("[fd00::/8]:*", "fd00::/8")
+        ("[::ffff:10.0.0.7]:80", "10.0.0.7/32")
+    ] {
+        parse(text) is Ok(one) and one.host is Within(all) and all.str() == network
+    }
+    parse("a:*")?.port == None and parse("a:0")?.port == Some(0) and parse("a:65535") is Ok(_)
+    for (text, at) in [
+        ("", 0)
+        ("api.org", 7)
+        ("https://api.org", 5)
+        ("api.org:", 8)
+        ("api.org:65536", 8)
+        ("api.org:-1", 8)
+        ("api.org:443x", 8)
+        ("::1:80", 0)
+        ("[::1]", 5)
+        ("[a]:80", 1)
+        ("10.0.0:80", 6)
+        ("10.0.0.0/33:80", 9)
+        ("127.1:80", 5)
+        ("1.0x7f:80", 2)
+        (":80", 0)
+        ("a..b:80", 0)
+    ] {
+        found := parse(text)
+        if not (found is Err(why) and why.at == at) {
+            panic("{text}: {found.map((_) { "a place" })}")
+        }
+    }
+}
+test "what a border lets through" {
+    names := Border.new(&["api.org:443", "10.0.0.0/8:80"], &None)?
+    it := names.value()
+    four := (a: u8) -> List(u8) { [a, 0, 0, 7] }
+    it.asks("API.org.", Some(443)) and not it.asks("api.org", Some(80)) and it.asks("api.org", None)
+    not it.asks("evil.api.org", Some(443)) and not it.asks("10.0.0.7.evil.org", Some(80))
+    it.asks("10.0.0.7", Some(80)) and not it.asks("10.0.0.7", Some(443))
+    it.asks("::ffff:10.0.0.7", Some(80))
+    // An address only counts once the name had it, and for the port of the name.
+    not it.reaches(&four(93), 443)
+    it.found("api.org", &[four(93)])
+    it.reaches(&four(93), 443) and not it.reaches(&four(93), 80) and not it.reaches(&four(94), 443)
+    it.listens(&four(10), 80) and not it.listens(&four(93), 443)
+    // One inside of another needs both.
+    inner := Border.new(&["api.org:*", "other.org:443"], &Some(names))?
+    inner.value().asks("api.org", Some(443)) and not inner.value().asks("api.org", Some(80))
+    not inner.value().asks("other.org", Some(443))
+}

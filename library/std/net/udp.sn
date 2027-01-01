@@ -1,0 +1,147 @@
+pub(std)
+
+use std.io
+use std.lists
+use std.net
+use std.net.batches
+use std.net.blocking
+use std.net.ip
+use std.net.places
+use std.os
+use std.os.datagrams
+use std.os.sockets
+use std.pointers
+use std.tasks.waits
+
+// Datagrams from and to anybody.
+
+// One datagram, and who sent it.
+pub Datagram := (bytes: List(u8), from: net.Addr)
+// What stands in front of an address of 4 bytes where one of 16 is wanted.
+mapped: List(u8) = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF]
+// The most that fits into a datagram of UDP is a little less.
+most := 0xFFFF
+pub(std.net) opened := (
+    socket: os.Handle
+    name: str
+    long: bool
+    border: Option(Rc(places.Border))
+) -> Udp {
+    Udp(socket, name, long, border)
+}
+// Datagrams from and to anybody, each by itself: they can get lost, and come twice or in another
+// order. An empty one is one too. It sends to all that its `Net` reaches.
+pub Udp := priv (
+    socket: os.Handle
+    name: str
+    long: bool
+    border: Option(Rc(places.Border))
+) {
+    // The next one. `TooLong` is one of more than `most` bytes, which is lost.
+    pub receive := (&self, most: int = most) -> Result(Datagram, io.Error) {
+        self.from(io.about(&self.name, blocking.datagram(&self.socket, most))?)
+    }
+    // The same without a wait. None: nothing is there.
+    pub(std) receive_now := (&self, most: int) -> Result(Option(Datagram), io.Error) {
+        Some(got) := io.about(&self.name, blocking.datagram_now(&self.socket, most))? else =>
+            return Ok(None)
+        Ok(Some(self.from(got)?))
+    }
+    from := (&self, got: (List(u8), List(u8))) -> Result(Datagram, io.Error) {
+        (bytes, name) := got
+        (host, port) := io.about(&self.name, sockets.place(&name))?
+        Ok(Datagram(bytes, net.Addr(ip.print(&ip.unmapped(&host)), port)))
+    }
+    // Whether one is there before this moment, or somebody rang the bell. None is for ever.
+    pub(std) comes := (&self, bell: int, until: &Option(int)) -> Result(bool, io.Error) {
+        io.about(&self.name, waits.any_ready(&[self.socket.number, bell], os.to_read, until, True))
+    }
+    // `to` holds an address and no name, which `resolve` turns into addresses.
+    pub send := (&self, bytes: &List(u8), to: &net.Addr) -> Result((), io.Error) {
+        place := self.place(to)?
+        blocking.post(&self.socket, bytes, &place).map_err((kind) { io.Error("{to}", kind) })
+    }
+    // Whether a datagram may go there.
+    pub(std) allows := (&self, to: &net.Addr) -> Result((), io.Error) {
+        _ = self.place(to)?
+        Ok(())
+    }
+    // Its `sockaddr` for this socket.
+    place := (&self, to: &net.Addr) -> Result(List(u8), io.Error) {
+        // The name costs more than the call, so it is only made for an error.
+        Ok(found) := ip.parse(&to.host) else => return Err(io.Error("{to}", io.BadAddress))
+        &self.border is Some(it) and not it.value().reaches(&found, to.port) =>
+            Err(io.Error("{to}", io.Outside))
+        // `0.0.0.0` reaches nobody at a long address.
+        to.port == 0 or (not self.long and found.len() != 4) => Err(io.Error("{to}", io.BadAddress))
+        // A socket for the long ones knows the short ones in this way.
+        whole := {
+            self.long and found.len() == 4 => {
+                mut out := mapped.copy()
+                out.extend(&found)
+                out
+            }
+            found
+        }
+        net.numbered(&whole, to.port).map_err((kind) { io.Error("{to}", kind) })
+    }
+    // What `comes` of several sockets waits for.
+    pub(std) number := (&self) -> int { self.socket.number }
+    // Has datagrams never cut on the way, and says what else the socket can do from now on,
+    // `std.os.datagrams`.
+    pub(std) prepare := (&self) -> (whole: bool, marks: bool, segments: bool) {
+        datagrams.prepare(&self.socket, self.long)
+    }
+    // One datagram, or with `segment` as many of that length as `bytes` has, of which the last
+    // can be shorter. `mark` is what the way may change. Both only as far as `prepare` said.
+    pub(std) send_batch := (
+        &self
+        bytes: &List(u8)
+        segment: int
+        mark: int
+        to: &net.Addr
+    ) -> Result((), io.Error) {
+        place := self.place(to)?
+        at := pointers.address(bytes)
+        blocking.posted(&self.socket, () {
+            datagrams.send(&self.socket, at, bytes.len(), &place, segment, mark)
+        }).map_err((kind) { io.Error("{to}", kind) })
+    }
+    // Takes what is there without a wait: who sent it and with which mark, and the datagrams in
+    // `into`. None: nothing is there.
+    pub(std) receive_batch := (
+        &self
+        into: &mut batches.Batch
+    ) -> Result(Option((from: net.Addr, mark: int)), io.Error) {
+        found := io.about(
+            &self.name
+            datagrams.receive(
+                &self.socket
+                pointers.address(&into.bytes)
+                into.bytes.len()
+                &into.name
+                &into.count
+            )
+        )?
+        Some(got) := found else => return Ok(None)
+        into.got = got.got
+        into.segment = got.segment
+        (found_at, port) := io.about(&self.name, sockets.place(&into.name))?
+        // One of 4 bytes that a socket for long ones took is the same as on any other.
+        is_mapped := found_at.len() == 16 and found_at.slice(0, 12) == mapped
+        host := { is_mapped => found_at.slice(12, 16), found_at }
+        Ok(Some((from = net.Addr(ip.print(&host), port), mark = got.mark)))
+    }
+    // The port in use, which says what `udp(0)` got.
+    pub port := (&self) -> Result(int, io.Error) {
+        io.about(&self.name, sockets.port_of(&self.socket))
+    }
+    // The timeouts in nanoseconds, or None for none, which is how it begins.
+    pub set_timeout := (
+        &self
+        read: Option(int) = None
+        write: Option(int) = None
+    ) -> Result((), io.Error) {
+        io.about(&self.name, blocking.set_timeout(&self.socket, read, write))
+    }
+}

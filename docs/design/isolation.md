@@ -48,6 +48,7 @@ What comes with a right:
 - **A directory is what is in it.** A link that leads out is refused, but a hard link is the file itself. With `Writer` one can leave a link for another program, which may follow it anywhere.
 - **Files and waiting tell the time.** A file has the time it was written, a wait has a timeout, and `temp_dir` has a random name. So `fs` and `tasks` stand in for a clock and, in part, for a random source.
 - **A host is a name**, looked up at each connection. Whoever answers for the name decides which machine that is.
+- **`sys.net` as a whole reaches the services of this machine**, also those that believe everybody who gets there. Lend [`net.only(..)`](../library/network/net.md#a-part-of-the-network) or a `net.Host`. The sockets of Docker or `ssh-agent` are files, and belong to `fs`.
 - **Streams reach the terminal** as bytes, so they can send it any command it takes.
 - `sys.env` is all variables, secrets among them. Hand over a value instead, or an `Env` of your own.
 - A type that wraps a right to narrow it keeps it `priv`, or whoever gets a value of that type uses the field.
