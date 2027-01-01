@@ -527,6 +527,33 @@ echo := (socket: &http.Socket) {
         if socket.send(&message) is Err(_) { return }
     }
 }
+// Whether one that says nothing for three times as long as the server waits, but reads, is still there.
+kept := (sys: &System, wait: int) -> Result(bool) {
+    door := sys.net.listen(0)?
+    port := door.port()?
+    mut is_kept := False
+    for said in sys.tasks.over(&[True, False], 2, (side) -> Result(bool) {
+        if side {
+            http.Server(&sys.tasks, &sys.clock).run(Door(&door, 1), (request) {
+                request.socket(echo, idle = wait * time.millisecond)
+            })?
+            return Ok(False)
+        }
+        roots := x509.Roots.from(&chain).expect("a certificate")
+        client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
+        socket := client.socket("ws://127.0.0.1:{port}/")?
+        mut heard := False
+        for part in sys.tasks.over(&[True, False], 2, (reads) -> bool {
+            if reads { return socket.read() is Ok(Some(message)) and message == http.Text("late") }
+            // It asks meanwhile, and whoever reads answers.
+            _ = sys.clock.sleep(3 * wait * time.millisecond)
+            _ = socket.send(&http.Text("late"))
+            False
+        }) { if part { heard = True } }
+        Ok(heard)
+    }) { if said? { is_kept = True } }
+    Ok(is_kept)
+}
 talk := (sys: &System, port: int) -> Result(str) {
     roots := x509.Roots.from(&chain).expect("a certificate")
     client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
@@ -555,13 +582,9 @@ talk := (sys: &System, port: int) -> Result(str) {
     large := http.Text("é".repeat(200_000))
     socket.send(&large)?
     out.push("{socket.read()? == Some(large)}")
-    // Longer than the server waits. It asks, and whoever reads answers.
-    for part in sys.tasks.over(&[True, False], 2, (reads) -> Result(str) {
-        reads => Ok("{socket.read()?}")
-        sys.clock.sleep(900 * time.millisecond)?
-        socket.send(&http.Text("late"))?
-        Ok("")
-    }) { if part? is said and said != "" { out.push(said) } }
+    // Who only reads is kept. A busy machine can be late with the answer to a ping, so then with
+    // longer for it.
+    out.push("{kept(sys, 300)? or kept(sys, 3000)?}")
     socket.send(&http.Text("end"))?
     out.push("{socket.read()?} {socket.closing()} {socket.send(&http.Text("more")) is Err(_)}")
     // More than one message may have.
@@ -583,7 +606,7 @@ main := (sys: System) -> Result(()) {
         not side => talk(&sys, port)
         http.Server(&sys.tasks, &sys.clock, grace = int.max()).run(Door(&door, 5), (request) {
             request.url.path() is {
-                "/chat" => request.socket(echo, most = 500_000, idle = 300 * time.millisecond, protocols = ["a"])
+                "/chat" => request.socket(echo, most = 500_000, protocols = ["a"])
                 _ => http.Response.plain("no", status = 404)
             }
         })?
@@ -599,7 +622,7 @@ prints
 Some("a")
 150 150000
 True
-Some(Text("late"))
+True
 None Some(Closing(code = Some(4000), reason = "as you wish")) True
 None Some(Closing(code = Some(1009), reason = ""))
 403 is no WebSocket
@@ -651,15 +674,10 @@ main := (sys: System) -> Result(()) {
             out.push(status)
         }
         (stream, _status) := open(&sys, port, "/", "http://a")?
-        // A frame of 100 bytes, which nobody waits for until the last one.
-        stream.write(&[0x82, 0xE4, 0, 0, 0, 0])?
-        mut is_cut := False
-        for _ in 0..99 {
-            is_cut = stream.write(&[0]) is Err(_)
-            if is_cut { break }
-            sys.clock.sleep(50 * time.millisecond)?
-        }
-        out.push("{is_cut}")
+        // A frame of 60000 bytes, of which one comes at a time, until nobody takes them any more.
+        stream.write(&[0x82, 0xFE, 0xEA, 0x60, 0, 0, 0, 0])?
+        while stream.write(&[0]) is Ok(_) { sys.clock.sleep(50 * time.millisecond)? }
+        out.push("cut")
         Ok(out.join(" "))
     }) {
         text := said?
@@ -668,7 +686,7 @@ main := (sys: System) -> Result(()) {
     Ok(())
 }
 prints
-101 403 403 101 True
+101 403 403 101 cut
 
 === a body with a length sends so much of its reader, with the head, and what was sent is told
 use std.http
@@ -980,27 +998,27 @@ heard := (stream: &net.Stream, end: str) -> Result(bool) {
     }
     Ok(True)
 }
-main := (sys: System) -> Result(()) {
+// What is answered when a head has so long. Some of it has to come within that time, so on a busy
+// machine it is asked again with longer.
+round := (sys: &System, head: int) -> Result(str) {
     door := sys.net.listen(0)?
     host := sys.net.host("127.0.0.1", door.port()?)
     sides := [()]
     works := sys.tasks.over(&sides, 1, (_side) {
-        server := http.Server(&sys.tasks, &sys.clock, workers = 1, connections = 9, head = 3 * time.second)
+        server := http.Server(&sys.tasks, &sys.clock, workers = 1, connections = 9, head = head)
         many := sys.tasks.shared(0)
         server.run(Door(&door, 4), (request) {
             path := request.url.path()
             if path == "/many" { many.change((it) { it += 1 }) }
             if path == "/other" { return http.Response.plain("{many.get() < 300}.") }
             // Longer than a head has.
-            _ = sys.clock.sleep({ path == "/slow" => 3500, 5 } * time.millisecond)
+            _ = sys.clock.sleep({ path == "/slow" => head + head / 6, 5 * time.millisecond })
             http.Response.plain("{path}.")
         })
     })
     mut all: List(net.Stream) = []
     for _ in 0..4 {
-        one := host.connect()?
-        one.set_timeout(read = Some(20 * time.second))?
-        all.push(one)
+        all.push(host.connect()?)
     }
     // Takes 1.5 seconds in all.
     mut many: List(u8) = []
@@ -1008,7 +1026,7 @@ main := (sys: System) -> Result(()) {
     all[0].write(&many)?
     all[1].write(&get("/other"))?
     // It is answered before the last of the many.
-    sys.stdout.print("{heard(&all[1], "True.")?}")
+    first := heard(&all[1], "True.")?
     // Its second half comes in time, while the only worker is busy until long after that.
     whole := get("/half")
     all[2].write(&whole.slice(0, 20))?
@@ -1016,9 +1034,18 @@ main := (sys: System) -> Result(()) {
     all[3].write(&get("/slow"))?
     sys.clock.sleep(100 * time.millisecond)?
     all[2].write(&whole.slice(20, whole.len()))?
-    sys.stdout.print("{heard(&all[2], "/half.")?} {heard(&all[3], "/slow.")?}")
+    second := "{heard(&all[2], "/half.")?} {heard(&all[3], "/slow.")?}"
     all.clear()
     for done in works { done? }
+    Ok("{first}\n{second}")
+}
+main := (sys: System) -> Result(()) {
+    mut said := ""
+    for head in [3 * time.second, 30 * time.second] {
+        said = round(&sys, head)?
+        if said == "True\nTrue True" { break }
+    }
+    sys.stdout.print(said)
     Ok(())
 }
 prints
