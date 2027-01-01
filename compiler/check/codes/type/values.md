@@ -124,6 +124,14 @@ h := (g, g, g, g, g, g, g, g)
 main := (sys: System) { sys.stdout.print("{h}") }
 ```
 
+## `type.value.module`
+The name of a module stands where a value is wanted. What is in it is one.
+
+```
+use std.lists
+main := () { _ = lists }
+```
+
 ## `type.value.none`
 Every value of this type would need another one first, so there is none.
 
