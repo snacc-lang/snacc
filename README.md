@@ -84,4 +84,4 @@ snacc is made with care, for the fun of it, and we're picky about how it feels. 
 
 ## License
 
-[Boost Software License 1.0](LICENSE). What you make with snacc is yours, and you don't have to mention us. A few parts of the library come from other people and keep their own terms, see [THIRD-PARTY](THIRD-PARTY).
+[The Unlicense](LICENSE). snacc is in the public domain, so do whatever you want with it, no need to mention us. A few parts of the library come from other people and keep their own terms, see [THIRD-PARTY](THIRD-PARTY).

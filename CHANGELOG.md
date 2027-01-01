@@ -55,7 +55,7 @@ The first version. It is an alpha: a program that works today may need changes f
 - The compiler runs on Linux, Windows and macOS, on x86-64, and on 64-bit ARM for Linux and macOS. It makes programs for all of them from any of them.
 - `--target wasm32-wasi` makes a WebAssembly module, which Wasmtime and other runtimes of WASI run. It has no threads and no network: [WebAssembly](https://github.com/snacc-lang/snacc/blob/main/docs/tools/wasm.md).
 - Programs without an operating system for `x86_64-none` and `aarch64-none`: `main` gets the machine, interrupts arrive while a program waits, `devices.dma` is memory that a device uses by itself, a panic shows the calls that led to it, and `raw.emit` runs single instructions: [bare machines](https://github.com/snacc-lang/snacc/blob/main/docs/guide/bare.md).
-- Editor files for VS Code, Neovim, Helix, Zed and what reads TextMate or Chroma grammars.
+- Extensions for [VS Code](https://github.com/snacc-lang/vscode-snacc) and [Zed](https://github.com/snacc-lang/zed-snacc), and editor files for Neovim, Helix and what reads TextMate or Chroma grammars.
 - `examples/` has nine small programs of one file, a shell for a bare machine, and nine large programs: a search tool, a file server, a language server, a viewer for what fills a disk, a key-value server that speaks the protocol of Redis, most of `jq`, a JSON API, a site with sessions and an upload service.
 
 ### Known gaps

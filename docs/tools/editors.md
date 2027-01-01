@@ -48,7 +48,13 @@ code --install-extension snacc-*.vsix
 
 ## Zed
 
-Zed only starts a language server through an extension, and there is none yet. Its grammar would be `editors/tree-sitter`.
+The [extension](https://github.com/snacc-lang/zed-snacc) starts the server, colors files, runs `main` and single tests with a button, and debugs them on Linux. It isn't in Zed's list yet, so Zed builds it from a folder, which needs Rust from [rustup](https://rustup.rs):
+
+```sh
+git clone https://github.com/snacc-lang/zed-snacc
+```
+
+Then run `zed: install dev extension` and pick that folder.
 
 ## Highlighting without the server
 
