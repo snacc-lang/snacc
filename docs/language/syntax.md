@@ -69,7 +69,7 @@ Levels 1 to 3 are ordinary arithmetic, read left to right. Mixes that are easy t
 - `%` with `*`, `/` or another `%`
 - two comparisons in a row (`a < b < c`)
 
-Everything is evaluated left to right: operands, arguments as written, fields of tuples. In `place = value` the value comes first. `and` and `or` skip the right side when the left side decides.
+Everything is evaluated left to right: operands, arguments as written, fields of tuples, also in `xs[i()].set!(j())` and `xs[i()] = j()`. Only the place is looked up last, with what `j` left there: if `j` makes `xs` shorter, the index can be out of bounds. `and` and `or` skip the right side when the left side decides.
 
 Bit operations are functions with names: `bits.and(a, b)`.
 

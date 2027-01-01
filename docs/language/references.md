@@ -121,7 +121,7 @@ What an expression holds has no name, so it stays borrowed until the expression 
 | a later argument, item or field | what the earlier ones borrow |
 | the test of a match | the value that is looked at, and what the match took from it |
 
-An argument that is only a name, `x`, `&x` or `&mut x`, is looked at when the call starts. So later arguments can use the name as usual, as long as it doesn't move: `add(&mut x, x.next!())` does the same as `x.add!(x.next!())`. Everything else stays borrowed as the table says.
+An argument that is only a name, `x`, `&x` or `&mut x`, is looked at when the call starts, and so is the place in front of a method, such as `xs[i]` in `xs[i].add!(xs.len())`. So later arguments can use the name as usual, as long as it doesn't move: `add(&mut x, x.next!())` does the same as `x.add!(x.next!())`. Everything else stays borrowed as the table says.
 
 **Code that may not run isn't relied on.** After `a and b`, a name that `b` moves is gone, and a name that was gone before stays gone, even if `b` gives it a new value. What the test of a match moves is gone for the arms below it.
 
