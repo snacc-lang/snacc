@@ -8,7 +8,7 @@ use std.encoding.dotenv
 // What is set around the program wins over the file.
 setting := (sys: &System, text: &str, name: str) -> Result(Option(str)) {
     file := dotenv.parse(text)?
-    Ok(sys.env.get(name) is { Some(set) => Some(set), None => file.get(name).map((set) { set.copy() }) })
+    Ok(sys.env.get(name) is { Some(set) => Some(set), None => file.get(name).copy() })
 }
 ```
 
