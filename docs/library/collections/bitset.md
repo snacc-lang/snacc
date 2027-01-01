@@ -2,7 +2,7 @@
 
 `bitset.BitSet` is a set of non-negative integers, stored as bits. It takes as many bits as the largest number needs, so use it when your numbers are small.
 
-It has the same methods as [`maps.Set`](maps.md): `new()`, `from(&items)`, `len()`, `has(n)`, `push(n)`, `remove(n)`, `clear()`, `retain`, `extend`, `union`, `intersection`, `difference`, `symmetric_difference`, `is_subset`, `is_disjoint` and `list()`, and those of [`TreeSet`](btree.md) that go by order.
+It has the same methods as [`maps.Set`](maps.md): `new()`, `from(&items)`, `len()`, `has(n)`, `push(n)`, `remove(n)`, `clear()`, `retain`, `extend`, `union`, `intersection`, `difference`, `symmetric_difference`, `is_subset`, `is_disjoint` and `list()`, and of those of [`TreeSet`](btree.md) that go by order, `first` and `last`.
 
 | Method | Gives |
 |---|---|

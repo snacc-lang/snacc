@@ -37,7 +37,7 @@ A `Program` is the right to start that one, with any arguments, directory and va
 | `memory: Option(int)` | how many bytes it may ask for; below 0 panics |
 | `cpu: Option(int)` | how many nanoseconds of [CPU time](process/cpu.md) it may use; below 0 panics |
 | `confined = False` | whether it can open nothing by itself, only use what it was given |
-| `foreground: Option(bool)` | whether it stays in your process group. Unset, only `run` without `stdin` does |
+| `foreground: Option(bool)` | whether it stays in your process group. Unset, `run` and `spawn` without `stdin` do |
 | `env = process.Patch(set = [], remove = [], clear = False)` | changes to its environment; a name that `set` has twice gets the last value |
 
 `env` takes `set` pairs such as `[("LANG", "C")]`, the names in `remove`, and with `clear` only those in `set`. `confined` covers files and other programs. On Windows it works for programs of snacc, and others keep the rights they are loaded with. Elsewhere it is `io.Unsupported`.

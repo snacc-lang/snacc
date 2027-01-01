@@ -2,7 +2,7 @@
 
 Hashes for tables in memory, and checksums for data that you store or send.
 
-`hash.of(&x)` returns an `int` for any value that `==` can compare, the same for [equal values](../../language/values.md#equality). Use it only in memory: another release may return another number.
+`hash.of(&x)` returns an `int` for any `Eq` value (all that `==` compares, but floats and what holds one), the same for [equal values](../../language/values.md#equality). Use it only in memory: another release may return another number.
 
 ## Checksums
 

@@ -40,7 +40,7 @@ Arguments are read from left to right. So a function that takes another function
 A variant or a record with fields can stand where a function that takes its fields is expected: `dir.read(path).map_err(Unread)`.
 
 ## The dot
-`x.name` is looked up in this order: a definition of a module, then a field of the value, then a method of its type. References are followed on the way.
+`x.name` is looked up in this order: a definition of a module (unless `x` is a local name), then a field of the value, then a method of its type. References are followed on the way.
 
 A method is called on `x`, as in `c.twice()`, and borrows it as it asks: `&self` reads `x`, `&mut self` changes it. **The name of a method that changes is like any other.** What it is called on has to be a `mut` name, or be reached through a `&mut`, and a call on anything else is refused with the name of the method. Everywhere else you write `&mut` in the call.
 
@@ -65,7 +65,7 @@ failed := (code: int) -> str { "failed with {code}" }
 `@PerLevel` compiles a function for [each level of the CPU](lanes.md#for-each-level).
 
 ## Surrounding names
-A name in a block can be the same as one outside all functions, and hides it there. So adding a definition to a file never breaks an existing block. Two names inside one function can't be the same.
+A name in a block can be the same as one outside all functions, and hides it there. So adding a definition to a file never breaks an existing block. Inside one function a name can't hide another, though two blocks beside each other can both use it.
 
 A function written inside a block can read the names around it. It holds [references](references.md) to them and follows their rules. To change something, it needs a `&mut` parameter.
 

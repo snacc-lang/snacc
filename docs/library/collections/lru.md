@@ -1,6 +1,6 @@
 # std.lru
 
-`lru.Cache(K, V)` is a cache that holds at most `most` entries. When it is full, a new entry evicts the least recently used one, and `set` returns it. A key can be anything that `==` compares.
+`lru.Cache(K, V)` is a cache that holds at most `most` entries. When it is full, a new entry evicts the least recently used one, and `set` returns it. A key can be anything that `==` compares, but floats and what holds one.
 
 | Function | Gives |
 |---|---|

@@ -27,7 +27,7 @@ A `View(str)` is a [piece of the string](../../language/views.md): nothing is co
 | `is_utf8()` | `bool`. A string can hold any bytes |
 | `snake()`, `camel()` | `str`, a name as `my_var`, or as `myVar`. `camel` keeps the first letter |
 | `distance(other: &str)` | `int`, how many characters are added, removed, changed or swapped with the next |
-| `nearest(of: &List(str))` | `Option(str)`, the one that was probably meant: at most one character in three differs, and never more than three. Of equally close ones you get the first |
+| `nearest(of: &List(str))` | `Option(str)`, the one that was probably meant: case aside, at most one character in three differs, and never more than three. Of equally close ones you get the first |
 
 ## Lists and bytes
 

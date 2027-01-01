@@ -15,7 +15,7 @@ These names come from `core`, and every file sees them without `use`. For anythi
 | `System` | what `main` is given |
 | `Shown`, `Keyed(K)`, `Next(T)`, `Dropped` | interfaces that [the language calls](../language/interfaces.md#what-the-language-calls) |
 | `Ord` | interface: `<: (&self, &Self) -> bool` |
-| `Eq` | interface without functions: every type that `==` can compare fits it |
+| `Eq` | interface without functions: every type that `==` can compare fits it, but floats and what holds one |
 | `Enum` | interface without functions: every type of variants fits it |
 | `Integer` | interface without functions: every type of [integers](../language/values.md#integers) fits it, and what is bound by it counts and compares like one |
 | `Float` | the same for `f32` and `f64` |
@@ -66,7 +66,7 @@ The first place is the operation that panicked, followed by each call that led t
 ## Lists and strings
 
 - `xs.get(i)` is an `Option(&T)`, which is [read](../language/references.md#references) as an `Option(T)` when `T` is copied freely.
-- `xs.has(&item)` says whether an equal item is in the list.
+- `xs.has(&item)` says whether an equal item is in the list, for items that are `Eq`.
 - `xs.reserve(more)` makes room for that many more items.
 - A list keeps its room when items go. `xs = xs.copy()` keeps about what its items need, and `xs = []` frees all of it.
 - `xs.extend(&other)` adds a copy of every item of `other`. `xs.extend_slice(&other, from, to)` adds only those from `from` up to `to`, and panics when they aren't all there.

@@ -69,7 +69,7 @@ With a `Ticket` neither side signs or sends certificates again, though both stil
 
 - It lasts a day after certificates were shown, however often a connection resumed since, and only for the same name and the same `identity` or none.
 - The client checks the old certificates again, for this name, time and `roots`. The server does so for a client's.
-- Only the `Server` value that made a ticket can read it, so keep one for all connections.
+- Only a `Server` with the same `keys` can read a ticket, so keep one `Server` for all connections, or give several the same `keys`.
 
 ## Hiding the name
 

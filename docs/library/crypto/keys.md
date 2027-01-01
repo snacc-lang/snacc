@@ -6,7 +6,7 @@
 - `Key.from(&bytes)` takes bytes from `hkdf` or a random source, **never a password as it is**, and returns `None` for another length.
 - `key.reveal()` lends the bytes, to use or store them. A copy is a plain list that nobody wipes.
 
-Every type here that holds a secret (a key, a private key, a hasher, a `Scalar`) behaves the same:
+Every type here that holds a secret (a key, a private key, a `Scalar`) behaves the same:
 
 - It zeroes its bytes when freed.
 - `"{key}"` shows `Key`.

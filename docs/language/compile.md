@@ -58,6 +58,6 @@ Where no such process is to be had, for a target without a system or when the co
 Compile-time and run-time code come from the same intermediate form, so `+` means the same in both.
 
 ## Reproducible builds
-The same files built for the same target give the same bytes, on every machine, in every directory and on every day. Nothing about where or when a program was built goes into it.
+The same files built for the same target give the same bytes, on every machine, in every directory and on every day. Nothing about where or when a program was built goes into it, but for one thing: with `--debug`, the program holds the directory it was built in, for the debugger.
 
 A function that gets no right returns the same for the same arguments, apart from [addresses and cores](../design/isolation.md#what-it-does-not-promise). Maps list their keys in the order they were added, `list` gives names in order, and floats have the same bits on every machine and behind an `@`. Whatever differs between runs comes from the [system](system.md), so it shows in a signature.

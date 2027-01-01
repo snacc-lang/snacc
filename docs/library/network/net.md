@@ -62,7 +62,7 @@ A place is a host and a port: `api.example.org:443`, `10.0.0.7:5432`, `[::1]:80`
 | `door.accept()` | `Result(Stream, io.Error)`, the next connection |
 | `door.port()` | `Result(int, io.Error)` |
 | `for stream in door` | every connection, each a `Result(Stream, io.Error)` |
-| `door.incoming()` | the same, without taking the listener from its owner |
+| `door.incoming()` | the same without taking the listener from its owner, but it ends after `close` with no last `Err` |
 | `door.set_timeout(Some(nanoseconds))` | `Result((), io.Error)`. `None` waits forever |
 | `door.close()` | ends every wait for a connection, also in other tasks |
 

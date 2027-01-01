@@ -21,7 +21,7 @@ demo := () -> int {
 
 ## What copies and what moves
 - **Copied:** `int`, `u8`, `bool`, `str`, functions, `&` references, and tuples and types made only of these.
-- **Moved:** `List`, `any`, types that contain themselves, and everything that holds one of these. After `b := a` the value lives in `b`, and using `a` is refused.
+- **Moved:** `List`, `any`, `Rc`, types with a `drop`, types that contain themselves, and everything that holds one of these. After `b := a` the value lives in `b`, and using `a` is refused.
 
 Definitions, `=`, arguments, fields and results all move. `a.copy()` makes a second value, and you always have to write it. It copies what a reference points at, also one in an `Option`: `all.get(id).copy()` is an `Option(Note)` for a list of notes.
 

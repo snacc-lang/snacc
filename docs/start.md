@@ -23,7 +23,7 @@ The script takes the file for your machine, compares its hash, and puts it into 
 
 You can also [build it yourself](contributing/building.md), on Linux.
 
-To update, run the script of the newer version. To remove snacc, delete that file and `~/.cache/snacc`.
+To update, run the script of the newer version. To remove snacc, delete that file and the cache: `~/.cache/snacc`, `$XDG_CACHE_HOME/snacc` when that is set, or `%LOCALAPPDATA%\snacc` on Windows.
 
 ## First program
 ```sh

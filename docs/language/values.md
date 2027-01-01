@@ -67,7 +67,7 @@ test "it wraps before it is widened" { sum(200, 100) == 44 }
 
 **A result is rounded to the nearest float, and nothing panics.** `1.0 / 0` is infinite and `0.0 / 0` is a NaN, which is equal to nothing. All NaNs count as one: `x.bits()` gives the same number for each. You can compare floats with `==` and `<`, but a float isn't `Eq`, so it can't be a map key. There is no `%` and no wrapping, so `x: f64 = 7 % 2` is refused too.
 
-An `f32` goes into an `f64` by itself. An integer that isn't a literal doesn't, since `7 / 2` would then be 3 or 3.5 depending on the expected type.
+An `f32` goes into an `f64` by itself. An integer that isn't a literal doesn't, since `a / b` of two integers would then be 3 or 3.5 depending on the expected type.
 
 | Written | Gives |
 |---|---|

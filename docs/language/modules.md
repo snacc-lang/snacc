@@ -103,7 +103,7 @@ Both come with the compiler. `use std.strings` brings in one file of `std`, and 
 
 **You can't replace `core` or `std`.** `std` is always the library, so a file of the program at `std/strings.sn` is never looked at. A program has no `core.sn` and no directory `core` that it could use, and no package is called `core` or `std`.
 
-To change the library, write out a copy with `snacc util library DIR` and build with `snacc build --library DIR`. The copy holds a `core.sn`, a `core` and a `std`.
+To change the library, write out a copy with `snacc util library DIR` and build with `snacc build --library DIR`. The copy holds a `core.sn`, a `core`, a `std` and a `bare`.
 
 A file of `std` that uses `raw`, the way to the machine, begins with a line such as `pub(std)`, so no program can use it. Everything else in `std` is ordinary snacc.
 

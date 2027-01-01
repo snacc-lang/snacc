@@ -16,7 +16,7 @@ The second argument picks another `Format`:
 - `pack(&bytes, tries = 32)` searches that many earlier positions for each match. More is slower and smaller, up to 63. With 1 or 2 it takes the first match it finds, which is more than twice as fast and about a tenth larger.
 - `unpack(&bytes, most = 1024 * 1024 * 1024)` refuses output larger than `most`, since a few bytes can expand to gigabytes.
 - Gzip members and Zstandard frames that follow one another unpack into one result. Skippable Zstandard frames add nothing.
-- Other data after a complete file is `Invalid`.
+- Other data after a complete file is `Invalid`, or `Truncated` when it is too short to tell.
 - A packed Zstandard frame records its size and has a checksum.
 - An `Error` is `Truncated`, `Invalid`, `WrongFormat(format)`, `WrongChecksum`, `WrongDictionary`, `TooLarge(most)` or, from a `Decoder`, `WideWindow(window, most)`.
 

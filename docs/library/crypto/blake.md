@@ -35,7 +35,7 @@ test "of who has the key" {
 - `blake3.of(&bytes)` and `blake3.Hasher` give a `Digest(32)`.
 - `blake3.Hasher.keyed(&key)` takes a `Key(32)` and gives a code.
 - `hasher.bytes(count)` gives as many bytes as you ask for, like a SHAKE, and `finish()` the first 32.
-- `key: keys.Key(32) = blake3.derive(&secret, "example.org 2026-12-30 sessions")` derives a key for one use from a secret that is already a good key. For other secrets use `hkdf`. The string names the use, and has to be written in the program, not come from outside.
+- `key: keys.Key(32) = blake3.derive(&secret, "example.org 2026-12-30 sessions")` derives a key for one use from a secret that is already a good key. For other secrets use `hkdf`. The string names the use, and should be written in the program, not come from outside.
 
 ```test
 use std.crypto.blake3

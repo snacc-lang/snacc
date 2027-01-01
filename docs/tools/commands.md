@@ -28,7 +28,7 @@ A file in a subfolder belongs to the program above it, as in an editor: the clos
 | `snacc explain CODE` | explain an error, panic or check, with an example. The start of a code lists all that begin so |
 | `snacc bench PATH [ARGUMENT...]` | measure a program that calls [`std.bench`](bench.md), and show what changed since its last run |
 
-- **`run` and `bench`**: what follows the path goes to the program, without the first `--`.
+- **`run` and `bench`**: what follows the path goes to the program, without a `--` right after the path.
 - **`check`, `test` and `format`** take several paths. For `check` and `test` each is a program of its own, so `snacc check examples/*.sn` looks at a directory of small programs without a `main.sn`.
 - **`run`, `build` and `test`** say in one line how many warnings and notes `snacc check` has for the program. Only when their messages go to a terminal, and not with `-q` or `--json`: scripts get what they got before.
 - **`check`**: `--list` shows all checks, also of a program that is refused, but then without the rules of its package. `--only` picks some, `--fix` applies unambiguous suggestions and `--strict` fails on notes too. `--errors` is faster: it only reports what is refused before constants are computed. `--target` checks for another system.

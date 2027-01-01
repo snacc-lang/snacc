@@ -78,7 +78,7 @@ leave := (room: &tasks.Shared(int)) { room.change((inside) { inside -= 1 }) }
 - Neither the value nor a function's result may hold a reference.
 - A task waiting for its turn can't be stopped, so keep `change` short. Turns are not in order, but every half millisecond the one that waits longest in `when`, `acquire`, `push` or `pop` is next.
 - Tasks that each hold one value and wait for the other's panic, with the call stacks of all of them. So does changing a value inside its own change.
-- Inside a change, starting a loop over tasks, ending one, or waiting in `when` on another value panics, since other tasks may need what you hold. What gives `timeout = Some(0)` does not wait.
+- Inside a change, starting a loop over tasks, ending one, waiting in `when` on another value, waiting for a full or empty queue or a semaphore, or reading the same value with `get` panics, since other tasks may need what you hold. What gives `timeout = Some(0)` does not wait.
 - Nothing detects a `when` whose condition never becomes true.
 
 ## tasks.Semaphore

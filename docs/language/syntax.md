@@ -9,7 +9,7 @@ How names, lines, symbols and operators are written, and the full grammar at the
 | `token_count`, `int`, `str` | lower case with `_`: a value, variable, function, field or file. Constants and the built-in scalars and strings too |
 | `_` | takes a value that you do not use |
 
-The compiler checks the casing. Two names in one function can't be the same, and neither can two in one file. A name in a function [can hide](functions.md#surrounding-names) one outside all functions.
+The compiler checks the casing. A name in a function can't hide another of the same function, and neither can two in one file. A name in a function [can hide](functions.md#surrounding-names) one outside all functions.
 
 ## Lines
 **A new line or a comma separates items**, in a file and in `{ }`, `( )` and `[ ]` alike. Empty lines and a separator before a closing bracket mean nothing. Spaces and indentation have no meaning.
@@ -19,7 +19,7 @@ The compiler checks the casing. Two names in one function can't be the same, and
 A line continues on the next one when it can't end there, or the next one can't start:
 
 - A line can't end with `:=` `=` `->` `=>` `|` `.` `:` `,`, an opening bracket, an operator, or a keyword that needs something after it.
-- The next line can't begin with one of these either, nor with `else`.
+- The next line can't begin with one of these either, nor with `else`. A line that begins with `-`, `&`, `(` or `[` starts something new.
 - `.method` continues the line before it, while `.Variant` begins an item.
 
 ## Brackets

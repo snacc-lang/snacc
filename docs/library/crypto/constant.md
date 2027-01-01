@@ -9,11 +9,11 @@ A `Choice` is a yes or no that `if` does not accept. Comparing makes one, and on
 | `equal(a, b)`, `less(a, b)`, `zero(n)` | a `Choice`, for integers of one type |
 | `equal_bytes(&a, &b)`, `zero_bytes(&a)` | the same for a `List(u8)`. Two of different lengths are not equal, and that shows |
 | `less_bytes(&a, &b)` | the same, as numbers whose first byte is the highest. Different lengths panic |
-| `Choice.from(yes)` | a `Choice` of a `bool` that is public |
+| `Choice.from(yes)` | a `Choice` of a `bool`, which may be a secret |
 | `one.and(&other)`, `or`, `xor`, `one.not()` | a `Choice` |
-| `select(&choice, a, b)` | `a` when it holds, else `b` |
-| `swap(&choice, &mut a, &mut b)` | exchanges two integers when it holds |
-| `select_bytes(&choice, &a, &b)` | the same for two `List(u8)` of one length. Two lengths panic |
+| `choice.select(a, b)` | `a` when it holds, else `b` |
+| `choice.swap(&mut a, &mut b)` | exchanges two integers when it holds |
+| `choice.select_bytes(&a, &b)` | the same for two `List(u8)` of one length. Two lengths panic |
 | `select_item(&table, index)` | the item with a secret number. It reads the whole table, and gives 0 when there is none |
 | `wipe(&mut n)`, `wipe_bytes(&mut bytes)` | writes zeros that the compiler does not leave out |
 

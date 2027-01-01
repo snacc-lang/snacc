@@ -61,7 +61,7 @@ Other forms than RFC 3339 go by a pattern, in which `%` and the name of a part s
 | `it.print(&day)` | `str` |
 | `it.parse(text, from)` | `Result(Date, layouts.Error)`. The whole text has to fit, and a weekday has to be that of the date. What the pattern leaves out is that of `from`, 1 January 1970 by default |
 
-The names are English, and what is printed reads back the same. So behind a number without zeros there has to be a sign that is no digit.
+The names are English, and what is printed for the years 0 to 9999 reads back the same. So behind a number without zeros there has to be a sign that is no digit.
 
 ```test
 use std.date

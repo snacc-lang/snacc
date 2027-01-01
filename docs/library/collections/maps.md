@@ -12,7 +12,7 @@ ages := () -> maps.Map(str, int) {
 }
 ```
 
-A key, or an item of a `Set`, can be any type that `==` compares. Every function borrows it, and **only a new key is copied**, so counting the words of a text makes one string for each different word. That holds for a key made on the spot too: it is copied once when it is new. You iterate in insertion order, except that **removing an entry moves the last one into its place**.
+A key, or an item of a `Set`, can be any type that `==` compares, but floats and what holds one. Every function borrows it, and **only a new key is copied**, so counting the words of a text makes one string for each different word. That holds for a key made on the spot too: it is copied once when it is new. You iterate in insertion order, except that **removing an entry moves the last one into its place**.
 
 ## Map
 

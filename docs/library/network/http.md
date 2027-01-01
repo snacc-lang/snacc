@@ -39,7 +39,7 @@ See also [HTTP/3](http3.md), [routes](routes.md), [forms, cookies and WebSocket]
 |---|---|
 | `timeout`: nanoseconds for each wait (a connection, a head, a piece of a body) | 30 seconds |
 | `redirects`: how many to follow. 0 returns them as answers | 10 |
-| `oldest`: `tls.V13` refuses servers with only TLS 1.2 | |
+| `oldest`: `tls.V13` refuses servers with only TLS 1.2 | `tls.V12` |
 
 **A client reaches what its `Net` reaches**, also when a server redirects it. Give it `&sys.net.only(&["api.example.org:443"])?` for a service that you know.
 
@@ -102,7 +102,7 @@ The limits are always on.
 
 - The body is read when the handler reads it, and a client that waits with `expect: 100-continue` is told then.
 - The answer does not wait for what a handler leaves unread. The connection ends if that is more than 65,536 bytes, or does not arrive within a second.
-- The server sets `date`, `content-length` and `transfer-encoding`. A length in your headers is ignored.
+- The server sets `date`, `content-length` and `transfer-encoding`. A length in your headers is ignored, and a `date` of yours is kept.
 - A request that two programs could read differently gets a 400 and the connection ends: two `content-length`, or one beside `transfer-encoding`, two hosts, a space before a colon, folded lines. In HTTP/2 only that request ends.
 - A panic in a handler ends the program.
 
@@ -126,7 +126,7 @@ A body is `http.Bytes(bytes)`, or `http.Body.from(reader, len = ..)`, which is r
 
 ## Headers
 
-`http.Headers.from(&[("accept", "text/html")])` makes headers, and `Headers.new()` none. `of` returns `None` when a name is no token or a value could end its line.
+`http.Headers.from(&[("accept", "text/html")])` makes headers, and `Headers.new()` none. `from` returns `None` when a name is no token or a value could end its line.
 
 | On `Headers` | |
 |---|---|
@@ -150,8 +150,8 @@ An `http.Error` says what it is with `str()`. It and an `http.Fault` have the `s
 | `Malformed(why)` | it is no HTTP |
 | `Cut` | the connection ended before an answer |
 | `Redirects`, `Downgrade(url)` | too many redirects, or one from `https` to `http` |
-| `BadProtocol` | a subprotocol nobody asked for |
-| `NoSocket(status)` | the server wants no WebSocket |
+| `BadProtocol` | a WebSocket subprotocol name that cannot stand in a header |
+| `NoSocket(status)`, `Status(status)` | the server wants no WebSocket; an answer says that what was asked for did not come |
 
 `http.Transport` is what `over` and `answer` need from a stream.
 

@@ -22,7 +22,7 @@ To fit the `width` of `sys.stdout.dimensions()`, first columns without text go, 
 
 | Function | Returns |
 |---|---|
-| `bytes(count)`, `duration(nanoseconds)`, `count(n)` | three digits, rounded, and a unit: `4.43 MB`, `84.2 ms`, `184k` |
+| `bytes(count)`, `duration(nanoseconds)`, `count(n)` | rounded, mostly to three digits, and a unit: `4.43 MB`, `84.2 ms`, `184k` |
 | `scaled(count, &units, by)` | the same in other units, each `by` times the one before |
 | `bar(part, whole, room, colors = None)` | a share as a bar, to an eighth of a cell |
 | `width(&text)` | the cells it takes in a terminal |

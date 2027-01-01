@@ -17,7 +17,7 @@ Each function starts with `&input, &output, question` and takes an `option`, the
 | `ask.confirm(.., option, default = False)` | `bool`: `y`, `n`, or Enter for `default` |
 | `ask.choose(.., &choices, option, default = 0)` | the index of the choice, picked with the arrows |
 | `ask.input(.., option, default = "", check)` | `str`, asked again while `check` says what is wrong |
-| `ask.password(.., option)` | [`Secret(List(u8))`](../crypto/secret.md), at most 1024 bytes. Nothing is shown |
+| `ask.password(.., option)` | [`Secret(List(u8))`](../crypto/secret.md), at most 1024 bytes, and what is typed beyond that is dropped. Nothing is shown |
 
 The errors are an `ask.Error`:
 

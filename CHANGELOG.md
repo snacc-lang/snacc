@@ -84,6 +84,7 @@
 - `watch` and `track` see writes to a file that stays open, such as a log.
 - `unicode.caseless` is right for ranges that are not in order.
 - A second `lock` on a `File` gives up the first one, also when it fails: this is now said.
+- Sentences of the docs and doc comments that were not true.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

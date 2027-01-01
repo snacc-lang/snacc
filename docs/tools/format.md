@@ -53,7 +53,7 @@ identity := [1, 0,
 // format on
 ```
 
-Without the second one it holds to the end of the file. Both have to be in the same brackets.
+Without the second one it holds to the end of the file, and inside a block that is an error. Both have to be in the same brackets.
 
 ## Settings
 
