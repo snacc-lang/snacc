@@ -4,15 +4,17 @@ Use HMAC to check that a message comes from somebody who has the key, and HKDF t
 
 ## std.crypto.hmac
 
-`hmac.of(sha2.Sha256.new, &key, &bytes)` returns a `Digest` that only a holder of the key can make. The first argument picks the hash.
+`hmac.of(sha2.Sha256.new, &key, &bytes)` returns an `hmac.Code` that only a holder of the key can make. The first argument picks the hash.
 
 - For data in pieces use `hmac.Hasher.new(sha2.Sha256.new, &key)`. `hasher.again()` copies it, with the key and all so far.
-- **Compare two codes as digests, with `==`.** Comparing strings or lists stops at the first difference, which tells an attacker how far a guess was right.
+- **Compare two codes with `==`, and not their text or bytes.** `hmac.Code.parse(text)` reads one from hex, and `hmac.Code.from(&bytes)` one from bytes. Comparing strings or lists stops at the first difference, which tells an attacker how far a guess was right. [`snacc check`](../../tools/checks.md) finds that.
+- `code.str()` is hex and `code.bytes()` a list, to send it.
 - Any type that fits `hmac.Hash` works, here and in `hkdf`, also your own hash: `block()` is how many bytes it takes at once, and `finish()` returns `hmac.Digest.of(bytes)` from an `Array(u8, size)`.
 
 ```test
 use std.crypto.hmac
 use std.crypto.sha2
+use std.strings
 
 // SHA-256 twice, as Bitcoin has it.
 Twice := (sum: sha2.Sha256) {
@@ -33,7 +35,7 @@ test "with a hash of one's own" {
     mut outer := Twice.new()
     outer.push(&List.repeat(bits.xor(u8(7), 0x5C), 64))
     outer.push(&inner.finish().bytes())
-    code == outer.finish()
+    hmac.Code.from(&outer.finish().bytes()) == Some(code)
 }
 
 test "authenticated with a key" {
@@ -42,6 +44,12 @@ test "authenticated with a key" {
     code.str() == "54d4e3edd30d25138adefd6b6f6f474fc5022fde1dd424c14820aa5ec82b0770"
     code == hmac.of(sha2.Sha256.new, &"key".bytes(), &message)
     code != hmac.of(sha2.Sha256.new, &"other".bytes(), &message)
+}
+test "what a webhook sends" {
+    header := "sha256=54d4e3edd30d25138adefd6b6f6f474fc5022fde1dd424c14820aa5ec82b0770"
+    code := hmac.of(sha2.Sha256.new, &"key".bytes(), &"pay 5".bytes())
+    hmac.Code.parse(header.strip_prefix("sha256=")?) == Ok(code)
+    hmac.Code.parse("54d4") != Ok(code)
 }
 test "in pieces" {
     mut hasher := hmac.Hasher.new(sha2.Sha512.new, &"key".bytes())

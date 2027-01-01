@@ -37,6 +37,7 @@
 - `update` and `update --check` end with 1 when an address does not answer or a newer release is broken, and keep that package as it is.
 - `http.Client.only(&hosts)` and `http.Outside` are gone. Give the client a smaller `Net` in their place: `http.Client.new(&sys.net.only(&["api.org:443"])?, ..)`.
 - `io.Outside` reads `outside of what this right reaches`, since it is about the network too. It was `path escapes the directory`.
+- **Breaks programs that name `hmac.Digest` for what HMAC gives.** `hmac.of` and `hmac.Hasher` give an `hmac.Code(n)` and no longer an `hmac.Digest(n)`. Its `bytes()`, `str()` and `==` are the same, and `hmac.Code.parse(text)` and `.from(bytes)` read the code that somebody sent. A hash of your own still gives an `hmac.Digest`.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
@@ -85,6 +86,7 @@
 - `unicode.caseless` is right for ranges that are not in order.
 - A second `lock` on a `File` gives up the first one, also when it fails: this is now said.
 - Sentences of the docs and doc comments that were not true.
+- `suspect.secret` also finds a secret that got a name or was copied before it is compared, one in a text or as hex, and the code of an HMAC that is compared as text or bytes: `"sha256={hmac.of(..)}" == header`.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
