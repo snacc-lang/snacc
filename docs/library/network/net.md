@@ -22,7 +22,7 @@ ask := (host: &net.Host, what: str) -> Result(str) {
 | `host.connect(timeout = 30 * time.second)` | `Result(Stream, io.Error)` |
 | `sys.net.resolve(name, timeout = 30 * time.second)` | `Result(List(str), io.Error)`, the addresses of a host name. For other records see [`std.net.dns`](dns.md) |
 
-`connect` looks up the address of the name and tries each one, IPv4 and IPv6. All of that takes `timeout` at most, and the other side may stay silent that long later too.
+`connect` looks up the addresses of the name and tries one after the other, IPv4 and IPv6 in turn. One that is silent for 250 ms is not given up, but the next one is tried beside it, and the first that answers wins ([RFC 8305](https://www.rfc-editor.org/rfc/rfc8305)). All of that takes `timeout` at most, and the other side may stay silent that long later too. When no address works, the error is that of the first one.
 
 ## Listening
 

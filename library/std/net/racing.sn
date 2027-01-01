@@ -1,0 +1,125 @@
+pub(std)
+
+use std.io
+use std.lists
+use std.net.blocking
+use std.numbers
+use std.os
+use std.os.sockets
+use std.tasks.waits
+use std.time
+
+// Connecting to a host that has several addresses, where a silent one holds up no other: RFC 8305.
+
+// How long an address is alone before the next one is tried beside it.
+pub delay := 250 * time.millisecond
+
+// In the order to try them. The families take turns, beginning with that of the first one, so that
+// one of them that does not work here costs a single delay.
+pub ordered := (all: List(List(u8))) -> List(List(u8)) {
+    all.len() < 2 => all
+    first := all[0].len()
+    own := all.filter((one) { one.len() == first })
+    others := all.filter((one) { one.len() != first })
+    mut out: List(List(u8)) = []
+    for i in 0..numbers.max(own.len(), others.len()) {
+        for side in [&own, &others] { if side.get(i) is Some(one) { out.push(one.copy()) } }
+    }
+    out
+}
+// The first of these `sockaddr`s that is connected before `until`. Each one after the first begins
+// when the one before it failed or had its `delay`, and those that began go on. When none works it
+// says why the first did not. With datagrams it is the first one that there is a way to.
+pub connect := (
+    all: &List(List(u8))
+    streams: bool
+    until: int
+) -> Result(os.Handle, io.Kind) {
+    mut tried: List(os.Handle) = []
+    mut next := 0
+    mut begins := os.clock(True)
+    mut failed: Option(io.Kind) = None
+    while {
+        now := os.clock(True)
+        if next == all.len() and tried.len() == 0 { return Err(failed.or(io.UnknownHost)) }
+        if until <= now { return Err(io.TimedOut) }
+        if next < all.len() and begins <= now {
+            next += 1
+            begun(&all[next - 1], streams) is {
+                Ok((socket, True)) => return settled(socket)
+                Ok((socket, False)) => { tried.push(socket), begins = now + delay }
+                Err(why) => failed = Some(failed.or(why))
+            }
+            continue
+        }
+        limit := { next < all.len() => numbers.min(until, begins), until }
+        if not waits.any_ready(&tried.map((one) { one.number }), os.to_write, &Some(limit))? {
+            continue
+        }
+        mut at := 0
+        while at < tried.len() {
+            if tried.len() > 1
+                    and not waits.ready(tried[at].number, os.to_write, &Some(0), late = True)? {
+                at += 1
+                continue
+            }
+            socket := tried.remove(at)
+            sockets.connected(&socket) is {
+                Ok(_) => return settled(socket)
+                Err(why) => { failed = Some(failed.or(why)), begins = os.clock(True) }
+            }
+        }
+    }
+}
+// Whether it is connected already.
+begun := (to: &List(u8), streams: bool) -> Result((os.Handle, bool), io.Kind) {
+    socket := sockets.open_socket(to, streams)?
+    socket.set_nonblocking(True)?
+    is_there := sockets.start_connect(&socket, to)?
+    Ok((socket, is_there))
+}
+settled := (socket: os.Handle) -> Result(os.Handle, io.Kind) {
+    sockets.settle(&socket)?
+    Ok(socket)
+}
+
+test "the families take turns" {
+    four := (last: u8) -> List(u8) { [10, 0, 0, last] }
+    six := (last: u8) -> List(u8) { List.repeat(0, 15).concat(&[last]) }
+    ordered([four(1), four(2), four(3), six(1)]) == [four(1), six(1), four(2), four(3)]
+    ordered([six(1), six(2), four(1), four(2)]) == [six(1), four(1), six(2), four(2)]
+    ordered([four(1), four(2)]) == [four(1), four(2)]
+    ordered([]) == []
+}
+test "without an address nobody is found" {
+    connect(&[], True, waits.after(time.minute)) is Err(io.UnknownHost)
+}
+test "a silent address holds up no other, and one that refuses ends no wait" {
+    here := (port: int) -> List(u8) { sockets.sockaddr(&[127, 0, 0, 1], port) }
+    door := (queue: int) -> Result((os.Handle, List(u8)), io.Kind) {
+        socket := sockets.open_socket(&here(0), True)?
+        blocking.bind(&socket, &here(0), queue)?
+        place := here(sockets.port_of(&socket)?)
+        Ok((socket, place))
+    }
+    (silent, full) := door(0)?
+    (open, other) := door(9)?
+    // Once all places are taken nobody hears an answer from there. Elsewhere than on Linux it can
+    // be a refusal.
+    mut taken: List(os.Handle) = []
+    for _ in 0..9 {
+        until := waits.after(50 * time.millisecond)
+        connect(&[full.copy()], True, until) is {
+            Ok(one) => taken.push(one)
+            Err(_) => break
+        }
+    }
+    taken.len() < 9
+    got := connect(&[full.copy(), other], True, waits.after(time.minute))?
+    sockets.peer_of(&got)?.port == sockets.port_of(&open)?
+    closed := { (_gone, place) := door(1)?, place }
+    late := connect(&[full.copy(), closed.copy()], True, waits.after(2 * delay))
+    os.system != "linux" or late is Err(io.TimedOut)
+    connect(&[closed.copy(), closed], True, waits.after(time.minute)) is Err(io.Refused)
+    _ = (silent, taken)
+}
