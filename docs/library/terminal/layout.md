@@ -26,11 +26,12 @@ To fit the `width` of `sys.stdout.dimensions()`, first columns without text go, 
 | `scaled(count, &units, by)` | the same in other units, each `by` times the one before |
 | `bar(part, whole, room, colors = None)` | a share as a bar, to an eighth of a cell |
 | `width(&text)` | the cells it takes in a terminal |
+| `cluster(&text, at)` | `(end, cells)` of what is drawn as one from this byte on, as [`unicode.cluster`](../text/unicode.md) cuts a text |
 | `pad(&text, room, side = Left)` | the text padded with blanks to `room` cells, behind it, or in front with `Right` |
 | `shorten(&text, room, cut = End, mark = "…")` | the text in `room` cells, with the mark for what is missing |
 | `wrap(&text, room)` | its lines, broken between words, or inside a word longer than a line |
 
-With `Some(&colors)`, `bar` shows progress instead: a line of `room` cells, green as far as it got. `width` counts two for `語` and for emoji drawn as pictures. It counts none for a mark that goes onto the letter before it, such as a vowel of Thai, and none for joiners and other characters that only steer the layout. A spacing mark, as in Devanagari, counts one.
+With `Some(&colors)`, `bar` shows progress instead: a line of `room` cells, green as far as it got. `width` counts two for `語` and for emoji drawn as pictures. It counts none for a mark that goes onto the letter before it, such as a vowel of Thai, and none for joiners and other characters that only steer the layout. A spacing mark, as in Devanagari, counts one. A joined emoji, a flag and a picture with a shade of skin count as one picture, and `shorten` and `wrap` never cut inside them.
 
 With `colors.ascii`, which [`detect`](ansi.md) sets for a locale without UTF-8, tables cut with `...` and bars use `=`, `-` and `#`.
 
@@ -81,6 +82,7 @@ test "a value over several lines" {
 }
 test "as wide as there is room" {
     layout.width("語a") == 3
+    layout.cluster(&"👩\xE2\x80\x8D🔬!", 0) == (11, 2)
     layout.pad("語a", 5) == "語a  " and layout.pad("4 B", 5, layout.Right) == "  4 B"
     layout.shorten("a long remark", 7) == "a long…"
     layout.shorten("a long remark", 7, mark = "...") == "a lo..."

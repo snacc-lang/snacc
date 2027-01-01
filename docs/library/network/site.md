@@ -46,13 +46,22 @@ Brotli is not offered, since std has none.
 
 ## Events
 
-`http.events(source)` answers with server-sent events for as long as `source.next()`, an `http.EventSource`, returns an `http.Event(data, name = "", id = "", retry = None)`.
+`http.events(source)` answers with server-sent events for as long as `source.next()`, an `http.EventSource`, returns an `http.Event(data, name = "", id = "", retry = None)`. Each listener has a source of its own.
 
 - `next` takes `&self`, and the source holds no reference. What changes from one call to the next is in a [`tasks.Shared`](../concurrency/tasks.md#tasksshared), and what it shares with the rest of the program in an `Rc`.
 - `next` can wait for an event. An empty event is a comment, which keeps the connection busy.
-- **The answer holds one of the server's [`workers`](http.md#limits) while it lasts.** A server has at most `workers - 1` of them at once, 63 by default, so that one is left for other requests, and says 503 to the next. Raise `workers` for more listeners, or use a [WebSocket](web.md#websocket) of `request.upgrade`, which holds none while it is silent.
+- **The answer holds one of the server's [`workers`](http.md#limits) while it lasts.** A server has at most `workers - 1` of them at once, 63 by default, and says 503 to the next. When all listeners hear the same, use a topic.
 - It holds no borrow, since it outlives the handler.
 - Once the door gives nobody anymore, it ends with its next event. One with no event within `grace` (5 seconds) is stopped: a wait in `next` fails, as in any stopped [task](../concurrency/tasks.md).
+
+### A topic
+
+A topic is for events that many hear. The handler answers with `request.listen(&topic)`, and whoever has news calls `topic.send(&event)`, from any task. `topic.len()` says how many listen.
+
+- **Over HTTP/1.1 a listener holds no task and no worker**, like a silent connection: about 1 KB of the program's memory, 3 KB with TLS, and the system's socket. Over HTTP/2 and HTTP/3 it has the task of its request, with the limits of `http.events`.
+- `send` waits for nobody. A listener that does not take all of an event at once is let go, and so is one over HTTP/2 that is 64 events behind. A browser then connects again.
+- One that has heard nothing for `idle` gets a comment, which finds out who is gone. `served` hears of the answer when it begins, with a `size` of 0.
+- Of the `connections` one address has at most half for listeners and WebSockets together. The next gets a 503. [An example](examples/topic.md) is a server that says what is posted to it.
 
 ## Who and how often
 

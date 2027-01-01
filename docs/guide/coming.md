@@ -67,6 +67,9 @@ milk: 1
 | In Python | In snacc |
 |---|---|
 | `len(xs)` | `xs.len()` |
+| `print("n is", n)`, `f"{x:.2f}"` | `print("n is {n}")`, `"{x.fixed(2)}"` |
+| `s.ljust(8)`, `s.rjust(8)` | `s.pad_end(8)`, `s.pad_start(8)`, of [`std.strings`](../library/text/strings.md) |
+| `for k, v in d.items()` | `for (k, v) in d.pairs()` |
 | `[f(x) for x in xs if p(x)]` | `xs.filter(p).map(f)`, with [`use std.lists`](../library/collections/lists.md) |
 | `dict`, `set` | [`maps.Map`, `maps.Set`](../library/collections/maps.md) |
 | `raise`, `try`, `except` | [`Result` and `?`](../language/errors.md) |

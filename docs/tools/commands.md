@@ -11,6 +11,8 @@ snacc format .     # format the source files
 
 `snacc COMMAND --help` lists all options. `PATH` is a package directory, a file, or `-` for stdin, and defaults to `.`.
 
+A file in a subfolder belongs to the program above it, as in an editor: the closest directory above with a `main.sn` or a `package.sn`. So `snacc test screen/view.sn` finds the modules that `view.sn` uses from there, and says which program it took. A file with neither file in its folder or above stands alone, and so does one with a `main` of its own.
+
 ## Everyday
 
 | Command | |

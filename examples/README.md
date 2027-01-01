@@ -44,6 +44,7 @@ The first two lines of each say what it is and how to run it.
 | [ini](large/ini) | a language server for INI files: errors, hover, completion, rename | 500 | `packages/lsp` |
 | [cheeks](large/cheeks) | a viewer for what fills your disk, on the whole screen | 1,000 | `terminal`, `layout`, `tasks`, `fs` |
 | [kv](large/kv) | a key-value server that speaks the protocol of Redis, with expiry, pub/sub and a log | 1,500 | `net`, `tasks`, `io`, `cli` |
+| [ray](large/ray) | a ray tracer with scenes of TOML and meshes, into a PNG, also as WebAssembly | 900 | `lanes`, `parallel`, `tasks`, `toml` |
 | [forage](large/forage) | a search tool with the options and the output of ripgrep | 2,200 | `regex`, `tasks`, `paths.ignore`, `bytes` |
 | [nibble](large/nibble) | most of `jq`: a small language of its own, with a parser and all | 5,400 | `parallel`, `regex`, `maps`, `floats` |
 
@@ -57,6 +58,7 @@ snacc run examples/large/pantry docs             # then open http://127.0.0.1:80
 snacc run examples/large/cheeks ~                # ? shows the keys
 snacc run examples/large/kv serve                # then redis-cli, or `kv send get a`
 snacc run examples/large/forage -n 'test "\w+' library   # every test that begins with a word
+snacc run examples/large/ray                     # writes out.png
 echo '[3, 4, 5]' | snacc run examples/large/nibble 'map(. * 2) | add'
 ```
 

@@ -1,0 +1,113 @@
+use math.wide
+use render.light
+use render.view
+use scene.built
+use scene.scene
+use std.(lists, numbers, parallel, tasks)
+
+pub Settings := (width: int, height: int, samples: int = 2, bounces: int = 3)
+
+// The pixels of rows `from` up to `to`, three bytes each: red, green and blue.
+pub rows := (world: &scene.Scene, settings: &Settings, from: int, to: int) -> List(u8) {
+    eye := view.View.new(&world.camera, settings.width, settings.height)
+    mut out: List(u8) = []
+    out.reserve!((to - from) * settings.width * 3)
+    // A pixel is the mean of `samples * samples` rays.
+    apart := 1.0 / f32(settings.samples)
+    share := wide.splat(apart * apart)
+    for y in from..to {
+        mut x := 0
+        while x < settings.width {
+            mut r := wide.splat(0.0)
+            mut g := wide.splat(0.0)
+            mut b := wide.splat(0.0)
+            for sy in 0..settings.samples {
+                for sx in 0..settings.samples {
+                    ray := eye.rays(x, y, (f32(sx) + 0.5) * apart, (f32(sy) + 0.5) * apart)
+                    found := light.arriving(ray, world, settings.bounces)
+                    r += found.x * share
+                    g += found.y * share
+                    b += found.z * share
+                }
+            }
+            reds := bytes(r)
+            greens := bytes(g)
+            blues := bytes(b)
+            // The last eight of a row can reach past its end.
+            for lane in 0..numbers.min(8, settings.width - x) {
+                out.push!(reds[lane])
+                out.push!(greens[lane])
+                out.push!(blues[lane])
+            }
+            x += 8
+        }
+    }
+    out
+}
+
+// Light to what a screen takes. A square root is close to how a screen answers to its bytes.
+bytes := (light: wide.Floats) -> Array(u8, 8) {
+    shown := light.max(wide.splat(0.0)).min(wide.splat(1.0)).sqrt() * wide.splat(255.0)
+    whole: Simd(u8, 8) = shown.truncate()
+    whole.lanes
+}
+
+// Rows that one worker does at a time.
+band := 8
+
+bands := (height: int) -> List((int, int)) {
+    mut out: List((int, int)) = []
+    mut y := 0
+    while y < height {
+        out.push!((y, numbers.min(y + band, height)))
+        y += band
+    }
+    out
+}
+
+// All rows, on every core.
+pub on_cores := (world: &scene.Scene, settings: &Settings) -> List(u8) {
+    parts := bands(settings.height)
+    joined(&parallel.map(&parts, (part) {
+        (from, to) := part
+        rows(world, settings, from, to)
+    }))
+}
+
+// The same with `count` tasks, which tell of each band as it is done.
+pub on_tasks := (
+    pool: &tasks.Tasks
+    world: &scene.Scene
+    settings: &Settings
+    count: int
+    told: (int, int) -> ()
+) -> List(u8) {
+    parts := bands(settings.height)
+    numbered := List.generate(parts.len(), (i) { (i, parts[i]) })
+    mut done: List(List(u8)) = List.generate(parts.len(), (_) { [] })
+    mut finished := 0
+    // They arrive in the order in which they are done, each with its number.
+    for (i, part) in pool.over(&numbered, count, (one) {
+        (i, (from, to)) := one
+        (i, rows(world, settings, from, to))
+    }) {
+        done[i] = part.copy()
+        finished += 1
+        told(finished, parts.len())
+    }
+    joined(&done)
+}
+
+joined := (parts: &List(List(u8))) -> List(u8) {
+    mut out: List(u8) = []
+    for part in parts { out.extend!(part) }
+    out
+}
+
+test "cores and one thread give the same bytes" {
+    world := built.world(5)
+    settings := Settings(33, 20, 1, 2)
+    one := rows(&world, &settings, 0, 20)
+    one.len() == 33 * 20 * 3
+    on_cores(&world, &settings) == one
+}

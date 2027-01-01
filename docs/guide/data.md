@@ -19,7 +19,23 @@ test "what is wrong, and where" {
 }
 ```
 
-`{` in a string starts an expression, so a literal brace is `\{`. When the shape is not known, read a `json.Value` and use `pointer("/a/0")`.
+`{` in a string starts an expression, so a literal brace is `\{`. When the shape is not known, read a `json.Value` and use `pointer("/a/0")`. A `Value` in a string shows which case it is, `String("ada")`, so to show what is in it, match it:
+
+```test
+use std.encoding.json
+
+text := (value: &json.Value) -> str {
+    value is {
+        String(s) => s.copy()
+        Null => ""
+        _ => json.print(value).or("")
+    }
+}
+
+test "one cell of a table" {
+    text(&json.String("ada")) == "ada" and text(&json.Bool(True)) == "true"
+}
+```
 
 ## A config file in TOML
 ```test

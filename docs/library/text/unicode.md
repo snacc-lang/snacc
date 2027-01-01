@@ -6,6 +6,8 @@ Properties of code points: the general category, the script and simple case fold
 |---|---|
 | `category(code: int)` | the general `Category`. An unassigned code point is `Cn` |
 | `script(code: int)` | the long name of the script, such as `Greek`, or `Unknown` |
+| `cluster(&text, at: int)` | where the grapheme cluster that begins at this byte ends: a letter with its marks, a joined emoji or a flag, by UAX 29 |
+| `is_pictograph(code: int)` | whether it is `Extended_Pictographic`, an emoji or kept for one |
 | `fold(code: int)` | the simple case folding |
 | `orbit(code: int)` | every code point that folds the same, `code` included |
 | `ranges(name: &str)` | `Option(List(Range))` of a category, script or property, by its short or long name |
@@ -24,6 +26,12 @@ test "what a code point is" {
     unicode.category('a') == .Ll
     unicode.script(0x3B1) == "Greek"
     unicode.version != ""
+}
+
+test "what a reader takes for one character" {
+    unicode.cluster(&"e\xCC\x81x", 0) == 3
+    unicode.cluster(&"🇨🇭🇫🇷", 0) == 8
+    unicode.is_pictograph(0xA9) and not unicode.is_pictograph(int('a'))
 }
 
 test "the cases" {

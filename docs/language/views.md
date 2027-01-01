@@ -33,6 +33,20 @@ A name that a pattern gives for a whole view, as `w` in `word is w`, is that vie
 ## Keeping the text around
 A view borrows what it is a piece of, by the rules for [references](references.md). While it is needed, the string can't change.
 
+**A view of a `str` that `is`, a pattern or `for` found in a value that stays is a view of that value**, as a view of a field is, and so is one of a field of a record that they copied out of it. So it can live on after the name:
+
+```
+first_letters := (words: &List(str)) -> str {
+    mut firsts: List(View(str)) = []
+    for word in words { firsts.push!(word.view(0, 1)) }
+    "{firsts}"
+}
+
+test "views outlive the name that they were made with" {
+    first_letters(&["one", "two"]) == "[\"o\", \"t\"]"
+}
+```
+
 ```wrong
 main := (sys: System) {
     mut line := "one two"

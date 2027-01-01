@@ -1,0 +1,235 @@
+use interpreter.interpreter
+use ir.step
+use machine.executable.file
+use machine.executable.image
+use machine.machine
+use machine.target
+use object
+use std.lists
+use std.numbers
+
+// The program that works out a constant for another target than the compiler's. It has the steps
+// of that target and the machine code and the file of the one that the compiler runs on, with the
+// addresses that the constant has in the target. What runs it stands in its globals, at
+// `machine.runner`, by which `std/confined.sn` asks the system.
+
+// The same steps as a program that runs on `of`. `made` is what is left of the last one.
+pub hosted := (
+    code: &machine.Code
+    of: target.Target
+    made: machine.Ahead
+    threaded: bool
+) -> machine.Code {
+    mut out := code.copy()
+    out.target = of
+    out.cpu = of.cpu()
+    out.system = of.system()
+    out.machine = of.described()
+    out.level = 0
+    out.linked = False
+    out.debug = False
+    out.bare = True
+    out.made = made
+    out.threaded = threaded
+    out.ruined = []
+    out.fixes = []
+    out.order = []
+    out.placed = []
+    out.image = []
+    out.marks = []
+    out.lift = lift(code)
+    out.base += out.lift.by
+    out
+}
+// A module has its program where no system gives memory to anyone, so it goes up to where programs
+// stand.
+pub lift := (code: &machine.Code) -> machine.Lift {
+    code.layout != target.Wasi => machine.Lift()
+    by := image.least - code.base
+    // Up to where it ends below the limit afterwards, so that no global is taken for its own.
+    machine.Lift(code.base, code.limit() - by, by)
+}
+// Whether a program that works out a constant can ask for this library: those that `std/confined`
+// asks, of the system that runs it. The loader would look for all that the code names, also where
+// it never comes, like the branches for other systems.
+pub brought := (system: target.System, library: &str) -> bool {
+    system is {
+        Macos => library == "/usr/lib/libSystem.B.dylib"
+        Windows => library == "kernel32.dll" or library == "ntdll.dll"
+        Linux | Bare | Wasi => False
+    }
+}
+
+// The largest page that a Linux has, and what the address of a file of Windows is a multiple of.
+widest := 64 * 1024
+mega := 1024 * 1024
+// The word at `machine.runner` has the ELF number of the processor, these bits for the system,
+// and above them the MiB of stack.
+pub systems := 0xFF0000
+// How far up the system of ARM Macs has such a program, which leaves the first 4 GB to nobody.
+// Further than its own programs, so that the headers have room in front.
+raised := 0x1_0000_0000
+
+// The globals as the file has them, from `low` on: up to the word that says what runs it, and room
+// behind.
+Globals := (low: int, size: int, held: List(u8))
+globals := (code: &machine.Code, grain: int, system: int) -> Globals {
+    (at, space) := code.globals()
+    low := at / grain * grain
+    mut held: List(u8) = List.repeat(0, machine.runner - low)
+    stack := bits.shl(deepest(code.stack) / mega, 24)
+    image.little(&mut held, code.machine.number + bits.shl(system, 16) + stack, step.word)
+    Globals(low, at + space - low, held)
+}
+// The bytes of stack of such a program, on every host: what the program asks for, and as much as
+// the evaluator has at least.
+pub deepest := (asked: int) -> int {
+    numbers.round_up(numbers.max(asked, interpreter.most_stack), mega)
+}
+// A file that the compiler runs for the image that is there.
+pub program := (code: &mut machine.Code) -> List(u8) {
+    code.system is {
+        Linux => elf(code)
+        Windows => pe(code)
+        Macos => macho(code)
+        Bare | Wasi => panic("the compiler runs on neither")
+    }
+}
+// It can have the addresses of any system, also one that does not begin a page. It makes its stack
+// below `memory.stack` itself, which can be less where addresses are short.
+elf := (code: &mut machine.Code) -> List(u8) {
+    Globals(low, space, held) := globals(code, widest, 0)
+    from := numbers.round_up(widest + held.len(), widest) + code.base % widest
+    size := code.image.len()
+    mut bytes: List(u8) = List.repeat(0, widest)
+    bytes.extend!(&held)
+    while bytes.len() < from { bytes.push!(0) }
+    bytes.extend!(&code.image)
+    file.written(object.Program(
+        file.kind_of(code.cpu)
+        object.Linux
+        bytes
+        [
+            object.Segment(.Execute, code.base, size, from, size, widest)
+            object.Segment(.Write, low, space, widest, held.len(), widest)
+        ]
+        code.start
+    ))
+}
+// Windows wants each part to begin where the one before ends, so what is between the program and
+// its globals is room that nobody reads.
+pe := (code: &mut machine.Code) -> List(u8) {
+    page := 4096
+    (at, _) := code.globals()
+    Globals(low, space, held) := globals(code, page, 1)
+    begin := code.base / page * page
+    // The headers stand one page below the first part, at a multiple of 64 KB.
+    first := numbers.min(at, code.base) / widest * widest - widest + page
+    mut parts := Parts(List.repeat(0, page), [], page)
+    length := code.base - begin + code.image.len()
+    // The first one reaches down to `first`.
+    if code.base < at {
+        size := numbers.round_up(begin + length, page) - first
+        parts.put!(.Execute, first, size, code.base - first, &code.image)
+        parts.room!(first + size, low)
+        parts.put!(.Write, low, numbers.round_up(space, page), 0, &held)
+    } else {
+        size := numbers.round_up(low + space, page) - first
+        parts.put!(.Write, first, size, low - first, &held)
+        parts.room!(first + size, begin)
+        parts.put!(.Execute, begin, numbers.round_up(length, page), code.base - begin, &code.image)
+    }
+    Parts(bytes, segments, _) := parts
+    imports := code.imports.map((one) {
+        object.Import(one.library.copy(), one.name.copy(), code.address(one.label))
+    })
+    file.written(object.Program(
+        file.kind_of(code.cpu)
+        object.Windows
+        bytes
+        segments
+        code.start
+        imports
+        stack = deepest(code.stack)
+    ))
+}
+// The parts of a file for Windows, each from a page of the file and of the memory on.
+Parts := (bytes: List(u8), segments: List(object.Segment), page: int) {
+    // `content` stands `front` bytes behind the start of the part.
+    put! := (
+        &mut self
+        rights: object.Rights
+        from: int
+        size: int
+        front: int
+        content: &List(u8)
+    ) {
+        while self.bytes.len() % self.page != 0 { self.bytes.push!(0) }
+        offset := self.bytes.len()
+        for _ in 0..front { self.bytes.push!(0) }
+        self.bytes.extend!(content)
+        stored := front + content.len()
+        self.segments.push!(object.Segment(rights, from, size, offset, stored, self.page))
+    }
+    // Room without content from one address up to another.
+    room! := (&mut self, from: int, to: int) {
+        if from < to {
+            self.segments.push!(object.Segment(.Read, from, to - from, align = self.page))
+        }
+    }
+}
+macho := (code: &mut machine.Code) -> List(u8) {
+    kind := file.kind_of(code.cpu)
+    unit := object.page(kind, object.Macos)
+    shift := { code.target.moves() => raised, 0 }
+    moves := { code.target.moves() => file.moved(code, shift), [] }
+    Globals(low, space, held) := globals(code, widest, 2)
+    // The headers stand in front of what the file holds. The loader finds the start as far behind
+    // them in memory as it is in the file, so the code stands in the file as in memory, and the
+    // globals behind the headers or behind the code, whichever is lower.
+    front := numbers.round_up(object.head(kind, object.Macos), widest)
+    lead := code.base % unit
+    at := code.base - lead
+    offset := at - numbers.min(low, at) + front
+    size := lead + code.image.len()
+    behind := numbers.round_up(offset + size, widest)
+    globals_at := { low < at => front, behind }
+    mut bytes: List(u8) = List.repeat(0, front)
+    if low < at { bytes.extend!(&held) }
+    while bytes.len() < offset + lead { bytes.push!(0) }
+    bytes.extend!(&code.image)
+    if low > at {
+        while bytes.len() < behind { bytes.push!(0) }
+        bytes.extend!(&held)
+    }
+    // The globals, what moves with the program where it moves, and the code.
+    texts := { code.target.moves() => lead + code.entry(), 0 }
+    mut parts := [
+        object.Segment(.Write, low + shift, space, globals_at, held.len(), unit)
+        object.Segment(
+            .Execute
+            at + shift + texts
+            size - texts
+            offset + texts
+            size - texts
+            unit
+        )
+    ]
+    // Words that move are no part of the code.
+    if texts > 0 { parts.push!(object.Segment(.Read, at + shift, texts, offset, texts, unit)) }
+    imports := code.imports.map((one) {
+        object.Import(one.library.copy(), one.name.copy(), code.address(one.label) + shift)
+    })
+    file.written(object.Program(
+        kind
+        object.Macos
+        bytes
+        parts
+        code.start + shift
+        imports
+        stack = deepest(code.stack)
+        moves = moves
+        name = "snacc"
+        depth = deepest(code.stack)
+    ))
+}

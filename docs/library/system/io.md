@@ -25,7 +25,7 @@ Streams of bytes, the program's standard streams, and the error type that files,
 
 `Output` also has:
 
-- `print(text: str, end: str = "\n")`: writes a line of text for people. It panics when it cannot write. When the reader is gone, the program ends quietly with exit code 141.
+- `print(text: str, end: str = "\n")`: writes a line of text for people. It panics when it cannot write. When the reader is gone, the program ends quietly with exit code 141, or 1 as a [WebAssembly](../../tools/wasm.md) module, which cannot end with 141.
 - `is_tty()`: whether a person is likely to read it.
 - `dimensions()`: an `Option` of the `width` and `height` of the terminal in cells.
 

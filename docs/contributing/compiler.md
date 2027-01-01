@@ -28,7 +28,7 @@ A function is a list of blocks. A block takes values, works out new ones, and en
 
 The passes take a form and leave a form. They remove work that was done already, checks that cannot fail, and work in a loop that is the same each round. Some loops become vectorized, and the same arithmetic on two neighbouring words becomes work on two lanes. `snacc build --verify` checks the form behind them, and when it is wrong, says which pass broke it. The suite builds every program that way.
 
-The same form is what runs behind an `@`. `compiler/interpreter/interpreter.sn` interprets it while compiling, so there is no second meaning of the language that could differ. Long calculations run as machine code in a process that may do nothing but compute.
+The same form is what runs behind an `@`. `compiler/interpreter/interpreter.sn` interprets it while compiling, so there is no second meaning of the language that could differ. Long calculations run as machine code in a process that may do nothing but compute. For another target than the compiler's it has that target's steps and addresses, and the processor and file of the compiler's system (`machine/executable/wrapped.sn`); what it asks the system is in `library/std/confined.sn`, not in the target's own files.
 
 Generic functions are written once for each set of types, with every value in its real size. A function that nobody calls is not written at all. Where two of one generic function come out as the same machine code, as for types of one layout, the program has it once (`machine/folding.sn`), and a trace names the same places either way.
 

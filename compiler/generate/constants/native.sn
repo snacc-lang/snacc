@@ -12,6 +12,7 @@ use generate.program.features
 use interpreter.memory
 use ir.step
 use machine.executable.image
+use machine.executable.wrapped
 use machine.machine
 use machine.target
 use std.lists
@@ -25,7 +26,7 @@ use std.process
 // say what is wrong.
 
 // Nanoseconds for each step that is allowed: a step takes less than one.
-nanoseconds := 7
+pub nanoseconds := 7
 // It counts only what it computes, so that a busy machine changes nothing. This many times as long
 // is the end for one that does not get to compute.
 patience := 10
@@ -40,11 +41,12 @@ pub Running := (
     child: Rc(Option(process.Child))
     marks: List(int)
     base: int
+    lift: machine.Lift
     halt: Option(events.Halt)
 ) {
     // The memory that it left, with so many words of the constant at `at` in front.
     pub wait := (self, size: int, at: int) -> Answer {
-        Running(shared, marks, base, _) := self
+        Running(shared, marks, base, lift, _) := self
         mut held := shared
         Some(Some(started)) := held.swap!(None) else => return Nothing
         mut child := started
@@ -52,14 +54,16 @@ pub Running := (
             Ok(0) => {
                 Ok(left) := child.output() else => return Nothing
                 left.len() < (size + 1) * step.word => Nothing
-                Gave(memory.Memory.of(left, at, size, marks, base))
+                Gave(memory.Memory.of(left, at, size, marks, base, lift))
             }
             Ok(code) and code > 1 and code != late => Crashed
             _ => Nothing
         }
     }
 }
-nobody := (why: events.Halt) -> Running { Running(Rc(None), [], 0, Some(why)) }
+nobody := (why: events.Halt) -> Running {
+    Running(Rc(None), [], 0, machine.Lift(), Some(why))
+}
 // The ones of core that take the place of others, which ask the system. A trace is no answer, so
 // `EarlyTrace` ends the program.
 substitutes := () -> List((required.Need, required.Need)) {
@@ -80,19 +84,28 @@ pub Program := (label: int, instead: List((int, int)), raw: bool, needs: List(in
 pub prepare := (g: &mut generate.Generator, one: &comptime.Constant) -> Program {
     g.open!(0, 0, types.unit_type)
     // The program of another target than the compiler's runs on its machine, so nothing may come
-    // from the system of the target: the file of such a program says which machine that is, and
-    // has its stack. All machines make both ways, so they make the same bytes.
-    (own, done) := (g.label!(), g.label!())
+    // from the system of the target: the file of such a program says what runs it. All machines
+    // make all ways, so they make the same bytes.
+    (own, linux, done) := (g.label!(), g.label!(), g.label!())
     g.emit!(step.Load, machine.runner)
     g.emit!(step.JumpZero, own)
+    // First, since on Linux it also makes the stack where the evaluator has it. Other systems
+    // give the first thread as much as the file asks for.
+    limit(g)
+    g.number!(wrapped.systems)
+    g.emit!(step.Move, 0)
+    g.emit!(step.Load, machine.runner)
+    g.emit!(step.Both, 0)
+    g.emit!(step.JumpZero, linux)
+    g.emit!(step.Jump, done)
+    g.put_label!(linux)
     g.number!(memory.stack)
     g.emit!(step.Onto, 0)
     g.emit!(step.Jump, done)
     g.put_label!(own)
     _ = entry.switch(g)
+    limit(g)
     g.put_label!(done)
-    g.push_number!(g.build.eval.steps * nanoseconds)
-    g.send!(g.trap!(required.EarlyLimit), 1, True)
     g.push_number!(memory.heap)
     g.push_number!(g.build.eval.memory)
     g.send!(g.trap!(required.EarlyBegin), 2, True)
@@ -108,6 +121,10 @@ pub prepare := (g: &mut generate.Generator, one: &comptime.Constant) -> Program 
     number := g.code.functions.len() - 1
     for (_, new) in substitutes() { _ = g.code.discreet.push!(g.trap!(new)) }
     complete(g, g.code.functions[number].label)
+}
+limit := (g: &mut generate.Generator) {
+    g.push_number!(g.build.eval.steps * nanoseconds)
+    g.send!(g.trap!(required.EarlyLimit), 1, True)
 }
 // The machine code of all that one comes to which begins with `label`, as far as it can be made
 // now. Whoever does this again has to do so on every machine, whatever the program answered.
@@ -187,45 +204,33 @@ pending := (g: &generate.Generator, all: &List(int)) -> maps.Set(int) {
 }
 
 pub start := (g: &mut generate.Generator, of: &Program) -> Running {
-    here := g.code.target.is_host()
     // What a `raw` does is for the evaluator, which refuses what is no place of the program and
     // asks the system nothing. A program would just do it.
     of.raw => nobody(events.Machine)
-    // A module is not run by the compiler, and one cannot make such a program either.
-    g.code.cpu.typed_calls() or target.host.cpu().typed_calls() => nobody(events.Elsewhere)
-    // Only Linux takes a program with the addresses of any system.
-    not here and target.host.system() != target.Linux => nobody(events.Elsewhere)
-    // The words of a thread stand where the loader puts them, and such a program has none.
-    here and g.features.on.has(&features.Libraries) and g.features.on.has(&features.Threads) =>
-        nobody(events.Threaded)
+    // The compiler as a module starts no programs.
+    target.host.cpu().typed_calls() => nobody(events.Elsewhere)
+    // The words of a thread stand where the loader puts them, in a program with C libraries, and
+    // such a program has none. It is made as one for another target then.
+    linked := g.features.on.has(&features.Libraries) and g.features.on.has(&features.Threads)
+    here := g.code.target.is_host() and not linked
     Some(host) := g.process else => return nobody(events.Unmade)
     mut instead := of.instead.copy()
     for (old, new) in substitutes() { instead.push!((g.trap!(old), g.trap!(new))) }
     closed := [g.trap!(required.Trace)]
     stop := g.trap!(required.EarlyTrace)
+    lift := { here => g.code.lift.copy(), wrapped.lift(&g.code) }
     made := {
         here => image.apart(&mut g.code, of.label, &instead, &closed, stop)
         moved(g, of, &instead, &closed, stop)
     }
     Some((bytes, marks)) := made else => return nobody(events.Unmade)
     Ok(program) := host.from_bytes("compile time", &bytes) else => return nobody(events.Unmade)
-    Running(
-        Rc({
-            program.start(
-                &[]
-                process.Options(
-                    timeout = Some(g.build.eval.steps * nanoseconds * patience)
-                    confined = target.host.system() == target.Windows
-                )
-            ) is {
-                Ok(child) => Some(child)
-                Err(_) => None
-            }
-        })
-        marks
-        g.code.base
-        None
+    options := process.Options(
+        timeout = Some(g.build.eval.steps * nanoseconds * patience)
+        confined = target.host.system() == target.Windows
     )
+    Ok(child) := program.start(&[], options) else => return nobody(events.Unmade)
+    Running(Rc(Some(child)), marks, g.code.base, lift, None)
 }
 // The program for another target, with machine code of the one that the compiler runs on. That of
 // the functions which were made for an earlier one is kept.
@@ -237,7 +242,9 @@ moved := (
     stop: int
 ) -> Option((image: List(u8), marks: List(int))) {
     (made, threaded) := replace(&mut g.early.hosted, (made = [], threaded = False))
-    mut code := g.code.hosted(target.host, made, threaded)
+    mut code := wrapped.hosted(&g.code, target.host, made, threaded)
+    // That of the build, not of the target: the same constant is then accepted for all of them.
+    code.stack = g.build.stack
     image.prepare(&mut code, of.needs.copy(), g.features.on.has(&features.Threads))
     out := image.apart(&mut code, of.label, instead, closed, stop)
     g.early.hosted = (made = replace(&mut code.made, []), threaded = code.threaded)

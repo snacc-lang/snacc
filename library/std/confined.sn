@@ -1,67 +1,63 @@
 pub(std)
 
-// What a program that works out a value while compiling asks of Linux, by the numbers of its
-// calls. `machine` is the ELF number of the one that it runs on, which need not be the one that
-// the value is for.
+use std.confined.linux
+use std.confined.macos
+use std.confined.windows
 
-arm := 183
-on := (machine: int, x86_64: int, other: int) -> int { machine == arm => other, x86_64 }
-call := (number: int, a: int = 0, b: int = 0, c: int = 0, d: int = 0, e: int = 0) -> int {
-    raw.system(number, a, b, c, d, e, 0)
-}
+// What a program that works out a value while compiling asks of the system that the compiler runs
+// on, when the value is for another target: what its own source knows of a system is of no use
+// then. `host` says what runs it: the ELF number of the processor, and from bit 16 on the system,
+// 0 for Linux, `on_windows` or `on_macos`, and from bit 24 on the MiB of its stack. The compiler
+// writes it, machine/executable/wrapped.sn.
 
-// Memory for all of it, at this address and nowhere else. After this the kernel ends the program
-// for anything but writing to its output and leaving.
-pub early := (machine: int, from: int, most: int) -> bool {
-    // Private, anonymous, not reserved, and only where nothing is.
-    call(on(machine, 9, 222), from, most, 3, 0x104022, -1) == from and shut(machine)
+on_windows := 1
+on_macos := 2
+system := (host: int) -> int { bits.and(bits.shr(host, 16), 0xFF) }
+processor := (host: int) -> int { bits.and(host, 0xFFFF) }
+
+// Before all else.
+pub settle := (host: int) {
+    // The first thread of a confined program of Windows begins with other rights.
+    if system(host) == on_windows and not windows.drop_token() { leave(host, 1) }
 }
-// A filter and not the strict mode of seccomp: Linux refuses that one to a program that runs under
-// a filter already, as all do in a container. Any other call ends the program.
-shut := (machine: int) -> bool {
-    all: Array(int, 9) = [
-        // It reads struct seccomp_data: the call at 0, the machine at 4, the first argument at 16.
-        load(4)
-        unless(on(machine, 0xC000_003E, 0xC000_00B7), 6)
-        load(0)
-        when(on(machine, 60, 93), 3)
-        unless(on(machine, 1, 64), 3)
-        load(16)
-        unless(1, 1)
-        // SECCOMP_RET_ALLOW and SECCOMP_RET_KILL_PROCESS.
-        give(0x7FFF_0000)
-        give(0x8000_0000)
-    ]
-    // How many there are, and where: struct sock_fprog.
-    program: Array(int, 2) = [all.len(), raw.address(&all)]
-    prctl := on(machine, 157, 167)
-    // PR_SET_DUMPABLE: to write down all memory of one that went too deep takes seconds. Then
-    // PR_SET_NO_NEW_PRIVS, without which only root may, then PR_SET_SECCOMP, SECCOMP_MODE_FILTER.
-    call(prctl, 4, 0) == 0
-        and call(prctl, 38, 1) == 0
-        and call(prctl, 22, 2, raw.address(&program)) == 0
+// Where the system wants the words of a thread to be found, behind what `machine.slot` says.
+// Below 0 when it has no slot left.
+pub slot := (host: int) -> int {
+    system(host) == on_windows => windows.slot()
+    system(host) == on_macos => macos.slot()
+    0
 }
-// Instructions of BPF, struct sock_filter: 16 bits say which, then how many to skip when it holds
-// and when it does not, 8 bits each, then 32 bits for a number.
-load := (at: int) -> int { 0x20 + bits.shl(at, 32) }
-when := (number: int, skip: int) -> int { 0x15 + bits.shl(skip, 16) + bits.shl(number, 32) }
-unless := (number: int, skip: int) -> int { 0x15 + bits.shl(skip, 24) + bits.shl(number, 32) }
-give := (what: int) -> int { 0x06 + bits.shl(what, 32) }
-// SIGPROF ends it after so many nanoseconds on a processor. Waiting for one does not count.
-pub limit := (machine: int, most: int) {
-    // ITIMER_PROF: no second time, then the seconds and the microseconds of the first.
-    when: Array(int, 4) = [0, 0, most / 1_000_000_000, (most % 1_000_000_000) / 1000 + 1]
-    _ = call(on(machine, 38, 103), 2, raw.address(&when), 0)
+// Memory for all of it, at this address and nowhere else. After it the program can only compute.
+pub early := (host: int, from: int, most: int) -> bool {
+    system(host) == on_windows => windows.whole(from, most)
+    system(host) == on_macos => macos.early(from, most)
+    linux.early(processor(host), from, most)
+}
+// The system ends it after so many nanoseconds on a processor.
+pub limit := (host: int, most: int) {
+    if system(host) == on_windows {
+        windows.limit(most)
+    } else if system(host) == on_macos {
+        macos.limit(most)
+    } else {
+        // Linux is asked for the stack, before the program goes onto it.
+        if not linux.stack(processor(host), bits.shr(host, 24) * 1024 * 1024) { leave(host, 1) }
+        linux.limit(processor(host), most)
+    }
 }
 // Writes to the output, and says whether all of it went out.
-pub write := (machine: int, at: int, size: int) -> bool {
-    mut done := 0
-    while done < size {
-        more := call(on(machine, 1, 64), 1, at + done, size - done)
-        if more <= 0 { return False }
-        done += more
-    }
-    True
+pub write := (host: int, at: int, size: int) -> bool {
+    system(host) == on_windows => windows.write(at, size)
+    system(host) == on_macos => macos.write(at, size)
+    linux.write(processor(host), at, size)
 }
-// Ends this thread, which is the only one.
-pub leave := (machine: int, code: int) { _ = call(on(machine, 60, 93), code) }
+// Ends the program, which has one thread.
+pub leave := (host: int, code: int) {
+    if system(host) == on_windows {
+        windows.leave(code)
+    } else if system(host) == on_macos {
+        macos.leave(code)
+    } else {
+        linux.leave(processor(host), code)
+    }
+}

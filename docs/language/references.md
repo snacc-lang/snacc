@@ -42,9 +42,9 @@ An `Option` of a reference that a call returns reads the same way: `xs.get(i)` a
 `&x` is always a reference, and so is what a type says: `r: &int = first(&xs)`.
 
 ### When you can leave out `&`
-Where a `&` is expected, a value of a copied type can be passed as `x` instead of `&x`: `line.cut(":")`, `ages.get(name)`, `draw({ on => "yes", name })`.
+**Where a `&` is expected, a value that no name holds can be passed without one, and so can a value of a copied type.** What a call, a constructor, a literal or a match gives, and a part of that, has no name, so the mark would say nothing: `size(made())`, `ages.set!(Person("Ann"), 3)`, `line.cut(":")`, `ages.get(name)`.
 
-A moved type needs its `&`, and a `&mut` is always written out.
+A name that holds a moved type needs its `&`, since the mark tells lending from giving away, and a `&mut` is always written out.
 
 ### Working with `&mut`
 - `=` on a name that holds a `&mut` changes the value it points at. The name points at that value as long as it lives, so it is no `mut`, and `r = &mut other` is refused.
@@ -62,8 +62,8 @@ A moved type needs its `&`, and a `&mut` is always written out.
 
 ## The three rules
 1. **While a `&x` is needed, `x` can't change or move. While a `&mut x` is needed, `x` can't be used at all.** [How long it is needed](#how-long-a-borrow-lasts) is below. Different fields, like `s.a` and `s.b`, don't disturb each other.
-2. **A reference can't outlive what it points at.** A returned reference may point at anything the function was given a reference to, and all of that stays borrowed, as far as the types allow: an `&int` can't point into a list of strings.
-3. **Through a `&mut` a function stores a borrow only in a view or in an item of a list, and only one that it was given.** Nothing goes into an `any`. It never stores a borrow of something of its own. Where a `&` outside of a list points, and what a function value holds, never change through a `&mut`.
+2. **A reference can't outlive what it points at.** A returned reference may point at anything the function was given a reference to, and all of that stays borrowed, as far as the types allow: an `&int` can't point into a list of strings. A type parameter that stands in no field holds nothing, whatever it is.
+3. **Through a `&mut` a function stores a borrow only in a view or in an item of a list, and only one that it was given.** Nothing goes into an `any`. It never stores a borrow of something of its own. Where a `&` outside of a list points, and what a function value holds, never change through a `&mut`, but `[]` and a variant without fields hold nothing, and are assigned through any.
 
 | Instead of | Write |
 |---|---|

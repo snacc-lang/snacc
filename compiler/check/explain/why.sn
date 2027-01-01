@@ -1,6 +1,7 @@
 use check.bodies.moving
 use check.bodies.touched
 use check.check
+use check.definitions.additions
 use check.explain.advice
 use check.explain.binding
 use check.explain.near
@@ -61,6 +62,14 @@ pub(check) busy := (
             tree.Field(_, method) := c.kind(node) else => continue
             r = r.since(cause(c, it.at, "`{c.word(method)}` touches `{c.word(it.field)}` here"))
         }
+    }
+    // A copy can be moved while others only read the name. An `Rc` is moved like this to give
+    // one more owner.
+    if use_as == check.Moving
+            and not one.changes
+            and c.kind(e) is tree.Name(_) | tree.Field(_, _) | tree.Index(_, _)
+            and c.typed_at(e) >= 0 {
+        r = copied(c, r, e, c.types.bare(c.typed_at(e)))
     }
     held_by := { holder >= 0 => c.locals[holder], c.locals[one.root] }
     named := holder >= 0 and held_by.at > 0 and is_written(c, held_by)
@@ -146,20 +155,22 @@ pub(check) fixed := (c: &check.Checker, p: &check.Place, e: int) -> Never {
         )
     }
     if p.view >= 0 { retained.viewed(c, root.at, e, name) }
-    p.through == check.ByRead and (root.name != c.words.own or root.level >= c.body.level) =>
-        c.refuse(
+    if p.through == check.ByRead and (root.name != c.words.own or root.level >= c.body.level) {
+        r := c.bad(
+            e
+            "change.reference.immutable"
+            "cannot change `{name}`: it is a `&`, not a `&mut`"
+        )
+        c.refuse(readable(
+            c
+            root.at
             moving.looked(
                 c
                 root.at
-                c.bad(
-                    e
-                    "change.reference.immutable"
-                    "cannot change `{name}`: it is a `&`, not a `&mut`"
-                ).since(
-                    cause(c, root.at, "declared here")
-                )
+                r.since(cause(c, root.at, "declared here"))
             )
-        )
+        ))
+    }
     if root.level < c.body.level {
         c.refuse(c.bad(e, "change.name.captured", "cannot change captured `{name}`").since(
             cause(c, root.at, "declared outside")
@@ -179,9 +190,8 @@ pub(check) fixed := (c: &check.Checker, p: &check.Place, e: int) -> Never {
         }
         tree.Each(left, over, _) and left == root.at => {
             known := r.since(cause(c, over, "loop items are read-only unless you loop over `&mut`"))
-            can := c.kind(over) is tree.Name(_)
-                and c.fact(over) is check.IsLocal(id)
-                and c.locals[id].changes
+            // A `mut` of its own, or a `&mut` that it was given.
+            can := c.kind(over) is tree.Name(_) and moving.changeable(c, over)
             from := c.tree.node(over).span.from
             c.refuse({
                 can => known.try("loop over `&mut`", tree.Span(from, from), "&mut ")
@@ -192,6 +202,27 @@ pub(check) fixed := (c: &check.Checker, p: &check.Place, e: int) -> Never {
             c.refuse(r.since(cause(c, root.at, "top-level definitions never change")))
         _ => c.refuse(r.since(cause(c, root.at, "cannot be `mut`: copy it, `mut other := {name}`")))
     }
+}
+// What to write where the name that was given at `at` is only read: the item of a loop over what
+// can be changed, or what a call gave by `&`.
+readable := (c: &check.Checker, at: int, r: refusal.Refusal) -> refusal.Refusal {
+    at <= 0 => r
+    // A `mut` name stands at its line, any other at the left of it.
+    c.kind(at) is tree.Variable(_, _, value) and c.kind(value) is tree.Call(_, _) =>
+        copied_instead(c, value, r)
+    c.kind(c.tree.around(at)) is {
+        tree.Each(left, over, _) and left == at and moving.changeable(c, over) => {
+            from := c.tree.node(over).span.from
+            r.try("loop over `&mut`", tree.Span(from, from), "&mut ")
+        }
+        tree.Define(left, _, value, _) and left == at and c.kind(value) is tree.Call(_, _) =>
+            copied_instead(c, value, r)
+        _ => r
+    }
+}
+copied_instead := (c: &check.Checker, value: int, r: refusal.Refusal) -> refusal.Refusal {
+    span := c.tree.node(value).span
+    r.try("change a copy", span, "{c.tree.slice(span)}.copy()", guess = True)
 }
 // A name that is taken, and by what.
 pub(check) twice := (c: &check.Checker, e: int, name: int, before: int) -> Never {
@@ -344,7 +375,26 @@ pub(check) unfit := (
         own.push!(cause(c, c.types.declarations[d].node, "missing on `{c.show(t)}`"))
     }
     out := r.since(refusal.Cause(c.tree.mark(asked), needs, own))
+    // A `Result` or an `Option` of what has it: the value is what was meant.
+    if held(c, name, e) is Some(at) {
+        end := c.tree.node(at).span.to
+        c.refuse(out.try("take the value", tree.Span(end, end), "?", guess = True))
+    }
     c.refuse(advice.renamed(c, out, t, name))
+}
+// The value that is called or given at `e` and is a `Result` or an `Option` of a type that has the
+// function.
+held := (c: &mut check.Checker, name: int, e: int) -> Option(int) {
+    tree.Call(_, items) := c.kind(e) else => None
+    for i in items.from..items.to {
+        tree.Item(_, value) := c.kind(c.link(i)) else => continue
+        if c.typed_at(value) < 0 { continue }
+        types.Known(d, arguments) := c.types.see(c.types.bare(c.typed_at(value))) else => continue
+        if d != c.core.option and d != c.core.result { continue }
+        of := c.types.bare(c.types.at(arguments, 0))
+        if additions.member(c, of, name, e) is Some(_) { return Some(value) }
+    }
+    None
 }
 // The type of a function of an interface as it is written there, with its `self`.
 pub(check) signed := (c: &mut check.Checker, declaration: int, name: int, type: int) -> str {
@@ -395,19 +445,6 @@ pub(check) shared := (c: &check.Checker, r: refusal.Refusal, e: int) -> refusal.
     span := c.tree.node(e).span
     r.try("call `.value()`", tree.Span(span.to, span.to), ".value()")
 }
-// The last line of a block that has to give something does not.
-pub(check) empty := (c: &check.Checker, lines: tree.Span, r: refusal.Refusal) -> refusal.Refusal {
-    lines.len() == 0 => r
-    last := c.link(lines.to - 1)
-    what := c.kind(last) is {
-        tree.If(_, _, _) => "`if`"
-        tree.Loop(_, _) | tree.Each(_, _, _) => "a loop"
-        tree.Change(_, _) => "an assignment"
-        tree.Define(_, _, _, _) | tree.Variable(_, _, _) => "a definition"
-        _ => "this"
-    }
-    r.since(cause(c, last, "{what} has no value"))
-}
 // Where a closure names what is around it.
 pub named_in := (c: &check.Checker, e: int, name: int) -> int {
     from := c.tree.node(e).span.from
@@ -420,41 +457,19 @@ pub named_in := (c: &check.Checker, e: int, name: int) -> int {
     }
     first
 }
-// The last line of a function that says nothing about what it gives may have been meant as that,
-// and the last one of an `if` as its value.
-pub(check) unnamed_end := (
-    c: &check.Checker
-    line: int
-    type: &str
-    r: refusal.Refusal
-) -> refusal.Refusal {
-    block := c.tree.around(line)
-    function := c.tree.around(block)
-    tree.Block(all) := c.kind(block) else => return r
-    c.link(all.to - 1) != line => r
-    if c.kind(function) is tree.If(_, _, _) {
-        at := c.tree.node(function).span.from
-        return r.since(refusal.Cause(
-            tree.Span(at, at + 2)
-            "`if` has no value: write `\{ cond => a, b \}`"
-            []
-        ))
+// A reference that would be stored where nobody keeps track of it.
+pub(check) unstored := (c: &mut check.Checker, type: int, e: int) -> Never {
+    r := c.bad(
+        e
+        "borrow.reference.behind"
+        "cannot store a reference in `{c.show(type)}` through `&mut`"
+    )
+    // In a generic function it is the use that has to change, and not this line.
+    if c.about is Some(_) { c.refuse(r) }
+    said := {
+        c.types.functions!(type) =>
+            "a function reads names where they are, so none is put behind a `&mut`: give the functions when the value is made, or keep a variant that says which to run"
+        "nothing says how long it has to live there: keep a copy, or a number that finds it"
     }
-    c.kind(function) is tree.Function(_, 0, body) and body == block =>
-        unsaid(c, function, body, type, r)
-    r
-}
-unsaid := (
-    c: &check.Checker
-    function: int
-    body: int
-    type: &str
-    r: refusal.Refusal
-) -> refusal.Refusal {
-    head := origin.head(c, function, body)
-    said := r.since(refusal.Cause(head, "no `->` return type", []))
-    // A function that is passed on is what its place wants, so only a definition can say more.
-    c.kind(c.tree.around(function)) is tree.Define(_, _, _, _) =>
-        said.try("say what it gives", tree.Span(head.to, head.to), " -> {type}", guess = True)
-    said
+    c.refuse(r.because(c.tree.mark(e), said))
 }

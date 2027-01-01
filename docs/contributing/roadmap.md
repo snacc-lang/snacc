@@ -5,14 +5,13 @@ What is in 0.1, what comes after it, and how a version comes to be. snacc is you
 ## 0.1: the language, and a library that one can count on
 What is still missing:
 
-- one commit on which all five systems are green
 - installing by hand on a machine that never saw snacc, on each system. The suite does it already
 - nothing open that the real programs in `examples/` ran into
 
 The [changelog](../../CHANGELOG.md) has what is done.
 
 ## Later
-SQLite as a package, and a compiler that builds itself in 0.1 s.
+A list of packages to search, packages that are signed by who wrote them, and a compiler that builds itself in 0.1 s.
 
 ## How a version comes to be
 | Stage | What may change | It ends when |
