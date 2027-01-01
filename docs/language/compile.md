@@ -48,7 +48,7 @@ A program and its constants together have room for 252 MB. More is refused with 
 ## When it fails
 A panic while compiling refuses the program with the code of the panic, and shows the calls that led there. So a check that costs nothing at run time is just a function that panics.
 
-Code that never ends is refused too, and so is code that needs more than 256 MB of memory, or more stack for its calls than the program has, which is 1 GB unless the build says otherwise (64 MB for a value that reaches a `raw`). The step and memory limits are [settings](../tools/packages.md#settings).
+Code that never ends is refused too, and so is code that needs more than 256 MB of memory, or more stack for its calls than the program has, which is 1 GB unless the build says otherwise. The step and memory limits are [settings](../tools/packages.md#settings).
 
 ## How slow values are evaluated
 A value that takes long is computed by the machine code of its functions, in a process that the system allows to do nothing but compute. That works on Linux, macOS and Windows for every target, WebAssembly too, so what is accepted for one target is accepted for the others. It gets no more memory than the compiler allows, or gives no answer. A value that can reach a `raw` of the program is never computed this way. The answer is the same either way.
