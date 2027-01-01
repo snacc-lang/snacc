@@ -5,10 +5,10 @@ Thanks for looking in here. A bug report with a small program is worth a lot, an
 To change something, build the compiler, make the change with a case that shows it, and run the suite:
 
 ```sh
-./build                                                     # bin/snacc, from a released one
-(cd tests/vectors && ../../bin/snacc package fetch)         # once, what the suite compares with
+./build                                                    # bin/snacc, from a released one
+(cd tests/vectors && ../../bin/snacc package fetch)        # once, what the suite compares with
 bin/snacc build compiler --library library --out bin/next  # one from your sources
-bin/snacc run tests --snacc bin/next                        # about 10,000 programs, a minute on many cores
+bin/snacc run tests --snacc bin/next                       # about 10,000 programs, a minute on many cores
 ```
 
 For a larger change, open an issue first, so nobody works for nothing.

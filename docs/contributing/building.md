@@ -3,8 +3,8 @@
 snacc is written in snacc, so it takes a compiler to build one. You need Linux on x86-64 or 64-bit ARM, `sh`, and `curl` or `wget`:
 
 ```sh
-./build                    # starts from a released compiler, makes bin/snacc
-./build path/to/snacc      # starts from another one, and fetches nothing
+./build                # starts from a released compiler, makes bin/snacc
+./build path/to/snacc  # starts from another one, and fetches nothing
 ```
 
 `release/first.sh` names the released compiler with its address and its SHA-256, fetches it once into `bin/`, and refuses any other. It is older than the source around it. `./build` lets the compiler make itself until it writes the same bytes twice, so nothing of the first one is left in `bin/snacc`.

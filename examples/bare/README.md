@@ -15,7 +15,7 @@ qemu-system-x86_64 -kernel kernel -display none -serial stdio -device isa-debug-
 snacc build --target aarch64-none --out kernel examples/bare/virt.sn
 qemu-system-aarch64 -M virt -cpu cortex-a57 -kernel kernel -display none -serial stdio -semihosting-config enable=on,target=native
 
-snacc test examples/bare/shell.sn        # what the shell answers, on your own machine
+snacc test examples/bare/shell.sn  # what the shell answers, on your own machine
 ```
 
 What such a program has and lacks: [without an operating system](../../docs/guide/bare.md).

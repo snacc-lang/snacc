@@ -7,7 +7,7 @@ On Linux and macOS:
 
 ```sh
 curl -fLO https://snacc.bar/install.sh
-less install.sh    # what it does
+less install.sh  # what it does
 sh install.sh
 ```
 
@@ -27,10 +27,10 @@ To update, run the script of the newer version. To remove snacc, delete that fil
 
 ## First program
 ```sh
-snacc package new hello    # makes hello/main.sn
-snacc run hello    # hello world
-snacc test hello   # 1 passed
-snacc build hello  # the executable hello/hello, about 20 kB
+snacc package new hello  # makes hello/main.sn
+snacc run hello          # hello world
+snacc test hello         # 1 passed
+snacc build hello        # the executable hello/hello, about 20 kB
 ```
 
 This is what `new` writes:

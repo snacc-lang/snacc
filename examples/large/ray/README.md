@@ -5,7 +5,7 @@ A ray tracer: balls, triangle meshes and a floor with shadows and mirrors, writt
 ![Three large balls in front of small ones on a floor of squares, under a golden ring](picture.png)
 
 ```sh
-snacc run examples/large/ray                   # writes out.png
+snacc run examples/large/ray  # writes out.png
 snacc run examples/large/ray --scene examples/large/ray/scene.toml
 ```
 

@@ -5,7 +5,7 @@ What to do when a new version breaks, when files are not what they were, how to 
 ## A version that breaks
 
 ```sh
-snacc package update --check     # ann/words 1.1.0, and 2.0.0 breaks
+snacc package update --check  # ann/words 1.1.0, and 2.0.0 breaks
 snacc package add ann/words@2.0.0
 snacc check
 ```
@@ -44,8 +44,8 @@ A message that files in the cache *are not those of their hash* is about your ma
 ## A fork, and back
 
 ```sh
-snacc package add https://example.org/fork --at 1.1.1    # instead of ann/words
-snacc package add https://example.org/words --at 1.2.0   # and back
+snacc package add https://example.org/fork --at 1.1.1   # instead of ann/words
+snacc package add https://example.org/words --at 1.2.0  # and back
 ```
 
 A fork has the same name in `about` and another URL, so `add` wants you to say the version. The line changes for all packages of the program, and `update` then asks the fork. A fix that was not released there is taken by its commit: `--at 4f2a9c01b2d3`.
@@ -55,7 +55,7 @@ A fork has the same name in `about` and another URL, so `add` wants you to say t
 To keep the files of a package with your own, copy its directory into your program, for example from a clone of its repository. Then put the copy in the place of the line:
 
 ```sh
-snacc package remove words            # first, since one name has one line
+snacc package remove words  # first, since one name has one line
 snacc package add ./vendor/words
 ```
 

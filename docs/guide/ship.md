@@ -3,8 +3,8 @@
 `snacc build` makes one file that needs nothing installed where it runs. Copy it there.
 
 ```sh
-snacc build .                      # the executable, named after the directory
-snacc build . --out notes          # or where you say
+snacc build .              # the executable, named after the directory
+snacc build . --out notes  # or where you say
 ```
 
 A hello world is about 20 kB.
@@ -29,8 +29,8 @@ snacc build . --target aarch64-macos     --out notes-mac
 
 ## Before you release
 ```sh
-snacc format --check .    # fails when a file is not formatted
-snacc check --strict .    # also fails on notes, the mildest findings
+snacc format --check .  # fails when a file is not formatted
+snacc check --strict .  # also fails on notes, the mildest findings
 snacc test .
 snacc build . --out notes
 ```

@@ -3,10 +3,10 @@
 `snacc` is one program with a command for each job. The ones you need most, run in the directory of your program:
 
 ```sh
-snacc run .        # compile and run
-snacc check .      # find errors and warnings
-snacc test .       # run the tests
-snacc format .     # format the source files
+snacc run .     # compile and run
+snacc check .   # find errors and warnings
+snacc test .    # run the tests
+snacc format .  # format the source files
 ```
 
 `snacc COMMAND --help` lists all options. `PATH` is a package directory, a file, or `-` for stdin, and defaults to `.`.

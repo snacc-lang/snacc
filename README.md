@@ -57,7 +57,7 @@ On Linux and macOS:
 
 ```sh
 curl -fLO https://snacc.bar/install.sh
-less install.sh    # what it does
+less install.sh  # what it does
 sh install.sh
 ```
 

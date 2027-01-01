@@ -51,14 +51,14 @@ The first two lines of each say what it is and how to run it.
 Something to try with each:
 
 ```sh
-LINKS_KEY=sesame snacc run examples/large/links  # then curl http://127.0.0.1:8080/links
-DROP_KEY=sesame snacc run examples/large/drop    # then curl -T a.txt with the key, see its README
-snacc run examples/large/diary                   # then open http://127.0.0.1:8080
-snacc run examples/large/pantry docs             # then open http://127.0.0.1:8080
-snacc run examples/large/cheeks ~                # ? shows the keys
-snacc run examples/large/kv serve                # then redis-cli, or `kv send get a`
-snacc run examples/large/forage -n 'test "\w+' library   # every test that begins with a word
-snacc run examples/large/ray                     # writes out.png
+LINKS_KEY=sesame snacc run examples/large/links         # then curl http://127.0.0.1:8080/links
+DROP_KEY=sesame snacc run examples/large/drop           # then curl -T a.txt with the key, see its README
+snacc run examples/large/diary                          # then open http://127.0.0.1:8080
+snacc run examples/large/pantry docs                    # then open http://127.0.0.1:8080
+snacc run examples/large/cheeks ~                       # ? shows the keys
+snacc run examples/large/kv serve                       # then redis-cli, or `kv send get a`
+snacc run examples/large/forage -n 'test "\w+' library  # every test that begins with a word
+snacc run examples/large/ray                            # writes out.png
 echo '[3, 4, 5]' | snacc run examples/large/nibble 'map(. * 2) | add'
 ```
 
