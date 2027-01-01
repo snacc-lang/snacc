@@ -1,0 +1,102 @@
+use github
+use green
+use requeue
+use std.cli
+use std.strings
+
+// What the workflows ask of GitHub about runs: `snacc run .github/runs -- green --sha SHA`.
+
+@cli.Name("runs") @cli.Help("Decides about runs of GitHub Actions.")
+Tool :=
+    @cli.Help("Asks again for the jobs of a run that no machine took.")
+    Requeue(
+        @cli.Arg run: int
+        @cli.Help("ask, and not only say what would be asked") ask: bool
+        @cli.Env("GITHUB_REPOSITORY") repo: str
+    ) |
+    @cli.Help("Prints the number of the run that a release takes its files from.")
+    Green(
+        @cli.Help("the commit of the release") sha: str
+        @cli.Value("FILE") workflow: str = "ci.yml"
+        @cli.Env("GITHUB_REPOSITORY") repo: str
+    )
+
+main := (sys: System) -> Result {
+    tool: Tool = cli.args(&sys)
+    gh := sys.process.program("gh").map_err((why) { "gh: {why}" })?
+    tool is {
+        Requeue(run, ask, repo) => asked_again(
+            &sys
+            &github.Hub(gh = gh, repo = repo)
+            run
+            ask
+        )
+        Green(sha, workflow, repo) => released(
+            &sys
+            &github.Hub(gh = gh, repo = repo)
+            &sha
+            &workflow
+        )
+    }
+}
+asked_again := (sys: &System, hub: &github.Hub, id: int, ask: bool) -> Result {
+    run := hub.run(id)?
+    jobs := hub.jobs(id)?
+    mut said: List(int) = []
+    mut unsure: List(str) = []
+    for job in &requeue.unstarted(&run, &jobs) {
+        mut found := False
+        for one in requeue.copies(job, &jobs) {
+            if requeue.refused(&hub.annotations(one)?) {
+                said.push(one)
+                found = True
+            }
+        }
+        if not found { unsure.push(job.name.copy()) }
+    }
+    newer := said.len() > 0 and {
+        main := hub.settings()?.default_branch.copy()
+        query := "event={run.event}&branch={run.head_branch.or("")}"
+        requeue.superseded(&run, &hub.runs(run.workflow_id.str(), query)?, &main)
+    }
+    sys.stdout.print("### Attempt {run.run_attempt} of {run.html_url}")
+    if unsure.len() > 0 and run.conclusion == Some(.Failure) {
+        sys.stdout.print(
+            "Without a machine and a step, but GitHub does not say that none took them, so they stay: {unsure.join(", ")}"
+        )
+    }
+    requeue.decide(&run, &jobs, &said, newer) is {
+        Left(why) => sys.stdout.print("Nothing is asked for: {why}.")
+        All(missed) => {
+            if ask { hub.post("/actions/runs/{id}/rerun-failed-jobs")? }
+            sys.stdout.print(
+                "{ ask => "Asked", "Would ask" } for another machine, {run.run_attempt} of {requeue.most} times: {missed.join(", ")}. None of them had begun."
+            )
+        }
+        One(job, name, missed) => {
+            if ask { hub.post("/actions/jobs/{job}/rerun")? }
+            sys.stdout.print(
+                "{ ask => "Asked", "Would ask" } for another machine for `{name}` alone, {run.run_attempt} of {requeue.most} times, since other jobs began and did not succeed. Without a machine: {missed.join(", ")}."
+            )
+        }
+    }
+    Ok(())
+}
+released := (sys: &System, hub: &github.Hub, sha: &str, workflow: &str) -> Result {
+    runs := hub.runs(workflow.copy(), "event=workflow_dispatch&head_sha={sha}")?
+    mut why: List(str) = []
+    for run in &runs {
+        if run.head_repository != Some(github.Repository(hub.repo.copy())) { continue }
+        green.missing(run, &hub.jobs(run.id)?, &hub.artifacts(run.id)?) is {
+            None => {
+                sys.stdout.print(run.id.str())
+                return Ok(())
+            }
+            Some(reason) => why.push("{run.html_url}: {reason}")
+        }
+    }
+    why.len() == 0 => Err(
+        "no run of `{workflow}` by hand on {sha}. Start one with `gh workflow run {workflow} --ref TAG`, and once it is green run this release again"
+    )
+    Err("no green run of `{workflow}` on {sha}:\n{why.join("\n")}")
+}

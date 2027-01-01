@@ -1,0 +1,168 @@
+use github
+use seen
+use std.lists
+use std.strings
+
+// Which jobs of a run GitHub ended before any machine took them, and how to ask for those again
+// without running anything twice: a job that began is never asked for, whatever ended it.
+
+// How often one run is asked for again.
+pub most := 8
+// What GitHub writes on such a job. One that somebody cancelled looks the same in every other way.
+untaken := "The job was not acquired by Runner"
+
+pub Verdict :=
+    // No job waits for a machine, or it is not for us to ask.
+    Left(why: str) |
+    // Everything that did not succeed never began, so one request asks for all of it.
+    All(missed: List(str)) |
+    // Something that began did not succeed, so the jobs are asked for one by one.
+    One(job: int, name: str, missed: List(str))
+
+// Whether GitHub says that no machine took the job.
+pub refused := (notes: &List(github.Annotation)) -> bool {
+    notes.any((note) { note.message.starts_with(untaken) })
+}
+// The jobs of the last attempt that look as if no machine took them.
+pub unstarted := (run: &github.Run, jobs: &List(github.Job)) -> List(github.Job) {
+    jobs.filter((job) {
+        job.run_attempt == run.run_attempt
+            and job.conclusion == Some(.Cancelled)
+            and not job.taken()
+    })
+}
+// The numbers under which a job is known: a later attempt copies the jobs that it does not run.
+pub copies := (job: &github.Job, jobs: &List(github.Job)) -> List(int) {
+    jobs.filter((one) { one.name == job.name and one.started_at == job.started_at }).map((one) {
+        one.id
+    })
+}
+// Whether another run of the same group of `concurrency` came after this one, which a new attempt
+// would then end. The group is that of `ci.yml`: one for each commit on the default branch, else
+// one for each branch.
+pub superseded := (run: &github.Run, later: &List(github.Run), main: str) -> bool {
+    per_commit := run.event != "pull_request" and run.head_branch == Some(main.copy())
+    later.any((one) {
+        one.id > run.id
+            and one.event == run.event
+            and one.head_branch == run.head_branch
+            and one.head_repository == run.head_repository
+            and (not per_commit or one.head_sha == run.head_sha)
+    })
+}
+// `said` are the numbers of the jobs that GitHub says no machine took.
+pub decide := (
+    run: &github.Run
+    jobs: &List(github.Job)
+    said: &List(int)
+    newer: bool
+) -> Verdict {
+    run.conclusion != Some(.Failure) => Left(
+        "the run did not end in a failure: a cancelled one stays so"
+    )
+    last := jobs.filter((job) { job.run_attempt == run.run_attempt })
+    missed := unstarted(run, jobs).filter((job) {
+        copies(job, jobs).any((id) { said.has(id) })
+    })
+    missed.len() == 0 => Left("every job that did not succeed had a machine, or was stopped")
+    names := missed.map((job) { job.name.copy() })
+    run.run_attempt > most => Left(
+        "gave up after asking {most} times, still without a machine: {names.join(", ")}"
+    )
+    newer => Left("a newer run of this branch exists, which a new attempt would cancel")
+    others := last.any((job) {
+        job.conclusion != Some(.Success)
+            and job.conclusion != Some(.Skipped)
+            and not missed.any((one) { one.id == job.id })
+    })
+    not others => All(names)
+    One(job = missed[0].id, name = missed[0].name.copy(), missed = names)
+}
+
+said := (one: &seen.Seen) -> List(int) {
+    one.notes.filter((note) { refused(&note.said) }).map((note) { note.job })
+}
+asked := (one: &seen.Seen, newer: bool = False) -> Verdict {
+    decide(&one.run, &one.jobs, &said(one), newer)
+}
+
+test "jobs that no machine took are all asked for at once" {
+    asked(&seen.read(use "seen/unstarted.json")) == Verdict.All(["macos rosetta", "macos 3/4"])
+}
+test "beside a job that failed, only one that no machine took is asked for, by itself" {
+    one := seen.read(use "seen/mixed.json")
+    asked(&one) is One(job, name, missed)
+        and name == "ci / macos 1/4"
+        and missed == ["ci / macos 1/4", "ci / macos 2/4", "ci / macos 3/4", "ci / macos rosetta"]
+        and one.jobs.any((it) {
+            it.id == job and it.conclusion == Some(.Cancelled) and not it.taken()
+        })
+}
+test "a job that failed is never asked for" {
+    asked(&seen.read(use "seen/failed.json")) is Left(_)
+}
+test "a job that somebody cancelled looks the same, and stays" {
+    mut one := seen.read(use "seen/stopped.json")
+    unstarted(&one.run, &one.jobs).len() == 1
+    said(&one).len() == 0
+    asked(&one) is Left(_)
+    // Even when the run counts as failed, since something else did.
+    one.run.conclusion = Some(.Failure)
+    asked(&one) is Left(why) and why.has("had a machine, or was stopped")
+}
+test "a run that was cancelled stays, whatever its jobs look like" {
+    asked(&seen.read(use "seen/superseded.json")) is Left(_)
+    mut one := seen.read(use "seen/unstarted.json")
+    one.run.conclusion = Some(.Cancelled)
+    asked(&one) is Left(_)
+}
+test "a job that ran into its limit of time began, and is never asked for" {
+    mut one := seen.read(use "seen/unstarted.json")
+    for i in 0..one.jobs.len() { one.jobs[i].runner_id = Some(7) }
+    unstarted(&one.run, &one.jobs).len() == 0
+    asked(&one) is Left(_)
+}
+test "asks eight times and no more" {
+    mut one := seen.read(use "seen/unstarted.json")
+    for attempt in [8, 9] {
+        one.run.run_attempt = attempt
+        for i in 0..one.jobs.len() { one.jobs[i].run_attempt = attempt }
+        if attempt == 8 {
+            asked(&one) is All(_)
+        } else {
+            asked(&one) is Left(why) and why.has("gave up")
+        }
+    }
+}
+test "a job that a later attempt only copied keeps what was said of it" {
+    mut one := seen.read(use "seen/mixed.json")
+    mut taken_over := one.jobs.copy()
+    for i in 0..taken_over.len() {
+        taken_over[i].run_attempt = 2
+        taken_over[i].id += 1_000_000
+    }
+    one.jobs.extend(&taken_over)
+    one.run.run_attempt = 2
+    copied := unstarted(&one.run, &one.jobs)
+    copied.len() == 4
+    for job in &copied { copies(job, &one.jobs).len() == 2 }
+    asked(&one) is One(..)
+}
+test "a new attempt does not cancel a newer run" {
+    one := seen.read(use "seen/unstarted.json")
+    asked(&one, newer = True) is Left(why) and why.has("newer run")
+    main := "main"
+    mut later := one.run.copy()
+    later.id += 1
+    later.head_sha = "another"
+    // Each commit on the default branch has a group of its own.
+    not superseded(&one.run, &[later.copy()], &main)
+    later.head_sha = one.run.head_sha.copy()
+    superseded(&one.run, &[later.copy()], &main)
+    later.head_sha = "another"
+    mut branch := one.run.copy()
+    branch.head_branch = Some("trial")
+    later.head_branch = Some("trial")
+    superseded(&branch, &[later.copy()], &main)
+    not superseded(&branch, &[branch.copy()], &main)
+}
