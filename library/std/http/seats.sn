@@ -8,6 +8,7 @@ use std.net.ip
 use std.os
 use std.tasks
 use std.tasks.monitor
+use std.tasks.waits
 use std.time
 
 // Which tasks of a server work, and which only wait for a client.
@@ -98,12 +99,19 @@ pub Seats := (state: tasks.Shared(State), workers: int, most: int, talks: int) {
         self.state.change((it) { it.waiting.leave(from) })
     }
 }
+// How long a read and a write can take.
+Patience := (read: Option(int), write: Option(int))
 // The seat of one connection, which it has while one of its `busy` tasks does not wait. `from` is
 // where the client is.
-pub Seat := (all: Rc(Seats), from: Option(ip.Network), busy: tasks.Shared(int)) {
+pub Seat := (
+    all: Rc(Seats)
+    from: Option(ip.Network)
+    busy: tasks.Shared(int)
+    patience: tasks.Shared(Patience)
+) {
     // One whose first task has a seat.
     pub new := (all: Rc(Seats), from: Option(ip.Network)) -> Seat {
-        Seat(all, from, monitor.new(1))
+        Seat(all, from, monitor.new(1), monitor.new(Patience(None, None)))
     }
     // One more task works for it.
     pub join := (&self) {
@@ -174,7 +182,9 @@ pub place := (addr: &net.Addr) -> Option(ip.Network) {
     ip.Network.new(&address, { address.len() == 4 => 32, 64 })
 }
 
-// A connection over TCP. When it waits for the other side, somebody else has the seat.
+// A connection over TCP. When it waits for the other side, somebody else has the seat. One with a
+// seat keeps its timeouts itself: each request changes them, and the system only needs to know how
+// long a wait is once there is one.
 pub Tcp := (of: net.Stream, seat: Option(Rc(Seat)) = None) {
     // One that somebody with a seat works on now.
     pub seated := (all: &Rc(Seats), of: net.Stream) -> Tcp {
@@ -189,7 +199,15 @@ pub Tcp := (of: net.Stream, seat: Option(Rc(Seat)) = None) {
     pub read := (&self, most: int) -> Result(List(u8), io.Error) {
         self.seat is None => self.of.read(most)
         self.of.read_within(most, 0)? is Some(bytes) => Ok(bytes)
-        self.waits(() { self.of.read(most) })
+        (time, _) := self.timeouts()?
+        until := waits.after(time.or(int.max()))
+        self.waits(() {
+            while {
+                left := until - os.clock(True)
+                if left <= 0 { return Err(late()) }
+                if self.of.read_within(most, left)? is Some(bytes) { return Ok(bytes) }
+            }
+        })
     }
     // The same within so many nanoseconds. None when nothing came.
     pub read_within := (&self, most: int, time: int) -> Result(Option(List(u8)), io.Error) {
@@ -207,19 +225,34 @@ pub Tcp := (of: net.Stream, seat: Option(Rc(Seat)) = None) {
         self.seat is None => self.of.write(bytes)
         done := self.of.write_now(bytes)?
         done == bytes.len() => Ok(())
-        self.waits(() { self.of.write(&bytes.slice(done, bytes.len())) })
+        (_, time) := self.timeouts()?
+        self.waits(() {
+            mut at := done
+            while at < bytes.len() {
+                went := self.of.write_within(bytes.view(at, bytes.len()), time.or(int.max()))?
+                if went == 0 { return Err(late()) }
+                at += went
+            }
+            Ok(())
+        })
     }
     // Says that nothing more comes from here.
     pub shutdown := (&self) -> Result((), io.Error) { self.of.shutdown() }
     // How long a read and a write can take.
     pub set_timeout := (&self, read: Option(int), write: Option(int)) -> Result((), io.Error) {
-        self.of.set_timeout(read, write)
+        Some(seat) := &self.seat else => return self.of.set_timeout(read, write)
+        seat.value().patience.change((it) { it = Patience(read, write) })
+        Ok(())
     }
     // What `set_timeout` was told last.
-    pub timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { self.of.timeouts() }
+    pub timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) {
+        Some(seat) := &self.seat else => return self.of.timeouts()
+        Ok(seat.value().patience.change((it) { (it.read.copy(), it.write.copy()) }))
+    }
     // Whether nothing came and it is still open.
     pub is_silent := (&self) -> bool { self.of.is_silent() }
 }
+late := () -> io.Error { io.Error("client", io.TimedOut) }
 
 test "one address leaves as many as it has, and others get some of those" {
     all := Seats.new(1, 8)
