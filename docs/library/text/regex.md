@@ -33,7 +33,7 @@ groups, 1000 groups with the whole match as one, a repeat count over 100_000, or
 | `split(text)` | the pieces between the matches |
 | `replace(text, with)` | replaces matches. `with` can use `$1`, `$name`, `${name}` and `$$`. `limit` stops after the first few |
 | `replace_by(text, with)` | replaces each match with what a function returns |
-| `searcher()` | a `Searcher` for many searches in a row: `is_match!`, `find!`, `captures!`, and `find_all!`, which returns a list |
+| `searcher()` | a `Searcher` for many searches in a row: `is_match`, `find`, `captures`, and `find_all`, which returns a list |
 
 `regex.escape(text)` returns a pattern that matches the text literally.
 
@@ -92,9 +92,9 @@ test "finding" {
     pair.count("a=1 b=2") == 2
     pair.find("a=1 b=2", from = 3) == Some(regex.Match(4, 7))
     mut all := pair.find_all(line)
-    all.next!() is Some(regex.Match(0, 3))
-    all.next!().map((one) { one.len() }) == Some(4)
-    all.next!() is None
+    all.next() is Some(regex.Match(0, 3))
+    all.next().map((one) { one.len() }) == Some(4)
+    all.next() is None
 }
 
 value := (line: &str) -> Option(str) { pair.captures(line)?.named("value") }
@@ -111,7 +111,7 @@ test "groups" {
     mut keys: List(str) = []
     line := "a=1 b=2"
     mut all := pair.captures_all(line)
-    while all.next!() is Some(found) { keys.push!(found.get(1).or("")) }
+    while all.next() is Some(found) { keys.push(found.get(1).or("")) }
     keys == ["a", "b"]
 }
 
@@ -132,10 +132,10 @@ test "a pattern that is only known now" {
 
 test "many searches with one memory" {
     mut search := pair.searcher()
-    search.is_match!("a=1")
-    search.find!("b=2") == Some(regex.Match(0, 3))
-    search.find_all!("a=1 b=2") == [regex.Match(0, 3), regex.Match(4, 7)]
-    search.captures!("c=3") is Some(found) and found.get(1) == Some("c")
+    search.is_match("a=1")
+    search.find("b=2") == Some(regex.Match(0, 3))
+    search.find_all("a=1 b=2") == [regex.Match(0, 3), regex.Match(4, 7)]
+    search.captures("c=3") is Some(found) and found.get(1) == Some("c")
 }
 
 test "where a pattern is wrong" {

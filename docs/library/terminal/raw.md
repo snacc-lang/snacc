@@ -6,7 +6,7 @@
 |---|---|
 | `terminal.raw(&input, &output)` | `Result(Raw, io.Error)`. Errors are those of [`terminal.open`](terminal.md) |
 | `own.relay(&peer, &tasks, resized, quit = None)` | `Result(Relayed, io.Error)`, once it is over |
-| `own.next!(timeout = None)` | `Result(Option(Input), io.Error)`, what is typed next, for a relay of your own. `None` after that many nanoseconds |
+| `own.next(timeout = None)` | `Result(Option(Input), io.Error)`, what is typed next, for a relay of your own. `None` after that many nanoseconds |
 
 The terminal is yours again when the `Raw` is dropped, and [whenever your program ends](terminal.md#restoring-the-terminal). If the other program left the mouse reported or the cursor hidden, that is undone too.
 
@@ -28,7 +28,7 @@ A side that reads nothing does not keep `quit` from working.
 
 ## By hand
 
-`next!` gives `Bytes(List(u8))` as they were typed, or `Size(width, height)` when the window has another size, for a program that looks at the bytes first. It does not know keys: [`terminal.open`](terminal.md) does.
+`next` gives `Bytes(List(u8))` as they were typed, or `Size(width, height)` when the window has another size, for a program that looks at the bytes first. It does not know keys: [`terminal.open`](terminal.md) does.
 
 ```parts
 use std.io
@@ -37,7 +37,7 @@ use std.terminal
 
 // Passes on what is typed up to Ctrl-B, which begins a command of this program.
 typed := (own: &mut terminal.Raw, pane: &io.Writer) -> Result((), io.Error) {
-    while own.next!()? is Some(input) {
+    while own.next()? is Some(input) {
         input is {
             terminal.Bytes(all) => {
                 Some(at) := all.find((c) { c == 2 }) else => { pane.write(&all)?, continue }
@@ -65,8 +65,8 @@ visit := (sys: &System, shell: &process.Program) -> Result(int, io.Error) {
         own := terminal.raw(&sys.stdin, &sys.stdout)?
         own.relay(&inner, &sys.tasks, (size) { inner.resize(size) }, quit = Some(29))?
     }
-    ended is terminal.Ended => inner.status!()
-    inner.stop!(time.second)
+    ended is terminal.Ended => inner.status()
+    inner.stop(time.second)
 }
 test "how it ends" {
     terminal.Relayed.Quit([], True) != terminal.Ended

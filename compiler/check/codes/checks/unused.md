@@ -13,7 +13,7 @@ main := () { _ = f(1) }
 ```
 f := (n: int) -> int {
     mut all: List(int) = []
-    for i in 0..n { all.push!(i) }
+    for i in 0..n { all.push(i) }
     n
 }
 ```

@@ -116,7 +116,7 @@ f := (n: int) -> int {
 ```
 
 ## `copy.value.unique`
-A type with `drop!` would be copied, or go into an `any`.
+A type with `drop` would be copied, or go into an `any`.
 
 ```
 f := (sys: &System) -> System { sys.copy() }

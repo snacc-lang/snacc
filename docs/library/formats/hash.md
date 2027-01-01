@@ -17,7 +17,7 @@ Checksums catch accidental damage, not tampering. For that use [std.crypto](../c
 | `std.hash.xxh64` | XXH64, used by Zstandard | `u64` | `seed`, and a `Hasher` |
 | `std.hash.xxh3` | XXH3, the fastest and best mixed of these | `u64` from `of`, and `Wide(high, low)` from `of128` | `seed` |
 
-For data in pieces, `xxh64.Hasher.new(seed = 0)` and `xxh3.Hasher.new(seed = 0)` take `push!(&bytes, from = 0, to = int.max())`. `finish()` returns the checksum of everything so far, and `finish128()` of `xxh3` that of `of128`.
+For data in pieces, `xxh64.Hasher.new(seed = 0)` and `xxh3.Hasher.new(seed = 0)` take `push(&bytes, from = 0, to = int.max())`. `finish()` returns the checksum of everything so far, and `finish128()` of `xxh3` that of `of128`.
 
 ## Example
 
@@ -98,8 +98,8 @@ test "64 and 128 bits" {
 }
 test "in pieces" {
     mut hasher := xxh3.Hasher.new(seed = 7)
-    hasher.push!(&"a".bytes())
-    hasher.push!(&"xbcx".bytes(), 1, 3)
+    hasher.push(&"a".bytes())
+    hasher.push(&"xbcx".bytes(), 1, 3)
     hasher.finish() == xxh3.of(&"abc".bytes(), seed = 7)
     hasher.finish128() == xxh3.of128(&"abc".bytes(), seed = 7)
 }
@@ -113,8 +113,8 @@ use std.hash.xxh64
 test "at once and in pieces" {
     xxh64.of(&"abc".bytes()) == 0x44BC2CF5AD770999
     mut hasher := xxh64.Hasher.new()
-    hasher.push!(&"a".bytes())
-    hasher.push!(&"xbcx".bytes(), 1, 3)
+    hasher.push(&"a".bytes())
+    hasher.push(&"xbcx".bytes(), 1, 3)
     hasher.finish() == xxh64.of(&"abc".bytes())
 }
 test "another seed, another sum" {

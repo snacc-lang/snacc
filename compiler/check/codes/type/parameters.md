@@ -66,7 +66,7 @@ main := () { _ = f([1]) }
 ```
 
 ## `type.assert.unique`
-A test asks for a type that has `drop!`.
+A test asks for a type that has `drop`.
 
 ```
 use std.fs
@@ -80,7 +80,7 @@ A type that only an arm or a round knows is needed outside of it.
 ```
 f(T) := (x: T) {
     mut last := []
-    if T is List(I) { for one in x { last.push!(one) } }
+    if T is List(I) { for one in x { last.push(one) } }
 }
 main := () { f([1]) }
 ```

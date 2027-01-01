@@ -15,8 +15,8 @@ keep := (sys: &System, key: &xwing.EncapsulationKey, file: &List(u8)) -> Option(
 |---|---|
 | `hpke.seal(&public, &message, &context, &sys.random)` | `Option(List(u8))`, the message with what the receiver needs in front |
 | `hpke.open(&key, &sealed, &context)` | `Result(List(u8), Error)`, with the errors of the other ciphers |
-| `hpke.Sender.new(&public, &context, &sys.random)` | `Option(Sender)`, for many messages. Send `sent()` first, then each `seal!(&message)` |
-| `hpke.Receiver.new(&key, &sent, &context)` | `Option(Receiver)`, whose `open!(&sealed)` takes them in the same order |
+| `hpke.Sender.new(&public, &context, &sys.random)` | `Option(Sender)`, for many messages. Send `sent()` first, then each `seal(&message)` |
+| `hpke.Receiver.new(&key, &sent, &context)` | `Option(Receiver)`, whose `open(&sealed)` takes them in the same order |
 | `export(&context)` of both | a `Key(n)` both have, for something else such as an answer |
 
 - **Keys** are those of `xwing` and `x25519`. Take `xwing` when both sides are yours. X25519 adds 48 bytes to a message, `xwing` 1136.
@@ -56,10 +56,10 @@ test "many messages" {
     context := "chat".bytes()
     mut sender := hpke.Sender.new(&key.public(), &context, &source, hpke.Aes128)?
     mut receiver := hpke.Receiver.new(&key, &sender.sent(), &context, hpke.Aes128)?
-    (one, two) := (sender.seal!(&"1".bytes()), sender.seal!(&"2".bytes()))
-    receiver.open!(&two) == Err(hpke.Unauthentic)
-    receiver.open!(&one) == Ok("1".bytes())
-    receiver.open!(&two) == Ok("2".bytes())
+    (one, two) := (sender.seal(&"1".bytes()), sender.seal(&"2".bytes()))
+    receiver.open(&two) == Err(hpke.Unauthentic)
+    receiver.open(&one) == Ok("1".bytes())
+    receiver.open(&two) == Ok("2".bytes())
     // A key for the answer.
     mine: keys.Key(32) = sender.export(&"answer".bytes())
     mine == receiver.export(&"answer".bytes())

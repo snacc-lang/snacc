@@ -88,8 +88,8 @@ test "a signature as a certificate has it" {
 test "a key from a file" {
     // `pem.parse(&text)?[0].bytes` of one that begins with `BEGIN EC PRIVATE KEY`.
     mut file: List(u8) = [0x30, 49, 2, 1, 1, 4, 32]
-    file.extend!(&List.repeat(u8(1), 32))
-    file.extend!(&[0xA0, 10, 6, 8, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 3, 1, 7])
+    file.extend(&List.repeat(u8(1), 32))
+    file.extend(&[0xA0, 10, 6, 8, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 3, 1, 7])
     key := ecdsa.PrivateKey256.from_der(&file)?
     key.reveal() == &List.repeat(u8(1), 32)
     ecdsa.PrivateKey256.from_pem(&str.from(key.pem().reveal()))? == key

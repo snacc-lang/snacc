@@ -18,7 +18,7 @@ main := () { a: Array(u8, 2) = [1, 2], _ = a[2] }
 A loop goes over an iterator behind a `&`. Each round changes it, so the line has to say `&mut`.
 
 ```
-Down := (n: int) { next! := (&mut self) -> Option(int) { self.n -= 1, None } }
+Down := (n: int) { next := (&mut self) -> Option(int) { self.n -= 1, None } }
 f := (d: &mut Down) { for n in &d { _ = n } }
 ```
 

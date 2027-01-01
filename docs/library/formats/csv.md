@@ -22,11 +22,11 @@ count := (file: &fs.File) -> Result(int) {
 | `records(from: &R)` | `csv.Records(T, R)`, where each row after the header is a `Result(T, csv.Error)` |
 | `parse(src: str)` | `Result(List(T), csv.Error)`. A `List(List(str))` gets every line, the header included |
 | `print(records: &List(T))` | `str` with a header. For `List(List(str))`, just the lines |
-| `writer(to: &W)` | `Result(csv.Writer(T, W), io.Error)`, which has the header out. `write!(&record)` adds one line |
+| `writer(to: &W)` | `Result(csv.Writer(T, W), io.Error)`, which has the header out. `write(&record)` adds one line |
 
-All take `separator: u8 = ','` and `quote: u8 = '"'`. Each `write!` is one write of `to`, so put an [`io.buffered`](../system/io.md) under it for many records. `rows` and `records` also take `most: int`, the largest row in bytes, 16 MB by default.
+All take `separator: u8 = ','` and `quote: u8 = '"'`. Each `write` is one write of `to`, so put an [`io.buffered`](../system/io.md) under it for many records. `rows` and `records` also take `most: int`, the largest row in bytes, 16 MB by default.
 
-`rows.line()` is the line on which the last row began, and `rows.stop!()` ends the reading early.
+`rows.line()` is the line on which the last row began, and `rows.stop()` ends the reading early.
 
 ## Syntax
 
@@ -75,7 +75,7 @@ test "write" {
 test "write one by one" {
     out := testing.output()
     mut tasks: csv.Writer(Task, testing.Output) = csv.writer(&out)?
-    tasks.write!(&Task(1, "a", due = None))?
+    tasks.write(&Task(1, "a", due = None))?
     out.str() == "id,title,done,due date\r\n1,a,false,\r\n"
 }
 test "what is wrong, and where" {
@@ -89,7 +89,7 @@ test "from a reader" {
     rows.line() == 3
     again := testing.input("id,title\n7,a\n")
     mut tasks: csv.Records(Task, testing.Input) = csv.records(&again)
-    tasks.next!() is Some(Ok(task)) and task.id == 7
-    tasks.next!() is None
+    tasks.next() is Some(Ok(task)) and task.id == 7
+    tasks.next() is None
 }
 ```

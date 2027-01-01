@@ -64,7 +64,7 @@ pub(package)
 old := () -> int {
     mut xs := [1, 2]
     at := raw.word(raw.address(&xs))
-    for i in 0..100 { xs.push!(i) }
+    for i in 0..100 { xs.push(i) }
     raw.word(at)
 }
 ```
@@ -95,7 +95,7 @@ pub(package)
 
 unwritten := () -> int {
     mut xs: List(int) = []
-    xs.reserve!(4)
+    xs.reserve(4)
     raw.word(raw.word(raw.address(&xs)))
 }
 ```

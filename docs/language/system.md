@@ -12,7 +12,7 @@ titles := (dir: &fs.Reader) -> Result(List(str)) {
     mut out: List(str) = []
     for one in dir.list(".")? {
         file := dir.read(one.name)?
-        out.push!(str.from(&file))
+        out.push(str.from(&file))
     }
     Ok(out)
 }

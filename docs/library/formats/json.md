@@ -9,7 +9,7 @@ Task := (id: int, title: str, tags: List(str) = [], due: Option(int))
 
 done := (src: str) -> Result(str) {
     mut tasks: List(Task) = json.parse(src)?
-    _ = tasks.pop!()
+    _ = tasks.pop()
     Ok(json.print(&tasks, indent = 2)?)
 }
 ```

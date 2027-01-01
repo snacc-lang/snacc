@@ -116,7 +116,7 @@ use std.tasks
 use std.time
 
 Door := (of: &net.Listener, is_closed: &tasks.Shared(bool)) {
-    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+    next := (&mut self) -> Option(Result(net.Stream, io.Error)) {
         while not self.is_closed.get() {
             came := self.of.accept()
             if came is Err(why) and why.kind == io.TimedOut { continue }

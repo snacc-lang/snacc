@@ -49,7 +49,7 @@ contents := (text: &str) -> List((int, str, str)) {
     mut out: List((int, str, str)) = []
     for block in &markdown.parse(text) {
         if block is Heading(heading) {
-            out.push!((heading.level, heading.id.copy(), heading.inner.plain()))
+            out.push((heading.level, heading.id.copy(), heading.inner.plain()))
         }
     }
     out

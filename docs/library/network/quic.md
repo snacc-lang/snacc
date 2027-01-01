@@ -31,7 +31,7 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 | `Server(&identity, &random, &clock, protocols, ..)` | a server that shows this certificate, see [`tls`](tls.md) |
 | `socket.rebind(udp)` | goes on with another socket, see [below](#when-the-way-changes) |
 | `socket.listen(udp)` | listens there too, for a server's `preferred` address |
-| `socket.arrivals()` | the incoming clients, for `sys.tasks.from`. `next!` waits for one |
+| `socket.arrivals()` | the incoming clients, for `sys.tasks.from`. `next` waits for one |
 | `server.accept(&socket, arrival)` | a `Connection` after the handshake. Do it in the client's task, since a slow client takes its time |
 
 `protocols` names what you speak inside, such as `["h3"]`. Both sides need one in common, or there is no connection.

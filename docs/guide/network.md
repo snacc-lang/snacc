@@ -26,7 +26,7 @@ main := (sys: System) -> Result(()) {
     roots := x509.Roots.system(&sys.fs)?
     client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
     mut headers := http.Headers.new()
-    _ = headers.set!("content-type", "application/json")
+    _ = headers.set("content-type", "application/json")
     sent := client.send(&http.Request(http.Post, "https://example.org/in", headers, http.Bytes("\{\"a\": 1\}".bytes())))?
     sys.stdout.print("{sent.status}")
     Ok(())

@@ -8,7 +8,7 @@ listed(T) := (value: &T) -> List(str) {
     mut out: List(str) = []
     for v in @T.variants {
         if not v.has(value) { continue }
-        for f in @v.fields { out.push!("{f.name}: {value.@f}") }
+        for f in @v.fields { out.push("{f.name}: {value.@f}") }
     }
     out
 }
@@ -36,11 +36,11 @@ size(T) := (value: &T) -> int {
 - `T is int` is a `bool`, so you can use it with `if`, `and`, `or`, `not` and in the arms of a block.
 - The first arm that holds is taken, and the last one has to be `_`. An arm that can never be taken, since one above holds for all of its types, is refused.
 - What only an arm knows stays in it: a list outside it can't take items of type `I`.
-- A type with `drop!` is never recognized. So a function can't get more out of a file or a directory than its parameters say: `T is fs.Dir` is refused, and `T is fs.Writer` doesn't hold for one.
+- A type with `drop` is never recognized. So a function can't get more out of a file or a directory than its parameters say: `T is fs.Dir` is refused, and `T is fs.Writer` doesn't hold for one.
 
 A function is checked once, for any `T`, with every arm. So a mistake in an arm is found even if nothing uses it.
 
-`T.name` is the name of the type as a `str`, and `T.drops` says whether it has a `drop!` of its own. A `T` bound by `Integer` also has `T(n)`, `T.from(n)`, `T.truncate(n)`, `T.min()` and `T.max()`.
+`T.name` is the name of the type as a `str`, and `T.drops` says whether it has a `drop` of its own. A `T` bound by `Integer` also has `T(n)`, `T.from(n)`, `T.truncate(n)`, `T.min()` and `T.max()`.
 
 ## Variants and fields
 `T.variants` are the variants of a type and `v.fields` the fields of one. A loop over them needs an `@`, since it is written out at compile time, once for each.
@@ -90,7 +90,7 @@ Options := (
 // The letter of each field that has one.
 letters(T) := (_: &T) -> List(u8) {
     mut out: List(u8) = []
-    for v in @T.variants { for f in @v.fields { if f.attr() is Some(Short(letter)) { out.push!(letter) } } }
+    for v in @T.variants { for f in @v.fields { if f.attr() is Some(Short(letter)) { out.push(letter) } } }
     out
 }
 ```
@@ -108,7 +108,7 @@ use commands
 // The commands that say what they do.
 listed := () -> List(str) {
     mut out: List(str) = []
-    for f in @commands.functions { if f.attr() is Some(commands.Help(text)) { out.push!("{f.name}: {text}") } }
+    for f in @commands.functions { if f.attr() is Some(commands.Help(text)) { out.push("{f.name}: {text}") } }
     out
 }
 ```

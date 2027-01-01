@@ -47,10 +47,10 @@ Some functions of a type are called by the language itself. Each stands in an in
 | `Shown` | `str` | `"{value}"`, also for a value inside of another one |
 | `Keyed(K)` | `==`, `hash` | `==`, and a map or a set that looks for a key |
 | `Ord` | `<` | `<`, `>`, `<=`, `>=`, sorting |
-| `Next(T)` | `next!` | `for`, once a round |
-| `Dropped` | `drop!` | the end of a value |
+| `Next(T)` | `next` | `for`, once a round |
+| `Dropped` | `drop` | the end of a value |
 
-`str`, `==`, `hash`, `<` and `drop!` must look as they do there, even without a claim. Every value has a `str`, so a type that claims `Shown` must have one of its own.
+`str`, `==`, `hash`, `<` and `drop` must look as they do there, even without a claim. Every value has a `str`, so a type that claims `Shown` must have one of its own.
 
 ## `any`
 `any Area` holds a value of any type that fits. A value becomes one wherever an `any` is expected.
@@ -80,12 +80,12 @@ Inside an interface, `Self` is the type that fits.
 A function without `self` is called on the type and not on a value. So a function can make a `T`, or ask something about it before there is one:
 
 ```
-Hash := interface { new: () -> Self, push!: (&mut self, u8) -> (), done: (&self) -> int, block: () -> int }
+Hash := interface { new: () -> Self, push: (&mut self, u8) -> (), done: (&self) -> int, block: () -> int }
 
 Mac(H: Hash) := (inner: H) {
     new := (key: str) -> Mac(H) {
         mut inner := H.new()
-        for b in key.bytes() { inner.push!(b) }
+        for b in key.bytes() { inner.push(b) }
         Mac(inner)
     }
     room := () -> int { @(H.block() * 2) }
@@ -137,12 +137,12 @@ sums := (total(1, [2, 3]), total(0.5, [1.0]), total(Vector(1, 2), [Vector(3, 4)]
 An interface can have type parameters, and a bound fills them in: `Source(int)` gives numbers. A bound can also use the type parameters before it, and then each call works them out:
 
 ```
-Source(T) := interface { next!: (&mut self) -> Option(T) }
+Source(T) := interface { next: (&mut self) -> Option(T) }
 
 collect(T, I: Source(T)) := (from: I) -> List(T) {
     mut rest := from
     mut out: List(T) = []
-    for x in &mut rest { out.push!(x) }
+    for x in &mut rest { out.push(x) }
     out
 }
 ```

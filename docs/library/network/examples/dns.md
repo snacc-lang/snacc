@@ -45,10 +45,10 @@ serve := (udp: &net.Udp) -> Result(()) {
         out[11] = 0
         if found is Some(data) {
             // For the name at byte 12, and for 60 seconds.
-            out.extend!(&[192, 12])
+            out.extend(&[192, 12])
             binary.push(&mut out, kind, binary.Big)
-            out.extend!(&[0, 1, 0, 0, 0, 60, 0, u8(data.len())])
-            out.extend!(&data)
+            out.extend(&[0, 1, 0, 0, 0, 60, 0, u8(data.len())])
+            out.extend(&data)
         }
         udp.send(&out, &asked.from)?
     }

@@ -96,7 +96,7 @@ Strings and characters have the same escapes: `\n \r \t \" \' \\ \{ \}` and `\xF
 A string ends on its line. Join the lines of a longer text, `["one", "two"].join("\n")` with `use std.strings`, or [embed a file](modules.md#embedding-files).
 
 ## Lists
-`List(T)` holds any number of `T`: `[1, 2, 3]`, `[]`. `xs.push!(4)` adds one and `xs.swap!(i, j)` swaps two items. `xs[i]` counts from 0 and **panics** outside the list, while `xs.get(i)` gives an `Option`. [core](../library/core.md) has the other functions.
+`List(T)` holds any number of `T`: `[1, 2, 3]`, `[]`. `xs.push(4)` adds one and `xs.swap(i, j)` swaps two items. `xs[i]` counts from 0 and **panics** outside the list, while `xs.get(i)` gives an `Option`. [core](../library/core.md) has the other functions.
 
 ## Tuples
 A tuple groups values. Either all fields have names or none does.

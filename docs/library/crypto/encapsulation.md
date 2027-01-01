@@ -46,8 +46,8 @@ test "kept, and a ciphertext that is wrong" {
 test "from the DER of a file" {
     // `pem.parse(&text)?[0].bytes`. PKCS #8 with the seed alone, as OpenSSL can write it.
     mut file: List(u8) = [0x30, 84, 2, 1, 0, 0x30, 11, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 4, 1]
-    file.extend!(&[4, 66, 0x80, 64])
-    file.extend!(&List.repeat(u8(1), 64))
+    file.extend(&[4, 66, 0x80, 64])
+    file.extend(&List.repeat(u8(1), 64))
     key := mlkem.DecapsulationKey512.from_der(&file)?
     key == mlkem.DecapsulationKey512.from(&List.repeat(u8(1), 64))?
     mlkem.EncapsulationKey512.from_der(&file) is None

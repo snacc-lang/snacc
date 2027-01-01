@@ -21,10 +21,10 @@ use std.http
 
 keep := (request: &http.ServerRequest, to: &fs.File) -> Result((), http.FormError) {
     mut parts := http.Parts.from(request)?
-    while parts.next!()? is Some(part) {
+    while parts.next()? is Some(part) {
         if part.file is None { continue }
         while {
-            bytes := parts.read!(16_384)?
+            bytes := parts.read(16_384)?
             if bytes.len() == 0 { break }
             to.write(&bytes).map_err(http.Unread)?
         }
@@ -36,8 +36,8 @@ keep := (request: &http.ServerRequest, to: &fs.File) -> Result((), http.FormErro
 | Function | Returns |
 |---|---|
 | `http.Parts.from(&request, most = 1000)` | `Result(Parts, FormError)`. More than `most` parts are an error |
-| `parts.next!()` | `Result(Option(Part), FormError)` with `name`, `file` and `headers`, `None` at the end |
-| `parts.read!(most)`, `parts.body!(most)` | a piece of this part, empty at its end; all that is left of it |
+| `parts.next()` | `Result(Option(Part), FormError)` with `name`, `file` and `headers`, `None` at the end |
+| `parts.read(most)`, `parts.body(most)` | a piece of this part, empty at its end; all that is left of it |
 | `http.multipart(url, sections, &random)` | `Option(Request)` that sends each `http.Section(name, body, file, kind)`. With a `file` name it is a file |
 
 `file` is the name without directories. **It can still name an existing file, or one the system treats specially, so make up your own name.**
@@ -47,7 +47,7 @@ keep := (request: &http.ServerRequest, to: &fs.File) -> Result((), http.FormErro
 | Function | Does |
 |---|---|
 | `headers.cookie(name)`, `headers.cookies()` | returns the first cookie of this name; all of them |
-| `headers.set_cookie!(&cookie)` | adds one to a response. False for one a browser would not keep |
+| `headers.set_cookie(&cookie)` | adds one to a response. False for one a browser would not keep |
 | `http.Cookie.gone(name)` | removes a cookie |
 
 `http.Cookie(name, value, ..)` has these fields too:

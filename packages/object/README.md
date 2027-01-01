@@ -15,7 +15,7 @@ main := (sys: System) -> Result {
     mut program := object.Program.new(object.X86, object.Linux)
     // mov edi, 42; mov eax, 60; syscall
     code: List(u8) = [0xBF, 42, 0, 0, 0, 0xB8, 60, 0, 0, 0, 0x0F, 0x05]
-    program.start = program.push!(&code, .Execute)
+    program.start = program.push(&code, .Execute)
     file := sys.fs.open("answer", .New)?
     file.write(&program.write()?)?
     file.set_executable()?
@@ -34,8 +34,8 @@ $ ./answer; echo $?
 
 | | |
 |---|---|
-| `push!(&bytes, rights, size = 0)` | adds a segment and gives its address. `rights` is `Read`, `Write` or `Execute`, and up to `size` there are zeros behind the bytes |
-| `import!(functions)` | asks for functions of libraries. For each it gives the address of a word, where the function's own address stands when the program starts |
+| `push(&bytes, rights, size = 0)` | adds a segment and gives its address. `rights` is `Read`, `Write` or `Execute`, and up to `size` there are zeros behind the bytes |
+| `import(functions)` | asks for functions of libraries. For each it gives the address of a word, where the function's own address stands when the program starts |
 | `write()` | `Result(List(u8), object.Error)`, the bytes of the file |
 
 And these fields can be set:
@@ -60,11 +60,11 @@ use std.encoding.binary
 
 pub program := () -> Result(List(u8), object.Error) {
     mut program := object.Program.new(object.X86, object.Windows)
-    exit := program.import!([object.Import("kernel32.dll", "ExitProcess")])[0]
+    exit := program.import([object.Import("kernel32.dll", "ExitProcess")])[0]
     // sub rsp, 40; mov ecx, 42; call [exit]
     mut code: List(u8) = [0x48, 0x83, 0xEC, 40, 0xB9, 42, 0, 0, 0, 0xFF, 0x14, 0x25]
     binary.push(&mut code, u32(exit))
-    program.start = program.push!(&code, .Execute)
+    program.start = program.push(&code, .Execute)
     program.write()
 }
 ```

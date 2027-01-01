@@ -14,7 +14,7 @@ use std.encoding.json
 
 main := (sys: System) -> Result {
     mut editor := lsp.connect(&sys.stdin, &sys.stdout)
-    while editor.next!()? is Some(message) {
+    while editor.next()? is Some(message) {
         message is {
             Request(request) => {
                 if request.method == "exit" { break }
@@ -48,8 +48,8 @@ main := (sys: System) -> Result {
 | | |
 |---|---|
 | `lsp.connect(&input, &output, most = 256M)` | a `Connection` on any reader and writer |
-| `next!()` | waits for a message, `None` when the input has ended |
-| `take!()`, `has_more()` | what's here already, without waiting |
+| `next()` | waits for a message, `None` when the input has ended |
+| `take()`, `has_more()` | what's here already, without waiting |
 | `answer(id, &result)`, `refuse(id, code, why)` | reply to a request |
 | `notify(method, &params)`, `request(id, method, &params)` | say or ask something yourself |
 

@@ -18,7 +18,7 @@ f := () -> int { int.lowest() }
 A method is named and not called.
 
 ```
-f := (all: &mut List(int)) { add := all.push! }
+f := (all: &mut List(int)) { add := all.push }
 ```
 
 ## `field.method.place`

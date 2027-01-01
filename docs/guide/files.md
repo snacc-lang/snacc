@@ -92,8 +92,8 @@ use std.sort
 
 main := (sys: System) -> Result((), io.Error) {
     mut all: List(str) = []
-    for line in io.lines(&sys.stdin) { all.push!(line?) }
-    all.sort!()
+    for line in io.lines(&sys.stdin) { all.push(line?) }
+    all.sort()
     out := io.buffered(&sys.stdout)
     for line in all { io.write_str(&out, "{line}\n")? }
     out.flush()

@@ -96,7 +96,7 @@ f := (n: &mut int) { n = n }
 use std.lists
 f := (all: &mut List(int)) {
     for i in 0..all.len() {
-        if all[i] == 0 { _ = all.remove!(i) }
+        if all[i] == 0 { _ = all.remove(i) }
     }
 }
 ```

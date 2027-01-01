@@ -8,7 +8,7 @@ Complete programs are in [examples/tasks.md](examples/tasks.md).
 | Function | Gives |
 |---|---|
 | `over(&items, count, (item) { .. })` | a loop over the results, each as soon as it is ready. `count` items run at once, and the function gets a `&` of each |
-| `from(source, count, (item) { .. })` | the same for anything with `next!`, such as a `net.Listener`. The function gets the item by value, and it holds no references |
+| `from(source, count, (item) { .. })` | the same for anything with `next`, such as a `net.Listener`. The function gets the item by value, and it holds no references |
 | `together(&items, (item) { .. })` | a `Result` of such a loop, with one task per item. None starts before all exist, so tasks can depend on each other |
 | `shared(value)` | a [`Shared(T)`](#tasksshared), for data that several tasks change |
 | `queue(most)` | a [`Queue(T)`](#tasksqueue), for passing items from some tasks to others |
@@ -124,8 +124,8 @@ Each task calls `pool.worker()` to get its own worker:
 
 | Method | Gives |
 |---|---|
-| `push!(item)` | nothing. Adds work, which is handed out from the next `next!` on |
-| `next!()` | `Result(Option(T), io.Error)`; the next item, and marks the previous one as done. Waits while others are busy. `None` when all is done. The error is `io.Stopped` |
+| `push(item)` | nothing. Adds work, which is handed out from the next `next` on |
+| `next()` | `Result(Option(T), io.Error)`; the next item, and marks the previous one as done. Waits while others are busy. `None` when all is done. The error is `io.Stopped` |
 
 ```parts
 use std.io
@@ -140,8 +140,8 @@ sizes := (all: &tasks.Tasks) -> int {
 halve := (pool: &tasks.Pool(int)) -> Result(int, io.Error) {
     mut hand := pool.worker()
     mut done := 0
-    while hand.next!()? is Some(size) {
-        if size > 3 { hand.push!(size / 2), hand.push!(size - size / 2) } else { done += size }
+    while hand.next()? is Some(size) {
+        if size > 3 { hand.push(size / 2), hand.push(size - size / 2) } else { done += size }
     }
     Ok(done)
 }

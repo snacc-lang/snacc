@@ -19,7 +19,7 @@ A `Clock` has:
 | `time.print(nanoseconds)` | `str` for people: `1h30m`, `2.5s`, `40ms` |
 | `time.brief(nanoseconds)` | the same, rounded off below a tenth of a second, or below a millisecond for shorter times |
 | `time.parse(text)` | `Result(int, time.Error)`. Reads what `print` writes, or any series of numbers with units. A fraction of a nanosecond is refused |
-| `time.Stopwatch.new(&clock)` | has `elapsed()`, and `lap!()`, which returns the same and restarts |
+| `time.Stopwatch.new(&clock)` | has `elapsed()`, and `lap()`, which returns the same and restarts |
 | `time.Deadline.new(&clock, after)` | has `left()`, 0 once passed, and `has_passed()`. `int.max()` never passes |
 
 ## std.date
@@ -94,7 +94,7 @@ test "clocks" {
     limit := time.Deadline.new(&clock, 3 * time.second)
     clock.sleep(2 * time.second)?
     watch.elapsed() == 2 * time.second
-    watch.lap!() == 2 * time.second
+    watch.lap() == 2 * time.second
     watch.elapsed() == 0
     limit.left() == time.second
     clock.sleep(time.second)?

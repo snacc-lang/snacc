@@ -1,20 +1,20 @@
 # Iterators
 
-A `for` takes any value with a `next!` that returns an `Option`. It may keep references to what it still has to visit:
+A `for` takes any value with a `next` that returns an `Option`. It may keep references to what it still has to visit:
 
 ```test
 Node := (name: str, below: List(Node))
 Walk := (left: List(&Node)) {
-    next! := (&mut self) -> Option(&str) {
-        node := self.left.pop!()?
-        for one in &node.below { self.left.push!(one) }
+    next := (&mut self) -> Option(&str) {
+        node := self.left.pop()?
+        for one in &node.below { self.left.push(one) }
         Some(&node.name)
     }
 }
 test "a walk through a tree" {
     tree := Node("home", [Node("music", []), Node("code", [Node("snacc", [])])])
     mut seen: List(str) = []
-    for name in Walk([&tree]) { seen.push!(name.copy()) }
+    for name in Walk([&tree]) { seen.push(name.copy()) }
     seen == ["home", "code", "snacc", "music"]
 }
 ```
@@ -25,7 +25,7 @@ Put `@Steps(each)` in front of a method that returns a list. A `for` directly ov
 ```
 Count := (left: int)
 Count {
-    pub next! := (&mut self) -> Option(int) {
+    pub next := (&mut self) -> Option(int) {
         self.left == 0 => None
         self.left -= 1
         Some(self.left)
@@ -36,7 +36,7 @@ Below {
     @Steps(counted)
     pub down := (&self) -> List(int) {
         mut out: List(int) = []
-        for one in counted(self) { out.push!(one) }
+        for one in counted(self) { out.push(one) }
         out
     }
 }
@@ -50,6 +50,6 @@ total := (below: &Below) -> int {
 ```
 
 - The method takes `&self` and returns a `List(T)`.
-- `each` takes a `&` of the same type and the same arguments, and returns something with `next!` that gives `T`.
+- `each` takes a `&` of the same type and the same arguments, and returns something with `next` that gives `T`.
 - It has to give the items of the list, in the same order.
 - A type with type parameters, or a method with its own, can't have `@Steps`.

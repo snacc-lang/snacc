@@ -29,12 +29,12 @@ Adds `map`, `filter`, `sum` and more to `List(T)`. What every list has without `
 | `chunks(size: int)`, `windows(size: int)` | a size from 1 on | `List(List(T))`, pieces one behind the other, or every row of so many |
 | `enumerate()` | nothing | each with its place: `for (i, item) in all.enumerate()` |
 | `zip(other: &List(U))` | nothing | both at once: `for (a, b) in one.zip(&other)`, up to the end of the shorter one |
-| `insert!(at: int, item: T)`, `remove!(at: int)` | a place that is there | nothing; the item, and all behind it move |
-| `swap_remove!(at: int)` | a place that is there | the item. The last one takes its place |
-| `reverse!()`, `reversed()` | nothing | nothing; a copy the other way round |
-| `clear!()` | nothing | nothing |
-| `retain!(fits)` | nothing | nothing. Drops what does not fit |
-| `dedup!()` | `T: Eq` | nothing. Drops every item that is equal to the one before it |
+| `insert(at: int, item: T)`, `remove(at: int)` | a place that is there | nothing; the item, and all behind it move |
+| `swap_remove(at: int)` | a place that is there | the item. The last one takes its place |
+| `reverse()`, `reversed()` | nothing | nothing; a copy the other way round |
+| `clear()` | nothing | nothing |
+| `retain(fits)` | nothing | nothing. Drops what does not fit |
+| `dedup()` | `T: Eq` | nothing. Drops every item that is equal to the one before it |
 
 ## Chains
 `all.map(..).filter(..).sum()` compiles to one loop with no lists in between, when you couldn't tell the difference.
@@ -48,7 +48,7 @@ Your own functions count the same as those of `std`. A chain still builds a list
 
 - between two steps that can each be observed: they write output, can panic (`+` can overflow, `/` and indexing can fail), or call something other than the function written there;
 - before a step that can be observed, when the end may stop early;
-- when the items own memory and are not strings, as lists and maps do, or have a `drop!`;
+- when the items own memory and are not strings, as lists and maps do, or have a `drop`;
 - when the end changes what it gets through `&mut`;
 - when what the end gives, or a name that it has over the rounds, points at an item, as in `.map((n) { "{n}!" }).map((s) { s.view(0, 1) })`;
 - when a function is stored in a name instead of written at the call.
@@ -58,7 +58,7 @@ An `int` that the end adds up, as `sum` does, doesn't count as observable: if it
 When every step returns one item per item, as `map` does, the final list is allocated at full size once. `snacc profile memory` shows the lists that remain.
 
 ## Packed lists
-`lists.Packed(T)` keeps or stores a list in a fraction of the memory. It works for plain data: integers, variants, and tuples and records of them. Anything else panics, and so do items whose size is no multiple of 8 bytes, such as `u8`, which are compact already. A type that is or holds one with a `drop!` does not compile, since unpacking would make a second one of each. You read it back as a whole list.
+`lists.Packed(T)` keeps or stores a list in a fraction of the memory. It works for plain data: integers, variants, and tuples and records of them. Anything else panics, and so do items whose size is no multiple of 8 bytes, such as `u8`, which are compact already. A type that is or holds one with a `drop` does not compile, since unpacking would make a second one of each. You read it back as a whole list.
 
 | | |
 |---|---|
@@ -119,24 +119,24 @@ test "loops" {
 }
 test "change in place" {
     mut xs := [1, 2, 2, 3]
-    xs.dedup!()
+    xs.dedup()
     xs == [1, 2, 3]
-    xs.insert!(0, 9)
-    xs.remove!(1) == 1
+    xs.insert(0, 9)
+    xs.remove(1) == 1
     xs == [9, 2, 3]
-    xs.reverse!()
-    xs.retain!((n) { n > 2 })
+    xs.reverse()
+    xs.retain((n) { n > 2 })
     xs == [3, 9]
-    xs.extend!(&[4])
+    xs.extend(&[4])
     xs == [3, 9, 4]
-    xs.clear!()
+    xs.clear()
     xs == []
 }
 test "take out without moving the rest" {
     mut xs := ["a", "b", "c", "d"]
-    xs.swap_remove!(1) == "b"
+    xs.swap_remove(1) == "b"
     xs == ["a", "d", "c"]
-    xs.swap_remove!(2) == "c"
+    xs.swap_remove(2) == "c"
     xs == ["a", "d"]
 }
 test "packed" {
@@ -147,7 +147,7 @@ test "packed" {
 }
 test "a part of a string is added to bytes" {
     mut out: List(u8) = []
-    out.push_slice!("hello", 1, 4)
+    out.push_slice("hello", 1, 4)
     str.from(&out) == "ell"
 }
 ```

@@ -9,7 +9,7 @@ use std.time
 
 // Gives numbers without an end, where a list would have one.
 Numbers := (at: int) {
-    next! := (&mut self) -> Option(int) { self.at += 1, Some(self.at) }
+    next := (&mut self) -> Option(int) { self.at += 1, Some(self.at) }
 }
 first := (all: &tasks.Tasks) -> Option(int) {
     // Leaving the loop stops those that still run.
@@ -33,9 +33,9 @@ main := (sys: System) -> Result((), io.Error) {
     count := sys.tasks.shared(0)
     for _ in sys.tasks.over(&[1, 2, 3], 3, (n) { count.change((all) { all += n }) }) { }
     waiting := sys.tasks.shared(["a"])
-    waiting.change_with("b", (all, word) { all.push!(word) })
-    sys.stdout.print("{count.get()} {waiting.when((all) { all.len() == 2 }, (all) { all.pop!() })?}")
-    waiting.when_with("c", (all) { all.len() < 2 }, (all, word) { all.push!(word) })?
+    waiting.change_with("b", (all, word) { all.push(word) })
+    sys.stdout.print("{count.get()} {waiting.when((all) { all.len() == 2 }, (all) { all.pop() })?}")
+    waiting.when_with("c", (all) { all.len() < 2 }, (all, word) { all.push(word) })?
     // What some make and others take, 2 at once.
     words: tasks.Queue(str) = sys.tasks.queue(2)
     sys.stdout.print("{words.len()}")
@@ -51,8 +51,8 @@ main := (sys: System) -> Result((), io.Error) {
     for found in sys.tasks.over(&[1, 2], 2, (_) -> int {
         mut hand := pool.worker()
         mut found := 0
-        while hand.next!().expect("in time") is Some(n) {
-            if n == 1 { found += 1 } else { hand.push!(n / 2), hand.push!(n - n / 2) }
+        while hand.next().expect("in time") is Some(n) {
+            if n == 1 { found += 1 } else { hand.push(n / 2), hand.push(n - n / 2) }
         }
         found
     }) { ones += found }

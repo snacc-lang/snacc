@@ -49,9 +49,7 @@ module.exports = grammar({
 
     // Names.
     _small: _ => /_*[a-z][a-z0-9_]*/,
-    name: $ => choice(seq($._small, optional(token.immediate('!'))), $._loud_word),
-    // `use!` is a name, `use` is not.
-    _loud_word: _ => seq(choice(...words), token.immediate('!')),
+    name: $ => $._small,
     capital: _ => /_*[A-Z][A-Za-z0-9]*/,
     blank: _ => '_',
     self: _ => 'self',

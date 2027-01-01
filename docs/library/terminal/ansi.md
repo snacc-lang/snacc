@@ -28,7 +28,7 @@ In bytes that a program writes itself, `begin(&mut out, &style)` starts a style 
 
 ## Status line
 
-`Status.new(&sys.stderr)` is a line at the bottom of a terminal. `draw!(text)` redraws it. `clear!()` removes it before you print other lines, and so does dropping it.
+`Status.new(&sys.stderr)` is a line at the bottom of a terminal. `draw(text)` redraws it. `clear()` removes it before you print other lines, and so does dropping it.
 
 ## Text from elsewhere
 
@@ -60,7 +60,7 @@ test "bytes" {
     for on in [True, False] {
         colors := ansi.Colors(on)
         colors.begin(&mut out, &ansi.Style(Some(ansi.Green), bold = True))
-        out.push!('a')
+        out.push('a')
         colors.reset(&mut out)
     }
     out == "\x1B[0m\x1B[1m\x1B[32ma\x1B[0ma".bytes()
@@ -86,9 +86,9 @@ test "when to use them" {
 test "a line that is drawn over" {
     out := testing.output()
     mut status := ansi.Status.new(&out)
-    status.draw!("1 of 2")?
-    status.draw!("2 of 2")?
-    status.clear!()?
+    status.draw("1 of 2")?
+    status.draw("2 of 2")?
+    status.clear()?
     out.str().len() > 0
 }
 test "text from somewhere else" {

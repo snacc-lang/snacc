@@ -30,7 +30,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[review]** `Option` where "it is none" is all there is to say, as of `big.Int.parse`. `Result` where the reader learns where or why, as of `date.Date.parse`.
 - **[gate]** What starts with `is_`, `has_` or `can_` gives a `bool`.
 - **[review]** A question reads as one: `is_missing()`, `has(key)`.
-- **[review]** What changes a value is a verb, `xs.sort!()`. What gives a new one is a participle, `xs.sorted()`.
+- **[review]** What changes a value is a verb, `xs.sort()`. What gives a new one is a participle, `xs.sorted()`.
 - **[review]** Types are nouns for one thing, without decoration: `Map`, `Path`, never `MapType` or `PathManager`.
 - **[gate]** A field has one word. Two are a group and what is in it, and the group is a record: `eval.steps` and `env.remove`, not `eval_steps` and `env_remove`. A question keeps its verb, `is_dir`.
 - **[gate]** In `core` and `std` a name has at most two words, and one is better: the module already says the rest, `json.read` and not `json.read_json`.
@@ -43,9 +43,9 @@ These hold for all code in snacc. A name that others see is read far from where 
 | `count` | how many of them are what is asked for | `tally` |
 | `get` | looks, and gives an `Option` | `lookup`, `fetch` |
 | `find` | the first place where something stands, as an `Option` | `position`, `index_of` |
-| `set!` | puts a value under a key | `put!`, `assign!` |
-| `push!` and `pop!` | adds and takes at the end | `append!`, `add!` |
-| `remove!` | takes out and gives what was there: an `Option` by key, a `bool` where there is only the key, the item by place | `delete!`, `erase!`, `discard!` |
+| `set` (changes) | puts a value under a key | `put`, `assign` |
+| `push` and `pop` (changes) | adds and takes at the end | `append`, `add` |
+| `remove` (changes) | takes out and gives what was there: an `Option` by key, a `bool` where there is only the key, the item by place | `delete`, `erase`, `discard` |
 | `has` | whether it is in there | `contains`, `includes`, `exists` |
 | `read` and `write` | bytes from something outside, and back | `save` |
 | `from` | makes one out of something, called on the type. What a function computes of bytes is `of`, `crc32.of` | |
@@ -87,7 +87,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[review]** A number shows what it is. A size is a product, `64 * 1024`, a time comes from `std.time`, `20 * time.millisecond`, and flags are hexadecimal, `0x80000`.
 - **[gate]** An attribute stands above a definition, so that the line begins with the name. A field, a parameter or a variant can have it in front.
 - **[gate]** Every file has the layout that `snacc format` gives: at most 100 characters on a line, and one item on each when they do not fit. Only a string can be longer.
-- **[gate]** A right, which is a type of `std` with `drop!` or a handle, has no field that others see.
+- **[gate]** A right, which is a type of `std` with `drop` or a handle, has no field that others see.
 - **[gate]** A public name of `core` and `std` has a comment in front of it that says what its name and types do not. Definitions of one line that follow each other without an empty line [share one](../tools/doc.md), and it has to fit all of them.
 - **[gate]** A public file of `std` begins with what it is for, with an empty line behind it: `snacc doc` lists it with that.
 - **[gate]** Each public function of a module of `std` has an example below a heading with the name of that module, in a block marked `test`, or in a program with its `output` below.

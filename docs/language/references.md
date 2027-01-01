@@ -94,8 +94,8 @@ A type with a `drop` that can look at the borrow needs it until its block ends. 
 
 ```refused
 main.sn:3:8: cannot borrow `xs` while it is borrowed [borrow.value.busy]
-  3 |     xs.push!(3)
-    |        ^^^^^
+  3 |     xs.push(3)
+    |        ^^^^
   borrowed here
     2 |     r := &xs[0]
       |          ^^^^^^
@@ -125,13 +125,13 @@ main := (sys: System) {
 This holds for a call `x.method()` in the file of the type. The method touches fields itself or through other methods of the file. A method that does more with `self` than `self.field` and `self.method()` borrows all of `x`, and so does every call from another file.
 
 ```refused
-main.sn:3:59: cannot borrow `self` while it is borrowed [borrow.value.busy]
-  3 |     show! := (&mut self) { for line in &self.lines { self.clear!(), print(line) } }
-    |                                                           ^^^^^^
-    |                                        ^^^^^^^^^^^ borrowed here
+main.sn:3:58: cannot borrow `self` while it is borrowed [borrow.value.busy]
+  3 |     show := (&mut self) { for line in &self.lines { self.clear(), print(line) } }
+    |                                                          ^^^^^
+    |                                       ^^^^^^^^^^^ borrowed here
   `clear` touches `lines` here
-    2 |     clear! := (&mut self) { self.lines = [] }
-      |                                  ^^^^^
+    2 |     clear := (&mut self) { self.lines = [] }
+      |                                 ^^^^^
 ```
 
 ### Inside one expression

@@ -21,7 +21,7 @@ test "both sides have the same key" {
     source := testing.entropy(1)
     (ada, bob) := (x25519.PrivateKey.random(&source), x25519.PrivateKey.random(&source))
     mut context := ada.public().bytes()
-    context.extend!(&bob.public().bytes())
+    context.extend(&bob.public().bytes())
     key := (shared: &keys.Key(32)) -> keys.Key(32) {
         hkdf.of(sha2.Sha256.new, shared.reveal(), &[], &context)
     }

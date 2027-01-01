@@ -35,7 +35,7 @@ A `View(str)` is a [piece of the string](../../language/views.md): nothing is co
 - A `u8` has `is_digit()`, `is_letter()` and `is_space()`, which know ASCII only.
 - `c.is_in("+-.eE")` says whether a byte is one of these.
 - `c.digit(base = 10)` is its value as a digit, an `Option(u8)`, up to base 36.
-- A `List(u8)` has `push_rune!(code: int)`, which appends the UTF-8 of a code point, or returns `False` if the number is not a character.
+- A `List(u8)` has `push_rune(code: int)`, which appends the UTF-8 of a code point, or returns `False` if the number is not a character.
 
 ## Example
 
@@ -51,7 +51,7 @@ Words {
 counted := (words: &Words) -> Count { Count(words.text.words().strs()) }
 Count := (all: List(str), at: int = 0)
 Count {
-    pub next! := (&mut self) -> Option(str) {
+    pub next := (&mut self) -> Option(str) {
         self.at == self.all.len() => None
         self.at += 1
         Some(self.all[self.at - 1])
@@ -60,7 +60,7 @@ Count {
 
 test "one after the other" {
     mut seen: List(str) = []
-    for word in Words("a b").all() { seen.push!(word) }
+    for word in Words("a b").all() { seen.push(word) }
     seen == Words("a b").all()
 }
 test "search" {
@@ -115,7 +115,7 @@ test "bytes" {
 }
 test "a character for bytes" {
     mut out := ['h']
-    out.push_rune!(0xE9) and not out.push_rune!(0xD800)
+    out.push_rune(0xE9) and not out.push_rune(0xD800)
     str.from(&out) == "h\xC3\xA9"
 }
 test "bytes as lanes" {

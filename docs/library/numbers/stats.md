@@ -15,7 +15,7 @@ Mean, spread, quantiles and a linear fit over a `&List(f64)`. Most functions ret
 Lists of different lengths panic, and so does an `at` outside 0 to 1.
 
 ## Running statistics
-`stats.Running` takes numbers one at a time in constant memory. Create it with `new()` or `from(&all)`, add with `push!(x)`, and read `len()`, `mean()`, `variance()`, `stddev()`, `min()` and `max()`. `a.merged(&b)` is as if one had seen all the numbers of both, so threads can each take a part.
+`stats.Running` takes numbers one at a time in constant memory. Create it with `new()` or `from(&all)`, add with `push(x)`, and read `len()`, `mean()`, `variance()`, `stddev()`, `min()` and `max()`. `a.merged(&b)` is as if one had seen all the numbers of both, so threads can each take a part.
 
 For random numbers, shuffles and samples, see [std.random](random.md).
 
@@ -36,8 +36,8 @@ test "of a list" {
 }
 test "one by one" {
     mut seen := stats.Running.new()
-    seen.push!(1.0)
-    seen.push!(3.0)
+    seen.push(1.0)
+    seen.push(3.0)
     all := seen.merged(&stats.Running.from(&[5.0]))
     all.len() == 3 and all.mean() == Some(3.0) and all.variance() == Some(4.0)
     all.stddev() == Some(2.0) and all.min() == Some(1.0) and all.max() == Some(5.0)

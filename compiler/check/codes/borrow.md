@@ -1,27 +1,27 @@
 # Borrowing and dropping
 
 ## `drop.pattern.apart`
-A value with `drop!` would be taken apart.
+A value with `drop` would be taken apart.
 
 ```
-File := (n: List(int)) { drop! := (&mut self) { self.n = [] } }
+File := (n: List(int)) { drop := (&mut self) { self.n = [] } }
 f := () -> int { File(n) := File([1]), n.len() }
 ```
 
 ## `drop.function.called`
-`drop!` is called.
+`drop` is called.
 
 ```
-File := (n: int) { drop! := (&mut self) { self.n = 0 } }
-f := () { mut a := File(1), a.drop!() }
+File := (n: int) { drop := (&mut self) { self.n = 0 } }
+f := () { mut a := File(1), a.drop() }
 ```
 
 ## `drop.function.shape`
-`drop!` is not a function of the whole type, or takes or gives something.
+`drop` is not a function of the whole type, or takes or gives something.
 
 ```
 List(T) {
-    drop! := (&mut self) { _ = self.pop!() }
+    drop := (&mut self) { _ = self.pop() }
 }
 ```
 
@@ -32,13 +32,13 @@ The name is borrowed.
 f := () -> int {
     mut all := [1, 2]
     first := &all[0]
-    all.push!(3)
+    all.push(3)
     first.copy()
 }
 ```
 
 ## `borrow.value.outlives`
-The reference would outlive what it points at, or a `drop!` could still look through it.
+The reference would outlive what it points at, or a `drop` could still look through it.
 
 ```
 f := () -> &int {

@@ -23,8 +23,8 @@ shown := "{token}"
 - **It is wiped when dropped**, with everything in it: numbers, lists, arrays, records and variants. So it cannot be copied.
 - A `str` cannot be wiped, since others can share it. Keep `text.bytes()` instead.
 - Earlier copies are not wiped: the text the bytes came from, the old memory of a list that grew, registers and the stack.
-- A type with private fields and its own `drop!`, such as a `Key`, a `Secret` or a file, takes care of itself and is left alone. One with private fields and no `drop!` cannot go in.
-- A type with public fields and a `drop!` cannot go in either, since its `drop!` would see the zeros.
+- A type with private fields and its own `drop`, such as a `Key`, a `Secret` or a file, takes care of itself and is left alone. One with private fields and no `drop` cannot go in.
+- A type with public fields and a `drop` cannot go in either, since its `drop` would see the zeros.
 
 ## Numbers
 

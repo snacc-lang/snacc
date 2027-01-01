@@ -29,20 +29,20 @@ use std.testing
 test "member by member" {
     out := testing.output()
     mut writer := tar.Writer.new(out)
-    writer.push!(&archive.Entry("a", "one".bytes()))?
+    writer.push(&archive.Entry("a", "one".bytes()))?
     // The bytes of this one come in pieces.
-    writer.begin!(&archive.Entry("b"), 6)?
-    writer.write!(&"two ".bytes())?
-    writer.write!(&"ok".bytes())?
-    writer.finish!()?
+    writer.begin(&archive.Entry("b"), 6)?
+    writer.write(&"two ".bytes())?
+    writer.write(&"ok".bytes())?
+    writer.finish()?
     mut reader := tar.Reader.new(testing.input(writer.sink().str(), chunk = 100))
-    reader.next!()? is Some(a) and a.name == "a"
+    reader.next()? is Some(a) and a.name == "a"
     // What is not read is left out.
-    reader.next!()? is Some(b) and b.name == "b"
+    reader.next()? is Some(b) and b.name == "b"
     reader.left() == 6
-    reader.read!(4)? == "two ".bytes()
-    reader.read!(100)? == "ok".bytes()
-    reader.read!(100)? == []
-    reader.next!()? == None
+    reader.read(4)? == "two ".bytes()
+    reader.read(100)? == "ok".bytes()
+    reader.read(100)? == []
+    reader.next()? == None
 }
 ```

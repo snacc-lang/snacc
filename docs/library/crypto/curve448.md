@@ -24,7 +24,7 @@ test "both sides have the same key" {
     source := testing.entropy(1)
     (ada, bob) := (x448.PrivateKey.random(&source), x448.PrivateKey.random(&source))
     mut context := ada.public().bytes()
-    context.extend!(&bob.public().bytes())
+    context.extend(&bob.public().bytes())
     key := (shared: &keys.Key(56)) -> keys.Key(32) {
         hkdf.of(sha2.Sha256.new, shared.reveal(), &[], &context)
     }
@@ -65,7 +65,7 @@ test "kept and sent" {
     ed448.PrivateKey.from(key.reveal())?.public().bytes() == key.public().bytes()
     // From a file: `pem.parse(&text)?[0].bytes`.
     mut file: List(u8) = [0x30, 71, 2, 1, 0, 0x30, 5, 6, 3, 0x2B, 0x65, 113, 4, 59, 4, 57]
-    file.extend!(key.reveal())
+    file.extend(key.reveal())
     ed448.PrivateKey.from_der(&file)? == key
     ed448.PrivateKey.from_pem(&str.from(key.pem().reveal()))? == key
     ed448.PublicKey.from_pem(&key.public().pem())? == key.public()

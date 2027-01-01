@@ -30,12 +30,12 @@ demo := () -> int {
     mut xs := [1, 2, 3]
     first := &xs[0]
     n := first.copy()
-    xs.push!(n)
+    xs.push(n)
     xs.len()
 }
 ```
 
-`first` is still in scope at the `push!`, but nobody looks at it after that, so this compiles. If you do use it later, the refusal shows the change and the use.
+`first` is still in scope at the `push`, but nobody looks at it after that, so this compiles. If you do use it later, the refusal shows the change and the use.
 
 In the file of a type, a method borrows only the fields that it touches. The compiler works that out from the body. From other files a method borrows the whole value, so changing a body never breaks a program somewhere else.
 

@@ -4,13 +4,13 @@ What has the same name does the same on each. `List` has many more: see [lists](
 
 | | `List` | `Deque` | `Heap` | `Map` | `Set` | `TreeMap` | `TreeSet` | `BitSet` | `Cache` |
 |---|---|---|---|---|---|---|---|---|---|
-| `new`, `len`, `clear!` | yes | yes | yes | yes | yes | yes | yes | yes | yes |
+| `new`, `len`, `clear` | yes | yes | yes | yes | yes | yes | yes | yes | yes |
 | `from` | [1] | yes | yes | yes | yes | yes | yes | yes | no [2] |
 | `has` | yes | yes | no [3] | key | yes | key | yes | yes | key |
-| `retain!` | yes | yes | yes | yes | yes | yes | yes | yes | yes |
-| `extend!` | yes | yes | yes | yes | yes | yes | yes | yes | no [2] |
-| adds | `push!` | `push!` | `push!` | `set!` | `push!` | `set!` | `push!` | `push!` | `set!` |
-| takes out | `pop!`, `remove!` | `pop!` | `pop!` | `remove!` | `remove!` | `remove!` | `remove!` | `remove!` | `remove!` |
+| `retain` | yes | yes | yes | yes | yes | yes | yes | yes | yes |
+| `extend` | yes | yes | yes | yes | yes | yes | yes | yes | no [2] |
+| adds | `push` | `push` | `push` | `set` | `push` | `set` | `push` | `push` | `set` |
+| takes out | `pop`, `remove` | `pop` | `pop` | `remove` | `remove` | `remove` | `remove` | `remove` | `remove` |
 | looks | `get` | `get` | `peek`, `items` | `get`, `pairs` | `items` | `get`, `pairs` | `items` | `items` | `peek` |
 | `first`, `last` | yes | yes | no [4] | no [5] | no [5] | yes | yes | yes | no |
 | `map` | yes | no | no | yes | no | yes | no | no | no |
@@ -21,4 +21,4 @@ What has the same name does the same on each. `List` has many more: see [lists](
 2. A cache is made with its size, and what comes in evicts.
 3. `items().has(item)` says that it looks at every item.
 4. `peek` is the first. The last is nowhere in particular.
-5. `remove!` moves the last into the gap, so the order says little. `keys()` and `items()` have it.
+5. `remove` moves the last into the gap, so the order says little. `keys()` and `items()` have it.

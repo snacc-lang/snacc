@@ -47,7 +47,7 @@ read(T) := (src: &str) -> Result(T, problem.Fault) {
                 near := name.nearest(&shape.names)
                 return Err(problem.Fault.new(at, problem.Unknown(name, near)))
             }
-            found.set!(name, (at = at + line.len() - text.len(), text = text))
+            found.set(name, (at = at + line.len() - text.len(), text = text))
             at += line.len() + 1
         }
         return Ok(v.new(for f in @v.fields {

@@ -5,7 +5,7 @@
 ```
 squares := (n: int) -> List(int) {
     mut out: List(int) = []
-    for i in 0..n { out.push!(i * i) }
+    for i in 0..n { out.push(i * i) }
     out
 }
 last := () -> int { @squares(256)[255] }
@@ -21,7 +21,7 @@ listed(T) := (value: &T) -> List(str) {
     mut out: List(str) = []
     for v in @T.variants {
         if not v.has(value) { continue }
-        for f in @v.fields { out.push!("{f.name}: {value.@f}") }
+        for f in @v.fields { out.push("{f.name}: {value.@f}") }
     }
     out
 }

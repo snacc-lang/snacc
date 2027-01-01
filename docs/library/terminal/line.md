@@ -9,7 +9,7 @@ use std.terminal.line
 
 ask := (sys: &System) -> Result((), io.Error) {
     mut editor := line.Editor(line.Guide(is_whole = (text) { text.ends_with(";") }))
-    while editor.read!(&sys.stdin, &sys.stdout, "> ", "| ")? is Some(text) {
+    while editor.read(&sys.stdin, &sys.stdout, "> ", "| ")? is Some(text) {
         sys.stdout.print(text)
     }
     Ok(())
@@ -18,7 +18,7 @@ ask := (sys: &System) -> Result((), io.Error) {
 
 ## Reading
 
-`read!(&input, &output, prompt, more)` returns the text, or `None` at Ctrl-D. It is `io.Unsupported` where nobody types.
+`read(&input, &output, prompt, more)` returns the text, or `None` at Ctrl-D. It is `io.Unsupported` where nobody types.
 
 - `more` is shown before the lines after the first.
 - Ctrl-C drops what is typed.
@@ -56,7 +56,7 @@ prompt := (sys: &System) -> Result((), io.Error) {
         }
     )
     mut editor := line.Editor(guide, past = ["help"])
-    while editor.read!(&sys.stdin, &sys.stdout, "> ", "| ")? is Some(text) {
+    while editor.read(&sys.stdin, &sys.stdout, "> ", "| ")? is Some(text) {
         text == "quit" => return Ok(())
         sys.stdout.print("no {text}")
     }

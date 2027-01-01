@@ -12,7 +12,7 @@ long := (word: &str) -> bool { word.len() > 3 }
 
 words_of := (line: &str) -> str {
     mut kept: List(View(str)) = []
-    for word in line.split(" ") { if long(word) { kept.push!(word) } }
+    for word in line.split(" ") { if long(word) { kept.push(word) } }
     "{kept}"
 }
 
@@ -38,7 +38,7 @@ A view borrows what it is a piece of, by the rules for [references](references.m
 ```
 first_letters := (words: &List(str)) -> str {
     mut firsts: List(View(str)) = []
-    for word in words { firsts.push!(word.view(0, 1)) }
+    for word in words { firsts.push(word.view(0, 1)) }
     "{firsts}"
 }
 

@@ -5,7 +5,7 @@ The compiler can run your code while it compiles, and the program then contains 
 ```
 squares := (n: int) -> List(int) {
     mut out: List(int) = []
-    for i in 0..n { out.push!(i * i) }
+    for i in 0..n { out.push(i * i) }
     out
 }
 table := squares(256)
@@ -41,7 +41,7 @@ Numbers, `str`, functions, lists, tuples, records and variants, however deeply n
 | an `any` | it holds what only exists while compiling |
 | a reference | what it points at is gone |
 | an `Rc` | it counts its owners, and nothing in the program itself changes |
-| a type with `drop!` | there is only one of each, and it would be dropped before the program runs |
+| a type with `drop` | there is only one of each, and it would be dropped before the program runs |
 
 A program and its constants together have room for 252 MB. More is refused with `compile.value.kept`. An unused value of a file isn't evaluated.
 

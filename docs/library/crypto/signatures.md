@@ -33,7 +33,7 @@ test "kept and sent" {
     ed25519.PrivateKey.from(key.reveal())?.public().bytes() == key.public().bytes()
     // From a file: `pem.parse(&text)?[0].bytes`.
     mut file: List(u8) = [0x30, 46, 2, 1, 0, 0x30, 5, 6, 3, 0x2B, 0x65, 112, 4, 34, 4, 32]
-    file.extend!(key.reveal())
+    file.extend(key.reveal())
     ed25519.PrivateKey.from_der(&file)? == key
     ed25519.PrivateKey.from_pem(&str.from(key.pem().reveal()))? == key
     ed25519.PublicKey.from_pem(&key.public().pem())? == key.public()
@@ -83,8 +83,8 @@ test "kept and sent" {
     key == mldsa.PrivateKey44.from(key.reveal())?
     // From a file: `pem.parse(&text)?[0].bytes`.
     mut file: List(u8) = [0x30, 52, 2, 1, 0, 0x30, 11, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 3, 17]
-    file.extend!(&[4, 34, 0x80, 32])
-    file.extend!(key.reveal())
+    file.extend(&[4, 34, 0x80, 32])
+    file.extend(key.reveal())
     mldsa.PrivateKey44.from_der(&file)? == key
     mldsa.PrivateKey44.from_pem(&str.from(key.pem().reveal()))? == key
     mldsa.PublicKey44.from_pem(&key.public().pem())? == key.public()
@@ -136,7 +136,7 @@ test "signed, checked and kept" {
     key == slhdsa.PrivateKey.from(kind, key.reveal())?
     // From a file: `pem.parse(&text)?[0].bytes`. 27 is SLH-DSA-SHAKE-128f.
     mut file: List(u8) = [0x30, 48, 0x30, 11, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 3, 27, 3, 33, 0]
-    file.extend!(&[u8(7)].concat(&List.repeat(u8(7), 31)))
+    file.extend(&[u8(7)].concat(&List.repeat(u8(7), 31)))
     slhdsa.PublicKey.from_der(&file) is Some(_)
     slhdsa.PrivateKey.from_pem(&str.from(key.pem().reveal()))? == key
     slhdsa.PublicKey.from_pem(&key.public().pem())? == key.public()

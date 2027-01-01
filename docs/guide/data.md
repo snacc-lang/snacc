@@ -117,10 +117,10 @@ use std.strings
 
 main := (sys: System) {
     mut counts: maps.Map(str, int) = maps.Map.new()
-    for word in "to be or not to be".words() { counts.entry!(word, 0) += 1 }
+    for word in "to be or not to be".words() { counts.entry(word, 0) += 1 }
 
     mut all := counts.pairs().list()
-    all.sort_by!((a, b) {
+    all.sort_by((a, b) {
         (_, x) := a
         (_, y) := b
         x > y

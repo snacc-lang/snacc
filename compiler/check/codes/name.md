@@ -117,6 +117,13 @@ Point := (x: int) {
 }
 ```
 
+## `name.method.mark`
+A name ends in `!`, as the names of methods that change did before 0.1. `snacc check --fix` takes it out.
+
+```
+main := () { mut xs := [1], xs.push!(2) }
+```
+
 ## `name.method.private`
 A method is not `pub`, or only for other modules.
 

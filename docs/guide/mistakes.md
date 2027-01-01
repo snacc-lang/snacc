@@ -71,7 +71,7 @@ main.sn:4:24: use of moved value `xs` [move.value.used]
 main := (sys: System) {
     mut xs := [1, 2, 3]
     first := &xs[0]
-    xs.push!(4)
+    xs.push(4)
     sys.stdout.print("{first}")
 }
 ```

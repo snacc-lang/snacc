@@ -20,7 +20,7 @@ serve := (sys: &System, socket: &quic.Socket) -> Result(str) {
     identity := tls.Identity.from(&chain, &key).expect("a certificate and its key")
     server := quic.Server(&identity, &sys.random, &sys.clock, ["echo"])
     mut arrivals := socket.arrivals()
-    Some(one) := arrivals.next!() else => return Ok("")
+    Some(one) := arrivals.next() else => return Ok("")
     link := server.accept(socket, one?)?
     // Until the client closes it. One stream that fails is no reason to stop.
     while link.accept() is Ok(stream) { _ = answer(&stream) }
@@ -43,7 +43,7 @@ ask := (sys: &System, port: int) -> Result(str) {
         stream.write(&word.bytes())?
         stream.finish()?
         stream.flush()?
-        out.push!(io.read_str(&stream.io(timeout = Some(5 * time.second)))?)
+        out.push(io.read_str(&stream.io(timeout = Some(5 * time.second)))?)
     }
     // The other side hears that this one gives up, or wants no more.
     last := link.open(both = False)?
@@ -51,14 +51,14 @@ ask := (sys: &System, port: int) -> Result(str) {
     last.reset(5)?
     back := link.open()?
     back.stop(6)?
-    out.push!("{last.number()} {last.is_both()} {last.write(&[1])}")
+    out.push("{last.number()} {last.is_both()} {last.write(&[1])}")
     from := link.peer_certificates()[0].names()
     quiet := link.open()?
     quiet.write(&[])?
-    out.push!("{io.read_all(&quiet.io(timeout = Some(time.millisecond))) is Err(why) and why.kind == io.TimedOut}")
+    out.push("{io.read_all(&quiet.io(timeout = Some(time.millisecond))) is Err(why) and why.kind == io.TimedOut}")
     link.close(0, "done")
-    out.push!("{io.write_str(&quiet.io(), "late")}")
-    link.open() is { Ok(_) => out.push!("still open"), Err(why) => out.push!(why.str()) }
+    out.push("{io.write_str(&quiet.io(), "late")}")
+    link.open() is { Ok(_) => out.push("still open"), Err(why) => out.push(why.str()) }
     Ok("{out} by {link.protocol()} from {from} at {link.peer_addr().host}")
 }
 

@@ -58,9 +58,9 @@ test "an event" {
 }
 test "the parts of a stream" {
     mut to := compress.Encoder.new(compress.Zstd)
-    mut all := to.push!(&"one ".bytes())
-    all.extend!(&to.push!(&"two".bytes()))
-    all.extend!(&to.finish!())
+    mut all := to.push(&"one ".bytes())
+    all.extend(&to.push(&"two".bytes()))
+    all.extend(&to.finish())
     compress.unpack(&all, compress.Zstd) == Ok("one two".bytes())
 }
 ```

@@ -67,13 +67,13 @@ use std.time
 file := (rule: str) -> List(u8) {
     mut out: List(u8) = []
     for _ in 0..2 {
-        out.extend!(&"TZif2".bytes())
-        out.extend!(&List.repeat(u8(0), 15))
+        out.extend(&"TZif2".bytes())
+        out.extend(&List.repeat(u8(0), 15))
         for count in [0, 0, 0, 0, 1, 4] { binary.push(&mut out, u32(count), binary.Big) }
-        out.extend!(&List.repeat(u8(0), 6))
-        out.extend!(&"GMT\x00".bytes())
+        out.extend(&List.repeat(u8(0), 6))
+        out.extend(&"GMT\x00".bytes())
     }
-    out.extend!(&"\n{rule}\n".bytes())
+    out.extend(&"\n{rule}\n".bytes())
     out
 }
 // In a program the directory is `zones.open(&sys.fs, &sys.env)?`.

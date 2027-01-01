@@ -4,11 +4,11 @@ Sorting and binary search on lists. The sort is stable: equal items keep their o
 
 | Function | Needs | Gives |
 |---|---|---|
-| `sort!()`, `sorted()` | `T: Ord` | nothing; a sorted copy |
+| `sort()`, `sorted()` | `T: Ord` | nothing; a sorted copy |
 | `search(item: &T)` | `T: Ord`, a sorted list | `Ok(place)`, or `Err(place)` where it would go |
 | `partition_point(fits: (&T) -> bool)` | the items that fit come first | `int`, the position of the first that doesn't |
-| `sort_by!(before: (&T, &T) -> bool)`, `sorted_by(before)` | nothing | nothing; a sorted copy |
-| `sort_on!(key: (&T) -> K)`, `sorted_on(key)` | `K: Ord` | the same, by a key that is computed once per item |
+| `sort_by(before: (&T, &T) -> bool)`, `sorted_by(before)` | nothing | nothing; a sorted copy |
+| `sort_on(key: (&T) -> K)`, `sorted_on(key)` | `K: Ord` | the same, by a key that is computed once per item |
 | `is_sorted()` | `T: Ord` | `bool` |
 
 ## Example
@@ -24,11 +24,11 @@ test "in order" {
 }
 test "in place" {
     mut xs := [3, 1, 2]
-    xs.sort!()
+    xs.sort()
     xs == [1, 2, 3]
-    xs.sort_by!((a, b) { a > b })
+    xs.sort_by((a, b) { a > b })
     xs == [3, 2, 1]
-    xs.sort_on!((n) { n % 3 })
+    xs.sort_on((n) { n % 3 })
     xs == [3, 1, 2]
 }
 test "binary search" {

@@ -6,8 +6,8 @@ A refusal says what is wrong and where, then why (one step further in for each r
 
 ```refused
 main.sn:3:8: cannot borrow `xs` while it is borrowed [borrow.value.busy]
-  3 |     xs.push!(3)
-    |        ^^^^^
+  3 |     xs.push(3)
+    |        ^^^^
   borrowed here
     2 |     r := &xs[0]
       |          ^^^^^^

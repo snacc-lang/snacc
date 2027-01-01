@@ -13,7 +13,7 @@ use std.time
 
 // Lets one in, so that the program ends.
 Door := (of: &net.Listener, open: bool) {
-    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+    next := (&mut self) -> Option(Result(net.Stream, io.Error)) {
         not self.open => None
         self.open = False
         Some(self.of.accept())
@@ -74,15 +74,15 @@ use std.http
 
 test "headers" {
     mut all := http.Headers.new()
-    all.push!("Accept", "text/html") and all.push!("X-One", "1") and all.push!("x-one", "2")
+    all.push("Accept", "text/html") and all.push("X-One", "1") and all.push("x-one", "2")
     all.get("accept") == Some("text/html") and all.list("X-ONE") == ["1", "2"]
-    all.set!("x-one", "3") and all.len() == 2
+    all.set("x-one", "3") and all.len() == 2
     // This would be two headers.
-    not all.push!("x-two", "a\r\nx-three: b")
-    all.remove!("accept")
+    not all.push("x-two", "a\r\nx-three: b")
+    all.remove("accept")
     not all.has("accept") and all.pairs() == [("x-one", "3")]
     http.Headers.from(&[("a name", "")]) is None
-    _ = all.set!("authorization", "Bearer 1234")
+    _ = all.set("authorization", "Bearer 1234")
     all.str() == "x-one: 3\nauthorization: (hidden)"
 }
 test "methods and bodies" {

@@ -74,7 +74,7 @@ pub todo := (m: &check.Module) -> List(check.Finding) {
     mut out: List(check.Finding) = []
     for node in m.all(check.Name) {
         if m.source(node) == "todo" {
-            out.push!(m.found(node, "`todo` is left").try("say what it is", "done"))
+            out.push(m.found(node, "`todo` is left").try("say what it is", "done"))
         }
     }
     out

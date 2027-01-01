@@ -26,7 +26,7 @@ f := (all: &List(str)) -> str {
 f := (n: int) -> List(str) {
     name := "{n}"
     mut all: List(str) = []
-    all.push!(name.copy())
+    all.push(name.copy())
     all
 }
 ```
@@ -46,7 +46,7 @@ use std.lists
 f := (all: List(int)) -> int {
     mut left := all.copy()
     mut sum := 0
-    while left.len() > 0 { sum += left.remove!(0) }
+    while left.len() > 0 { sum += left.remove(0) }
     sum
 }
 ```

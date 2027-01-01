@@ -130,9 +130,9 @@ A body is `http.Bytes(bytes)`, or `http.Body.from(reader, len = ..)`, which is r
 | On `Headers` | |
 |---|---|
 | `get(name)`, `list(name)`, `has(name)` | the first value, all values, whether there is one. Names ignore case |
-| `push!(name, value)` | adds one after the others. False for one that cannot be sent |
-| `set!(name, value)` | the same, replacing all with this name |
-| `remove!(name)` | removes all with this name |
+| `push(name, value)` | adds one after the others. False for one that cannot be sent |
+| `set(name, value)` | the same, replacing all with this name |
+| `remove(name)` | removes all with this name |
 | `pairs()`, `len()` | all, in order, with names in lower case |
 | `str()` | a line for each, **hiding the values of `authorization`, `cookie`, `proxy-authorization` and `set-cookie`** |
 

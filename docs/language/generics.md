@@ -78,11 +78,11 @@ When a call leaves out an argument, its [default value](functions.md#default-val
 
 ```
 Log := (lines: List(str)) {
-    write!(F) := (&mut self, line: str, fields: F = "") { self.lines.push!("{line}{fields}") }
+    write(F) := (&mut self, line: str, fields: F = "") { self.lines.push("{line}{fields}") }
 }
 ```
 
-- `log.write!("up")` makes `F` a `str`.
+- `log.write("up")` makes `F` a `str`.
 - A default has the type it has on its own. So `[]` and `None` say too little for an `F`.
 - `b: T = 3` is refused next to `a: T` when `T` is another type.
 - A default that fits every `T`, like `[]` for a `List(T)`, leaves `T` to the other arguments.

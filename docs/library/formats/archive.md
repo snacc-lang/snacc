@@ -56,13 +56,13 @@ Use these for an archive that may not fit in memory:
 
 | Type | Takes | Does |
 |---|---|---|
-| `tar.Reader.new(from)` | any `io.Reader` | `next!()` gives the next `Option(archive.Entry)` without its bytes, `read!(most)` those in pieces, `left()` how many are still to come |
-| `tar.Writer.new(to)` | any `io.Writer` | `push!(&entry)`, or `begin!(&entry, size)` and `write!(&piece)` for a member that comes in pieces; `finish!()` |
-| `zip.Reader.new(from, most)` | an `archive.Source`, which reads and seeks, as an `fs.File` | `next!()`, `read!(most)` and `left()`, as for tar |
+| `tar.Reader.new(from)` | any `io.Reader` | `next()` gives the next `Option(archive.Entry)` without its bytes, `read(most)` those in pieces, `left()` how many are still to come |
+| `tar.Writer.new(to)` | any `io.Writer` | `push(&entry)`, or `begin(&entry, size)` and `write(&piece)` for a member that comes in pieces; `finish()` |
+| `zip.Reader.new(from, most)` | an `archive.Source`, which reads and seeks, as an `fs.File` | `next()`, `read(most)` and `left()`, as for tar |
 | `zip.Writer.new(to)` | any `io.Writer` | the same as for tar |
 
-- **Call `finish!`**, or the archive is cut short.
-- A single member can be larger than memory. For one started with `begin!`, zip compresses in pieces and writes the sizes after the data, as 64 bits when it is large.
+- **Call `finish`**, or the archive is cut short.
+- A single member can be larger than memory. For one started with `begin`, zip compresses in pieces and writes the sizes after the data, as 64 bits when it is large.
 - The read that reaches the end of a zip member checks its CRC.
 - Zip keeps its list of members at the end, so reading needs a source that can seek.
 - An error of the source or sink is `archive.Stream`.

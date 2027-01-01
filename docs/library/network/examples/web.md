@@ -27,7 +27,7 @@ sign_in := (_: &(), request: &http.ServerRequest, _: &http.Params) -> http.Respo
         Ok(form) => {
             if form.get("word") != Some("open sesame") { return http.Response.plain("no", status = 403) }
             mut out := http.Response.redirect("/me").expect("a place")
-            _ = out.headers.set_cookie!(&http.Cookie("__Host-id", "a1b2", age = Some(time.day)))
+            _ = out.headers.set_cookie(&http.Cookie("__Host-id", "a1b2", age = Some(time.day)))
             out
         }
         Err(why) => http.Response.plain("{why}", status = why.status())
@@ -36,8 +36,8 @@ sign_in := (_: &(), request: &http.ServerRequest, _: &http.Params) -> http.Respo
 names := (request: &http.ServerRequest) -> Result(str, http.FormError) {
     mut out := ""
     mut parts := http.Parts.from(request)?
-    while parts.next!()? is Some(part) {
-        if part.file is Some(file) { out = "{out}{file} {parts.body!(1_000_000)?.len()};" }
+    while parts.next()? is Some(part) {
+        if part.file is Some(file) { out = "{out}{file} {parts.body(1_000_000)?.len()};" }
     }
     Ok(out)
 }
@@ -83,7 +83,7 @@ use std.net
 use std.time
 
 Door := (of: &net.Listener, open: bool) {
-    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+    next := (&mut self) -> Option(Result(net.Stream, io.Error)) {
         not self.open => None
         self.open = False
         Some(self.of.accept())
@@ -137,7 +137,7 @@ list := (names: &Names, _: &http.ServerRequest, _: &http.Params) -> http.Respons
     http.Response.plain(&names.get().join(" "))
 }
 add := (names: &Names, _: &http.ServerRequest, params: &http.Params) -> http.Response {
-    names.change_with(params.get("name").or(""), (all, name) { all.push!(name) })
+    names.change_with(params.get("name").or(""), (all, name) { all.push(name) })
     http.Response.plain("", status = 201)
 }
 routes := () -> http.Router(Names) {

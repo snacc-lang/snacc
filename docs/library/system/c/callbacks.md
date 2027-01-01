@@ -26,7 +26,7 @@ row := (
     _: c.Pointer(c.Pointer(u8))
 ) -> i32 {
     rows: &mut List(str) = raw.point(state.address)
-    rows.push!(c.read_str(values.read()))
+    rows.push(c.read_str(values.read()))
     0
 }
 
@@ -51,7 +51,7 @@ Declare the same C function a second time, under another name and with a `c.Poin
 | C does | You |
 |---|---|
 | reads it during the call | give the `c.Memory` or `c.Text` a name, or make it right in the call |
-| keeps the address | keep the owner next to what C gave back, in the same record, and end C's use of it in `drop!` |
+| keeps the address | keep the owner next to what C gave back, in the same record, and end C's use of it in `drop` |
 | frees it itself | let C make it, with `malloc` or `strdup` of `c` |
 | gives you memory of its own | copy it, `c.read_str(p)` or `p.read()`, then call what the library has to free it |
 

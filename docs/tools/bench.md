@@ -10,7 +10,7 @@ use std.strings
 
 main := (sys: System) -> int {
     mut numbers: List(int) = []
-    for i in 0..1000 { numbers.push!((i * 7919) % 1009) }
+    for i in 0..1000 { numbers.push((i * 7919) % 1009) }
     text := "one two three".repeat(50)
     bench.run(&sys, &[
         bench.Case("sort", () { bench.keep(numbers.sorted()) })

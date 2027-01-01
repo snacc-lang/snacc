@@ -11,7 +11,7 @@ Task := (title: str, count: int) {
 }
 main := (sys: System) {
     mut seen: maps.Map(str, int) = maps.Map.new()
-    for word in "tea milk tea".words() { seen.entry!(word, 0) += 1 }
+    for word in "tea milk tea".words() { seen.entry(word, 0) += 1 }
     for (title, count) in seen.pairs() { sys.stdout.print("{Task(title, count).line()}") }
 }
 ```

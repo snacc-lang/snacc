@@ -7,7 +7,7 @@ use std.fs
 
 titles := (dir: &fs.Reader) -> Result(List(str)) {
     mut out: List(str) = []
-    for one in dir.list(".")? { out.push!(fs.read_str(dir, one.name)?) }
+    for one in dir.list(".")? { out.push(fs.read_str(dir, one.name)?) }
     Ok(out)
 }
 main := (sys: System) -> Result {

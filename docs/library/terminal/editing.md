@@ -9,15 +9,15 @@ use std.terminal.editing
 test "a field" {
     mut field := editing.Editing([])
     for press in [terminal.Press(terminal.Char("h")), terminal.Press(terminal.Char("i"))] {
-        _ = field.press!(&press, (_) { True })
+        _ = field.press(&press, (_) { True })
     }
-    action := field.press!(&terminal.Press(terminal.Enter), (_) { True })
+    action := field.press(&terminal.Press(terminal.Enter), (_) { True })
     action == editing.Enters and field.text == "hi" and field.at == 2
 }
 test "places in a text" {
     mut field := editing.Editing.open(&["before"], "")
-    field.insert!("one\ntwo 🇨🇭")
-    field.remove!(0, 4)
+    field.insert("one\ntwo 🇨🇭")
+    field.remove(0, 4)
     text := &field.text
     editing.first(text, field.at) == 0 and editing.last(text, 0) == text.len()
     editing.before(text, text.len()) == 4 and editing.behind(text, 4) == text.len()
@@ -32,8 +32,8 @@ test "places in a text" {
 | `at` | where the next character goes, in bytes |
 | `past` | the texts before, which Up and Down walk |
 | `Editing.open(&past, cut)` | one for the next text, with what was cut before |
-| `press!(&press, is_whole)` | does what the key asks and returns an `Action`. `is_whole` says whether Enter ends the text or begins another line |
-| `insert!(&text)`, `remove!(from, to)` | change it yourself |
+| `press(&press, is_whole)` | does what the key asks and returns an `Action`. `is_whole` says whether Enter ends the text or begins another line |
+| `insert(&text)`, `remove(from, to)` | change it yourself |
 
 ## Actions
 
@@ -46,7 +46,7 @@ test "places in a text" {
 | `Completes` | offer completions, after Tab |
 | `Clears` | empty the screen, after Ctrl-L |
 
-A key that you give another meaning, you handle before `press!`.
+A key that you give another meaning, you handle before `press`.
 
 ## Places
 

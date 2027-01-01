@@ -35,17 +35,17 @@ main := (sys: System) -> Result((), io.Error) {
     _ = sys.process.current()?.run(&["alone"], bare)?
     // One that goes on beside this program.
     mut child := sh.start(&["-c", "sleep 10"])?
-    sys.stdout.print("{child.poll!()?}")
+    sys.stdout.print("{child.poll()?}")
     child.signal(process.Terminate)?
-    sys.stdout.print("{child.wait!()?.code}")
+    sys.stdout.print("{child.wait()?.code}")
     // One that writes where this program does, and is ended with all that it started.
     mut heard := sh.spawn(&["-c", "echo spawned"])?
-    sys.stdout.print("{heard.status!()?}")
+    sys.stdout.print("{heard.status()?}")
     mut both := sh.spawn(&["-c", "sleep 20 & wait"])?
-    sys.stdout.print("{both.stop!(time.second)? != 0}")
+    sys.stdout.print("{both.stop(time.second)? != 0}")
     // The bytes of one that writes much, without a copy as text.
     mut much := sh.start(&["-c", "echo many"])?
-    sys.stdout.print("{much.status!()?}, {much.output()?.len()}")
+    sys.stdout.print("{much.status()?}, {much.output()?.len()}")
     // One that is talked to.
     mut cat := sys.process.program("cat")?.stream(&[])?
     waits := not cat.ready(0)?
@@ -54,13 +54,13 @@ main := (sys: System) -> Result((), io.Error) {
     sys.stdout.print("{str.from(&cat.read(100)?)}")
     // As much as it takes in a second, which for so little is all.
     sys.stdout.print("{cat.write_within(&"more".bytes(), time.second)?} {cat.pid() > 0}")
-    cat.close_stdin!()?
-    sys.stdout.print("{cat.status!()?}")
+    cat.close_stdin()?
+    sys.stdout.print("{cat.status()?}")
     // A copy of this program, which has its memory and changes only its own.
     mut held := [1, 2, 3]
     copied := sys.process.fork() is {
-        Ok(None) => { held.push!(4), sys.stdout.print("{held.len()}"), exit(5) }
-        Ok(Some(copy)) => { mut one := copy, Some(one.wait!()?) }
+        Ok(None) => { held.push(4), sys.stdout.print("{held.len()}"), exit(5) }
+        Ok(Some(copy)) => { mut one := copy, Some(one.wait()?) }
         Err(_) => None
     }
     here := copied.map((it) { (it.code, it.stdout.trim().copy(), held.len()) })
@@ -75,7 +75,7 @@ main := (sys: System) -> Result((), io.Error) {
     said := str.from(&asked.read(100)?).trim().copy()
     // One that finds a terminal. That of Windows draws, so there is more than these words.
     mut tty := sys.process.current()?.terminal(&["drawn"], (100, 30))?
-    sys.stdout.print("{io.read_str(&tty)?.has("100x30")} {tty.status!()?}")
+    sys.stdout.print("{io.read_str(&tty)?.has("100x30")} {tty.status()?}")
     // As when a window is dragged.
     tty.resize((80, 24))?
     // One whose stderr is read by itself, and how it ended: with a code, or by a signal.
@@ -87,15 +87,15 @@ main := (sys: System) -> Result((), io.Error) {
             process.Over => break
         }
     }
-    sys.stdout.print("{told.ending!()?}")
+    sys.stdout.print("{told.ending()?}")
     wanted := { process.system == "windows" => ("", 143), ("Terminate", 0) }
-    sys.stdout.print("{(said, asked.status!()?) == wanted}")
+    sys.stdout.print("{(said, asked.status()?) == wanted}")
     // One that would never end, up to so many bytes.
     mut chat := sys.process.current()?.stream(&["chats"])?.limited(100_000, 5 * time.second)
-    chat.moved!()
+    chat.moved()
     mut is_done := False
     while not is_done {
-        chat.next!()? is {
+        chat.next()? is {
             process.Bytes(_) | process.Quiet => ()
             process.TooMuch => { sys.stdout.print("too much"), is_done = True }
             process.Done | process.TooSilent => { is_done = True }
@@ -104,7 +104,7 @@ main := (sys: System) -> Result((), io.Error) {
     // One that is asked to end, and is ended when it does not listen.
     mut last := sys.process.current()?.stream(&["waits"])?
     _ = last.read(100)?
-    sys.stdout.print("{last.stop!(10 * time.second)? == { process.system == "windows" => 143, 0 }}")
+    sys.stdout.print("{last.stop(10 * time.second)? == { process.system == "windows" => 143, 0 }}")
     Ok(())
 }
 ```

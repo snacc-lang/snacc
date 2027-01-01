@@ -99,7 +99,7 @@ pub moved := (all: &List(Point)) -> List(Point) {
 | Value | Is |
 |---|---|
 | `c.Memory.new(count = 1)`, `c.Memory.from(&list)` | room for that many values, laid out as in C and zero at first. Also use it where a function returns something through an address |
-| `get(i = 0)`, `set!(&value, i = 0)`, `len()`, `list()`, `pointer()` | on a `c.Memory`: its values and its address |
+| `get(i = 0)`, `set(&value, i = 0)`, `len()`, `list()`, `pointer()` | on a `c.Memory`: its values and its address |
 | `c.Text.from(&text)` | a string with a 0 at its end, `None` when there is a 0 inside |
 | `c.cast(&value)` | the bytes of a value as another type: [unions](c/records.md#unions) |
 | `c.Pointer(T)` | the address of a `T`, with `at(i)`, `is_null()` and `c.Pointer.null()` |
@@ -140,7 +140,7 @@ test "which library" {
 test "how a value is passed" { c.Variadic != c.Fixed }
 test "memory and pointers" {
     mut memory: c.Memory(i32) = c.Memory.new(2)
-    memory.set!(&i32(7), 1)
+    memory.set(&i32(7), 1)
     memory.len() == 2 and memory.get(1) == i32(7)
     memory.list() == [i32(0), i32(7)]
     c.Memory.from(&[i32(3)]).get() == i32(3)

@@ -6,7 +6,7 @@ Format tables, sizes and times for people, as wide as the room allows.
 
 `Table(columns)` takes a `Column` for each heading, such as `Column("size", layout.Right)`.
 
-- `push!(cells, depth = 0)` adds a `Row`. A row with a `depth` belongs to the row above it.
+- `push(cells, depth = 0)` adds a `Row`. A row with a `depth` belongs to the row above it.
 - A `Cell(text, role)` has a `Role` of [std.ansi](ansi.md), which sets its color.
 - `print(&colors, width, heading = True)` returns the text.
 
@@ -54,12 +54,12 @@ test "a table" {
         layout.Column("size", layout.Right)
         layout.Column("note", cut = layout.Wrap, rank = 1)
     ])
-    files.push!([
+    files.push([
         layout.Cell("src/main.sn", ansi.Place)
         layout.Cell(layout.bytes(1_204))
         layout.Cell("the start")
     ])
-    files.push!([layout.Cell("a.sn"), layout.Cell("12 B"), layout.Cell("")], depth = 1)
+    files.push([layout.Cell("a.sn"), layout.Cell("12 B"), layout.Cell("")], depth = 1)
     files.print(&plain) == "path            size  note\nsrc/main.sn  1.20 kB  the start\n  a.sn          12 B"
     // The note goes first, and then the middle of the path.
     files.print(&plain, Some(20), heading = False) == "src/main.sn  1.20 kB\n  a.sn          12 B"

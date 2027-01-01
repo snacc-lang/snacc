@@ -17,10 +17,10 @@ key :=
     "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
 // Lets one in, so that the program ends.
 Door := (of: quic.Arrivals, open: bool) {
-    next! := (&mut self) -> Option(Result(quic.Arrival, io.Error)) {
+    next := (&mut self) -> Option(Result(quic.Arrival, io.Error)) {
         not self.open => None
         self.open = False
-        self.of.next!()
+        self.of.next()
     }
 }
 serve := (sys: &System, socket: &quic.Socket) -> Result(str) {
@@ -48,7 +48,7 @@ main := (sys: System) -> Result(()) {
     mut all: List(str) = []
     for said in sys.tasks.over(&[True, False], 2, (side) {
         { side => serve(&sys, &socket), ask(&sys, port) }
-    }) { all.push!(said?) }
+    }) { all.push(said?) }
     // Either can be done first.
     for said in all.sorted() { sys.stdout.print(said) }
     Ok(())

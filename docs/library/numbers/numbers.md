@@ -57,7 +57,7 @@ test "other bases" {
     bits: Option(u8) = numbers.parse("100000000", 2)
     bits == None
     mut line: List(u8) = []
-    line.push_int!(-12)
+    line.push_int(-12)
     str.from(&line) == "-12"
 }
 ```

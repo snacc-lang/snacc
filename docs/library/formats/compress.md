@@ -22,7 +22,7 @@ The second argument picks another `Format`:
 
 ## Streaming
 
-For data that arrives in pieces, use `compress.Encoder.new(compress.Gzip, tries = 8)`. `push!(&bytes)` returns output from which everything pushed so far can be unpacked, and `finish!()` returns the end of the stream.
+For data that arrives in pieces, use `compress.Encoder.new(compress.Gzip, tries = 8)`. `push(&bytes)` returns output from which everything pushed so far can be unpacked, and `finish()` returns the end of the stream.
 
 The other way, `compress.Decoder.new(from, compress.Gzip)` takes any `io.Reader` and is one, so it goes into `io.lines` or `tar.Reader` without holding either side in memory. It takes `most` and `dictionary` as `unpack` does. `read` gives what was flushed as soon as it came. Wrong data is an `io.Error` of kind `io.Corrupt`, more than `most` bytes one of kind `io.TooLong`, and both stay. An error of `from` is passed on.
 
@@ -51,9 +51,9 @@ test "lines out of packed data" {
     packed := compress.pack(&"one\ntwo".bytes(), compress.Zstd)
     from := compress.Decoder.new(testing.input(str.from(&packed)), compress.Zstd)
     mut lines := io.lines(&from)
-    lines.next!() == Some(Ok("one"))
-    lines.next!() == Some(Ok("two"))
-    lines.next!() == None
+    lines.next() == Some(Ok("one"))
+    lines.next() == Some(Ok("two"))
+    lines.next() == None
 }
 test "what is no gzip" {
     compress.unpack(&"plain".bytes()) == Err(compress.WrongFormat(compress.Gzip))
@@ -71,9 +71,9 @@ test "zstandard" {
     compress.unpack(&packed, compress.Zstd) == Ok(text.copy())
     // Two frames in a row are one.
     mut both := packed.copy()
-    both.extend!(&packed)
+    both.extend(&packed)
     mut twice := text.copy()
-    twice.extend!(&text)
+    twice.extend(&text)
     compress.unpack(&both, compress.Zstd) == Ok(twice.copy())
 }
 test "a dictionary" {
