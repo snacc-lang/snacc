@@ -25,47 +25,96 @@ pub Pairs := (long: List(i32), short: List(i32), skip: int, base: int = 0) {
     pub swap! := (&mut self, word: u64, at: int) -> (long: int, short: int) {
         long := int.truncate(bits.shr(word *% prime, bits.and(self.skip, 63)))
         short := int.truncate(bits.shr(bits.shl(word, 24) *% prime, bits.and(self.skip, 63)))
-        (first, second) := (self.long[long], self.short[short])
+        first := self.long[long]
+        second := self.short[short]
         here := rows.kept(at +% self.base)
         self.long[long] = here
         self.short[short] = here
         (long = rows.back(at +% self.base, first), short = rows.back(at +% self.base, second))
     }
-    // The longest match up to `most` bytes that begins at `at` or right behind it, and where. Its
-    // size is 0 if there is none. `last`: a distance to try first, or 0.
-    @Inline(Always)
+    // The first place from `from` on where a match begins, and what was found there. Places are
+    // further apart the longer there was none since `anchor`. By itself, since it calls nobody, so
+    // that all of it stands in registers: packing spends most of its time here.
+    @Inline(Never)
+    seek! := (
+        &mut self
+        bytes: &List(u8)
+        from: int
+        anchor: int
+        to: int
+        window: int
+        last: int
+    ) -> (at: int, distance: int, found: Found) {
+        mut at := from
+        while at +% rows.read <= to {
+            word: u64 = places.load(bytes, at, 8)
+            (long, short) := self.swap!(word, at)
+            // The four bytes behind the first, which are there since eight are.
+            after := u32.truncate(bits.shr(word, 8))
+            if last > 0 and last <= at +% 1 and places.load(bytes, at +% 1 -% last, 4) == after {
+                return (at = at, distance = last, found = Again)
+            }
+            reach := numbers.min(window, at)
+            if long <= reach and long > 0 and places.load(bytes, at -% long, 8) == word {
+                return (at = at, distance = long, found = Eight)
+            }
+            if short <= reach
+                    and short > 0
+                    and places.load(bytes, at -% short, 4) == u32.truncate(word) {
+                return (at = at, distance = short, found = Five)
+            }
+            // What gave nothing for long is likely to go on like that.
+            at +%= 1 +% bits.shr(at -% anchor, 8)
+        }
+        (at = at, distance = 0, found = Nothing)
+    }
+    // The next match from `from` on of those bytes up to `to`, and where it begins. Its size is 0
+    // if there is none. The literals before it begin at `anchor`. `last`: a distance to try first,
+    // or 0.
     pub find! := (
         &mut self
         bytes: &List(u8)
-        at: int
-        most: int
+        from: int
+        anchor: int
+        to: int
+        longest: int
         window: int
         last: int
     ) -> (at: int, size: int, distance: int) {
-        word: u64 = places.load(bytes, at, 8)
-        (long, short) := self.swap!(word, at)
-        // The four bytes behind the first, which are there since eight are.
-        after := u32.truncate(bits.shr(word, 8))
-        if last > 0 and last <= at + 1 and places.load(bytes, at + 1 - last, 4) == after {
-            size := rows.shared(bytes, at + 1 - last, at + 1, most - 1)
-            return (at = at + 1, size = size, distance = last)
+        (at, distance, found) := self.seek!(bytes, from, anchor, to, window, last)
+        found == Nothing => (at = at, size = 0, distance = 0)
+        out := self.measured!(bytes, at, distance, found, numbers.min(to - at, longest), window)
+        // One more place at the beginning of the match is enough where speed is all.
+        self.enter!(bytes, at + 2)
+        out
+    }
+    // How long what `seek!` found is, up to `most` bytes, or what begins one later if that is more.
+    measured! := (
+        &mut self
+        bytes: &List(u8)
+        at: int
+        distance: int
+        found: Found
+        most: int
+        window: int
+    ) -> (at: int, size: int, distance: int) {
+        if found == Again {
+            size := rows.shared(bytes, at + 1 - distance, at + 1, most - 1)
+            return (at = at + 1, size = size, distance = distance)
         }
-        reach := numbers.min(window, at)
-        long <= reach and long > 0 and places.load(bytes, at - long, 8) == word =>
-            (at = at, size = rows.shared(bytes, at - long, at, most), distance = long)
-        short > reach or short == 0 or places.load(bytes, at - short, 4) != u32.truncate(word) =>
-            (at = at, size = 0, distance = 0)
-        size := rows.shared(bytes, at - short, at, most)
-        // Eight bytes that begin one later are often better.
-        if at + 1 + rows.read <= bytes.len() {
+        size := rows.shared(bytes, at - distance, at, most)
+        // Eight bytes that begin one later are often better than five.
+        if found == Five and at + 1 + rows.read <= bytes.len() {
             next: u64 = places.load(bytes, at + 1, 8)
             (far, _) := self.swap!(next, at + 1)
-            if far <= reach and far > 0 and places.load(bytes, at + 1 - far, 8) == next {
+            if far <= numbers.min(window, at)
+                    and far > 0
+                    and places.load(bytes, at + 1 - far, 8) == next {
                 longer := rows.shared(bytes, at + 1 - far, at + 1, most - 1)
                 if longer > size { return (at = at + 1, size = longer, distance = far) }
             }
         }
-        (at = at, size = size, distance = short)
+        (at = at, size = size, distance = distance)
     }
     // Enters `at` when enough bytes are behind it.
     pub enter! := (&mut self, bytes: &List(u8), at: int) {
@@ -73,16 +122,23 @@ pub Pairs := (long: List(i32), short: List(i32), skip: int, base: int = 0) {
         _ = self.swap!(places.load(bytes, at, 8), at)
     }
 }
+// What a place has that stood before: nothing, what is as far back as the last match, one behind
+// it, or eight or five bytes.
+Found := Nothing | Again | Eight | Five
 prime: u64 = 0x9E3779B185EBCA87
 
 test "eight bytes, five, and a distance" {
     bytes := "abcdefgh abcdeXYZ- abcdefghi abcdeQQQQQQQQ".bytes()
     mut pairs := Pairs.new(0)
     for at in 0..19 { pairs.enter!(&bytes, at) }
-    pairs.find!(&bytes, 19, 10, 64, 0) == (at = 19, size = 8, distance = 19)
+    pairs.find!(&bytes, 19, 19, 29, 99, 64, 0) == (at = 19, size = 8, distance = 19)
     // The latest with five bytes, and none in reach.
-    pairs.find!(&bytes, 29, 10, 64, 0) == (at = 29, size = 5, distance = 10)
-    pairs.find!(&bytes, 9, 8, 4, 0).size == 0
+    pairs.find!(&bytes, 29, 29, 39, 99, 64, 0) == (at = 29, size = 5, distance = 10)
+    pairs.find!(&bytes, 9, 9, 17, 99, 4, 0) == (at = 10, size = 0, distance = 0)
     // The distance first, one behind.
-    pairs.find!(&bytes, 18, 10, 64, 19) == (at = 19, size = 8, distance = 19)
+    pairs.find!(&bytes, 18, 18, 28, 99, 64, 19) == (at = 19, size = 8, distance = 19)
+    // It goes on where nothing stood before, and no match is longer than it may be.
+    mut others := Pairs.new(0)
+    for at in 0..9 { others.enter!(&bytes, at) }
+    others.find!(&bytes, 13, 13, 29, 6, 64, 0) == (at = 18, size = 6, distance = 10)
 }
