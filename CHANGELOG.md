@@ -46,6 +46,7 @@
 - Faster: `sort` of 100 or more integers or floats takes 25 to 60 % of the time, and `sort_by`, `sort_on` and the sort of strings up to half less.
 - Faster: `reversed` of a list of plain items copies it and turns it round, 3 to 4 times as fast for bytes.
 - Faster: JSON with much white space or many letters that are not ASCII parses in up to a third less time.
+- Faster: `hex` and `base64` parse a few bytes in half the time, and print in 10 to 25 % less.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
