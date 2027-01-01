@@ -1,0 +1,175 @@
+pub(std.fs)
+
+use std.fs
+use std.fs.listing
+use std.fs.watch
+use std.io
+use std.lists
+use std.maps
+use std.os
+use std.os.watches
+use std.paths
+use std.sort
+use std.strings
+use std.tasks.waits
+
+// What changes below a directory, by comparing how it was with how it is. The system only says when
+// to look, so what it tells of, or loses when a lot happens, does not show.
+
+// What happened to a path since the last look.
+pub How := Made | Changed | Gone
+// One path that is not as it was.
+pub Change := (path: str, how: How)
+
+// What counts of a name. A directory changes with each name in it, and those are told of
+// themselves.
+Facts := (kind: listing.Kind, id: (disk: int, file: int), size: int = 0, modified: int = 0)
+
+// A directory that is looked after, with all that is below it.
+pub Track := priv (
+    dir: fs.Dir
+    path: str
+    skip: (&fs.Entry) -> bool
+    settle: int
+    seen: maps.Map(str, Facts)
+    // None when something was made or went away while the watch was set up, so it may lack a part.
+    watch: Option(watch.Watch)
+) {
+    // What changed since the last call, sorted by path. It waits until something did, and gives
+    // nothing after so many nanoseconds.
+    pub next! := (&mut self, timeout: Option(int) = None) -> Result(List(Change), io.Error) {
+        until := timeout.map(waits.after)
+        while {
+            left := until.map((moment) {
+                { moment > os.clock(True) => moment - os.clock(True), 0 }
+            })
+            waited := &self.watch is { Some(it) => it.changed(left)?, None => left != Some(0) }
+            if not waited { return Ok([]) }
+            io.about(&self.path, waits.sleep(self.settle))?
+            (seen, watch) := look(&self.dir, &self.path, &self.skip)?
+            out := compared(&self.seen, &seen)
+            self.seen = seen
+            self.watch = watch
+            if out.len() > 0 { return Ok(out) }
+        }
+    }
+}
+// Begins with how it is now.
+pub start := (
+    dir: fs.Dir
+    path: str
+    skip: (&fs.Entry) -> bool
+    settle: int
+) -> Result(Track, io.Error) {
+    (seen, watch) := look(&dir, &path, &skip)?
+    Ok(Track(dir, path, skip, settle, seen, watch))
+}
+// The watch comes first and the look after it, so nothing gets lost between the two.
+look := (
+    dir: &fs.Dir
+    path: &str
+    skip: &((&fs.Entry) -> bool)
+) -> Result((maps.Map(str, Facts), Option(watch.Watch)), io.Error) {
+    before := watched(&walked(dir, path, skip)?)
+    places := before.map((name) { paths.join(path, name) })
+    mut watch := dir.watch(&places) is {
+        Ok(it) => Some(it)
+        Err(why) and why.kind == io.NotFound => None
+        Err(why) => return Err(why)
+    }
+    entries := walked(dir, path, skip)?
+    if watched(&entries) != before { watch = None }
+    mut seen: maps.Map(str, Facts) = maps.Map.new()
+    for one in &entries {
+        dir.lstat(paths.join(path, one.name)) is {
+            Ok(it) and it.kind is Dir => seen.set!(one.name.copy(), Facts(.Dir, it.id))
+            Ok(it) => {
+                seen.set!(one.name.copy(), Facts(it.kind, it.id, it.size, it.modified))
+            }
+            // It went away since it was listed.
+            Err(why) and why.kind == io.NotFound => ()
+            Err(why) => return Err(why)
+        }
+    }
+    Ok((seen, watch))
+}
+// A directory that cannot be read would be one whose changes nobody hears of.
+walked := (
+    dir: &fs.Dir
+    path: &str
+    skip: &((&fs.Entry) -> bool)
+) -> Result(List(fs.Entry), io.Error) {
+    fs.Walk(entries, unread) := fs.walk(dir, path.copy(), (one) { skip(one) })?
+    for why in unread { if why.kind != io.NotFound { return Err(why) } }
+    Ok(entries)
+}
+// The directories, and the files too where a directory does not tell of a write to one.
+watched := (entries: &List(fs.Entry)) -> List(str) {
+    mut out := ["."]
+    for one in entries {
+        if one.kind is Dir or (one.kind is File and not watches.inside) {
+            out.push!(one.name.copy())
+        }
+    }
+    out
+}
+compared := (before: &maps.Map(str, Facts), now: &maps.Map(str, Facts)) -> List(Change) {
+    mut out: List(Change) = []
+    for (path, facts) in now.pairs() {
+        before.get(path) is {
+            None => out.push!(Change(path.copy(), .Made))
+            Some(was) => { if was != facts { out.push!(Change(path.copy(), .Changed)) } }
+        }
+    }
+    for path in before.keys() {
+        if not now.has(path) { out.push!(Change(path.copy(), .Gone)) }
+    }
+    out.sort_by!((a, b) { a.path < b.path })
+    out
+}
+
+soon := Some(20_000_000_000)
+told := (all: List(Change)) -> str { all.map((one) { "{one.how} {one.path}" }).join(", ") }
+test "what happens below a directory is told once, by path" {
+    temp := fs.scratch()?
+    dir := temp.dir()
+    fs.make_dirs(dir, "src/deep/er")?
+    fs.write_str(dir, "src/a", "one")?
+    fs.write_str(dir, "src/b", "one")?
+    mut track := dir.track("src")?
+    track.next!(Some(0))?.len() == 0
+    fs.write_str(dir, "src/a", "three")?
+    told(track.next!(soon)?) == "Changed a"
+    // Far down, and in a directory that was not there when it began.
+    dir.make_dir("src/deep/er/new")?
+    told(track.next!(soon)?) == "Made deep/er/new"
+    fs.write_str(dir, "src/deep/er/new/c", "x")?
+    told(track.next!(soon)?) == "Made deep/er/new/c"
+    dir.rename("src/b", "src/deep/b")?
+    told(track.next!(soon)?) == "Gone b, Made deep/b"
+    dir.remove_all("src/deep/er")?
+    // The pieces can come in several parts.
+    mut gone := 0
+    while gone < 3 { gone += track.next!(soon)?.len() }
+    track.next!(Some(0))?.len() == 0
+}
+test "what is skipped says nothing, and neither does what is beside it" {
+    temp := fs.scratch()?
+    dir := temp.dir()
+    fs.make_dirs(dir, "src/.git")?
+    mut track := dir.track("src", skip = (one) { one.name == ".git" })?
+    fs.write_str(dir, "src/.git/HEAD", "x")?
+    fs.write_str(dir, "beside", "x")?
+    fs.write_str(dir, "src/a", "x")?
+    told(track.next!(soon)?) == "Made a"
+}
+test "a directory that is gone is an error, and is found again when it is back" {
+    temp := fs.scratch()?
+    dir := temp.dir()
+    fs.make_dirs(dir, "src/in")?
+    mut track := dir.track("src")?
+    dir.remove_all("src")?
+    track.next!(soon) is Err(why) and why.kind == io.NotFound
+    fs.make_dirs(dir, "src/other")?
+    told(track.next!(soon)?) == "Gone in, Made other"
+}

@@ -79,6 +79,8 @@ main.sn
 net/tcp.sn
 ```
 
+[`sys.fs.track`](../library/system/track.md) tells what changes below a directory while your program runs.
+
 Patterns like `**/*.sn` and the rules of `.gitignore` are in [globs](../library/system/glob.md).
 
 ## Filter stdin

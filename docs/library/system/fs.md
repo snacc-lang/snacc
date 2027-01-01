@@ -102,7 +102,7 @@ An entry for which `skip(&entry)` returns true is left out, with everything belo
 | `temp_dir(path)` | returns a `Temp`: a new directory below `path`, with its `dir` and `path` |
 
 - `watch.changed(timeout)` waits for one change, and returns `Ok(False)` when it takes longer than `timeout`. For the next change make a new `watch`, since another file can be at the path by then.
-- **Linux and macOS do not look below a directory**: give every directory that counts, from `fs.walk`, and watch anew after a change, which then takes in the new ones. What counts differs. Linux tells of a file in a directory that was written, made, moved or removed. macOS does not tell of a write to a file in a watched directory, so watch that file. Windows tells of everything below a directory, also of the neighbours of a watched file, and watches at most 63 directories, more are `io.Unsupported`.
+- **Linux and macOS do not look below a directory**, so take [`track`](track.md) for a tree. What counts differs. Linux tells of a file in a directory that was written, made, moved or removed. macOS does not tell of a write to a file in a watched directory, so watch that file. Windows tells of everything below a directory, also of the neighbours of a watched file, and watches at most 63 directories, more are `io.Unsupported`.
 - A `Temp` directory is removed with all it contains when it is dropped.
 
 ## Files

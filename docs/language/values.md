@@ -25,7 +25,7 @@ count = count + 1
 
 You can also assign to a field or an item: `point.x = 3`, `xs[0] = 9`.
 
-`n += 1` is `n = n + 1`. This works for each arithmetic operator, on integers, floats and any type that [defines the operator](machine.md#operators-are-functions). The target is evaluated once: `counts[next()] += 1` calls `next` one time.
+`n += 1` is `n = n + 1`. This works for each arithmetic operator, on integers, floats and any type that [defines the operator](machine.md#operators-are-functions). The target is evaluated once: `counts[next()] += 1` calls `next` one time. It is also read first, so in `n += f(&mut n)` the sum starts from what `n` was before `f` ran.
 
 ## Integers
 `i8 i16 i32 int` are signed, `u8 u16 u32 u64` are unsigned. The number is the size in bits. `int` has 64, and `i64` is another name for it. A literal is an `int` when nothing else is asked for, and sizes and positions are `int` too.

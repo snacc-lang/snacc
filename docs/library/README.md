@@ -65,7 +65,7 @@ Only what is used goes into a program. A few names are there without `use`, such
 ## Files, processes and C
 | Module | For |
 |---|---|
-| [std.fs](system/fs.md) | files and directories |
+| [std.fs](system/fs.md) | files and directories, and [what changes](system/track.md) below one |
 | [std.io](system/io.md) | streams, and the error that all of these share |
 | [std.paths](system/paths.md) | paths as strings |
 | [std.paths.glob, std.paths.ignore](system/glob.md) | patterns over paths, and the rules of `.gitignore` |
