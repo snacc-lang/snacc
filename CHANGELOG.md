@@ -17,6 +17,7 @@
 - `snacc bindings` keeps the widths of bit fields in a union, and writes unions that only an array of `f64` covers.
 - A constant in a function of a module that is listed as `small` no longer switches that off for the rest of the function.
 - On Linux a program that is itself limited in memory can start another one with a higher limit, which then gets its own.
+- Three optimizations gave wrong programs: bytes put together from `i8`, `i16` or `i32` items took the next item for the sign, a limit compared without a sign could let a loop read behind a list, and a loop with a sum of sums as its index ended the compiler.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
