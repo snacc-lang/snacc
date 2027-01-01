@@ -109,6 +109,24 @@ The type looks the same: `(int, int)`, `(x: int, y: int)`. Order is part of the 
 
 Tuples compare field by field when every field has an order: the first field that differs decides, so `(1, "b") < (2, "a")`. To sort by several things: `words.sorted_on((w) { (-w.count, w.text) })`.
 
+## Ranges
+`a..b` is the integers from `a` up to, not including, `b`, and `a..=b` includes `b`. It is a value of the type `Range`: you can keep it, pass it, compare it and loop over it, and it is copied like a number.
+
+```test
+test "ranges as values" {
+    kept := 2..6
+    kept.len() == 4 and kept.has(2) and not kept.has(6)
+    (6..2).len() == 0
+    down := (0..10).rev().step_by(3)
+    mut seen := ""
+    for i in down { seen = "{seen}{i} " }
+    seen == "9 6 3 0 "
+    "{kept}" == "2..6"
+}
+```
+
+The fields are `start`, `end`, `step` and `closed`. `rev()` gives the same numbers backwards, `step_by(n)` every `n`th of them. Both ends are `int`. Two ranges are equal when their fields are, so `0..3` and `0..=2` are not. `map`, `filter`, `sum` and the like are in [std.ranges](../library/collections/ranges.md). A range is no index: a part of a list is `xs.slice(from, to)`.
+
 ## Equality
 `==` compares contents, also through references. It works for every type that holds no functions and no `any`. A type parameter needs the bound `Eq` for it: `same(T: Eq)`.
 

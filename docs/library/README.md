@@ -43,6 +43,7 @@ Only what is used goes into a program. A few names are there without `use`, such
 | Module | For | Cost of one step |
 |---|---|---|
 | [std.lists](collections/lists.md) | `map`, `filter` and the rest, on any list | |
+| [std.ranges](collections/ranges.md) | `map`, `filter` and the rest, on a range | |
 | [std.sort](collections/sort.md) | stable sorting | |
 | [std.maps](collections/maps.md) | `Map` and `Set`, which keep the order in which things came | constant on average |
 | [std.heap](collections/heap.md) | always taking the least next: a priority queue | grows with the logarithm |

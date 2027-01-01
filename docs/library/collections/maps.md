@@ -21,9 +21,15 @@ A key, or an item of a `Set`, can be any type that `==` compares. You iterate in
 | `new()`, `from(pairs: &List((K, V)))`, `len()` | an empty map; one with these; `int` |
 | `has(key: &K)`, `get(key: &K)` | `bool`; `Option(&V)` |
 | `find(key: &K)` | `Option(int)`, where the key stands in `keys()` |
+| `pair(key: &K)` | `Option((&K, &V))`, the stored key with its value |
 | `set!(key: K, value: V)`, `extend!(other: &Map(K, V))` | nothing. The later value wins |
 | `entry!(key: K, start: V)` | `&mut V` of the value in the map, inserting `start` first if the key is missing: `counts.entry!(word, 0) += 1` |
+| `entry_with!(key: K, make: () -> V)` | the same, and `make` runs only when the key is missing: `groups.entry_with!(name, () -> List(int) { [] }).push!(n)` |
+| `change!(key: &K, how: (&mut V) -> R)` | `Option(R)`, what `how` made of the value it changed, `None` without the key |
+| `change_all!(how: (&K, &mut V) -> ())` | nothing. Changes every value |
+| `value!(at: int)` | `&mut V` of the value at a place that `find` gave |
 | `remove!(key: &K)` | `Option(V)`, the removed value |
+| `reserve!(more: int)` | nothing. Makes room for so many more keys |
 | `retain!(fits: (&K, &V) -> bool)`, `clear!()` | nothing. Drops what doesn't fit, or everything |
 | `map(to: (&K, &V) -> W)` | `Map(K, W)` with the same keys |
 | `keys()`, `values()` | `&List(K)` and `&List(V)`, in the same order |
@@ -40,12 +46,25 @@ To sort by count, then by word, `use std.sort` and write `counts.pairs().list().
 | `push!(item)` | whether it was new |
 | `intern!(item)` | adds it if new, and returns its position in `items()` |
 | `remove!(item)` | whether it was there |
+| `reserve!(more)` | nothing, as for a map |
 | `union(&other)`, `intersection(&other)`, `difference(&other)` | a new set |
 | `symmetric_difference(&other)` | a new set of what only one of the two has |
 | `is_subset(&other)`, `is_disjoint(&other)` | `bool` |
 | `extend!`, `retain!`, `clear!` | as for a map |
 
 Two maps, or two sets, are equal when they have the same content, in any order.
+
+## Changing a value
+A function cannot give an `Option(&mut V)`: a `&mut` is never inside another value, see [references](../../language/references.md). So there are these ways:
+
+| To | Write |
+|---|---|
+| change it if it is there | `m.change!(&key, (v) { v.push!(1) }) is Some(_)` |
+| add it if it is not, and change it | `m.entry!(key, 0) += 1`, or `entry_with!` when making it costs |
+| do more around it: `return`, `break`, set names | `if m.find(&key) is Some(at) { v := m.value!(at), .. }` |
+| change or drop while going through | `change_all!`, `retain!` |
+
+A function written in place cannot change the names around it, so `change!` gives back what it returns: `last := queues.change!(&name, (q) { q.pop!() })`.
 
 ## Grouping
 `maps.group(&items, key)` returns a `Map(K, List(T))`, with each item listed under what `key` returns for it.
@@ -88,6 +107,19 @@ test "whole maps" {
     sizes.map((size, n) { "{n}{size}" }).values() == ["3m", "4l"]
     sizes.pairs().list() == [("m", 3), ("l", 4)]
     maps.group(&[1, 2, 3], (n) { n % 2 }).get(&1) == Some([1, 3])
+}
+test "changing what is there" {
+    mut queues: maps.Map(str, List(int)) = maps.Map.new()
+    queues.entry_with!("ann", () -> List(int) { [] }).push!(1)
+    queues.change!("ann", (q) { q.pop!() }) == Some(Some(1))
+    queues.change!("bob", (q) { q.pop!() }) == None
+    queues.change_all!((name, q) { q.push!(name.len()) })
+    if queues.find("ann") is Some(at) { queues.value!(at).push!(4) }
+    queues.pair("ann") == Some((&"ann", &[3, 4]))
+    queues.reserve!(100)
+    mut seen: maps.Set(int) = maps.Set.new()
+    seen.reserve!(10)
+    seen.len() == 0 and queues.len() == 1
 }
 test "sets" {
     mut seen: maps.Set(str) = maps.Set.new()

@@ -128,7 +128,44 @@ fn strings(bench: &Bench) {
     bench.case("str.find.byte", || memchr::memchr(b'~', black_box(text.as_bytes())));
 }
 
-/// Get and set of ints and of short strings, in the map of std and in hashbrown as it comes.
+/// What `hash.of` of snacc does for an int and for a string, so that a map of both places its keys
+/// alike and only the tables differ.
+#[derive(Default)]
+struct Mix(u64);
+
+fn mix(a: u64, b: u64) -> u64 {
+    let all = (a ^ b).wrapping_mul(0x9E3779B97F4A7C1);
+    all ^ ((all as i64) >> 32) as u64
+}
+
+impl std::hash::Hasher for Mix {
+    fn write(&mut self, bytes: &[u8]) {
+        let words = bytes.chunks_exact(8);
+        let rest = words.remainder();
+        let mut out = words.fold(bytes.len() as u64, |out, word| {
+            mix(out, u64::from_le_bytes(word.try_into().expect("eight")))
+        });
+        if !rest.is_empty() {
+            let mut last = [0u8; 8];
+            last[..rest.len()].copy_from_slice(rest);
+            out = mix(out, u64::from_le_bytes(last));
+        }
+        self.0 = out;
+    }
+    // A string ends with this, which snacc has no use for.
+    fn write_u8(&mut self, _: u8) {}
+    fn write_i64(&mut self, n: i64) {
+        self.0 = mix(0, n as u64);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type Same<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<Mix>>;
+
+/// Get and set of ints and of short strings, in the map of std and in hashbrown as it comes, and in
+/// the map of std with the hash of snacc.
 fn maps(bench: &Bench) {
     let mut seed = 1u64;
     let (mut keys, mut others, mut names) = (Vec::new(), Vec::new(), Vec::new());
@@ -160,6 +197,27 @@ fn maps(bench: &Bench) {
             bench.case(concat!("map.str", $of), || {
                 names.iter().filter_map(|k| texts.get(black_box(k.as_str()))).sum::<i64>()
             });
+            bench.case(concat!("map.change", $of), || {
+                let mut out = ints.clone();
+                let mut sum = 0;
+                for key in &keys {
+                    if let Some(n) = out.get_mut(black_box(key)) {
+                        *n += 1;
+                        sum += 1;
+                    }
+                }
+                sum
+            });
+            bench.case(concat!("map.with", $of), || {
+                let mut out: $map<i64, Vec<i64>> = $map::default();
+                for key in &keys {
+                    out.entry(key & 255).or_insert_with(Vec::new).push(1);
+                }
+                out.len()
+            });
+            bench.case(concat!("map.values", $of), || {
+                ints.iter().map(|(k, n)| (*k, n + 1)).collect::<$map<i64, i64>>().len()
+            });
             bench.case(concat!("map.count", $of), || {
                 let mut out: $map<i64, i64> = $map::default();
                 for key in &keys {
@@ -172,6 +230,7 @@ fn maps(bench: &Bench) {
     use hashbrown::HashMap as Brown;
     cases!(HashMap, "");
     cases!(Brown, ".brown");
+    cases!(Same, ".same");
 }
 
 fn main() {

@@ -5,6 +5,7 @@ The first version. It is an alpha: a program that works today may need changes f
 
 ### Language
 - Values with one owner, `&` and `&mut` without lifetimes in signatures, and a borrow that ends where it is last needed. A value that borrows from itself stays where it is: [references](https://github.com/snacc-lang/snacc/blob/main/docs/language/references.md).
+- `a..b` and `a..=b` are values of the type `Range`, with `len`, `has`, `rev` and `step_by`: [ranges](https://github.com/snacc-lang/snacc/blob/main/docs/language/values.md#ranges).
 - `Option`, `Result` and `?`, and a panic for an overflow, a bad index and other mistakes: [errors](https://github.com/snacc-lang/snacc/blob/main/docs/language/errors.md).
 - Records, variants, and matches that have to cover every case, with ranges and `..` in patterns: [types](https://github.com/snacc-lang/snacc/blob/main/docs/language/types.md), [control](https://github.com/snacc-lang/snacc/blob/main/docs/language/control.md).
 - Generic functions and types with bounds, also over numbers, with sums such as `Array(int, w * h)`: [generics](https://github.com/snacc-lang/snacc/blob/main/docs/language/generics.md).
@@ -35,7 +36,7 @@ The first version. It is an alpha: a program that works today may need changes f
 [The library](https://github.com/snacc-lang/snacc/blob/main/docs/library/README.md) lists every module. In short:
 - **Text**: strings, Unicode, regular expressions in linear time, HTML, Markdown, dates by a pattern.
 - **Data**: JSON, TOML, CSV, `.env`, binary with integers of 1 to 8 bytes, hex, Base32, Base64 and UTF-16, and what a format of your own needs. A type of yours that is one text is marked once, for all of them. Gzip, zlib, deflate and Zstandard, whole or in pieces, tar and zip, checksums, UUIDs, versions. What reads a format of text says in a `Result` where it is wrong.
-- **Collections**: maps and sets that keep their order, ordered maps, heaps, queues, bit sets, LRU caches, sorting. Methods of one name do the same on each, `retain!` among them.
+- **Collections**: maps and sets that keep their order, ordered maps, heaps, queues, bit sets, LRU caches, sorting. Methods of one name do the same on each, `retain!` among them. A map changes a value where it is (`change!`), and makes one only when its key is missing (`entry_with!`).
 - **Numbers**: floats with the same bits everywhere, integers and decimals of any size, statistics.
 - **Files and processes**: directories that nothing leads out of, atomic writes, the times of files, locks, what changes in a whole tree, open files that a test keeps in memory, globs, other programs, copies of the running one, signals.
 - **Terminal**: command lines read into a type, with dates, networks, UUIDs and versions among its values, and completion for shells, prompts, progress bars, tables, colors, logs.

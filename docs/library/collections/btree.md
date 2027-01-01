@@ -6,6 +6,8 @@
 |---|---|
 | `new()`, `from(&pairs)`, `len()` | as for `maps.Map` |
 | `has(key)`, `get(key)`, `set!(key, value)`, `entry!(key, start)`, `remove!(key)`, `clear!()` | as for `maps.Map` |
+| `entry_with!`, `change!`, `change_all!`, `pair` | as for `maps.Map` |
+| `pop_first!()`, `pop_last!()` | `Option((K, V))`, takes out the least or the greatest |
 | `first()`, `last()` | `Option((&K, &V))`, the least and the greatest |
 | `floor(key)`, `ceil(key)` | the pair with the greatest key `<= key`, and with the smallest key `>= key` |
 | `pairs()`, `range(from, to)` | the pairs in order: all, or those with `from <= key < to` |
@@ -37,6 +39,15 @@ test "a map in order" {
     seen.len() == 6 and all.remove!(10) == Some("a")
     all.clear!()
     all.len() == 0
+}
+test "change where it is" {
+    mut all := btree.TreeMap.from(&[(2, "b"), (1, "a")])
+    all.entry_with!(3, () -> str { "c" }) = "d"
+    all.change!(1, (v) { v = "{v}{v}" }) is Some(_)
+    all.change_all!((key, v) { v = "{key}{v}" })
+    all.pair(2) == Some((2, "2b"))
+    all.pop_first!() == Some((1, "1aa")) and all.pop_last!() == Some((3, "3d"))
+    all.len() == 1
 }
 test "change many" {
     mut all := btree.TreeMap.from(&[(2, "b"), (1, "a")])

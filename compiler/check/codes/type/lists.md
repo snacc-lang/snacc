@@ -30,10 +30,10 @@ f := () { for x in 3 { _ = x } }
 ```
 
 ## `type.range.place`
-A range stands somewhere else than behind `in`.
+A range is used as an index. A part of a list is `x.slice(from, to)`.
 
 ```
-f := () { r := 0..3 }
+f := (xs: &List(int)) -> List(int) { xs[1..3] }
 ```
 
 ## `type.array.count`

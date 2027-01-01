@@ -39,6 +39,8 @@ Adds `map`, `filter`, `sum` and more to `List(T)`. What every list has without `
 ## Chains
 `all.map(..).filter(..).sum()` compiles to one loop with no lists in between, when you couldn't tell the difference.
 
+A [range](ranges.md) can begin a chain too.
+
 - A **step** is a function that walks `self` in one `for` and pushes to the new list that it returns, like `map` and `filter`.
 - An **end** is one that walks `self` in one `for` and uses it for nothing else, like `sum`, `count`, `any`, `all`, `fold`, or a step.
 

@@ -94,7 +94,7 @@ count := (n: int) -> int {
 
 - `for` goes through a list, a string, a range, or any value with `next: (&mut self) -> Option(T)`.
 - `while` runs as long as its condition holds. Without a condition it runs until something leaves it.
-- `0..n` stops before `n`, and `0..=n` includes it.
+- `0..n` stops before `n`, and `0..=n` includes it. Both are [values](values.md#ranges) too.
 - The left side of `for` works like that of `:=`, so `for (a, b) in pairs` takes each item apart. The pattern must fit every item.
 - `break` ends the innermost loop and `continue` starts its next round. A loop has no value.
 

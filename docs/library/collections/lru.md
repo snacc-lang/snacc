@@ -7,6 +7,8 @@
 | `new(most)` | an empty cache. `most` below 1 panics |
 | `get!(key)` | `Option(&V)`, and marks the entry as just used |
 | `peek(key)`, `has(key)`, `len()` | look without marking anything as used |
+| `entry!(key, start)`, `entry_with!(key, make)` | `&mut V`, putting the value in first if the key is missing, and marking it as used. What is evicted for it is dropped |
+| `change!(key, how)` | as for `maps.Map`, and marks the entry as used |
 | `set!(key, value)` | `Option((K, V))`, the evicted entry |
 | `remove!(key)`, `evict!()` | `Option(V)` of that key; `Option((K, V))`, the oldest entry |
 | `order()` | `List(K)`, most recently used first |
@@ -32,5 +34,12 @@ test "a cache of two" {
     cache.evict!() == Some(("c", 3))
     cache.clear!()
     cache.len() == 0
+}
+test "made once" {
+    mut squares: lru.Cache(int, int) = lru.Cache.new(8)
+    squares.entry_with!(3, () -> int { 9 }) += 0
+    squares.entry!(4, 16) += 0
+    squares.change!(3, (n) { n += 1 }) is Some(_)
+    squares.peek(3) == Some(10) and squares.peek(4) == Some(16)
 }
 ```
