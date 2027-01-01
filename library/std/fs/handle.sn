@@ -10,7 +10,9 @@ use std.os.files
 
 // Read for the owner, the group and all others.
 readers := 0x124
-pub(std.fs) opened := (handle: os.Handle, location: str) -> File { File(handle, location) }
+pub(std.fs) opened := (handle: os.Handle, location: str, writes: bool) -> File {
+    File(handle, location, writes)
+}
 
 // Permission bits from the octal digits of `chmod`: `fs.mode(6, 4, 4)`. Panics on a digit that is
 // none.
@@ -30,8 +32,9 @@ Opened := priv (file: Rc(File)) {
     // At most `most` bytes, empty at the end.
     pub read := (&self, most: int) -> Result(List(u8), io.Error) { self.file.value().read(most) }
 }
-// Open file.
-pub File := priv (handle: os.Handle, location: str) {
+// Open file. Without `writes` it was opened to read, and nothing of it is changed: a system allows
+// its owner to change the mode and the times all the same.
+pub File := priv (handle: os.Handle, location: str, writes: bool) {
     // The file behind a count, as `Dir.reader` gives it.
     pub(std.fs) reading := (self) -> any io.Reader { Opened(Rc(self)) }
     // The path as it was given to open it.
@@ -59,6 +62,7 @@ pub File := priv (handle: os.Handle, location: str) {
     }
     // All of `bytes`, from where it is.
     pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        self.writable()?
         io.about(&self.location, os.write_bytes(self.handle.number, bytes))
     }
     // Sets the offset from the start of the file.
@@ -67,6 +71,7 @@ pub File := priv (handle: os.Handle, location: str) {
     }
     // Cuts the file to so many bytes, or adds zeros up to there. The offset stays.
     pub truncate := (&self, to: int) -> Result((), io.Error) {
+        self.writable()?
         io.about(&self.location, files.truncate(&self.handle, to))
     }
     // What the system has it under, for `std.fs.lock`.
@@ -75,6 +80,10 @@ pub File := priv (handle: os.Handle, location: str) {
     pub sync := (&self) -> Result((), io.Error) {
         io.about(&self.location, files.sync(&self.handle))
     }
+    writable := (&self) -> Result((), io.Error) {
+        self.writes => Ok(())
+        Err(io.Error(self.location, io.Denied))
+    }
     // In nanoseconds since 1970, as `stat` gives them; what is `None` stays as it is. Windows
     // keeps them to 100 ns.
     pub set_times := (
@@ -82,11 +91,14 @@ pub File := priv (handle: os.Handle, location: str) {
         modified: Option(int) = None
         accessed: Option(int) = None
     ) -> Result((), io.Error) {
+        self.writable()?
         io.about(&self.location, files.set_times(&self.handle, &modified, &accessed))
     }
-    // Exactly these bits; the umask plays no part. Panics outside of 0 to 0o7777.
+    // Exactly these bits; the umask plays no part. Panics outside of 0 to 0o7777. `Dir.set_mode` is
+    // for what cannot be opened to write.
     pub set_mode := (&self, mode: int) -> Result((), io.Error) {
         check_mode(mode)
+        self.writable()?
         io.about(&self.location, files.set_mode(&self.handle, mode))
     }
     // The same where the file has these bits already, also on a system without any.
@@ -113,12 +125,27 @@ test "a file is cut, and grows again" {
     file.truncate(3)?
     dir.read("a")? == ['l', 'o', 0]
 }
+test "a file that was opened to read stays as it is" {
+    temp := fs.scratch()?
+    dir := temp.dir()
+    fs.write_str(dir, "a", "x")?
+    before := dir.stat("a")?
+    file := dir.open("a")?
+    for done in [
+        file.set_times(modified = Some(0))
+        file.set_mode(mode(7, 7, 7))
+        file.set_executable()
+        file.truncate(0)
+        file.write(&[1])
+    ] { done is Err(why) and why.kind == io.Denied }
+    dir.stat("a")?.mode == before.mode and dir.stat("a")?.modified == before.modified
+    fs.read_str(dir, "a")? == "x"
+}
 test "the times of a file are set one by one, and read back" {
     temp := fs.scratch()?
     dir := temp.dir()
     fs.write_str(dir, "a", "x")?
-    // Also one that was only opened to read.
-    file := dir.open("a")?
+    file := dir.open("a", fs.Append)?
     // Ahead of now, so that no system moves it by reading the file.
     read := 2_000_000_000_123_456_700
     file.set_times(accessed = Some(read))?
@@ -128,4 +155,46 @@ test "the times of a file are set one by one, and read back" {
     dir.stat("a")?.modified == -1_500_000_000 and dir.stat("a")?.accessed == read
     file.set_times()?
     dir.stat("a")?.modified == -1_500_000_000 and dir.stat("a")?.accessed == read
+}
+test "a mode can be taken back, and is never set outside" {
+    temp := fs.scratch()?
+    dir := temp.dir()
+    dir.make_dir("in")?
+    fs.write_str(dir, "out", "")?
+    if os.system != "windows" {
+        fs.write_str(dir, "in/file", "a")?
+        dir.symlink("file", "in/near")?
+        dir.symlink("../out", "in/far")?
+        before := dir.stat("out")?.mode
+        inner := dir.dir("in")?
+        for path in ["file", "near"] {
+            inner.set_mode(path, 0)?
+            inner.stat("file")?.mode == 0
+            inner.set_mode(path, mode(6, 0, 0))?
+            fs.read_str(&inner, "file")? == "a"
+        }
+        for path in ["far", "../out", "/"] {
+            inner.set_mode(path, 0) is Err(why) and why.kind == io.Outside
+        }
+        inner.set_mode("file/", 0) is Err(why) and why.kind == io.NotDir
+        dir.stat("out")?.mode == before
+    }
+}
+test "who may read a file may run it then, and nobody else" {
+    temp := fs.scratch()?
+    dir := temp.dir()
+    fs.write_str(dir, "secret", "key")?
+    file := dir.open("secret", fs.Append)?
+    if os.system != "windows" {
+        for (before, after) in [
+            (mode(6, 0, 0), mode(7, 0, 0))
+            (mode(6, 4, 4), mode(7, 5, 5))
+            (mode(6, 4, 0), mode(7, 5, 0))
+            (mode(2, 0, 4), mode(2, 0, 5))
+        ] {
+            file.set_mode(before)?
+            file.set_executable()?
+            dir.stat("secret")?.mode == after
+        }
+    }
 }

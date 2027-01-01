@@ -1,6 +1,6 @@
 # std.fs
 
-Files and directories. You work through a `Dir`, the right to what is below one directory.
+Files and directories. You work through a `Dir`, the right to what is below one directory. Programs for reading, writing, links and watching are in [examples/fs.md](examples/fs.md).
 
 ```parts
 use std.fs
@@ -60,6 +60,7 @@ The functions below are on a `Dir`. Those that can fail return a `Result` with a
 | `fs.write_str(&dir, path, text)` | writes a string as a file |
 | `copy(path, to)` | copies atomically, with the permissions. It does not wait for the disk |
 | `rename(path, to)` | renames, atomically replacing a file at `to` |
+| `set_mode(path, mode)` | changes the mode of a file or a directory, also of one that you may not open |
 | `remove(path)` | removes a file or an empty directory |
 | `remove_all(path)` | removes it with everything below |
 | `make_dir(path)` | creates a directory in one that exists |
@@ -119,9 +120,11 @@ A `File` is closed when it is dropped, and has:
 | `truncate(len)` | cuts the file or extends it with zeros |
 | `sync()` | `fsync`. On Windows a file opened only to read is `io.Denied` |
 | `len()`, `stat()`, `path()` | what the file is |
-| `set_mode(mode)` | changes the mode |
+| `set_mode(mode)` | changes the mode. `dir.set_mode(path, mode)` does it for a directory, or a file that cannot be opened to write |
 | `set_executable()` | lets anyone who can read it run it |
 | `set_times(modified, accessed)` | sets those that are given, in nanoseconds since 1970. Windows keeps 100 ns |
+
+**A file that was opened to read stays as it is**: `write`, `truncate`, `set_mode`, `set_executable` and `set_times` are `io.Denied`. So whoever gets a `&fs.File` can do no more than it was opened for.
 
 **Windows has no modes.** A file is read-only there without the 2 for the owner, and nothing else of a mode counts. Links need developer mode or an administrator, else they are `io.Denied`. A name below a `Dir` keeps a dot or space at its end, which a path loses. A directory does not replace an empty one by `rename`.
 
@@ -154,7 +157,3 @@ main := (sys: System) -> Result {
 True
 True
 ```
-
-## Example
-
-Programs for reading, writing, links and watching are in [examples/fs.md](examples/fs.md).

@@ -13,6 +13,7 @@
 - `sys.net.only(&["api.org:443", "10.0.0.0/8:5432", "[::1]:*"])?` gives a `Net` that reaches these places alone: in TCP, UDP, QUIC, HTTP and DNS, after a redirect, through a proxy, and where a server names another port for HTTP/3. What is elsewhere is `io.Outside`, and a name that is not listed is not even looked up.
 - `std.secret.text` writes a secret as Base64, Base32 or hex and reads one, in a time that depends on its length only. What comes out is a `Secret` again. `suspect.secret` tells when a secret goes to `base64`, `base32` or `hex` of `std.encoding`, which look it up in tables.
 - A test of a type parameter for an interface finds what the names of the interface stand for: where `T is Listed(I)` holds, `I` is a type.
+- `dir.set_mode(path, mode)` changes the mode of a file or a directory.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.
@@ -59,6 +60,8 @@
 - `std.http` and `std.crypto.tls`: a large body is sent without two copies of it, three over TLS. An answer of 100 kB takes a server a third fewer instructions.
 - `std.http`: a server makes the URL of a request out of the host and the target as they came, where it joined both to one text and read that again, and a host without escapes is checked once. A small request takes it and its client 18% fewer instructions on x86_64 and 15% fewer on ARM.
 - **Breaks scripts:** `check --fix` removes an unused name only with `--only unused`, and while there are errors it repairs only those.
+- An `fs.File` that was opened to read refuses `set_mode`, `set_executable` and `set_times` with `io.Denied`, as it does `write`. Open it with `fs.Append`, or use `dir.set_mode`.
+- `process.Options` has no `confined` any more. Only the compiler used it.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

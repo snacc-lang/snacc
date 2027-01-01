@@ -1,0 +1,128 @@
+pub(std.os)
+
+use std.fs.listing
+use std.io
+use std.lists
+use std.os
+use std.os.calls
+use std.os.files
+use std.pointers
+use std.strings
+
+// Where a path leads on macOS, which cannot be told to stay below a directory.
+
+// AT_FDCWD.
+pub here := -2
+// O_EVTONLY: only to start from.
+standing_dir := files.closed_in_children + files.directory + files.no_follow + 0x8000
+
+// A name, and the directory that it is in. `way` has the open directories down to there, from
+// `root` on.
+pub Place := (root: int, way: List(os.Handle), name: List(u8)) {
+    // The directory that `name` is looked up in.
+    pub dir := (&self) -> int {
+        self.way.len() > 0 => self.way[self.way.len() - 1].number
+        self.root
+    }
+    // Removes the name itself, which takes another flag for a directory.
+    pub unlinked := (&self, how: int) -> Result((), io.Kind) {
+        calls.check_unit(calls.done(calls.ask(
+            raw.imported("/usr/lib/libSystem.B.dylib", "unlinkat")
+            self.dir()
+            pointers.address(&self.name)
+            how
+        )))
+    }
+    // What is known of the file there.
+    pub status := (&self, how: int) -> Result(listing.Stat, io.Kind) {
+        room := List.repeat(0, 18)
+        files.filled(self.asked(how, &room), &room)
+    }
+    // `fstatat`, into `room`.
+    pub asked := (&self, how: int, room: &List(int)) -> int {
+        calls.done(calls.ask(
+            {
+                calls.is_arm => raw.imported("/usr/lib/libSystem.B.dylib", "fstatat")
+                raw.imported("/usr/lib/libSystem.B.dylib", "fstatat$INODE64")
+            }
+            self.dir()
+            pointers.address(&self.name)
+            pointers.address(room)
+            how
+        ))
+    }
+}
+most_links := 40
+// The number of a directory, or `here` without one.
+pub handle_of := (at: &Option(os.Handle)) -> int {
+    at is { Some(handle) => handle.number, None => here }
+}
+parts := (path: &str) -> List(str) { path.split("/").filter((part) { part != "" }).strs() }
+// Opens a name in this directory. It follows a link only without `no_follow`.
+pub openat := (dir: int, name: &List(u8), how: int, mode: int = 0) -> Result(os.Handle, io.Kind) {
+    // The mode comes after what every call has.
+    Ok(os.Handle(
+        calls.check(calls.done(calls.ask(
+            raw.imported("/usr/lib/libSystem.B.dylib", "openat")
+            dir
+            pointers.address(name)
+            how
+            mode
+            named = 3
+        )))?
+    ))
+}
+// Where the link of this name points, or `NotLink`.
+pub target := (dir: int, name: &List(u8)) -> Result(str, io.Kind) {
+    // PATH_MAX, and `readlink` writes no 0 at the end.
+    room := List.repeat(0, 513)
+    at := pointers.address(&room)
+    got := calls.long(calls.ask(
+        raw.imported("/usr/lib/libSystem.B.dylib", "readlinkat")
+        dir
+        pointers.address(name)
+        at
+        4096
+    ))
+    got == -22 => Err(io.NotLink)
+    _ = calls.check(got)?
+    Ok(pointers.str_at(at))
+}
+// Goes down a path one name after the other. The system would follow a link to anywhere, so each is
+// followed here. The last name stays a link unless it `follows`.
+pub walked := (at: &Option(os.Handle), path: &str, follows: bool) -> Result(Place, io.Kind) {
+    at is None => Ok(Place(here, [], pointers.cstr(path)?))
+    path == "" => Err({ follows => io.NotFound, io.BadPath })
+    mut left := parts(path).reversed()
+    path[0] == '/' => Err({ follows or left.len() > 0 => io.Outside, io.BadPath })
+    not follows and left[0] is ".." | "." => Err(io.BadPath)
+    mut out := Place(handle_of(at), [], [])
+    mut links := 0
+    while left.pop() is Some(name) {
+        if name == "." { continue }
+        if name == ".." {
+            if out.way.pop() is None { return Err(io.Outside) }
+            continue
+        }
+        word := pointers.cstr(name)?
+        is_last := left.len() == 0
+        if is_last and not follows { out.name = word, return Ok(out) }
+        target(out.dir(), &word) is {
+            Ok(to) => {
+                links += 1
+                if links > most_links { return Err(io.BadPath) }
+                if to.starts_with("/") { return Err(io.Outside) }
+                left.extend(&parts(to).reversed())
+            }
+            Err(_) and is_last => { out.name = word, return Ok(out) }
+            Err(io.NotLink) => {
+                next := openat(out.dir(), &word, standing_dir)?
+                out.way.push(next)
+            }
+            Err(why) => return Err(why)
+        }
+    }
+    // The directory itself, by one of its names.
+    out.name = pointers.cstr(".")?
+    Ok(out)
+}
