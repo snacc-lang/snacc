@@ -79,16 +79,27 @@ pub Session := (
 ) {
     // Asks what is wrong with a program and these open files, in place of what was asked before.
     pub ask := (&mut self, args: List(str), open: str) -> Result((), io.Error) {
-        if args != self.args { self.kept = None }
+        asked := line(open, None)
+        // Who asked for names had it asked already.
+        args == self.args and asked == self.asked and (self.ready != None or self.works()) => Ok(())
+        if args != self.args { self.kept = None, self.fresh = None }
         self.args = args
-        self.asked = line(open, None)
-        self.fresh = None
+        self.asked = asked
         self.ready = None
+        // It goes on: once its program is right, only what changed since is left to check. One that
+        // started over with each key would never come to an end.
+        if &mut self.fresh is Some(run) { run.work = Stale }
         if &mut self.kept is Some(run) and run.work != Nothing {
             run.work = Stale
             return Ok(())
         }
+        self.kept is None and self.fresh is Some(_) => Ok(())
         self.send()
+    }
+    // Whether what was asked last is still worked on.
+    works := (&self) -> bool {
+        (&self.fresh is Some(run) and run.work == Asked)
+            or (&self.kept is Some(run) and run.work == Asked)
     }
     send := (&mut self) -> Result((), io.Error) {
         if &mut self.kept is Some(run) and run.tell(&self.asked) {
@@ -100,7 +111,7 @@ pub Session := (
     // From the start, in a process of its own.
     begin := (&mut self) -> Result((), io.Error) {
         how := process.Options(merged = True)
-        run := Run(self.program.stream(&self.args, how)?)
+        run := Run(self.program.stream(&self.args, how)?, work = Asked)
         // One that ended already says why.
         _ = run.tell(&self.asked)
         self.fresh = Some(run)
@@ -121,37 +132,51 @@ pub Session := (
         self.hear(within)
     }
     hear := (&mut self, within: int) -> Result(Option(process.Captured), io.Error) {
+        // Only one of the two is waited for.
+        rest := { self.fresh is None => within, 0 }
+        heard := &mut self.kept is {
+            Some(run) and run.work != Nothing => run.heard(rest)? is {
+                Some(it) => Some((it, replace(&mut run.work, Nothing)))
+                None => None
+            }
+            _ => None
+        }
+        if heard is Some(((lives, got, bodies), work)) {
+            self.work.bodies += bodies
+            if not lives { self.kept = None }
+            if work == Stale { self.send()?, return Ok(None) }
+            if lives and got.code != source.unsure {
+                // A change was taken back, or what changed is in bodies.
+                self.fresh = None
+                return Ok(Some(got))
+            }
+            if self.fresh is None { self.begin()? }
+            return Ok(None)
+        }
         begins := &mut self.fresh is {
             Some(run) => run.heard(within)?
             None => None
         }
-        if begins is Some((lives, got, _)) {
-            now := replace(&mut self.fresh, None)
-            if lives { self.kept = now }
-            return Ok(Some(got))
-        }
-        self.fresh is Some(_) => Ok(None)
-        heard := &mut self.kept is {
-            Some(run) => run.heard(within)? is {
-                Some(it) => Some((it, replace(&mut run.work, Nothing)))
-                None => None
-            }
-            None => None
-        }
-        Some(((lives, got, bodies), work)) := heard else => return Ok(None)
-        self.work.bodies += bodies
-        if not lives { self.kept = None }
-        if work == Stale { self.send()?, return Ok(None) }
-        if not lives or got.code == source.unsure { self.begin()?, return Ok(None) }
-        Ok(Some(got))
+        Some((lives, got, _)) := begins else => return Ok(None)
+        Some(run) := replace(&mut self.fresh, None) else => return Ok(None)
+        mut now := run
+        work := replace(&mut now.work, Nothing)
+        if lives { self.kept = Some(now) }
+        work == Asked => Ok(Some(got))
+        // Of a text that is gone only the program is of use.
+        if lives { self.send()? } else { self.begin()? }
+        Ok(None)
     }
     // Whether the kept program is still busy with mistakes.
     busy := (&self) -> bool { &self.kept is Some(run) and run.work != Nothing }
-    // Whether there is a program for a check with these `args`.
-    pub holds := (&self, args: &List(str)) -> bool { args == &self.args and self.kept != None }
+    // Whether there is a program for a check with these `args`, or will be.
+    pub holds := (&self, args: &List(str)) -> bool {
+        args == &self.args and (self.kept != None or self.fresh != None)
+    }
     // Answers a question from the program that is kept, for a check with these `args`, or gives
-    // None when it cannot. A check of it that runs is waited for first, for at most `within`
-    // nanoseconds.
+    // None when it cannot. Where none is kept, or it cannot tell, a check from the start is waited
+    // for, but not for the names of one file. All of it takes at most
+    // `within` nanoseconds.
     pub query := (
         &mut self
         args: &List(str)
@@ -159,24 +184,50 @@ pub Session := (
         asked: &Option(queries.Query)
         within: int
     ) -> Result(Option(process.Captured), io.Error) {
-        not self.holds(args) => Ok(None)
+        text := line(open.copy(), asked.copy())
         mut left := within
-        while self.busy() and left > 0 {
+        if self.holds(args) {
+            left = self.wait(left, (it) { it.busy() })?
+            if self.told(&text, left)? is Some(got) { return Ok(Some(got)) }
+        }
+        began := self.work.starts
+        was_fresh := self.fresh is Some(_)
+        // What is wrong with this text is not known yet, so it is asked first.
+        if args != &self.args or line(open.copy(), None) != self.asked {
+            self.ask(args.copy(), open)?
+        }
+        // Colors are the first that somebody waits for, and a process of their own has them sooner
+        // than a check that also gets ready to stay. The next question finds that one further on.
+        if asked is Some(Names(tells)) and tells.within is Some(_) {
+            self.work.missed += 1
+            return Ok(None)
+        }
+        left = self.wait(left, (it) { it.fresh is Some(_) or it.busy() })?
+        // Only another program can tell more.
+        is_other := was_fresh or self.work.starts > began
+        is_other and self.told(&text, left)? is Some(got) => Ok(Some(got))
+        self.work.missed += 1
+        Ok(None)
+    }
+    // Hears what comes as long as this holds, and gives the time that is left.
+    wait := (&mut self, within: int, goes: (&Session) -> bool) -> Result(int, io.Error) {
+        mut left := within
+        while goes(self) and left > 0 {
             if self.hear(moment)? is Some(got) { self.ready = Some(got) }
             left -= moment
         }
+        Ok(left)
+    }
+    // What the kept program says to a question, if it can tell.
+    told := (&mut self, text: &str, within: int) -> Result(Option(process.Captured), io.Error) {
         self.busy() => Ok(None)
-        text := line(open, asked.copy())
         heard := &mut self.kept is {
-            Some(run) and run.tell(&text) => run.heard(within)?
+            Some(run) and run.tell(text) => run.heard(within)?
             _ => None
         }
         Some((lives, got, bodies)) := heard else => { self.kept = None, return Ok(None) }
         if not lives { self.kept = None }
-        if not lives or got.code == source.unsure {
-            self.work.missed += 1
-            return Ok(None)
-        }
+        not lives or got.code == source.unsure => Ok(None)
         self.work.kept += 1
         self.work.bodies += bodies
         Ok(Some(got))

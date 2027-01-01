@@ -45,6 +45,7 @@
 - A date layout with two of `%millisecond`, `%microsecond` and `%nanosecond` refuses a text where they differ.
 - `replace` and `replace_by` of a regular expression panic for a `most` below 0. They replaced nothing.
 - Dividing a large `big.Int` that comes out even no longer panics, as in printing a power of ten with thousands of digits.
+- `snacc lsp` keeps what it knows when you open or close a file of the program, and while you type it finishes the check that runs instead of starting over with each key.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
