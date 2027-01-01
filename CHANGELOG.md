@@ -112,6 +112,7 @@
 - `check --fix` no longer moves where a `drop` runs, takes away the parentheses of `(-5).str()`, writes an `extend` with other items, moves a `mut` into the line above, or escapes the `{` of an unfinished interpolation.
 - `check --fix` says "fixed" once the file is written.
 - A change of `self` is answered with `&mut self`, not with a copy that loses it.
+- Adding up an `i32` list into an `int` gave a wrong number on x86-64, from four items on.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
