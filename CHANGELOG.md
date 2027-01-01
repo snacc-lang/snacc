@@ -12,6 +12,7 @@
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
 - `snacc bindings` keeps the widths of bit fields in a union, and writes unions that only an array of `f64` covers.
+- A constant in a function of a module that is listed as `small` no longer switches that off for the rest of the function.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

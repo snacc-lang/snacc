@@ -4,6 +4,7 @@ use check.required
 use check.types
 use events
 use generate.bodies.values
+use generate.constants.beside
 use generate.constants.kept
 use generate.constants.native
 use generate.debug.sites
@@ -32,6 +33,7 @@ use std.lists
 use std.maps
 use std.numbers
 use std.parallel
+use std.sort
 use syntax.tree
 
 // Comptime: run the function, intern its result.
@@ -64,6 +66,8 @@ pub Early := (
     jobs: maps.Map(int, int) = maps.Map.new()
     brought: maps.Map(int, Brought) = maps.Map.new()
     forms: interpreter.Forms = interpreter.Forms.new()
+    // What came of those that were worked out before their turn, by their numbers.
+    tried: maps.Map(int, beside.Tried) = maps.Map.new()
     tables: maps.Map(int, List(int)) = maps.Map.new()
     hosts: maps.Map(int, interpreter.Host) = maps.Map.new()
     writing: List(int) = []
@@ -172,13 +176,21 @@ pub start := (g: &mut generate.Generator, number: int) {
     // Without a system `core` has nothing that gives a program of its own its memory, so the
     // evaluator does all of it: none of the steps are kept back for one.
     bare := g.code.system == target.Bare
-    rest := { bare => 0, numbers.max(g.build.eval.steps - few, 0) }
+    rest := kept_back(g)
     taken := g.early.taken
     reach.settle(g, one.label)
-    tables(g)
-    mut m := evaluator(g, one, bare)
+    tried := g.early.tried.remove(&number)
     mut left := memory.Memory.new(g.build.eval.memory)
-    if run_steps(g, one, &mut m, &mut left, rest) is Whole {
+    whole := { tried } is {
+        Some(beside.Left(it)) => { left = it, True }
+        Some(beside.Long) => False
+        None => {
+            tables(g)
+            mut m := evaluator(g, one, bare)
+            run_steps(g, one, &mut m, &mut left, rest) is Whole
+        }
+    }
+    if whole {
         done(g, number, &left)
         g.record.worked(one.node, events.Quickly, g.record.now() - from)
         return
@@ -189,6 +201,11 @@ pub start := (g: &mut generate.Generator, number: int) {
     running := native.start(g, &program)
     spent := g.record.now() - from
     g.early.started.push(Attempt(number, running, g.early.taken > taken, spent))
+}
+// How many steps the evaluator leaves to a program that takes over.
+pub(generate.constants) kept_back := (g: &generate.Generator) -> int {
+    g.code.system == target.Bare => 0
+    numbers.max(g.build.eval.steps - few, 0)
 }
 // Waits for the first one that was started. When it is done depends on the machine, so nobody asks
 // for that: the order of what they leave is always the same.
@@ -241,7 +258,7 @@ per_nanosecond := 10
 // fit into the time of a program. Its own calls take memory like everything else, so they get no
 // more than `eval.memory`, with a program before it or not: what is refused says the same on every
 // machine.
-evaluator := (
+pub(generate.constants) evaluator := (
     g: &generate.Generator
     one: Constant
     alone: bool
@@ -279,7 +296,7 @@ pub full := (g: &mut generate.Generator, one: &Constant) -> Never {
 few := 200_000
 // Getting a function ready to run here takes longer than most of them run, so a constant that needs
 // more new ones than this is not worked out here.
-most_new := 500
+pub(generate.constants) most_new := 500
 // Runs until only `rest` steps are left. With no steps left it is refused.
 run_steps := (
     g: &mut generate.Generator
@@ -313,8 +330,21 @@ run_steps := (
 pub unmade := (g: &mut generate.Generator) -> List(tree.Span) {
     mut open := g.early.begun.copy()
     for one in &g.early.started { open.push(one.number) }
+    places(g, open)
+}
+// The same of all that are not there yet, also those whose turn has not come.
+pub(generate.constants) waiting := (g: &mut generate.Generator) -> List(tree.Span) {
+    mut open: List(int) = []
+    for i in 0..g.early.all.len() {
+        if not g.early.all[i].state is Done(_) { open.push(i) }
+    }
+    places(g, open)
+}
+// In their order.
+places := (g: &mut generate.Generator, numbers: List(int)) -> List(tree.Span) {
     mut out: List(tree.Span) = []
-    for i in open { out.push(place_of(g, i)) }
+    for i in numbers { out.push(place_of(g, i)) }
+    out.sort_on((one) { one.from })
     out
 }
 place_of := (g: &mut generate.Generator, number: int) -> tree.Span {
@@ -360,17 +390,27 @@ form := (g: &mut generate.Generator, label: int, long: bool) {
         g.early.forms.set(label, formed(&g.code, &g.early.hosts, label, long))
     }
 }
-// The same for the functions of all constants from this one on, on all cores: most constants take
-// longer to get ready than to run. A check writes what they call only when they come to it, and
-// nobody knows before what that takes.
+// The same for the functions of all constants from this one on, on all cores, and then all of them
+// are tried. A check writes what they call only when they come to it, and nobody knows before what
+// that takes.
 pub ready := (g: &mut generate.Generator, constants: &List(int), from: int) {
     if g.checks or not g.early.forms.at(constants[from]) is interpreter.Unknown { return }
     missing := constants.slice(from, constants.len()).filter((label) {
         g.early.forms.at(label) is interpreter.Unknown
     })
+    form_all(g, &missing)
+    tables(g)
+    mut waits: List(int) = []
+    for label in &missing {
+        number := known_constant(g, label)
+        if g.early.all[number].state is Waits { waits.push(number) }
+    }
+    beside.all(g, &waits)
+}
+pub(generate.constants) form_all := (g: &mut generate.Generator, labels: &List(int)) {
     (all, hosts) := (&g.code, &g.early.hosts)
-    mut made := parallel.map(&missing, (label) { formed(all, hosts, label, False) })
-    while made.pop() is Some(one) { g.early.forms.set(missing[made.len()], one) }
+    mut made := parallel.map(labels, (label) { formed(all, hosts, label, False) })
+    while made.pop() is Some(one) { g.early.forms.set(labels[made.len()], one) }
 }
 formed := (
     all: &machine.Code
