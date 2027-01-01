@@ -4,6 +4,7 @@ use std.http.headers
 use std.lists
 use std.numbers
 use std.strings
+use std.strings.spans
 
 // HTTP/1.1 as bytes, RFC 9112. Where the RFC lets a reader repair something, this one refuses:
 // two readers that repair in different ways see different messages.
@@ -55,22 +56,25 @@ pub Held := (bytes: List(u8), at: int, seen: int) {
         }
         None
     }
-    // A line without its end, or None when more has to come first.
-    pub line := (&mut self, most: int) -> Result(Option(str), Fault) {
-        while self.seen < self.len() {
-            c := self.bytes[self.at + self.seen]
-            c == '\n' => return Err(Syntax)
-            if c == '\r' {
-                if self.seen + 1 == self.len() { return Ok(None) }
-                if self.bytes[self.at + self.seen + 1] != '\n' { return Err(Syntax) }
-                count := self.seen
-                out := str.from(&self.take(count))
-                _ = self.take(2)
-                return Ok(Some(out))
-            }
-            if self.seen == most { return Err(TooLarge) }
-            self.seen += 1
-        }
+    // Where the next line stands, without its end, which is taken with it. None when more has to
+    // come first.
+    pub line := (&mut self, most: int) -> Result(Option((from: int, end: int)), Fault) {
+        from := self.at
+        // One that has all of `most` still needs its end.
+        to := numbers.min(self.bytes.len(), from + most + 1)
+        end := spans.first(&self.bytes, '\r', from + self.seen, to)
+        spans.first(&self.bytes, '\n', from + self.seen, end) < end => Err(Syntax)
+        end == to and self.len() > most => Err(TooLarge)
+        self.seen = end - from
+        end + 1 >= self.bytes.len() => Ok(None)
+        self.bytes[end + 1] != '\n' => Err(Syntax)
+        self.at = end + 2
+        self.seen = 0
+        Ok(Some((from, end)))
+    }
+    // The same as a string.
+    pub text := (&mut self, most: int) -> Result(Option(str), Fault) {
+        self.line(most)? is Some((from, end)) => Ok(Some(str.from_slice(&self.bytes, from, end)))
         Ok(None)
     }
 }
@@ -82,19 +86,17 @@ pub Lines := (first: Option(str), all: headers.Headers, left: int, count: int) {
     pub part := () -> Lines { Lines(Some(""), headers.Headers.new(), 16_384, 20) }
     // True: the empty line was there.
     pub take := (&mut self, held: &mut Held) -> Result(bool, Fault) {
-        while held.line(self.left)? is Some(line) {
-            self.left -= line.len() + 2
+        while held.line(self.left)? is Some((from, end)) {
+            self.left -= end - from + 2
             if self.left < 0 { return Err(TooLarge) }
             if self.first is None {
                 // Some old clients send an empty line behind a body, 2.2.
-                if line.len() > 0 { self.first = Some(line) }
+                if end > from { self.first = Some(str.from_slice(&held.bytes, from, end)) }
                 continue
             }
-            if line.len() == 0 { return Ok(True) }
+            if end == from { return Ok(True) }
             if self.all.len() == self.count { return Err(TooLarge) }
-            colon := line.find(":").ok_or(Syntax)?
-            value := headers.trim(&line.slice(colon + 1, line.len()))
-            if not self.all.push(&line.slice(0, colon), &value) { return Err(Syntax) }
+            if not self.all.read(&held.bytes, from, end) { return Err(Syntax) }
         }
         Ok(False)
     }
@@ -110,21 +112,23 @@ version := (text: &str) -> Result(bool, Fault) {
 }
 // Whether a request may name this: it has something, and nothing that ends a line or a word.
 pub is_target := (text: &str) -> bool {
-    text.len() > 0 and not text.bytes().any((c) { c <= ' ' or c >= 0x7F })
+    for i in 0..text.len() { if text[i] <= ' ' or text[i] >= 0x7F { return False } }
+    text.len() > 0
 }
 // The first line and the headers of a request.
 pub Request := (method: str, target: str, is_new: bool, headers: headers.Headers) {
     // Fails also for a wrong number of `Host` headers, RFC 9112, 3.2.
-    pub read := (lines: &Lines) -> Result(Request, Fault) {
-        first := lines.first.copy().ok_or(Syntax)?
-        parts := first.split(" ")
-        parts.len() != 3 or not headers.is_token(&parts[0]) => Err(Syntax)
-        not is_target(&parts[1]) => Err(Syntax)
-        is_new := version(&parts[2])?
-        hosts := lines.all.list("host").len()
+    pub read := (lines: Lines) -> Result(Request, Fault) {
+        Lines(found, all, _, _) := lines
+        first := found.ok_or(Syntax)?
+        (method, rest) := first.cut(" ").ok_or(Syntax)?
+        (target, last) := rest.cut(" ").ok_or(Syntax)?
+        not headers.is_token(&method) or not is_target(&target) or last.has(" ") => Err(Syntax)
+        is_new := version(&last)?
+        hosts := all.count("host")
         // 3.2: exactly one, which only 1.0 may leave out.
         hosts > 1 or (hosts == 0 and is_new) => Err(Syntax)
-        Ok(Request(parts[0].copy(), parts[1].copy(), is_new, lines.all.copy()))
+        Ok(Request(method.copy(), target.copy(), is_new, all))
     }
     // Where the body ends; one of no stated length is empty.
     pub body := (&self) -> Result(Body, Fault) {
@@ -135,21 +139,22 @@ pub Request := (method: str, target: str, is_new: bool, headers: headers.Headers
     // What it takes in memory, each field as RFC 7541, 4.1 counts it.
     pub weight := (&self) -> int {
         mut out := self.method.len() + self.target.len()
-        for (name, value) in self.headers.pairs() { out += name.len() + value.len() + 32 }
+        for (name, value) in self.headers.each() { out += name.len() + value.len() + 32 }
         out
     }
 }
 // The status line and the headers of a response.
 pub Response := (status: int, is_new: bool, headers: headers.Headers) {
     // The status has three digits and is at least 100; the reason is not kept.
-    pub read := (lines: &Lines) -> Result(Response, Fault) {
-        line := lines.first.copy().ok_or(Syntax)?
+    pub read := (lines: Lines) -> Result(Response, Fault) {
+        Lines(found, all, _, _) := lines
+        line := found.ok_or(Syntax)?
         parts := line.split(" ")
         parts.len() < 2 or parts[1].len() != 3 => Err(Syntax)
         is_new := version(&parts[0])?
         status := amount(&parts[1]).ok_or(Syntax)?
         status < 100 => Err(Syntax)
-        Ok(Response(status, is_new, lines.all.copy()))
+        Ok(Response(status, is_new, all))
     }
     // `asks`: the method of the request, RFC 9112, 6.3.
     pub body := (&self, asks: &str) -> Result(Body, Fault) {
@@ -243,7 +248,7 @@ pub Body := (place: Place, lines: Lines, excess: int) {
                     self.place = Size
                 }
                 Size => {
-                    Some(line) := held.line(longest)? else => return Ok(More)
+                    Some(line) := held.text(longest)? else => return Ok(More)
                     size := chunk(&line).ok_or(Framing)?
                     // Else a few bytes of body cost their reader megabytes of lines.
                     around := line.len() + 4
@@ -281,10 +286,19 @@ chunk := (line: &str) -> Option(int) {
 }
 // The head of a message. `first` is the line without its end.
 pub head := (first: &str, all: &headers.Headers) -> List(u8) {
-    mut out := first.bytes()
-    out.extend(&"\r\n".bytes())
-    for (name, value) in all.pairs() { out.extend(&"{name}: {value}\r\n".bytes()) }
-    out.extend(&"\r\n".bytes())
+    mut size := first.len() + 4
+    for (name, value) in all.each() { size += name.len() + value.len() + 4 }
+    mut out: List(u8) = []
+    out.reserve(size)
+    out.push_str(first)
+    out.push_str("\r\n")
+    for (name, value) in all.each() {
+        out.push_str(name)
+        out.push_str(": ")
+        out.push_str(value)
+        out.push_str("\r\n")
+    }
+    out.push_str("\r\n")
     out
 }
 // One chunk of a body. An empty one ends it.
@@ -308,7 +322,7 @@ taken := (text: &str, step: int) -> Result(Option(Whole), Fault) {
         count > 0
     }
     while not lines.take(&mut held)? { if not more(&mut rest, &mut held) { return Ok(None) } }
-    request := Request.read(&lines)?
+    request := Request.read(lines)?
     mut body := request.body()?
     mut out: List(u8) = []
     while {
@@ -449,7 +463,7 @@ test "answers" {
         held.push(&text.bytes())
         mut lines := Lines.new(1000, 10)
         not lines.take(&mut held)? => Err(Syntax)
-        Response.read(&lines)
+        Response.read(lines)
     }
     size := "content-length: 5\r\n\r\n"
     left := (text: &str, asks: &str) -> Option(int) { read(text).ok()?.body(asks).ok()?.left() }

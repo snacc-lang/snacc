@@ -54,6 +54,7 @@
 - Smaller: memory that pieces from 8 KiB to half a span gave back serves other sizes too, before more is taken from the system.
 - Faster: a string with pieces or numbers in it is put together with a quarter fewer instructions.
 - Faster: on Linux a program looks for the clock when it first asks for the time. One that never asks starts with 1,400 instructions instead of 3,300, and is 2 KB smaller.
+- `std.http`: heads are read and written without copies, in a server and in a client. A small request over HTTP/1.1 costs a server a third fewer instructions of its own: 29,800 and not 44,950 on x86_64, 27,000 and not 42,900 on ARM. On one core of a Neoverse that is 16% more requests a second.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
