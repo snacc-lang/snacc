@@ -26,7 +26,7 @@ Browsers come over TCP first. Run a server with `run_tls` beside it, and have it
 
 The [limits](http.md#limits) of `http.Server` hold here as well, with these differences:
 
-- `connections` is 10,000 by default, since all of them share one socket. A silent one holds no task and has about 20 KB of its own. The whole server, with what the handshakes left behind, grew by 75 KB for each of 500 and by 15 KB for each of 6,000.
+- `connections` is 10,000 by default, since all of them share one socket. A silent one holds no task and has about 20 KB of its own.
 - `streams` does not count. How many requests a client can have open is `both` in the [limits](quic.md#connecting) of `quic.Server`, 100.
 - A connection has up to `parallel` requests worked on at once, so `workers` x `parallel` of them at once. Those that wait for their client count for `waiting` instead.
 - A client that takes an answer slowly is not silent. It is let go when less than 16 KiB arrive within `body` or `idle`, whichever is longer.

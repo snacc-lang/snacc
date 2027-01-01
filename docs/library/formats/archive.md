@@ -42,7 +42,7 @@ An `archive.Entry` has these fields. All but `name` have a default.
 - Devices and sparse files in tar, and encrypted members or unknown compression methods in zip, are `Unsupported`.
 - A zip archive that two readers could take differently is `Corrupt`: a list of members that does not match its own count and size, or a name that differs at the data. So are members that overlap.
 - Members with the same name are all given. Which one counts is up to you.
-- `zip.read` checks each CRC, and returns `TooLarge` for more than `most` unpacked bytes, 1 GB by default.
+- `zip.read` checks each CRC, and returns `TooLarge` for more than `most` unpacked bytes, 1 GiB by default.
 
 ## Zip limits
 

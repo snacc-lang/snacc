@@ -63,7 +63,5 @@ The compiler writes programs for Linux (`x86_64-linux`, `aarch64-linux`, and bot
 
 The levels are those of the x86-64 psABI. A program asks the CPU at start, and exits with 101 and `machine.level.missing` when the CPU lacks something of its level. One function can also have a copy for each level, and then the CPU chooses: [`@PerLevel`](lanes.md#for-each-level).
 
-## Instructions are library data
-Each target has a directory of the compiler, `x86/` and `arm/`, that gives its instructions by their bytes.
-
+## The same result everywhere
 A program means the same on every target, and the result is the same at every level, to the last bit. So a multiplication and an addition never become one FMA, which rounds once instead of twice.

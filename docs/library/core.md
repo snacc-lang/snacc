@@ -11,6 +11,7 @@ These names come from `core`, and every file sees them without `use`. For anythi
 | `Option(T) := Some(T) \| None` | something that may be missing |
 | `Result(T = (), E = any Error) := Ok(T) \| Err(E)` | something that may fail, and why: [errors](../language/errors.md) |
 | `Rc(T)` | a value with several owners |
+| `Range` | what `a..b` and `a..=b` are: [ranges](../language/values.md#ranges) |
 | `System` | what `main` is given |
 | `Shown`, `Keyed(K)`, `Next(T)`, `Dropped` | interfaces that [the language calls](../language/interfaces.md#what-the-language-calls) |
 | `Ord` | interface: `<: (&self, &Self) -> bool` |
@@ -37,7 +38,7 @@ These names come from `core`, and every file sees them without `use`. For anythi
 | `Option(T)`, `Result(T, E)` | [`or`, `map`, `map_err`, `context`, `ok`, `ok_or`, `expect`](../language/errors.md#handling-one) |
 | `str` | `t.str()`, `t.len()` in bytes, `t.get(i) -> Option(u8)`, `t[i]`, `t.slice(from, to)`, `t.bytes() -> List(u8)`, `t < u` byte by byte, `t.control_len(i)` (the length in bytes of the character at `i` if it is a control that a terminal obeys or one that changes text direction, else 0), and on the type `str.from(&bytes)` and `str.from_slice(&bytes, from, to)`, which takes a part of them |
 | `List(u8)` | `xs.push_str!(&t)` adds the bytes of a string, `xs.push_slice!(&t, from, to)` those from `from` up to `to`, and `xs.push_int!(n)` the digits of an integer, without making one |
-| `Array(T, n)` | `n` items stored inline in the value: `key: Array(u8, 32) = Array.repeat(0)`, `Array.from(&list, at)`, and a literal `[1, 2, 3]` where an array is expected. `a.len()`, `a.get(i)`, `a[i]`, `a.swap!(one, other)`, `a.list()`. It takes at most a megabyte |
+| `Array(T, n)` | `n` items stored inline in the value: `key: Array(u8, 32) = Array.repeat(0)`, `Array.from(&list, at)`, and a literal `[1, 2, 3]` where an array is expected. `a.len()`, `a.get(i)`, `a[i]`, `a.swap!(one, other)`, `a.list()`. It takes at most 1 MiB |
 | `Simd(T, n)` | `n` numbers processed together, where `n` is a power of two: see [lanes](../language/lanes.md) |
 | `List(T)` | `List.repeat(0, 9)`, each item a copy of the first, `xs.len()`, `xs.get(i)`, `xs[i]`, `xs.push!(item)`, `xs.pop!() -> Option(T)`, `xs.truncate!(len)`, `xs.swap!(one, other)`, `xs.pushed(item) -> List(T)`, which takes the list and gives it back one longer |
 

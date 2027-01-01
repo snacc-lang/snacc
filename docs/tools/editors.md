@@ -26,10 +26,6 @@ The whole program is checked again, which takes a second or more in a large one,
 
 The kept process needs about as much memory as a build of your program, and there is only one. Windows cannot copy a process, so each answer there is worked out from the start. It is the same answer, and slower.
 
-From the root of the repository, `snacc run bench/editor -- --snacc bin/snacc` times an editor's session on the compiler itself.
-
-There is no debugger in it.
-
 To write a language server of your own, there is the package [lsp](../../packages/lsp/README.md), which this one is built on.
 
 ## Neovim

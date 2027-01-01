@@ -153,8 +153,8 @@ build := package.Build(inline = 40, stack = 64 * 1024 * 1024)
 | `eval.steps` | 300_000_000 | how many steps a value may take at compile time |
 | `eval.memory` | 256M | how many bytes it may take |
 | `debug.variables` | 0 | 1 lets a debugger show [parameters and locals](debugging.md#gdb-and-lldb) with `--debug` |
+| `bare` | 2M, 4M | stack and heap of a program [without an operating system](../guide/bare.md#memory) |
 
-- A value is an integer or a product of integers, and `small` is a list: `small = ["commands", "std.html"]`.
-- For one build, `--set stack=64M` overrides `package.sn`, with K, M and G as powers of 1024.
+- A value is an integer or a product of integers, and `small` is a list: `small = ["commands", "std.html"]`. `--set stack=64M` overrides it for one build, with K, M and G as powers of 1024.
 - `snacc package settings` lists them all with where each comes from.
 - `checks := package.Checks(..)` in the same file configures [`snacc check`](checks.md).

@@ -15,13 +15,12 @@ The first version. It is an alpha: a program that works today may need changes f
 - `Simd(T, n)` for many numbers at once, and functions that are compiled for each level of the CPU: [lanes](https://github.com/snacc-lang/snacc/blob/main/docs/language/lanes.md).
 - The compiler works on neighbouring fields and items as two lanes where both get the same arithmetic, with the same result to the bit.
 - `View(str)` and `View(List(T))` are a piece of a text or a list without a copy, and what `split`, `words` and `trim` give: [views](https://github.com/snacc-lang/snacc/blob/main/docs/language/views.md).
-- Programs without an operating system for `x86_64-none` and `aarch64-none`: `main` gets the machine, interrupts arrive while a program waits, `devices.dma` is memory that a device uses by itself, a panic shows the calls that led to it, and `raw.emit` runs single instructions: [bare machines](https://github.com/snacc-lang/snacc/blob/main/docs/guide/bare.md).
 
 ### Commands
 - One executable with the compiler, the library and all tools. It compiles itself from its own sources.
 - `run`, `build`, `test`, `check`, `format`, `repl`, `eval`, `explain` and `doc`, and `--watch` for some of them, which checks only what changed: [commands](https://github.com/snacc-lang/snacc/blob/main/docs/tools/commands.md). At a terminal a build names the stage that works, and shells complete the names of tests and functions.
 - `package` creates and checks packages, and adds and updates those of others by address, version and hash. A release is a tag, and what breaks is never taken by itself: [packages](https://github.com/snacc-lang/snacc/blob/main/docs/tools/packages.md).
-- A refusal of what other languages write, or of a name spelled almost right, says what to write instead, also for whole lines such as `let x = 1`, `x => x * 2`, `User { name: "a" }` or a template string, and for habits such as `loop`, `Some(n) if ..` or `?` onto another error. A command line that lacks something is shown its usage, or the commands to choose from.
+- A refusal of what other languages write, or of a name spelled almost right, says what to write instead. So do whole lines such as `let x = 1`, `x => x * 2`, `User { name: "a" }` or a template string, and habits such as `loop`, `Some(n) if ..` or `?` onto another error. A command line that lacks something is shown its usage, or the commands to choose from.
 - A refusal of a name that is taken, a function that outlives what it reads, a missing `==` of a bound, or a call such as `n.abs()` or `m.get(key, 0)` says what to write.
 - `check` finds more than errors, in seven layers with a level each, takes checks of your own, and writes most fixes with `--fix`: [checks](https://github.com/snacc-lang/snacc/blob/main/docs/tools/checks.md).
 - `test` has coverage, filters, shards, repeats, expected texts in files that `--accept` writes, tests for some systems, and reports as JSON and JUnit. A failure says where two large values differ, and which round of a loop it is: [testing](https://github.com/snacc-lang/snacc/blob/main/docs/tools/testing.md).
@@ -33,7 +32,6 @@ The first version. It is an alpha: a program that works today may need changes f
 - `lsp` gives editors errors, completion (also of fields in a call, of keywords and of modules that are not used yet, as in `maps.`), renames, hovers and fixes, and keeps colors and outline while you type. After a change it checks only the bodies that changed, except on Windows: [editors](https://github.com/snacc-lang/snacc/blob/main/docs/tools/editors.md).
 - `util bindings` writes the declarations of a C header: [bindings](https://github.com/snacc-lang/snacc/blob/main/docs/tools/bindings.md).
 - `doc --html` makes a website of a package or the library, with a search. `doc --all --json` lists every name with its kind, file and line, to make your own.
-- `==` works with the list or array of references on either side.
 
 ### Library
 [The library](https://github.com/snacc-lang/snacc/blob/main/docs/library/README.md) lists every module. In short:
@@ -56,8 +54,9 @@ The first version. It is an alpha: a program that works today may need changes f
 ### Systems
 - The compiler runs on Linux, Windows and macOS, on x86-64, and on 64-bit ARM for Linux and macOS. It makes programs for all of them from any of them.
 - `--target wasm32-wasi` makes a WebAssembly module, which Wasmtime and other runtimes of WASI run. It has no threads and no network: [WebAssembly](https://github.com/snacc-lang/snacc/blob/main/docs/tools/wasm.md).
+- Programs without an operating system for `x86_64-none` and `aarch64-none`: `main` gets the machine, interrupts arrive while a program waits, `devices.dma` is memory that a device uses by itself, a panic shows the calls that led to it, and `raw.emit` runs single instructions: [bare machines](https://github.com/snacc-lang/snacc/blob/main/docs/guide/bare.md).
 - Editor files for VS Code, Neovim, Helix, Zed and what reads TextMate or Chroma grammars.
-- `examples/` has eight small programs of one file, and six large ones: a search tool, a file server, a language server, a viewer for what fills a disk, a key-value server that speaks the protocol of Redis, and most of `jq`.
+- `examples/` has nine small programs of one file, a shell for a bare machine, and six large programs: a search tool, a file server, a language server, a viewer for what fills a disk, a key-value server that speaks the protocol of Redis, and most of `jq`.
 
 ### Known gaps
 - An Intel Mac was never tried. The suite for it runs with Rosetta.

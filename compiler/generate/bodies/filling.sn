@@ -1,0 +1,184 @@
+pub(generate)
+
+use check.check
+use check.types
+use generate.bodies.appends
+use generate.bodies.calls
+use generate.bodies.sums
+use generate.bodies.values
+use generate.constants.silent
+use generate.generate
+use generate.inline.fuse
+use generate.inline.inline
+use generate.memory.frame
+use generate.memory.owners
+use ir.step
+use std.lists
+use syntax.tree
+
+// A loop that ends each round with a push makes room once. Its items are written by the number of
+// the round, and the list gets its new length behind the loop.
+
+// The push at the end of the body, the list it goes to, and the type of its items.
+Plan := (push: int, base: int, item: int)
+// `to` is where round 0 writes, `round` the slot of the number of the round, and `start` what the
+// length is ahead of it. A function with a loop is never written out in itself, so the push says
+// which loop it is.
+pub Fill := (push: int, item: int, to: int, round: int, start: int, list: generate.At)
+
+plan := (g: &mut generate.Generator, e: int, body: int) -> Option(Plan) {
+    g.inlines() == 0 or g.requests.alone or g.frame.fusing.sinks.len() > 0 => None
+    tree.Block(all) := g.kind(body) else => None
+    all.len() == 0 => None
+    push := g.link(all.to - 1)
+    tree.Call(of, items) := g.kind(push) else => None
+    tree.Field(base, _) := g.kind(of) else => None
+    items.len() != 1 or not appends.named(g, base) => None
+    to := calls.target(g, push)
+    not inline.is_push(g, to.function) => None
+    item := appends.item(g, base)?
+    list := root(g, base)
+    owners.owns(g, item) or g.stride!(item) == 0 or not is_before(g, e, list) => None
+    not is_whole(g, all, body, list) => None
+    Some(Plan(push, base, item))
+}
+// Whether the name is there before the loop. One of a round can stand for another list each time.
+is_before := (g: &generate.Generator, e: int, name: int) -> bool {
+    tree.Each(left, _, _) := g.kind(e) else => False
+    at := g.c.tree.node(g.c.local(name).at).span.from
+    at < g.c.tree.node(left).span.from
+}
+// Whether each round gets to its last line, and nothing in it but that names the list.
+is_whole := (g: &mut generate.Generator, all: tree.Span, body: int, list: int) -> bool {
+    for i in all.from..all.to { if g.kind(g.link(i)) is tree.Arm(_, _) { return False } }
+    from := g.c.tree.node(body).span.from
+    mut names := 0
+    mut e := body - 1
+    while e >= 0 and g.c.tree.node(e).span.from >= from {
+        g.kind(e) is {
+            tree.Return(_) | tree.Try(_) | tree.Break | tree.Continue => return False
+            tree.Name(_) and g.c.fact(e) is check.IsLocal(id) and frame.last_of(g, id) == list =>
+                names += 1
+            _ => ()
+        }
+        e -= 1
+    }
+    names == 1
+}
+// The name that a field of a field is of.
+root := (g: &mut generate.Generator, e: int) -> int {
+    g.kind(e) is tree.Field(of, _) => root(g, of)
+    g.c.fact(e) is { check.IsLocal(id) => frame.last_of(g, id), _ => -1 }
+}
+// Before the loop `e` over a list: `round` counts from 0.
+pub items := (
+    g: &mut generate.Generator
+    e: int
+    body: int
+    round: int
+    walked: generate.At
+) -> Option(Fill) {
+    g.row!(walked.type) is Some(_) or walked.spot is generate.Far(_) => None
+    one := plan(g, e, body)?
+    frame.load(g, frame.moved_by(walked.spot, step.word), types.int_type)
+    count := sums.word(g)
+    Some(begin(g, one, round, count))
+}
+// Before the loop `e` over the numbers from `first` up to the one in `last`, which `end` gives.
+pub numbers := (
+    g: &mut generate.Generator
+    e: int
+    body: int
+    round: int
+    first: int
+    last: int
+    end: int
+) -> Option(Fill) {
+    tree.Number(from) := g.kind(first) else => None
+    from != 0 => None
+    one := plan(g, e, body)?
+    // No memory for all of them is no reason to stop before a round that would have said more.
+    fine := is_length(g, end)
+        or is_ahead(g, e, one.base, end)
+        or not silent.is_loud(g, body, &[], &[root(g, one.base)])
+    { fine => Some(begin(g, one, round, last)), None }
+}
+is_length := (g: &mut generate.Generator, e: int) -> bool {
+    g.kind(e) is {
+        tree.Number(_) => True
+        tree.Call(of, items) => items.len() == 0
+            and g.kind(of) is tree.Field(base, name)
+            and name == g.c.words.size
+            and appends.item(g, base) is Some(_)
+        _ => False
+    }
+}
+// Whether the line before the loop asks for as much room as the loop takes.
+is_ahead := (g: &mut generate.Generator, e: int, list: int, end: int) -> bool {
+    tree.Block(all) := g.kind(g.c.tree.around(e)) else => False
+    Some(i) := g.c.tree.list(all).find((one) { one == e }) else => return False
+    i == 0 => False
+    line := g.link(all.from + i - 1)
+    tree.Call(of, items) := g.kind(line) else => False
+    tree.Field(base, _) := g.kind(of) else => False
+    not fuse.is_reserve(g, line) or items.len() != 1 or not silent.is_same(g, base, list) => False
+    tree.Item(_, asked) := g.kind(g.link(items.from)) else => False
+    silent.is_same(g, asked, end)
+}
+begin := (g: &mut generate.Generator, one: Plan, round: int, count: int) -> Fill {
+    Plan(push, base, item) := one
+    list := frame.steady(g, frame.follow(g, frame.find_spot(g, base), False))
+    word(g, &list, 1)
+    had := sums.word(g)
+    word(g, &list, 2)
+    g.emit!(step.GetOther, had)
+    g.emit!(step.Subtract, 0)
+    g.emit!(step.GetOther, count)
+    g.emit!(step.Less, 0)
+    fits := g.label!()
+    g.emit!(step.JumpZero, fits)
+    g.emit!(step.Seldom, 0)
+    before := g.frame.depth
+    g.emit!(step.Get, count)
+    g.push!()
+    calls.receive(g, list, g.c.words.reserve, tree.Span(0, 0))
+    g.forget!(g.frame.depth - before)
+    g.put_label!(fits)
+    word(g, &list, 0)
+    first := sums.word(g)
+    // The round can begin further on, and the first item still goes behind the last one.
+    g.emit!(step.Get, had)
+    g.emit!(step.GetOther, round)
+    g.emit!(step.Subtract, 0)
+    start := sums.word(g)
+    g.emit!(step.GetOther, first)
+    frame.emit_item(g, item, False)
+    Fill(push, item, sums.word(g), round, start, list)
+}
+word := (g: &mut generate.Generator, list: &generate.At, number: int) {
+    frame.load(g, frame.moved_by(list.spot, number * step.word), types.int_type)
+}
+// Whether this call is the push of the loop that is written now: then its item is written.
+pub takes := (g: &mut generate.Generator, e: int) -> bool {
+    Some(last) := g.frame.fills.last() else => return False
+    last.push != e => False
+    one := last
+    tree.Call(_, items) := g.kind(e) else => return False
+    tree.Item(_, value) := g.kind(g.link(items.from)) else => return False
+    values.emit_value(g, value)
+    new := frame.kept(g, one.item)
+    g.emit!(step.Get, one.round)
+    g.emit!(step.GetOther, one.to)
+    frame.emit_item(g, one.item, True)
+    at := frame.steady(g, generate.At(generate.Far(0), one.item))
+    frame.load(g, new.spot, one.item)
+    frame.store(g, at.spot, one.item)
+    True
+}
+// Behind the loop.
+pub end := (g: &mut generate.Generator, one: &Fill) {
+    g.emit!(step.Get, one.start)
+    g.emit!(step.GetOther, one.round)
+    g.emit!(step.Add, 0)
+    frame.store(g, frame.moved_by(one.list.spot, step.word), types.int_type)
+}

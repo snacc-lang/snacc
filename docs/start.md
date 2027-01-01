@@ -1,6 +1,6 @@
 # Start
 
-From nothing to a program that runs, and what to do when it doesn't. It takes about five minutes.
+From nothing to a program that runs, and what to do when it doesn't.
 
 ## Install
 You need Linux on x86-64 or 64-bit ARM, `sh` and `gzip`:
@@ -78,6 +78,6 @@ panic: index 3 out of bounds: length 3 [index.item.bounds]
 The first line is where it happened, and each line below called the one above. A panic is a mistake in the program, so you can't catch one. What can fail for a normal reason, like a missing file, gives you a `Result` or an `Option`: [errors](language/errors.md).
 
 ## Next
-- The [tour](tour.md) is the language in ten short examples.
+- The [tour](tour.md) shows the language and ends in a small program.
 - [From Rust, Go, Python or C](guide/coming.md) says what your habits are called here, and [common mistakes](guide/mistakes.md) what the compiler refuses most.
 - The [guide](guide/README.md) has the things that programs do all day: files, command lines, JSON, HTTP, tests.

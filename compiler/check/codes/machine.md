@@ -14,6 +14,8 @@ or has a zero byte, where the system would stop reading.
 ## `foreign.target.missing`
 The program is built for a target that cannot load libraries of C, and calls a function of one. A
 WebAssembly module (`--target wasm32-wasi`) has only what whoever runs it gives, which `std` uses.
+It also calls nothing by an address, so `@c.Address`, `@c.Indirect`, a function given to C and
+`raw.entered` are refused the same way.
 
 ## `foreign.function.type`
 A function of C takes or gives something that C has not.

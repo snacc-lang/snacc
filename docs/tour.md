@@ -1,6 +1,6 @@
 # Tour
 
-The language in ten short examples, each a program that you can run. If snacc isn't installed yet, [start](start.md) comes first. Every detail is in the [language](language/README.md) pages, and the [guide](guide/README.md) has more to copy from.
+The language in eight short examples and one small program, all of which you can run. [Install snacc](start.md) first. The [language](language/README.md) pages have every detail.
 
 ## 1. A program
 ```
@@ -38,15 +38,13 @@ grade := (points: int, most: int = 100) -> str {
 }
 main := (sys: System) {
     for points in [40, 60] { sys.stdout.print("{points}: {grade(points, most = 120)}") }
-    mut n := 1
-    while n < 100 { n *= 2 }
 }
 ```
 ```output
 40: failed
 60: passed
 ```
-The last line of a block is its value. `condition => value` ends the block early with that value. `while` and `if` only run statements: to choose a value, write `{ condition => a, b }`.
+The last line of a block is its value. `condition => value` ends the block early with that value. `while` also loops, and like `if` it only runs statements: to choose a value, write `{ condition => a, b }`.
 
 ## 4. Records and variants
 ```
@@ -72,17 +70,15 @@ A record has fields, a variant type is one of several cases. `is` matches a valu
 ```
 port := (text: str) -> Result(int, str) {
     n := int.parse(text).ok_or("`{text}` is not a number")?
-    n > 65535 => Err("{n} is too large")
     Ok(n)
 }
 main := (sys: System) {
-    for text in ["80", "x", "70000"] { sys.stdout.print("{port(text)}") }
+    for text in ["80", "x"] { sys.stdout.print("{port(text)}") }
 }
 ```
 ```output
 Ok(80)
 Err("`x` is not a number")
-Err("70000 is too large")
 ```
 There is no null and there are no exceptions. `Option(T)` is `Some(value)` or `None`, `Result(T, E)` is `Ok(value)` or `Err(error)`. `?` takes the value, or returns the `None` or `Err` to the caller.
 
@@ -117,7 +113,7 @@ main := (sys: System) {
 ```output
 [("to", 2), ("be", 2), ("or", 1), ("not", 1)]
 ```
-`use std.maps` is a module of the library, `use shapes.circle` the file `shapes/circle.sn` next to `main.sn`. A definition is for its own file until it says `pub`. A `!` marks a method that changes its value. `(n) { n + 1 }` is a function without a name.
+`use std.maps` is a module of the library, `use shapes.circle` the file `shapes/circle.sn` next to `main.sn`. A definition is for its own file until it says `pub`. A `!` marks a method that changes its value. In `sorted_on` below, `(entry) { ... }` is a function without a name.
 
 ## 8. The outside world
 ```
@@ -135,25 +131,30 @@ main := (sys: System) -> Result((), io.Error) {
 ```output
 2 lines, 0 arguments
 ```
-`sys` has `fs`, `net`, `clock`, `env`, `process` and more. Hand a function only the part that it needs, and its signature says what it can do. A test hands it a stand-in.
+`sys` has `fs`, `net`, `clock`, `env`, `process` and more. Hand a function only the part that it needs, and its signature says what it can do. A test hands it a stand-in. For work on all cores and many requests at once, see [concurrency](guide/concurrency.md).
 
-## 9. Work on all cores
-```
-use std.parallel
-main := (sys: System) {
-    squares := parallel.map(&[1, 2, 3, 4], (n) { n * n })
-    sys.stdout.print("{squares}")
+## 9. A small program
+`tally` prints the five most frequent words of a file, the most frequent first. Put it in `tally/main.sn`.
+```test
+use std.(fs, lists, maps, sort, strings)
+Entry := (word: str, times: int)
+tally := (text: &str) -> List(Entry) {
+    mut counts: maps.Map(str, int) = maps.Map.new()
+    for word in text.lower().words() { counts.entry!(word, 0) += 1 }
+    mut entries: List(Entry) = []
+    for (word, times) in counts.pairs() { entries.push!(Entry(word, times)) }
+    entries.sorted_on((entry) { (-entry.times, entry.word) })
+}
+
+main := (sys: System) -> Result {
+    args := sys.args()
+    args.len() != 1 => Err("usage: tally FILE")
+    text := fs.read_str(&sys.fs, args[0])?
+    for entry in &tally(&text).take(5) { sys.stdout.print("{entry.times} {entry.word}") }
+    Ok(())
+}
+test "the most frequent word comes first" {
+    tally("to be or not To be")[0] == Entry("be", 2)
 }
 ```
-```output
-[1, 4, 9, 16]
-```
-The result is that of a plain loop. Work that waits, like many requests, goes to `sys.tasks`: [concurrency](guide/concurrency.md).
-
-## 10. Tests
-```test
-double := (n: int) -> int { n * 2 }
-test "double" { double(2) == 4 }
-```
-
-Tests stand beside the code. Every `bool` on a line of its own is an assertion. `snacc test` runs them.
+`snacc run tally notes.txt` runs it on a file, and `snacc test tally` runs the test: every `bool` on a line of its own has to be true. The [guide](guide/README.md) has more programs.

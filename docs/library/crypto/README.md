@@ -10,7 +10,7 @@ Keys, hashes, sealed messages, key agreement and signatures, all in ordinary sna
 | encrypt to the holder of a public key | [`hpke`](hpke.md) with `xwing` |
 | sign | [`ed25519`](signatures.md) |
 | agree on a key | [`x25519`](agreement.md), or [`xwing`](encapsulation.md) against quantum computers |
-| hash | [`sha2`](hashes.md) where others read it, [`blake3`](hashes.md) for large data of your own |
+| hash | [`sha2`](hashes.md) where others read it, [`blake3`](blake.md) for large data of your own |
 | store passwords | [`argon2`](passwords.md) |
 | check that a message is from the key holder | [`hmac`](hmac.md) |
 | make several keys from one secret | [`hkdf`](hmac.md#stdcryptohkdf) |

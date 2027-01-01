@@ -54,7 +54,7 @@ A Unix socket is a file through which programs on one machine talk. `sys.net.uni
 - `port()` and `peer_addr()` are `io.BadAddress`, since there is none.
 - A datagram of up to 60,000 bytes fits on Linux and macOS.
 - Datagrams are not lost here. A sender faster than the receiver waits, up to `timeout`. There is no reply to one; use streams for that.
-- Windows only has streams: `take` and `datagrams` are `io.Unsupported`.
+- Windows only has streams: `bind` and `datagrams` are `io.Unsupported`.
 
 ## Example
 

@@ -10,7 +10,7 @@ snacc is written in snacc, in `compiler/`. This is the way of a program through 
 | check | the tree | the type of each node, or a refusal | `compiler/check/check.sn` |
 | generate | checked functions | steps, and from those the middle form | `compiler/generate/generate.sn`, `compiler/ir/step.sn` |
 | passes | the middle form | a faster one | `compiler/ir/form.sn`, `compiler/ir/passes.sn` |
-| machine | the middle form | instructions, then an ELF, PE or Mach-O file | `compiler/machine/x86.sn`, `compiler/machine/arm.sn`, `compiler/machine/machine.sn` |
+| machine | the middle form | instructions, then an ELF, PE, Mach-O or WebAssembly file | `compiler/machine/x86.sn`, `compiler/machine/arm.sn`, `compiler/machine/machine.sn` |
 
 `compiler/compile.sn` calls these in order. A file `check.sn` has the type and its smallest functions, and the directory `check/` beside it the rest, one file for each concern. `compiler/commands/options.sn` declares the commands and `compiler/commands/make.sn` does what they ask. The commands and `compiler/editor/` use all the others, and none of those uses a command.
 
@@ -33,7 +33,7 @@ The same form is what runs behind an `@`. `compiler/interpreter/interpreter.sn` 
 Generic functions are written once for each set of types, with every value in its real size. A function that nobody calls is not written at all. Where two of one generic function come out as the same machine code, as for types of one layout, the program has it once (`machine/folding.sn`), and a trace names the same places either way.
 
 ## Machines and systems
-`compiler/machine/target.sn` is the only file that knows which machines there are. `x86/` and `arm/` pick and write the instructions. Giving out registers, laying out a call and the program is shared, in `compiler/machine/`. The file is written by [`packages/object`](../../packages/object/README.md), which others can use as well.
+`compiler/machine/target.sn` is the only file that knows which machines there are. `x86/`, `arm/` and `wasm/` pick and write the instructions. Giving out registers, laying out a call and the program is shared, in `compiler/machine/`. The file is written by [`packages/object`](../../packages/object/README.md), which others can use as well.
 
 What differs between Linux, Windows and macOS is in `std/os/`, one directory for each with the same names. The compiler makes programs for all of them on any of them, without a linker.
 

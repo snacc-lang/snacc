@@ -11,9 +11,6 @@ What is still missing:
 
 The [changelog](../../CHANGELOG.md) has what is done.
 
-## 0.2: snacc without a system
-`--target x86_64-none` and `aarch64-none`: an image that boots in a virtual machine, with the program as the only thing in it. The outside world is `System` already, so the kernel is one more implementation of it, beside those for Linux, macOS and Windows. A program that never asks for the network has no driver for it.
-
 ## Later
 SQLite as a package, and a compiler that builds itself in 0.1 s.
 

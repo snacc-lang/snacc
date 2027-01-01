@@ -2,7 +2,7 @@
 
 Programs to run, read and take apart. The ones in `small/` are a single file of at most 60 lines each, and the ones in `large/` are whole programs in several files.
 
-If snacc is new to you, start with `greet.sn` and go down the first table, it gets a little harder with each row. The [tour](../docs/tour.md) shows the language itself in ten short pieces, and the [guide](../docs/guide/README.md) has short answers for everyday tasks.
+If snacc is new to you, start with `greet.sn` and go down the first table, it gets a little harder with each row. The [tour](../docs/tour.md) shows the language itself in short pieces, and the [guide](../docs/guide/README.md) has short answers for everyday tasks.
 
 Run them from the top of this repository. All of them have tests too, so `snacc test` works with the same paths:
 

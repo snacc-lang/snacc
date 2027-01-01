@@ -13,7 +13,7 @@ gdb ./app
 ```
 
 `--debug` writes what `gdb`, `lldb` and `perf` read: lines, names, frames and what was inlined. It
-is for Linux only. It changes no code, so a debugger shows no values: `info args` and `info locals`
+is for Linux. For [WebAssembly](wasm.md) it only adds the names of functions. It changes no code, so a debugger shows no values: `info args` and `info locals`
 may say nothing. With `--set debug.variables=1` each parameter and named local keeps its own place
 in the frame and shows by name. That program is slower, so use it to find a mistake, not to measure.
 

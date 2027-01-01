@@ -63,7 +63,7 @@ A moved type needs its `&`, and a `&mut` is always written out.
 ## The three rules
 1. **While a `&x` is needed, `x` can't change or move. While a `&mut x` is needed, `x` can't be used at all.** [How long it is needed](#how-long-a-borrow-lasts) is below. Different fields, like `s.a` and `s.b`, don't disturb each other.
 2. **A reference can't outlive what it points at.** A returned reference may point at anything the function was given a reference to, and all of that stays borrowed, as far as the types allow: an `&int` can't point into a list of strings.
-3. **Behind a `&mut` only views and items of lists are put, and only ones that came from outside. Nothing goes into an `any`.** A function stores through a `&mut` of its parameters what its other parameters gave it, never a borrow of something of its own. Where a `&` outside of a list points, and what a function value holds, never change through a `&mut`.
+3. **Through a `&mut` a function stores a borrow only in a view or in an item of a list, and only one that it was given.** Nothing goes into an `any`. It never stores a borrow of something of its own. Where a `&` outside of a list points, and what a function value holds, never change through a `&mut`.
 
 | Instead of | Write |
 |---|---|
@@ -73,7 +73,7 @@ A moved type needs its `&`, and a `&mut` is always written out.
 | `shapes.push!(View(&x))` with a list of `any` | a type that owns what it holds |
 
 ### What a call is given, it may keep
-A call that has a `&mut` may put into it what the rest of the call borrows, so `parts.push!(piece)` and `words(&text, &mut parts)` leave `parts` borrowing the text. Nothing on the line says so: the types decide it, and the call may keep nothing at all. It takes a view or a list on the other side of the `&mut` for that. When that holds a name too long, give the call a copy.
+A call that has a `&mut` may put into it what the rest of the call borrows, so `parts.push!(piece)` and `words(&text, &mut parts)` leave `parts` borrowing the text. Nothing on the line says so. The types decide it, and the call may keep nothing at all. This only happens when a view or a list is behind the `&mut`. When a name then stays borrowed longer than you want, give the call a copy.
 
 A function written in the call that gives no reference is only asked: `words.sort_by!((a, b) { counts.get(a) > counts.get(b) })` leaves `counts` free. A type whose `&mut self` method could keep what it is given can't stand behind an interface that has that method, since a call through the interface doesn't know the type.
 

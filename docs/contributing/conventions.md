@@ -62,7 +62,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 | `compiler/lint/` | what `snacc check` says of a program that is right |
 | `compiler/generate/` | from the tree to steps: `bodies/`, `memory/`, `constants/`, `inline/`, `parallel/`, `debug/`, `program/` |
 | `compiler/ir/` | the middle form in SSA and its passes: `build/`, `optimize/`, `loops/`, `lanes/`, `registers/` |
-| `compiler/machine/` | from the form to machine code: `x86/` and `arm/`, and in `executable/` where the parts of a program stand in its file, which `packages/object` writes |
+| `compiler/machine/` | from the form to machine code: `x86/`, `arm/` and `wasm/`, and in `executable/` where the parts of a program stand in its file, which `packages/object` writes |
 | `compiler/interpreter/` | what runs while compiling |
 | `compiler/packages/` | finds the files of a program: its directory, its packages, the library |
 | `compiler/commands/` | the commands, and what they show in `view/` |

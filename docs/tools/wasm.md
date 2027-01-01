@@ -26,7 +26,9 @@ wasmtime run --dir . --env WHO=you hello.wasm first second
 
 ## Tests
 
-`snacc build --tests --target wasm32-wasi` makes a module that runs the tests. A module cannot start a process for each, so the first test that fails ends the run with its panic, and [`testing.panics`](../tools/testing.md) is not there.
+`snacc build --tests --target wasm32-wasi` makes a module that runs the tests. A module cannot start a process for each, so the first test that fails ends the run with its panic, and [`testing.panics`](../library/testing.md#panics) is not there.
+
+With `--verify` the compiler reads the module that it made as an engine would, and stops with the function, the byte and the instruction whose operands do not fit. That is a fault of the compiler, which you would else see when you run the module.
 
 ## In node
 
@@ -44,6 +46,7 @@ A browser needs the same imports from a script, which is not part of snacc.
 
 ## Limits
 
-- A module cannot load libraries of C. A program that calls one is refused.
+- A module cannot load libraries of C. A program that calls one is refused, and so is one that
+  hands C a function, calls by an address or uses `raw.entered`.
 - The stack of a program is at most 64 MiB. The runtime has a stack of its own, which usually runs out first with a deep recursion and ends the module without the message of snacc: `wasmtime run -W max-wasm-stack=67108864` gives it more, and `--set stack=1M` makes the program stop itself earlier.
 - The module needs 128-bit SIMD and bulk memory, which all current runtimes have.

@@ -149,7 +149,7 @@ test "why it was refused" {
 ```test
 use std.http
 
-test "a type by the first bytes, and a rate that waits" {
+test "a type by the first bytes" {
     http.sniff(&"%PDF-1.7".bytes()) == Some("application/pdf")
     http.sniff(&[0, 1, 2]) == None
 }

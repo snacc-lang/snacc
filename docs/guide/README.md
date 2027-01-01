@@ -10,8 +10,8 @@ Common tasks, each as short as it goes. New to snacc? Read [start](../start.md) 
 | [concurrency](concurrency.md) | work on all cores, many slow things at once, a queue |
 | [network](network.md) | an HTTP request, a web server |
 | [projects](projects.md) | files and packages, tests without the real world, calling C |
-| [bare machines](bare.md) | a kernel or firmware: no operating system |
 | [shipping](ship.md) | build for other systems, check before a release |
+| [bare machines](bare.md) | a kernel or firmware: no operating system |
 | [from another language](coming.md) | what Rust, Go, Python and C habits are called here |
 | [common mistakes](mistakes.md) | what the compiler refuses most, and the fix |
 

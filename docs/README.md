@@ -1,6 +1,6 @@
 # The documentation of snacc
 
-New here? Read [start](start.md), which gets you from nothing to a program that runs, and then the [tour](tour.md), the language in ten short examples.
+New here? Read [start](start.md), which gets you from nothing to a program that runs, and then the [tour](tour.md), the language in a few short examples.
 
 Coming from Rust, Go, Python or C? [This page](guide/coming.md) says what your habits are called here.
 

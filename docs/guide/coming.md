@@ -39,8 +39,8 @@ milk: 1
 | `match v { Some(x) => .. }` | `v is { Some(x) => .. }` |
 | `Some(n) if n > 0 =>` | `Some(n) and n > 0 =>` |
 | `loop { }` | `while { }` |
-| `field: &str` | `field: str`: a `str` is copied, and costs no more than `&str` |
-| `unwrap_or`, `clone`, `contains` | `or`, `copy`, `has` of [`std.strings`](../library/text/strings.md) |
+| `field: &str` | `field: str`. A `str` never changes, so copying one is only a count |
+| `unwrap_or`, `clone`, `contains` | `or`, `copy`, `has`, which a `str` gets from [`std.strings`](../library/text/strings.md) |
 | `if let Some(x) = v` | `if v is Some(x) { }` |
 | `let Some(x) = v else { return };` | `Some(x) := v else => return` |
 | `trait` | [`interface`](../language/interfaces.md). A type fits without `impl` |

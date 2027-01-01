@@ -28,13 +28,11 @@ snacc format .     # format the source files
 
 - **`run` and `bench`**: what follows the path goes to the program, without the first `--`.
 - **`check`, `test` and `format`** take several paths. For `check` and `test` each is a program of its own, so `snacc check examples/*.sn` looks at a directory of small programs without a `main.sn`.
-- **`check`**: `--list` shows all checks (of a program that is refused too, then without the rules of its package), `--only` picks some, `--fix` applies unambiguous suggestions, `--strict` fails on notes too, `--errors` only reports what is refused before constants are computed (faster), `--target` checks for another system.
-- **`test`**: `--only NAME` and `--skip NAME` filter (`--exact`: the whole name), `--shard 1/4` runs a part, `--accept` writes [expected texts](testing.md#expected-texts-in-files), `--list` runs none, `--timeout TIME` limits each test, `--repeat TIMES` finds flaky ones, `--coverage` shows [what ran](testing.md#coverage), `--lcov FILE` writes that for tools, `--fuzz TIME` searches for [values that fail](fuzzing.md), `--slowest COUNT` shows where time goes, `--junit FILE` writes a report for CI.
+- **`check`**: `--list` shows all checks, also of a program that is refused, but then without the rules of its package. `--only` picks some, `--fix` applies unambiguous suggestions and `--strict` fails on notes too. `--errors` is faster: it only reports what is refused before constants are computed. `--target` checks for another system.
+- **`test`**: `--only NAME` and `--skip NAME` filter, by the whole name with `--exact`. `--shard 1/4` runs a part and `--list` runs none. `--timeout TIME` limits each test, `--repeat TIMES` finds flaky ones and `--slowest COUNT` shows where time goes. `--accept` writes [expected texts](testing.md#expected-texts-in-files) and `--junit FILE` a report for CI. `--coverage` shows [what ran](testing.md#coverage), and `--lcov FILE` writes that for tools. `--fuzz TIME` searches for [values that fail](fuzzing.md). `--secrets` shows that no secret changes [how long a program takes](secrets.md).
 - **`build`**: `--out FILE`, `--target TARGET`, `--level LEVEL`, `--tests` for the test program, `--debug` adds the lines, names and frames that `gdb`, `lldb` and `perf` read.
 - **`eval`**: `std.lists`, `maps`, `numbers`, `sort`, `strings` and `time` are there, `--use MODULE` adds one, and `sys` is the system.
 - **`doc`**: `--of PATH` documents a package. `--private` adds what is not `pub`, `--all` shows every name of every module, and with `--json` also what kind of thing it is, its file and its line. `--html DIR` writes a website with links and search, for the library or a package. `--guide FILE` adds that Markdown page and all it links to. A link to a file that is no Markdown stays as plain text.
-
-`--secrets` on `test` shows that no secret changes [how long a program takes](secrets.md).
 
 `--guard` on `run`, `build` and `test` checks every use of an address by [`raw`](../language/raw.md#--guard), and says where the memory was allocated and freed.
 

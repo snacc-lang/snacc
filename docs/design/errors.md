@@ -12,12 +12,12 @@ load := (text: str) -> Result(int) {
 ```
 
 ## `?` does one thing
-`f()?` takes the value, or returns the error. It converts nothing and records nothing. It's by far the most common control flow in Rust programs we counted, so it has to be short, and because it is in the line you can see every place where a function can end early. That is what exceptions don't give you.
+`f()?` takes the value, or returns the error. It converts nothing and records nothing. It is very common, so it has to be short. It stands in the line, so you see every place where a function can end early. Exceptions don't give you that.
 
 A step that should say more says it: `.context("read the port")` puts a line in front of the error. The message for people is then the way from what was wanted to what went wrong.
 
 ## Libraries name their errors, programs report them
-A library gives an enum, `Result(T, ParseError)`, so you can match every case and the compiler says when you forgot one. A program often only prints what went wrong. For that `Result(T)` is enough, and its error is `any Error`, which every value with a `str` fits.
+A library gives a variant type, `Result(T, ParseError)`, so you can match every case and the compiler says when you forgot one. A program often only prints what went wrong. For that `Result(T)` is enough, and its error is `any Error`, which every value with a `str` fits.
 
 A `Result` that nobody looks at does not compile. `_ = f()` drops one on purpose.
 

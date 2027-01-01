@@ -19,7 +19,7 @@ snacc build . --target x86_64-windows    --out notes.exe
 snacc build . --target aarch64-macos     --out notes-mac
 ```
 
-`x86_64-macos` is there too. `snacc check --target x86_64-windows .` checks for that system without building; what it cannot do is an `io.Unsupported` when the program runs. A test can be for some systems only: [`@testing.Only`](../tools/testing.md#tests-for-some-systems).
+`x86_64-macos` is there too, and so are [WebAssembly](../tools/wasm.md) (`wasm32-wasi`) and [bare machines](bare.md). `snacc check --target x86_64-windows .` checks for that system without building; what it cannot do is an `io.Unsupported` when the program runs. A test can be for some systems only: [`@testing.Only`](../tools/testing.md#tests-for-some-systems).
 
 | Where | Note |
 |---|---|
