@@ -1,5 +1,7 @@
 use harness.cases
 use harness.judge
+use harness.place
+use harness.program
 use harness.sources
 use random.chance.choices
 use random.chance.search
@@ -8,7 +10,6 @@ use random.edits.asked
 use random.edits.changes
 use std.encoding.json
 use std.fs
-use std.io
 use std.lists
 use std.maps
 use std.paths
@@ -211,13 +212,15 @@ judged := (
     if out is Some(dir) { by.sys.fs.make_dir(dir).map_err(describe)? }
     // What runs is now and then built to check its memory.
     flags: List(str) = { builds and dice.below(4) == 0 => ["--guard"], [] }
-    mut asked := Asked(by, top, { program.library => Some(shelf), None }, out, flags, None)
+    asked := Asked(by, top, { program.library => Some(shelf), None }, out, flags, by.here())
     mut good := now.copy()
     mut done: List(str) = []
     mut known := 0
     mut answered := 0
     mut failure: Option(str) = None
-    _ = asked.stays(&open(&now, &shown))?
+    (_, first) := asked.begun(open(&now, &shown))?
+    // The check that stays.
+    mut held := first
     while done.len() < most and dice.more(12) {
         // Mostly somebody takes back what is wrong before he goes on.
         what := {
@@ -239,9 +242,16 @@ judged := (
         }
         save(by, top, &now, &shown)?
         input := open(&now, &shown)
-        (said, is_known) := asked.stays(&input)?
-        mut mine := said
-        if is_known { known += 1 }
+        mut mine := answer(&mut held, &input)? is {
+            Some(said) => { known += 1, said }
+            // What it cannot tell is asked of another one, which holds the program from then on if
+            // that is right.
+            None => {
+                (said, next) := asked.begun(input.copy())?
+                if next is Some(_) { held = next }
+                said
+            }
+        }
         mut theirs := asked.anew(&input)?
         if theirs.code == 0 { good = now.copy() }
         // Both ways can end the same and still be wrong: a program is right or refused.
@@ -265,7 +275,7 @@ judged := (
         }
         // A program that is written is asked for nothing else.
         if builds { continue }
-        all := asked.questioned(&now, &mut dice)?
+        all := asked.questioned(&mut held, &now, &mut dice)?
         answered += all.answered
         if all.wrong is Some(wrong) {
             failure = Some("{program.name}: {done.join(", ")}\n{wrong}")
@@ -321,7 +331,7 @@ Asked := (
     into: Option(str)
     // Those of `run` and `build`.
     flags: List(str)
-    held: Option(process.Stream)
+    here: place.Place
 ) {
     args := (&self, more: List(str)) -> List(str) {
         mut out := {
@@ -348,25 +358,19 @@ Asked := (
             }
             self.args(more)
         }
-        self.by.snacc.capture(
-            &args
-            process.Options(
-                stdin = input.copy()
-                merged = True
-                timeout = Some(self.by.time)
-            )
-        ).map_err(describe)
+        self.alike(args, program.How(input = input.copy()))
     }
     // Asks what an editor asks, of the check that stays and from the start.
     questioned := (
-        &mut self
+        &self
+        held: &mut Option(program.Run)
         files: &List(cases.File)
         dice: &mut choices.Choices
     ) -> Result((answered: int, wrong: Option(str)), str) {
         mut answered := 0
         for one in asked.questions(&self.top, files, dice) {
-            Some(run) := &self.held else => break
-            mine := exchanged(run, one.line(), self.by.time)?
+            Some(run) := &mut held else => break
+            mine := exchanged(run, &one.line())?
             if mine.code == 3 { continue }
             mut args := ["query"]
             args.push(one.words[0].copy())
@@ -374,10 +378,7 @@ Asked := (
             args.extend(&one.words.slice(1, one.words.len()))
             args.extend(&["--json", "--open"])
             if &self.library is Some(dir) { args.extend(&["--library", dir]) }
-            theirs := self.by.snacc.capture(
-                &args
-                process.Options(stdin = one.files.copy(), timeout = Some(self.by.time))
-            ).map_err(describe)?
+            theirs := self.alike(args.copy(), program.How(input = one.files.copy(), apart = True))?
             // One that refuses says so on the output, which an editor does not read.
             alike := {
                 theirs.code != 0 => mine.code != 0
@@ -397,32 +398,20 @@ Asked := (
         }
         Ok((answered = answered, wrong = None))
     }
-    // With whether it knew the answer. What it cannot tell is asked of another one, which holds
-    // the program from then on if that is right.
-    stays := (&mut self, input: &str) -> Result((process.Captured, bool), str) {
-        if &self.held is Some(run) {
-            got := answer(run, input, self.by.time)?
-            if got.code == 3 {
-                // It has to go on with what it knows.
-                again := answer(run, input, self.by.time)?
-                if again.code != 3 { return Err("it says something else when asked again") }
-            } else {
-                return Ok((got, True))
-            }
-        }
-        mut fresh := self.by.snacc.stream(
-            &self.args({ self.into is Some(_) => [], ["--stay"] })
-            process.Options(merged = True)
-        ).map_err(describe)?
-        got := answer(&fresh, input, self.by.time)?
-        // One that writes goes on behind what only the code finds out.
-        if got.code == 0 or (self.into is Some(_) and got.code > 0) {
-            // On Windows none goes on after its first answer.
-            if process.system != "windows" { self.held = Some(fresh) }
-            return Ok((got, False))
-        }
-        // One that is wrong ends, with that code.
-        Ok((process.Captured(fresh.status().map_err(describe)?, got.stdout, ""), False))
+    // Another check that stays, if it does: one that is wrong ends, with that code.
+    begun := (&self, input: str) -> Result((process.Captured, Option(program.Run)), str) {
+        args := self.args({ self.into is Some(_) => [], ["--stay"] })
+        mut fresh := program.snacc(self.by, args, &self.here)?
+        got := exchanged(&mut fresh, &asked.line(&input))?
+        // One that writes goes on behind what only the code finds out. On Windows none goes on
+        // after its first answer.
+        got.code == 0 or (self.into is Some(_) and got.code > 0) =>
+            Ok((got, { process.system == "windows" => None, Some(fresh) }))
+        done := fresh.ends()?
+        Ok((process.Captured(done.code, got.stdout, ""), None))
+    }
+    alike := (&self, args: List(str), how: program.How) -> Result(process.Captured, str) {
+        Ok(program.snacc(self.by, args, &self.by.here(), how)?.ends()?.captured())
     }
 }
 Asked {
@@ -431,8 +420,7 @@ Asked {
         Some(dir) := &self.into else => return Ok(said)
         said.code != 0 => Ok(process.Captured(1, "", ""))
         image := self.by.sys.fs.read(paths.join(dir, "program")).map_err(describe)?
-        program := self.by.sys.process.from_bytes(&self.top, &image).map_err(describe)?
-        self.alone(&program)
+        self.alone(&image)
     }
     // The same of one that is written from the start, when it can be.
     ran_anew := (&self, said: process.Captured) -> Result(process.Captured, str) {
@@ -441,51 +429,36 @@ Asked {
         mut args := ["build", self.top.copy(), "--out", out.copy()]
         if &self.library is Some(library) { args.extend(&["--library", library]) }
         args.extend(&self.flags)
-        built := said.code == 0
-            and self.by.snacc.capture(&args, self.how()).map_err(describe)?.code == 0
+        built := said.code == 0 and self.alike(args, program.How())?.code == 0
         not built => Ok(process.Captured(1, "", ""))
         image := self.by.sys.fs.read(out).map_err(describe)?
-        program := self.by.sys.process.from_bytes(&self.top, &image).map_err(describe)?
-        self.alone(&program)
-    }
-    how := (&self) -> process.Options {
-        process.Options(merged = True, timeout = Some(self.by.time))
+        self.alone(&image)
     }
     // Each run has a directory of its own, since a program may leave files where it stands.
-    alone := (&self, program: &process.Program) -> Result(process.Captured, str) {
+    alone := (&self, image: &List(u8)) -> Result(process.Captured, str) {
         temp := self.by.sys.fs.temp_dir("bin/run").map_err(describe)?
-        mut how := self.how()
-        how.dir = temp.path()
-        program.capture(&[], how).map_err(describe)
+        made := self.by.sys.process.from_bytes(&self.top, image).map_err(describe)?
+        at := place.Place(self.by, temp.path())
+        Ok(program.begin(self.by, made, self.top.copy(), [], &at)?.ends()?.captured())
     }
 }
-// What a check that stays says of these open files.
+// What the check that stays says of these open files, or nothing when it cannot tell.
 answer := (
-    run: &process.Stream
+    held: &mut Option(program.Run)
     input: &str
-    patience: int
-) -> Result(process.Captured, str) {
-    exchanged(run, asked.line(input), patience)
+) -> Result(Option(process.Captured), str) {
+    Some(run) := &mut held else => Ok(None)
+    line := asked.line(input)
+    got := exchanged(run, &line)?
+    got.code != 3 => Ok(Some(got))
+    // It has to go on with what it knows.
+    exchanged(run, &line)?.code != 3 => Err("it says something else when asked again")
+    Ok(None)
 }
-// What comes back up to the line that ends an answer, or up to the end with -1. It may say nothing
-// for `patience` nanoseconds.
-exchanged := (
-    run: &process.Stream
-    line: str
-    patience: int
-) -> Result(process.Captured, str) {
-    io.write_str(run, "{line}\n").map_err(describe)?
-    mut text := ""
-    while {
-        if asked.ended(&text) is Some((said, code)) {
-            return Ok(process.Captured(code, said, ""))
-        }
-        if not run.ready(patience).map_err(describe)? {
-            run.signal(process.Kill).map_err(describe)?
-            return Err("no answer for {patience / 1_000_000_000} s, after {text}")
-        }
-        piece := run.read(64 * 1024).map_err(describe)?
-        if piece.len() == 0 { return Ok(process.Captured(-1, text, "")) }
-        text = "{text}{str.from(&piece)}"
-    }
+// What comes back up to the line that ends an answer, or up to the end with -1.
+exchanged := (run: &mut program.Run, line: &str) -> Result(process.Captured, str) {
+    run.tell("{line}\n")?
+    Some(said) := run.upto(asked.ends)? else => Ok(process.Captured(-1, run.rest(), ""))
+    code := asked.code(run.reads("\}\n")?)?
+    Ok(process.Captured(code, said, ""))
 }

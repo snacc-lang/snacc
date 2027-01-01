@@ -27,7 +27,9 @@ pub How := (
     limits: clock.Limits = clock.Limits()
 )
 // `out` is what nobody waited for with `says`, and `cpu` its CPU time in nanoseconds.
-pub Done := (code: int, out: str, err: str, cpu: int)
+pub Done := (code: int, out: str, err: str, cpu: int) {
+    pub captured := (self) -> process.Captured { process.Captured(self.code, self.out, self.err) }
+}
 
 // The compiler that is judged, in this place.
 pub snacc := (
@@ -37,7 +39,7 @@ pub snacc := (
     how: How = How()
 ) -> Result(Run, str) {
     stream := started(&by.snacc, &args, at.path, &how)?
-    Ok(Run.of(by, args, stream, how.limits))
+    Ok(Run.of(by, args, stream, how.limits, how.terminal))
 }
 // A program of the system, or one at a path.
 pub start := (
@@ -47,10 +49,23 @@ pub start := (
     at: &place.Place
     how: How = How()
 ) -> Result(Run, str) {
-    mut all := [name.copy()]
+    begin(by, by.sys.process.program(name).map_err(words)?, name, args, at, how)
+}
+// One that was found, or made in memory. `name` is for people.
+pub begin := (
+    by: &judge.Judge
+    program: process.Program
+    name: str
+    args: List(str)
+    at: &place.Place
+    how: How = How()
+) -> Result(Run, str) {
+    stream := started(&program, &args, at.path, &how)?
+    mut all := [name]
     all.extend(&args)
-    stream := started(&by.sys.process.program(name).map_err(words)?, &args, at.path, &how)?
-    Ok(Run.of(by, all, stream, how.limits))
+    mut run := Run.of(by, all, stream, how.limits, how.terminal)
+    run.program = Some(program)
+    Ok(run)
 }
 started := (
     program: &process.Program
@@ -72,12 +87,12 @@ started := (
 }
 // The CPU time of one build of the compiler. It is the measure of all others, so for itself it has
 // one that no machine needs.
-unit := (by: &judge.Judge) -> Result(int, str) {
+pub unit := (by: &judge.Judge) -> Result(int, str) {
     how := How(limits = clock.Limits(units = 1, unit = Some(10 * time.minute)))
     place.within(by, "unit", (at) {
         args := ["build", "compiler", "--library", "library", "--out", at.at("compiler")]
         stream := started(&by.snacc, &args, ".", &how)?
-        done := Run.of(by, args, stream, how.limits.copy()).ends()?
+        done := Run.of(by, args, stream, how.limits.copy(), False).ends()?
         done.code != 0 => Err("the compiler cannot be built, to measure others by it: {done.out}")
         Ok(done.cpu)
     })
@@ -89,6 +104,9 @@ pub Run := (
     what: str
     stream: process.Stream
     watch: clock.Watch
+    terminal: bool
+    // Its file goes with this, and Windows needs it until the end.
+    program: Option(process.Program) = None
     said: List(u8) = []
     from: int = 0
     err: List(u8) = []
@@ -99,8 +117,10 @@ pub Run := (
         args: List(str)
         stream: process.Stream
         limits: clock.Limits
+        terminal: bool
     ) -> Run {
-        Run(by, args.join(" "), stream, clock.Watch.new(&by.sys.clock, limits))
+        watch := clock.Watch.new(&by.sys.clock, limits)
+        Run(by, args.join(" "), stream, watch, terminal)
     }
     // Waits until it has said this.
     pub says := (&mut self, word: &str) -> Result((), str) {
@@ -109,17 +129,24 @@ pub Run := (
     }
     // The same, and gives what it said before that.
     pub reads := (&mut self, word: &str) -> Result(str, str) {
+        self.upto(word)? is {
+            Some(before) => Ok(before)
+            None => Err(self.failed("ended, and did not say `{word}`"))
+        }
+    }
+    // The same, or nothing when it ended and did not say this. Then `rest` is what it said.
+    pub upto := (&mut self, word: &str) -> Result(Option(str), str) {
         while {
             if bytes.find(&self.said, word, self.from) is Some(at) {
                 before := str.from(&self.said.slice(self.from, at))
                 self.from = at + word.len()
-                return Ok(before)
+                return Ok(Some(before))
             }
-            if not self.hear("waited for `{word}`")? {
-                return Err(self.failed("ended, and did not say `{word}`"))
-            }
+            if not self.hear("waited for `{word}`")? { return Ok(None) }
         }
     }
+    // What it said and nobody waited for.
+    pub rest := (&self) -> str { str.from(&self.said.slice(self.from, self.said.len())) }
     // Types this, or writes it to its input.
     pub tell := (&mut self, text: &str) -> Result((), str) {
         all := text.bytes()
@@ -150,9 +177,11 @@ pub Run := (
         self.watch.moved()
         self.stream.signal(which).map_err(words)
     }
-    // Waits for its end. Whoever it started has to have ended too.
+    // Ends its input, but for a terminal, and waits for its end. Whoever it started has to have
+    // ended too.
     pub ends := (self) -> Result(Done, str) {
         mut it := self
+        if not it.terminal { it.close()? }
         mut ended: Option(int) = None
         while it.hear("waited for its end")? {
             if it.stream.poll().map_err(words)? is None { continue }
@@ -169,7 +198,7 @@ pub Run := (
         }
         Ok(Done(
             code.or(0)
-            str.from(&it.said.slice(it.from, it.said.len()))
+            it.rest()
             str.from(&it.err)
             it.stream.cpu().map_err(words)?
         ))

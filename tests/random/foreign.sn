@@ -1,5 +1,7 @@
 use harness.cases
 use harness.judge
+use harness.place
+use harness.program
 use harness.sources
 use random.chance.choices
 use random.foreign.calls
@@ -128,7 +130,7 @@ pub agrees := (by: &judge.Judge) -> Result((), str) {
 // Where `std.c.place` puts the members, against clang for each system that snacc builds for. Many
 // more records than are called, as this runs nothing.
 placed := (by: &judge.Judge, first: int, count: int) -> Result((), str) {
-    Ok(program) := by.sys.process.program("clang") else => {
+    if by.sys.process.program("clang") is Err(_) {
         by.sys.stdout.print("no clang here: the layouts of other systems were not compared\n")
         return Ok(())
     }
@@ -150,12 +152,12 @@ placed := (by: &judge.Judge, first: int, count: int) -> Result((), str) {
                 "c"
                 "-"
             ]
-            asked := process.Options(stdin = code.copy(), timeout = Some(by.time))
-            got := program.capture(&args, asked).map_err(describe)?
+            asked := program.How(input = code.copy(), apart = True)
+            got := program.start(by, "clang", args, &by.here(), asked)?.ends()?
             if got.code != 0 {
-                return Err("clang refused seed {seed} for {on.triple}: {got.stderr}")
+                return Err("clang refused seed {seed} for {on.triple}: {got.err}")
             }
-            wrong.extend(&layouts.differs(&got.stdout, &all, on))
+            wrong.extend(&layouts.differs(&got.out, &all, on))
         }
     }
     wrong.len() == 0 => Ok(())
@@ -163,17 +165,12 @@ placed := (by: &judge.Judge, first: int, count: int) -> Result((), str) {
 }
 // A compiler for another system often stands without the C library or the linker for it.
 able := (by: &judge.Judge, on: &System) -> Result(bool, str) {
-    cc := by.sys.process.program(on.cc).map_err(describe)?
     dir := "{top}/{on.name.replace(" ", "-")}-able"
     if not by.sys.fs.has(dir) { fs.make_dirs(&by.sys.fs, dir).map_err(describe)? }
     mut args := on.flags.copy()
     args.extend(&["-o", "able", "-x", "c", "-"])
-    asked := process.Options(
-        dir = dir.copy()
-        stdin = "#include <stdint.h>\nint32_t one(void) \{ return 1; \}\n"
-        merged = True
-    )
-    got := cc.capture(&args, asked).map_err(describe)?
+    asked := program.How(input = "#include <stdint.h>\nint32_t one(void) \{ return 1; \}\n")
+    got := program.start(by, on.cc, args, &place.Place(by, dir.copy()), asked)?.ends()?
     if got.code != 0 {
         by.sys.stdout.print("{on.cc} cannot build for {on.name} here: not compared with it\n")
     }
@@ -194,28 +191,26 @@ judged := (by: &judge.Judge, on: &System, seed: int) -> Result((), str) {
     mut kept_here := files.copy()
     kept_here.push(cases.File("t.c", round.c.copy()))
     sources.write(&by.sys.fs, &kept_here, dir).map_err(describe)?
-    cc := by.sys.process.program(on.cc).map_err(describe)?
+    at := place.Place(by, dir.copy())
     mut flags := on.flags.copy()
     name := on.library.strip_prefix("./").or(on.library)
     flags.extend(&["-O1", "-w", "-o", name, "t.c"])
-    where := process.Options(dir = dir.copy(), timeout = Some(by.time), merged = True)
-    got := cc.capture(&flags, where).map_err(describe)?
-    got.code != 0 => Err("{on.cc} refused {dir}/t.c: {got.stdout}")
+    got := program.start(by, on.cc, flags, &at)?.ends()?
+    got.code != 0 => Err("{on.cc} refused {dir}/t.c: {got.out}")
     mut bundle := files
     bundle[0].name = "main"
-    program := by.built(
+    made := by.built(
         &bundle
         more = on.target.copy()
     ).map_err((why) { "seed {seed}, {on.name}: {why}" })?
     image := "{dir}/program{ on.name.ends_with("windows") => ".exe", "" }"
-    kept(by, &image, &program.stdout.bytes()).map_err(describe)?
+    kept(by, &image, &made.stdout.bytes()).map_err(describe)?
     // Wine talks about itself on the other stream, which is kept apart.
     alone := process.Options(
         dir = dir.copy()
-        timeout = Some(by.time)
         env = process.Patch([("WINEDEBUG", "-all")])
     )
-    ran := run(by, on, &program, &alone)?
+    ran := run(by, on, &made, &alone)?
     ran.code != 0 or ran.stdout.trim() != "ok" =>
         Err("seed {seed}, {on.name}, in {dir}: exit {ran.code}: {ran.stdout}")
     by.sys.fs.remove_all(dir).map_err(describe)
@@ -230,18 +225,17 @@ kept := (by: &judge.Judge, path: &str, image: &List(u8)) -> Result {
 run := (
     by: &judge.Judge
     on: &System
-    program: &process.Captured
+    made: &process.Captured
     where: &process.Options
 ) -> Result(process.Captured, str) {
     how := where.copy()
     // Run from memory: a file that was just written cannot always be started.
-    on.runner == "" => by.run(program, how = how)
-    runner := by.sys.process.program(on.runner).map_err(describe)?
+    on.runner == "" => by.run(made, how = how)
     mut args: List(str) = []
     if on.runner.starts_with("qemu") {
         // The loader and libraries of the other machine are beside the libc of its compiler.
-        cc := by.sys.process.program(on.cc).map_err(describe)?
-        libc := cc.capture(&["-print-file-name=libc.so.6"]).map_err(describe)?.stdout.trim().copy()
+        asked := program.start(by, on.cc, ["-print-file-name=libc.so.6"], &by.here())?
+        libc := asked.ends()?.out.trim().copy()
         Some((prefix, _)) := libc.cut("/lib/libc.so.6") else =>
             return Err("{on.cc} does not say where its libc is")
         args.extend(&["-L", prefix])
@@ -249,5 +243,7 @@ run := (
     } else {
         args.push("./program.exe")
     }
-    runner.capture(&args, how).map_err(describe)
+    alone := program.How(env = how.env.copy(), apart = True)
+    run := program.start(by, on.runner, args, &place.Place(by, how.dir.copy()), alone)?
+    Ok(run.ends()?.captured())
 }
