@@ -80,7 +80,7 @@ An `f32` goes into an `f64` by itself. An integer that isn't a literal doesn't, 
 To sort floats use `a.total_cmp(&b)`: `xs.sorted_by((a, b) { a.total_cmp(b) < 0 })`. It returns -1, 0 or 1 in a total order: `-inf`, the numbers with `-0.0` before `0.0`, `inf`, and NaN last.
 
 ## Strings
-`str` is a read-only sequence of bytes, normally UTF-8. It never changes, so copying one copies no bytes. `t.slice(from, to)` copies the bytes it returns (unless that's all of `t` or nothing), so a small piece never keeps a large string in memory.
+`str` is a read-only sequence of bytes, normally UTF-8. It never changes, so copying one copies no bytes. `t.slice(from, to)` copies the bytes it returns, so a small piece never keeps a large string in memory, and `t.view(from, to)` only [points to them](views.md).
 
 `t.len()`, `t[i]` and `t.slice` count bytes, so a slice can cut a multi-byte character in two: `"héé".slice(0, 2)` is `h` and half of an `é`. To work with characters use `chars()`, `count_chars()` and `is_utf8()` from `std.strings`.
 
@@ -91,7 +91,9 @@ greeting := (first: str, last: str) -> str { "hello {first} {last}" }
 both := (a: str, b: str) -> str { "{a}{b}" }
 ```
 
-Strings and characters have the same escapes: `\n \r \t \" \' \\ \{ \}` and `\xFF`.
+Strings and characters have the same escapes: `\n \r \t \" \' \\ \{ \}` and `\xFF`. Any other character stands for itself, such as `é`.
+
+A string ends on its line. Join the lines of a longer text, `["one", "two"].join("\n")` with `use std.strings`, or [embed a file](modules.md#embedding-files).
 
 ## Lists
 `List(T)` holds any number of `T`: `[1, 2, 3]`, `[]`. `xs.push!(4)` adds one and `xs.swap!(i, j)` swaps two items. `xs[i]` counts from 0 and **panics** outside the list, while `xs.get(i)` gives an `Option`. [core](../library/core.md) has the other functions.
@@ -132,7 +134,7 @@ The fields are `start`, `end`, `step` and `closed`. `rev()` gives the same numbe
 
 `hash.of(&a)` from `std.hash` gives an `int` for such a value, the same for two equal ones.
 
-**Don't store a `hash.of` result or compare it with one from another run.** It's no secret, it may differ between versions, and a map with many keys crowded in one part of its table picks a secret seed, after which `hash.of` gives other numbers. Nothing else shows this: a map lists its keys in the order they were added.
+**Don't store a `hash.of` result or compare it with one from another run.** It's no secret, it may differ between versions, and a map with many keys crowded in one part of its table picks a secret seed, after which `hash.of` gives other numbers. Nothing else shows this: a map lists its keys in the order they were added, where [a removed one gives its place to the last](../library/collections/maps.md).
 
 ### Types with their own equality
 When the fields of a type don't say what it is, define `==` and `hash`. `hash` returns the value to hash instead of the type itself. Both are called wherever a value is compared or hashed, also inside another value:

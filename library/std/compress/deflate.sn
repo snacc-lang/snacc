@@ -10,8 +10,8 @@ use std.numbers
 
 // Deflate, RFC 1951: the matches that `parse` finds, and the cheapest of the three kinds of block.
 
-// A match has 3 bytes to 258.
-pub shape := parse.Shape(32 * 1024, 258, 64 * 1024, 4, False)
+// A match has 3 bytes to 258, but hardly one of less than 4 is worth it.
+pub shape := parse.Shape(32 * 1024, 258, 64 * 1024, 5, False)
 fewest := 3
 // How many literals and matches a block has at least, unless the input ends, and how many bytes
 // are parsed before that is asked.
@@ -29,30 +29,71 @@ pub pack := (
 ) {
     len := text.bytes.len()
     mut all: List(parse.Sequence) = []
+    mut counts := Counts.new()
     mut at := from
     mut start := from
-    // How many bytes of the block are in a match.
-    mut matched := 0
     // Where what no match has begins.
     mut rest := from
     while at < len {
         count := all.len()
         end := numbers.min(at + piece, len)
-        behind := finder.block!(text, at, end, &mut all)
+        _ = finder.block!(text, at, end, &mut all)
         // The literals in front of the first match may have begun in the piece before.
-        if all.len() > count { all[count].literals += at - rest, rest = behind }
-        for i in count..all.len() { matched += all[i].size }
+        if all.len() > count { all[count].literals += at - rest }
+        for i in count..all.len() {
+            counts.literals!(text.bytes, rest, rest + all[i].literals)
+            counts.match!(&all[i])
+            rest += all[i].literals + all[i].size
+        }
         at = end
-        if at < len and at - start - matched + all.len() >= block {
-            flush(out, text.bytes, start, at, &all, False)
+        if at < len and counts.total + at - rest >= block {
+            counts.literals!(text.bytes, rest, at)
+            flush(out, text.bytes, start, at, &all, &mut counts, False)
+            counts.teach(&mut finder)
+            counts = Counts.new()
             all.truncate!(0)
             start = at
             rest = at
-            matched = 0
+        } else if at < len or not ends {
+            counts.teach(&mut finder)
         }
     }
-    flush(out, text.bytes, start, len, &all, ends)
+    counts.literals!(text.bytes, rest, len)
+    flush(out, text.bytes, start, len, &all, &mut counts, ends)
     if ends { out.align!() }
+}
+// How often a block has each symbol, and how many bits stand behind the codes.
+Counts := (symbols: List(int), distances: List(int), extra: int = 0, total: int = 0) {
+    new := () -> Counts { Counts(List.repeat(0, spans.symbols), List.repeat(0, 30)) }
+    literals! := (&mut self, bytes: &List(u8), from: int, to: int) {
+        for i in from..to { self.symbols[int(bytes[i])] += 1 }
+        self.total += to - from
+    }
+    @Inline(Always)
+    match! := (&mut self, one: &parse.Sequence) {
+        (length, distance) := (lengths[one.size], distance_code(one.distance))
+        self.symbols[spans.stop + 1 + length] += 1
+        self.distances[distance] += 1
+        self.extra += spans.lengths[length].extra + spans.distances[distance].extra
+        self.total += 1
+    }
+    // What each symbol would take if a code could have parts of a bit.
+    teach := (&self, finder: &mut parse.Finder) {
+        mut literals := 0
+        mut plain := 0
+        mut matches := 0
+        mut pairs := 0
+        all := parse.eighths(numbers.max(1, self.total))
+        for i in 0..self.symbols.len() {
+            n := self.symbols[i]
+            if n == 0 { continue }
+            size := n * (all - parse.eighths(n))
+            if i < 256 { literals += n, plain += size } else { matches += n, pairs += size }
+        }
+        far := parse.eighths(numbers.max(1, matches))
+        for n in self.distances { if n > 0 { pairs += n * (far - parse.eighths(n)) } }
+        finder.learn!(literals, plain, matches, pairs)
+    }
 }
 flush := (
     out: &mut writer.Writer
@@ -60,39 +101,29 @@ flush := (
     from: int
     to: int
     all: &List(parse.Sequence)
+    counts: &mut Counts
     last: bool
 ) {
     end := { last => 1, 0 }
-    mut symbols := List.repeat(0, spans.symbols)
-    mut distances := List.repeat(0, 30)
-    symbols[spans.stop] = 1
-    // Bits behind the codes, which every kind of code has.
-    mut extra := 0
-    mut at := from
-    for one in all {
-        for i in at..at + one.literals { symbols[int(bytes[i])] += 1 }
-        at += one.literals + one.size
-        (length, distance) := (lengths[one.size], distance_code(one.distance))
-        symbols[spans.stop + 1 + length] += 1
-        distances[distance] += 1
-        extra += spans.lengths[length].extra + spans.distances[distance].extra
-    }
-    for i in at..to { symbols[int(bytes[i])] += 1 }
-    own := huffman.sizes(&symbols, huffman.longest)
-    far := huffman.sizes(&distances, huffman.longest)
+    counts.symbols[spans.stop] += 1
+    symbols := &counts.symbols
+    distances := &counts.distances
+    extra := counts.extra
+    own := huffman.sizes(symbols, huffman.longest)
+    far := huffman.sizes(distances, huffman.longest)
     head := Head.of(&own, &far)
-    made := head.bits() + cost(&symbols, &own) + cost(&distances, &far)
-    fixed := cost(&symbols, &spans.fixed) + cost(&distances, &spans.five)
+    made := head.bits() + cost(symbols, &own) + cost(distances, &far)
+    known := cost(symbols, &spans.fixed) + cost(distances, &spans.five)
     stored := (to - from) * 8 + ((to - from) / 0xFFFF + 1) * 40
-    if stored <= extra + numbers.min(made, fixed) {
+    if stored <= extra + numbers.min(made, known) {
         store(out, bytes, from, to, end)
-    } else if made < fixed {
+    } else if made < known {
         out.write!(end + 4, 3)
         head.write(out)
-        write_items(out, bytes, from, to, all, &own, &far)
+        Codes.of(&own, &far).write(out, bytes, from, to, all)
     } else {
         out.write!(end + 2, 3)
-        write_items(out, bytes, from, to, all, &spans.fixed, &spans.five)
+        fixed.write(out, bytes, from, to, all)
     }
 }
 // The bytes as they are, in blocks of the size that can be said.
@@ -109,41 +140,50 @@ store := (out: &mut writer.Writer, bytes: &List(u8), from: int, to: int, end: in
         if at == to { break }
     }
 }
-write_items := (
-    out: &mut writer.Writer
-    bytes: &List(u8)
-    from: int
-    to: int
-    all: &List(parse.Sequence)
-    own: &List(int)
-    far: &List(int)
-) {
-    codes := huffman.codes(own)
-    far_codes := huffman.codes(far)
-    mut symbols: List(writer.Bits) = []
-    for i in 0..codes.len() { symbols.push!(writer.Bits.of(codes[i], own[i])) }
-    // By length, with the bits behind the code.
-    mut sizes := List.repeat(writer.Bits(0), fewest)
-    for size in fewest..shape.longest + 1 {
-        span := spans.lengths[lengths[size]]
-        sizes.push!(
-            symbols[spans.stop + 1 + lengths[size]] + writer.Bits.of(size - span.first, span.extra)
-        )
+// The bits of each symbol, of each length with those behind it, and of each distance symbol.
+Codes := (symbols: List(writer.Bits), sizes: List(writer.Bits), far: List(writer.Bits)) {
+    of := (own: &List(int), far: &List(int)) -> Codes {
+        symbols := joined(own)
+        mut sizes := List.repeat(writer.Bits(0), fewest)
+        for size in fewest..shape.longest + 1 {
+            span := spans.lengths[lengths[size]]
+            sizes.push!(
+                symbols[spans.stop + 1 + lengths[size]]
+                    + writer.Bits.of(size - span.first, span.extra)
+            )
+        }
+        Codes(symbols, sizes, joined(far))
     }
-    mut at := from
-    for one in all {
-        write_literals(out, bytes, at, at + one.literals, &symbols)
-        at += one.literals + one.size
-        code := distance_code(one.distance)
-        span := &spans.distances[code]
-        // 15 and 5 bits, then 15 and 13.
-        whole := sizes[one.size] + writer.Bits.of(far_codes[code], far[code]) + writer.Bits
-            .of(one.distance - span.first, span.extra)
-        out.push!(whole)
+    write := (
+        &self
+        out: &mut writer.Writer
+        bytes: &List(u8)
+        from: int
+        to: int
+        all: &List(parse.Sequence)
+    ) {
+        mut at := from
+        for one in all {
+            write_literals(out, bytes, at, at + one.literals, &self.symbols)
+            at += one.literals + one.size
+            code := distance_code(one.distance)
+            span := &spans.distances[code]
+            // 15 and 5 bits, then 15 and 13.
+            behind := writer.Bits.of(one.distance - span.first, span.extra)
+            out.push!(self.sizes[one.size] + self.far[code] + behind)
+        }
+        write_literals(out, bytes, at, to, &self.symbols)
+        out.push!(self.symbols[spans.stop])
     }
-    write_literals(out, bytes, at, to, &symbols)
-    out.write!(codes[spans.stop], own[spans.stop])
 }
+joined := (sizes: &List(int)) -> List(writer.Bits) {
+    codes := huffman.codes(sizes)
+    mut out: List(writer.Bits) = []
+    for i in 0..codes.len() { out.push!(writer.Bits.of(codes[i], sizes[i])) }
+    out
+}
+// Those that a block need not say, made once.
+fixed := Codes.of(&spans.fixed, &spans.five)
 write_literals := (
     out: &mut writer.Writer
     bytes: &List(u8)
@@ -176,6 +216,7 @@ lengths := {
     }
     out
 }
+@Inline(Always)
 distance_code := (distance: int) -> int {
     distance <= 4 => distance - 1
     top := fse.highest(distance - 1)

@@ -1,6 +1,7 @@
 pub(ir)
 
 use ir.build.flow
+use ir.build.insert
 use ir.form
 use ir.optimize.spans
 use ir.step
@@ -203,6 +204,22 @@ most := 8
 
 pub ranges := (f: &mut form.Form) {
     if f.ops.any((op) { is_checked(op.what) }) and known(f) is Some(w) { shorten(f, &w) }
+    unmask(f)
+}
+// How far a shift goes says the lowest six bits alone, so what only keeps those is not needed. It
+// was until here: a range comes from it.
+unmask := (f: &mut form.Form) {
+    mut some := False
+    for v in 0..f.ops.len() {
+        op := f.ops[v]
+        if not op.what is form.ShiftLeft | form.ShiftRight | form.ShiftRightSigned { continue }
+        by := f.ops[op.b]
+        if by.what == form.Both and f.constant(by.b) is Some(n) and bits.and(n, 63) == 63 {
+            f.ops[v].b = by.a
+            some = True
+        }
+    }
+    if some { f.prune!(&List.repeat(-1, f.ops.len())) }
 }
 // The range of each value, or None when that takes too many rounds.
 pub known := (f: &form.Form) -> Option(Known) {
@@ -273,7 +290,26 @@ shorten := (f: &mut form.Form, w: &Known) {
         }
     }
     if renames { f.rename!(&same) }
-    if some or renames { f.prune!(&same) }
+    if settled(f, w) { some = True }
+    if some or renames { f.prune!(&same), insert.settle(f) }
+}
+// Where a phi can only get one number on a way, it gets that number.
+settled := (f: &mut form.Form, w: &Known) -> bool {
+    mut found: List((link: int, number: int)) = []
+    for b in &f.order {
+        for phi in &f.blocks[b].phis {
+            op := f.ops[phi]
+            if f.is_wide(phi) { continue }
+            for i in 0..op.b {
+                v := f.links[op.a + i]
+                if f.ops[v].what.stands_nowhere() { continue }
+                span := w.along(f, v, f.blocks[b].ways[i], b)
+                if span.low == span.high { found.push!((link = op.a + i, number = span.low)) }
+            }
+        }
+    }
+    for one in &found { f.links[one.link] = f.add!(form.Number, 0, 0, 0, one.number) }
+    found.len() > 0
 }
 plain := (
     f: &form.Form
@@ -366,6 +402,33 @@ test "one more than an index fits" {
         f.ops.any((one) { one.what == form.AddChecked }) == (count == 0)
     }
 }
+// A phi gets a word where that compares like `what` with 1, and 5 elsewhere. Its two values.
+told := (what: form.What) -> List(form.Op) {
+    ops := [
+        form.Op(form.Start, 0, 0, 0, 0)
+        form.Op(form.Given, 0, 0, 0, 0)
+        form.Op(form.Number, 0, 0, 0, 1)
+        form.Op(form.Number, 0, 0, 0, 5)
+        form.Op(form.AddChecked, 1, 2, 0, 7)
+        form.Op(what, 1, 2, 0, 0)
+        form.Op(form.Branch, 5, 1, 2, 0)
+        form.Op(form.Start, 0, 0, 0, 1)
+        form.Op(form.Jump, 0, 0, 0, 2)
+        form.Op(form.Phi, 9, 0, 0, 2)
+        form.Op(form.Start, 0, 0, 0, 2)
+        form.Op(form.Leave, 2, 2, 0, 0)
+    ]
+    mut f := form.Form.of(ops, [3, 1, 9, 4])
+    f.ops[9] = form.Op(form.Phi, 0, 2, 0, 2)
+    ranges(&mut f)
+    if verifier.wrong(&f) is Some(why) { panic(why) }
+    phi := f.ops[f.blocks[2].phis[0]]
+    List.generate(phi.b, (i) { f.ops[f.links[phi.a + i]] })
+}
+test "a phi gets the number that is the only one on a way" {
+    told(form.Same)[1].what == form.Number and told(form.Same)[1].n == 1
+    told(form.Less)[1].what == form.Given
+}
 // Twice what is loaded, and whether the sum still has its check when that is a count or not.
 doubled := (mark: int) -> bool {
     ops := [
@@ -386,6 +449,26 @@ test "the sum of two counts fits, and that of two words may not" {
 test "but a larger step can leave the range" {
     left(None, 2) == (True, False)
     left(Some(int.max()), 2) == (True, False)
+}
+
+// What says how far the shift goes when only the bits of `mask` are kept of it.
+far_of := (mask: int) -> form.What {
+    ops := [
+        form.Op(form.Start, 0, 0, 0, 0)
+        form.Op(form.Given, 0, 0, 0, 0)
+        form.Op(form.Number, 0, 0, 0, mask)
+        form.Op(form.Both, 1, 2, 0, 0)
+        form.Op(form.ShiftRight, 1, 3, 0, 0)
+        form.Op(form.Leave, 0, 1, 0, 0)
+    ]
+    mut f := form.Form.of(ops, [4])
+    ranges(&mut f)
+    if verifier.wrong(&f) is Some(what) { panic(what) }
+    f.ops[f.ops[f.links[0]].b].what
+}
+test "a shift needs no mask that keeps its six bits" {
+    far_of(63) == form.Given and far_of(255) == form.Given
+    far_of(31) == form.Both and far_of(62) == form.Both
 }
 
 // What is left of a count from 0 below 80, divided by 16, with a check that it is below that.

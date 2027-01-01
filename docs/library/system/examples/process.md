@@ -57,7 +57,7 @@ main := (sys: System) -> Result((), io.Error) {
         Ok(Some(copy)) => { mut one := copy, Some(one.wait!()?) }
         Err(_) => None
     }
-    here := copied.map((it) { (it.code, it.stdout.trim(), held.len()) })
+    here := copied.map((it) { (it.code, it.stdout.trim().copy(), held.len()) })
     sys.stdout.print("{here == { process.system == "windows" => None, Some((5, "4", 3)) }}")
     // One out of memory, as a compiler would run what it made. These bytes are no program.
     sys.stdout.print("{sys.process.from_bytes("held", &[1, 2, 3])?.run(&[]) is Err(_)}")
@@ -66,7 +66,7 @@ main := (sys: System) -> Result((), io.Error) {
     mut asked := sys.process.current()?.stream(&["waits"])?
     _ = asked.read(100)?
     asked.signal(process.Terminate)?
-    said := str.from(&asked.read(100)?).trim()
+    said := str.from(&asked.read(100)?).trim().copy()
     // One that finds a terminal and reads it, which Windows cannot give yet.
     mut drawn := True
     if process.system != "windows" {

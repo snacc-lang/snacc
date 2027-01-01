@@ -27,8 +27,7 @@ main := (sys: System) -> Result(()) {
     client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
     mut headers := http.Headers.new()
     _ = headers.set!("content-type", "application/json")
-    body := http.Bytes("\{\"a\": 1\}".bytes())
-    sent := client.send(&http.Request(http.Post, "https://example.org/in", headers, body))?
+    sent := client.send(&http.Request(http.Post, "https://example.org/in", headers, http.Bytes("\{\"a\": 1\}".bytes())))?
     sys.stdout.print("{sent.status}")
     Ok(())
 }
@@ -61,6 +60,19 @@ main := (sys: System) -> Result(()) {
 ```
 
 `listen(8080)` is reached from this machine only, and `listen(8080, address = "0.0.0.0")` from all. The server has limits for what a stranger can send. Forms, cookies and WebSocket: [web](../library/network/web.md).
+
+A handler can use what stands around it, such as a store. Then the routes are made there too, since [such a function can't be returned](../language/functions.md#surrounding-names):
+
+```parts
+use std.http
+
+main := (sys: System) -> Result(()) {
+    visits := sys.tasks.shared(0)
+    routes := http.Router.new([http.Route(http.Get, "/", (_request, _params) { http.Response.plain("{visits.change((n) { n += 1, n.copy() })}") })])
+    http.Server(&sys.tasks, &sys.clock).run(sys.net.listen(8080)?, (request) { routes.answer(request) })?
+    Ok(())
+}
+```
 
 A function or a record that takes a client names its two parameters, which `Client.new` fills from what it is given:
 
@@ -113,8 +125,7 @@ site := () -> http.Router {
     ])
 }
 asked := (url: str) -> int {
-    request := http.ServerRequest.from(http.Request(http.Get, url)).ok().expect("a request")
-    site().answer(&request).status
+    site().answer(&http.ServerRequest.from(http.Request(http.Get, url)).ok().expect("a request")).status
 }
 test "routes" {
     asked("http://localhost/hello/ada") == 200

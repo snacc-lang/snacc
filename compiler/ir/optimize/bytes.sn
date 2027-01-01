@@ -1,0 +1,236 @@
+pub(ir)
+
+use ir.build.insert
+use ir.form
+use ir.optimize.pairs
+use ir.step
+use ir.verifier
+use std.lists
+use std.maps
+use std.numbers
+
+// A word that is put together from bytes is taken at once where those stand together: in one value
+// that only loses some of them, or side by side in memory.
+pub bytes := (f: &mut form.Form) {
+    // Without a byte that moves up nothing is put together, and that is so in most functions.
+    if not f.ops.any((op) { op.what == form.ShiftLeft and shifts(f, op) is Some(_) }) { return }
+    first := f.ops.len()
+    mut all := Bytes(maps.Map.new(), [], [], List.repeat(-1, first), first)
+    for b in f.order.copy() {
+        for v in f.blocks[b].from..f.blocks[b].to {
+            if all.made(f, v) is Some(parts) {
+                all.known.set!(v, parts)
+                if f.ops[v].what == form.Either { all.whole!(f, v, &parts) }
+            }
+        }
+    }
+    if all.before.len() == 0 and all.same.all((to) { to < 0 }) { return }
+    f.rename!(&all.same)
+    insert.insert(f, &all.before, first)
+}
+
+// Where a byte is from: which one of which value, or nowhere when it is 0.
+Byte := (of: int, at: int)
+none := -1
+Parts := Array(Byte, 8)
+// `known` has the values whose bytes are from elsewhere, `before` where each new operation goes
+// and `same` which ones are another.
+Bytes := (
+    known: maps.Map(int, Parts)
+    before: List(int)
+    stamps: List(int)
+    same: List(int)
+    first: int
+) {
+    // The bytes of any value. A load gives no more than it loads.
+    of := (&self, f: &form.Form, v: int) -> Parts {
+        self.known.get(v) is Some(parts) => parts
+        op := &f.ops[v]
+        size := { op.what == form.Load and op.c > 0 => op.c, step.word }
+        mut out: Parts = .repeat(Byte(none, 0))
+        for i in 0..size { out[i] = Byte(v, i) }
+        out
+    }
+    // The bytes of a value that only moves those of others, or leaves some out.
+    made := (&self, f: &form.Form, v: int) -> Option(Parts) {
+        op := f.ops[v]
+        mut out: Parts = .repeat(Byte(none, 0))
+        op.what is {
+            form.ShiftLeft | form.ShiftRight => {
+                far := shifts(f, &op)?
+                by := { op.what == form.ShiftLeft => far, -far }
+                from := self.of(f, op.a)
+                for i in numbers.max(by, 0)..numbers.min(step.word + by, step.word) {
+                    out[i] = from[i - by]
+                }
+            }
+            form.Extend => {
+                if op.n < 0 { return None }
+                from := self.of(f, op.a)
+                for i in 0..op.n { out[i] = from[i] }
+            }
+            form.Both => {
+                (value, mask) := {
+                    f.constant(op.b) is Some(n) => (op.a, n)
+                    (op.b, f.constant(op.a)?)
+                }
+                from := self.of(f, value)
+                for i in 0..step.word {
+                    kept := bits.and(bits.shr(mask, i * 8), 0xFF)
+                    if kept == 0xFF { out[i] = from[i] } else if kept != 0 { return None }
+                }
+            }
+            form.Either => {
+                if not self.known.has(op.a) and not self.known.has(op.b) { return None }
+                (one, other) := (self.of(f, op.a), self.of(f, op.b))
+                for i in 0..step.word {
+                    if one[i].of != none and other[i].of != none { return None }
+                    out[i] = { one[i].of != none => one[i], other[i] }
+                }
+            }
+            _ => return None
+        }
+        Some(out)
+    }
+    add! := (&mut self, f: &mut form.Form, op: form.Op, before: int) -> int {
+        self.before.push!(before)
+        self.same.push!(-1)
+        f.ops.push!(op)
+        f.ops.len() - 1
+    }
+    // Makes `v` what its bytes are together, if that is one thing.
+    whole! := (&mut self, f: &mut form.Form, v: int, parts: &Parts) {
+        mut count := 0
+        for i in 0..step.word { if parts[i].of != none { count = i + 1 } }
+        if count == 0 { return }
+        if one(parts) is Some(value) {
+            self.keeps!(f, v, value, parts)
+        } else if self.loaded!(f, parts, count) is Some(value) {
+            self.keeps!(f, v, value, parts)
+        }
+    }
+    // Makes `v` what is left of a value.
+    keeps! := (&mut self, f: &mut form.Form, v: int, value: int, parts: &Parts) {
+        mut mask := 0
+        for i in 0..step.word {
+            if parts[i].of != none { mask = bits.or(mask, bits.shl(0xFF, i * 8)) }
+        }
+        of := &f.ops[value]
+        if of.what == form.Load and of.c > 0 and mask == step.cut(-1, of.c) {
+            self.same[v] = value
+            return
+        }
+        for width in [1, 2, 4] {
+            if mask == step.cut(-1, width) { f.change!(v, form.Extend, value, 0, 0, width), return }
+        }
+        kept := self.add!(f, form.Op(form.Number, 0, 0, 0, mask), v)
+        f.change!(v, form.Both, value, kept, 0, 0)
+    }
+    // One load for bytes that loads give, side by side and with nothing between that writes.
+    loaded! := (&mut self, f: &mut form.Form, parts: &Parts, count: int) -> Option(int) {
+        parts[0].of == none or parts[0].of >= self.first => None
+        start := f.ops[parts[0].of]
+        from := Place.of(f, &start)
+        mut last := 0
+        if self.stamps.len() == 0 { self.stamps = pairs.stamps(f) }
+        for i in 0..count {
+            (of, at) := (parts[i].of, parts[i].at)
+            if of == none or of >= self.first or f.ops[of].what != form.Load { return None }
+            place := Place.of(f, &f.ops[of])
+            if place.behind(at) != from.behind(parts[0].at + i)
+                    or self.stamps[of] != self.stamps[parts[0].of] {
+                return None
+            }
+            last = numbers.max(last, of)
+        }
+        off := start.n + parts[0].at
+        mut width := 1
+        while width < count { width *= 2 }
+        // What is read beside them has to be a part of the same item.
+        width > count and (off < 0 or off + width > int(f.ops[start.a].whole)) => None
+        Some(self.add!(f, form.Op(form.Load, start.a, 0, width, off), last))
+    }
+}
+// Where a load begins: at `base` and `by` times `index`, which is -1 for none, and `off` bytes on.
+Place := (base: int, index: int, by: int, off: int) {
+    of := (f: &form.Form, load: &form.Op) -> Place {
+        (base, off) := behind(f, load.a, load.n)
+        op := &f.ops[base]
+        op.what != form.Item => Place(base, -1, 0, off)
+        (index, more) := behind(f, op.b, 0)
+        Place(op.a, index, op.c, off +% op.n +% more *% op.c)
+    }
+    behind := (self, count: int) -> Place {
+        Place(self.base, self.index, self.by, self.off +% count)
+    }
+}
+// A value without the number that is added to it, and that with what was there.
+behind := (f: &form.Form, v: int, more: int) -> (int, int) {
+    op := &f.ops[v]
+    op.what == form.Item and op.b < 0 => (op.a, op.n +% more)
+    (v, more)
+}
+// By how many whole bytes a shift moves.
+shifts := (f: &form.Form, op: &form.Op) -> Option(int) {
+    far := f.constant(op.b)?
+    far < 0 or far >= step.word * 8 or far % 8 != 0 => None
+    Some(far / 8)
+}
+// The value that has all of these where they are.
+one := (parts: &Parts) -> Option(int) {
+    mut of := none
+    for i in 0..step.word {
+        if parts[i].of == none { continue }
+        if parts[i].at != i or (of != none and parts[i].of != of) { return None }
+        of = parts[i].of
+    }
+    Some(of)
+}
+
+// Three bytes behind each other in an item of `whole` bytes, one of which may be written in
+// between. What the word that they are put together to is then, and how much is loaded at once for
+// it.
+gathered := (count: int, whole: int, writes: bool, apart: bool = False) -> (form.What, int) {
+    mut ops := [
+        form.Op(form.Start, 0, 0, 0, 0)
+        form.Op(form.Given, 0, 0, 0, 0)
+        form.Op(form.Given, 0, 0, 0, 1)
+        form.Op(form.Item, 1, 2, 4, 0, whole = u8(whole))
+        form.Op(form.Load, 3, 0, 1, 0)
+    ]
+    for i in 1..count {
+        if writes and i == 1 { ops.push!(form.Op(form.Store, 1, 2, 1, 0)) }
+        before := { i == 1 => 4, ops.len() - 1 }
+        if apart {
+            ops.push!(form.Op(form.Item, 2, -1, 0, i))
+            ops.push!(form.Op(form.Item, 1, ops.len() - 1, 4, -3 * i))
+        }
+        at := ops.len()
+        from := { apart => at - 1, 3 }
+        ops.push!(form.Op(form.Load, from, 0, 1, { apart => 0, i }))
+        ops.push!(form.Op(form.Number, 0, 0, 0, i * 8))
+        ops.push!(form.Op(form.ShiftLeft, at, at + 1, 0, 0))
+        ops.push!(form.Op(form.Either, before, at + 2, 0, 0))
+    }
+    last := ops.len() - 1
+    ops.push!(form.Op(form.Leave, 0, 1, 0, 0))
+    mut f := form.Form.of(ops, [last], quick = 2)
+    bytes(&mut f)
+    if verifier.wrong(&f) is Some(what) { panic(what) }
+    made := &f.ops[f.links[0]]
+    made.what == form.Load => (form.Load, made.c)
+    of := &f.ops[made.a]
+    (made.what, { of.what == form.Load => of.c, 0 })
+}
+test "bytes side by side are one load" {
+    gathered(4, 0, False) == (form.Load, 4)
+    gathered(2, 0, False) == (form.Load, 2)
+    gathered(4, 0, False, apart = True) == (form.Load, 4)
+    gathered(3, 4, False) == (form.Both, 4)
+}
+test "but not when one may have changed" {
+    gathered(4, 0, True) == (form.Either, 0)
+}
+test "of three the first two are, when a fourth may be out of bounds" {
+    gathered(3, 0, False) == (form.Either, 2)
+}

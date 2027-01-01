@@ -136,7 +136,7 @@ In a package directory, `snacc check` and `snacc test` start at its `package.sn`
 
 ## Settings
 
-The program's `package.sn` can say how it is built:
+The program's `package.sn` can say how it is built. What a dependency says there is ignored.
 
 ```parts
 use std.package
@@ -147,14 +147,14 @@ build := package.Build(inline = 40, stack = 64 * 1024 * 1024)
 | Setting | Default | |
 |---|---|---|
 | `inline` | 7 | largest function inlined at every call, in syntax nodes. 0 inlines nothing |
+| `small` | none | modules, each with all below it, in which no call is inlined: for code that seldom runs |
 | `stack` | 1G | bytes of stack for the program and each thread |
 | `align` | 0 | bytes that a short loop does not cross where that costs time. 0 follows the machine (64 on x86_64, none on ARM), 1 turns it off |
 | `eval.steps` | 300_000_000 | how many steps a value may take at compile time |
 | `eval.memory` | 256M | how many bytes it may take |
 | `debug.variables` | 0 | 1 lets a debugger show [parameters and locals](debugging.md#gdb-and-lldb) with `--debug` |
 
-- A value is an integer or a product of integers.
+- A value is an integer or a product of integers, and `small` is a list: `small = ["commands", "std.html"]`.
 - For one build, `--set stack=64M` overrides `package.sn`, with K, M and G as powers of 1024.
 - `snacc package settings` lists them all with where each comes from.
-- Settings of a dependency are ignored.
 - `checks := package.Checks(..)` in the same file configures [`snacc check`](checks.md).

@@ -9,6 +9,8 @@ A test has no `System`. This module gives you in-memory stand-ins for files, str
 | `dir([("a/b.txt", "hello")])` | `fs.Reader`, `fs.Writer` and `fs.Opener(testing.File)` |
 | `input("text", chunk = int.max(), error = None)` | `io.Reader`, which returns at most `chunk` bytes per read, and fails at the end with the `io.Kind` in `error` |
 | `output(most = int.max())` with `str()` | `io.Writer`, which is `io.Full` after so many bytes |
+| `pipe(most = 65_536)`, both ends of a connection | `http.Transport`, `tls.Transport`, `io.Reader` and `io.Writer`, as a `net.Stream` is |
+| `listener()`: `dial()` gives a client its end, and `incoming()` goes over those of the server | a [server and its client](network/examples/http.md) in one test |
 | `clock(now)`, which stands still until somebody sleeps | `time.Clock` |
 | `env([("PORT", "80")])` | `process.Env` |
 | `tasks(seed)`, with `tasks` and `clock` | `tasks.Tasks` and `time.Clock`: a [schedule](concurrency/tasks.md#in-a-test) |

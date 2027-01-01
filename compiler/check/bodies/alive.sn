@@ -1,0 +1,137 @@
+pub(check)
+
+use check.bodies.borrowing
+use check.bodies.places
+use check.check
+use check.names.names
+use check.typing.reading
+use std.lists
+use std.maps
+use syntax.tree
+
+// A value without a name that a name is bound to a piece of lives as long as that name can: to the
+// end of the block, as if it stood in a line of its own in front. A `for` keeps what its head
+// points into in the same way, until the loop is done.
+
+// `bindings` are the lines that bind and are being read, `temporaries` the node of each value
+// without a name that has a borrow, by the local that stands for it, and `holds` the values that
+// stay to the end of the block, by the line that binds them.
+pub(check) Staying := (
+    bindings: List(Binding) = []
+    temporaries: maps.Map(int, int) = maps.Map.new()
+    holds: maps.Map(int, List(int)) = maps.Map.new()
+)
+// A line that binds, with the scope of its names. `results` are the nodes whose value becomes the
+// value of the line, and `watching` the values whose `drop!` can look at what they borrow.
+pub(check) Binding := (line: int, depth: int, results: maps.Set(int), watching: List(int))
+
+// The value of a line that binds. Nothing is kept for `_`, which has no name.
+pub read := (c: &mut check.Checker, line: int, type: int, value: int, binds: bool) -> check.Got {
+    if binds { begin(c, line, value) }
+    mut got := {
+        type > 0 => places.read_place(c, value, reading.read_type(c, type, c.body.where, False))
+        places.taken(c, value)
+    }
+    if binds { got.borrowed = done(c, got.type, got.borrowed) }
+    got
+}
+begin := (c: &mut check.Checker, line: int, value: int) {
+    mut results: maps.Set(int) = maps.Set.new()
+    mark(c, value, &mut results)
+    c.staying.bindings.push!(Binding(line, c.scopes.depth(), results, []))
+}
+// Behind the value: what it points into stays, and what has a `drop!` that looks holds its borrows.
+// While nobody knows the type of the value, the line says that it is missing.
+done := (c: &mut check.Checker, type: int, borrowed: tree.Span) -> tree.Span {
+    at := c.staying.bindings.len() - 1
+    (depth, line) := (c.staying.bindings[at].depth, c.staying.bindings[at].line)
+    out := { c.types.unclear!(type) => borrowed, lasting(c, borrowed, depth, line) }
+    binding := c.staying.bindings.pop!().or(Binding(0, 0, maps.Set.new(), []))
+    for id in &binding.watching { names.enter(c, id) }
+    out
+}
+// What an arm gives leaves its scope. When it is the value of a line that binds, the values without
+// a name in it go along to the line's block.
+pub arm := (c: &mut check.Checker, node: int, borrowed: tree.Span) -> tree.Span {
+    at := c.staying.bindings.len() - 1
+    at < 0 or not c.staying.bindings[at].results.has(&node) => borrowed
+    (depth, line) := (c.staying.bindings[at].depth, c.staying.bindings[at].line)
+    lasting(c, borrowed, depth, line)
+}
+// The same borrows, where those of values without a name are of ones that last as long as a name at
+// `depth`. For a line that binds, the generator is told which values to keep; `line` is 0 for a
+// loop, whose head stays by itself.
+pub lasting := (c: &mut check.Checker, borrowed: tree.Span, depth: int, line: int) -> tree.Span {
+    mut out: List(int) = []
+    mut changed := False
+    for i in borrowed.from..borrowed.to {
+        link := c.types.links[i]
+        one := c.borrows[link]
+        node := {
+            one.through or not borrowing.is_nobody(c, one.root) => 0
+            line == 0 => 0
+            made_at(c, c.staying.temporaries.get(&one.root).or(0))
+        }
+        if one.through or not borrowing.is_nobody(c, one.root) or (line > 0 and node == 0) {
+            out.push!(link)
+            continue
+        }
+        changed = True
+        mut held := c.locals[one.root].copy()
+        held.depth = depth
+        if line > 0 {
+            type := c.typed_at(node)
+            held.type = type
+            // Its own borrows can be of values without a name as well, which go first.
+            if c.types.keeps!(type) { held.borrowed = lasting(c, held.borrowed, depth, line) }
+            record(c, line, node)
+        }
+        c.locals.push!(held)
+        id := c.locals.len() - 1
+        if line > 0 and c.types.watches!(held.type) {
+            c.staying.bindings[c.staying.bindings.len() - 1].watching.push!(id)
+        }
+        c.lend!(check.Borrowed(id, one.path, one.changes, one.through, one.type, one.at))
+        out.push!(c.borrows.len() - 1)
+    }
+    not changed => borrowed
+    c.types.span!(&out)
+}
+// The node of the value itself, where a `&` that nobody wrote stands around it by now.
+made_at := (c: &check.Checker, node: int) -> int {
+    mut at := node
+    while at > 0 and c.kind(at) is tree.Borrow(_, of) { at = of }
+    at
+}
+record := (c: &mut check.Checker, line: int, node: int) {
+    mut all: List(int) = c.staying.holds.get(&line).map((it) { it.copy() }).or([])
+    if all.has(&node) { return }
+    all.push!(node)
+    c.staying.holds.set!(line, all)
+}
+// The nodes whose value can be the value of `e`.
+mark := (c: &check.Checker, e: int, out: &mut maps.Set(int)) {
+    c.kind(e) is {
+        tree.Parens(of) => mark(c, of, out)
+        tree.Block(all) => {
+            _ = out.push!(e)
+            for i in all.from..all.to {
+                line := c.link(i)
+                if c.kind(line) is tree.Arm(_, value) {
+                    _ = out.push!(value)
+                    mark(c, value, out)
+                }
+                if i == all.to - 1 { mark(c, line, out) }
+            }
+        }
+        tree.Match(_, arms) => {
+            for i in arms.from..arms.to {
+                if c.kind(c.link(i)) is tree.MatchArm(_, _, result) {
+                    _ = out.push!(result)
+                    mark(c, result, out)
+                }
+            }
+        }
+        _ => ()
+    }
+}

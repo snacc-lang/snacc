@@ -8,10 +8,10 @@ For programs that run [without an operating system](../../guide/bare.md): `main`
 | Right | Reaches |
 |---|---|
 | `ports` | the I/O ports of x86-64. `only` gives fewer of them |
-| `devices` | registers at addresses of memory. `at` refuses the memory of the program |
-| `cpu` | waiting for interrupts, the time, the firmware |
+| `devices` | registers at addresses of memory, and memory that a device uses by itself. `at` refuses the memory of the program |
+| `cpu` | waiting for interrupts, the time, the firmware, the debugger |
 
-**Ports and devices are the whole machine.** A device that copies memory by itself can be told to write anywhere, so give such a right only to code that you trust with all of the memory.
+**Each of them is the whole machine.** A device that copies memory by itself can be told to write anywhere, and so can a debugger by `semihost`. So give such a right only to code that you trust with all of the memory.
 
 ```test
 use std.hardware
@@ -43,6 +43,9 @@ registers := (machine: &hardware.Machine) -> int {
     region.write16(2, 1)
     region.write32(4, 1)
     region.write64(8, 1)
+    // A queue that the device reads and writes, and where it finds that.
+    queue := machine.devices.dma(4096)
+    region.write64(16, queue.address())
     int(region.read(0)) + int(region.read16(2)) + int(region.read32(4)) + region.read64(8)
 }
 time := (machine: &hardware.Machine) -> Never {
@@ -57,6 +60,11 @@ time := (machine: &hardware.Machine) -> Never {
 }
 test "the functions above are what a program calls" { True }
 ```
+
+- A register is read and written at a multiple of its size. Anything else is a panic, on every processor.
+- Each access happens where it is written and in that order, also between registers and memory of `dma`. So a device that is told of a queue finds all that was written into it before.
+- **A list is no memory for a device**: the program sees its memory at other addresses than the device does. `dma` has an `address` for both. It is never given back, so ask once and use it again.
+- On x86-64 the first 4 GB can be reached. On AArch64 it is 2 GB: the first for registers, the second as memory, as on QEMU's `virt`. A board whose devices stand above that needs page tables of its own, from a file with `raw`.
 
 ## `std.boards.pc`
 The PC that `qemu-system-x86_64` makes: its serial port, which is an `io.Writer`, its two interrupt controllers, its timer and its keyboard controller. `start` makes the port the console and says how the machine is turned off, with QEMU's `-device isa-debug-exit,iobase=0xf4,iosize=4` or its power management.
@@ -77,9 +85,10 @@ echo := (machine: &hardware.Machine) -> Never {
     keys := pc.Keyboard.open(machine)
     _ = pc.Timer.open(machine, 100)
     while {
+        // All that is there, and only then wait: a line that stays up does not interrupt again.
+        if serial.received() is Some(byte) { _ = serial.write(&[byte]), continue }
+        if keys.code() is Some(code) { serial.print("key {code}"), continue }
         _ = interrupts.wait()
-        if serial.received() is Some(byte) { _ = serial.write(&[byte]) }
-        if keys.code() is Some(code) { serial.print("key {code}") }
     }
 }
 test "the functions above are what a program calls" { True }
@@ -103,8 +112,8 @@ echo := (machine: &hardware.Machine) -> Never {
     interrupts.allow(27)
     mut timer := virt.Timer.open(machine, 100)
     while {
+        if serial.received() is Some(byte) { _ = serial.write(&[byte]), continue }
         if interrupts.wait() == 27 { timer.next() }
-        if serial.received() is Some(byte) { _ = serial.write(&[byte]) }
     }
 }
 test "the functions above are what a program calls" { True }

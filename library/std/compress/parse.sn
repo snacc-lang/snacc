@@ -4,6 +4,7 @@ use std.compress.pairs
 use std.compress.rows
 use std.compress.zstd.fse
 use std.encoding.binary.places
+use std.lists
 use std.numbers
 
 // Cuts what is packed into literals and matches, for DEFLATE and Zstandard: the last two
@@ -25,6 +26,9 @@ pub Shape := (
 // So many literals, then a match of `size` bytes that starts `distance` bytes back.
 pub Sequence := (literals: int, size: int, distance: int)
 
+// What a literal costs, and a match beside the bits of its distance, in eighths of a bit.
+Costs := (literal: int, head: int)
+
 // A match that was found; the higher `score`, the better: about how many quarters of a byte it
 // saves.
 Match := (size: int, distance: int, score: int)
@@ -33,8 +37,8 @@ Match := (size: int, distance: int, score: int)
 // `rows`.
 pub Text := (bytes: &List(u8), start: int, rows: &rows.Rows)
 
-// A match that is as long as this is taken without a look at the next byte.
-enough := 128
+// How many literals and matches it takes to learn from them.
+sample := 1024
 // Of a longer stretch without a search only the ends are entered, so that long matches cost
 // nothing.
 stretch := 384
@@ -51,6 +55,8 @@ pub Finder := (
     known: int
     last: int = 1
     other: int = 4
+    costs: Costs = Costs(64, 40)
+    is_taught: bool = False
 ) {
     // `tries` is how many places are looked at for each match, and `size` how many bytes will
     // come. What stands before `start` is a dictionary.
@@ -67,6 +73,8 @@ pub Finder := (
         out: &mut List(Sequence)
     ) -> int {
         bytes := text.bytes
+        if not self.is_taught { self.costs.literal = cost(bytes, from, to) }
+        first := out.len()
         mut anchor := from
         mut at := from
         while at + rows.read <= to {
@@ -99,7 +107,18 @@ pub Finder := (
                     and bytes[start - more - 1] == bytes[start - more - 1 - distance] {
                 more += 1
             }
-            out.push!(Sequence(start - more - anchor, size + more, distance))
+            one := Sequence(start - more - anchor, size + more, distance)
+            out.push!(
+                {
+                    // Most do not even have the last byte of the one before.
+                    one.literals == 0
+                        and out.len() > first
+                        and anchor > distance
+                        and bytes[anchor - 1] == bytes[anchor - 1 - distance] =>
+                            self.joined(bytes, anchor, one, out)
+                    one
+                }
+            )
             if distance != self.last { self.other = self.last, self.last = distance }
             anchor = start + size
             if &mut self.own is Pairs(own) { own.enter!(bytes, anchor - 2) }
@@ -120,6 +139,31 @@ pub Finder := (
         if self.own is Pairs(_) { self.known = at }
         anchor
     }
+    // What the literals and the matches of a block took, in eighths of a bit, so that the next one
+    // is judged by that. A few say nothing.
+    pub learn! := (&mut self, literals: int, plain: int, matches: int, pairs: int) {
+        if literals + matches < sample { return }
+        self.is_taught = True
+        if literals > 0 { self.costs.literal = numbers.max(8, plain / literals) }
+        if matches > 0 { self.costs.head = numbers.max(0, pairs / matches) }
+    }
+    // A match that fits as far as behind the first byte of the one before it takes the place of
+    // that, which is a literal then. `anchor` is where the one before ends.
+    joined := (
+        &self
+        bytes: &List(u8)
+        anchor: int
+        one: Sequence
+        out: &mut List(Sequence)
+    ) -> Sequence {
+        before := out[out.len() - 1]
+        more := before.size - 1
+        start := anchor - more
+        one.size + more > self.shape.longest => one
+        start <= one.distance or rows.shared(bytes, start - one.distance, start, more) < more => one
+        _ = out.pop!()
+        Sequence(before.literals + 1, one.size + more, one.distance)
+    }
     // How many bytes at `at` are those that stand `distance` before, or 0 for less than four.
     @Inline(Always)
     matched := (&self, bytes: &List(u8), at: int, distance: int, to: int) -> int {
@@ -138,8 +182,10 @@ pub Finder := (
     ) -> (at: int, size: int, distance: int) {
         mut found := self.best!(text, at, to, 0)
         mut start := at
+        // One that is long enough is taken without a look at the next byte.
+        enough := numbers.clamp(self.tries, 8, 128)
         while found.size > 0 and found.size < enough and start + 1 + rows.read <= to {
-            next := self.best!(text, start + 1, to, found.score + 3)
+            next := self.best!(text, start + 1, to, found.score + 24)
             if next.size == 0 { break }
             found = next
             start += 1
@@ -159,13 +205,11 @@ pub Finder := (
         }
         repeated >= most => out
         if &mut self.own is Rows(own) {
-            code := own.code(bytes, at)
             (size, distance) := own.longest(
                 bytes
                 at
-                code
                 self.tries
-                out.least()
+                out.least(self.costs.literal)
                 most
                 self.shape.window
             )
@@ -173,16 +217,15 @@ pub Finder := (
                 score := self.score(size, distance, False)
                 if score > out.score { out = Match(size, distance, score) }
             }
-            if self.known == at { own.enter!(code, at), self.known = at + 1 }
+            if self.known == at { own.enter!(bytes, at), self.known = at + 1 }
         }
         // The dictionary can be reached until a window of the content is there.
         if text.start > 0 and at - text.start <= self.shape.window {
             (more, back) := text.rows.longest(
                 bytes
                 at
-                text.rows.code(bytes, at)
                 self.tries
-                out.least()
+                out.least(self.costs.literal)
                 most
                 self.shape.window
             )
@@ -194,9 +237,9 @@ pub Finder := (
         out
     }
     score := (&self, size: int, distance: int, repeated: bool) -> int {
-        size * 4 - {
-            repeated and self.shape.is_repeating => 1
-            fse.highest(distance)
+        size * self.costs.literal - {
+            repeated and self.shape.is_repeating => 16
+            fse.highest(distance) * 8 + self.costs.head
         }
     }
     // Makes room for `size` bytes, of which those up to `known` are there.
@@ -227,7 +270,7 @@ pub Finder := (
 Match {
     // Each byte is worth four at most, so what is not longer than this is no better.
     @Inline(Always)
-    least := (&self) -> int { numbers.max(3, self.score / 4) }
+    least := (&self, literal: int) -> int { numbers.max(3, self.score / literal) }
 }
 Places {
     // For how many places there is room.
@@ -238,7 +281,7 @@ Places {
         end := numbers.min(to, bytes.len() - rows.read + 1)
         &mut self is {
             Pairs(own) => { for at in from..end { own.enter!(bytes, at) } }
-            Rows(own) => { for at in from..end { own.enter!(own.code(bytes, at), at) } }
+            Rows(own) => own.fill!(bytes, from, end)
         }
     }
 }
@@ -260,6 +303,22 @@ Shape {
         out.fill!(bytes, from, bytes.len())
         { out } is { Rows(own) => own, Pairs(_) => self.rows(0, tries) }
     }
+}
+
+// What a byte costs that is no match, in eighths of a bit: the entropy of the bytes there.
+cost := (bytes: &List(u8), from: int, to: int) -> int {
+    mut counts := List.repeat(0, 256)
+    for i in from..to { counts[int(bytes[i])] += 1 }
+    all := to - from
+    all == 0 => 64
+    mut out := 0
+    for n in counts { if n > 0 { out += n * (eighths(all) - eighths(n)) } }
+    numbers.max(8, out / all)
+}
+// The logarithm of a number above 0, in eighths: a line between two powers of two.
+pub eighths := (n: int) -> int {
+    top := fse.highest(n)
+    top * 8 + bits.shr(bits.shl(n, 3), top) - 8
 }
 
 sequences := (text: str, tries: int, from: int, longest: int) -> (all: List(Sequence), rest: int) {
@@ -293,4 +352,27 @@ test "a better match that begins one later is taken" {
     text := "abcde.1bcdfghijkl..abcdfghijkl"
     (all, _) := sequences(text, 8, 0, 999)
     all == [Sequence(20, 10, 13)]
+}
+test "a match that fits further back takes the place of the one before" {
+    // Nine bytes come again from the front, and all but the first of them, and more, from behind.
+    text := "12abcdefg--+2abcdefghijklmnopq**12abcdefghijklmnopq34567890"
+    for tries in [1, 8] {
+        (all, rest) := sequences(text, tries, 0, 999)
+        all == [Sequence(12, 8, 11), Sequence(13, 18, 21)] and rest == 51
+        // Not where it would be longer than a match may be.
+        (short, _) := sequences(text, tries, 0, 17)
+        short.all((one) { one.size <= 17 })
+    }
+}
+test "the costs follow what comes, and a few bytes teach nothing" {
+    shape := Shape(1024, 99, 1024, 4, False)
+    mut finder := Finder.new(shape, 8, 64, 0)
+    before := finder.costs.copy()
+    finder.learn!(3, 24, 1, 8)
+    finder.costs == before and not finder.is_taught
+    finder.learn!(1000, 48_000, 100, 9000)
+    finder.costs == Costs(48, 90) and finder.is_taught
+    // No literal, or no match: what was known of it stays.
+    finder.learn!(0, 0, 2000, 20_000)
+    finder.costs == Costs(48, 10)
 }

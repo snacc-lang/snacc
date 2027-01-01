@@ -24,7 +24,7 @@ answer := (request: &http.ServerRequest) -> http.Response {
         (http.Get, "/") => http.Response.html("<h1>Hello</h1>")
         (http.Post, "/count") => request.body(1000) is {
             Ok(bytes) => http.Response.json("\{\"bytes\": {bytes.len()}\}")
-            Err(why) => http.Response.plain("{why}", status = 413)
+            Err(why) => http.Response.plain("{why}", status = why.status())
         }
         (http.Get, "/old") => http.Response.redirect("/").expect("a place")
         _ => http.Response.plain("not found", status = 404)
@@ -106,35 +106,44 @@ test "dates" {
 }
 ```
 
-Both sides also work over a stream that is already there, which is how they are tested without a network:
+Both sides also work over a stream that is already there. [`testing.pipe`](../../testing.md#stand-ins) makes one in memory, and `testing.listener` lets a whole server run in a test:
 
 ```test
 use std.http
-use std.io
-use std.strings
 use std.testing
 
-Wire := (said: testing.Input, heard: Rc(testing.Output)) {
-    read := (&self, most: int) -> Result(List(u8), io.Error) { self.said.read(most) }
-    write := (&self, bytes: &List(u8)) -> Result((), io.Error) { self.heard.value().write(bytes) }
-    shutdown := (&self) -> Result((), io.Error) { Ok(()) }
-    set_timeout := (&self, read: Option(int), write: Option(int)) -> Result((), io.Error) { Ok(()) }
-    timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { Ok((None, None)) }
-}
+Side := Asks | Serves
+
 test "asking over a stream" {
-    heard := Rc(testing.output())
-    wire := Wire(testing.input("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok"), heard.copy())
-    answer := http.over(wire, &testing.clock(0), &http.Request(http.Get, "http://a/b")).expect("ok")
-    answer.read(1) == Ok("o".bytes()) and answer.body(10) is Ok(rest) and rest == "k".bytes()
-    heard.value().str() == "GET /b HTTP/1.1\r\nhost: a\r\nuser-agent: snacc\r\n\r\n"
+    (here, there) := testing.pipe()
+    there.write(&"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok".bytes())?
+    answer := http.over(here, &testing.clock(0), &http.Request(http.Get, "http://a/b"))?
+    answer.body(10)? == "ok".bytes()
+    there.read(1000)? == "GET /b HTTP/1.1\r\nhost: a\r\nuser-agent: snacc\r\n\r\n".bytes()
 }
-test "answering over a stream" {
-    heard := Rc(testing.output())
-    wire := Wire(testing.input("GET /#a HTTP/1.1\r\nhost: a\r\n\r\n"), heard.copy())
-    http.Server(&testing.tasks(1).tasks, &testing.clock(0)).answer(wire, (_request) { http.Response.plain("ok") })
-    heard.value().str().starts_with("HTTP/1.1 400 Bad Request\r\n")
+test "a server and its client" {
+    run := testing.tasks(1)
+    door := testing.listener()
+    server := http.Server(&run.tasks, &run.clock)
+    for done in run.tasks.together(&[Asks, Serves], (side) -> Result(()) {
+        side is {
+            Asks => {
+                got := http.over(door.dial()?, &run.clock, &http.Request(http.Get, "http://a/b"))?
+                door.close()
+                if got.body(10)? != "/b".bytes() { return Err("another answer") }
+            }
+            Serves => for one in door.incoming() {
+                server.answer(one?, (request) { http.Response.plain(request.url.path()) })
+            }
+        }
+        Ok(())
+    })? { done? == () }
 }
-test "why it was refused" { http.TooLarge.status() == 431 }
+test "why it was refused" {
+    http.TooLarge.status() == 431
+    request := http.ServerRequest.from(http.Request(http.Post, "http://a/", body = http.Bytes([1, 2])))?
+    request.body(1) is Err(why) and why.status() == 413
+}
 ```
 
 ```test

@@ -29,7 +29,7 @@ routes := () -> http.Router {
 - `/a` and `/a/` are different paths. A GET route answers HEAD too, unless the path has its own HEAD route.
 - A path with `.` or `..` has no route, and `*path` does not match a part with an escaped slash.
 - **Open a path value below a `Dir`**, as with `sys.fs.dir("public")?.read(&path)`. A link, or on Windows a `\` or a drive, could leave a path you build yourself.
-- `http.ServerRequest.from(http.Request(..))` makes a request without a network, to test a handler.
+- `http.ServerRequest.from(http.Request(..))` makes a request without a network, to test a handler. A handler that needs a store is written [where the store is](examples/web.md).
 
 ## Forms
 

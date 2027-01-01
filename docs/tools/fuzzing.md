@@ -60,7 +60,7 @@ test "every line runs" {
 | the property is false | yes, unless the test says that it is |
 | a panic, or anything else that ends the process | yes. Each search runs in a process of its own, so the others go on |
 | a value that takes more than 2 seconds, or `--timeout` if that is less | yes |
-| more than 1 GB of memory | yes, except on macOS, which has no such limit |
+| more than 1 GB of memory, or [half of what is left](#memory) if that is less | yes, except on macOS, which has no such limit |
 
 A test first runs as always. When that fails, its properties are not searched.
 
@@ -71,11 +71,24 @@ A test first runs as always. When that fails, its properties are not searched.
 | `--fuzz TIME` | how long to search, for all properties together: `30s`, `10m`. Each has one turn at least |
 | `--corpus DIR` | goes on with the values in this directory, and keeps them there at the end |
 | `--only NAME` | searches the tests whose name contains that |
-| `--jobs COUNT` | how many processes search at once, one for each core by default |
+| `--jobs COUNT` | how many processes search at once, one for each core by default. Fewer run where [memory](#memory) is short |
 
 Ctrl-C ends the search early: what was found is said and kept, as at the end of its time.
 
 Nothing is written without `--corpus`. The directory has a text file for each property, `FILE/NAME.NUMBER`, with a line of numbers for each value. They are the choices of a value, so they stop making sense when its type changes. For values that matter, use `cases`.
+
+## Memory
+
+All searches together stay below the memory that is left when they begin: that of the machine, or of a cgroup such as a container if it has less. Each has 1 GB where there is enough, and 256 MB at least. Where that is too much for one on each core, fewer run at once, and the command says so:
+
+```sh
+$ snacc test --fuzz 1h
+27 of 64 searches at once, each with 268 MB of memory at most
+```
+
+A value that fails for want of memory is tried again with nothing beside it, and up to 1 GB. When it holds then, it is no failure, and the search goes on with fewer processes that have twice as much. On macOS nothing says how much is left, so `--jobs` is the only limit there.
+
+A search keeps the values that came to new places, the shortest first, up to a 64th of its memory.
 
 ## What makes a good property
 

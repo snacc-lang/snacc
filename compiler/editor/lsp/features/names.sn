@@ -1,6 +1,8 @@
 pub(editor.lsp)
 
 use check.facts.said
+use commands.incremental.queries
+use commands.incremental.session
 use editor.lsp.features.carried
 use editor.lsp.judge
 use editor.lsp.places
@@ -10,17 +12,20 @@ use std.maps
 use std.paths
 use std.process
 use std.strings
+use syntax.source
 use syntax.source.refused
 
 // What an editor asks about names. `snacc query names` answers all of it, also of the functions
 // that are right in a program that is not.
 
-// `library` is the directory where the library stands as files, if it does. `last` is the program
-// that was asked about before: what stands in the library is seen from there. `kept` are the
-// answers since something changed, `facts` those about names as they were read, `pages` the files,
-// and `checked` what is wrong. `moves` says whether an answer can rename a file.
+// `session` has the program that was checked last, which is asked before a process is started for a
+// question. `library` is the directory where the library stands as files, if it does. `last` is the
+// program that was asked about before: what stands in the library is seen from there. `kept` are
+// the answers since something changed, `facts` those about names as they were read, `pages` the
+// files, and `checked` what is wrong. `moves` says whether an answer can rename a file.
 pub Names := (
     sys: &System
+    session: session.Session
     open: judge.Open
     by: lsp.Encoding
     library: Option(str) = None
@@ -33,8 +38,35 @@ pub Names := (
     priv seen: maps.Map(str, carried.Snapshot) = maps.Map.new()
     priv shown: maps.Map(str, Rc(List(said.Fact))) = maps.Map.new()
 ) {
-    pub of := (sys: &System, open: judge.Open, by: lsp.Encoding, library: Option(str)) -> Names {
-        Names(sys, open, by, library)
+    pub of := (
+        sys: &System
+        session: session.Session
+        open: judge.Open
+        by: lsp.Encoding
+        library: Option(str)
+    ) -> Names {
+        Names(sys, session, open, by, library)
+    }
+    // Asks about other texts of the same program, until `back!` brings what is open and what is
+    // known of it.
+    pub trying! := (&mut self, open: judge.Open) -> Before {
+        Before(
+            replace(&mut self.open, open)
+            replace(&mut self.checked, maps.Map.new())
+            replace(&mut self.kept, maps.Map.new())
+            replace(&mut self.facts, maps.Map.new())
+            replace(&mut self.pages, maps.Map.new())
+            replace(&mut self.shown, maps.Map.new())
+        )
+    }
+    pub back! := (&mut self, before: Before) {
+        Before(open, checked, kept, facts, pages, shown) := before
+        self.open = open
+        self.checked = checked
+        self.kept = kept
+        self.facts = facts
+        self.pages = pages
+        self.shown = shown
     }
     // Something is another one than before.
     pub forget! := (&mut self) {
@@ -50,7 +82,7 @@ pub Names := (
     pub page! := (&mut self, path: &str) -> Rc(lsp.Lines) {
         self.pages.get(path) is Some(it) => it.copy()
         out := Rc(lsp.Lines.of(self.texts().of(path)))
-        self.pages.set!(path.copy(), out.copy())
+        self.pages.set!(path, out.copy())
         out
     }
     pub range! := (&mut self, at: &refused.Place) -> lsp.Range {
@@ -69,27 +101,27 @@ pub Names := (
     }
 
     // What the compiler says of a program, a line for each thing, or nothing when it cannot.
-    said!(T) := (&mut self, root: &str, command: List(str), more: List(str)) -> Option(List(T)) {
+    said!(T) := (&mut self, root: &str, query: queries.Query) -> Option(List(T)) {
         mut out: List(T) = []
-        for line in &self.lines!(root, command, more)? {
+        for line in &self.lines!(root, query)? {
             read: Result(T, json.Error) = json.parse(line)
             Ok(one) := read else => return None
             out.push!(one)
         }
         Some(out)
     }
-    // A question that another one will need the answer of, started beside it.
-    pub early! := (
-        &mut self
-        root: &str
-        command: List(str)
-        more: List(str)
-    ) -> Option((str, process.Child)) {
-        key := "{command.join(" ")} {root} {more.join(" ")}"
-        root == "" or self.kept.has(&key) => None
+    // A question that another one will need the answer of, started beside it where no kept program
+    // answers at once.
+    pub early! := (&mut self, root: &str, query: queries.Query) -> Option((str, process.Child)) {
+        key := key_of(root, &query)?
+        self.kept.has(&key) => None
+        (command, more) := query.words()
         library := judge.needed(&self.library, &more)
+        (args, _) := self.question(root, &library)
+        self.session.holds(&args) => None
         Ok(child) := judge.start(self.sys, command, root, &self.open, &library, &more) else =>
             return None
+        self.session.work.spawned += 1
         Some((key, child))
     }
     pub keep! := (&mut self, asked: Option((str, process.Child))) {
@@ -98,37 +130,62 @@ pub Names := (
             self.kept.set!(key, got.stdout.copy())
         }
     }
+    // The check that a program is kept for.
+    question := (&self, root: &str, library: &Option(str)) -> (List(str), str) {
+        command := ["check", "--errors", "--stay"]
+        judge.question(self.sys, command, root, &self.open, library, &[])
+    }
+    // From the kept program, or None when a process has to be started for it.
+    held! := (
+        &mut self
+        root: &str
+        query: Option(queries.Query)
+        library: &Option(str)
+    ) -> Option(process.Captured) {
+        (args, open) := self.question(root, library)
+        self.session.query!(&args, open, &query, judge.longest).ok()?
+    }
     // What is asked again is not worked out again.
-    lines! := (&mut self, root: &str, command: List(str), more: List(str)) -> Option(List(str)) {
-        root == "" => None
-        key := "{command.join(" ")} {root} {more.join(" ")}"
-        self.kept.get(&key) is Some(it) => Some(it.lines())
+    lines! := (&mut self, root: &str, query: queries.Query) -> Option(List(str)) {
+        key := key_of(root, &query)?
+        self.kept.get(&key) is Some(it) => Some(it.lines().strs())
+        (command, more) := query.words()
         library := judge.needed(&self.library, &more)
-        Ok(child) := judge.start(self.sys, command, root, &self.open, &library, &more) else =>
-            return None
-        Ok(got) := judge.ended(child) else => return None
+        got := {
+            self.held!(root, Some(query), &library) is {
+                Some(it) => it
+                None => {
+                    Ok(child) := judge.start(
+                        self.sys
+                        command
+                        root
+                        &self.open
+                        &library
+                        &more
+                    ) else => return None
+                    self.session.work.spawned += 1
+                    Ok(it) := judge.ended(child) else => return None
+                    it
+                }
+            }
+        }
         got.code != 0 => None
         self.kept.set!(key, got.stdout.copy())
-        Some(got.stdout.lines())
+        Some(got.stdout.lines().strs())
     }
-    // What is asked for is an option with the name of the file, and what stands behind that.
-    pub asked!(T) := (
-        &mut self
-        path: &str
-        command: List(str)
-        option: str
-        behind: str = ""
-    ) -> Option(List(T)) {
+    // What is asked about a file of a program, which it is remembered for.
+    pub asked!(T) := (&mut self, path: &str, query: queries.Query) -> Option(List(T)) {
         root := self.root(path)
         // All of the path, since a file of the program can be called like one of the library.
         self.last = root
-        self.said!(&root, command, [option, "{path}{behind}"])
+        self.said!(&root, query)
     }
     // Names of a program, read once.
-    pub facts! := (&mut self, root: &str, more: List(str)) -> Option(Rc(List(said.Fact))) {
-        key := "{root} {more.join(" ")}"
+    pub facts! := (&mut self, root: &str, tells: source.Tells) -> Option(Rc(List(said.Fact))) {
+        query := queries.Query.Names(tells)
+        key := key_of(root, &query)?
         self.facts.get(&key) is Some(it) => Some(it.copy())
-        read: List(said.Fact) = self.said!(root, ["query", "names"], more)?
+        read: List(said.Fact) = self.said!(root, query)?
         out := Rc(self.shelved(read))
         self.facts.set!(key, out.copy())
         Some(out)
@@ -138,32 +195,38 @@ pub Names := (
         self.last = self.root(path)
         self.shown.get(path) is Some(it) => Some(it.copy())
         root := self.last.copy()
-        now := self.facts!(&root, ["--within", path.copy()])
+        now := self.facts!(&root, within(path))
         Some(text) := self.open.get(path) else => return now
         before := self.seen.get(path)
         before == None and now == None => None
         all := now.map((it) { it.value().copy() }).or([])
         out := Rc(carried.carried(path, before, &text, &all))
-        self.seen.set!(path.copy(), carried.Snapshot(text, out.copy()))
-        self.shown.set!(path.copy(), out.copy())
+        self.seen.set!(path, carried.Snapshot(text, out.copy()))
+        self.shown.set!(path, out.copy())
         Some(out)
     }
     // What is refused in a program. The warnings take five times as long, and nobody needs them for
     // a rename.
     pub errors! := (&mut self, root: &str) -> Result(List(refused.Refused), str) {
         self.checked.get(root) is Some(it) => Ok(it.copy())
-        command := ["check", "--errors"]
-        judge.mistakes(
-            &judge.ended(judge.start(self.sys, command, root, &self.open, &None, &[])?)?
-            &self.library
-        )
+        got := {
+            self.held!(root, None, &None) is {
+                Some(it) => it
+                None => {
+                    command := ["check", "--errors"]
+                    self.session.work.spawned += 1
+                    judge.ended(judge.start(self.sys, command, root, &self.open, &None, &[])?)?
+                }
+            }
+        }
+        judge.mistakes(&got, &self.library)
     }
     // Every name of the program that means the same as the one at a place.
     pub same! := (&mut self, asked: &lsp.PositionParams) -> Option(List(said.Fact)) {
         self.alike!(places.path(asked.document.uri)?, self.place!(asked)?)
     }
     pub alike! := (&mut self, path: &str, place: str) -> Option(List(said.Fact)) {
-        read: List(said.Fact) = self.asked!(path, ["query", "names"], "--at", place)?
+        read: List(said.Fact) = self.asked!(path, queries.Query.Names(at("{path}{place}")))?
         Some(self.shelved(read))
     }
     // What the library holds is found where it stands as files.
@@ -206,7 +269,7 @@ pub Names := (
         Some(lsp.Hover(
             lsp.Markup(
                 lsp.markup.markdown
-                "```snacc\n{one.says}\n```{ one.doc == "" => "", "\n{one.doc}" }"
+                "```snacc\n{one.says}\n```{ one.filled is { Some(it) => "\nhere: `{it}`", None => "" } }{ one.doc == "" => "", "\n{one.doc}" }"
             )
             Some(self.range!(&one.at))
         ))
@@ -219,13 +282,13 @@ pub Names := (
     pub related! := (
         &mut self
         asked: &lsp.PositionParams
-        option: str
+        wants: source.Wants
     ) -> Option(List(lsp.Location)) {
         path := places.path(asked.document.uri)?
         place := self.place!(asked)?
         self.last = self.root(&path)
         root := self.last.copy()
-        all := self.facts!(&root, ["--at", "{path}{place}", option])?
+        all := self.facts!(&root, at("{path}{place}", wants))?
         mut out: List(lsp.Location) = []
         for one in all.value() { if self.location!(&one.at) is Some(it) { out.push!(it) } }
         Some(out)
@@ -253,7 +316,7 @@ pub Names := (
     pub signature! := (&mut self, asked: &lsp.PositionParams) -> Option(lsp.SignatureHelp) {
         path := places.path(asked.document.uri)?
         place := self.place!(asked)?
-        all: List(said.Called) = self.asked!(path, ["query", "call"], "--at", place)?
+        all: List(said.Called) = self.asked!(&path, queries.Query.Call("{path}{place}"))?
         one := all.get(0)?
         one.spans.len() != one.takes.len() => None
         mut parameters: List(lsp.Parameter) = []
@@ -274,6 +337,27 @@ pub Names := (
         ))
     }
 }
+// What the names of one file are asked with.
+pub within := (path: &str) -> source.Tells { source.Tells(Some(path.copy()), None, source.Uses) }
+// What all that means the name at a place is asked with.
+at := (place: str, wants: source.Wants = source.Uses) -> source.Tells {
+    source.Tells(None, Some(place), wants)
+}
+// What an answer is remembered by.
+key_of := (root: &str, query: &queries.Query) -> Option(str) {
+    root == "" => None
+    (command, more) := query.words()
+    Some("{command.join(" ")} {root} {more.join(" ")}")
+}
+// What is open and what is known of it.
+pub Before := (
+    open: judge.Open
+    checked: maps.Map(str, List(refused.Refused))
+    kept: maps.Map(str, str)
+    facts: maps.Map(str, Rc(List(said.Fact)))
+    pages: maps.Map(str, Rc(lsp.Lines))
+    shown: maps.Map(str, Rc(List(said.Fact)))
+)
 shelve_in := (at: &mut Option(refused.Place), library: &Option(str)) {
     Some(found) := at else => return
     mut it := found

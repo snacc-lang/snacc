@@ -60,14 +60,7 @@ main := () { _ = f }
 ## `suspect.key`
 ```
 use std.maps
-main := () {
-    ages := maps.Map.from(&[
-        ("a", 1)
-        ("b", 2)
-        ("a", 3)
-    ])
-    _ = ages.get(&"a")
-}
+main := () { _ = maps.Map.from(&[("a", 1), ("b", 2), ("a", 3)]).get(&"a") }
 ```
 
 ## `suspect.mask`
@@ -87,6 +80,15 @@ f := (all: &List(int)) -> int {
 ```
 use std.paths
 f := (dir: &str) -> str { paths.join(dir, "/etc") }
+```
+
+## `suspect.pointer`
+```
+use std.c
+f := (name: &str) -> bool {
+    at := c.Text.from(name).expect("no 0 in it").pointer()
+    at.is_null()
+}
 ```
 
 ## `suspect.repeat`

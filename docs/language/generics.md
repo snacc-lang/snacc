@@ -87,3 +87,14 @@ Log := (lines: List(str)) {
 - `b: T = 3` is refused next to `a: T` when `T` is another type.
 - A default that fits every `T`, like `[]` for a `List(T)`, leaves `T` to the other arguments.
 - The fields of a type work the same way.
+
+## What is known without an annotation
+Types come from the arguments, and from the type that is expected of the result. That also goes through methods and operators: what a method is called on gets its type from what is wanted of the method, when both are the same type with other parameters.
+
+```
+low := (v: Simd(u32, 4)) -> Simd(u32, 4) { v +% Simd.splat(1).shl(2) }
+```
+
+It doesn't go through a result that is a parameter alone. `Some(3).or(4)` is an `int` also where a `u8` is expected, since a smaller number could have become a larger one on its way. Write `3` with its type there: `Some(u8(3)).or(4)`.
+
+A function with type parameters stands outside of functions. In a block a function is one value, and not one for each type.

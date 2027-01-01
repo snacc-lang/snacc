@@ -57,3 +57,4 @@ It also has these functions:
 | `sys.name()` | that name, without its directory |
 | `sys.cwd()` | a `Result(str, io.Error)`: the directory the program was started in, from the root |
 | `sys.cores()` | how many cores the program may use |
+| `sys.memory()` | how many bytes this program and those it starts can still get, as an `Option(int)`: what the machine or its cgroup has left. `None` on macOS, in WebAssembly and without a system |

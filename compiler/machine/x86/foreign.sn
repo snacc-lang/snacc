@@ -3,6 +3,7 @@ pub(machine.x86)
 use ir.form
 use ir.step
 use machine.body
+use machine.foreign
 use machine.machine
 use machine.operands
 use machine.target
@@ -28,31 +29,31 @@ pub call := (w: &mut operands.Work, v: int) {
     how := calls.convention(w.body.system)
     // The stack stands at a multiple of 16 when the function is called.
     room := how.room + numbers.round_up(plan.size, 16)
-    if room > 0 { w.body.with_number!(5, bytes.stack, room) }
+    x86.sink(&mut w.body, room)
     for one in &plan.moves {
-        Stack(off) := one.to else => continue
+        foreign.Stack(off) := one.to else => continue
         w.body.at!(0x8B, x86.result, given(one.arg, count))
-        if one.from >= 0 {
-            w.body.at!(0x8B, x86.result, body.Place(x86.result, -1, 1, one.from))
+        if one.from is Some(from) {
+            w.body.at!(0x8B, x86.result, body.Place(x86.result, -1, 1, from))
         }
         w.body.at!(0x89, x86.result, body.Place(bytes.stack, -1, 1, how.room + off))
     }
     for one in &plan.moves {
-        Real(x) := one.to else => continue
-        if one.from < 0 {
-            w.body.load_real!(x, given(one.arg, count), step.word)
-        } else {
+        foreign.Real(x) := one.to else => continue
+        if one.from is Some(from) {
             w.body.at!(0x8B, x86.result, given(one.arg, count))
-            w.body.load_real!(x, body.Place(x86.result, -1, 1, one.from), one.size)
+            w.body.load_real!(x, body.Place(x86.result, -1, 1, from), one.size)
+        } else {
+            w.body.load_real!(x, given(one.arg, count), step.word)
         }
     }
     for one in &plan.moves {
-        Word(r) := one.to else => continue
+        foreign.Word(r) := one.to else => continue
         w.body.at!(0x8B, r, given(one.arg, count))
-        if one.from >= 0 { w.body.at!(0x8B, r, body.Place(r, -1, 1, one.from)) }
+        if one.from is Some(from) { w.body.at!(0x8B, r, body.Place(r, -1, 1, from)) }
     }
     // A function with any number of values reads in al how many registers have floats.
-    w.body.number!(x86.result, plan.moves.count((one) { one.to is Real(_) }))
+    w.body.number!(x86.result, plan.moves.count((one) { one.to is foreign.Real(_) }))
     // C may be made for less: `x86.clears`.
     if w.body.vex() { w.body.bytes.extend!(&x86.vzeroupper) }
     // call [r11]
@@ -63,11 +64,11 @@ pub call := (w: &mut operands.Work, v: int) {
     if plan.out.len() > 0 {
         w.body.at!(0x8B, x86.count, body.Place(bytes.stack, -1, 1, (count + 1) * step.word))
         for one in &plan.out {
-            to := body.Place(x86.count, -1, 1, one.from)
+            to := body.Place(x86.count, -1, 1, one.at)
             one.to is {
-                Word(r) => w.body.at!(0x89, r, &to)
-                Real(x) => w.body.store_real!(&to, x, one.size)
-                Stack(_) => ()
+                foreign.Word(r) => w.body.at!(0x89, r, &to)
+                foreign.Real(x) => w.body.store_real!(&to, x, one.size)
+                foreign.Stack(_) => ()
             }
         }
     }
@@ -76,44 +77,42 @@ pub call := (w: &mut operands.Work, v: int) {
     w.put!(v, x86.result)
 }
 
-Seat := Word(int) | Real(int) | Stack(int)
-// What goes from where to where. `arg` is the value, and -1 where a record that is given back goes.
-// With `from` it is `size` bytes of the record whose address that word is, else the word itself.
-Move := (arg: int, to: Seat, from: int = -1, size: int = 8)
-// `size` is how many bytes of the stack are used. `out` has the registers with a record that comes
-// back, and where each goes in there.
-Plan := (moves: List(Move) = [], size: int = 0, out: List(Move) = [])
 // Windows has a slot for each value, which is a register or a word of the stack. All others count
 // each kind of register, and a record takes one for each 8 bytes, or all of it goes to the stack.
-seats_of := (of: &step.Signature, system: target.System) -> Plan {
+seats_of := (of: &step.Signature, system: target.System) -> foreign.Plan {
     registers := &calls.convention(system).given
     system == target.Windows => windows(of, registers)
     system_v(of, registers)
 }
 // Those that Windows passes as a number; all other records go by their address.
 fits_word := (size: int) -> bool { size == 1 or size == 2 or size == 4 or size == 8 }
-windows := (of: &step.Signature, registers: &List(int)) -> Plan {
-    mut plan := Plan()
+windows := (of: &step.Signature, registers: &List(int)) -> foreign.Plan {
+    mut plan := foreign.Plan()
     mut slot := 0
-    if of.gives is step.Record(size, _, _, _, _) {
+    if of.gives is step.Record(size, ..) {
         if fits_word(size) {
-            plan.out.push!(Move(-1, Word(x86.result), 0))
+            plan.out.push!(foreign.Part(foreign.Word(x86.result), 0))
         } else {
-            plan.moves.push!(Move(-1, Word(registers[0])))
+            plan.moves.push!(foreign.Move(-1, foreign.Word(registers[0])))
             slot = 1
         }
     }
     for i in 0..of.takes.len() {
-        from := of.takes[i] is { step.Record(size, _, _, _, _) and fits_word(size) => 0, _ => -1 }
-        to := {
-            slot >= registers.len() => Stack((slot - registers.len()) * step.word)
-            of.takes[i] is step.Real(_) => Real(slot)
-            Word(registers[slot])
+        from := of.takes[i] is {
+            step.Record(size, ..) and fits_word(size) => Some(0)
+            _ => None
         }
-        if to is Stack(off) { plan.size = off + step.word }
-        plan.moves.push!(Move(i, to, from))
+        to := {
+            slot >= registers.len() => foreign.Stack((slot - registers.len()) * step.word)
+            of.takes[i] is step.Real(_) => foreign.Real(slot)
+            foreign.Word(registers[slot])
+        }
+        if to is foreign.Stack(off) { plan.size = off + step.word }
+        plan.moves.push!(foreign.Move(i, to, from))
         // A function with any number of values looks for each in the register for a number.
-        if to is Real(_) and of.named != None { plan.moves.push!(Move(i, Word(registers[slot]))) }
+        if to is foreign.Real(_) and of.named != None {
+            plan.moves.push!(foreign.Move(i, foreign.Word(registers[slot])))
+        }
         slot += 1
     }
     plan
@@ -130,13 +129,13 @@ reals_in := (fields: &List(step.Field), at: int) -> Option(bool) {
     }
     found
 }
-system_v := (of: &step.Signature, registers: &List(int)) -> Plan {
-    mut plan := Plan()
+system_v := (of: &step.Signature, registers: &List(int)) -> foreign.Plan {
+    mut plan := foreign.Plan()
     mut words := 0
     mut reals := 0
     if of.gives is step.Record(size, fields, _, _, odd) {
         if size > 16 or odd {
-            plan.moves.push!(Move(-1, Word(registers[0])))
+            plan.moves.push!(foreign.Move(-1, foreign.Word(registers[0])))
             words = 1
         } else {
             mut whole := 0
@@ -144,12 +143,12 @@ system_v := (of: &step.Signature, registers: &List(int)) -> Plan {
             for k in 0..step.words_for(size) {
                 reals_in(&fields, k * step.word) is {
                     Some(True) => {
-                        plan.out.push!(Move(-1, Real(floats), k * step.word))
+                        plan.out.push!(foreign.Part(foreign.Real(floats), k * step.word))
                         floats += 1
                     }
                     Some(False) => {
                         to := { whole == 0 => x86.result, x86.rest }
-                        plan.out.push!(Move(-1, Word(to), k * step.word))
+                        plan.out.push!(foreign.Part(foreign.Word(to), k * step.word))
                         whole += 1
                     }
                     None => ()
@@ -167,19 +166,22 @@ system_v := (of: &step.Signature, registers: &List(int)) -> Plan {
                 whole := classes.count((one) { one == Some(False) })
                 if size > 16 or odd or words + whole > registers.len() or reals + floats > 8 {
                     if align > step.word { plan.size = numbers.round_up(plan.size, 16) }
-                    for k in 0..count {
-                        plan.moves.push!(Move(i, Stack(plan.size), k * step.word))
-                        plan.size += step.word
-                    }
+                    plan.on_stack!(i, size)
                 } else {
                     for (k, class) in classes.enumerate() {
                         class is {
                             Some(True) => {
-                                plan.moves.push!(Move(i, Real(reals), k * step.word))
+                                plan.moves.push!(
+                                    foreign.Move(i, foreign.Real(reals), Some(k * step.word))
+                                )
                                 reals += 1
                             }
                             Some(False) => {
-                                plan.moves.push!(Move(i, Word(registers[words]), k * step.word))
+                                plan.moves.push!(foreign.Move(
+                                    i
+                                    foreign.Word(registers[words])
+                                    Some(k * step.word)
+                                ))
                                 words += 1
                             }
                             None => ()
@@ -187,12 +189,18 @@ system_v := (of: &step.Signature, registers: &List(int)) -> Plan {
                     }
                 }
             }
-            step.Real(_) and reals < 8 => { plan.moves.push!(Move(i, Real(reals))), reals += 1 }
+            step.Real(_) and reals < 8 => {
+                plan.moves.push!(foreign.Move(i, foreign.Real(reals)))
+                reals += 1
+            }
             step.Whole(_) and words < registers.len() => {
-                plan.moves.push!(Move(i, Word(registers[words])))
+                plan.moves.push!(foreign.Move(i, foreign.Word(registers[words])))
                 words += 1
             }
-            _ => { plan.moves.push!(Move(i, Stack(plan.size))), plan.size += step.word }
+            _ => {
+                plan.moves.push!(foreign.Move(i, foreign.Stack(plan.size)))
+                plan.size += step.word
+            }
         }
     }
     plan
@@ -208,9 +216,8 @@ buffer := 32
 pub entered := (code: &mut machine.Code, one: &machine.Entered) {
     how := calls.convention(code.system)
     plan := seats_of(&one.of, code.system)
-    // A record that is given back has its place in front of all.
-    lead := { one.of.gives is step.Record(_, _, _, _, _) => 1, 0 }
-    count := one.of.takes.len() + lead
+    words := foreign.words(&one.of)
+    count := words.len()
     mut out := body.Body.new(code)
     // mov r11, rsp: what C put on the stack is found from there.
     out.all!([0x49, 0x89, 0xE3])
@@ -222,53 +229,33 @@ pub entered := (code: &mut machine.Code, one: &machine.Entered) {
     registers := row + reals * 16
     records := registers + saved
     size := records + count * buffer + (how.kept.len() % 2) * step.word
-    out.with_number!(5, bytes.stack, size)
+    x86.sink(&mut out, size)
     kept := (i: int) -> body.Place { body.Place(bytes.stack, -1, 1, row + i * 16) }
     for i in 0..reals { out.store_wide!(kept(i), how.reals + i, 16) }
     at := (off: int) -> body.Place { body.Place(bytes.stack, -1, 1, off) }
     for (k, r) in how.given.enumerate() { out.at!(0x89, r, at(registers + k * step.word)) }
     for x in 0..8 { out.store_real!(at(registers + (integers + x) * step.word), x, step.word) }
     // Where C has what a move says, as it is now.
-    from := (to: &Seat) -> body.Place {
+    from := (to: &foreign.Seat) -> body.Place {
         to is {
-            Word(r) => at(registers + how.given.find((it) { it == r }).or(0) * step.word)
-            Real(x) => at(registers + (integers + x) * step.word)
-            Stack(off) => body.Place(x86.second, -1, 1, 8 + how.room + off)
+            foreign.Word(r) => at(registers + how.given.find((it) { it == r }).or(0) * step.word)
+            foreign.Real(x) => at(registers + (integers + x) * step.word)
+            foreign.Stack(off) => body.Place(x86.second, -1, 1, 8 + how.room + off)
         }
     }
-    mut words: List(step.Kind) = []
     for i in 0..count {
-        mut address: Option(body.Place) = None
-        mut source: Option(body.Place) = None
-        if i < lead {
-            words.push!(step.Whole(step.word))
-            // C says where it wants a large one.
-            if plan.moves.find((m) { m.arg < 0 }) is Some(k) {
-                source = Some(from(&plan.moves[k].to))
-            } else {
-                address = Some(at(records))
-            }
-        } else {
-            kind := one.of.takes[i - lead].copy()
-            record := kind is step.Record(_, _, _, _, _)
-            words.push!({ record => step.Whole(step.word), kind })
-            for move in &plan.moves {
-                if move.arg != i - lead { continue }
-                // One that C has in a row of the stack, or that it gave the address of.
-                if not record or move.from < 0 {
-                    source = Some(from(&move.to))
-                } else if move.to is Stack(off) {
-                    start := off - move.from
-                    address = Some(body.Place(x86.second, -1, 1, 8 + how.room + start))
-                } else {
+        plan.value(i - one.of.lead()) is {
+            foreign.There(seat) => out.at!(0x8B, x86.result, from(&seat))
+            foreign.Lies(off) => out.at!(0x8D, x86.result, from(&foreign.Stack(off)))
+            foreign.Apart(moves) => {
+                record := records + i * buffer
+                for move in &moves {
                     out.at!(0x8B, x86.result, from(&move.to))
-                    out.at!(0x89, x86.result, at(records + i * buffer + move.from))
-                    address = Some(at(records + i * buffer))
+                    out.at!(0x89, x86.result, at(record + move.from.or(0)))
                 }
+                out.at!(0x8D, x86.result, at(record))
             }
         }
-        if source is Some(there) { out.at!(0x8B, x86.result, there) }
-        if address is Some(there) { out.at!(0x8D, x86.result, there) }
         out.at!(0x89, x86.result, at(i * step.word))
     }
     // xor ebp, ebp
@@ -295,11 +282,11 @@ pub entered := (code: &mut machine.Code, one: &machine.Entered) {
     // The address of a large record goes back, and a small one goes to its registers.
     if plan.moves.any((m) { m.arg < 0 }) { after.at!(0x8B, x86.result, at(0)) }
     for move in &plan.out {
-        there := at(records + move.from)
+        there := at(records + move.at)
         move.to is {
-            Word(r) => after.at!(0x8B, r, &there)
-            Real(x) => after.load_real!(x, &there, move.size)
-            Stack(_) => ()
+            foreign.Word(r) => after.at!(0x8B, r, &there)
+            foreign.Real(x) => after.load_real!(x, &there, move.size)
+            foreign.Stack(_) => ()
         }
     }
     for i in 0..reals { after.load_wide!(how.reals + i, kept(i), 16) }
@@ -354,24 +341,34 @@ refuse_stranger := (out: &mut body.Body, it: &machine.Stranger) {
 
 test "each system has its own registers" {
     of := step.Signature([step.Whole(4), step.Real(8), step.Whole(8)], step.Nothing)
-    seats_of(&of, target.Linux).moves.map((one) { one.to }) == [Word(7), Real(0), Word(6)]
-    seats_of(&of, target.Windows).moves.map((one) { one.to }) == [Word(1), Real(1), Word(8)]
+    seats_of(&of, target.Linux).moves.map((one) { one.to })
+        == [foreign.Word(7), foreign.Real(0), foreign.Word(6)]
+    seats_of(&of, target.Windows).moves.map((one) { one.to })
+        == [foreign.Word(1), foreign.Real(1), foreign.Word(8)]
 }
 test "what has no register left stands on the stack" {
     many := step.Signature(List.repeat(step.Whole(8), 7), step.Nothing)
-    seats_of(&many, target.Linux).moves[6].to == Stack(0)
-    seats_of(&many, target.Windows).moves[4].to == Stack(0)
+    seats_of(&many, target.Linux).moves[6].to == foreign.Stack(0)
+    seats_of(&many, target.Windows).moves[4].to == foreign.Stack(0)
 }
 test "a record goes by the rules of its system" {
     pair := step.Record(16, [step.Field(0, 8, True), step.Field(8, 4, False)])
     of := step.Signature([pair], step.Nothing)
-    seats_of(&of, target.Linux).moves == [Move(0, Real(0), 0), Move(0, Word(7), 8)]
-    seats_of(&of, target.Windows).moves == [Move(0, Word(1))]
+    seats_of(&of, target.Linux).moves == [
+        foreign.Move(0, foreign.Real(0), Some(0))
+        foreign.Move(0, foreign.Word(7), Some(8))
+    ]
+    seats_of(&of, target.Windows).moves == [foreign.Move(0, foreign.Word(1))]
 }
 // As clang does it: movsd xmm1 and mov rdx have the same double.
 test "Windows has a float twice when the function takes any number of values" {
     of := step.Signature([step.Whole(8), step.Real(8)], step.Whole(4), named = Some(1))
     windows := seats_of(&of, target.Windows).moves
-    windows == [Move(0, Word(1)), Move(1, Real(1)), Move(1, Word(2))]
-    seats_of(&of, target.Linux).moves == [Move(0, Word(7)), Move(1, Real(0))]
+    windows == [
+        foreign.Move(0, foreign.Word(1))
+        foreign.Move(1, foreign.Real(1))
+        foreign.Move(1, foreign.Word(2))
+    ]
+    seats_of(&of, target.Linux).moves
+        == [foreign.Move(0, foreign.Word(7)), foreign.Move(1, foreign.Real(0))]
 }

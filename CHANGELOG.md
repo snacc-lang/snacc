@@ -14,14 +14,15 @@ The first version. It is an alpha: a program that works today may need changes f
 - Definitions are private to their file. `pub` shows them, and `pub(parser)` shows them to one module: [modules](https://github.com/snacc-lang/snacc/blob/main/docs/language/modules.md).
 - `Simd(T, n)` for many numbers at once, and functions that are compiled for each level of the CPU: [lanes](https://github.com/snacc-lang/snacc/blob/main/docs/language/lanes.md).
 - The compiler works on neighbouring fields and items as two lanes where both get the same arithmetic, with the same result to the bit.
-
-- Programs without an operating system for `x86_64-none` and `aarch64-none`: `main` gets the machine, interrupts arrive while a program waits, and `raw.emit` runs single instructions: [bare machines](https://github.com/snacc-lang/snacc/blob/main/docs/guide/bare.md).
+- `View(str)` and `View(List(T))` are a piece of a text or a list without a copy, and what `split`, `words` and `trim` give: [views](https://github.com/snacc-lang/snacc/blob/main/docs/language/views.md).
+- Programs without an operating system for `x86_64-none` and `aarch64-none`: `main` gets the machine, interrupts arrive while a program waits, `devices.dma` is memory that a device uses by itself, a panic shows the calls that led to it, and `raw.emit` runs single instructions: [bare machines](https://github.com/snacc-lang/snacc/blob/main/docs/guide/bare.md).
 
 ### Commands
 - One executable with the compiler, the library and all tools. It compiles itself from its own sources.
 - `run`, `build`, `test`, `check`, `format`, `repl`, `eval`, `explain` and `doc`, and `--watch` for some of them, which checks only what changed: [commands](https://github.com/snacc-lang/snacc/blob/main/docs/tools/commands.md). At a terminal a build names the stage that works, and shells complete the names of tests and functions.
 - `package` creates and checks packages, and adds and updates those of others by address, version and hash. A release is a tag, and what breaks is never taken by itself: [packages](https://github.com/snacc-lang/snacc/blob/main/docs/tools/packages.md).
 - A refusal of what other languages write, or of a name spelled almost right, says what to write instead, also for whole lines such as `let x = 1`, `x => x * 2`, `User { name: "a" }` or a template string, and for habits such as `loop`, `Some(n) if ..` or `?` onto another error. A command line that lacks something is shown its usage, or the commands to choose from.
+- A refusal of a name that is taken, a function that outlives what it reads, a missing `==` of a bound, or a call such as `n.abs()` or `m.get(key, 0)` says what to write.
 - `check` finds more than errors, in seven layers with a level each, takes checks of your own, and writes most fixes with `--fix`: [checks](https://github.com/snacc-lang/snacc/blob/main/docs/tools/checks.md).
 - `test` has coverage, filters, shards, repeats, expected texts in files that `--accept` writes, tests for some systems, and reports as JSON and JUnit. A failure says where two large values differ, and which round of a loop it is: [testing](https://github.com/snacc-lang/snacc/blob/main/docs/tools/testing.md).
 - `test --fuzz TIME` searches for values that a `testing.counterexample` does not hold for, guided by which code they reach: [fuzzing](https://github.com/snacc-lang/snacc/blob/main/docs/tools/fuzzing.md).
@@ -44,6 +45,7 @@ The first version. It is an alpha: a program that works today may need changes f
 - **Terminal**: command lines read into a type, with dates, networks, UUIDs and versions among its values, and completion for shells, prompts, progress bars, tables, colors, logs.
 - **Concurrency**: `std.parallel` for all cores, `sys.tasks` for work that waits, with queues, pools and shared values. Thousands of tasks take little more memory than they touch.
 - **Network**: TCP, UDP and Unix sockets, HTTP/1.1, HTTP/2 and [HTTP/3](https://github.com/snacc-lang/snacc/blob/main/docs/library/network/http3.md) with routes, forms, cookies and WebSocket, TLS 1.3, and QUIC, which is not settled and whose connections follow an address that changes, use longer datagrams where the way takes them, and hear marks of full routers.
+- **Testing**: `testing.pipe` and `testing.listener` are connections in memory, for servers and clients without a port. `http.Error.status()` is the status that answers a body nobody could read.
 - **Cryptography**: SHA-2, SHA-3, BLAKE2b, BLAKE3, HMAC, HKDF, Argon2id, ChaCha20-Poly1305, AES-GCM and AES-GCM-SIV, X25519, Ed25519, their relatives on the curves of NIST and 448, RSA, ML-KEM, X-Wing, ML-DSA, SLH-DSA, HPKE. Nobody outside of the project has audited it.
 - **C**: functions, callbacks and records of C libraries: [C](https://github.com/snacc-lang/snacc/blob/main/docs/library/system/c.md).
 
@@ -53,6 +55,7 @@ The first version. It is an alpha: a program that works today may need changes f
 
 ### Systems
 - The compiler runs on Linux, Windows and macOS, on x86-64, and on 64-bit ARM for Linux and macOS. It makes programs for all of them from any of them.
+- `--target wasm32-wasi` makes a WebAssembly module, which Wasmtime and other runtimes of WASI run. It has no threads and no network: [WebAssembly](https://github.com/snacc-lang/snacc/blob/main/docs/tools/wasm.md).
 - Editor files for VS Code, Neovim, Helix, Zed and what reads TextMate or Chroma grammars.
 - `examples/` has eight small programs of one file, and six large ones: a search tool, a file server, a language server, a viewer for what fills a disk, a key-value server that speaks the protocol of Redis, and most of `jq`.
 

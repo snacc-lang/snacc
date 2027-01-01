@@ -4,6 +4,7 @@ use harness.sources
 use random.chance.choices
 use random.chance.search
 use random.chance.shrink
+use random.edits.asked
 use random.edits.changes
 use std.encoding.json
 use std.fs
@@ -30,14 +31,19 @@ built := 24
 // A program that is changed: where it stands, whether it is made with the library here, and its
 // files.
 Program := (name: str, library: bool, files: List(cases.File))
-// `known` is how many answers came from what was known.
-Judged := (steps: int, known: int, failure: Option(str), trace: shrink.Trace)
+// `known` is how many answers came from what was known, and `answered` how many questions of an
+// editor the check that stays could answer.
+Judged := (steps: int, known: int, answered: int, failure: Option(str), trace: shrink.Trace)
 
 pub right := (by: &judge.Judge) -> Result((), str) {
-    (steps, known) := tried(by, &small(by)?, 0, count, False)?
+    (steps, known, answered) := tried(by, &small(by)?, 0, count, False)?
     // Many of the changes stay in a body, so a session that begins anew each time is wrong too.
     known * 4 < steps and process.system != "windows" =>
         Err("only {known} of {steps} answers came from what was known")
+    // The same for what an editor asks. Most places taken at random are in no call, and a program
+    // that was changed at random is often broken in its heads, so fewer are sure than changes.
+    answered * 2 < steps and process.system != "windows" =>
+        Err("only {answered} questions were answered from what was known in {steps} changes")
     Ok(())
 }
 // The same with programs that are written: those of the cases, which come to an end.
@@ -56,8 +62,11 @@ pub searched := (by: &judge.Judge, seed: int, seconds: int) -> Result(str, str) 
     })?
     mut steps := 0
     mut known := 0
-    for (a, b) in &done.all { steps += a, known += b }
-    Ok("{done.said}, {steps} changes, {known} of them from what was known")
+    mut answered := 0
+    for (a, b, q) in &done.all { steps += a, known += b, answered += q }
+    Ok(
+        "{done.said}, {steps} changes, {known} of them from what was known, {answered} questions"
+    )
 }
 // A compiler that does not ask what else a change means has to be found out.
 pub noticed := (by: &judge.Judge) -> Result((), str) {
@@ -134,23 +143,26 @@ tried := (
     from: int
     many: int
     builds: bool
-) -> Result((int, int), str) {
+) -> Result((steps: int, known: int, answered: int), str) {
     all := search.beside(&by.sys, many, (i) {
         judged(by, programs, choices.Choices.new(from + i), builds)
     })
     mut steps := 0
     mut known := 0
+    mut answered := 0
     for i in 0..many {
         one := all[i].copy().map_err((why) { "seed {from + i}: {why}" })?
         if one.failure is Some(_) {
             small := one.trace.copy().shrunk((some) { same(by, programs, some, builds) })?
             last := judged(by, programs, choices.Choices.replay(small.taken.copy()), builds)?
-            return Err("seed {from + i}: {last.failure.or("it comes and goes")}")
+            first := one.failure.or("")
+            return Err("seed {from + i}: {last.failure.or("it comes and goes: {first}")}")
         }
         steps += one.steps
         known += one.known
+        answered += one.answered
     }
-    Ok((steps, known))
+    Ok((steps = steps, known = known, answered = answered))
 }
 same := (
     by: &judge.Judge
@@ -196,6 +208,7 @@ judged := (
     mut good := now.copy()
     mut done: List(str) = []
     mut known := 0
+    mut answered := 0
     mut failure: Option(str) = None
     _ = asked.stays!(&open(&now, is_open))?
     while done.len() < most and dice.more!(12) {
@@ -229,14 +242,30 @@ judged := (
             )
             break
         }
+        // A program that is written is asked for nothing else.
+        if builds { continue }
+        all := asked.questioned!(&now, &mut dice)?
+        answered += all.answered
+        if all.wrong is Some(wrong) {
+            failure = Some("{program.name}: {done.join(", ")}\n{wrong}")
+            break
+        }
     }
-    Ok(Judged(done.len(), known, failure, shrink.Trace(dice.taken.copy(), dice.spans.copy())))
+    Ok(
+        Judged(
+            done.len()
+            known
+            answered
+            failure
+            shrink.Trace(dice.taken.copy(), dice.spans.copy())
+        )
+    )
 }
 open := (files: &List(cases.File), is_open: bool) -> str {
     mut out: maps.Map(str, str) = maps.Map.new()
     if is_open {
         for one in files {
-            if one.name.ends_with(".sn") { out.set!(one.name.copy(), one.text.copy()) }
+            if one.name.ends_with(".sn") { out.set!(one.name, one.text.copy()) }
         }
     }
     json.print(&out).or("\{\}")
@@ -307,6 +336,44 @@ Asked := (
             )
         ).map_err(describe)
     }
+    // Asks what an editor asks, of the check that stays and from the start.
+    questioned! := (
+        &mut self
+        files: &List(cases.File)
+        dice: &mut choices.Choices
+    ) -> Result((answered: int, wrong: Option(str)), str) {
+        mut answered := 0
+        for one in asked.questions(&self.top, files, dice) {
+            Some(run) := &self.held else => break
+            mine := exchanged(run, one.line(), self.by.time)?
+            if mine.code == 3 { continue }
+            mut args := ["query"]
+            args.push!(one.words[0].copy())
+            args.push!(self.top.copy())
+            args.extend!(&one.words.slice(1, one.words.len()))
+            args.extend!(&["--json", "--open"])
+            if &self.library is Some(dir) { args.extend!(&["--library", dir]) }
+            theirs := self.by.snacc.capture(
+                &args
+                process.Options(stdin = one.files.copy(), timeout = Some(self.by.time))
+            ).map_err(describe)?
+            // One that refuses says so on the output, which an editor does not read.
+            alike := {
+                theirs.code == 0 => mine.code == 0 and mine.stdout == theirs.stdout
+                mine.code != 0
+            }
+            if not alike {
+                return Ok((
+                    answered = answered
+                    wrong = Some(
+                        "{args.join(" ")}\n{one.files}\n=== it says with {mine.code}\n{mine.stdout}=== and from the start with {theirs.code}\n{theirs.stdout}{theirs.stderr}"
+                    )
+                ))
+            }
+            answered += 1
+        }
+        Ok((answered = answered, wrong = None))
+    }
     // With whether it knew the answer. What it cannot tell is asked of another one, which holds
     // the program from then on if that is right.
     stays! := (&mut self, input: &str) -> Result((process.Captured, bool), str) {
@@ -342,7 +409,7 @@ Asked {
         said.code != 0 => Ok(process.Captured(1, "", ""))
         image := self.by.sys.fs.read(paths.join(dir, "program")).map_err(describe)?
         program := self.by.sys.process.from_bytes(&self.top, &image).map_err(describe)?
-        program.capture(&[], self.how()).map_err(describe)
+        self.alone(&program)
     }
     // The same of one that is written from the start, when it can be.
     ran_anew := (&self, said: process.Captured) -> Result(process.Captured, str) {
@@ -356,25 +423,39 @@ Asked {
         not built => Ok(process.Captured(1, "", ""))
         image := self.by.sys.fs.read(out).map_err(describe)?
         program := self.by.sys.process.from_bytes(&self.top, &image).map_err(describe)?
-        program.capture(&[], self.how()).map_err(describe)
+        self.alone(&program)
     }
     how := (&self) -> process.Options {
         process.Options(merged = True, timeout = Some(self.by.time))
     }
+    // Each run has a directory of its own, since a program may leave files where it stands.
+    alone := (&self, program: &process.Program) -> Result(process.Captured, str) {
+        temp := self.by.sys.fs.temp_dir("bin/run").map_err(describe)?
+        mut how := self.how()
+        how.dir = temp.path()
+        program.capture(&[], how).map_err(describe)
+    }
 }
-// What comes back up to the line that ends an answer, or up to the end with -1. It may say nothing
-// for `patience` nanoseconds.
+// What a check that stays says of these open files.
 answer := (
     run: &process.Stream
     input: &str
     patience: int
 ) -> Result(process.Captured, str) {
-    io.write_str(run, "{input}\n").map_err(describe)?
+    exchanged(run, asked.line(input), patience)
+}
+// What comes back up to the line that ends an answer, or up to the end with -1. It may say nothing
+// for `patience` nanoseconds.
+exchanged := (
+    run: &process.Stream
+    line: str
+    patience: int
+) -> Result(process.Captured, str) {
+    io.write_str(run, "{line}\n").map_err(describe)?
     mut text := ""
     while {
-        if text.cut_last("\{\"done\":") is Some((said, code)) and code.ends_with("\}\n") {
-            number := int.parse(code.slice(0, code.len() - 2)).ok_or("no code: {code}")?
-            return Ok(process.Captured(number, said, ""))
+        if asked.ended(&text) is Some((said, code)) {
+            return Ok(process.Captured(code, said, ""))
         }
         if not run.ready(patience).map_err(describe)? {
             run.signal(process.Kill).map_err(describe)?

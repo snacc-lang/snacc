@@ -4,24 +4,26 @@
 
 ## Functions on a string
 
+A `View(str)` is a [piece of the string](../../language/views.md): nothing is copied, and the string can't change while the piece is used. `.copy()` makes a `str` of one, and `strs()` of a list of them.
+
 | Function | Gives |
 |---|---|
 | `starts_with(with: &str, at: int = 0)`, `ends_with(with: &str)`, `has(what: &str)` | `bool`. `at` checks from that position instead of the start |
 | `find(what: &str, from: int = 0)`, `find_last(what: &str)` | `Option(int)`, the first position from `from` on, and the last. `from` outside the string panics |
 | `find_by(fits: (u8) -> bool, from: int = 0)` | `Option(int)`, the position of the first byte that fits |
 | `count(what: &str)` | `int`, how often it occurs, without overlaps |
-| `strip_prefix(start: &str)`, `strip_suffix(end: &str)` | `Option(str)`, the rest, if the string starts or ends with that |
-| `cut(at: &str)`, `cut_last(at: &str)` | `Option((str, str))`, the parts before and after the first or last occurrence |
-| `split(between: &str)` | `List(str)`, one more piece than there are separators |
-| `words()`, `lines()` | `List(str)`, split at whitespace, or at line ends |
-| `trim()`, `trim_start()`, `trim_end()` | `str` without spaces, tabs and line ends on both sides or one. `trim("-")` removes these bytes instead |
+| `strip_prefix(start: &str)`, `strip_suffix(end: &str)` | `Option(View(str))`, the rest, if the string starts or ends with that |
+| `cut(at: &str)`, `cut_last(at: &str)` | `Option((View(str), View(str)))`, the parts before and after the first or last occurrence |
+| `split(between: &str)` | `List(View(str))`, one more piece than there are separators |
+| `words()`, `lines()` | `List(View(str))`, split at whitespace, or at line ends |
+| `trim()`, `trim_start()`, `trim_end()` | `View(str)` without spaces, tabs and line ends on both sides or one. `trim("-")` removes these bytes instead |
 | `replace(what: &str, with: &str)` | `str` with every occurrence replaced |
 | `pad_start(width: int, with: str = " ")`, `pad_end(width, with)` | `str` at least `width` characters wide. A longer `with` is cut to fit, and an empty one panics if there is something to fill |
 | `repeat(times: int)` | `str`, empty for 0 or less |
 | `lower()`, `upper()` | `str` with A to Z lowercased or uppercased |
-| `char(at: int)` | `Option(str)`, the character that starts there |
+| `char(at: int)` | `Option(View(str))`, the character that starts there |
 | `rune(at: int)`, `str.from_rune(code: int)` | `Option(int)`, the code point of the character there; `Option(str)`, the character with that code point |
-| `chars()`, `count_chars()` | `List(str)` of the characters, and their number. A byte that is not UTF-8 counts as one |
+| `chars()`, `count_chars()` | `List(View(str))` of the characters, and their number. A byte that is not UTF-8 counts as one |
 | `is_utf8()` | `bool`. A string can hold any bytes |
 | `snake()`, `camel()` | `str`, a name as `my_var`, or as `myVar`. `camel` keeps the first letter |
 | `distance(other: &str)` | `int`, how many characters have to change |
@@ -44,9 +46,9 @@ use std.strings
 Words := (text: str)
 Words {
     @Steps(counted)
-    pub all := (&self) -> List(str) { self.text.words() }
+    pub all := (&self) -> List(str) { self.text.words().strs() }
 }
-counted := (words: &Words) -> Count { Count(words.text.words()) }
+counted := (words: &Words) -> Count { Count(words.text.words().strs()) }
 Count := (all: List(str), at: int = 0)
 Count {
     pub next! := (&mut self) -> Option(str) {

@@ -13,11 +13,23 @@ pub Simd(T: Number, n: int) := (lanes: Array(T, n)) {
     pub load_or := (items: &List(T), at: int, fill: T) -> Simd(T, n) {
         at >= 0 and at <= items.len() - n => Simd.load(items, at)
         mut out: Array(T, n) = raw.splat(fill)
-        for i in 0..n { if at + i >= 0 and at + i < items.len() { out[i] = items[at + i] } }
+        if at > -n and at < items.len() {
+            (from, to) := ({ at < 0 => 0, at }, { at < items.len() - n => at + n, items.len() })
+            size := raw.size_of(items)
+            raw.copy(
+                raw.address(&items[from])
+                raw.address(&mut out[from - at])
+                (to - from) * size
+            )
+        }
         Simd(out)
     }
     // Writes the lanes that `mask` sets, and panics when one of those is outside of the list.
     pub store_masked := (self, items: &mut List(T), at: int, mask: Mask(T, n)) {
+        if at >= 0 and at <= items.len() - n {
+            mask.select(self, Simd.load(items, at)).store(items, at)
+            return
+        }
         all := mask.array()
         for i in 0..n { if all[i] { items[at + i] = self.lanes[i] } }
     }
@@ -46,6 +58,9 @@ pub Simd(T: Number, n: int) := (lanes: Array(T, n)) {
     pub reversed := (self) -> Simd(T, n) { idx: Array(u8, n) = @descending(), self.swizzle(idx) }
     // Rotate left.
     pub rotated := (self, by: int) -> Simd(T, n) {
+        size := raw.size_of(&self.lanes)
+        // Plain words: one copy out of two in a row.
+        bits.and(n *% size, 7) == 0 => Simd(window([self.lanes, self.lanes], mod(by, n) * size))
         mut out: Array(T, n) = raw.blank()
         for i in 0..n { out[i] = self.lanes[mod(i + mod(by, n), n)] }
         Simd(out)
@@ -79,10 +94,7 @@ pub Simd(T: Number, n: int) := (lanes: Array(T, n)) {
     // The lanes of `self`, then those of `other`; panics unless `m` is `2 * n`.
     @Inline(Always)
     pub join(m: int) := (self, other: Simd(T, n)) -> Simd(T, m) {
-        if @(m != n * 2) { panic("two values of {n} lanes make {n * 2}, and not {m}") }
-        mut out: Array(T, m) = raw.blank()
-        for i in 0..n { out[i] = self.lanes[i], out[n + i] = other.lanes[i] }
-        Simd(out)
+        Simd(raw.lanes_join(self.lanes, other.lanes))
     }
 
     // Numeric casts; float to int saturates, NaN is 0.
@@ -92,6 +104,9 @@ pub Simd(T: Number, n: int) := (lanes: Array(T, n)) {
     @Inline(Always)
     pub truncate(I: Integer) := (self) -> Simd(I, n) {
         not (T is f32 or T is f64) => Simd(raw.lanes_cast(self.lanes))
+        T is f32 and (I is i32 or I is i16 or I is i8 or I is u16 or I is u8) =>
+            Simd(raw.lanes_cast(self.lanes))
+        T is f64 and I is int => Simd(raw.lanes_cast(self.lanes))
         mut out: Array(I, n) = raw.blank()
         for i in 0..n { out[i] = saturate(f64(self.lanes[i])) }
         Simd(out)
@@ -215,6 +230,50 @@ Simd(T: Integer, n: int) {
         if raw.size_of(&[T.max()]) != 8 { panic("the lanes of `mul_halves` have 64 bits") }
         Simd(raw.lanes_evens(self.lanes, other.lanes))
     }
+    // The upper half of each whole product: `a * b` shifted down by the width of a lane.
+    @Inline(Always)
+    pub mul_high := (self, other: Simd(T, n)) -> Simd(T, n) {
+        Simd(raw.lanes_mul_high(self.lanes, other.lanes))
+    }
+    // The whole products, in lanes of twice the size with the same kind of sign.
+    @Inline(Always)
+    pub mul_wide(W: Integer) := (self, other: Simd(T, n)) -> Simd(W, n) {
+        Simd(raw.lanes_wide(self.lanes, other.lanes))
+    }
+    // The whole products, of which each two that stand beside each other are added: lane 0 is
+    // `a0 * b0 + a1 * b1`. That sum wraps around.
+    @Inline(Always)
+    pub mul_pairs(W: Integer, m: int) := (self, other: Simd(T, n)) -> Simd(W, m) {
+        Simd(raw.lanes_pairs(self.lanes, other.lanes))
+    }
+    // The sum of all lanes as an `int`, which panics where that has no room for it.
+    @Inline(Always)
+    pub total := (self) -> int {
+        size := raw.size_of(&self.lanes)
+        size == 1 and n >= 8 => {
+            // As bytes without a sign, which are then each 128 too much.
+            turned := raw.lanes_xor(self.lanes, raw.splat({ T is i8 => T.min(), T(0) }))
+            sums := raw.lanes_sums(turned, raw.lanes_xor(turned, turned))
+            mut out := { T is i8 => -128 * n, 0 }
+            for i in 0..n / 8 { out += raw.word(raw.address(&sums) + i * 8) }
+            out
+        }
+        // 2^15 lanes of two bytes stay below 2^31.
+        size <= 2 and n <= 0x8000 => {
+            wide: Array(i32, n) = raw.lanes_cast(self.lanes)
+            int(raw.reduce_add(wide))
+        }
+        size <= 4 => {
+            wide: Array(int, n) = raw.lanes_cast(self.lanes)
+            raw.reduce_add(wide)
+        }
+        mut out := 0
+        for i in 0..n { out += int(self.lanes[i]) }
+        out
+    }
+    // The nearest number that the other type has: `300` is 255 as a `u8`, and `-1` is 0.
+    @Inline(Always)
+    pub saturate(I: Integer) := (self) -> Simd(I, n) { Simd(raw.lanes_saturate(self.lanes)) }
     // Each bit that both have.
     @Inline(Always)
     pub and := (self, other: Simd(T, n)) -> Simd(T, n) {
@@ -254,6 +313,12 @@ Simd(T: Integer, n: int) {
         _ = bits.shr(T(0), by)
         Simd(raw.lanes_shr(self.lanes, by))
     }
+    // Fills with the top bit of each lane; panics unless `by` is below the lane width.
+    @Inline(Always)
+    pub sar := (self, by: int) -> Simd(T, n) {
+        _ = bits.sar(T(0), by)
+        Simd(raw.lanes_sar(self.lanes, by))
+    }
 }
 saturate(I: Integer) := (x: f64) -> I {
     x != x => 0
@@ -269,6 +334,11 @@ descending(n: int) := () -> Array(u8, n) {
     mut out: Array(u8, n) = raw.blank()
     for i in 0..n { out[i] = u8(n - 1 - i) }
     out
+}
+// As many lanes as one of both has, from this byte on.
+@Inline(Always)
+window(T: Number, n: int) := (both: Array(Array(T, n), 2), at: int) -> Array(T, n) {
+    raw.read(raw.point(raw.address(&both) + at))
 }
 mod := (n: int, by: int) -> int { fill := n % by, { fill < 0 => fill + by, fill } }
 // -0.0

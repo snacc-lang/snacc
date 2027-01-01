@@ -1,3 +1,4 @@
+use commands.fuzzing.bounds
 use commands.fuzzing.corpus
 use commands.fuzzing.task
 use commands.runner
@@ -36,32 +37,48 @@ Property := (
     is_open: bool = True
 ) {
     // What a slice gave, and why the test fails when that is what it found.
-    takes! := (&mut self, work: &Work, gave: &Gave) -> Result(Option(str), str) {
+    takes! := (&mut self, work: &Work, gave: &Gave) -> Result(Verdict, str) {
         gave is {
             Kept(answer) => {
                 self.tries += answer.tries
                 self.places = numbers.max(self.places, answer.places)
-                for choices in &answer.all { _ = self.next.push!(choices.copy()) }
-                Ok(None)
+                for choices in &answer.all { _ = self.next.push!(choices) }
+                Ok(Holds)
             }
-            Lost(why) => { self.is_open = False, Ok(Some(why)) }
+            // Nobody knows which value it was, so more memory is the next thing to try.
+            Lost(_) and work.memory.is_short() => Ok(Short)
+            Lost(why) => { self.is_open = False, Ok(Wrong(why)) }
             Fails(answer, slow, said) => {
                 self.tries += answer.tries
                 self.places = numbers.max(self.places, answer.places)
                 less := work.shrunk(self, answer, "shrunk")
-                why := work.judged(self, less.copy(), slow, said, "judged")?
-                if slow and why == None { return Ok(None) }
+                verdict := work.judged(self, less.copy(), slow, said, "judged")?
+                verdict is Holds | Short => Ok(verdict)
                 self.is_open = False
-                if why is Some(_) { self.found.push!(less) }
-                Ok(why)
+                if verdict is Wrong(_) { self.found.push!(less) }
+                Ok(verdict)
             }
         }
     }
-    settle! := (&mut self) {
-        if self.is_open and self.next.len() > 0 { self.found = self.next.items().copy() }
+    // No process keeps more choices than `most`, so it is given no more: the shortest ones.
+    settle! := (&mut self, most: int) {
+        if self.is_open and self.next.len() > 0 {
+            mut all := self.next.items().copy()
+            all.sort_by!((a, b) { a.len() < b.len() })
+            mut held := 0
+            self.found = []
+            for one in all {
+                held += one.len()
+                if held > most { break }
+                self.found.push!(one.copy())
+            }
+        }
         self.next = maps.Set.new()
     }
 }
+// What a failure comes to once nothing else runs. Holds: it was only slow. Short: it needs more
+// memory than the searches have. Expected: the test wants it.
+Verdict := Holds | Short | Expected | Wrong(str)
 // What a slice gave: what it kept, or the choices that failed. One that is `slow` may only have
 // been that, on a machine with much to do.
 Gave := Kept(task.Answer) | Fails(answer: task.Answer, slow: bool, said: str) | Lost(str)
@@ -71,6 +88,7 @@ Work := (
     dir: &fs.Dir
     path: str
     limit: int
+    memory: bounds.Bounds
 ) {
     // Runs a test with this task, and gives what the process ended with. `name` keeps its files
     // apart from those of others.
@@ -84,7 +102,7 @@ Work := (
         asked.write(self.dir, name).map_err((why) { io.Error(why, io.Full) })?
         _ = self.dir.remove("{name}.out")
         // A system that sets no limit runs it without.
-        for memory in [Some(room), None] {
+        for memory in [Some(asked.memory), None] {
             got := self.program.capture(
                 &self.args(one, name)
                 process.Options(timeout = Some(most), memory = memory)
@@ -112,7 +130,7 @@ Work := (
         None
     }
     slice := (&self, one: &Property, seed: int, long: int, name: str) -> Gave {
-        mut asked := task.Task(task.Search, one.number, seed, long, self.limit, room)
+        mut asked := task.Task(task.Search, one.number, seed, long, self.limit, self.memory.room)
         asked.all = one.found.copy()
         got := self.asks(one, &asked, name, long + self.limit + start)
         self.gave(&got, name) is Some(it) => it
@@ -135,7 +153,7 @@ Work := (
                 time = shrinking
                 // One that never ends takes all of it each time, so here it has less.
                 limit = self.limit / 10
-                memory = room
+                memory = self.memory.alone
                 all = [choices.copy()]
             )
             _ = self.asks(one, &asked, name, shrinking + 2 * self.limit + start)
@@ -161,8 +179,14 @@ Work := (
         slow: bool
         before: &str
         name: str
-    ) -> Result(Option(str), str) {
-        mut asked := task.Task(task.Once, one.number, limit = self.limit, all = [choices])
+    ) -> Result(Verdict, str) {
+        mut asked := task.Task(
+            task.Once
+            one.number
+            limit = self.limit
+            memory = self.memory.alone
+            all = [choices]
+        )
         got := self.asks(one, &asked, name, self.limit + start)
         value := self.answer(name).map((it) { it.text() }).or("")
         why := &got is {
@@ -176,15 +200,21 @@ Work := (
                 asked.goal = task.Try
                 // One that ends with 0 holds now, and did not before.
                 alone := self.asks(one, &asked, name, self.limit + start)
-                alone is Ok(done) and done.code == 0 and slow => return Ok(None)
-                alone is Ok(done) and done.code == 0 => {
+                if not holds(&alone) { return Ok(Expected) }
+                if self.memory.is_short() {
+                    asked.memory = self.memory.room
+                    if not holds(&self.asks(one, &asked, name, self.limit + start)) {
+                        return Ok(Short)
+                    }
+                }
+                slow => return Ok(Holds)
+                {
                     more := { before == "" => "", "\n{before}" }
                     "it failed once with cases = {value}, and not when that was tried again{more}"
                 }
-                return Ok(None)
             }
         }
-        Ok(Some({
+        Ok(Wrong({
             value == "" => said
             value.len() > shown =>
                 "{said.trim_end()}\n  its value has {value.len()} bytes, and --corpus DIR keeps it"
@@ -250,6 +280,7 @@ said := (got: &process.Captured) -> str {
     text := "{got.stdout}{got.stderr}"
     { text == "" => "ended with exit code {got.code}, and not in a property", text }
 }
+holds := (got: &Result(process.Captured, io.Error)) -> bool { got is Ok(it) and it.code == 0 }
 is_late := (got: &Result(process.Captured, io.Error)) -> bool {
     got is Err(why) and why.kind == io.TimedOut
 }
@@ -261,8 +292,7 @@ said_of := (got: &Result(process.Captured, io.Error)) -> str {
 besides := (state: task.State, got: &Result(process.Captured, io.Error)) -> str {
     { state == task.Differs => "", said_of(got) }
 }
-// A process gets this much memory, and has this long to start.
-room := 1024 * 1024 * 1024
+// A process has this long to start.
 start := 2 * time.second
 // One try has at most this long.
 slowest := 2 * time.second
@@ -293,13 +323,15 @@ pub run := (
     caught := sys.signals.catch(&watch.ending()).map_err(gather.io_text)?
     temp := sys.fs.temp_dir(sys.env.temp()).map_err(gather.io_text)?
     limit := numbers.min(limits.timeout.nanoseconds, slowest)
-    work := Work(sys, &program, temp.dir(), temp.path(), limit)
-    jobs := limits.jobs.map((it) { it.value }).or(sys.cores())
+    wanted := limits.jobs.map((it) { it.value }).or(sys.cores())
+    memory := bounds.of(wanted, sys.memory())
+    mut work := Work(sys, &program, temp.dir(), temp.path(), limit, memory)
+    if work.memory.jobs < wanted and not on.json { on.note(work.memory.said()) }
 
     // There is nothing to keep yet, so a signal ends this at once. From then on the search ends it,
     // with what was found.
     (first, open) := swept.during(sys, &caught, temp.path(), () {
-        work.once(&all, limits, jobs, on)
+        work.once(&all, limits, work.memory.jobs, on)
     })?
     mut reports := first
     mut properties := open
@@ -314,13 +346,14 @@ pub run := (
     mut searched := 0
     // Never multiplied by all of `long`, which can be years.
     share := long / (numbers.max(properties.len(), 1) * rounds)
-    slice := numbers.clamp(numbers.min(share, longest) * jobs, shortest, longest)
+    slice := numbers.clamp(numbers.min(share, longest) * work.memory.jobs, shortest, longest)
     board := on.progress()
     bar := board.bar("", long / time.second)
     while {
         if caught.wait(Some(0)) is Ok(signal) { ended = Some(128 + watch.number(&signal)) }
         if ended != None { break }
         left := long - searched
+        jobs := work.memory.jobs
         turns := next(&properties, jobs)
         // Each has one turn, or it would pass without a search.
         if turns.len() == 0 or (left <= 0 and properties[turns[0]].spent > 0) { break }
@@ -328,7 +361,7 @@ pub run := (
         for i in &turns { properties[i].spent += 1 }
         // Each turn of a property has a seed of its own.
         slots := List.generate(turns.len(), (n) {
-            (n, turns[n], properties[turns[n]].spent * jobs + n)
+            (n, turns[n], properties[turns[n]].spent * wanted + n)
         })
         part := numbers.min(slice, numbers.max(left, shortest))
         since := sys.clock.steady()
@@ -340,17 +373,23 @@ pub run := (
             kept.push!(got.copy())
         }
         searched += sys.clock.steady() - since
+        mut short := False
         for one in &kept {
             i := one.of
             if not properties[i].is_open { continue }
-            why := properties[i].takes!(&work, &one.gave)?
-            if why is Some(it) {
+            verdict := properties[i].takes!(&work, &one.gave)?
+            short = short or verdict is Short
+            if verdict is Wrong(it) {
                 board.clear()
                 reports[properties[i].owner.number].fails!(&it)
                 if not on.json { on.failed(properties[i].owner.title(), &it) }
             }
         }
-        for i in 0..properties.len() { properties[i].settle!() }
+        for i in 0..properties.len() { properties[i].settle!(work.memory.choices()) }
+        if short and work.memory.wider!() and not on.json {
+            board.clear()
+            on.note(work.memory.said())
+        }
     }
     board.clear()
     if limits.corpus is Some(dir) {

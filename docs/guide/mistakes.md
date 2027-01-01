@@ -28,6 +28,19 @@ main.sn:3:5: `count` is already defined: assign with `=` [name.local.twice]
 ```
 `:=` always brings a new name. `count = 1` changes the one that is there.
 
+## The same name again
+```wrong
+length := (given: Option(int)) -> int {
+    if given is Some(given) { return given }
+    0
+}
+main := (sys: System) { sys.stdout.print("{length(Some(3))}") }
+```
+```refused
+main.sn:2:22: `given` is defined twice [name.definition.twice]
+```
+A name inside a function means one thing, so a pattern, a loop or a function in a block can't bring it again. Take another one: `if given is Some(it) { return it }`.
+
 ## Joining strings with `+`
 ```wrong
 main := (sys: System) {

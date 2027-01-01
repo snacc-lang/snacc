@@ -1,0 +1,257 @@
+pub(ir)
+
+use ir.build.clean
+use ir.build.insert
+use ir.form
+use ir.optimize.direct
+use ir.optimize.escape
+use ir.step
+use ir.verifier
+use std.lists
+use std.maps
+use std.numbers
+
+// Scalar replacement: the words of a private room become values, when all that is done with them is
+// to load and store them where they begin.
+
+pub scalars := (f: &mut form.Form) {
+    if f.private.len() == 0 { return }
+    same := clean.same(f)
+    words := apart(f, &same)
+    if words.len() == 0 { return }
+    mut w := Work(words, maps.Map.new(), maps.Map.new(), [], -1)
+    gives := w.replace!(f, &same)
+    f.rename!(&gives)
+    none := List.repeat(-1, f.ops.len())
+    f.prune!(&none)
+    insert.settle(f)
+    direct.trim(f)
+}
+
+// What is done with a word: the most bytes that are loaded from it, the fewest that are stored, and
+// the width of its loads, or 0 when they have several.
+Uses := (loads: int, stores: int, width: int)
+// The words that are only loaded and stored from where they begin, never more than every store
+// writes, each with the width of its loads.
+apart := (f: &form.Form, same: &List(int)) -> maps.Map(int, int) {
+    mut uses: maps.Map(int, Uses) = maps.Map.new()
+    mut mixed: maps.Set(int) = maps.Set.new()
+    for b in &f.order {
+        for phi in &f.blocks[b].phis {
+            if same[phi] < 0 { look(f, phi, same, &mut uses, &mut mixed) }
+        }
+        for v in f.blocks[b].from..f.blocks[b].to + 1 {
+            if f.ops[v].what != form.Phi { look(f, v, same, &mut uses, &mut mixed) }
+        }
+    }
+    mut out: maps.Map(int, int) = maps.Map.new()
+    for (word, use_of) in uses.pairs() {
+        if not mixed.has(word) and use_of.loads <= use_of.stores { out.set!(word, use_of.width) }
+    }
+    out
+}
+look := (
+    f: &form.Form
+    v: int
+    same: &List(int)
+    uses: &mut maps.Map(int, Uses)
+    mixed: &mut maps.Set(int)
+) {
+    op := &f.ops[v]
+    // Whoever takes such an address is looked at.
+    if op.what == form.Item and op.b < 0 { return }
+    for i in 0..f.takes(v) {
+        Some(from) := f.placed(f.taken(v, i), same) else => continue
+        Some(number) := escape.find(&f.private, from) else => continue
+        area := &f.private[number]
+        moves := op.what is form.Load | form.Store and i == 0
+        touched := {
+            moves => form.Area(from + op.n, step.bits_of(op.c) / 8)
+            op.what is form.LoadLanes | form.StoreLanes and i == 0 => form.Area(from + op.n, op.c)
+            op.what == form.CopyWords => form.Area(from, op.n * step.word)
+            // A call may use all of the room.
+            area.copy()
+        }
+        word := begin(touched.at)
+        // What stands above the frame is there from the beginning: the caller put it there.
+        if moves and word == touched.at and word >= area.at and word < 0 {
+            had := uses.get(word) is { Some(it) => it, None => Uses(0, step.word, 0) }
+            uses.set!(
+                word
+                {
+                    op.what == form.Store =>
+                        Uses(had.loads, numbers.min(had.stores, touched.size), had.width)
+                    width := { had.loads == 0 or had.width == op.c => op.c, 0 }
+                    Uses(numbers.max(had.loads, touched.size), had.stores, width)
+                }
+            )
+            continue
+        }
+        mut at := word
+        while at < touched.at + touched.size { _ = mixed.push!(at), at += step.word }
+    }
+}
+// Where the word begins that has this byte.
+begin := (at: int) -> int { bits.and(at, -step.word) }
+
+// `ends` has what a word is at the end of a block that stores it, and `begins` what it is where a
+// block begins, for those that somebody asked about. `open` are the phis without their values.
+Work := (
+    words: maps.Map(int, int)
+    ends: maps.Map((int, int), int)
+    begins: maps.Map((int, int), int)
+    open: List((phi: int, block: int, word: int))
+    unset: int
+) {
+    // Takes out the loads and stores. What comes back has the value that each load gives.
+    replace! := (&mut self, f: &mut form.Form, same: &List(int)) -> List(int) {
+        mut moves: List((op: int, block: int, word: int, width: int)) = []
+        for b in &f.order {
+            for v in f.blocks[b].from..f.blocks[b].to {
+                if not f.ops[v].what is form.Load | form.Store { continue }
+                Some(from) := f.placed(f.ops[v].a, same) else => continue
+                word := from + f.ops[v].n
+                Some(width) := self.words.get(word) else => continue
+                moves.push!((op = v, block = b, word = word, width = width))
+                if f.ops[v].what == form.Store { self.ends.set!((b, word), stored(f, v, width)) }
+            }
+        }
+        mut values: List(int) = []
+        mut now: maps.Map((int, int), int) = maps.Map.new()
+        for one in &moves {
+            op := f.ops[one.op]
+            here := (one.block, one.word)
+            if op.what == form.Store {
+                now.set!(here, stored(f, one.op, one.width))
+                values.push!(-1)
+                continue
+            }
+            values.push!(now.get(here) is {
+                Some(it) => it
+                None => self.begin!(f, one.block, one.word)
+            })
+        }
+        while self.open.pop!() is Some(one) { self.fill!(f, one.phi, one.block, one.word) }
+        mut gives := List.repeat(-1, f.ops.len())
+        for i in 0..moves.len() {
+            v := moves[i].op
+            op := f.ops[v]
+            width := moves[i].width
+            if op.what == form.Store and stored(f, v, width) == v {
+                f.change!(v, form.Extend, op.b, 0, 0, width)
+            } else if op.what == form.Store or width != 0 or values[i] == self.unset {
+                gives[v] = values[i]
+                f.change!(v, form.Nothing, 0, 0, 0, 0)
+            } else {
+                f.change!(v, form.Extend, values[i], 0, 0, op.c)
+            }
+        }
+        gives
+    }
+    begin! := (&mut self, f: &mut form.Form, block: int, word: int) -> int {
+        mut b := block
+        // Where only one way leads, it is what it was there.
+        while self.begins.get((b, word)) == None and f.blocks[b].ways.len() == 1 {
+            b = f.blocks[b].ways[0]
+            if self.ends.get((b, word)) is Some(v) { return v }
+        }
+        self.begins.get((b, word)) is Some(v) => v
+        made := {
+            f.blocks[b].ways.len() == 0 => self.nothing!(f)
+            f.add!(form.Phi, 0, 0, 0, b)
+        }
+        self.begins.set!((b, word), made)
+        if f.ops[made].what == form.Phi {
+            f.blocks[b].phis.push!(made)
+            self.open.push!((phi = made, block = b, word = word))
+        }
+        made
+    }
+    fill! := (&mut self, f: &mut form.Form, phi: int, block: int, word: int) {
+        mut all: List(int) = []
+        for way in f.blocks[block].ways.copy() {
+            all.push!(self.ends.get((way, word)) is {
+                Some(v) => v
+                None => self.begin!(f, way, word)
+            })
+        }
+        f.ops[phi].a = f.links.len()
+        f.ops[phi].b = all.len()
+        f.links.extend!(&all)
+    }
+    // What nobody stored.
+    nothing! := (&mut self, f: &mut form.Form) -> int {
+        if self.unset < 0 { self.unset = f.add!(form.Unset, 0, 0, 0, 0) }
+        self.unset
+    }
+}
+// What a store leaves in a word of this width: itself, when the value is first cut to that.
+stored := (f: &form.Form, store: int, width: int) -> int {
+    width == 0 or step.bits_of(width) == step.bits_of(step.word) => f.ops[store].b
+    store
+}
+
+// A loop, the block 1, loads the word at `at` and stores it again in the block 2, which goes back.
+// In front of the loop a store of `first` bytes writes it, and behind it `last` is what reads it.
+loops := (at: int, first: int, last: form.Op) -> form.Form {
+    op := (what: form.What, a: int, b: int, c: int, n: int) -> form.Op { form.Op(what, a, b, c, n) }
+    ops := [
+        op(form.Start, 0, 0, 0, 0)
+        op(form.Given, 0, 0, 0, 0)
+        op(form.Frame, 0, 0, 0, at)
+        op(form.Store, 2, 1, first, 0)
+        op(form.Jump, 0, 0, 0, 1)
+        op(form.Start, 0, 0, 0, 1)
+        op(form.Load, 2, 0, 8, 0)
+        op(form.Branch, 6, 2, 3, 0)
+        op(form.Start, 0, 0, 0, 2)
+        op(form.Item, 6, -1, 0, -1)
+        op(form.Store, 2, 9, 8, 0)
+        op(form.Jump, 0, 0, 0, 1)
+        op(form.Start, 0, 0, 0, 3)
+        last
+        op(form.Leave, 0, 1, 0, 0)
+    ]
+    rooms := [form.Area(at, 8)]
+    mut f := form.Form.of(
+        ops
+        [6, 2]
+        loops = [form.Loop(1, 5, 11, -1)]
+        words = 1
+        private = rooms
+    )
+    scalars(&mut f)
+    if verifier.wrong(&f) is Some(what) { panic("{what}\n{f}") }
+    f
+}
+moves := (f: &form.Form) -> bool { f.ops.any((op) { op.what is form.Load | form.Store }) }
+load := form.Op(form.Load, 2, 0, 8, 0)
+test "a word that a loop loads and stores is a phi, and needs no frame" {
+    f := loops(-8, 8, load)
+    not moves(&f) and f.blocks[1].phis.len() == 1 and f.words == 0
+}
+test "but not one that was there before, or that is stored in part and loaded whole" {
+    moves(&loops(16, 8, load)) and moves(&loops(-8, 1, load))
+}
+test "and not one of a room that a call is given" {
+    moves(&loops(-8, 8, form.Op(form.Call, 1, 1, 0, 7)))
+}
+// A word is stored whole, and then loaded with these widths.
+widths := (one: int, other: int) -> int {
+    op := (what: form.What, a: int, b: int, c: int, n: int) -> form.Op { form.Op(what, a, b, c, n) }
+    ops := [
+        op(form.Start, 0, 0, 0, 0)
+        op(form.Given, 0, 0, 0, 0)
+        op(form.Frame, 0, 0, 0, -8)
+        op(form.Store, 2, 1, 8, 0)
+        op(form.Load, 2, 0, one, 0)
+        op(form.Load, 2, 0, other, 0)
+        op(form.Leave, 0, 2, 0, 0)
+    ]
+    mut f := form.Form.of(ops, [4, 5], words = 1, private = [form.Area(-8, 8)])
+    scalars(&mut f)
+    f.ops.count((it) { it.what == form.Extend })
+}
+test "a value is cut once when every load has the same width, and for each load otherwise" {
+    widths(1, 1) == 1 and widths(1, -1) == 2 and widths(8, 8) == 0
+}

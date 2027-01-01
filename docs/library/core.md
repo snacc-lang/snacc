@@ -69,9 +69,9 @@ The first place is the operation that panicked, followed by each call that led t
 - `xs.reserve!(more)` makes room for that many more items.
 - A list keeps its room when items go. `xs = xs.copy()` keeps about what its items need, and `xs = []` frees all of it.
 - `xs.extend!(&other)` adds a copy of every item of `other`. `xs.extend_slice!(&other, from, to)` adds only those from `from` up to `to`, and panics when they aren't all there.
-- `t.slice(from, to)` runs up to, not including, `to`, and panics outside the string. It copies the bytes unless you take the whole string or nothing, so a small piece never keeps a large string in memory.
+- `t.slice(from, to)` runs up to, not including, `to`, and panics outside the string. It copies the bytes, so a small piece never keeps a large string in memory. `t.view(from, to)` [only points to them](../language/views.md).
 
 ## Bits
-`bits` has `and`, `or`, `xor`, `not`, `shl` and `shr` for any integer, and each returns the same type. `shr` fills with zeros. A shift below 0, or by the width of the type or more, panics.
+`bits` has `and`, `or`, `xor`, `not`, `shl`, `shr` and `sar` for any integer, and each returns the same type. `shr` fills with zeros, and `sar` with the top bit, whether the type has a sign or not: `bits.sar(-8, 1)` is -4, and `bits.sar(u8(128), 1)` is 192. A shift below 0, or by the width of the type or more, panics.
 
 `bits.tag(&x)` says which variant a value is, counted from 0 in the order of the type.

@@ -1,0 +1,201 @@
+pub(std.testing)
+
+use std.io
+use std.lists
+use std.numbers
+use std.tasks.bells
+use std.tasks.monitor
+use std.tasks.queue
+use std.tasks.running
+use std.tasks.schedule
+
+// A connection that is only in memory, and who waits for one.
+
+// What is under way in one direction.
+Way := (bytes: List(u8), is_over: bool, is_gone: bool)
+// How long an end waits, in nanoseconds.
+Waits := (read: Option(int), write: Option(int))
+
+// Both ends of a connection. At most `most` bytes are under way in each direction, and who writes
+// more waits until the other side reads.
+pub pipe := (most: int = 65_536) -> (Pipe, Pipe) {
+    if most < 1 { panic("a pipe holds at least 1 byte, and not {most}") }
+    there := Rc(bells.new(Way([], False, False)))
+    back := Rc(bells.new(Way([], False, False)))
+    (ending(there.copy(), back.copy(), most), ending(back, there, most))
+}
+ending := (from: Rc(bells.Bell(Way)), to: Rc(bells.Bell(Way)), most: int) -> Pipe {
+    Pipe(from, to, monitor.new(Waits(None, None)), most)
+}
+// One end of a connection. The other one sees it when this is dropped.
+pub Pipe := priv (
+    from: Rc(bells.Bell(Way))
+    to: Rc(bells.Bell(Way))
+    waits: monitor.Shared(Waits)
+    most: int
+) {
+    pub drop! := (&mut self) {
+        self.from.value().ring((way) { way.is_gone = True })
+        self.to.value().ring((way) { way.is_over = True })
+    }
+    // At most `most` bytes, once there are some. None when the other side writes no more.
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) {
+        most < 1 => Ok([])
+        changed(&self.from, self.waits.get().read, (way) {
+            way.bytes.len() == 0 => { way.is_over => Some([]), None }
+            count := numbers.min(most, way.bytes.len())
+            out := way.bytes.slice(0, count)
+            way.bytes = way.bytes.slice(count, way.bytes.len())
+            Some(out)
+        })
+    }
+    // Waits while too much is under way. The error is `io.Closed` when the other side is gone.
+    pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        mut at := 0
+        while at < bytes.len() {
+            at += changed(&self.to, self.waits.get().write, (way) {
+                way.is_over or way.is_gone => Some(Err(io.Error("pipe", io.Closed)))
+                count := numbers.min(self.most - way.bytes.len(), bytes.len() - at)
+                count == 0 => None
+                way.bytes.extend_slice!(bytes, at, at + count)
+                Some(Ok(count))
+            })??
+        }
+        Ok(())
+    }
+    // Writes no more. The other side still reads what is under way, and can answer.
+    pub shutdown := (&self) -> Result((), io.Error) {
+        self.to.value().ring((way) { way.is_over = True })
+        Ok(())
+    }
+    // How long a read and a write wait, in nanoseconds, and for ever with `None`.
+    pub set_timeout := (&self, read: Option(int), write: Option(int)) -> Result((), io.Error) {
+        self.waits.change((waits) { waits.read = read, waits.write = write })
+        Ok(())
+    }
+    // What `set_timeout` was given.
+    pub timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) {
+        waits := self.waits.get()
+        Ok((waits.read, waits.write))
+    }
+}
+
+// Waits until `by` gives something, and tells the other side that it did.
+changed(R) := (
+    way: &Rc(bells.Bell(Way))
+    timeout: Option(int)
+    by: (&mut Way) -> Option(R)
+) -> Result(R, io.Error) {
+    out := way.value().hear(by, timeout).map_err((kind) { io.Error("pipe", kind) })?
+    way.value().ring((_way) { })
+    Ok(out)
+}
+
+// Waits for connections in memory. At most `waiting` wait to be let in, and who dials then waits
+// too.
+pub listener := (waiting: int = 128) -> Listener { Listener(queue.new(waiting)) }
+// What `listener` makes.
+pub Listener := priv (door: queue.Queue(Pipe)) {
+    // The end of a client. The error is `io.Refused` once this is closed.
+    pub dial := (&self) -> Result(Pipe, io.Error) {
+        (here, there) := pipe()
+        self.door.push(there).map_err((why) {
+            io.Error("listener", { why.kind == io.Closed => io.Refused, why.kind })
+        })?
+        Ok(here)
+    }
+    // The other end of the next one that dials. The error is `io.Stopped` once this is closed.
+    pub accept := (&self) -> Result(Pipe, io.Error) {
+        self.door.pop()?.ok_or(io.Error("listener", io.Stopped))
+    }
+    // Goes over all that dial, and ends once this is closed.
+    pub incoming := (&self) -> Incoming { Incoming(self) }
+    // Nobody gets in any more, except for who waits already.
+    pub close := (&self) { self.door.close() }
+}
+// Those that dial, one after the other.
+pub Incoming := priv (from: &Listener) {
+    // The next one, and the end once the listener is closed.
+    pub next! := (&mut self) -> Option(Result(Pipe, io.Error)) {
+        self.from.door.pop() is {
+            Ok(Some(one)) => Some(Ok(one))
+            Ok(None) => None
+            Err(why) => Some(Err(why))
+        }
+    }
+}
+
+test "what goes in comes out on the other side" {
+    (here, there) := pipe()
+    here.write(&"abc".bytes())? == ()
+    there.read(2)? == "ab".bytes() and there.read(9)? == "c".bytes()
+    there.write(&"d".bytes())? == ()
+    here.shutdown()? == ()
+    there.read(1)? == [] and there.read(0)? == []
+    here.read(1)? == "d".bytes()
+    here.write(&"e".bytes()) == Err(io.Error("pipe", io.Closed))
+}
+test "a wait has an end" {
+    (here, there) := pipe(most = 2)
+    here.set_timeout(Some(1000), Some(1000))? == ()
+    here.timeouts()? == (Some(1000), Some(1000)) and there.timeouts()? == (None, None)
+    here.read(1) == Err(io.Error("pipe", io.TimedOut))
+    here.write(&"abc".bytes()) == Err(io.Error("pipe", io.TimedOut))
+    there.read(9)? == "ab".bytes()
+}
+test "who is gone is noticed" {
+    door := listener()
+    here := door.dial()?
+    {
+        there := door.accept()?
+        there.write(&"bye".bytes())?
+    }
+    here.write(&"a".bytes()) == Err(io.Error("pipe", io.Closed))
+    here.read(9)? == "bye".bytes() and here.read(9)? == []
+    door.close()
+    door.dial() is Err(why) and why.kind == io.Refused
+    door.accept() is Err(why) and why.kind == io.Stopped
+}
+// Writes more than is under way at once, with the other side reading, and says how much came.
+across := (tasks: &running.Tasks, count: int) -> Result(int, io.Error) {
+    (here, there) := pipe(most = 7)
+    mut came := 0
+    for got in tasks.together(&[True, False], (writes) -> Result(int, io.Error) {
+        if writes {
+            here.write(&List.generate(count, (_) { 'x' }))?
+            here.shutdown()?
+            return Ok(0)
+        }
+        mut all := 0
+        while {
+            part := there.read(5)?
+            if part.len() == 0 { return Ok(all) }
+            all += part.len()
+        }
+    })? { came += got? }
+    Ok(came)
+}
+test "who writes waits for who reads, in any order" {
+    for seed in 0..50 { across(&running.scheduled(Rc(schedule.new(seed))), 100) == Ok(100) }
+    across(&running.plain(), 10_000) == Ok(10_000)
+}
+test "a stream that somebody else holds still waits for its other side" {
+    all := running.plain()
+    (here, there) := pipe()
+    held := all.shared(0)
+    for done in all.together(&[True, False], (reads) {
+        reads => held.change((_) { here.read(1) }) == Ok(['a'])
+        there.write(&['a']) == Ok(())
+    })? { done }
+}
+test "a wait ends when the tasks are stopped" {
+    all := running.plain()
+    (here, _there) := pipe()
+    for done in all.together(&[True, False], (reads) -> bool {
+        reads => here.read(1) is Err(_)
+        True
+    })? {
+        done
+        break
+    }
+}

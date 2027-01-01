@@ -16,6 +16,18 @@
 
 While you are typing and a file cannot be read, colors, hints, outline and hover stay where the text has not changed. Rename and references ask the compiler and take nothing from before.
 
+Over a generic function or method, hover shows it as written, and under that what its type parameters stand for at this place, as ``here: `T = int` ``.
+
+## How fast it answers
+
+The server keeps a second process that has your program as it was when it was right last. A question is answered by a copy of that process, which reads the files that changed and checks only the function that the answer is about. So an answer costs what that function costs, and hardly anything for the size of the program.
+
+The whole program is checked again, which takes a second or more in a large one, when something outside of all functions changed: a signature, a type, a constant, a `use`, or a file that comes or goes. Until the program is right again, each question is then answered from the start. Warnings are looked for once you stop typing for a moment.
+
+The kept process needs about as much memory as a build of your program, and there is only one. Windows cannot copy a process, so each answer there is worked out from the start. It is the same answer, and slower.
+
+From the root of the repository, `snacc run bench/editor -- --snacc bin/snacc` times an editor's session on the compiler itself.
+
 There is no debugger in it.
 
 To write a language server of your own, there is the package [lsp](../../packages/lsp/README.md), which this one is built on.

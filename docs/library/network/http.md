@@ -140,7 +140,7 @@ A body is `http.Bytes(bytes)`, or `http.Body.from(reader, len = ..)`, which is r
 
 ## Errors
 
-An `http.Error` says what it is with `str()`. An `http.Fault` has the `status()` a server answers with.
+An `http.Error` says what it is with `str()`. It and an `http.Fault` have the `status()` that a server answers with, such as 413 for a body that is too long and 408 for one that takes too long.
 
 | `http.Error` | |
 |---|---|

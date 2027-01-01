@@ -36,7 +36,7 @@ rest := () { _ = raw.emit([0xF3, 0x90], [0xD503203F], 0, 0, 0, 0) }
 | it gives | `rax` | `x0` |
 | at most | 16 bytes | 4 words |
 
-Both lists are numbers written out where they stand, and an empty one means that the processor has no such thing. The optimizer reads none of it: a `raw.emit` happens where and as often as it is written, and in order with other calls and writes. The instructions must leave the stack and the registers that a function keeps as they found them.
+Both lists are numbers written out where they stand, and an empty one means that the processor has no such thing. The optimizer reads none of it: a `raw.emit` happens where and as often as it is written, and in order with other calls and writes. The instructions must leave the stack as they found it, and `rbx`, `rbp`, `r12` to `r15`, or `x18` to `x30`. They may change all other registers.
 
 Without an operating system, `raw.entered(trap)` gives the address of a vector table that calls `trap` for every exception and interrupt, as `trap(number, code, at, address) -> int`: 256 gates of 16 bytes for x86-64, the table of `VBAR_EL1` for AArch64. `core` sets one up before `main`, and a program that needs its own loads another with `raw.emit`.
 

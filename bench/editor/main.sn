@@ -1,0 +1,219 @@
+use lsp
+use std.cli
+use std.encoding.json
+use std.fs
+use std.io
+use std.lists
+use std.maps
+use std.paths
+use std.sort
+use std.strings
+use std.time
+
+// Talks to `snacc lsp` as an editor does and times each answer: it opens a file, types a line
+// letter by letter and asks what an editor asks on the way. From the root of the repository:
+// `snacc run bench/editor -- --snacc bin/snacc`.
+
+@cli.Name("editor") @cli.Help("How long an editor waits for the server, in milliseconds.")
+Config := (
+    @cli.Value("FILE") @cli.Help("the compiler that is measured") snacc: str = "bin/snacc"
+    @cli.Value("FILE") @cli.Help("the file that is typed in") file: str = "compiler/check/facts.sn"
+    @cli.Value("TEXT") @cli.Help("the line is typed below the first one with this text")
+    after: str = "mut seconds: maps.Map"
+    @cli.Value("TEXT") @cli.Help("what is typed")
+    typed: str = "total := c.tree.source.files.len()"
+    @cli.Value("N") @cli.Help("how often all of it is done") rounds: int = 3
+)
+
+Position := (line: int, character: int)
+Span := (start: Position, end: Position)
+Document := (
+    uri: str
+    @json.Key("languageId") language: str = "snacc"
+    version: int = 1
+    text: str = ""
+)
+Named := (uri: str, version: int = 1)
+Change := (range: Span, text: str)
+Opened := (@json.Key("textDocument") document: Document)
+Changed := (
+    @json.Key("textDocument") document: Named
+    @json.Key("contentChanges") changes: List(Change)
+)
+At := (@json.Key("textDocument") document: Named, position: Position)
+Declared := (@json.Key("includeDeclaration") declaration: bool = True)
+Uses := (
+    @json.Key("textDocument") document: Named
+    position: Position
+    context: Declared = Declared()
+)
+Renamed := (
+    @json.Key("textDocument") document: Named
+    position: Position
+    @json.Key("newName") name: str
+)
+Whole := (@json.Key("textDocument") document: Named)
+Nothing := (
+    @json.Key("processId") process: Option(int) = None
+    capabilities: maps.Map(str, str) = maps.Map.new()
+)
+@json.Ignored
+Diagnosed := (uri: str, diagnostics: List(json.Value))
+Wrong := (jsonrpc: str = "2.0")
+
+Editor(R: io.Reader, W: io.Writer) := (
+    wire: lsp.Connection(R, W)
+    clock: &time.SystemClock
+    uri: str
+    lines: List(str)
+    id: int = 0
+    version: int = 1
+    times: maps.Map(str, List(int)) = maps.Map.new()
+    // How many of the last published mistakes the file had.
+    wrong: int = 0
+) {
+    keep! := (&mut self, what: str, took: int) {
+        mut all := self.times.remove!(&what).or([])
+        all.push!(took)
+        self.times.set!(what, all)
+    }
+    heard! := (&mut self) -> Result(lsp.Message) {
+        message := self.wire.next!()?.ok_or("the server ended")?
+        if message is Request(one) and one.method == "textDocument/publishDiagnostics" {
+            told: Diagnosed = one.read()?
+            if told.uri == self.uri { self.wrong = told.diagnostics.len() }
+        }
+        Ok(message)
+    }
+    ask!(T) := (&mut self, what: str, method: str, params: &T) -> Result(str) {
+        self.id += 1
+        id := json.Value.Number(self.id.str())
+        began := self.clock.steady()
+        self.wire.request(&id, method, params)?
+        while {
+            if self.heard!()? is Response(got) and got.id == id {
+                self.keep!(what, self.clock.steady() - began)
+                if got.error() is Some(error) { return Err("{method}: {error.message}") }
+                return Ok(got.body.copy())
+            }
+        }
+    }
+    // One change of the text, as a key makes it.
+    change! := (&mut self, from: Position, to: Position, text: str) -> Result {
+        self.version += 1
+        self.wire.notify(
+            "textDocument/didChange"
+            &Changed(Named(self.uri.copy(), self.version), [Change(Span(from, to), text)])
+        )?
+        Ok(())
+    }
+    // Waits until the file has mistakes, or none.
+    until! := (&mut self, what: str, has: bool, began: int) -> Result {
+        while (self.wrong > 0) != has { _ = self.heard!()? }
+        self.keep!(what, self.clock.steady() - began)
+        Ok(())
+    }
+    at := (&self, line: int, character: int) -> At {
+        At(Named(self.uri.copy()), Position(line, character))
+    }
+    round! := (&mut self, line: int, config: &Config) -> Result {
+        name := Named(self.uri.copy())
+        // A new line, and then the text, a key at a time.
+        end := Position(line - 1, self.lines[line - 1].len())
+        self.change!(end, end, "\n    ")?
+        mut column := 4
+        for i in 0..config.typed.len() {
+            here := Position(line, column)
+            self.change!(here, here, config.typed.slice(i, i + 1))?
+            column += 1
+            key := config.typed[i]
+            _ = self.ask!("completion", "textDocument/completion", &self.at(line, column))?
+            if key == '(' {
+                _ = self.ask!("signature", "textDocument/signatureHelp", &self.at(line, column))?
+            }
+            _ = self.ask!(
+                "semantic colors"
+                "textDocument/semanticTokens/full"
+                &Whole(name.copy())
+            )?
+        }
+        on := self.at(line, 5)
+        _ = self.ask!("hover", "textDocument/hover", &on)?
+        _ = self.ask!("definition", "textDocument/definition", &on)?
+        _ = self.ask!(
+            "references"
+            "textDocument/references"
+            &Uses(name.copy(), on.position.copy())
+        )?
+        _ = self.ask!("rename", "textDocument/rename", &Renamed(name, on.position.copy(), "other"))?
+        // A mistake, from the key that makes it to the mark, and back.
+        tail := Position(line, column)
+        self.change!(tail, tail, "\n    _ = 1 + \"")?
+        mut began := self.clock.steady()
+        self.change!(Position(line + 1, 13), Position(line + 1, 13), "\"")?
+        self.until!("errors", True, began)?
+        _ = self.ask!("hover, wrong file", "textDocument/hover", &self.at(line, 5))?
+        began = self.clock.steady()
+        self.change!(tail, Position(line + 1, 14), "")?
+        self.until!("errors gone", False, began)?
+        // The line goes again.
+        self.change!(end, Position(line, column), "")?
+        Ok(())
+    }
+}
+
+main := (sys: System) -> Result {
+    config: Config = cli.args(&sys)
+    root := sys.cwd()?
+    path := paths.join(root, config.file)
+    text := fs.read_str(&sys.fs, config.file)?
+    lines := text.split("\n")
+    line := 1 + lines.find((one) { one.has(&config.after) }).ok_or(
+        "no line of {config.file} has `{config.after}`"
+    )?
+    program := sys.process.program(config.snacc)?
+    server := program.stream(&["lsp"])?
+    mut editor := Editor(
+        lsp.connect(&server, &server)
+        &sys.clock
+        lsp.uri(&path)
+        lines
+    )
+    began := sys.clock.steady()
+    _ = editor.ask!("initialize", "initialize", &Nothing())?
+    editor.wire.notify("initialized", &Wrong())?
+    editor.wire.notify(
+        "textDocument/didOpen"
+        &Opened(Document(editor.uri.copy(), text = text))
+    )?
+    _ = editor.ask!(
+        "first colors"
+        "textDocument/semanticTokens/full"
+        &Whole(Named(editor.uri.copy()))
+    )?
+    editor.keep!("open", sys.clock.steady() - began)
+    // The first check has to be through, which a mistake shows.
+    start := Position(0, 0)
+    editor.change!(start, start, "_ = 1 + \"\"\n")?
+    editor.until!("first check", True, sys.clock.steady())?
+    editor.change!(start, Position(1, 0), "")?
+    editor.until!("first right", False, sys.clock.steady())?
+    for _ in 0..config.rounds { editor.round!(line, &config)? }
+    // A server that counts nothing refuses this, and its times are told all the same.
+    editor.ask!("work", "snacc/work", &json.Null) is {
+        Ok(work) => sys.stdout.print("work: {work}")
+        Err(why) => sys.stdout.print("no counts of work: {why}")
+    }
+    sys.stdout.print(
+        "{"what".pad_end(20)}{"asked".pad_start(7)}{"median".pad_start(9)}{"worst".pad_start(9)}"
+    )
+    for name in editor.times.keys().sorted() {
+        all := editor.times.get(&name).ok_or("no times")?.sorted()
+        shown := (it: int) -> str { "{it / time.millisecond}.{(it / 100_000) % 10}".pad_start(9) }
+        count := all.len().str().pad_start(7)
+        sys.stdout.print(
+            "{name.pad_end(20)}{count}{shown(all[all.len() / 2])}{shown(all[all.len() - 1])}"
+        )
+    }
+    Ok(())
+}

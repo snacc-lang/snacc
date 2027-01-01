@@ -38,8 +38,10 @@ number := (source: str, from: int) -> Option((value: int, end: int)) {
 | [types](types.md) | records, variants, functions on types |
 | [functions](functions.md) | functions, calls, `!`, functions without a name |
 | [control](control.md) | blocks, arms, `if`, `is`, `for`, `while`, leaving |
+| [iterators](iterators.md) | `next!`, loops over a type of your own, `@Steps` |
 | [errors](errors.md) | what can fail: `Result`, `?`, saying more, `main` |
 | [references](references.md) | moving, copying, `&`, `&mut`, `Rc` |
+| [views](views.md) | pieces of text and lists, without a copy |
 | [interfaces](interfaces.md) | what a type can do, as a bound or behind `any` |
 | [generics](generics.md) | parameters that are types or values |
 | [modules](modules.md) | files, `use`, `pub`, and who sees what |

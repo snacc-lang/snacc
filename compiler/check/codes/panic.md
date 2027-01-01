@@ -110,7 +110,8 @@ main := () { _ = down(0) }
 
 ## `machine.exception.raised`
 The processor of a machine without an operating system raised an exception, such as for an address
-that nothing is at. The message has its number, where the instruction stands and the address.
+that nothing is at. The message has its number, the address that was used, and that of the
+instruction. The trace has the calls that led there.
 
 ## `hardware.port.outside`
 A port was used that the `Ports` value does not hold. `only` narrows what it holds.
@@ -121,9 +122,16 @@ A port was used that the `Ports` value does not hold. `only` narrows what it hol
 ## `hardware.memory.outside`
 A `Region` was read or written behind its end.
 
+## `hardware.memory.misaligned`
+A `Region` was read or written at a place that is no multiple of the size, as 4 bytes at 2. Only some
+processors can do that, so none does.
+
+## `hardware.line.outside`
+An interrupt controller was asked for a line that it does not have.
+
 ## `hardware.function.kept`
 A function that the machine keeps, for its console or to turn off, captured something. It gets the
 `Machine` handed to it, and may capture nothing.
 
 ## `hardware.timer.rate`
-The timer of a PC interrupts at least 19 times a second.
+The timer of a board cannot interrupt so often in a second, or so rarely. The message has the limits.

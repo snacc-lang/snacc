@@ -115,9 +115,8 @@ pub moved := (all: &List(Point)) -> List(Point) {
 | take a global variable of C | `@libc @c.Variable optind: () -> c.Pointer(i32)`, which gives its address |
 | call an address, as from `dlsym` or a table of functions | `@c.Indirect area: (at: c.Pointer(u8), of: i32) -> i32` |
 | put a function of yours into a record of C | `@c.Address entry: (f: (i32) -> ()) -> c.Pointer(u8)` |
-| pass state to a callback | a `c.Pointer` to it, from a `c.Memory` that lives as long as C calls |
+| pass state to a callback, or give C what it keeps | see [what C keeps](c/callbacks.md) |
 | free a string that C made | declare `free: (at: c.Pointer(u8)) -> ()` of `c`. `c.read_str` copies it first |
-| give C a string that it keeps | declare `strdup` and give it a `c.Text`, which is yours until the call returns |
 
 A function with `@c.Indirect` or `@c.Address` is in no library, so nothing names one.
 

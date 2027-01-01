@@ -41,6 +41,7 @@ All of these compile, and nearly always mean something else.
 | `suspect.index` | | an index that is out of bounds for every value |
 | `suspect.key` | | a key that a map gets twice |
 | `suspect.path` | | an absolute path that is joined behind another |
+| `suspect.pointer` | | an address for C that outlives the memory it leads to |
 | `suspect.clamp` | | bounds of `clamp` or `min` and `max` in the wrong order |
 
 ## cost

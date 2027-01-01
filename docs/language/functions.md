@@ -69,6 +69,8 @@ A name in a block can be the same as one outside all functions, and hides it the
 
 A function written inside a block can read the names around it. It holds [references](references.md) to them and follows their rules. To change something, it needs a `&mut` parameter.
 
+**So it can't outlive the names it reads**, and `adder := (by: int) -> (int) -> int { (n) { n + by } }` is refused. Write such a function where `by` lives on, or give it `by` at each call. A function that makes one and needs what it does takes the rest as a parameter: `adding(R) := (by: int, rest: ((int) -> int) -> R) -> R { rest((n) { n + by }) }`.
+
 ```
 above := (xs: &List(int), limit: int) -> int { count_if(xs, (x) { x > limit }) }
 

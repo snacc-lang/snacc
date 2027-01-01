@@ -3,14 +3,17 @@ use check.definitions.start
 use check.names.modules
 use check.parallel.changed
 use commands.built
+use commands.incremental.queries
 use commands.make
 use commands.runner
 use commands.view.screen
 use compile
+use editor.complete
 use events
 use packages.gather
 use packages.gather.given
 use packages.packages
+use std.encoding.json
 use std.fs
 use std.hash.xxh64
 use std.io
@@ -19,6 +22,7 @@ use std.paths
 use std.process
 use std.strings
 use syntax.source
+use syntax.source.finding
 
 // What becomes of a program that is right: nothing, for whoever only asks what is refused, or it
 // is written as `build` writes it, or left in a directory for `--watch` to start.
@@ -84,9 +88,17 @@ Then {
 
 // How many nodes a copy adds in place, which is those of some thousand lines.
 room := 64 * 1024
-// Ends each answer, with the code that `snacc check --errors` ends with, or `source.unsure`.
+// A line of the input: the open files, as `check --open` reads them, and what is asked about them.
+// Nothing asked is what is wrong.
+pub Request := (open: str, query: Option(queries.Query) = None)
+// The line that ends each answer: the code that `snacc check --errors` ends with, or
+// `source.unsure`, and how many bodies were checked again for it.
+pub Done := (done: int, bodies: int = 0)
+// What such a line begins with.
 pub ended := "\{\"done\":"
-done := (on: &screen.Screen, code: int) { on.raw("{ended}{code}\}\n") }
+done := (on: &screen.Screen, code: int, bodies: int = 0) {
+    on.raw("{ended}{code},\"bodies\":{bodies}\}\n")
+}
 
 // What is in a file on the disk, or that it is not there. Size and time do not tell: a save can
 // leave both. A directory that a program holds is as it was when it has as many files and those are
@@ -184,6 +196,25 @@ Base := (
         }
         Some(out)
     }
+    // The changes, with the file that somebody types in even when it is as it was.
+    typed := (
+        &self
+        c: &check.Checker
+        query: &Option(queries.Query)
+        open: &List(source.Held)
+        changes: List(changed.Change)
+    ) -> Option(List(changed.Change)) {
+        Some(asked) := query else => return Some(changes)
+        Some(path) := asked.typed() else => return Some(changes)
+        number := c.tree.source.numbered(&path).ok()?
+        changes.any((one) { one.number == number }) => Some(changes)
+        text := open.find((it) { c.tree.source.numbered(&it.path).ok() == Some(number) }).map((i) {
+            open[i].text.copy()
+        }).or(c.tree.source.files[number].text.copy())
+        mut out := changes
+        out.push!(changed.Change(number, text))
+        Some(out)
+    }
     // Says what is wrong with these texts. Each mistake ends the copy that found it, and the next
     // one goes on behind it, as `compile.again` does in a check from the start. A copy comes back
     // from it too, to do what it was made for.
@@ -194,35 +225,56 @@ Base := (
         then: &Then
         on: &screen.Screen
         open: &List(source.Held)
+        query: &Option(queries.Query)
     ) -> Result(Answer, str) {
-        Some(changes) := self.changes(c, sys, open) else =>
-            return Ok(Answer.Said(int(source.unsure)))
-        changes.len() == 0 and then is Answered(_) => Ok(Answer.Said(0))
+        unsure := Answer.Said(int(source.unsure), 0)
+        Some(found) := self.changes(c, sys, open) else => return Ok(unsure)
+        Some(changes) := self.typed(c, query, open, found) else => return Ok(unsure)
+        changes.len() == 0 and then is Answered(_) and query == &None => Ok(Answer.Said(0, 0))
         json := c.tree.source.look.json
         mut turn := 0
         mut places: List(int) = []
+        // The turns with a mistake, for who asks for facts: a copy takes all the others again.
+        mut left: List(int) = []
         mut said := ""
+        mut tries := complete.Tries()
         while {
             child := sys.process.fork().map_err(gather.io_text)?
-            if child is None { return Ok(Answer.Copy(changes, turn, places)) }
+            if child is None { return Ok(Answer.Copy(changes, turn, places, left, tries)) }
             mut running := child.expect("the copy has ended")
             got := running.wait!().map_err(gather.io_text)?
-            text := { json => got.stdout, got.stderr }
+            text := { json => got.stdout.copy(), got.stderr.copy() }
+            if got.code == complete.retry {
+                numbers := text.trim().split(" ").map((one) { int.parse(one).or(0) })
+                tries = complete.Tries(numbers[0], numbers.slice(1, numbers.len()))
+                continue
+            }
             if got.code == source.split {
                 (before, last) := text.trim().cut_last("\n").or(("", text.trim()))
                 (next, at) := last.cut(" ").expect("a turn and a place")
                 said = "{said}{before}\n"
-                turn = int.parse(next).expect("a turn")
+                // What bodies in front of a mistake tell ends with their copy, so the next one
+                // starts over and leaves this one out.
+                number := int.parse(next).expect("a turn")
+                if query is Some(_) { left.push!(number) } else { turn = number }
                 places.push!(int.parse(at).expect("a place"))
                 continue
             }
+            // What a copy tells of its work stands alone.
+            bodies := { json => int.parse(got.stderr.trim()).or(0), 0 }
             // One that broke off says that when it is checked from the start. Without a change this
             // was from the start.
-            if got.code != 0 and got.code != 1 and changes.len() > 0 {
-                return Ok(Answer.Said(int(source.unsure)))
+            if got.code != 0 and got.code != 1 and changes.len() > 0 { return Ok(unsure) }
+            if query is Some(_) {
+                // A copy that says nothing may have ended before it came to the place, as at one
+                // in the head of a definition.
+                if got.code == 0 and text.len() == 0 { return Ok(unsure) }
+                // A file that cannot be read has no answer, from the start either.
+                if got.code == 0 { on.raw(&text) }
+                return Ok(Answer.Said(got.code, bodies))
             }
             on.raw("{said}{text}")
-            return Ok(Answer.Said({ places.len() > 0 => 1, got.code }))
+            return Ok(Answer.Said({ places.len() > 0 => 1, got.code }, bodies))
         }
     }
     // What the copy does, behind the turns up to `turn`.
@@ -232,16 +284,26 @@ Base := (
         changes: &List(changed.Change)
         turn: int
         places: List(int)
+        left: List(int)
+        tries: &complete.Tries
         sys: &System
         from: &gather.Asked
         then: &Then
         on: &screen.Screen
+        query: &Option(queries.Query)
     ) -> Never {
         mut c := checker
         if changes.len() > 0 {
             c.tree.source.rest.from = turn
             c.tree.source.rest.said = places
-            changed.again(&mut c, &self.late, changes)
+            if left.len() > 0 { c.tree.source.rest.after = source.Splits(0, left) }
+        }
+        if query is Some(asked) {
+            queries.work(sys, from, &mut c, &self.late, changes, asked, tries, on)
+        }
+        if changes.len() > 0 {
+            checked := changed.again(&mut c, &self.late, changes)
+            if c.tree.source.look.json { on.beneath(checked.str()) }
             start.right(&mut c)
             // A `main` is asked for by whoever writes a program.
             if then is Answered(_) { start.wanted(&mut c) }
@@ -254,12 +316,24 @@ Base := (
 }
 
 // How a question ended, or that this is the copy that has to work it out.
-Answer := Said(code: int) | Copy(changes: List(changed.Change), turn: int, places: List(int))
+Answer :=
+    Said(code: int, bodies: int) |
+    Copy(
+        changes: List(changed.Change)
+        turn: int
+        places: List(int)
+        left: List(int)
+        tries: complete.Tries
+    )
 
 // The next line of the input. `came` is what stands behind the last one.
 line := (sys: &System, came: &mut str) -> Result(Option(str), io.Error) {
     while {
-        if came.cut("\n") is Some((one, rest)) { came = rest, return Ok(Some(one)) }
+        if came.cut("\n") is Some((one, rest)) {
+            (line, left) := (one.copy(), rest.copy())
+            came = left
+            return Ok(Some(line))
+        }
         piece := sys.stdin.read(64 * 1024)?
         if piece.len() == 0 { return Ok(None) }
         came = "{came}{str.from(&piece)}"
@@ -276,7 +350,8 @@ pub serve := (
 ) -> Result(int, str) {
     mut came := ""
     Some(text) := line(sys, &mut came).map_err(gather.io_text)? else => Ok(0)
-    open := given.opened(&text)?
+    first := request(&text)?
+    open := given.opened(&first.open)?
     mut checker := then.checked(sys, from, &open)?
     mut base := Base(changed.late(&checker), open.copy(), [])
     base.look!(&checker, sys)
@@ -287,14 +362,32 @@ pub serve := (
     }
     checker.widen!(room)
     mut now := open
+    mut query := first.query.copy()
     while {
-        base.answer(&checker, sys, then, on, &now)? is {
-            Said(code) => done(on, code)
-            Copy(changes, turn, places) =>
-                base.go_on(checker, &changes, turn, places, sys, from, then, on)
+        base.answer(&checker, sys, then, on, &now, &query)? is {
+            Said(code, bodies) => done(on, code, bodies)
+            Copy(changes, turn, places, left, tries) => base.go_on(
+                checker
+                &changes
+                turn
+                places
+                left
+                &tries
+                sys
+                from
+                then
+                on
+                &query
+            )
         }
         Some(next) := line(sys, &mut came).map_err(gather.io_text)? else => break
-        now = given.opened(&next)?
+        asked := request(&next)?
+        now = given.opened(&asked.open)?
+        query = asked.query.copy()
     }
     Ok(0)
+}
+request := (text: &str) -> Result(Request, str) {
+    read: Result(Request, json.Error) = json.parse(text)
+    read.map_err((error) { "--stay: {error}" })
 }

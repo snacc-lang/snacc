@@ -5,6 +5,7 @@ use std.encoding.json
 use std.lists
 use std.maps
 use std.numbers
+use std.sort
 use syntax.sign
 use syntax.source
 use syntax.tree
@@ -24,7 +25,8 @@ pub What :=
 // Where something comes from: the node that defines it, a file, or nothing that somebody wrote.
 pub From := Nowhere | Whole(int) | Node(int)
 // The name at a place. `type` is that of its value, or -1, and `defines` whether the node defines
-// it here, and does not only say it. `used` is the node of the `use` that the name ends, or -1.
+// it here, and does not only say it. `used` is the node of the `use` that the name ends, or -1, and
+// `generic` the node that says which types a generic function was given, or -1.
 pub Fact := (
     at: tree.Span
     what: What
@@ -32,6 +34,7 @@ pub Fact := (
     from: From
     defines: bool = False
     used: int = -1
+    generic: int = -1
 )
 
 // A value of a call that its place alone gives to a parameter or a field of this name. `callee` and
@@ -71,7 +74,10 @@ pub(check.facts) all := (
     mut clean: List(Fact) = []
     clean.reserve!(out.found.len())
     for i in &places { if i >= 0 { clean.push!(out.found[i]) } }
-    clean
+    // A kept program has the files that it read again behind all others, and says them in the order
+    // of the files as a check from the start does.
+    not c.tree.source.files.any((file) { file.stood != None }) => clean
+    clean.sorted_on((one) { (c.tree.source.file_at(one.at.from), one.at.from) })
 }
 
 // `files` says which ones are asked for, and `from` is the first node of them. `last` is the file
@@ -92,13 +98,22 @@ Facts := (
         self.last
     }
     // A value that a name of a file stands for: what defines the name that is written there.
-    value! := (&mut self, c: &check.Checker, at: tree.Span, file: int, name: int, v: int) {
+    value! := (
+        &mut self
+        c: &check.Checker
+        at: tree.Span
+        file: int
+        name: int
+        v: int
+        generic: int = -1
+    ) {
         self.add!(
             c
             at
             of_value(c, v)
             c.values[v].type
             Node(c.values[self.seconds.get((file, name)).or(v)].node)
+            generic = generic
         )
     }
     // The checker also has values that nobody named, like a default, an attribute or a `_`.
@@ -111,20 +126,24 @@ Facts := (
         from: From
         defines: bool = False
         used: int = -1
+        generic: int = -1
     ) {
         file := self.file!(c, at.from)
         if self.files[file]
                 and (is_plain(&c.tree.source.files[file], at) or sign.operates(c.tree.slice(at))) {
-            self.found.push!(Fact(at, what, type, from, defines, used))
+            self.found.push!(Fact(at, what, type, from, defines, used, generic))
         }
     }
     // The name that a node defines.
     node! := (&mut self, c: &check.Checker, node: int, what: What, type: int) {
-        if node >= self.from {
+        if node >= self.from and not is_cleared(c, node) {
             self.add!(c, definitions.name(c, node), what, type, Node(node), True)
         }
     }
 }
+
+// A node of a body that a kept program has read again holds nothing any more.
+is_cleared := (c: &check.Checker, node: int) -> bool { c.kind(node) is tree.Nothing }
 
 // Whether somebody can write this as a name. The compiler has some that nobody can.
 pub is_word := (text: &str) -> bool {
@@ -150,6 +169,7 @@ defined := (c: &check.Checker, out: &mut Facts) {
     for one in &c.locals {
         if one.at >= numbers.max(out.from, 1)
                 and one.name >= 0
+                and not is_cleared(c, one.at)
                 and c.tree.slice(definitions.name(c, one.at)) == c.word(one.name) {
             out.node!(c, one.at, local(c, one.at), one.type)
         }
@@ -197,7 +217,8 @@ used := (c: &check.Checker, out: &mut Facts, e: int, file: int) {
                 one := c.locals[id]
                 if one.at > 0 { out.add!(c, span, local(c, one.at), one.type, Node(one.at)) }
             }
-            check.IsValue(v, _) | check.IsCallback(v) => out.value!(c, span, file, name, v)
+            check.IsValue(v, _) => out.value!(c, span, file, name, v, generic = e)
+            check.IsCallback(v) => out.value!(c, span, file, name, v)
             check.IsGiven(_) => out.add!(
                 c
                 span
@@ -211,9 +232,10 @@ used := (c: &check.Checker, out: &mut Facts, e: int, file: int) {
         tree.Field(base, name) => {
             at := c.tree.mark(e)
             c.notes.facts[e] is {
-                check.IsValue(v, _) | check.IsCallback(v) =>
-                    out.value!(c, at, definitions.ahead(c, file, base), name, v)
-                check.IsOwn(m, _) => member(c, out, at, m)
+                check.IsValue(v, _) =>
+                    out.value!(c, at, definitions.ahead(c, file, base), name, v, generic = e)
+                check.IsCallback(v) => out.value!(c, at, definitions.ahead(c, file, base), name, v)
+                check.IsOwn(m, _) => member(c, out, at, m, generic = e)
                 check.IsNative(_) => out.add!(c, at, Function, c.notes.typed[e], Nowhere)
                 check.IsOf(t, _, _) and definitions.of_type(c, t, name) is Some(m) =>
                     member(c, out, at, m)
@@ -317,9 +339,10 @@ word := (c: &check.Checker, out: &mut Facts, e: int, file: int, name: int) {
         }
     }
 }
-member := (c: &check.Checker, out: &mut Facts, at: tree.Span, m: int) {
+member := (c: &check.Checker, out: &mut Facts, at: tree.Span, m: int, generic: int = -1) {
     one := c.types.members[m]
-    out.add!(c, at, Method, one.type, definitions.known(definitions.of_member(c, one)))
+    node := definitions.known(definitions.of_member(c, one))
+    out.add!(c, at, Method, one.type, node, generic = generic)
 }
 // A field or a function of a value.
 part := (c: &check.Checker, out: &mut Facts, at: tree.Span, of: int, name: int, type: int) {

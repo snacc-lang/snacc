@@ -122,3 +122,36 @@ main := (sys: System) -> Result(()) {
 ```output
 Some(Text("hello Ada")) Some("greet") Some(Some(1000))
 ```
+
+A handler reads the names around it where they are, so it can't leave the function that has them. Make the router beside the store, or in a function that is given what to do with it. Then `main` and the tests share the routes:
+
+```test
+use std.http
+use std.strings
+use std.tasks
+use std.testing
+
+routed(R) := (names: &tasks.Shared(List(str)), by: (&http.Router) -> R) -> R {
+    by(&http.Router.new([
+        http.Route(http.Get, "/names", (_request, _params) { http.Response.plain(names.get().join(" ")) })
+        http.Route(http.Post, "/names/:name", (_request, params) {
+            names.change_with(params.get("name").or(""), (all, name) { all.push!(name) })
+            http.Response.plain("", status = 201)
+        })
+    ]))
+}
+serve := (sys: &System) -> Result(()) {
+    names := sys.tasks.shared(["ada"])
+    listener := sys.net.listen(8080)?
+    routed(&names, (router) {
+        http.Server(&sys.tasks, &sys.clock).run(listener.incoming(), (request) { router.answer(request) })
+    })?
+    Ok(())
+}
+test "a store behind the routes" {
+    names := testing.tasks(1).tasks.shared(["ada"])
+    request := http.ServerRequest.from(http.Request(http.Post, "http://a/names/bob"))?
+    routed(&names, (router) { router.answer(&request).status }) == 201
+    names.get() == ["ada", "bob"]
+}
+```

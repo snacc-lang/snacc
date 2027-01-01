@@ -10,15 +10,18 @@ use std.numbers
 
 // The sequences of a compressed block, RFC 8878 3.1.1.3.2, read and carried out at once.
 
-// A table of one of the three alphabets. Each state: the state that follows without its bits in
-// the low 16, how many bits that reads in 8, how many the value reads in 8, and the value.
+// A table of one of the three alphabets. Each state: how many bits the value reads in the low 8,
+// how many the state that follows reads in 8, that state without its bits in 16, and the value. So
+// the sum of three states has the sums of both numbers of bits.
 pub Table := (states: List(int), log: int) {
     // The decoding table of these counts over an alphabet.
     pub of := (counts: &List(int), log: int, spans: &List(symbols.Span)) -> Table {
         mut states := fse.table(counts, log)
         for state in &mut states {
             span := &spans[state / 0x1000000]
-            state = bits.and(state, 0xFFFFFF) + span.extra * 0x1000000 + bits.shl(span.first, 32)
+            width := bits.and(state / 0x10000, 255)
+            next := bits.and(state, 0xFFFF)
+            state = span.extra + width * 256 + next * 0x10000 + bits.shl(span.first, 32)
         }
         Table(states, log)
     }
@@ -45,12 +48,6 @@ pub Past := (
 // `most` how far the caller lets it, and `window` how far back a match can reach. The dictionary
 // stands in front of the frame, and can be reached until a window of the frame is there.
 pub Bounds := (floor: int, end: int, most: int, window: int, dictionary: int = 0) {
-    // How far back a match may reach when the output is `len` bytes long.
-    pub reach := (&self, len: int) -> int {
-        own := len - self.floor
-        own <= self.window => own + self.dictionary
-        self.window
-    }
 }
 
 // Reads the table of one alphabet as `mode` says, and says where it stopped.
@@ -155,10 +152,15 @@ pub run := (
         ) else => return broken
         Some(opened) := backward.Stream.of(bytes, three, to) else => return broken
         stream := opened
+        front := stream.first()
         mut place := stream.place()
         Some(literals) := &past.literals else => return broken
         Some(offsets) := &past.offsets else => return broken
         Some(lengths) := &past.lengths else => return broken
+        // A state leads only to states of its own table, so none is compared with the length.
+        literal_states := raw.word(raw.address(&literals.states))
+        offset_states := raw.word(raw.address(&offsets.states))
+        length_states := raw.word(raw.address(&lengths.states))
         mut literal_state := stream.below(place, literals.log)
         place -= literals.log
         mut offset_state := stream.below(place, offsets.log)
@@ -168,76 +170,89 @@ pub run := (
         mut first := past.first
         mut second := past.second
         mut third := past.third
-        for i in 0..count {
-            taken := literals.states[literal_state]
-            far := offsets.states[offset_state]
-            long := lengths.states[length_state]
+        // All of these are addresses. Nothing in front of `lowest` can be reached, and behind
+        // `filled` nothing farther back than the window.
+        mut spot := base + len
+        last := base + limit
+        lowest := base + bounds.floor - bounds.dictionary
+        filled := base + bounds.floor + bounds.window
+        window := bounds.window
+        literal_end := literal + left
+        mut states := 0
+        for _ in 0..count {
+            // In front of the stream there is nothing to read.
+            if place < front { return broken }
+            taken := raw.word(literal_states +% literal_state *% 8)
+            far := raw.word(offset_states +% offset_state *% 8)
+            long := raw.word(length_states +% length_state *% 8)
             // All bits of a sequence are read at once where they fit, since a call for each
             // field costs more than the field: offset, size, literals, then the three states.
-            far_extra := bits.and(bits.shr(far, 24), 255)
-            long_extra := bits.and(bits.shr(long, 24), 255)
-            taken_extra := bits.and(bits.shr(taken, 24), 255)
-            behind := long_extra +% taken_extra
-            more := i +% 1 < count
-            mut taken_width := 0
-            mut long_width := 0
-            mut far_width := 0
-            if more {
-                taken_width = bits.and(bits.shr(taken, 16), 255)
-                long_width = bits.and(bits.shr(long, 16), 255)
-                far_width = bits.and(bits.shr(far, 16), 255)
-            }
-            states := taken_width +% long_width +% far_width
-            mut extras := 0
+            sum := taken +% far +% long
+            states = bits.and(bits.shr(sum, 8), 63)
+            total := bits.and(sum, 255) +% states
             mut follow := 0
-            if far_extra +% behind +% states <= 56 {
-                both := stream.below(place, far_extra +% behind +% states)
-                extras = bits.shr(both, states)
-                follow = bits.and(both, bits.shl(1, states) -% 1)
+            mut extras := 0
+            if total <= 56 {
+                // `front` is 64 or more.
+                low := place -% 56
+                word := raw.word(stream.base +% bits.shr(low, 3))
+                follow = bits.shr(word, bits.and(bits.and(low, 7) +% 56 -% total, 63))
+                extras = bits.shr(follow, states)
             } else {
-                extras = bits.shl(stream.below(place, far_extra), behind)
-                extras = bits.or(extras, stream.below(place -% far_extra, behind))
-                follow = stream.below(place -% far_extra -% behind, states)
+                behind := total -% states -% bits.and(far, 63)
+                ahead := place -% bits.and(far, 63)
+                extras = bits.or(
+                    bits.shl(stream.below(place, bits.and(far, 63)), bits.and(behind, 63))
+                    stream.below(ahead, behind)
+                )
+                follow = stream.below(ahead -% behind, states)
             }
-            place -%= far_extra +% behind +% states
-            value := bits.shr(far, 32) +% bits.shr(extras, behind)
-            size := bits.shr(long, 32) +% bits
-                .and(bits.shr(extras, taken_extra), bits.shl(1, long_extra) -% 1)
-            some := bits.shr(taken, 32) +% bits.and(extras, bits.shl(1, taken_extra) -% 1)
-            if more {
-                literal_state = bits.and(taken, 0xFFFF) +% bits.shr(follow, long_width +% far_width)
-                length_state = bits.and(long, 0xFFFF) +% bits
-                    .and(bits.shr(follow, far_width), bits.shl(1, long_width) -% 1)
-                offset_state = bits.and(far, 0xFFFF) +% bits
-                    .and(follow, bits.shl(1, far_width) -% 1)
-            }
-            mut back := value -% 3
-            if value > 3 {
+            // Behind the last sequence no state is read, which the end of the loop puts right.
+            place -%= total
+            offset_state = next(far, follow)
+            follow = bits.shr(follow, bits.and(bits.shr(far, 8), 63))
+            length_state = next(long, follow)
+            follow = bits.shr(follow, bits.and(bits.shr(long, 8), 63))
+            literal_state = next(taken, follow)
+            some := value(taken, extras)
+            extras = bits.shr(extras, bits.and(taken, 63))
+            size := value(long, extras)
+            extras = bits.shr(extras, bits.and(long, 63))
+            code := value(far, extras)
+            mut back := code -% 3
+            if code > 3 {
                 third = second
                 second = first
                 first = back
             } else {
                 // Without literals the last offset is not worth a symbol, so all move up by one.
-                which := { some == 0 => value +% 1, value }
+                which := { some == 0 => code +% 1, code }
                 which is {
                     1 => { back = first }
                     2 => { back = second, second = first, first = back }
                     3 => { back = third, third = second, second = first, first = back }
-                    _ => { back = first -% 1, third = second, second = first, first = back }
+                    _ => {
+                        back = first -% 1
+                        if back == 0 { return broken }
+                        third = second
+                        second = first
+                        first = back
+                    }
                 }
             }
-            if some > left { return broken }
-            if len +% some +% size > limit { return over(len +% some +% size, &bounds) }
-            copies.words(base +% len, literal, some)
+            if literal +% some > literal_end { return broken }
+            match := spot +% some
+            if match +% size > last { return over(match +% size -% base, &bounds) }
+            copies.words(spot, literal, some)
             literal +%= some
-            left -%= some
-            len +%= some
-            if back <= 0 or back > bounds.reach(len) { return broken }
-            copies.repeat(base +% len, back, size)
-            len +%= size
+            if match -% back < lowest or (back > window and match > filled) { return broken }
+            copies.repeat(match, back, size)
+            spot = match +% size
         }
         // A stream that is too short gives nonsense within the bounds, and is found here.
-        if place != stream.first() { return broken }
+        if place +% states != front { return broken }
+        len = spot - base
+        left = literal_end - literal
         past.first = first
         past.second = second
         past.third = third
@@ -246,6 +261,17 @@ pub run := (
     copies.words(base + len, literal, left)
     raw.put(raw.address(out) + 8, len + left)
     None
+}
+// The state that follows `state`, whose bits are the lowest ones of `held`.
+@Inline(Always)
+next := (state: int, held: int) -> int {
+    width := bits.and(bits.shr(state, 8), 63)
+    bits.and(bits.shr(state, 16), 0xFFFF) +% bits.and(held, bits.shl(1, width) -% 1)
+}
+// The value of `state`, whose bits are the lowest ones of `held`.
+@Inline(Always)
+value := (state: int, held: int) -> int {
+    bits.shr(state, 32) +% bits.and(held, bits.shl(1, bits.and(state, 63)) -% 1)
 }
 over := (len: int, bounds: &Bounds) -> Option(reader.Wrong) {
     len > bounds.end => Some(reader.Broken)
@@ -285,4 +311,10 @@ test "one sequence with a table of one symbol each" {
     ran(&[1, 0x54, 2, 3, 1, 0b1100], 3) == Err(reader.Broken)
     ran(&[1, 0x55, 2, 2, 1, 0b100], 3) == Err(reader.Broken)
     ran(&[1, 0xFC, 0b100], 3) == Err(reader.Broken)
+}
+test "a state leads to states of its own table" {
+    for one in [&usual_literals, &usual_offsets, &usual_lengths] {
+        one.states.len() == bits.shl(1, one.log)
+        for state in &one.states { next(state, -1) < one.states.len() }
+    }
 }

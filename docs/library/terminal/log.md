@@ -52,7 +52,8 @@ test "fields for every line of a request" {
     one.debug("start")
     one.warn("slow", (ms = 900))
     one.error("failed")
-    lines := out.str().lines()
+    written := out.str()
+    lines := written.lines()
     lines[1] == "1970-01-01T00:00:00Z warn slow request=7 ms=900"
     lines.len() == 3
 }

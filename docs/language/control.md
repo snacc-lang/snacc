@@ -98,42 +98,9 @@ count := (n: int) -> int {
 - The left side of `for` works like that of `:=`, so `for (a, b) in pairs` takes each item apart. The pattern must fit every item.
 - `break` ends the innermost loop and `continue` starts its next round. A loop has no value.
 
-A `for` over a call of `split`, `lines`, `words` or `chars` from `std.strings` takes one piece after the other without making a list. It behaves like a loop over the list: each piece is a `str` of its own, and the body can assign a new text to the name you split.
+A `for` over a call of `split`, `lines`, `words` or `chars` from `std.strings` takes one piece after the other without making a list. It behaves like a loop over the list: each piece is a [view](views.md) of the text, so the body can't assign a new text to the name you split. To change it in the loop, go through a copy: `for word in line.copy().split(" ")`.
 
-### `@Steps`: your own method without the list
-Put `@Steps(each)` in front of a method that returns a list. A `for` directly over a call of it then calls the function `each` instead, with the value and the arguments of the method. Any other call returns the list.
-
-```
-Count := (left: int)
-Count {
-    pub next! := (&mut self) -> Option(int) {
-        self.left == 0 => None
-        self.left -= 1
-        Some(self.left)
-    }
-}
-Below := (end: int)
-Below {
-    @Steps(counted)
-    pub down := (&self) -> List(int) {
-        mut out: List(int) = []
-        for one in counted(self) { out.push!(one) }
-        out
-    }
-}
-counted := (below: &Below) -> Count { Count(below.end) }
-
-total := (below: &Below) -> int {
-    mut sum := 0
-    for one in below.down() { sum += one }
-    sum
-}
-```
-
-- The method takes `&self` and returns a `List(T)`.
-- `each` takes a `&` of the same type and the same arguments, and returns something with `next!` that gives `T`.
-- It has to give the items of the list, in the same order.
-- A type with type parameters, or a method with its own, can't have `@Steps`.
+A loop over a type of your own: [iterators](iterators.md).
 
 ## Leaving early
 `return value`, `break` and `continue` can stand wherever a whole value can, but not as a side of an operator. A line after one of them in the same block is refused. A `while` without a condition and without a `break` never ends, so it can be the last thing in a function that returns from inside it.

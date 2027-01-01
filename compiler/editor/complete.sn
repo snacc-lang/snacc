@@ -4,12 +4,17 @@ use editor.complete.calls
 use editor.complete.files
 use editor.complete.reads
 use packages.gather
+use packages.gather.standing
+use std.lists
 use std.strings
 use syntax.lexer
 use syntax.refusal
 use syntax.sign
 use syntax.source
 use syntax.source.finding
+
+// What a copy ends with that asks for another reading of the file.
+pub retry := u8(5)
 
 // Puts an unused name at the cursor, so the checker lists candidates where it would refuse it.
 // Retries with less source when it does not parse.
@@ -28,12 +33,13 @@ ways: List(source.Hole) = [
 ]
 most := 10
 
-// `is_call` asks for what the call around the place takes, and not for all that there is.
+// What is asked for: all that can stand at a place, or what the call around it takes.
+pub Wish := Names | Call
 pub run := (
     sys: &System
     asked: &gather.Asked
     at: &str
-    is_call: bool
+    wish: Wish
     way: gather.Way
 ) -> Result(int, str) {
     (given, where) := gather.start(sys, asked, compile.looking(way))?
@@ -41,12 +47,8 @@ pub run := (
     mut starts := gather.all(&sys.fs, &mut lexed, &where)?
     mut place := lexed.source.find(at)?
     lexed.source.out = Some(&sys.stdout)
-    mut unused: List(str) = []
     dot := files.dotted_before(&lexed, place)
-    // For a call the directories are only looked through when a module may be named.
-    if files.asked(&lexed.source, place) == None and (not is_call or dot != None) {
-        unused = files.unused(&sys.fs, &lexed.source, &where, place)?
-    }
+    unused := unread(sys, &lexed, &where, place, wish)?
     // A module that is named and not used yet is read with the rest, as if it were.
     mut brought: Option(source.Brought) = None
     if dot is Some(first) and files.named(&lexed, first, &unused) is Some(path) {
@@ -58,7 +60,7 @@ pub run := (
         place = lexed.source.files[here].from + offset
         brought = Some(source.Brought(path, lexed.source.files[here].from + end))
     }
-    if is_call {
+    if wish == Call {
         Some((to, call)) := calls.around(&lexed.source, &lexed.tokens, place) else => return Ok(0)
         answer(lexed, starts, source.Asks(to, 0, call = Some(call), brought = brought))
     }
@@ -67,6 +69,78 @@ pub run := (
         return Ok(0)
     }
     answer(lexed, starts, source.Asks(place, 0, unused = unused, brought = brought))
+}
+// The modules that the file does not use and that can be offered at this place.
+unread := (
+    sys: &System
+    lexed: &lexer.Lexer
+    where: &standing.Where
+    place: int
+    wish: Wish
+) -> Result(List(str), str) {
+    // For a call the directories are only looked through when a module may be named.
+    files.asked(&lexed.source, place) != None
+        or (wish == Call and files.dotted_before(lexed, place) == None) => Ok([])
+    files.unused(&sys.fs, &lexed.source, where, place)
+}
+// A question to a program that is kept, whose changed files are read again: `number` is the file of
+// the cursor and `first` where its tokens start. It gives what is asked of the checker, and where
+// the tokens with the name at the cursor start. `None` when that took another reading of all.
+pub kept := (
+    sys: &System
+    from: &gather.Asked
+    lexed: &mut lexer.Lexer
+    first: int
+    at: &str
+    wish: Wish
+    tries: &Tries
+) -> Result(Option(int), str) {
+    (_, where) := gather.start(sys, from, compile.looking(gather.Way(json = True)))?
+    place := lexed.source.find(at)?
+    lexed.source.fill_all!()
+    // Only the tokens of the file are looked at, as the others stand elsewhere.
+    mut own: List(lexer.Token) = []
+    mut i := first
+    while lexed.tokens[i].kind != sign.End {
+        own.push!(lexed.tokens[i])
+        i += 1
+    }
+    own.push!(lexed.tokens[i])
+    unused := unread(sys, lexed, &where, place, wish)?
+    dot := files.dotted_before(lexed, place)
+    // Its `use` would be a change of what the file says outside of its functions.
+    dot is Some(one) and files.named(lexed, one, &unused) != None => Ok(None)
+    mut asks := source.Asks(place, tries.way, tries.without.copy())
+    if wish == Call {
+        Some((to, call)) := calls.around(&lexed.source, &own, place) else => exit(0)
+        asks = source.Asks(to, tries.way, tries.without.copy(), call = Some(call))
+    } else if files.asked(&lexed.source, place) is Some(dir) {
+        files.offer(&sys.fs, &lexed.source, &where, dir, place)?
+        exit(0)
+    } else {
+        asks.unused = unused
+    }
+    if asks.way >= ways.len() { exit(0) }
+    Ok(Some(shaped(lexed, first, asks)))
+}
+// Which way of reading is tried, and without which mistakes.
+pub Tries := (way: int = 0, without: List(int) = [])
+// Puts the name into the tokens of a file, behind all others, where they can be changed.
+shaped := (lexed: &mut lexer.Lexer, first: int, asks: source.Asks) -> int {
+    mut i := first
+    start := lexed.tokens.len()
+    while lexed.tokens[i].kind != sign.End {
+        lexed.tokens.push!(lexed.tokens[i])
+        i += 1
+    }
+    lexed.tokens.push!(lexed.tokens[i])
+    // Every name is offered with the comment above it.
+    lexed.source.fill_all!()
+    lexed.source.asks = Some(asks.copy())
+    mut now := asks.copy()
+    now.span = reads.shape(lexed, start, &asks, ways[asks.way])
+    lexed.source.asks = Some(now)
+    start
 }
 // Goes on after a mistake. One in another definition, or in a line in front, is left out. Any other
 // comes from what somebody types there, so the next way is tried.
@@ -82,34 +156,20 @@ pub again := (files: &source.Source, before: &source.Asks, r: &refusal.Refusal) 
     // The `use` that was added is what the names need, so it is not left out.
     added := before.brought is Some(brought) and at >= brought.end
     is_new := files.file_at(at) == here and not before.without.has(at)
+    mut next := before.copy()
     if elsewhere and is_new and not added and before.without.len() < most {
-        mut without := before.without.copy()
-        without.push!(at)
-        read(
-            files
-            source.Asks(
-                before.at
-                before.way
-                without
-                before.span
-                before.unused.copy()
-                before.call.copy()
-                before.brought.copy()
-            )
-        )
+        next.without.push!(at)
+    } else {
+        next.way += 1
     }
-    read(
-        files
-        source.Asks(
-            before.at
-            before.way + 1
-            before.without.copy()
-            before.span
-            before.unused.copy()
-            before.call.copy()
-            before.brought.copy()
-        )
-    )
+    // A copy of a kept program cannot start over, so it says what to try to who made it. A mistake
+    // in another file is none that it can leave out.
+    if files.rest.after is source.Splits(_, _) {
+        if files.file_at(at) != here { exit(source.unsure) }
+        files.print("{next.way} {next.without.map((it) { it.str() }).join(" ")}\n")
+        exit(retry)
+    }
+    read(files, next)
 }
 // Reads all files in one of the ways and ends the program there.
 read := (files: &source.Source, asks: source.Asks) -> Never {
@@ -124,23 +184,12 @@ answer := (whole: lexer.Lexer, starts: List(int), asks: source.Asks) -> Never {
     if asks.way >= ways.len() { exit(0) }
     mut lexed := whole
     mut from := starts
-    // Every name is offered with the comment above it.
     lexed.source.fill_all!()
     lexed.source.asks = Some(asks.copy())
     here := lexed.source.file_at(asks.at)
     if here >= lexed.source.known {
-        // Its tokens have to stand behind all others, to be changed.
         number := here - lexed.source.known
-        mut i := from[number]
-        from[number] = lexed.tokens.len()
-        while lexed.tokens[i].kind != sign.End {
-            lexed.tokens.push!(lexed.tokens[i])
-            i += 1
-        }
-        lexed.tokens.push!(lexed.tokens[i])
-        mut now := asks.copy()
-        now.span = reads.shape(&mut lexed, from[number], &asks, ways[asks.way])
-        lexed.source.asks = Some(now)
+        from[number] = shaped(&mut lexed, from[number], asks)
     }
     (program, items) := compile.parsed(lexed, from)
     _ = compile.examined(program, items)

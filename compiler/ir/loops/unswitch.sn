@@ -1,0 +1,123 @@
+use ir.build.flow
+use ir.build.insert
+use ir.form
+use ir.loops.hoist
+use ir.loops.version
+use ir.optimize.jumps
+use ir.verifier
+use std.lists
+
+// Loop unswitching: a loop that decides by the same value in each round stands twice, once for each
+// way, and the value is asked for once in front of both.
+pub(ir) unswitch := (f: &mut form.Form) {
+    if f.loops.len() == 0 { return }
+    home := hoist.homes(f)
+    fits := version.fitting(f, (v) { is_settled(f, &home, v) })
+    if not fits.has(True) { return }
+    uses := version.accesses(f, &home, &fits)
+    order := flow.Order.new(f)
+    mut plans: List((plan: version.Plan, branches: List(int))) = []
+    for l in 0..fits.len() {
+        if not fits[l] { continue }
+        branches := settled(f, &home, l)
+        mut plan := version.Plan(l, [], [], [], f.ops[branches[0]].a)
+        if version.leaves(f, &order, &home, &uses, &mut plan) {
+            plans.push!((plan = plan, branches = branches))
+        }
+    }
+    if plans.len() == 0 { return }
+    mut c := version.Copy(f.ops.len(), [], List.repeat(-1, f.ops.len()))
+    for one in &plans {
+        Some(copies) := c.twice!(f, &one.plan, &uses) else => continue
+        for n in [1, 0] {
+            known := c.add!(f, form.Op(form.Number, 0, 0, 0, n), f.blocks[f.order[0]].to)
+            for v in &one.branches {
+                at := { n == 1 => v, copies.get(&v).or(v) }
+                f.ops[at].a = known
+            }
+        }
+    }
+    f.prune!(&List.repeat(-1, f.ops.len()))
+    insert.insert(f, &c.before, c.first)
+    jumps.through(f)
+}
+// Whether this decides the same way in each round, and both ways stay in the loop.
+is_settled := (f: &form.Form, home: &List(int), v: int) -> bool {
+    op := &f.ops[v]
+    op.what != form.Branch or op.b == op.c or home[v] < 0 => False
+    loop := f.blocks[home[v]].loop
+    is_outside := (x: int) -> bool {
+        f.ops[x].what.stands_nowhere() or (home[x] >= 0 and f.blocks[home[x]].loop != loop)
+    }
+    when := &f.ops[op.a]
+    when.what != form.Number
+        and (
+            is_outside(op.a) or (when.what.compares() and is_outside(when.a) and is_outside(when.b))
+        )
+        and f.blocks[op.b].loop == loop
+        and f.blocks[op.c].loop == loop
+}
+// Those of a loop that decide by the same value as its first one.
+settled := (f: &form.Form, home: &List(int), loop: int) -> List(int) {
+    mut out: List(int) = []
+    for b in &f.order {
+        last := f.blocks[b].to
+        if f.blocks[b].loop == loop
+                and is_settled(f, home, last)
+                and (out.len() == 0 or f.ops[out[0]].a == f.ops[last].a) {
+            out.push!(last)
+        }
+    }
+    out
+}
+
+// Counts from 0 to the first given word and adds 1 or 2 to a sum in each round, by what the
+// operation `when` says: the second given word, whether that is the operation `other`, or the sum.
+// The sum is what is left.
+sample := (when: int, other: int) -> form.Form {
+    ops := [
+        form.Op(form.Start, 0, 0, 0, 0)
+        form.Op(form.Given, 0, 0, 0, 0)
+        form.Op(form.Given, 0, 0, 0, 1)
+        form.Op(form.Number, 0, 0, 0, 0)
+        form.Op(form.Jump, 0, 0, 0, 1)
+        form.Op(form.Phi, 0, 2, 0, 1)
+        form.Op(form.Phi, 2, 2, 0, 1)
+        form.Op(form.Start, 0, 0, 0, 1)
+        form.Op(form.Less, 5, 1, 0, 0)
+        form.Op(form.Branch, 8, 2, 6, 0)
+        form.Op(form.Start, 0, 0, 0, 2)
+        form.Op(form.Same, 2, other, 0, 0)
+        form.Op(form.Branch, when, 3, 4, 0)
+        form.Op(form.Start, 0, 0, 0, 3)
+        form.Op(form.Item, 6, -1, 0, 1)
+        form.Op(form.Jump, 0, 0, 0, 5)
+        form.Op(form.Start, 0, 0, 0, 4)
+        form.Op(form.Item, 6, -1, 0, 2)
+        form.Op(form.Jump, 0, 0, 0, 5)
+        form.Op(form.Phi, 4, 2, 0, 5)
+        form.Op(form.Start, 0, 0, 0, 5)
+        form.Op(form.Item, 5, -1, 0, 1)
+        form.Op(form.Jump, 0, 0, 0, 1)
+        form.Op(form.Start, 0, 0, 0, 6)
+        form.Op(form.Leave, 6, 1, 0, 0)
+    ]
+    form.Form.of(ops, [3, 21, 3, 19, 14, 17, 6], loops = [form.Loop(1, 7, 22, -1)])
+}
+// How many branches each loop has, after that.
+branches := (when: int, other: int) -> List(int) {
+    mut f := sample(when, other)
+    unswitch(&mut f)
+    if verifier.wrong(&f) is Some(what) { panic("{what}\n{f}") }
+    f.loops.map((l) {
+        List.generate(l.to - l.from + 1, (i) { f.ops[l.from + i].what }).count((it) {
+            it == form.Branch
+        })
+    })
+}
+test "a loop that decides by what was given stands twice, and decides in front" {
+    branches(2, 1) == [1, 1] and branches(11, 1) == [1, 1] and branches(11, 3) == [1, 1]
+}
+test "but not one that decides by what changes in it" {
+    branches(6, 1) == [2] and branches(11, 5) == [2]
+}

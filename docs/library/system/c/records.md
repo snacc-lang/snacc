@@ -19,7 +19,7 @@ C keeps an array in a record by value, and so does `Array`. As a parameter an ar
 ## Unions
 A union is a type with variants, each of which holds one value. C keeps all of them in the same place. Writing one lays out its value and sets the rest of the union to 0.
 
-**C does not say which variant is there, so a union is read as its first one.** The first variant therefore has to cover all of the union with no byte of padding, or the declaration is refused. Where no member of the header does that, put an array in front, as `Bytes(Array(u8, 16))`. The array changes how the union is passed by value when all other members are floats, so take `Array(f32, n)` or `Array(f64, n)` then.
+**C does not say which variant is there, so a union is read as its first one.** The first variant therefore has to cover all of the union with no byte of padding, or the declaration is refused. This holds also for a union that is only in memory. Where no member of the header does that, put an array in front, as `Bytes(Array(u8, 16))`. The array changes how the union is passed by value when all other members are floats, so take `Array(f32, n)` or `Array(f64, n)` then.
 
 `c.cast(&value)` gives the bytes of a value as another type, which reads another member of a union. It panics when the other type takes more bytes.
 
@@ -36,7 +36,7 @@ low := (data: Data) -> i32 { c.cast(&data) }
 Microsoft places bit fields in another way than gcc, and `std.c` follows the system that the program is for.
 
 ## Packed and aligned
-`@c.Packed(n)` aligns no field to more than `n`, as `#pragma pack(n)` does. `@c.Align(n)` on a record or a field raises it. A record that asks for more than 16 bytes can't be passed by value, only by `c.Pointer`, and `c.Memory` can't hold it: let C allocate it.
+`@c.Packed(n)` aligns no field to more than `n`, as `#pragma pack(n)` does. `@c.Align(n)` on a record or a field raises it. Both take a power of two. On x86-64 Linux, gcc and clang disagree on how some packed records are passed by value: those with an array of records, bit fields or a raised record at an odd place. snacc does what gcc does, so pass these by `c.Pointer` to a library that clang built. A record that asks for more than 16 bytes can't be passed by value, only by `c.Pointer`, and `c.Memory` can't hold it: let C allocate it.
 
 ## Flexible arrays
 `data: Array(u8, 0)` as the last field takes no room. `c.Memory.new(more = n)` leaves `n` bytes behind the record for it, and `pointer.tail()` is where it begins.
@@ -49,6 +49,7 @@ Microsoft places bit fields in another way than gcc, and `std.c` follows the sys
 ## Example
 ```test
 use std.c
+use std.process
 
 @c.Union
 Data := Wide(u64) | Small(i32)
@@ -76,7 +77,8 @@ test "a union read as another member" {
 test "bit fields" {
     memory := c.Memory.from(&[Flags(5, 17, True)])
     memory.get() == Flags(5, 17, True)
-    stride(&Flags(0, 0, False)) == 4
+    // For Microsoft a `bool` begins a unit of its own behind bits of a `u32`.
+    stride(&Flags(0, 0, False)) == { process.system == "windows" => 8, 4 }
 }
 test "a flexible array" {
     memory: c.Memory(Message) = c.Memory.new(more = 3)
