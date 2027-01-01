@@ -6,34 +6,34 @@ Adds `map`, `filter`, `sum` and more to `List(T)`. What every list has without `
 
 | Function | Needs | Gives |
 |---|---|---|
-| `List.generate(count: int, by: (int) -> T)` | nothing | `List(T)`, what `by` gives for each number from 0 on: `List.generate(3, (i) { i * i })` |
-| `map(to: (&T) -> U)` | nothing | `List(U)`, one for each |
-| `filter_map(to: (&T) -> Option(U))` | nothing | `List(U)`, without the ones that gave nothing |
-| `flat_map(to: (&T) -> List(U))` | nothing | `List(U)`, all that came in one list |
-| `concat(other: &List(T))` | nothing | `List(T)`, copies of both, one behind the other |
-| `lists.flatten(all: &List(List(T)))` | nothing | `List(T)`, the same for any number of lists |
-| `fold(start: A, with: (A, &T) -> A)` | nothing | `A`, one value out of all |
-| `filter(fits: (&T) -> bool)` | nothing | `List(T)`, copies of those that fit |
-| `partition(fits)` | nothing | `(List(T), List(T))`, copies of those that fit and of the others |
-| `any(fits)`, `all(fits)` | nothing | `bool` |
-| `count(fits)` | nothing | `int` |
-| `find(fits)`, `find_last(fits)` | nothing | `Option(int)`, where the first one stands, or the last |
-| `first()`, `last()` | nothing | `Option(&T)` |
+| `List.generate(count: int, by: (int) -> T)` | | `List(T)`, what `by` gives for each number from 0 on: `List.generate(3, (i) { i * i })` |
+| `map(to: (&T) -> U)` | | `List(U)`, one for each |
+| `filter_map(to: (&T) -> Option(U))` | | `List(U)`, without the ones that gave nothing |
+| `flat_map(to: (&T) -> List(U))` | | `List(U)`, all that came in one list |
+| `concat(other: &List(T))` | | `List(T)`, copies of both, one behind the other |
+| `lists.flatten(all: &List(List(T)))` | | `List(T)`, the same for any number of lists |
+| `fold(start: A, with: (A, &T) -> A)` | | `A`, one value out of all |
+| `filter(fits: (&T) -> bool)` | | `List(T)`, copies of those that fit |
+| `partition(fits)` | | `(List(T), List(T))`, copies of those that fit and of the others |
+| `any(fits)`, `all(fits)` | | `bool` |
+| `count(fits)` | | `int` |
+| `find(fits)`, `find_last(fits)` | | `Option(int)`, where the first one stands, or the last |
+| `first()`, `last()` | | `Option(&T)` |
 | `min()`, `max()` | `T: Ord` | `Option(&T)`, the first of them when there are several |
 | `min_on(key: (&T) -> K)`, `max_on(key)` | `K: Ord` | the same, by a key |
 | `sum()` | `T: Number` | `T` |
 | `sum_on(key: (&T) -> N)` | `N: Number` | `N`, the sum of the keys |
-| `slice(from: int, to: int)` | nothing | `List(T)`, copies up to, not including, `to`. Both have to be in the list, in this order |
-| `take(count: int)`, `skip(count: int)` | nothing | `List(T)`, copies of the first so many, or of all but those |
-| `take_while(fits)`, `skip_while(fits)` | nothing | `List(T)`, up to the first that does not fit, or from there on |
+| `slice(from: int, to: int)` | | `List(T)`, copies up to, not including, `to`. Both have to be in the list, in this order |
+| `take(count: int)`, `skip(count: int)` | | `List(T)`, copies of the first so many, or of all but those |
+| `take_while(fits)`, `skip_while(fits)` | | `List(T)`, up to the first that does not fit, or from there on |
 | `chunks(size: int)`, `windows(size: int)` | a size from 1 on | `List(List(T))`, pieces one behind the other, or every row of so many |
-| `enumerate()` | nothing | each with its place: `for (i, item) in all.enumerate()` |
-| `zip(other: &List(U))` | nothing | both at once: `for (a, b) in one.zip(&other)`, up to the end of the shorter one |
+| `enumerate()` | | each with its place: `for (i, item) in all.enumerate()` |
+| `zip(other: &List(U))` | | both at once: `for (a, b) in one.zip(&other)`, up to the end of the shorter one |
 | `insert(at: int, item: T)`, `remove(at: int)` | a place that is there | nothing; the item, and all behind it move |
 | `swap_remove(at: int)` | a place that is there | the item. The last one takes its place |
-| `reverse()`, `reversed()` | nothing | nothing; a copy the other way round |
-| `clear()` | nothing | nothing |
-| `retain(fits)` | nothing | nothing. Drops what does not fit |
+| `reverse()`, `reversed()` | | nothing; a copy the other way round |
+| `clear()` | | nothing |
+| `retain(fits)` | | nothing. Drops what does not fit |
 | `dedup()` | `T: Eq` | nothing. Drops every item that is equal to the one before it |
 
 ## Chains
