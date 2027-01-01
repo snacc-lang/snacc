@@ -52,6 +52,7 @@
 - Smaller: memory comes in four sizes for each power of two, where it was one. 100_000 pieces of 520 bytes take 64 MB instead of 102.
 - Smaller: a list begins with what it is asked for, and then has twice as much each time it grows, where it could be four times.
 - Smaller: memory that pieces from 8 KiB to half a span gave back serves other sizes too, before more is taken from the system.
+- Faster: a string with pieces or numbers in it is put together with a quarter fewer instructions.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
