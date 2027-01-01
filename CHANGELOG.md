@@ -63,6 +63,7 @@
 - An `fs.File` that was opened to read refuses `set_mode`, `set_executable` and `set_times` with `io.Denied`, as it does `write`. Open it with `fs.Append`, or use `dir.set_mode`.
 - `process.Options` has no `confined` any more. Only the compiler used it.
 - `--guard`, and so `snacc test --guard`, is up to twice as fast where a program takes and gives back large pieces of memory.
+- Faster: a regular expression that begins with a digit, or another of a few rare characters, finds them 3 to 5 times as fast.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
