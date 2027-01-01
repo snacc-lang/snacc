@@ -60,7 +60,20 @@ dim := (pixels: Simd(u8, 16), by: u8) -> Simd(u8, 16) { pixels.shr(1).saturating
 | `m.any()`, `m.all()`, `m.count()`, `m.first()`, `m.last()` | how many lanes hold, and the first and the last that does, as an `Option(int)` |
 | `m.and(other)`, `m.or(other)`, `m.xor(other)`, `m.not()` | another mask |
 | `m.array()`, `Mask.from(all)` | an `Array(bool, n)`, and back |
+| `m.cast()` | the same lanes for numbers of another type, as the expected type says |
 | `m.bits()` | a `u64` with a bit for each lane, the lowest for the first. Panics with more than 64 lanes |
+
+What lanes of one type say can choose lanes of another:
+
+```test
+nearer := (far: Simd(f32, 4), best: Simd(f32, 4), old: Simd(i32, 4), index: i32) -> Simd(i32, 4) {
+    far.lt(best).cast().select(Simd.splat(index), old)
+}
+
+test "the lanes that are nearer have the new index" {
+    nearer(Simd([1.0, 5.0, 2.0, 9.0]), Simd.splat(3.0), Simd.splat(-1), 7).lanes == [7, -1, 7, -1]
+}
+```
 
 ## Rearranging lanes
 | Written | Does |
