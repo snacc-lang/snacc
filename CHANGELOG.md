@@ -16,6 +16,8 @@
 - A program can no longer give a type of the library a `str` of its own: strings passed it by without a word.
 - A condition behind a pattern has the rule of every other: `Some(n) and (n < 0 or n > 9)` needs its parentheses.
 - `T is Type`, `T is Interface` and `f.value()` say no, and give nothing, for a type that holds a right, a function or an `any`. Nobody learns behind a `&fs.Reader` that it can write as well. Take what you need as a parameter with its own type instead.
+- `c.errno()` and `c.set_errno()` are only for files that may use `raw`.
+- `tasks.Semaphore.new(n)` is `sys.tasks.semaphore(n)`, since waiting for one needs the right to.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

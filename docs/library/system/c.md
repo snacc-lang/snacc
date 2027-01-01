@@ -111,7 +111,7 @@ pub moved := (all: &List(Point)) -> List(Point) {
 ## Other things of C
 | To | Write |
 |---|---|
-| read `errno` after a call that failed, or set it before | `c.errno()` and `c.set_errno(0)` |
+| read `errno` after a call that failed, or set it before | `c.errno()` and `c.set_errno(0)`, in a file that may use `raw` |
 | take a global variable of C | `@libc @c.Variable optind: () -> c.Pointer(i32)`, which gives its address |
 | call an address, as from `dlsym` or a table of functions | `@c.Indirect area: (at: c.Pointer(u8), of: i32) -> i32` |
 | put a function of yours into a record of C | `@c.Address entry: (f: (i32) -> ()) -> c.Pointer(u8)` |

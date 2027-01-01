@@ -12,6 +12,7 @@ Complete programs are in [examples/tasks.md](examples/tasks.md).
 | `together(&items, (item) { .. })` | a `Result` of such a loop, with one task per item. None starts before all exist, so tasks can depend on each other |
 | `shared(value)` | a [`Shared(T)`](#tasksshared), for data that several tasks change |
 | `queue(most)` | a [`Queue(T)`](#tasksqueue), for passing items from some tasks to others |
+| `semaphore(most)` | a [`Semaphore`](#taskssemaphore), for a part of the work that only `most` tasks may do at once |
 | `pool(items)` | a [`Pool(T)`](#taskspool), for work that creates more work |
 | `stopped()` | `bool`, whether the loop around this task was left. Check it in long work that never waits |
 | `trim_after(time)` | nothing. A thread that waits for longer than `time` gives up [the memory that it freed](#memory), after 5 seconds if you do not call this. `None` is never |
@@ -81,11 +82,10 @@ leave := (room: &tasks.Shared(int)) { room.change((inside) { inside -= 1 }) }
 - Nothing detects a `when` whose condition never becomes true.
 
 ## tasks.Semaphore
-Lets at most `most` tasks run a part of their work at once, even across several loops. For a single loop, the `count` of `over` already does that.
+Lets at most `most` tasks run a part of their work at once, even across several loops. `most` below 1 panics. For a single loop, the `count` of `over` already does that.
 
 | Method | Gives |
 |---|---|
-| `tasks.Semaphore.new(most)` | a `Semaphore`. `most` below 1 panics |
 | `acquire(timeout = None)` | `Result(Permit, io.Error)`: waits for a free permit, which is returned when the `Permit` is dropped. The error is `io.TimedOut` or `io.Stopped` |
 
 For a rate per second with bursts, use [`http.Rate`](../network/site.md) and its `rate.wait()`.

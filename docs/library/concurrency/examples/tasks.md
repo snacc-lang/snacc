@@ -80,7 +80,7 @@ use std.time
 
 main := (sys: System) -> Result((), io.Error) {
     // Two at a time, of six that are all started.
-    gate := tasks.Semaphore.new(2)
+    gate := sys.tasks.semaphore(2)
     inside := sys.tasks.shared((0, 0))
     for _ in sys.tasks.over(&[1, 2, 3, 4, 5, 6], 6, (n) {
         _permit := gate.acquire()
