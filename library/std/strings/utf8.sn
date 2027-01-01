@@ -1,6 +1,7 @@
 pub(std)
 
 use std.numbers
+use std.random
 use std.strings
 
 // UTF-8.
@@ -28,44 +29,105 @@ pub len := (src: &str, at: int) -> int {
 }
 follows := (c: u8) -> bool { bits.and(c, 0xC0) == 0x80 }
 // Whether all of it is UTF-8.
-pub valid := (src: &str) -> bool {
-    mut at := 0
-    while at < src.len() {
-        while at <= src.len() - 64 and ascii(src, at) { at += 64 }
-        stop := numbers.min(at + 64, src.len())
-        while at < stop {
-            if src[at] < 0x80 { at += 1, continue }
-            size := len(src, at)
-            if size == 0 { return False }
-            at += size
-        }
-    }
-    True
-}
-// Whether the 64 bytes from `at`, which all have to be in `src`, are all ASCII.
-ascii := (src: &str, at: int) -> bool {
-    if at < 0 or at > src.len() - 64 { panic("64 bytes from {at} are not there") }
-    from := raw.word(raw.address(src)) + at
-    mut all := 0
-    for i in 0..8 { all = bits.or(all, raw.word(from + i * 8)) }
-    bits.and(u64.truncate(all), 0x8080808080808080) == 0
-}
+pub valid := (src: &str) -> bool { reach(src, True) is Some(_) }
 // The number of characters, where a byte that is no UTF-8 counts as one.
-pub count := (src: &str) -> int {
+pub count := (src: &str) -> int { reach(src, False).or(0) }
+// The number of characters, or `None` from a byte on that is none where it is `strict`.
+reach := (src: &str, strict: bool) -> Option(int) {
+    size := src.len()
+    from := raw.word(raw.address(src))
     mut out := 0
     mut at := 0
-    while at < src.len() {
-        while at <= src.len() - 64 and ascii(src, at) { at += 64, out += 64 }
-        stop := numbers.min(at + 64, src.len())
-        // ASCII without a call, which is most of most texts.
+    while at < size {
+        // The blocks look at the three bytes in front of them.
+        if at >= 3 and size -% at >= 32 {
+            (end, others) := passed(from, at, size)
+            out += end - at - others
+            at = end
+            // The last character may go on behind the blocks: it is looked at once more.
+            for back in 1..4 {
+                lead := src[at - back]
+                if lead < 0xC0 { continue }
+                if back < { lead < 0xE0 => 2, lead < 0xF0 => 3, 4 } { at -= back, out -= 1 }
+                break
+            }
+        }
+        // What the blocks left, or a few where one of them has a mistake.
+        mut stop := { size -% at < 32 => size, at < 3 => 3, at +% 32 }
         while at < stop {
+            // ASCII a word at a time, and without a call.
+            if at +% 8 <= size and bits.and(raw.word(from +% at), tops) == 0 {
+                at +%= 8
+                out += 8
+                continue
+            }
+            // The last word can begin in front of the string, where reading is safe.
+            left := size -% at
+            if left < 8 {
+                word := u64.truncate(raw.word(from +% size -% 8))
+                if bits.and(bits.shr(word, 64 -% left *% 8), u64.truncate(tops)) == 0 {
+                    return Some(out + left)
+                }
+            }
             out += 1
             if src[at] < 0x80 { at += 1, continue }
-            size := len(src, at)
-            at += { size == 0 => 1, size }
+            length := len(src, at)
+            at += numbers.max(length, 1)
+            if length > 0 { continue }
+            if strict { return None }
+            // The blocks would take it for a part of a character.
+            stop = numbers.min(size, numbers.max(stop, at + 3))
         }
     }
-    out
+    Some(out)
+}
+tops := -0x7F7F7F7F7F7F7F80
+Block := Simd(u8, 32)
+@Inline(Always)
+all := (c: u8) -> Block { Simd.splat(c) }
+@Inline(Always)
+block := (at: int) -> Block { Simd(raw.read(raw.point(at))) }
+// Where the blocks of 32 bytes from `start` on end, or the first with a mistake begins, and how
+// many bytes in them go on with a character. Each byte is compared with the three in front of it.
+@PerLevel
+passed := (from: int, start: int, size: int) -> (int, int) {
+    mut at := start
+    mut others := 0
+    while at +% 32 <= size {
+        mut sum := all(0)
+        // A lane counts to 255.
+        stop := numbers.min(size -% 31, at +% 255 *% 32)
+        while at < stop {
+            // ASCII behind ASCII, which most texts are for long.
+            while at +% 64 <= size
+                    and not all(0x7F).lt(block(from +% at).or(block(from +% at +% 32))).any()
+                    and raw.byte(from +% at -% 1) < 0x80 {
+                at +%= 64
+            }
+            if at >= stop { break }
+            here := block(from +% at)
+            before := block(from +% at -% 1)
+            // Whether it goes on, and whether one of those in front of it asks for that.
+            goes := here.and(all(0xC0)).eq(all(0x80))
+            asked := all(0xBF).lt(before)
+                .or(all(0xDF).lt(block(from +% at -% 2)))
+                .or(all(0xEF).lt(block(from +% at -% 3)))
+            // Too long for its number, or past the last one.
+            never := here.and(all(0xFE)).eq(all(0xC0)).or(all(0xF4).lt(here))
+            // So is the second byte of three below 0xA0 and of four below 0x90. From there on it is
+            // half of a pair, or past the last one.
+            (third, fourth) := (here.lt(all(0xA0)), here.lt(all(0x90)))
+            low := before.eq(all(0xE0)).and(third).or(before.eq(all(0xF0)).and(fourth))
+            high := third.or(before.eq(all(0xED)).not()).and(fourth.or(before.eq(all(0xF4)).not()))
+            if goes.xor(asked).or(never).or(low).or(high.not()).any() {
+                return (at, others + sum.total())
+            }
+            sum +%= goes.select(all(1), all(0))
+            at +%= 32
+        }
+        others += sum.total()
+    }
+    (at, others)
 }
 // Byte offset of a character.
 pub offset := (src: &str, number: int) -> int {
@@ -168,4 +230,33 @@ test "around the width of the blocks" {
 test "characters are counted" {
     count("aé😀\xFF") == 4 and count("") == 0
     offset("aé😀", 2) == 3 and offset("aé", 9) == 3 and offset("a", 0) == 0
+}
+// What the count has to be, one sequence after the other, and whether all of them are valid.
+stepped := (src: &str) -> (int, bool) {
+    mut at := 0
+    mut out := 0
+    mut valid := True
+    while at < src.len() {
+        size := slow(src, at)
+        if size == 0 { valid = False }
+        at += numbers.max(size, 1)
+        out += 1
+    }
+    (out, valid)
+}
+test "blocks see every mistake, wherever it stands" {
+    mut dice := random.Rng.new(3)
+    parts := ["a", "0123456789abcdef", "é", "€", "😀", "\xED\x9F\xBF", "\xF4\x8F\xBF\xBF"]
+    mut wrong := 0
+    for round in 0..20_000 {
+        mut all: List(u8) = []
+        for _ in 0..dice.below(60) { all.push_str(&parts[dice.below(parts.len())]) }
+        // None in every third, and mostly one.
+        for _ in 0..{ round % 3 == 0 => 0, 1 + dice.below(3) * dice.below(2) } {
+            if all.len() > 0 { all[dice.below(all.len())] = u8(dice.below(256)) }
+        }
+        text := str.from(&all)
+        if (count(&text), valid(&text)) != stepped(&text) { wrong += 1 }
+    }
+    wrong == 0
 }
