@@ -78,6 +78,7 @@
 - `snacc package add` and `update` pass over a release that cannot be taken, say why, and try the one before it: a tag that does not match `version`, a newer snacc, or a dependency that breaks what else you use.
 - `update` brings the other packages up to date when one of them cannot be, and `update --check` shows what `update` does.
 - A dependency that only one package uses moves with that package, also to a version that breaks.
+- A limit set to 1, 2 or 3 is that number. It was read as a level: `--set limits.parameters=1` reported nothing, and `=2` only noted it. A check that sets such a limit can now fail.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
