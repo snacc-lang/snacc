@@ -6,13 +6,17 @@ From nothing to a program that runs, and what to do when it doesn't.
 On Linux and macOS:
 
 ```sh
-curl -fsSL https://github.com/snacc-lang/snacc/releases/download/v0.1.0-alpha.1/install.sh | sh
+curl -fLO https://snacc.bar/install.sh
+less install.sh    # what it does
+sh install.sh
 ```
 
 On Windows, in PowerShell:
 
 ```sh
-irm https://github.com/snacc-lang/snacc/releases/download/v0.1.0-alpha.1/install.ps1 | iex
+irm https://snacc.bar/install.ps1 -OutFile install.ps1
+more install.ps1
+powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
 The script takes the file for your machine, compares its hash, and puts it into `~/.local/bin`, or `%LOCALAPPDATA%\snacc` on Windows. The hash finds a broken download, but not somebody who changed both. For that, ask [who built it](contributing/releases.md#checking-a-file).

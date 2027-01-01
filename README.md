@@ -56,13 +56,17 @@ A few things we like about it:
 On Linux and macOS:
 
 ```sh
-curl -fsSL https://github.com/snacc-lang/snacc/releases/download/v0.1.0-alpha.1/install.sh | sh
+curl -fLO https://snacc.bar/install.sh
+less install.sh    # what it does
+sh install.sh
 ```
 
 On Windows, in PowerShell:
 
 ```sh
-irm https://github.com/snacc-lang/snacc/releases/download/v0.1.0-alpha.1/install.ps1 | iex
+irm https://snacc.bar/install.ps1 -OutFile install.ps1
+more install.ps1
+powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
 It's one file, in `~/.local/bin` or in `%LOCALAPPDATA%\snacc`. You can also [download it by hand](https://github.com/snacc-lang/snacc/releases), or [build it yourself](docs/contributing/building.md).
