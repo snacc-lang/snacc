@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+### Added
+- `Child.cpu()` says how much CPU time a program used, and `process.Options.cpu` limits it: [CPU time](https://github.com/snacc-lang/snacc/blob/main/docs/library/system/process/cpu.md).
+
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.
 - A C record that ends in a flexible array can no longer be passed by value, since C compilers pass it in different ways: pass a `c.Pointer` to it.
@@ -13,6 +16,7 @@
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
 - `snacc bindings` keeps the widths of bit fields in a union, and writes unions that only an array of `f64` covers.
 - A constant in a function of a module that is listed as `small` no longer switches that off for the rest of the function.
+- On Linux a program that is itself limited in memory can start another one with a higher limit, which then gets its own.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

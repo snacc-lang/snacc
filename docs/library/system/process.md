@@ -35,6 +35,7 @@ A `Program` is the right to start that one, with any arguments, directory and va
 | `merged = False` | whether its stderr goes to `stdout` too, in the order it came |
 | `timeout: Option(int)` | how many nanoseconds it may take from the start: [time and groups](#time-and-groups) |
 | `memory: Option(int)` | how many bytes it may ask for; below 0 panics |
+| `cpu: Option(int)` | how many nanoseconds of [CPU time](process/cpu.md) it may use; below 0 panics |
 | `confined = False` | whether it can open nothing by itself, only use what it was given |
 | `foreground: Option(bool)` | whether it stays in your process group. Unset, only `run` without `stdin` does |
 | `env = process.Patch(set = [], remove = [], clear = False)` | changes to its environment; a name that `set` has twice gets the last value |
@@ -50,6 +51,7 @@ A `Program` is the right to start that one, with any arguments, directory and va
 | `ending()` | `Result(Ending, io.Error)`, the same as `process.Exited(code)` or `process.Killed(signal)` |
 | `output()` | `Result(List(u8), io.Error)`, what it wrote to stdout so far |
 | `poll(timeout = 0)` | `Result(Option(int), io.Error)`, the exit code, or `None` while it still runs, now or after so many nanoseconds |
+| `cpu()` | `Result(int, io.Error)`, the nanoseconds of [CPU time](process/cpu.md) it used so far, or until it ended |
 | `signal(which)` | `Result((), io.Error)` |
 | `pid()` | `int`, the number that the system knows it by, as for a debugger |
 | `stop(grace)` | `Result(int, io.Error)`, once it and [all that it started](#ending-all-of-it) have ended |
@@ -58,7 +60,7 @@ A `Program` is the right to start that one, with any arguments, directory and va
 
 Only `ending` tells a program that exits with 139 from one that signal 11 ended, for which `status` gives 139 too. `code()` of an `Ending` is that one number. Windows has no signals, so there it is always `Exited`. A shell that runs a program for you exits with 139 itself when that one is killed.
 
-A `Stream` is an `io.Reader` and an `io.Writer`. `signal`, `poll`, `pid`, `ending` and `stop` are those of a `Child`, and what the program writes while it is stopped is lost.
+A `Stream` is an `io.Reader` and an `io.Writer`. `signal`, `poll`, `pid`, `cpu`, `ending` and `stop` are those of a `Child`, and what the program writes while it is stopped is lost.
 
 | On a `Stream` | Returns |
 |---|---|
@@ -150,10 +152,9 @@ Nothing watches the clock by itself. A child past its `timeout` is ended when `w
 ## Platforms
 
 - On Windows a `.bat` or `.cmd` file is `io.NotExec`, since nobody can quote arguments for it safely.
-- macOS cannot limit the `memory` of another program, so asking for it is `io.Unsupported`.
-- `process.arch` is the machine the program was built for, as `uname -m` says it: `x86_64` or `aarch64`.
-- `process.system` is the system it was built for: `linux`, `windows` or `macos`.
+- macOS cannot limit the `memory` of another program: that is `io.Unsupported`.
+- `process.arch` is the machine the program was built for, as `uname -m` says it: `x86_64` or `aarch64`. `process.system` is its system: `linux`, `windows` or `macos`.
 
 ## Example
 
-A program that runs, captures, streams and signals others is in [examples/process.md](examples/process.md).
+A program that runs, captures, streams and signals others is in [examples/process.md](examples/process.md). Another [measures others](process/cpu.md).

@@ -12,12 +12,14 @@ use std.process.codes
 use std.process.environment
 use std.strings
 use std.tasks.blocks
+use std.time
 
 // Child processes of Linux.
 
 pdeathsig := 1
 sigkill := 9
 sigchld := 17
+rlimit_cpu := 0
 rlimit_as := 9
 setfd := 2
 // CLONE_VM, CLONE_VFORK and SIGCHLD.
@@ -32,6 +34,15 @@ block := (signals: int) -> int {
 // Whether two bytes are the same in the name of a variable.
 pub same := (a: int, b: int) -> bool { a == b }
 
+// A limit for a child, both the one that it can raise and the one that it cannot. More than this
+// program may have itself is refused, so then it is that.
+limit := (which: int, most: int) -> List(int) {
+    own: Array(int, 2) = [-1, -1]
+    _ = os.ask(syscalls.prlimit64, 0, which, 0, raw.address(&own))
+    // Without a limit it is the largest number without a sign, which is below 0 here.
+    least := { own[1] >= 0 and own[1] < most => own[1], most }
+    [least, least]
+}
 // Dies with the parent.
 pub spawn := (path: &str, with: &environment.Spawn) -> Result(int, io.Kind) {
     // A program here locks itself.
@@ -40,7 +51,8 @@ pub spawn := (path: &str, with: &environment.Spawn) -> Result(int, io.Kind) {
     args := environment.args(&with.args)?
     vars := environment.vars(with.around, &with.without, &with.env, with.clear)?
     own := os.ask(syscalls.getpid)
-    room := &with.memory is { Some(most) => [most, most], None => [] }
+    room := &with.memory is { Some(most) => limit(rlimit_as, most), None => [] }
+    time := &with.cpu is { Some(_) => limit(rlimit_cpu, with.seconds()), None => [] }
     mut why := [0]
     // The child shares this memory until exec, so no handler may run in it. fork would copy the
     // page tables.
@@ -66,6 +78,9 @@ pub spawn := (path: &str, with: &environment.Spawn) -> Result(int, io.Kind) {
         }
         if why[0] == 0 and room.len() > 0 {
             why[0] = os.ask(syscalls.prlimit64, 0, rlimit_as, pointers.address(&room))
+        }
+        if why[0] == 0 and time.len() > 0 {
+            why[0] = os.ask(syscalls.prlimit64, 0, rlimit_cpu, pointers.address(&time))
         }
         // What was inherited and is not CLOEXEC goes no further: CLOSE_RANGE_CLOEXEC, from 3 on.
         if why[0] == 0 { why[0] = os.ask(syscalls.close_range, 3, 0xFFFF_FFFF, 4) }
@@ -104,10 +119,30 @@ pub fork := (streams: &List(int)) -> Result(int, io.Kind) {
     Ok(child)
 }
 // Kill and reap, with its group if it leads one.
-pub kill := (child: int) -> Result(codes.Ending, io.Kind) {
+pub kill := (child: int) -> Result(codes.Ended, io.Kind) {
     _ = os.ask(syscalls.kill, -child, sigkill)
     _ = os.ask(syscalls.kill, child, sigkill)
-    os.wait(child)
+    codes.Ended.of(os.reap(child, True))
+}
+// The CPU time of a child until now, and of all that it started and that is still known, each with
+// those it waited for. The system counts it in hundredths of a second.
+pub spent := (child: int) -> Result(int, io.Kind) {
+    all := standing()?
+    not all.any((one) { one.process == child }) => Err(io.NotFound)
+    mut tree := [child]
+    mut ticks := 0
+    mut at := 0
+    while at < tree.len() {
+        top := tree[at]
+        at += 1
+        for one in &all {
+            if one.process == top { ticks += one.ticks, continue }
+            if (one.parent == top or one.group == top) and not tree.has(&one.process) {
+                tree.push(one.process)
+            }
+        }
+    }
+    Ok(ticks * 10 * time.millisecond)
 }
 // The number of a child for people and other programs, from what `spawn` gave.
 pub number := (child: int) -> int { child }
@@ -129,9 +164,7 @@ pub moves := (process: int) -> bool { stands(process) is Some(it) and it.state i
 // Those that these marks started, without what those started in turn. Of one that has ended, only
 // those in the group that it led can be told.
 pub started := (by: &List((process: int, mark: int))) -> List(int) {
-    Ok(dir) := files.open_dir(&None, "/proc") else => return []
-    Ok(all) := files.read_dir(&Some(dir)) else => return []
-    born := all.filter_map((one) -> Option(Stand) { stands(int.parse(&one.name)?) })
+    born := standing().or([]).filter((one) { one.state != "Z" })
     // The number of a group is given to no one else while anyone is in it.
     tops := by.filter((top) {
         top.mark != 0 and not born.any((one) {
@@ -140,22 +173,35 @@ pub started := (by: &List((process: int, mark: int))) -> List(int) {
     }).map((top) { top.process })
     born.filter((one) { tops.has(&one.parent) or tops.has(&one.group) }).map((one) { one.process })
 }
-Stand := (process: int, state: str, parent: int, group: int, mark: int)
-// From `/proc/N/stat`, where the name can hold anything. One that has ended and waits to be asked
-// for its code does not count.
+Stand := (process: int, state: str, parent: int, group: int, mark: int, ticks: int)
+// All that there are, also those that have ended and wait to be asked for their code.
+standing := () -> Result(List(Stand), io.Kind) {
+    dir := files.open_dir(&None, "/proc")?
+    all := files.read_dir(&Some(dir))?
+    Ok(all.filter_map((one) -> Option(Stand) { stand(int.parse(&one.name)?) }))
+}
+// One that has not ended.
 stands := (process: int) -> Option(Stand) {
+    it := stand(process)?
+    { it.state == "Z" => None, Some(it) }
+}
+// From `/proc/N/stat`, where the name can hold anything.
+stand := (process: int) -> Option(Stand) {
     Ok(file) := files.open(&None, "/proc/{process}/stat", 0) else => return None
     mut bytes: List(u8) = []
     Ok(_) := os.read(&mut bytes, file.number, 1024) else => return None
     line := str.from(&bytes)
     Some((_, rest)) := line.cut_last(") ") else => return None
     words := rest.split(" ")
-    words.len() < 20 or words[0] == "Z" => None
+    words.len() < 20 => None
     parent := int.parse(&words[1])?
     group := int.parse(&words[2])?
     // The system gives no number above 2^22.
     mark := bits.shl(int.parse(&words[19])?, 22) + process
-    Some(Stand(process, words[0], parent, group, mark))
+    // `utime`, `stime`, `cutime` and `cstime`.
+    mut ticks := 0
+    for word in words.slice(11, 15) { ticks += int.parse(&word)? }
+    Some(Stand(process, words[0], parent, group, mark, ticks))
 }
 // A file that can be read once the child has ended.
 pub watch := (child: int) -> Result(os.Handle, io.Kind) {

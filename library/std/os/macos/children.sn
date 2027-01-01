@@ -2,6 +2,7 @@ pub(std)
 
 use std.io
 use std.lists
+use std.numbers
 use std.os
 use std.os.calls
 use std.os.signals
@@ -14,6 +15,7 @@ use std.tasks.blocks
 // Child processes of macOS. One outlives a program that is killed: nothing here ends it then.
 
 sigkill := 9
+rlimit_cpu := 0
 // Whether two bytes are the same in the name of a variable.
 pub same := (a: int, b: int) -> bool { a == b }
 
@@ -47,7 +49,7 @@ pub spawn := (path: &str, with: &environment.Spawn) -> Result(int, io.Kind) {
                 ))
             }
             {
-                with.terminal => seated(with.streams[0], starts) is {
+                with.terminal or with.cpu is Some(_) => copied(with, starts) is {
                     Ok(own) => { child[0] = own, Ok(()) }
                     Err(why) => Err(why)
                 }
@@ -64,12 +66,13 @@ pub spawn := (path: &str, with: &environment.Spawn) -> Result(int, io.Kind) {
     done?
     Ok(child[0])
 }
-// Has a copy of this program begin a session at this terminal and become what `starts` starts.
-// POSIX_SPAWN_SETSID does not do that: the system opens the files before it begins the session, so
-// the terminal belongs to nobody, and no key reaches the program as a signal.
-seated := (terminal: int, starts: () -> int) -> Result(int, io.Kind) {
+// Has a copy of this program do what `posix_spawn` cannot, and become what `starts` starts. It
+// begins a session at a terminal: with POSIX_SPAWN_SETSID the system opens the files before it
+// begins the session, so the terminal belongs to nobody, and no key reaches the program as a
+// signal. And it limits its CPU time.
+copied := (with: &environment.Spawn, starts: () -> int) -> Result(int, io.Kind) {
     (from, to) := os.pipe()?
-    child := begun(terminal, starts, to)?
+    child := begun(with, starts, to)?
     // The end of the pipe closes when the other program runs.
     mut told: List(u8) = []
     _ = os.read(&mut told, from.number, 1)?
@@ -77,7 +80,23 @@ seated := (terminal: int, starts: () -> int) -> Result(int, io.Kind) {
     _ = os.wait(child)
     Err(calls.kind(int(told[0])))
 }
-begun := (terminal: int, starts: () -> int, to: os.Handle) -> Result(int, io.Kind) {
+begun := (
+    with: &environment.Spawn
+    starts: () -> int
+    to: os.Handle
+) -> Result(int, io.Kind) {
+    terminal := { with.terminal => with.streams[0], -1 }
+    limited := with.cpu is Some(_)
+    // More than this program may have itself is refused, so then it is that. Without a limit it is
+    // the largest number.
+    mut most: Array(int, 2) = [0, int.max()]
+    _ = calls.ask(
+        raw.imported("/usr/lib/libSystem.B.dylib", "getrlimit")
+        rlimit_cpu
+        raw.address(&most)
+    )
+    least := numbers.min(most[1], with.seconds())
+    most = [least, least]
     child := fork(&[])?
     if child == 0 {
         // Other threads may have held the locks of the allocator: nothing here asks for memory.
@@ -85,15 +104,25 @@ begun := (terminal: int, starts: () -> int, to: os.Handle) -> Result(int, io.Kin
         for number in 1..blocks.signals {
             if catching.is_caught(number) { signals.restore(number, 0) }
         }
-        _ = calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "setsid"))
-        // TIOCSCTTY.
-        mut why := calls.done(calls.ask(
-            raw.imported("/usr/lib/libSystem.B.dylib", "ioctl")
-            terminal
-            0x2000_7461
-            0
-            named = 2
-        ))
+        mut why := 0
+        if limited {
+            why = calls.done(calls.ask(
+                raw.imported("/usr/lib/libSystem.B.dylib", "setrlimit")
+                rlimit_cpu
+                raw.address(&most)
+            ))
+        }
+        if why == 0 and terminal >= 0 {
+            _ = calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "setsid"))
+            // TIOCSCTTY.
+            why = calls.done(calls.ask(
+                raw.imported("/usr/lib/libSystem.B.dylib", "ioctl")
+                terminal
+                0x2000_7461
+                0
+                named = 2
+            ))
+        }
         // It comes back only when that failed.
         if why == 0 { why = -starts() }
         told: Array(int, 1) = [-why]
@@ -133,7 +162,7 @@ prepared := (at: int, does: int, with: &environment.Spawn) -> Result((), io.Kind
     failed(calls.ask(
         raw.imported("/usr/lib/libSystem.B.dylib", "posix_spawnattr_setflags")
         at
-        0x4004 + { with.grouped => 2, with.terminal => 0x40, 0 }
+        0x4004 + { with.grouped => 2, 0 } + { with.terminal or with.cpu is Some(_) => 0x40, 0 }
     ))?
     for i in 0..3 {
         from := with.streams.get(i).or(i)
@@ -162,10 +191,55 @@ prepared := (at: int, does: int, with: &environment.Spawn) -> Result((), io.Kind
     Ok(())
 }
 // Kill and reap.
-pub kill := (child: int) -> Result(codes.Ending, io.Kind) {
+pub kill := (child: int) -> Result(codes.Ended, io.Kind) {
     _ = sent(-child, sigkill)
     _ = sent(child, sigkill)
-    os.wait(child)
+    codes.Ended.of(os.reap(child, True))
+}
+// The CPU time of a child until now, and of all that it started and that is still known, each with
+// those it waited for. Of a program of somebody else the system does not tell.
+pub spent := (child: int) -> Result(int, io.Kind) {
+    first := ticks_of(child)?
+    mut ticks := first.own + first.waited
+    mut tree := [(process = child, mark = mark(child))]
+    mut from := 0
+    // One that has ended has no mark, and its number is still its own, so its group is known by it.
+    mut below := listed(2, child)
+    while from < tree.len() {
+        tops := tree.slice(from, tree.len())
+        from = tree.len()
+        below.extend(&started(&tops))
+        for process in &below {
+            own := mark(process)
+            if own == 0 or tree.any((one) { one.mark == own }) { continue }
+            tree.push((process = process, mark = own))
+            if ticks_of(process) is Ok(it) { ticks += it.own + it.waited }
+        }
+        below = []
+    }
+    // What a tick is, `mach_timebase_info` gets wrong under Rosetta. This program knows its own
+    // time in both.
+    used: Array(int, 18) = Array.repeat(0)
+    calls.check_unit(calls.done(
+        calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "getrusage"), 0, raw.address(&used))
+    ))?
+    own := calls.short(calls.ask(raw.imported("/usr/lib/libSystem.B.dylib", "getpid")))
+    // Without those it waited for, which `RUSAGE_SELF` leaves out too.
+    mine := ticks_of(own)?.own
+    mine == 0 => Err(io.Unsupported)
+    Ok(int((f64(ticks) / f64(mine) * f64(calls.spent(&used))).round()))
+}
+// `rusage_info_v1`: the time of the program and of the system in its third and fourth word, and
+// those of all it waited for in its 13th and 14th.
+ticks_of := (process: int) -> Result((own: int, waited: int), io.Kind) {
+    room: Array(int, 18) = Array.repeat(0)
+    calls.check_unit(calls.done(calls.ask(
+        raw.imported("/usr/lib/libSystem.B.dylib", "proc_pid_rusage")
+        process
+        1
+        raw.address(&room)
+    )))?
+    Ok((own = room[2] + room[3], waited = room[12] + room[13]))
 }
 // The number of a child for people and other programs, from what `spawn` gave.
 pub number := (child: int) -> int { child }
