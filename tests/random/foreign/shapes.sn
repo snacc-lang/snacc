@@ -44,15 +44,23 @@ pub scalars := [
 pub Type := Plain(Scalar) | Row(of: Type, len: int) | Made(int)
 // `bits` is -1 for a field that is no bit field, and `align` 0 without one.
 Field := (type: Type, bits: int = -1, align: int = 0)
-// A union has the variants as fields, and the first one covers all of it.
-pub Def := (union: bool, packed: int, align: int, fields: List(Field))
+// A union has the variants as fields, and the first one covers all of it. With `open` the last
+// field is a flexible array, and no other type has such a record in it.
+pub Def := (union: bool, packed: int, align: int, fields: List(Field), open: bool = False)
 
 pub Shapes := (defs: List(Def) = []) {
     // A new record or union, made of scalars, rows and the ones before it. Gives its number.
     pub add := (&mut self, from: &mut choices.Choices) -> int {
-        def := {
+        mut def := {
             from.one_in(5) => self.union(from)
+            from.one_in(6) => self.floats(from)
             self.record(from)
+        }
+        // C wants something in front of a flexible array.
+        if not def.union and from.one_in(8) and def.fields.any((f) { f.bits != 0 }) {
+            tail: Type = Plain(scalars[from.below(scalars.len())].copy())
+            def.fields.push(Field(Row(tail, 0)))
+            def.open = True
         }
         self.defs.push(def)
         self.defs.len() - 1
@@ -80,6 +88,21 @@ pub Shapes := (defs: List(Def) = []) {
         }
         Def(False, packed, align, fields)
     }
+    // Floats of one size and nothing else, which arm64 and System V pass in registers of their own,
+    // now and then with a bit field of no width between them.
+    floats := (&mut self, from: &mut choices.Choices) -> Def {
+        one := scalars[8 + from.below(2)].copy()
+        mut fields: List(Field) = []
+        for i in 0..1 + from.below(5) {
+            if i > 0 and from.one_in(6) { fields.push(Field(Plain(scalars[4].copy()), 0)) }
+            type: Type = {
+                from.one_in(3) => Row(Plain(one.copy()), 1 + from.below(3))
+                Plain(one.copy())
+            }
+            fields.push(Field(type))
+        }
+        Def(False, 0, 0, fields)
+    }
     // Floats alone and numbers alone both, so that C passes some unions in registers for floats.
     union := (&mut self, from: &mut choices.Choices) -> Def {
         wide := scalars[[1, 3, 5, 7, 8, 9][from.below(6)]].copy()
@@ -93,20 +116,33 @@ pub Shapes := (defs: List(Def) = []) {
                 from.one_in(3) => Row(Plain(one.copy()), 1 + from.below(len))
                 Plain(one)
             }
-            fields.push(Field(type))
+            // A member of a union can be a bit field too.
+            cut := type is Plain(it) and not it.float and it.sn != "bool" and from.one_in(5)
+            bits := { cut => 2 + from.below(one.bytes * 8 - 1), -1 }
+            fields.push(Field(type, bits))
         }
-        Def(True, 0, 0, fields)
+        packed := { from.one_in(8) => [1, 2, 4][from.below(3)], 0 }
+        // Only where the first one still covers all of it.
+        align := [8, 16][from.below(2)]
+        raised := { from.one_in(8) and (len * wide.bytes) % align == 0 => align, 0 }
+        Def(True, packed, raised, fields)
     }
     // What stands in a field.
     member := (&self, from: &mut choices.Choices) -> Type {
-        self.defs.len() > 0 and from.one_in(6) => Made(from.below(self.defs.len()))
+        self.defs.len() > 0 and from.one_in(6) and self.nested(from) is Some(at) => Made(at)
         one: Type = Plain(scalars[from.below(scalars.len())].copy())
         not from.one_in(7) => one
         element := {
-            self.defs.len() > 0 and from.one_in(4) => Made(from.below(self.defs.len()))
+            self.defs.len() > 0 and from.one_in(4) and self.nested(from) is Some(at) => Made(at)
             one
         }
         Row(element, 1 + from.below(5))
+    }
+
+    // One of the types so far that can stand in another.
+    nested := (&self, from: &mut choices.Choices) -> Option(int) {
+        at := from.below(self.defs.len())
+        { self.defs[at].open => None, Some(at) }
     }
 
     // `sent` may take any variant of a union. What C gives back is always read as the first one.
@@ -153,7 +189,8 @@ pub Shapes := (defs: List(Def) = []) {
         def := &self.defs[at]
         if def.union {
             which := { sent => from.below(def.fields.len()), 0 }
-            it := self.value(&def.fields[which].type, from, "{path}.m{which}", sent)
+            field := &def.fields[which]
+            it := self.value(&field.type, from, "{path}.m{which}", sent, field.bits)
             return Value("R{at}.M{which}({it.sn})", it.leaves.copy())
         }
         mut items: List(str) = []

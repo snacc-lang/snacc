@@ -1,0 +1,119 @@
+use random.foreign.headers
+use random.foreign.shapes
+use std.c.place
+use std.lists
+use std.numbers
+use std.strings
+
+// Where C puts every member, on every system that snacc builds for. clang says it for each of them
+// without a header or a library of that system, so this also holds what cannot be run here.
+
+// A system as clang names it, and what `std.c.place` is told for it.
+Target := (triple: str, msvc: bool = False, zeros: bool = False)
+pub targets := [
+    Target("x86_64-linux-gnu")
+    Target("aarch64-linux-gnu", zeros = True)
+    Target("x86_64-apple-macos")
+    Target("arm64-apple-macos")
+    Target("x86_64-pc-windows-msvc", msvc = True)
+]
+
+// A file of C that has every record and union, each asked for its size so that clang lays it out.
+pub source := (all: &shapes.Shapes) -> str {
+    mut out := ["#include <stdint.h>\n"]
+    for i in 0..all.defs.len() {
+        out.push(headers.declared(all, i))
+        out.push("_Static_assert(sizeof(R{i}) + 1, \"\");\n")
+    }
+    out.join("")
+}
+// Size and alignment, and where each field is that has a name, as both sides write them.
+snacc := (all: &shapes.Shapes, i: int, on: &Target) -> str {
+    def := &all.defs[i]
+    placed := measured(all, i, on)
+    mut out := ["size {placed.size} align {placed.aligned}"]
+    for (k, field) in def.fields.enumerate() {
+        if field.bits == 0 { continue }
+        spot := placed.spots[k]
+        cut := { field.bits > 0 => ":{spot.bit}", "" }
+        out.push("{ def.union => "m", "f" }{k} at {spot.at}{cut}")
+    }
+    out.join(", ")
+}
+measured := (all: &shapes.Shapes, i: int, on: &Target) -> place.Placed {
+    def := &all.defs[i]
+    mut members: List(place.Member) = []
+    for field in &def.fields {
+        it := shape(all, &field.type, on)
+        wide := { field.bits < 0 => None, Some(field.bits) }
+        members.push(
+            place.Member(it.size, it.aligned, wide, numbers.max(field.align, 1), it.required)
+        )
+    }
+    rules := place.Rules(
+        def.union
+        def.packed
+        numbers.max(def.align, 1)
+        on.msvc
+        on.zeros
+    )
+    place.place(&members, &rules)
+}
+// Of what stands in a field: only its size and alignments are looked at.
+shape := (all: &shapes.Shapes, type: &shapes.Type, on: &Target) -> place.Placed {
+    type is {
+        shapes.Plain(one) => place.Placed([], one.bytes, one.bytes, 1)
+        shapes.Row(of, len) => {
+            one := shape(all, &of, on)
+            place.Placed([], one.size * len, one.aligned, one.required)
+        }
+        shapes.Made(at) => measured(all, at, on)
+    }
+}
+// What `-fdump-record-layouts` says of the record `R{i}`, in the same words as `snacc`.
+clang := (dump: &str, all: &shapes.Shapes, i: int) -> Option(str) {
+    word := { all.defs[i].union => "union", "struct" }
+    for block in dump.split("*** Dumping AST Record Layout") {
+        lines := block.lines().map((line) { line.copy() }).filter((line) { line.has("|") })
+        if lines.len() == 0 or not lines[0].ends_with("| {word} R{i}") { continue }
+        mut out: List(str) = []
+        mut size := ""
+        for line in &lines {
+            Some((at, what)) := line.cut("|") else => continue
+            if what.strip_prefix(" [sizeof=") is Some(rest) {
+                Some((bytes, more)) := rest.cut(", align=") else => return None
+                Some((aligned, _)) := more.cut("]") else => return None
+                size = "size {bytes} align {aligned}"
+                continue
+            }
+            // Only the members of this record itself, not those of what is in it.
+            Some(member) := what.strip_prefix("   ") else => continue
+            if member.starts_with(" ") { continue }
+            name := member.split(" ").map((w) { w.copy() }).filter((w) { w != "" })
+            Some(called) := name.last() else => continue
+            if not called.starts_with("f") and not called.starts_with("m") { continue }
+            spot := at.trim().copy()
+            out.push(spot.cut(":") is {
+                Some((byte, bits)) => {
+                    Some((low, _)) := bits.cut("-") else => continue
+                    "{called} at {byte}:{low}"
+                }
+                None => "{called} at {spot}"
+            })
+        }
+        return Some([size].concat(&out).join(", "))
+    }
+    None
+}
+// What differs between the two for this dump, one line for each record.
+pub differs := (dump: &str, all: &shapes.Shapes, on: &Target) -> List(str) {
+    mut out: List(str) = []
+    for i in 0..all.defs.len() {
+        theirs := clang(dump, all, i).or("nothing")
+        ours := snacc(all, i, on)
+        if theirs != ours {
+            out.push("{on.triple} R{i}: clang has {theirs}; std.c.place has {ours}\n{headers.declared(all, i)}")
+        }
+    }
+    out
+}

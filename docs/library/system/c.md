@@ -103,7 +103,7 @@ pub moved := (all: &List(Point)) -> List(Point) {
 | `c.Text.from(&text)` | a string with a 0 at its end, `None` when there is a 0 inside |
 | `c.cast(&value)` | the bytes of a value as another type: [unions](c/records.md#unions) |
 | `c.Pointer(T)` | the address of a `T`, with `at(i)`, `is_null()` and `c.Pointer.null()` |
-| `p.read()`, `p.write(&value)`, `c.read_str(p)` | what the pointer points to. Nobody knows whether it is still there, so only a file that may use `raw` can call these |
+| `p.read()`, `p.write(&value)`, `c.Text.read(p)` | what the pointer points to. Nobody knows whether it is still there, so only a file that may use `raw` can call these |
 | `c.Long.from(n)`, `n.int()`, `c.ULong.from(n)`, `n.u64()` | `long` and `unsigned long`, which have 32 bits on Windows and 64 elsewhere |
 
 **A pointer does not keep its target alive.** Give the `c.Memory` or `c.Text` a name that lasts until C is done with it. Arrays, unions, bit fields and packed records of C are on [their own page](c/records.md). For the other rules see [raw](../../language/raw.md), and use [`--guard`](../../language/raw.md#--guard) to check them while the program runs.
@@ -116,7 +116,7 @@ pub moved := (all: &List(Point)) -> List(Point) {
 | call an address, as from `dlsym` or a table of functions | `@c.Indirect area: (at: c.Pointer(u8), of: i32) -> i32` |
 | put a function of yours into a record of C | `@c.Address entry: (f: (i32) -> ()) -> c.Pointer(u8)` |
 | pass state to a callback, or give C what it keeps | see [what C keeps](c/callbacks.md) |
-| free a string that C made | declare `free: (at: c.Pointer(u8)) -> ()` of `c`. `c.read_str` copies it first |
+| free a string that C made | declare `free: (at: c.Pointer(u8)) -> ()` of `c`. `c.Text.read` copies it first |
 
 A function with `@c.Indirect` or `@c.Address` is in no library, so nothing names one.
 

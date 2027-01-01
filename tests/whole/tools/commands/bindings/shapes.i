@@ -98,3 +98,9 @@ struct sized { unsigned long words[64 / sizeof (unsigned long int)]; char tail[_
 struct unsure { char c[unknown_here]; };
 extern int shapes_counter;
 struct mixed *shapes_mixed(union bytes b, union only o, struct small s, struct sized *z, struct unsure *u);
+union reals { float few[3]; double real; };
+union flagged { int all; unsigned low : 3; };
+struct unbounded { int n; char rest[0]; };
+struct holds { struct unbounded last; };
+void shapes_unions(union reals r, union flagged n);
+void shapes_open_one(struct holds h);

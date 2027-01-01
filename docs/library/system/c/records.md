@@ -33,13 +33,13 @@ low := (data: Data) -> i32 { c.cast(&data) }
 ## Bit fields
 `@c.Bits(n)` stands in front of a field of an integer type, a `bool`, or a record around one, as an enum is. The width is written as a number. Writing a value that does not fit in it panics, where C would cut it off. `@c.Bits(0)` is the field without a name that C writes as `: 0`: it ends a unit and holds nothing. Give any other unnamed field a name of its own.
 
-Microsoft places bit fields in another way than gcc, and `std.c` follows the system that the program is for.
+Microsoft places bit fields in another way than gcc, and its `#pragma pack` leaves what `@c.Align` asked for, in the record or in what is in it. `std.c` follows the system that the program is for, on Windows the compiler of Microsoft.
 
 ## Packed and aligned
 `@c.Packed(n)` aligns no field to more than `n`, as `#pragma pack(n)` does. `@c.Align(n)` on a record or a field raises it. Both take a power of two. On x86-64 Linux, gcc and clang disagree on how some packed records are passed by value: those with an array of records, bit fields or a raised record at an odd place. snacc does what gcc does, so pass these by `c.Pointer` to a library that clang built. A record that asks for more than 16 bytes can't be passed by value, only by `c.Pointer`, and `c.Memory` can't hold it: let C allocate it.
 
 ## Flexible arrays
-`data: Array(u8, 0)` as the last field takes no room. `c.Memory.new(more = n)` leaves `n` bytes behind the record for it, and `pointer.tail()` is where it begins.
+`data: Array(u8, 0)` as the last field takes no room. Pass such a record by `c.Pointer`: C compilers disagree on how to pass it by value, so no call takes it. `c.Memory.new(more = n)` leaves `n` bytes behind the record for it, and `pointer.tail()` is where it begins.
 
 ## What C has and snacc has not
 - `long double`, and `_Complex`: no type of snacc is like them.

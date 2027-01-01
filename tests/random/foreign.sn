@@ -2,9 +2,12 @@ use harness.cases
 use harness.judge
 use harness.sources
 use random.chance.choices
+use random.foreign.calls
+use random.foreign.layouts
 use random.foreign.shapes
 use std.fs
 use std.lists
+use std.numbers
 use std.process
 use std.strings
 
@@ -13,41 +16,77 @@ use std.strings
 // here is judged, the foreign ones under an emulator. `FOREIGN=400:2000` is 2000 programs from
 // seed 400 on.
 
-// How to build for a system and run what was built, when its C compiler is not that of this one.
+// A system to compare with: how its C compiler makes the library, and what runs the program when it
+// is not that of this machine. On a system of `on` it is asked for, as Apple's two are on a Mac.
 System := (
     name: str
     target: List(str)
     cc: str
     flags: List(str)
     library: str
+    on: List(str)
     runner: str = ""
 )
+// With Microsoft's layout and no header or library of Windows, so that clang does it anywhere.
+windows := [
+    "--target=x86_64-pc-windows-msvc"
+    "-ffreestanding"
+    "-fno-builtin"
+    "-shared"
+    "-nostdlib"
+    "-fuse-ld=lld"
+    "-Wl,/noentry"
+]
 systems := [
-    System("this system", [], "cc", ["-shared", "-fPIC"], "./libt.so")
+    System("this system", [], "cc", ["-shared", "-fPIC"], "./libt.so", ["linux"])
     System(
         "aarch64-linux"
         ["--target", "aarch64-linux"]
         "aarch64-linux-gnu-gcc"
         ["-shared", "-fPIC"]
         "./libt.so"
+        ["linux"]
         "qemu-aarch64"
+    )
+    System(
+        "aarch64-macos"
+        ["--target", "aarch64-macos"]
+        "cc"
+        ["-shared", "-arch", "arm64"]
+        "./libt.so"
+        ["macos"]
+    )
+    // Through Rosetta.
+    System(
+        "x86_64-macos"
+        ["--target", "x86_64-macos"]
+        "cc"
+        ["-shared", "-arch", "x86_64"]
+        "./libt.so"
+        ["macos"]
     )
     System(
         "x86_64-windows"
         ["--target", "x86_64-windows"]
-        "x86_64-w64-mingw32-gcc"
-        ["-shared"]
+        "clang"
+        windows.copy()
         "t.dll"
+        ["linux"]
         "wine"
+    )
+    System(
+        "x86_64-windows"
+        ["--target", "x86_64-windows"]
+        "clang"
+        windows.copy()
+        "t.dll"
+        ["windows"]
     )
 ]
 top := "bin/foreign"
 // How many records and unions one program has.
 records := 8
 describe(E: Error) := (e: E) -> str { e.str() }
-
-// A program and its library, and what each is made of.
-Round := (main: str, calls: str, c: str)
 
 pub agrees := (by: &judge.Judge) -> Result((), str) {
     (first, count) := by.sys.env.get("FOREIGN") is {
@@ -59,12 +98,15 @@ pub agrees := (by: &judge.Judge) -> Result((), str) {
         }
         None => (1, 3)
     }
+    placed(by, first, count)?
     mut here: List(System) = []
     for one in &systems {
+        // A run for one target asks for the programs of that one, and here each system is named.
+        if by.made.has("--target") or not one.on.has(process.system) { continue }
         if by.sys.process.program(one.cc) is Err(_) { continue }
         if one.runner != "" and by.sys.process.program(one.runner) is Err(_) { continue }
         // The first is this machine itself.
-        if one.target.len() > 0
+        if one.runner != ""
                 and one.target[1].starts_with(process.arch)
                 and one.target[1].ends_with(process.system) {
             continue
@@ -83,20 +125,65 @@ pub agrees := (by: &judge.Judge) -> Result((), str) {
     }
     Ok(())
 }
-// A compiler for another system often stands without the C library of that system.
+// Where `std.c.place` puts the members, against clang for each system that snacc builds for. Many
+// more records than are called, as this runs nothing.
+placed := (by: &judge.Judge, first: int, count: int) -> Result((), str) {
+    Ok(program) := by.sys.process.program("clang") else => {
+        by.sys.stdout.print("no clang here: the layouts of other systems were not compared\n")
+        return Ok(())
+    }
+    mut wrong: List(str) = []
+    for seed in first..first + count {
+        mut from := choices.Choices.new(seed)
+        mut all := shapes.Shapes()
+        for _ in 0..records * 8 { _ = all.add(&mut from) }
+        code := layouts.source(&all)
+        for on in &layouts.targets {
+            args := [
+                "--target={on.triple}"
+                "-ffreestanding"
+                "-fsyntax-only"
+                "-w"
+                "-Xclang"
+                "-fdump-record-layouts"
+                "-x"
+                "c"
+                "-"
+            ]
+            asked := process.Options(stdin = code.copy(), timeout = Some(by.time))
+            got := program.capture(&args, asked).map_err(describe)?
+            if got.code != 0 {
+                return Err("clang refused seed {seed} for {on.triple}: {got.stderr}")
+            }
+            wrong.extend(&layouts.differs(&got.stdout, &all, on))
+        }
+    }
+    wrong.len() == 0 => Ok(())
+    Err("{wrong.len()} records are laid out otherwise than C, as:\n{wrong.slice(0, numbers.min(wrong.len(), 40)).join("")}")
+}
+// A compiler for another system often stands without the C library or the linker for it.
 able := (by: &judge.Judge, on: &System) -> Result(bool, str) {
     cc := by.sys.process.program(on.cc).map_err(describe)?
-    asked := process.Options(stdin = "#include <stdint.h>\n", merged = True)
-    got := cc.capture(&["-fsyntax-only", "-x", "c", "-"], asked).map_err(describe)?
+    dir := "{top}/{on.name.replace(" ", "-")}-able"
+    if not by.sys.fs.has(dir) { fs.make_dirs(&by.sys.fs, dir).map_err(describe)? }
+    mut args := on.flags.copy()
+    args.extend(&["-o", "able", "-x", "c", "-"])
+    asked := process.Options(
+        dir = dir.copy()
+        stdin = "#include <stdint.h>\nint32_t one(void) \{ return 1; \}\n"
+        merged = True
+    )
+    got := cc.capture(&args, asked).map_err(describe)?
     if got.code != 0 {
-        by.sys.stdout.print("{on.cc} has no C library here: not compared with it\n")
+        by.sys.stdout.print("{on.cc} cannot build for {on.name} here: not compared with it\n")
     }
+    by.sys.fs.remove_all(dir).map_err(describe)?
     Ok(got.code == 0)
 }
 judged := (by: &judge.Judge, on: &System, seed: int) -> Result((), str) {
     dir := "{top}/{on.name.replace(" ", "-")}-{seed}"
     if by.sys.fs.has(dir) { by.sys.fs.remove_all(dir).map_err(describe)? }
-    round := made(seed, on.library)
+    round := calls.made(seed, on.library, records)
     files := [
         cases.File("main.sn", round.main.copy())
         cases.File("package.sn", "use std.package\nuses := [package.Dir(\"lib\", raw = True)]\n")
@@ -110,7 +197,7 @@ judged := (by: &judge.Judge, on: &System, seed: int) -> Result((), str) {
     cc := by.sys.process.program(on.cc).map_err(describe)?
     mut flags := on.flags.copy()
     name := on.library.strip_prefix("./").or(on.library)
-    flags.extend(&["-O1", "-o", name, "t.c"])
+    flags.extend(&["-O1", "-w", "-o", name, "t.c"])
     where := process.Options(dir = dir.copy(), timeout = Some(by.time), merged = True)
     got := cc.capture(&flags, where).map_err(describe)?
     got.code != 0 => Err("{on.cc} refused {dir}/t.c: {got.stdout}")
@@ -163,267 +250,4 @@ run := (
         args.push("./program.exe")
     }
     runner.capture(&args, how).map_err(describe)
-}
-
-// `__int128`, which snacc says as a `Pair`. Windows passes it another way than a record, so there
-// C has the record.
-wide :=
-    "#ifdef _WIN32\ntypedef struct \{ _Alignas(16) uint64_t low; uint64_t high; \} Pair;\n#define PAIR(l, h) ((Pair)\{l, h\})\n#define LOW(p) ((p).low)\n#define HIGH(p) ((p).high)\n#else\ntypedef unsigned __int128 Pair;\n#define PAIR(l, h) ((Pair)(h) << 64 | (Pair)(l))\n#define LOW(p) ((uint64_t)(p))\n#define HIGH(p) ((uint64_t)((p) >> 64))\n#endif\n"
-// How many positions in a call are tried for it.
-pairs := 4
-
-// Everything of one seed.
-made := (seed: int, library: &str) -> Round {
-    mut from := choices.Choices.new(seed)
-    mut all := shapes.Shapes()
-    for _ in 0..records { _ = all.add(&mut from) }
-    mut types: List(str) = []
-    mut ctypes: List(str) = []
-    for i in 0..all.defs.len() {
-        types.push(declared(&all, i))
-        ctypes.push(in_c(&all, i))
-    }
-    mut lines: List(str) = []
-    mut body: List(str) = []
-    mut sources: List(str) = []
-    for i in 0..all.defs.len() {
-        one := tried(&all, i, &mut from)
-        lines.extend(&one.sn)
-        body.push("    t{i}(&mut bad)")
-        sources.extend(&one.c)
-    }
-    for i in 0..pairs {
-        one := paired(i, &mut from)
-        lines.extend(&one.sn)
-        body.push("    p{i}(&mut bad)")
-        sources.extend(&one.c)
-    }
-    calls :=
-        "pub(package)\n\nuse std.c\nuse std.lists\nuse std.strings\n\nt := c.Library(\"{library}\")\n\n@c.Align(16)\nPair := (@c.Align(16) low: u64, high: u64)\n{types.join("")}\n{lines.join("\n")}\npub all := () -> str \{\n    mut bad: List(str) = []\n{body.join("\n")}\n    \{ bad.len() == 0 => \"ok\", bad.join(\", \") \}\n\}\n"
-    main := "use lib\nmain := (sys: System) \{ sys.stdout.print(\"\{lib.all()\}\\n\") \}\n"
-    c :=
-        "#include <stdarg.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\n\n{wide}\n{ctypes.join("")}\n{sources.join("\n")}\n"
-    Round(main, calls, c)
-}
-declared := (all: &shapes.Shapes, i: int) -> str {
-    def := &all.defs[i]
-    if def.union {
-        mut ways: List(str) = []
-        for (k, field) in def.fields.enumerate() { ways.push("M{k}({written(&field.type)})") }
-        return "@c.Union\nR{i} := {ways.join(" | ")}\n"
-    }
-    mut attributes := ""
-    if def.packed > 0 { attributes = "{attributes}@c.Packed({def.packed})\n" }
-    if def.align > 0 { attributes = "{attributes}@c.Align({def.align})\n" }
-    if def.fields.len() == 1 { attributes = "{attributes}@c.Struct\n" }
-    mut fields: List(str) = []
-    for (k, field) in def.fields.enumerate() {
-        mut front := ""
-        if field.bits >= 0 { front = "@c.Bits({field.bits}) " }
-        if field.align > 0 { front = "@c.Align({field.align}) " }
-        fields.push("    {front}f{k}: {written(&field.type)}\n")
-    }
-    "{attributes}R{i} := (\n{fields.join("")})\n"
-}
-written := (type: &shapes.Type) -> str {
-    type is {
-        shapes.Plain(one) => one.sn.copy()
-        shapes.Row(of, len) => "Array({written(&of)}, {len})"
-        shapes.Made(at) => "R{at}"
-    }
-}
-// `name` with the type in front and what C puts behind it.
-member := (type: &shapes.Type, name: &str) -> str {
-    type is {
-        shapes.Plain(one) => "{one.c} {name}"
-        shapes.Row(of, len) => member(&of, &"{name}[{len}]")
-        shapes.Made(at) => "R{at} {name}"
-    }
-}
-in_c := (all: &shapes.Shapes, i: int) -> str {
-    def := &all.defs[i]
-    mut fields: List(str) = []
-    for (k, field) in def.fields.enumerate() {
-        name := { def.union => "m{k}", "f{k}" }
-        mut front := ""
-        if field.align > 0 { front = "__attribute__((aligned({field.align}))) " }
-        behind := { field.bits >= 0 => " : {field.bits}", "" }
-        mut declared := member(&field.type, &name)
-        if field.bits == 0 { declared = member(&field.type, &"") }
-        fields.push("    {front}{declared}{behind};\n")
-    }
-    word := { def.union => "union", "struct" }
-    mut front := ""
-    if def.align > 0 { front = "__attribute__((aligned({def.align}))) " }
-    plain := "typedef {word} {front}R{i} \{\n{fields.join("")}\} R{i};\n"
-    { def.packed > 0 => "#pragma pack(push, {def.packed})\n{plain}#pragma pack(pop)\n", plain }
-}
-
-// One value that stands in front of or behind a record in a call.
-Other := (scalar: str, c: str, value: str, literal: str)
-others := (from: &mut choices.Choices, most: int) -> List(Other) {
-    mut out: List(Other) = []
-    for _ in 0..from.below(most + 1) {
-        one := shapes.scalars[[4, 6, 9, 8, 0][from.below(5)]].copy()
-        n := from.below(100)
-        value := { one.float => "{n}.5", n.str() }
-        out.push(Other(one.sn.copy(), one.c.copy(), value.copy(), value))
-    }
-    out
-}
-Tried := (sn: List(str), c: List(str))
-
-// The functions that try record `i`: by value with other arguments around it, as the result,
-// through memory, behind `...`, and two that C calls back, one of them with records.
-tried := (all: &shapes.Shapes, i: int, from: &mut choices.Choices) -> Tried {
-    type := shapes.Made(i)
-    sent := all.value(&type, from, "v", True)
-    got := all.value(&type, from, "v", False)
-    before := others(from, 8)
-    behind := others(from, 3)
-    mut sn: List(str) = []
-    mut c: List(str) = []
-    checks := (of: &shapes.Value, name: &str) -> str {
-        mut out: List(str) = []
-        for (k, (path, value)) in of.leaves.enumerate() {
-            out.push(
-                "    if ({name}{path.strip_prefix("v").or(path)} != {value}) return {k + 1};\n"
-            )
-        }
-        out.join("")
-    }
-    sets := (of: &shapes.Value, name: &str) -> str {
-        mut out: List(str) = []
-        for (path, value) in &of.leaves {
-            out.push("    {name}{path.strip_prefix("v").or(path)} = {value};\n")
-        }
-        out.join("")
-    }
-    mut params: List(str) = []
-    mut cparams: List(str) = []
-    mut given: List(str) = []
-    mut wrong: List(str) = []
-    for (k, one) in before.enumerate() {
-        params.push("a{k}: {one.scalar}")
-        cparams.push("{one.c} a{k}")
-        given.push(one.value.copy())
-        wrong.push("    if (a{k} != {one.literal}) return {1000 + k};\n")
-    }
-    params.push("v: R{i}")
-    cparams.push("R{i} v")
-    given.push(sent.sn.copy())
-    for (k, one) in behind.enumerate() {
-        params.push("z{k}: {one.scalar}")
-        cparams.push("{one.c} z{k}")
-        given.push(one.value.copy())
-        wrong.push("    if (z{k} != {one.literal}) return {2000 + k};\n")
-    }
-    sn.push("@t\ntake{i}: ({params.join(", ")}) -> i32")
-    c.push("int take{i}({cparams.join(", ")}) \{\n{checks(&sent, &"v")}{wrong.join("")}    return 0;\n\}")
-    sn.push("@t\nmake{i}: (n: i32) -> R{i}")
-    c.push("R{i} make{i}(int n) \{\n    R{i} v;\n    memset(&v, 0, sizeof v);\n{sets(&got, &"v")}    return v;\n\}")
-    sn.push("@t\ncheck{i}: (p: c.Pointer(R{i})) -> i32\n@t\nfill{i}: (p: c.Pointer(R{i})) -> ()\n@t\nsize{i}: () -> int")
-    c.push("int check{i}(const R{i} *p) \{\n{checks(&sent, &"(*p)")}    return 0;\n\}")
-    c.push("void fill{i}(R{i} *p) \{\n    memset(p, 0, sizeof *p);\n{sets(&got, &"(*p)")}\}")
-    c.push("int64_t size{i}(void) \{ return sizeof(R{i}); \}")
-    // A record behind `...` is read back with `va_arg`.
-    sn.push("@t\nvary{i}: (n: i32, @c.Variadic v: R{i}, a: i32, b: f64) -> i32")
-    c.push("int vary{i}(int n, ...) \{\n    va_list list;\n    va_start(list, n);\n    R{i} v = va_arg(list, R{i});\n    int a = va_arg(list, int);\n    double b = va_arg(list, double);\n    va_end(list);\n{checks(&sent, &"v")}    if (a != 7) return 3000;\n    if (b != 2.5) return 3001;\n    return 0;\n\}")
-    call := called(i, from, &mut sn, &mut c)
-    other := from.below(i + 1)
-    second := all.value(&shapes.Made(other), from, "v", False)
-    mut names: List(str) = []
-    mut ctakes: List(str) = []
-    mut takes: List(str) = []
-    mut passes: List(str) = []
-    mut seen: List(str) = []
-    // Numbers, two records and numbers, so that registers run out at every place.
-    for (k, one) in before.enumerate() {
-        names.push("a{k}: {one.scalar}")
-        takes.push(one.scalar.copy())
-        ctakes.push(one.c.copy())
-        passes.push(one.literal.copy())
-        seen.push("    if a{k} != {one.value} \{ panic(\"R{i} handed: a{k} is \{a{k}\}\") \}\n")
-    }
-    names.extend(&["v: R{i}", "w: R{other}"])
-    takes.extend(&["R{i}", "R{other}"])
-    ctakes.extend(&["R{i}", "R{other}"])
-    passes.extend(&["v", "w"])
-    seen.push("    if v != {got.sn} \{ panic(\"R{i} handed: \{v\}\") \}\n")
-    seen.push("    if w != {second.sn} \{ panic(\"R{i} handed second: \{w\}\") \}\n")
-    for (k, one) in behind.enumerate() {
-        names.push("z{k}: {one.scalar}")
-        takes.push(one.scalar.copy())
-        ctakes.push(one.c.copy())
-        passes.push(one.literal.copy())
-        seen.push("    if z{k} != {one.value} \{ panic(\"R{i} handed: z{k} is \{z{k}\}\") \}\n")
-    }
-    sn.push("given{i} := ({names.join(", ")}) -> R{i} \{\n{seen.join("")}    {sent.sn}\n\}")
-    sn.push("@t\nhand{i}: (f: ({takes.join(", ")}) -> R{i}) -> i32")
-    c.push("int hand{i}(R{i} (*f)({ctakes.join(", ")})) \{\n    R{i} v;\n    R{other} w;\n    memset(&v, 0, sizeof v);\n    memset(&w, 0, sizeof w);\n{sets(&got, &"v")}{sets(&second, &"w")}    R{i} r = f({passes.join(", ")});\n{checks(&sent, &"r")}    return 0;\n\}")
-    body :=
-        "t{i} := (bad: &mut List(str)) \{\n    first := take{i}({given.join(", ")})\n    if first != 0 \{ bad.push(\"R{i} passed: \{first\}\") \}\n    returned := make{i}(0)\n    if returned != {got.sn} \{ bad.push(\"R{i} returned: \{returned\}\") \}\n    mut memory: c.Memory(R{i}) = c.Memory.new(2)\n    stride := memory.pointer().at(1).address - memory.pointer().address\n    if stride != size{i}() \{ bad.push(\"R{i} takes \{stride\} and in C \{size{i}()\}\") \}\n    memory.set(&{sent.sn}, 1)\n    second := check{i}(memory.pointer().at(1))\n    if second != 0 \{ bad.push(\"R{i} in memory: \{second\}\") \}\n    fill{i}(memory.pointer())\n    if memory.get() != {got.sn} \{ bad.push(\"R{i} filled: \{memory.get()\}\") \}\n    third := vary{i}(0, {sent.sn}, 7, 2.5)\n    if third != 0 \{ bad.push(\"R{i} behind the dots: \{third\}\") \}\n{call}    fifth := hand{i}(given{i})\n    if fifth != 0 \{ bad.push(\"R{i} handed back: \{fifth\}\") \}\n\}"
-    sn.push(body)
-    Tried(sn, c)
-}
-// Two pairs among numbers, there and back, and one that C calls back.
-paired := (i: int, from: &mut choices.Choices) -> Tried {
-    before := others(from, 9)
-    (low, high) := (from.below(1000), from.below(1000))
-    mut params: List(str) = []
-    mut cparams: List(str) = []
-    mut types: List(str) = []
-    mut ctypes: List(str) = []
-    mut given: List(str) = []
-    mut passes: List(str) = []
-    mut wrong: List(str) = []
-    mut seen: List(str) = []
-    for (k, one) in before.enumerate() {
-        params.push("a{k}: {one.scalar}")
-        cparams.push("{one.c} a{k}")
-        types.push(one.scalar.copy())
-        ctypes.push(one.c.copy())
-        given.push(one.value.copy())
-        passes.push(one.literal.copy())
-        wrong.push("    if (a{k} != {one.literal}) return PAIR({k + 1}, 0);\n")
-        seen.push("    if a{k} != {one.value} \{ panic(\"pair {i}: a{k} is \{a{k}\}\") \}\n")
-    }
-    mut sn: List(str) = []
-    mut c: List(str) = []
-    both := params.concat(&["x: Pair", "y: Pair"])
-    sn.push("@t\nadd{i}: ({both.join(", ")}) -> Pair")
-    c.push("Pair add{i}({cparams.concat(&["Pair x", "Pair y"]).join(", ")}) \{\n{wrong.join("")}    return PAIR(LOW(x) + LOW(y), HIGH(x) + HIGH(y));\n\}")
-    sn.push("twin{i} := ({both.join(", ")}) -> Pair \{\n{seen.join("")}    Pair(x.low + y.low, x.high + y.high)\n\}")
-    sn.push("@t\nmet{i}: (f: ({types.concat(&["Pair", "Pair"]).join(", ")}) -> Pair) -> i32")
-    values := passes.concat(&["PAIR({low}, {high})", "PAIR(5, 7)"]).join(", ")
-    c.push("int met{i}(Pair (*f)({ctypes.concat(&["Pair", "Pair"]).join(", ")})) \{\n    Pair r = f({values});\n    return LOW(r) != {low + 5} || HIGH(r) != {high + 7};\n\}")
-    all := given.concat(&["Pair({low}, {high})", "Pair(5, 7)"]).join(", ")
-    sn.push("p{i} := (bad: &mut List(str)) \{\n    sum := add{i}({all})\n    if sum != Pair({low + 5}, {high + 7}) \{ bad.push(\"pair {i}: \{sum\}\") \}\n    if met{i}(twin{i}) != 0 \{ bad.push(\"pair {i} called back\") \}\n\}")
-    Tried(sn, c)
-}
-// A callback that C calls with numbers of many kinds.
-called := (
-    i: int
-    from: &mut choices.Choices
-    sn: &mut List(str)
-    c: &mut List(str)
-) -> str {
-    args := others(from, 12)
-    mut types: List(str) = []
-    mut ctypes: List(str) = []
-    mut params: List(str) = []
-    mut wrong: List(str) = []
-    mut values: List(str) = []
-    for (k, one) in args.enumerate() {
-        types.push(one.scalar.copy())
-        ctypes.push(one.c.copy())
-        params.push("a{k}: {one.scalar}")
-        wrong.push("    if a{k} != {one.value} \{ return {k + 1} \}\n")
-        values.push(one.literal.copy())
-    }
-    void := { ctypes.len() == 0 => "void", ctypes.join(", ") }
-    sn.push("seen{i} := ({params.join(", ")}) -> i32 \{\n{wrong.join("")}    0\n\}")
-    sn.push("@t\nback{i}: (f: ({types.join(", ")}) -> i32) -> i32")
-    c.push("int back{i}(int (*f)({void})) \{ return f({values.join(", ")}); \}")
-    "    fourth := back{i}(seen{i})\n    if fourth != 0 \{ bad.push(\"R{i} called back: \{fourth\}\") \}\n"
 }
