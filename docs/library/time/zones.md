@@ -51,7 +51,7 @@ meeting := (sys: System) -> Result {
 
 No zone rules are built in, since they change several times a year. Your program is as correct as the files it reads. Files that count leap seconds, such as those under `right/`, are `io.Corrupt`.
 
-**Windows has no zone files**, so your program has to bring them: a directory for `read` or `TZDIR`, or the bytes for `tzif`. `system` works with `TZDIR` or a rule in `TZ`. `system_name` asks the ICU of Windows for the IANA name, from Windows 10 1903 on, and is `io.Unsupported` on older versions and where there is no ICU, as in Wine.
+**Windows has no zone files**, so your program has to bring them: the package [tzdata](https://github.com/snacc-lang/packages/tree/main/tzdata) has all zones in it. A directory for `read` or `TZDIR` works too, or the bytes for `tzif`. `system` works with `TZDIR` or a rule in `TZ`. `system_name` asks the ICU of Windows for the IANA name, from Windows 10 1903 on, and is `io.Unsupported` on older versions and where there is no ICU, as in Wine.
 
 ## Example
 
