@@ -4,12 +4,11 @@ use std.http.feed
 use std.http.hall
 use std.http.messages
 use std.http.one
-use std.http.paces
 use std.http.requests
-use std.http.seats
 use std.http.server
 use std.http.sockets
 use std.http.wire
+use std.io
 use std.lists
 use std.maps
 use std.net
@@ -26,7 +25,17 @@ behind := 64
 
 // A listener that has its task takes what is `Queued`. To one that is `Parked` they are written at
 // once: where, whether in chunks, and when the last one was. Who reads too slowly is taken out.
-Member := Queued(List(feed.Event)) | Parked(Rc(wire.Stream), bool, int)
+// Those that are queued share each event, however large it is.
+Member := Queued(List(Rc(feed.Event))) | Parked(Rc(wire.Stream), bool, int)
+
+// An event, and its bytes as they are and as a chunk.
+Sent := (event: Rc(feed.Event), plain: List(u8), chunk: List(u8)) {
+    new := (event: &feed.Event) -> Sent {
+        plain := event.str().bytes()
+        chunk := one.chunked(&plain)
+        Sent(Rc(event.copy()), plain, chunk)
+    }
+}
 
 Members := (next: int, all: maps.Map(int, Member))
 Members {
@@ -34,55 +43,54 @@ Members {
         self.all.get(&id) is Some(Queued(waiting)) => waiting.len() > 0
         True
     }
-    take! := (&mut self, id: int) -> Option(feed.Event) {
+    take! := (&mut self, id: int) -> Option(Rc(feed.Event)) {
         self.all.change!(&id, (one) {
             &mut one is Queued(waiting) and waiting.len() > 0 => Some(waiting.remove!(0))
             None
         }).or(None)
     }
-    send! := (&mut self, event: &feed.Event) {
-        plain := event.str().bytes()
-        chunk := one.chunked(&plain)
-        for id in &self.all.keys().copy() { self.give!(id, event, &plain, &chunk) }
+    send! := (&mut self, sent: &Sent) {
+        for id in &self.all.keys().copy() { self.give!(id, sent) }
     }
-    // One event for one of them, as `plain` bytes or as a `chunk`. It is taken out when it does not
-    // keep up.
-    give! := (
-        &mut self
-        id: int
-        event: &feed.Event
-        plain: &List(u8)
-        chunk: &List(u8)
-    ) {
-        Some(member) := self.all.get(&id) else => return
-        next: Option(Member) = member is {
-            Queued(waiting) => {
-                waiting.len() >= behind => None
-                mut more := waiting.copy()
-                more.push!(event.copy())
-                Some(Queued(more))
+    // One event for one of them, which is taken out when it does not keep up.
+    give! := (&mut self, id: int, sent: &Sent) {
+        stays := self.all.change!(&id, (one) {
+            &mut one is {
+                Queued(waiting) => {
+                    waiting.len() >= behind => False
+                    waiting.push!(sent.event.copy())
+                    True
+                }
+                Parked(stream, chunks, last) => {
+                    last = os.clock(True)
+                    passed(stream.value(), { chunks => &sent.chunk, &sent.plain })
+                }
             }
-            Parked(stream, chunks, _) => {
-                (to, in_chunks) := (stream.copy(), chunks)
-                passed(to.value(), { in_chunks => chunk, plain }) =>
-                    Some(Parked(to, in_chunks, os.clock(True)))
-                _ = to.value().shutdown()
-                None
-            }
-        }
-        if ({ next }) is Some(it) { self.all.set!(&id, it) } else { _ = self.all.remove!(&id) }
-    }
-    // The same for one alone.
-    write! := (&mut self, id: int, event: &feed.Event) {
-        plain := event.str().bytes()
-        self.give!(id, event, &plain, &one.chunked(&plain))
+        })
+        if stays != Some(False) { return }
+        if self.all.remove!(&id) is Some(Parked(stream, _, _)) { cut(stream.value()) }
     }
 }
 
 // Writes it without a wait, or not at all: one that reads too slowly keeps nobody else waiting.
 passed := (stream: &wire.Stream, bytes: &List(u8)) -> bool {
-    stream is Plain(tcp) => tcp.of.write_now(bytes) == Ok(bytes.len())
-    stream.has_room() and stream.write(bytes) is Ok(_)
+    stream is {
+        Plain(tcp) => tcp.of.write_now(bytes) == Ok(bytes.len())
+        Sealed(it) => it.write_by(bytes, (below, all) {
+            below.of.write_now(all)? == all.len() => Ok(())
+            Err(io.Error("topic", io.TimedOut))
+        }) is Ok(_)
+        // `park` takes none of these.
+        Own(_) => False
+    }
+}
+// Ends it without a word, which could wait. Its server hears of that, and gives back what it holds.
+cut := (stream: &wire.Stream) {
+    stream is {
+        Plain(tcp) => _ = tcp.of.cut()
+        Sealed(it) => _ = it.under().of.cut()
+        Own(_) => ()
+    }
 }
 
 // Events that go to all who listen at that moment. Copies of it are the same topic.
@@ -94,30 +102,40 @@ pub Topic := priv (members: Rc(monitor.Shared(Members))) {
     // Gives it to all who listen. It does not wait for any of them: one that is behind is let go,
     // and a browser then connects again.
     pub send := (&self, event: &feed.Event) {
-        self.members.value().change((it) { it.send!(event) })
+        sent := Sent.new(event)
+        self.members.value().change((it) { it.send!(&sent) })
     }
     // One more listener, which takes its events with `next`, and what can park it.
-    pub(std.http) subscribe := (&self) -> (Listener, Ticket) {
+    pub(std.http) subscribe := (&self, idle: Option(int)) -> (Listener, Ticket) {
         id := self.members.value().change((it) {
             it.next += 1
             it.all.set!(&it.next, Queued([]))
             it.next.copy()
         })
-        (Listener(self.members.copy(), id, None), Ticket(self.members.copy(), id))
+        (Listener(self.members.copy(), id, None, idle), Ticket(self.members.copy(), id))
     }
 }
 
 // A listener that still has its task, by which it can be parked.
 pub Ticket := (members: Rc(monitor.Shared(Members)), id: int) {
-    // Writes what waited to `stream`, and from then on each event as it is sent.
-    pub park := (&self, stream: Rc(wire.Stream), chunks: bool) -> Listener {
-        self.members.value().change((it) {
-            mut waiting: List(feed.Event) = []
+    // Whether it still listens: not when its answer was thrown away, or it is too far behind.
+    pub is_there := (&self) -> bool {
+        self.members.value().change((it) { it.all.has(&self.id) })
+    }
+    // Writes what waited to `stream`, and from then on each event as it is sent. None when it does
+    // not listen any more.
+    pub park := (&self, stream: Rc(wire.Stream), chunks: bool) -> Option(Listener) {
+        // Whoever reads what comes may have to answer, and a `send` would wait for that.
+        _ = stream.value().set_timeout(Some(time.second), Some(time.microsecond))
+        is_there := self.members.value().change((it) {
+            mut waiting: List(Rc(feed.Event)) = []
             while it.take!(self.id) is Some(event) { waiting.push!(event) }
+            not it.all.has(&self.id) => False
             it.all.set!(&self.id, Parked(stream.copy(), chunks, os.clock(True)))
-            for event in &waiting { it.write!(self.id, event) }
+            for event in &waiting { it.give!(self.id, &Sent.new(event.value())) }
+            True
         })
-        Listener(self.members.copy(), self.id, Some(stream))
+        { is_there => Some(Listener(self.members.copy(), self.id, Some(stream), None)), None }
     }
 }
 
@@ -127,6 +145,8 @@ pub Listener := priv (
     members: Rc(monitor.Shared(Members))
     id: int
     to: Option(Rc(wire.Stream))
+    // After so many nanoseconds without an event the source of an answer gives a comment.
+    idle: Option(int)
 ) {
     pub drop! := (&mut self) {
         // The connection counted itself when it was parked.
@@ -140,9 +160,16 @@ pub Listener := priv (
     }
     // The next event, which it waits for. None once it is behind or its task is stopped.
     pub next := (&self) -> Option(feed.Event) {
-        self.members.value()
-            .when((it) { it.has_news(self.id) }, (it) { it.take!(self.id) })
-            .or(None)
+        found := self.members.value().when(
+            (it) { it.has_news(self.id) }
+            (it) { it.take!(self.id) }
+            timeout = self.idle.copy()
+        )
+        { found } is {
+            Ok(event) => event.map((it) { it.value().copy() })
+            // It finds out who is gone without a word.
+            Err(why) => { why.kind == io.TimedOut => Some(feed.Event("")), None }
+        }
     }
     // Where a parked one is written to.
     pub(std.http) stream := (&self) -> Option(&wire.Stream) {
@@ -156,17 +183,17 @@ pub Listener := priv (
             now := os.clock(True)
             until := last + idle
             now < until => Some(until)
-            it.write!(self.id, &feed.Event(""))
+            it.give!(self.id, &Sent.new(&feed.Event("")))
             { it.all.has(&self.id) => Some(now + idle), None }
         })
     }
-    // Ends the answer, and takes it from the topic.
+    // Ends the answer, and takes it from the topic. None when it does not take that now.
     pub(std.http) end := (&self) -> Option(Rc(wire.Stream)) {
         self.members.value().change((it) {
             Some(Parked(stream, chunks, _)) := it.all.remove!(&self.id) else => return None
-            hall.hurry(stream.value())
-            if chunks { _ = passed(stream.value(), &one.chunked(&[])) }
-            Some(stream.copy())
+            is_told := stream.value().has_room()
+                and (not chunks or passed(stream.value(), &one.chunked(&[])))
+            { is_told => Some(stream), None }
         })
     }
 }
@@ -178,15 +205,11 @@ pub Turned := Socket(Rc(sockets.Socket)) | Asked(Ticket) | Listens(Rc(Listener))
 // Looks at one that is parked, which something came for or whose time has come.
 pub turn := (listener: Rc(Listener), is_closed: bool, idle: int) -> hall.Left {
     // It has nothing to say: what comes is thrown away, and the end says that it left.
-    began := os.clock(True)
-    while {
-        Some(stream) := listener.value().stream() else => return hall.Gone
-        stream.read_within(paces.piece, 0) is {
-            Ok(Some(bytes)) => if bytes.len() == 0 { return hall.Gone }
-            Ok(None) => break
-            Err(_) => return hall.Gone
-        }
-        if os.clock(True) - began > seats.slice { return hall.More(hall.Listens(listener)) }
+    Some(stream) := listener.value().stream() else => return hall.Gone
+    hall.silent(stream) is {
+        Some(True) => ()
+        Some(False) => return hall.Gone
+        None => return hall.More(hall.Listens(listener))
     }
     is_closed => listener.value().end() is { Some(last) => hall.ends(last), None => hall.Gone }
     listener.value().heartbeat(idle) is {
@@ -211,15 +234,18 @@ server.Server(C: time.Clock) {
         // A stream of the caller cannot be watched.
         stream := conn.change((all) { all.stream.copy() })
         asked.method == "HEAD" or stream.value() is wire.Own(_) => False
+        // The handler threw that answer away, and gave another one of events.
+        not ticket.is_there() => False
         // Like WebSockets, one address has at most half of them.
         if stream.value().seat() is Some(seat) and not seat.talks() {
             _ = self.send(conn, peer, asked, began, requests.short(503), False)
             return True
         }
         hall.hurry(stream.value())
-        if self.send(conn, peer, asked, began, response.copy(), False, Some(wire.Length)) {
-            listener := Rc(ticket.park(stream, asked.is_new))
-            conn.change_with(listener, (all, it) { all.turned = Some(Listens(it)) })
+        is_said := self.send(conn, peer, asked, began, response.copy(), False, Some(wire.Length))
+        parked := { is_said => ticket.park(stream.copy(), asked.is_new), None }
+        if ({ parked }) is Some(listener) {
+            conn.change_with(Rc(listener), (all, it) { all.turned = Some(Listens(it)) })
         } else if stream.value().seat() is Some(seat) {
             seat.hushes()
         }

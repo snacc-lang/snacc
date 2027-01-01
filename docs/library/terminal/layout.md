@@ -29,7 +29,7 @@ To fit the `width` of `sys.stdout.dimensions()`, first columns without text go, 
 | `cluster(&text, at)` | `(end, cells)` of what is drawn as one from this byte on, as [`unicode.cluster`](../text/unicode.md) cuts a text |
 | `pad(&text, room, side = Left)` | the text padded with blanks to `room` cells, behind it, or in front with `Right` |
 | `shorten(&text, room, cut = End, mark = "…")` | the text in `room` cells, with the mark for what is missing |
-| `wrap(&text, room)` | its lines, broken between words, or inside a word longer than a line |
+| `wrap(&text, room)` | its lines, broken between words, or inside a word longer than a line. Blanks in front of a line stay where its first word fits behind them |
 
 With `Some(&colors)`, `bar` shows progress instead: a line of `room` cells, green as far as it got. `width` counts two for `語` and for emoji drawn as pictures. It counts none for a mark that goes onto the letter before it, such as a vowel of Thai, and none for joiners and other characters that only steer the layout. A spacing mark, as in Devanagari, counts one. A joined emoji, a flag and a picture with a shade of skin count as one picture, and `shorten` and `wrap` never cut inside them.
 

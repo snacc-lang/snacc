@@ -1,25 +1,9 @@
 # Suspect code
 What each of them finds stands in [checks](../../../../docs/tools/checks/all.md).
 
-## `suspect.always`
-```
-f := (a: u8) -> bool { a >= 0 }
-```
-
 ## `suspect.branch`
 ```
 f := (a: int) -> int { a > 1 => a + 2, a + 2 }
-```
-
-## `suspect.clamp`
-```
-use std.numbers
-f := (n: int) -> int { numbers.min(numbers.max(n, 10), 5) }
-```
-
-## `suspect.contrary`
-```
-f := (a: int) -> bool { a > 5 and a < 3 }
 ```
 
 ## `suspect.covered`
@@ -29,11 +13,6 @@ f := (a: int) -> int {
     a > 10 => 2
     0
 }
-```
-
-## `suspect.division`
-```
-f := (a: int, b: int) -> f64 { f64(a / b) }
 ```
 
 ## `suspect.empty`
@@ -61,11 +40,6 @@ main := () { _ = f }
 ```
 use std.maps
 main := () { _ = maps.Map.from(&[("a", 1), ("b", 2), ("a", 3)]).get(&"a") }
-```
-
-## `suspect.mask`
-```
-f := (n: int) -> bool { bits.and(n, 4) == 3 }
 ```
 
 ## `suspect.once`
@@ -117,11 +91,6 @@ f := (key: &Secret(int), given: int) -> bool { key.reveal() == given }
 f := (n: &mut int) { n = n }
 ```
 
-## `suspect.shift`
-```
-f := (n: u32) -> u32 { bits.shl(n, 32) }
-```
-
 ## `suspect.shrink`
 ```
 use std.lists
@@ -143,18 +112,18 @@ f := (a: int, b: int) -> int {
 }
 ```
 
+## `suspect.unnamed`
+A text behind a text, given to a parameter that has a text of its own as its default. Python
+writes `print("name:", name)`, and here the second value takes the place of the end of the line.
+```
+main := (sys: System) {
+    name := "ada"
+    sys.stdout.print("name:", name)
+}
+```
+
 ## `suspect.swapped`
 ```
 area := (width: int, height: int) -> int { width * height + width }
 f := (width: int, height: int) -> int { area(height, width) }
-```
-
-## `suspect.widen`
-```
-f := (a: u8, b: u8) -> int { int(a * b) }
-```
-
-## `suspect.zero`
-```
-f := (n: int) -> int { n * 0 }
 ```

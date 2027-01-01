@@ -46,6 +46,7 @@ The texts are also here:
 | [checks/risk](../../compiler/check/codes/checks/risk.md) | Risks |
 | [checks/rules](../../compiler/check/codes/checks/rules.md) | Checks of the package |
 | [checks/suspect](../../compiler/check/codes/checks/suspect.md) | Suspect code |
+| [checks/suspect/numbers](../../compiler/check/codes/checks/suspect/numbers.md) | Suspect numbers |
 | [checks/unused](../../compiler/check/codes/checks/unused.md) | Unused things |
 | [grammar/definitions](../../compiler/check/codes/grammar/definitions.md) | How definitions are written |
 | [grammar/types](../../compiler/check/codes/grammar/types.md) | How types are written |

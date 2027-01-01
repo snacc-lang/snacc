@@ -33,6 +33,7 @@ All of these compile, and nearly always mean something else.
 | `suspect.set` | | a place that is set to what it holds |
 | `suspect.swap` | | two places that are set to each other, one after the other |
 | `suspect.swapped` | | arguments in the order of each other's names |
+| `suspect.unnamed` | | a text given by its place to a parameter whose default says something |
 | `suspect.zero` | | arithmetic whose result is always zero, or a division by it |
 | `suspect.mask` | | a comparison with bits that the mask takes away |
 | `suspect.shift` | | a shift by the width of the type or more |
