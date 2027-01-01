@@ -42,15 +42,15 @@ An `Option` of a reference that a call returns reads the same way: `xs.get(i)` a
 `&x` is always a reference, and so is what a type says: `r: &int = first(&xs)`.
 
 ### When you can leave out `&`
-**Where a `&` is expected, a value that no name holds can be passed without one, and so can a value of a copied type.** What a call, a constructor, a literal or a match gives, and a part of that, has no name, so the mark would say nothing: `size(made())`, `ages.set!(Person("Ann"), 3)`, `line.cut(":")`, `ages.get(name)`.
+**Where a `&` is expected, a value that no name holds can be passed without one, and so can a value of a copied type.** What a call, a constructor, a literal or a match gives, and a part of that, has no name, so the mark would say nothing: `size(made())`, `ages.set(Person("Ann"), 3)`, `line.cut(":")`, `ages.get(name)`.
 
 A name that holds a moved type needs its `&`, since the mark tells lending from giving away, and a `&mut` is always written out.
 
 ### Working with `&mut`
 - `=` on a name that holds a `&mut` changes the value it points at. The name points at that value as long as it lives, so it is no `mut`, and `r = &mut other` is refused.
 - A `&mut` isn't read into a name. After `y := r`, where `r` holds a `&mut`, `y` is that `&mut`: `y = 1` changes what `r` points at, and `r` can't be used while `y` is. To copy, write the type: `y: int = r`. Where a `&mut` can't stand it is read: where a value is expected, a `T`, a part of a tuple, an item, a closure.
-- What a call lends by `&mut` stays lent to the name that gets it: `count := stats.slot!(key)`, then `count = 1`.
-- A call that returns a `&mut` can stand left of `=`, alone or in front of a field or an item: `grid.at!(x, y) = 3`, `find(&mut all, id).count += 1`. It runs once, before the right side. You can call a `!` method on it too: `map.entry!(key, []).push!(1)`. No other call can be assigned to.
+- What a call lends by `&mut` stays lent to the name that gets it: `count := stats.slot(key)`, then `count = 1`.
+- A call that returns a `&mut` can stand left of `=`, alone or in front of a field or an item: `grid.at(x, y) = 3`, `find(&mut all, id).count += 1`. It runs once, before the right side. You can call a method that changes on it too: `map.entry(key, []).push(1)`. No other call can be assigned to.
 - When a `&mut` is borrowed again, the old one can't be used until the new one is gone.
 
 ### Looking inside
@@ -67,30 +67,30 @@ A name that holds a moved type needs its `&`, since the mark tells lending from 
 
 | Instead of | Write |
 |---|---|
-| `all.push!(&x)`, when `all` is a `&mut` and `x` is made here | take `x` as a parameter, or push a copy |
+| `all.push(&x)`, when `all` is a `&mut` and `x` is made here | take `x` as a parameter, or push a copy |
 | `h.found = Some(&x)`, when `h` is a `&mut` | give the value back, and set it where `h` has its name |
 | `x := self.field`, when `self` is a `&mut` and the field moves | `x := replace(&mut self.field, [])`: leave another value there |
-| `shapes.push!(View(&x))` with a list of `any` | a type that owns what it holds |
+| `shapes.push(View(&x))` with a list of `any` | a type that owns what it holds |
 
 ### What a call is given, it may keep
-A call that has a `&mut` may put into it what the rest of the call borrows, so `parts.push!(piece)` and `words(&text, &mut parts)` leave `parts` borrowing the text. Nothing on the line says so. The types decide it, and the call may keep nothing at all. This only happens when a view or a list is behind the `&mut`. When a name then stays borrowed longer than you want, give the call a copy.
+A call that has a `&mut` may put into it what the rest of the call borrows, so `parts.push(piece)` and `words(&text, &mut parts)` leave `parts` borrowing the text. Nothing on the line says so. The types decide it, and the call may keep nothing at all. This only happens when a view or a list is behind the `&mut`. When a name then stays borrowed longer than you want, give the call a copy.
 
-A function written in the call that gives no reference is only asked: `words.sort_by!((a, b) { counts.get(a) > counts.get(b) })` leaves `counts` free. A type whose `&mut self` method could keep what it is given can't stand behind an interface that has that method, since a call through the interface doesn't know the type.
+A function written in the call that gives no reference is only asked: `words.sort_by((a, b) { counts.get(a) > counts.get(b) })` leaves `counts` free. A type whose `&mut self` method could keep what it is given can't stand behind an interface that has that method, since a call through the interface doesn't know the type.
 
 A function value counts as holding references, since it reads the names around it where they are. So it can't outlive them.
 
-That has a cost for a record with a function in it, such as a queue of jobs. The function could read any name, so a method that changes the record is taken to keep all it is given, and `queue.order!(&ranks)` leaves `ranks` borrowed until `queue` is done with. Two ways out: give the method a function written in the call, `queue.order!((name) { ranks.get(name).or(0) })`, which is only asked, or give it a copy.
+That has a cost for a record with a function in it, such as a queue of jobs. The function could read any name, so a method that changes the record is taken to keep all it is given, and `queue.order(&ranks)` leaves `ranks` borrowed until `queue` is done with. Two ways out: give the method a function written in the call, `queue.order((name) { ranks.get(name).or(0) })`, which is only asked, or give it a copy.
 
 A `&str` is a piece or a whole string. Keeping one as a `str`, as `name = word.copy()` with `word: &str` does, and taking what `get` or `last` gives out of a list of strings, copies the bytes.
 
-**A `T` holds no references.** When a generic function is used with a `T` that does, it is checked again, and a refusal names both the use and the line in the function that doesn't fit. So is what nobody calls by name: a `str`, a `<` or a method that `T is Doer` can find. A record with a `&` or a function in it isn't assigned through a `&mut T`: `replace` and `swap!` refuse it too. A list, or a view, can be.
+**A `T` holds no references.** When a generic function is used with a `T` that does, it is checked again, and a refusal names both the use and the line in the function that doesn't fit. So is what nobody calls by name: a `str`, a `<` or a method that `T is Doer` can find. A record with a `&` or a function in it isn't assigned through a `&mut T`: `replace` and `swap` refuse it too. A list, or a view, can be.
 
-**A value can borrow from itself**, as `r.first = Some(&r.all)` does, and then it stays where it is: it can't be moved, and with a `drop!` that could look at the borrow it can't be made at all. A new value can't point into the one that it replaces.
+**A value can borrow from itself**, as `r.first = Some(&r.all)` does, and then it stays where it is: it can't be moved, and with a `drop` that could look at the borrow it can't be made at all. A new value can't point into the one that it replaces.
 
 ## How long a borrow lasts
 **A change ends the borrows in its way, and a name that held one can't be used after it.** A new value makes the name usable again. In a loop the next round counts as after, so what one round borrows into a name outside is still borrowed in the next.
 
-A type with a `drop!` that can look at the borrow needs it until its block ends. An iterator without a name lives until its loop is done. A value without a name that has such a `drop!` goes at the end of its line, or of its `if`, `match` or loop, and keeps what it borrows until then, also when only a number is taken from it.
+A type with a `drop` that can look at the borrow needs it until its block ends. An iterator without a name lives until its loop is done. A value without a name that has such a `drop` goes at the end of its line, or of its `if`, `match` or loop, and keeps what it borrows until then, also when only a number is taken from it.
 
 ```refused
 main.sn:3:8: cannot borrow `xs` while it is borrowed [borrow.value.busy]
@@ -106,13 +106,13 @@ main.sn:3:8: cannot borrow `xs` while it is borrowed [borrow.value.busy]
 ```
 
 ### A name for a piece of what has none
-**When a name is bound to something that points into a value without a name, that value stays until the end of the block**, as if it stood in a line of its own in front. Without such a name it goes at the end of the line, also where it was lent to a place that is assigned or added to, as in `counts.entry!(i % 3) += 1`. What a block gives where a `&` is wanted moves out of it and counts the same: `names.set!({ y := made(), y }, 1)`. So `x := read().trim()` needs no other name, and `x := { long => read().trim(), "".view() }` neither. Only the values that the result points into stay, and they are dropped after the names, the last one first. In a loop that is the end of each round. `return read().trim()`, a field or an item that would keep the piece, and an assignment to an older name that lives longer are refused: nothing there could hold the value.
+**When a name is bound to something that points into a value without a name, that value stays until the end of the block**, as if it stood in a line of its own in front. Without such a name it goes at the end of the line, also where it was lent to a place that is assigned or added to, as in `counts.entry(i % 3) += 1`. What a block gives where a `&` is wanted moves out of it and counts the same: `names.set({ y := made(), y }, 1)`. So `x := read().trim()` needs no other name, and `x := { long => read().trim(), "".view() }` neither. Only the values that the result points into stay, and they are dropped after the names, the last one first. In a loop that is the end of each round. `return read().trim()`, a field or an item that would keep the piece, and an assignment to an older name that lives longer are refused: nothing there could hold the value.
 
-A value with a `drop!` then goes later than its line. This prints `taken: window` and then `window is free`, since the seat has to be there as long as `seat` can be used:
+A value with a `drop` then goes later than its line. This prints `taken: window` and then `window is free`, since the seat has to be there as long as `seat` can be used:
 
 ```
 Seat := (name: str, to: &System) {
-    drop! := (&mut self) { self.to.stdout.print("{self.name} is free") }
+    drop := (&mut self) { self.to.stdout.print("{self.name} is free") }
 }
 
 main := (sys: System) {
@@ -129,7 +129,7 @@ main.sn:3:59: cannot borrow `self` while it is borrowed [borrow.value.busy]
   3 |     show! := (&mut self) { for line in &self.lines { self.clear!(), print(line) } }
     |                                                           ^^^^^^
     |                                        ^^^^^^^^^^^ borrowed here
-  `clear!` touches `lines` here
+  `clear` touches `lines` here
     2 |     clear! := (&mut self) { self.lines = [] }
       |                                  ^^^^^
 ```
@@ -144,7 +144,7 @@ What an expression holds has no name, so it stays borrowed until the expression 
 | a later argument, item or field | what the earlier ones borrow |
 | the test of a match | the value that is looked at, and what the match took from it |
 
-An argument that is only a name, `x`, `&x` or `&mut x`, is looked at when the call starts, and so is the place in front of a method, such as `xs[i]` in `xs[i].add!(xs.len())`. So later arguments can use the name as usual, as long as it doesn't move: `add(&mut x, x.next!())` does the same as `x.add!(x.next!())`. Everything else stays borrowed as the table says.
+An argument that is only a name, `x`, `&x` or `&mut x`, is looked at when the call starts, and so is the place in front of a method, such as `xs[i]` in `xs[i].add(xs.len())`. So later arguments can use the name as usual, as long as it doesn't move: `add(&mut x, x.next())` does the same as `x.add(x.next())`. Everything else stays borrowed as the table says.
 
 **Code that may not run isn't relied on.** After `a and b`, a name that `b` moves is gone, and a name that was gone before stays gone, even if `b` gives it a new value. What the test of a match moves is gone for the arms below it.
 
@@ -155,6 +155,6 @@ An argument that is only a name, `x`, `&x` or `&mut x`, is looked at when the ca
 |---|---|
 | `s.copy()` | adds an owner, and costs almost nothing |
 | `s.value()` | a `&` to the value, which can be read but not changed |
-| `s.swap!(other)` | gives the value back in exchange for `other`, or `None` when there is another owner |
+| `s.swap(other)` | gives the value back in exchange for `other`, or `None` when there is another owner |
 
 A name that holds an `Rc` can still be given another one, with `=` or through a `&mut` to it.

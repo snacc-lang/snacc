@@ -106,14 +106,14 @@ use std.maps
 use std.strings
 main := (sys: System) {
     mut counts: maps.Map(str, int) = maps.Map.new()
-    for word in "to be or not to be".words() { counts.entry!(word, 0) += 1 }
+    for word in "to be or not to be".words() { counts.entry(word, 0) += 1 }
     sys.stdout.print("{counts.pairs().list()}")
 }
 ```
 ```output
 [("to", 2), ("be", 2), ("or", 1), ("not", 1)]
 ```
-`use std.maps` is a module of the library, `use shapes.circle` the file `shapes/circle.sn` next to `main.sn`. A definition is for its own file until it says `pub`. A `!` marks a method that changes its value. In `sorted_on` below, `(entry) { ... }` is a function without a name.
+`use std.maps` is a module of the library, `use shapes.circle` the file `shapes/circle.sn` next to `main.sn`. A definition is for its own file until it says `pub`. A method that changes its value needs a `mut` to change, as `counts` is here. In `sorted_on` below, `(entry) { ... }` is a function without a name.
 
 ## 8. The outside world
 ```
@@ -140,9 +140,9 @@ use std.(fs, lists, maps, sort, strings)
 Entry := (word: str, times: int)
 tally := (text: &str) -> List(Entry) {
     mut counts: maps.Map(str, int) = maps.Map.new()
-    for word in text.lower().words() { counts.entry!(word, 0) += 1 }
+    for word in text.lower().words() { counts.entry(word, 0) += 1 }
     mut entries: List(Entry) = []
-    for (word, times) in counts.pairs() { entries.push!(Entry(word, times)) }
+    for (word, times) in counts.pairs() { entries.push(Entry(word, times)) }
     entries.sorted_on((entry) { (-entry.times, entry.word) })
 }
 

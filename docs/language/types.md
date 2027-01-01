@@ -73,22 +73,22 @@ Nothing else converts: `3` is never a `Meters`. Private fields stay private. A l
 Counter := (count: int) {
     new := () -> Counter { Counter(count = 0) }
     twice := (&self) -> int { self.count * 2 }
-    add! := (&mut self, by: int) { self.count = self.count + by }
+    add := (&mut self, by: int) { self.count = self.count + by }
 }
 
 demo := () -> int {
     mut c := Counter.new()
-    c.add!(4)
+    c.add(4)
     c.twice()
 }
 ```
 
-| First parameter | The function | Its name |
-|---|---|---|
-| `&self` | reads the value | plain |
-| `&mut self` | changes it | ends in `!` |
-| `self` | takes it, so the caller no longer has it | plain |
-| none | belongs to the type: `Counter.new()` | plain |
+| First parameter | The function |
+|---|---|
+| `&self` | reads the value |
+| `&mut self` | changes it, so the value has to be in a `mut`, or behind a `&mut` |
+| `self` | takes it, so the caller no longer has it |
+| none | belongs to the type: `Counter.new()` |
 
 A field and a method of one type can't share a name. A keyword can be a method name, since it follows a dot: `o.or(0)`.
 
@@ -97,11 +97,11 @@ A type can have a function that runs when a value of it goes away: at the end of
 
 ```
 Lock := (name: str, log: &List(str)) {
-    drop! := (&mut self) { self.name = "" }
+    drop := (&mut self) { self.name = "" }
 }
 ```
 
-`drop!` runs once per value, so a value that has one is never duplicated:
+`drop` runs once per value, so a value that has one is never duplicated:
 
 - It has no `copy()` and can't go into an `any`, and neither can anything that holds one. An `Rc` is the exception: its owners share the value, and the last one drops it.
 - A pattern can't take it apart, but can take it out of what holds it, as in `Some(file) := found`.
@@ -111,10 +111,10 @@ When it runs:
 - What a function or block owns is dropped when you leave it, by any way out, last first.
 - `_ = lock` drops one early.
 - **Nothing is dropped when a program panics, calls `exit` or fails a test.** The system takes everything back then.
-- What a `drop!` can still look at, through a reference in its value, has to be defined before the name that holds the value.
-- When `drop!` itself panics, the trace names where the value was: the name or parameter that had it, or the call whose result nobody took.
+- What a `drop` can still look at, through a reference in its value, has to be defined before the name that holds the value.
+- When `drop` itself panics, the trace names where the value was: the name or parameter that had it, or the call whose result nobody took.
 
-You never call `drop!` by name, and the same goes for `==` and `hash`. So making a value of a generic type counts as using them: `Own(File)` is refused where it is made if the `drop!` of `Own` copies its `T`, since a `File` can't be copied.
+You never call `drop` by name, and the same goes for `==` and `hash`. So making a value of a generic type counts as using them: `Own(File)` is refused where it is made if the `drop` of `Own` copies its `T`, since a `File` can't be copied.
 
 ## Adding functions to an existing type
 The name of a type and a block, without `:=`, adds functions to it. This works for every type, also for those of `core` and of other files (`shapes.Square { ... }`):
@@ -133,9 +133,9 @@ smallest := () -> Option(int) { [3, 1, 2].least() }
 ```
 
 - The brackets hold new names for the type parameters. A bound limits the block to the types that fit it: `least` exists for a list of numbers and not for a list of functions. A `str` in such a block exists only for those types too, and the others are shown as [core](../library/core.md#every-value-as-a-string) shows them.
-- A block with `drop!` can't ask more of the parameters than the type does.
+- A block with `drop` can't ask more of the parameters than the type does.
 - For one filled-in type, give it a name first: `Words := List(str)`, then `Words { ... }`.
-- **Only functions in the file of a type make it fit `==`, `<`, `hash`, `str` and `drop!`.**
+- **Only functions in the file of a type make it fit `==`, `<`, `hash`, `str` and `drop`.**
 - Private fields stay private.
 
 Who sees an added function:

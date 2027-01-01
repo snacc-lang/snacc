@@ -6,7 +6,7 @@ Why snacc is as it is, for who is curious. You need none of this to use it.
 - [ownership](ownership.md): memory without a garbage collector, and without lifetimes in signatures
 - [isolation](isolation.md): why only `main` gets the outside world, and what that says about threads
 - [errors](errors.md): values for what can go wrong, a panic for what must not
-- [marks](marks.md): `mut`, `!`, `&mut` and `?`, and why a reader sees them
+- [marks](marks.md): `mut`, `&mut` and `?`, and why a reader sees them
 - [compile time](compile-time.md): ordinary code behind an `@`, and no macros
 - [visibility](visibility.md): private by default, and `pub` with names
 - [packages](packages.md): no build scripts, no registry, no lock file

@@ -10,7 +10,6 @@ Little in snacc is new. This is what we took, and what we changed.
 | Raku | `condition => value` leaves the block it stands in, like `when` | |
 | Austral | access to the outside as a value that nobody can forge | lending does the work, and there are no linear types to learn |
 | Go | a formatter that comes with the language, tasks that wait without `async`, one binary | tasks belong to a loop, and end with it |
-| Ruby, Julia | `!` for a method that changes something | the compiler asks for it |
 | Elm, Rust | messages that say what to write instead | a suite writes each of these lines and compiles it |
 | Hypothesis | tests with values by chance, made smaller when one fails | part of `std` |
 | C++26 | attributes that are values | |

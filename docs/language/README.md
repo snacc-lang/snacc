@@ -36,9 +36,9 @@ number := (source: str, from: int) -> Option((value: int, end: int)) {
 | [syntax](syntax.md) | names, casing, lines, symbols, keywords, operators, grammar |
 | [values](values.md) | definitions, variables, integers, floats, `str`, lists, tuples |
 | [types](types.md) | records, variants, functions on types |
-| [functions](functions.md) | functions, calls, `!`, functions without a name |
+| [functions](functions.md) | functions, calls, functions without a name |
 | [control](control.md) | blocks, arms, `if`, `is`, `for`, `while`, leaving |
-| [iterators](iterators.md) | `next!`, loops over a type of your own, `@Steps` |
+| [iterators](iterators.md) | `next`, loops over a type of your own, `@Steps` |
 | [errors](errors.md) | what can fail: `Result`, `?`, saying more, `main` |
 | [references](references.md) | moving, copying, `&`, `&mut`, `Rc` |
 | [views](views.md) | pieces of text and lists, without a copy |

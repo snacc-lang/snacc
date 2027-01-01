@@ -4,12 +4,12 @@ Some signs in snacc are there for the reader. The compiler could work most of th
 
 ```
 Counter := (seen: int) {
-    add! := (&mut self) { self.seen += 1 }
+    add := (&mut self) { self.seen += 1 }
 }
 raise := (count: &mut int) { count += 1 }
 demo := () -> int {
     mut counter := Counter(0)
-    counter.add!()
+    counter.add()
     mut n := 1
     raise(&mut n)
     counter.seen + n
@@ -18,18 +18,17 @@ demo := () -> int {
 
 | Mark | Says |
 |---|---|
-| `mut` | this name gets another value later |
+| `mut` | what this name holds changes later |
 | `&mut n` | this call may change `n` |
-| `counter.add!()` | this call may change `counter` |
 | `f()?` | the function can end here with an error |
 | `xs.copy()` | this makes a second list, and costs what that costs |
 
-So when you read a function and ask where a value changes, you can search for it.
+So when you read a function and ask what can change, you look for `mut`.
 
-## Why `!` is only for methods
-Everywhere else the `&mut` stands in the call. In front of a dot there is no room for one, so `counter.add()` would hide the change. The `!` puts it back. A function without `&mut self` has no `!`, however much it does, since a mark that means two things means nothing.
+## Why a method has no mark
+`counter.add()` changes `counter`, and the call doesn't say so. It is said where the name is: only a `mut` name, or one behind a `&mut`, takes such a call, and the signature of `add` has its `&mut self`. A call on anything else is refused, and the refusal names the method. An editor that asks `snacc lsp` can show such calls in a way of their own.
 
-Ruby and Julia have the `!` as a habit. Here the compiler asks for it.
+Rust, Swift and Zig write the call like any other. Ruby and Julia end such names in `!` as a habit. snacc asked for that sign until 0.1 and gave it up: it stood on one call in nine, and readers took it for a macro or for "not".
 
 ## Why `mut` is on the name that changes
 Most names never change, so the rare case is the one that is written out. If you add a `mut` that nothing needs, `snacc check` tells you.

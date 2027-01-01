@@ -42,9 +42,9 @@ A variant or a record with fields can stand where a function that takes its fiel
 ## The dot
 `x.name` is looked up in this order: a definition of a module, then a field of the value, then a method of its type. References are followed on the way.
 
-A method is called on `x`, as in `c.twice()`, and borrows it as it asks: `&self` reads `x`, `&mut self` changes it. **A method that changes what's left of the dot ends in `!`**, since the dot hides the `&mut`. Everywhere else you write `&mut`, so no other name has a `!`.
+A method is called on `x`, as in `c.twice()`, and borrows it as it asks: `&self` reads `x`, `&mut self` changes it. **The name of a method that changes is like any other.** What it is called on has to be a `mut` name, or be reached through a `&mut`, and a call on anything else is refused with the name of the method. Everywhere else you write `&mut` in the call.
 
-The arguments are evaluated before `x` is borrowed, so `xs.push!(xs.len())` is fine.
+The arguments are evaluated before `x` is borrowed, so `xs.push(xs.len())` is fine.
 
 ## Written out or called
 A call of a short function is inlined into its caller. The setting `inline` in [`package.Build`](../tools/packages.md#settings) says what counts as short for the whole program. For one function, `@Inline` decides:

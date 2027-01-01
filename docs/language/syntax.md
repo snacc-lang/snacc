@@ -7,7 +7,6 @@ How names, lines, symbols and operators are written, and the full grammar at the
 |---|---|
 | `Token`, `TokenList`, `None` | capitalized: a type, a variant or an interface |
 | `token_count`, `int`, `str` | lower case with `_`: a value, variable, function, field or file. Constants and the built-in scalars and strings too |
-| `push!` | ending in `!`: a [method that changes](types.md#methods) what's left of its dot. The `!` is part of the name |
 | `_` | takes a value that you do not use |
 
 The compiler checks the casing. Two names in one function can't be the same, and neither can two in one file. A name in a function [can hide](functions.md#surrounding-names) one outside all functions.
@@ -69,7 +68,7 @@ Levels 1 to 3 are ordinary arithmetic, read left to right. Mixes that are easy t
 - `%` with `*`, `/` or another `%`
 - two comparisons in a row (`a < b < c`)
 
-Everything is evaluated left to right: operands, arguments as written, fields of tuples, also in `xs[i()].set!(j())` and `xs[i()] = j()`. Only the place is looked up last, with what `j` left there: if `j` makes `xs` shorter, the index can be out of bounds. `and` and `or` skip the right side when the left side decides.
+Everything is evaluated left to right: operands, arguments as written, fields of tuples, also in `xs[i()].set(j())` and `xs[i()] = j()`. Only the place is looked up last, with what `j` left there: if `j` makes `xs` shorter, the index can be out of bounds. `and` and `or` skip the right side when the left side decides.
 
 Bit operations are functions with names: `bits.and(a, b)`.
 

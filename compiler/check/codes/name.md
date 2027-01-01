@@ -117,13 +117,6 @@ Point := (x: int) {
 }
 ```
 
-## `name.method.mark`
-A `!` is missing or not deserved.
-
-```
-grow! := (n: &mut int) { n += 1 }
-```
-
 ## `name.method.private`
 A method is not `pub`, or only for other modules.
 
