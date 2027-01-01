@@ -26,8 +26,8 @@ A `View(str)` is a [piece of the string](../../language/views.md): nothing is co
 | `chars()`, `count_chars()` | `List(View(str))` of the characters, and their number. A byte that is not UTF-8 counts as one |
 | `is_utf8()` | `bool`. A string can hold any bytes |
 | `snake()`, `camel()` | `str`, a name as `my_var`, or as `myVar`. `camel` keeps the first letter |
-| `distance(other: &str)` | `int`, how many characters have to change |
-| `nearest(of: &List(str))` | `Option(str)`, the one that was probably meant: at most one character in three differs. Of equally close ones you get the first |
+| `distance(other: &str)` | `int`, how many characters are added, removed, changed or swapped with the next |
+| `nearest(of: &List(str))` | `Option(str)`, the one that was probably meant: at most one character in three differs, and never more than three. Of equally close ones you get the first |
 
 ## Lists and bytes
 

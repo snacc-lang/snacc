@@ -19,7 +19,7 @@ Adds `map`, `filter`, `sum` and more to `List(T)`. What every list has without `
 | `count(fits)` | | `int` |
 | `find(fits)`, `find_last(fits)` | | `Option(int)`, where the first one stands, or the last |
 | `first()`, `last()` | | `Option(&T)` |
-| `min()`, `max()` | `T: Ord` | `Option(&T)`, the first of them when there are several |
+| `min()`, `max()` | `T: Ord` | `Option(&T)`, the first of them when there are several. A NaN counts as the greatest |
 | `min_on(key: (&T) -> K)`, `max_on(key)` | `K: Ord` | the same, by a key |
 | `sum()` | `T: Number` | `T` |
 | `sum_on(key: (&T) -> N)` | `N: Number` | `N`, the sum of the keys |

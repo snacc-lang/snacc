@@ -18,6 +18,7 @@
 - `T is Type`, `T is Interface` and `f.value()` say no, and give nothing, for a type that holds a right, a function or an `any`. Nobody learns behind a `&fs.Reader` that it can write as well. Take what you need as a parameter with its own type instead.
 - `c.errno()` and `c.set_errno()` are only for files that may use `raw`.
 - `tasks.Semaphore.new(n)` is `sys.tasks.semaphore(n)`, since waiting for one needs the right to.
+- `big.Int.parse` and `big.Decimal.parse` take no `_` between digits and no `+` in front, as `int.parse` and `f64.parse` always did.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
@@ -34,6 +35,14 @@
   - `push` of a `Deque`, `insert` of a list and methods of your own keep a function that is written in the call, when `self` has a list for functions of that type. What it reads has to live as long, and can't change meanwhile.
   - After a call with `&mut s.a` and `&mut s.b`, one field may point into the other, as with two names.
   - A value that borrows from itself can't be lent whole with `&mut`, since `pop` and `replace` move it.
+- `layout.bar` no longer panics on numbers so large that their product with the width does not fit an `int`.
+- `big.Decimal.parse` and `big.Rat.parse` read an exponent with a `+`, as in `1e+5`.
+- TOML takes a comment right behind a date whatever it says, as in `day = 1979-05-27 #a: why`.
+- `trimmed` and the hash of a `big.Decimal` with many zeros at its end take few divisions, not one for each zero.
+- `nearest` of long strings and `layout.wrap` of long lines take as long as the text, not the square of it.
+- A date layout with two of `%millisecond`, `%microsecond` and `%nanosecond` refuses a text where they differ.
+- `replace` and `replace_by` of a regular expression panic for a `most` below 0. They replaced nothing.
+- Dividing a large `big.Int` that comes out even no longer panics, as in printing a power of ten with thousands of digits.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

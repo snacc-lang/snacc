@@ -31,7 +31,7 @@ groups, 1000 groups with the whole match as one, a repeat count over 100_000, or
 | `str()` | the pattern as it was written, without its flags |
 | `groups()`, `group("key")`, `name(2)` | the number of groups, the number of a name, the name of a number |
 | `split(text)` | the pieces between the matches |
-| `replace(text, with)` | replaces matches. `with` can use `$1`, `$name`, `${name}` and `$$`. `limit` stops after the first few |
+| `replace(text, with)` | replaces matches. `with` can use `$1`, `$name`, `${name}` and `$$`. `most` stops after the first few |
 | `replace_by(text, with)` | replaces each match with what a function returns |
 | `searcher()` | a `Searcher` for many searches in a row: `is_match`, `find`, `captures`, and `find_all`, which returns a list |
 

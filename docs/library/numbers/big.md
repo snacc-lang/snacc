@@ -16,7 +16,7 @@ factorial := (n: int) -> big.Int {
 | Function | Gives |
 |---|---|
 | `Int.new(n)`, `Int.from_u64(n)`, `Int.zero()` | a `big.Int` |
-| `Int.parse(&text, base = 10)` | `Option(big.Int)`, in base 2 to 36, with an optional sign and `_` between digits |
+| `Int.parse(&text, base = 10)` | `Option(big.Int)`, in base 2 to 36, with a `-` in front of one below 0 |
 | `Int.from_bytes(&bytes)`, `bytes()` | from and to the magnitude as big-endian bytes |
 | `str`, `print(base)`, `int()`, `float()` | text; `Option(int)`; the nearest `f64`, infinite when too large |
 | `+ - *`, `/ %` | as for `int`: the quotient rounds toward zero. Dividing by zero panics |
@@ -34,7 +34,7 @@ A `big.Decimal` is an integer plus a number of digits after the point, so `0.1 +
 | Function | Gives |
 |---|---|
 | `Decimal.new(units, scale = 0)` | `new(1999, 2)` is `19.99`; `Decimal.from(&int, scale)` for a `big.Int`, `Decimal.zero()` |
-| `Decimal.parse(&text, most = 10_000)` | `Option(big.Decimal)` of `-12.50` or `2.5e-3`. An exponent beyond `most` is `None` |
+| `Decimal.parse(&text, most = 10_000)` | `Option(big.Decimal)` of `-12.50`, `2.5e-3` or `1e+5`. An exponent beyond `most` is `None` |
 | `+ - *` | exact: a sum has as many places as the longer operand, a product as many as both together |
 | `div(&by, places, rounding = HalfEven)` | `Option`, `None` for a zero divisor. A quotient may not be exact, so you choose the places |
 | `round(places, rounding = HalfEven)`, `trimmed()` | with exactly `places` digits; without trailing zeros |
