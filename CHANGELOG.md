@@ -22,6 +22,7 @@
 - `tasks.Semaphore.new(n)` is `sys.tasks.semaphore(n)`, since waiting for one needs the right to.
 - `big.Int.parse` and `big.Decimal.parse` take no `_` between digits and no `+` in front, as `int.parse` and `f64.parse` always did.
 - `std.http`: a server answers 421 to a whole URL with `https` over a connection without TLS. `request.url.scheme()` was `https` then.
+- `std.markdown`: headings have ids in a page only with `ids = Some("")`, or `Some("a-")` for a text in front of each. Without it a link to `#name` is written as its text. A comment of a stranger could stop a page before, with an id that was there or a link to one that was not.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
@@ -51,6 +52,9 @@
 - `std.http`: a client that says over HTTP/2 that it begins nothing more still gets its answers, such as Node with `close()`.
 - `std.http`: a client waits over HTTP/2 as long as its `Timeouts` say for a server that reads nothing, and not for 30 s or 60 s.
 - `std.http`: a cookie with a date that does not exist, like 31 February, stays until the client ends, as in browsers.
+- `std.markdown`: links to a long definition no longer make a page thousands of times as large as its text.
+- `std.html`: an address of `data:image/` with a tab or a line end in its kind can no longer be SVG, which holds code. Only kinds of pictures that hold none are allowed.
+- `std.html`: a link to `#%C3%A7a` finds the id `ça`, and a `src` of `#name` needs no element.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

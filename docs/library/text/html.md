@@ -84,7 +84,7 @@ A mistake in a page is an `html.Error`, with the path to it. A page that is a co
 | `.set("onclick", "f()")` | ``div: `onclick` cannot be a name here`` |
 | `html.style("</style>")` | ``style: the text would end `<style>` `` |
 
-A URL has the scheme `http`, `https`, `mailto`, `tel`, `sms`, `ftp` or `blob`, or none, or is an image as `data:`.
+A URL has the scheme `http`, `https`, `mailto`, `tel`, `sms`, `ftp` or `blob`, or none, or is a `png`, `jpeg`, `gif`, `webp`, `avif`, `bmp` or `x-icon` image as `data:`. One of SVG can hold code.
 
 A browser moves some elements elsewhere, so these are refused, among others:
 
