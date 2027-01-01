@@ -137,7 +137,7 @@ A trace has the 12 innermost calls.
 | reading, writing or borrowing outside a piece, or in freed memory | at once |
 | freeing twice, with another size, or something that is no piece | at once |
 | what C or a wrong borrow wrote into the 16 bytes after a piece, or into a freed one | when the piece is freed or used again, and at the end |
-| pieces that nobody freed | when `main` or a test ends by itself. Ordinary code can't leak any |
+| pieces that nobody freed | when `main` or a test ends by itself. Ordinary code leaks only a cycle: an `Rc` that leads back to itself by way of a [`Shared`](../library/concurrency/tasks.md#tasksshared) |
 
 It can't find these:
 

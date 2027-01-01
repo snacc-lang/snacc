@@ -30,6 +30,10 @@
 - A timeout of `int.max()` no longer panics with an integer overflow over HTTP/3, through a proxy, at a server, in a topic, at a closing WebSocket or in a DNS lookup.
 - A program at a terminal of its own (`Program.terminal`) starts with no signal ignored or held back, so Ctrl-C reaches it even when the program that starts it ignores signals, on Linux and macOS.
 - A function with a `&fs.Reader` could write, when the directory stood in another type, a list, a function or an `any`.
+- **Three ways to read freed memory without `raw` are refused.** This can refuse a program that was accepted:
+  - `push` of a `Deque`, `insert` of a list and methods of your own keep a function that is written in the call, when `self` has a list for functions of that type. What it reads has to live as long, and can't change meanwhile.
+  - After a call with `&mut s.a` and `&mut s.b`, one field may point into the other, as with two names.
+  - A value that borrows from itself can't be lent whole with `&mut`, since `pop` and `replace` move it.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

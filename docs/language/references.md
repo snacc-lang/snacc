@@ -75,7 +75,7 @@ A name that holds a moved type needs its `&`, since the mark tells lending from 
 ### What a call is given, it may keep
 A call that has a `&mut` may put into it what the rest of the call borrows, so `parts.push(piece)` and `words(&text, &mut parts)` leave `parts` borrowing the text. Nothing on the line says so. The types decide it, and the call may keep nothing at all. This only happens when a view or a list is behind the `&mut`. When a name then stays borrowed longer than you want, give the call a copy.
 
-A function written in the call that gives no reference is only asked: `words.sort_by((a, b) { counts.get(a) > counts.get(b) })` leaves `counts` free. A type whose `&mut self` method could keep what it is given can't stand behind an interface that has that method, since a call through the interface doesn't know the type.
+A function written in the call that gives no reference is only asked: `words.sort_by((a, b) { counts.get(a) > counts.get(b) })` leaves `counts` free. Where `self` has a list for functions of that type, the function may be kept: `later.push(() { send(&line) })` leaves `line` borrowed until `later` is done with. A type whose `&mut self` method could keep what it is given can't stand behind an interface that has that method, since a call through the interface doesn't know the type.
 
 A function value counts as holding references, since it reads the names around it where they are. So it can't outlive them.
 
@@ -85,7 +85,7 @@ A `&str` is a piece or a whole string. Keeping one as a `str`, as `name = word.c
 
 **A `T` holds no references.** When a generic function is used with a `T` that does, it is checked again, and a refusal names both the use and the line in the function that doesn't fit. So is what nobody calls by name: a `str`, a `<` or a method that `T is Doer` can find. A record with a `&` or a function in it isn't assigned through a `&mut T`: `replace` and `swap` refuse it too. A list, or a view, can be.
 
-**A value can borrow from itself**, as `r.first = Some(&r.all)` does, and then it stays where it is: it can't be moved, and with a `drop` that could look at the borrow it can't be made at all. A new value can't point into the one that it replaces.
+**A value can borrow from itself**, as `r.first = Some(&r.all)` does, and then it stays where it is: it can't be moved, or lent whole with `&mut`, since `pop` and `replace` move what they are lent. With a `drop` that could look at the borrow it can't be made at all. A new value can't point into the one that it replaces.
 
 ## How long a borrow lasts
 **A change ends the borrows in its way, and a name that held one can't be used after it.** A new value makes the name usable again. In a loop the next round counts as after, so what one round borrows into a name outside is still borrowed in the next.
