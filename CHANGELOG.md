@@ -47,6 +47,7 @@
 - Faster: `reversed` of a list of plain items copies it and turns it round, 3 to 4 times as fast for bytes.
 - Faster: JSON with much white space or many letters that are not ASCII parses in up to a third less time.
 - Faster: `hex` and `base64` parse a few bytes in half the time, and print in 10 to 25 % less.
+- `snacc lsp` answers its first question in about a quarter of the time: the library that it puts on the disk for an editor is written once, and not at each start.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
