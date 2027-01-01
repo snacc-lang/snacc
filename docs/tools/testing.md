@@ -66,6 +66,7 @@ $ snacc test --accept
 - A file that is missing is an [error](testing/failures.md#expected-texts) that names this command, never a test that passes.
 - The file has to be the right side of an assertion that is a line of its own, and its path a plain string. So each text has its own line, and a loop over names of files is none.
 - When two tests expect the same file, they have to give the same text.
+- A file that no `use` leads to is not part of the program, so its tests do not run: `not used, so not tested: probe.sn`. A `use` only for the tests of a file is fine.
 - A file in a directory called `expected` that no `use` names is listed below the tests: `no test expects: expected/old.txt`. Delete it.
 - The text is compared byte for byte. If git changes line ends on Windows, turn that off for these files with `expected/* -text` in `.gitattributes`.
 
@@ -131,6 +132,7 @@ fails, since an empty list comes back as `[""]`, and its run says
 ✗ 1 failed, 0 passed
 ```
 
+- The function takes its value by reference, as `(n: &int) { n < 30 }` does.
 - Values have the parameter type: numbers (including the minimum and maximum), `f64` with infinity and NaN, `bool`, `str`, lists, `Rc`, tuples, records and variants of these. Several values come as a tuple, `(it: &(int, str))`.
 - Build a type with private fields in the function, from its parts.
 - `tries = 200` says how many values, and `seed = 0` which. The same seed gives the same values, so a test does not fail only on some days.

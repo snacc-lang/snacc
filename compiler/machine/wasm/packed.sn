@@ -1,0 +1,255 @@
+pub(machine.wasm)
+
+use ir.form
+use ir.lanes
+use machine.wasm.function
+use machine.wasm.module
+use machine.wasm.scalar
+use std.lists
+
+// Work on 16 bytes, as `v128`.
+
+// The instructions for lanes of 1, 2, 4 and 8 bytes, and 0 where there is none.
+add := [0x6E, 0x8E, 0xAE, 0xCE]
+subtract := [0x71, 0x91, 0xB1, 0xD1]
+multiply := [0, 0x95, 0xB5, 0xD5]
+same := [0x23, 0x2D, 0x37, 0xD6]
+below := [0x25, 0x2F, 0x39, 0xD8]
+below_plain := [0x26, 0x30, 0x3A, 0]
+at_most := [0x29, 0x33, 0x3D, 0xDA]
+at_most_plain := [0x2A, 0x34, 0x3E, 0]
+least := [0x76, 0x96, 0xB6, 0]
+least_plain := [0x77, 0x97, 0xB7, 0]
+most := [0x78, 0x98, 0xB8, 0]
+most_plain := [0x79, 0x99, 0xB9, 0]
+full_add := [0x6F, 0x8F, 0, 0]
+full_add_plain := [0x70, 0x90, 0, 0]
+full_subtract := [0x72, 0x92, 0, 0]
+full_subtract_plain := [0x73, 0x93, 0, 0]
+up := [0x6B, 0x8B, 0xAB, 0xCB]
+down := [0x6C, 0x8C, 0xAC, 0xCC]
+down_plain := [0x6D, 0x8D, 0xAD, 0xCD]
+
+// The instruction for this work on these lanes, or 0. What takes several has its first.
+find := (n: int) -> int {
+    (work, kind) := (lanes.work(n), lanes.kind(n))
+    work is {
+        lanes.And => return 0x4E
+        lanes.Or => return 0x50
+        lanes.Xor => return 0x51
+        lanes.Sums => return 0x7D
+        _ => ()
+    }
+    if kind.real {
+        double := kind.size == 8
+        return work is {
+            lanes.Add => { double => 0xF0, 0xE4 }
+            lanes.Sub => { double => 0xF1, 0xE5 }
+            lanes.Mul => { double => 0xF2, 0xE6 }
+            lanes.Div => { double => 0xF3, 0xE7 }
+            lanes.Sqrt => { double => 0xEF, 0xE3 }
+            lanes.Eq => { double => 0x47, 0x41 }
+            lanes.Lt => { double => 0x49, 0x43 }
+            lanes.Le => { double => 0x4B, 0x45 }
+            lanes.Min => { double => 0xF6, 0xEA }
+            lanes.Max => { double => 0xF7, 0xEB }
+            lanes.Trunc => { double => 0x7A, 0x69 }
+            lanes.Cut => { double => 0, 0xF8 }
+            _ => 0
+        }
+    }
+    i := kind.size is { 1 => 0, 2 => 1, 4 => 2, _ => 3 }
+    signed := kind.signed
+    work is {
+        lanes.Add => add[i]
+        lanes.Sub => subtract[i]
+        lanes.Mul => multiply[i]
+        lanes.Eq => same[i]
+        lanes.Lt => { signed => below[i], below_plain[i] }
+        lanes.Le => { signed => at_most[i], at_most_plain[i] }
+        lanes.Min => { signed => least[i], least_plain[i] }
+        lanes.Max => { signed => most[i], most_plain[i] }
+        lanes.AddSat => { signed => full_add[i], full_add_plain[i] }
+        lanes.SubSat => { signed => full_subtract[i], full_subtract_plain[i] }
+        lanes.Shl => up[i]
+        lanes.Shr => down_plain[i]
+        lanes.Sar => down[i]
+        lanes.Make and kind.size == 4 => { signed => 0xFA, 0xFB }
+        lanes.ZipLow | lanes.ZipHigh | lanes.UnzipEven | lanes.UnzipOdd | lanes.Pack => 0x0D
+        lanes.Lookup and kind.size == 1 => 0x0E
+        lanes.Signs => [0x64, 0x84, 0xA4, 0xC4][i]
+        lanes.Evens and kind.size == 8 => 0xDE
+        _ => 0
+    }
+}
+pub has := (n: int, size: int) -> bool { size <= 16 and find(n) != 0 }
+
+// Takes each byte of the result from the two values on the stack, the second from 16 on.
+shuffle := (l: &mut function.Lowering, from: &List(int)) {
+    l.out.lanes!(0x0D)
+    for one in from { l.out.op!(one) }
+}
+// The 16 bytes whose lanes of `size` bytes are the lanes with these numbers.
+picked := (size: int, which: (int) -> int) -> List(int) {
+    List.generate(16, (i) { which(i / size) * size + i % size })
+}
+halves := (l: &mut function.Lowering, n: int) {
+    l.out.lanes!(0x0C)
+    // v128.const: the two words, the lowest byte first.
+    for i in 0..16 { l.out.op!({ i % 8 < 4 => n, 0 }) }
+}
+both := (l: &mut function.Lowering, m: &mut module.Module, v: int) {
+    op := l.f.ops[v]
+    l.get!(m, op.a)
+    l.get!(m, op.b)
+}
+crossing := (l: &mut function.Lowering, m: &mut module.Module, v: int) {
+    op := l.f.ops[v]
+    (work, kind) := (lanes.work(op.n), lanes.kind(op.n))
+    count := 16 / kind.size
+    both(l, m, v)
+    from := picked(kind.size, (i) {
+        work is {
+            lanes.ZipLow => i / 2 + (i % 2) * count
+            lanes.ZipHigh => (count + i) / 2 + (i % 2) * count
+            lanes.UnzipOdd => i * 2 + 1
+            _ => i * 2
+        }
+    })
+    shuffle(l, &from)
+}
+// A shift by as many bits as a lane has, or more, leaves only zeros, or only the sign.
+shift := (l: &mut function.Lowering, m: &mut module.Module, v: int) {
+    op := l.f.ops[v]
+    kind := lanes.kind(op.n)
+    signed := lanes.work(op.n) is lanes.Sar
+    count := l.spare!(0)
+    // The count is a word, and not lanes.
+    l.get!(m, op.b)
+    l.out.set!(count)
+    l.get!(m, op.a)
+    most := kind.bits() - 1
+    if signed {
+        // No further than to the sign.
+        l.out.get!(count)
+        l.out.i64!(most)
+        l.out.get!(count)
+        l.out.i64!(most)
+        l.out.op!(0x54)
+        l.out.op!(0x1B)
+    } else {
+        l.out.get!(count)
+    }
+    l.out.wrap!()
+    l.out.lanes!(find(op.n))
+    if not signed {
+        // All that went too far is 0.
+        l.out.i64!(0)
+        l.out.i64!(-1)
+        l.out.get!(count)
+        l.out.i64!(most)
+        l.out.op!(0x56)
+        l.out.op!(0x1B)
+        l.out.lanes!(0x12)
+        l.out.lanes!(0x4E)
+    }
+}
+// The top bit of each lane in the first word.
+signs := (l: &mut function.Lowering, m: &mut module.Module, v: int) {
+    op := l.f.ops[v]
+    l.out.i64!(0)
+    l.out.lanes!(0x12)
+    l.get!(m, op.a)
+    l.out.lanes!(find(op.n))
+    l.out.widen!()
+    l.out.lanes!(0x1E)
+    l.out.op!(0)
+}
+// The bytes of each half added up into a word: pairs, pairs of those, and once more.
+sums := (l: &mut function.Lowering, m: &mut module.Module, v: int) {
+    op := l.f.ops[v]
+    all := l.wide_spare!()
+    l.get!(m, op.a)
+    l.out.lanes!(0x7D)
+    l.out.lanes!(0x7F)
+    l.out.tee!(all)
+    l.out.get!(all)
+    shuffle(l, &picked(4, (i) { [1, 0, 3, 2][i] }))
+    l.out.get!(all)
+    l.out.lanes!(0xAE)
+    halves(l, 0xFF)
+    l.out.lanes!(0x4E)
+}
+// Every other lane of four bytes, side by side in front.
+evens := (l: &mut function.Lowering, m: &mut module.Module, v: int) {
+    from := picked(4, (i) { [0, 2, 0, 2][i] })
+    op := l.f.ops[v]
+    for one in [op.a, op.b] {
+        l.get!(m, one)
+        l.get!(m, one)
+        shuffle(l, &from)
+    }
+    l.out.lanes!(0xDE)
+}
+work := (l: &mut function.Lowering, m: &mut module.Module, v: int) {
+    op := l.f.ops[v]
+    what := lanes.work(op.n)
+    what is {
+        lanes.Shl | lanes.Shr | lanes.Sar => shift(l, m, v)
+        lanes.ZipLow | lanes.ZipHigh | lanes.UnzipEven | lanes.UnzipOdd | lanes.Pack =>
+            crossing(l, m, v)
+        lanes.Signs => signs(l, m, v)
+        lanes.Sums => sums(l, m, v)
+        lanes.Evens => evens(l, m, v)
+        lanes.Lookup => {
+            both(l, m, v)
+            // Only the top bit and the low four count, and an index of 16 or more gives 0.
+            l.out.lanes!(0x0C)
+            for _ in 0..16 { l.out.op!(0x8F) }
+            l.out.lanes!(0x4E)
+            l.out.lanes!(0x0E)
+        }
+        // Each gives the second when neither is less, and `pmin` and `pmax` give their first.
+        lanes.Min | lanes.Max and lanes.kind(op.n).real => {
+            l.get!(m, op.b)
+            l.get!(m, op.a)
+            l.out.lanes!(find(op.n))
+        }
+        _ => {
+            if what is lanes.Sqrt | lanes.Trunc | lanes.Make | lanes.Cut {
+                l.get!(m, op.a)
+            } else {
+                both(l, m, v)
+            }
+            l.out.lanes!(find(op.n))
+        }
+    }
+}
+pub compute := (l: &mut function.Lowering, m: &mut module.Module, v: int) {
+    op := l.f.ops[v]
+    op.what is {
+        form.Join => {
+            l.get!(m, op.a)
+            l.out.lanes!(0x12)
+            l.get!(m, op.b)
+            l.out.lanes!(0x1E)
+            l.out.op!(1)
+        }
+        form.Low | form.Upper => {
+            l.get!(m, op.a)
+            l.out.lanes!(0x1D)
+            l.out.op!({ op.what == form.Low => 0, 1 })
+        }
+        form.LoadLanes => {
+            offset := scalar.address(l, m, op.a, op.n)
+            l.out.lanes_memory!(0x00, offset)
+        }
+        _ => work(l, m, v)
+    }
+}
+pub store := (l: &mut function.Lowering, m: &mut module.Module, v: int) {
+    op := l.f.ops[v]
+    offset := scalar.address(l, m, op.a, op.n)
+    l.get!(m, op.b)
+    l.out.lanes_memory!(0x0B, offset)
+}

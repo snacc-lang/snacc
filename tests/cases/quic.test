@@ -451,3 +451,109 @@ main := (sys: System) -> Result {
 threads
 prints
 [1] quic: connection closed
+=== a client moves to another socket, and to where the server would rather have it
+use std.crypto.tls
+use std.crypto.x509
+use std.io
+use std.net
+use std.quic
+use std.random
+use std.time
+
+// Made for this page. Nobody else may trust it, since everybody has the key.
+chain := "-----BEGIN CERTIFICATE-----\nMIIBYDCCARKgAwIBAgIUPtfjvnJMcnQpkq0crWOMguzobwwwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTczNDM5WhgPMjEyNjEyMDYxNzM0Mzla\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCNp5qJ4dRWB9KS0BKypP5s\nT76Q+9w+lVo0CSYqZvtOXqN4MHYwHQYDVR0OBBYEFGQd3bHbtJrnlg2CMtYUS9Ns\nkFtiMB8GA1UdIwQYMBaAFGQd3bHbtJrnlg2CMtYUS9NskFtiMBYGA1UdEQQPMA2C\nC2V4YW1wbGUub3JnMA4GA1UdDwEB/wQEAwIHgDAMBgNVHRMBAf8EAjAAMAUGAytl\ncANBAHOLXIhyvpWv1o7ABwdeqleVqpCi3fLXhKV8L8IY/V1gL8iXi0Zbb0QWPVGd\nOjFQAsuY0h1URhxTSohbgcCYFgk=\n-----END CERTIFICATE-----\n"
+key := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIPaR1oPLh60mHthlHgtaDVrqjqdxz4j4lYOoW2sPYoIL\n-----END PRIVATE KEY-----\n"
+
+// Sends back what came, and says to which port it went.
+serve := (link: &quic.Connection) -> Result((), quic.Error) {
+    stream := link.accept()?
+    while {
+        some := stream.read(100)?
+        if some.len() == 0 { break }
+        stream.write(&"{link.peer_addr().port}".bytes())?
+    }
+    stream.finish()?
+    Ok(())
+}
+answer(R: random.Source, C: time.Clock) := (
+    server: &quic.Server(R, C)
+    door: &quic.Socket
+    one: Result(quic.Arrival, io.Error)
+) -> Result((), quic.Error) {
+    serve(&server.accept(door, one.map_err(quic.Io)?)?)
+}
+// The port that the server says this side has.
+heard := (stream: &quic.Stream) -> Result(str, quic.Error) {
+    stream.write(&[1])?
+    stream.flush()?
+    Ok(str.from(&stream.read(100, Some(10 * time.second))?))
+}
+main := (sys: System) -> Result {
+    identity := tls.Identity.from(&chain, &key).expect("a certificate and its key")
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    udp := sys.net.udp()?
+    first := net.Addr("127.0.0.1", udp.port()?)
+    door := quic.Socket.new(udp)?
+    plain := quic.Server(&identity, &sys.random, &sys.clock, ["echo"])
+    other := sys.net.udp()?
+    second := net.Addr("127.0.0.1", other.port()?)
+    listens := sys.net.udp()?
+    place := net.Addr("127.0.0.1", listens.port()?)
+    rather := quic.Socket.new(listens)?
+    rather.listen(other)
+    picky := quic.Server(
+        &identity
+        &sys.random
+        &sys.clock
+        ["echo"]
+        preferred = Some(second.copy())
+    )
+    which := [0, 1, 2]
+    mut sides := sys.tasks.over(&which, 3, (side) -> Result(()) {
+        if side == 0 {
+            for _ in sys.tasks.from(door.arrivals(), 4, (one) { answer(&plain, &door, one) }) { }
+            return Ok(())
+        }
+        if side == 1 {
+            for _ in sys.tasks.from(rather.arrivals(), 4, (one) { answer(&picky, &rather, one) }) { }
+            return Ok(())
+        }
+        socket := quic.Socket.new(sys.net.udp()?)?
+        client := quic.Client(&roots, &sys.random, &sys.clock, ["echo"])
+        link := client.connect(&socket, first.copy(), "example.org")?
+        stream := link.open()?
+        before := heard(&stream)?
+        for _ in 0..3 {
+            next := sys.net.udp()?
+            port := "{next.port()?}"
+            socket.rebind(next)?
+            mut said := heard(&stream)?
+            // The first answer may have left before the server saw the move.
+            for _ in 0..50 {
+                if said == port { break }
+                _ = sys.clock.sleep(10 * time.millisecond)
+                said = heard(&stream)?
+            }
+            sys.stdout.print("moved: {said == port} {said != before}")
+        }
+        near := client.connect(&socket, place.copy(), "example.org")?
+        stream_near := near.open()?
+        _ = heard(&stream_near)?
+        for _ in 0..200 {
+            if near.peer_addr().port == second.port { break }
+            _ = sys.clock.sleep(10 * time.millisecond)
+            _ = heard(&stream_near)?
+        }
+        sys.stdout.print("preferred: {near.peer_addr().port == second.port}")
+        Ok(())
+    })
+    // The client is done first.
+    sides.next!().expect("a result")?
+    Ok(())
+}
+threads
+prints
+moved: True True
+moved: True True
+moved: True True
+preferred: True

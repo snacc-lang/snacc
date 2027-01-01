@@ -1,0 +1,174 @@
+pub(std)
+
+use std.lists
+use std.net
+use std.net.ip
+use std.numbers
+use std.quic.frames
+use std.quic.sizes
+
+// The ways between the two sides, RFC 9000, 8.2 and 9. One is used, and a few more can be known:
+// one that is tried, and the one before, until it is sure that it is not needed.
+
+// Where a way leads: the address of the other side, and which socket of this side it goes by.
+pub Place := (to: net.Addr, socket: int) {
+    // Only what is written on the wire: a NAT that forgot this side gives it another port.
+    pub is_near := (&self, other: &Place) -> bool {
+        self.to.host == other.to.host and self.socket == other.socket
+    }
+    // Also at the same port.
+    pub same := (&self, other: &Place) -> bool {
+        self.is_near(other) and self.to.port == other.to.port
+    }
+}
+// A question that waits for its answer: what was asked, whether to ask now, when to ask again and
+// when to give up.
+pub Challenge := (asked: List(List(u8)), is_due: bool, next: int, tries: int, ends: int)
+// One way. `is_valid`: as much as wanted may go there, since the other side is known to be there.
+// Else at most three times what came from there.
+pub Path := (
+    place: Place
+    // The name of the other side that is used there, None for the one that is in use.
+    name: Option(frames.Name) = None
+    is_valid: bool = False
+    came: int = 0
+    went: int = 0
+    challenge: Option(Challenge) = None
+    // What was asked from there and is still to be answered.
+    answers: List(List(u8)) = []
+    // The address that the server would rather have: it is used once it answers.
+    is_preferred: bool = False
+    // How large datagrams can be there.
+    size: sizes.Search = sizes.Search()
+) {
+    // Asks whether the other side is there, until that moment.
+    pub ask! := (&mut self, now: int, until: int) {
+        self.challenge = Some(Challenge([], True, now, 0, until))
+    }
+    // Whether these bytes answer what was asked there.
+    pub answered! := (&mut self, bytes: &List(u8)) -> bool {
+        Some(it) := &self.challenge else => return False
+        not it.asked.has(bytes) => False
+        self.challenge = None
+        self.is_valid = True
+        True
+    }
+    // How many more bytes may go there now.
+    pub room := (&self) -> int {
+        self.is_valid => int.max()
+        numbers.max(3 * self.came - self.went, 0)
+    }
+}
+// `on` is the one in use. `arriving` is the one of the datagram that is read now.
+pub Paths := (
+    on: Path
+    others: List(Path) = []
+    arriving: Option(Place) = None
+    // The last one in use that was sure, to go back to.
+    fallback: Option(Place) = None
+    // The newest packet of data that did more than ask about a way.
+    newest: int = -1
+    // Whether the address that the server would rather have was looked at.
+    is_tried: bool = False
+) {
+    // Before anything is known.
+    pub new := (is_valid: bool) -> Paths {
+        Paths(Path(Place(net.Addr("", 0), 0), is_valid = is_valid))
+    }
+    // Which of `others` leads there.
+    pub find := (&self, place: &Place) -> Option(int) {
+        self.others.find((it) { it.place.same(place) })
+    }
+    // Where the datagram that is read came from, when that is not the way in use.
+    pub elsewhere := (&self) -> Option(Place) {
+        &self.arriving is Some(place) and not place.same(&self.on.place) => Some(place.copy())
+        None
+    }
+    // Makes room for one more. The one that goes gives the name that it took, if any.
+    pub push! := (&mut self, path: Path) -> Option(Path) {
+        mut gone := None
+        if self.others.len() >= kept {
+            // A way that was never answered from goes first, so that one who invents addresses
+            // cannot push out the one before.
+            mut out := 0
+            for i in 0..self.others.len() {
+                if not self.others[i].is_valid { out = i, break }
+            }
+            gone = Some(self.others.remove!(out))
+        }
+        self.others.push!(path)
+        gone
+    }
+    // When something is due for one of them.
+    pub alarm := (&self) -> Option(int) {
+        mut out: Option(int) = self.on.due()
+        for path in &self.others {
+            if path.due() is Some(at) { out = Some(out.map((it) { numbers.min(it, at) }).or(at)) }
+        }
+        out
+    }
+}
+Path {
+    // When something is to be done about its question.
+    due := (&self) -> Option(int) {
+        &self.challenge is Some(it) => Some(numbers.min(it.next, it.ends))
+        None
+    }
+}
+// Whether the address is one that a server must not send a client to, when the client reached it
+// at none such: this machine, this net alone, or many at once. RFC 9000, 21.5.
+pub is_inward := (host: &str) -> bool { kind(host) != 0 }
+// 0 for what is out in the world, and a number for each kind of address that is not.
+pub kind := (host: &str) -> int {
+    Ok(bytes) := ip.parse(host) else => return 4
+    is_mapped := bytes.len() == 16
+        and is_zero(&bytes, 0, 10)
+        and bytes[10] == 0xFF
+        and bytes[11] == 0xFF
+    if bytes.len() == 4 or is_mapped {
+        at := { is_mapped => 12, 0 }
+        first := bytes[at]
+        if first == 127 { return 1 }
+        if first == 169 and bytes[at + 1] == 254 { return 2 }
+        return { first == 0 or first >= 224 => 4, 0 }
+    }
+    is_zero(&bytes, 0, 15) and bytes[15] == 1 => 1
+    bytes[0] == 0xFE and bits.and(bytes[1], 0xC0) == 0x80 => 2
+    { bytes[0] == 0xFF or is_zero(&bytes, 0, 16) => 4, 0 }
+}
+is_zero := (bytes: &List(u8), from: int, to: int) -> bool {
+    for i in from..to { if bytes[i] != 0 { return False } }
+    True
+}
+// How many ways beside the one in use are remembered.
+kept := 3
+// How many answers wait for one way at most: the newest ones count.
+pub answers := 2
+
+test "which addresses lead inward" {
+    for (host, want) in [
+        ("127.0.0.1", 1)
+        ("::1", 1)
+        ("::ffff:127.9.9.9", 1)
+        ("169.254.1.1", 2)
+        ("fe80::1", 2)
+        ("224.0.0.1", 4)
+        ("0.0.0.0", 4)
+        ("::", 4)
+        ("ff02::1", 4)
+        ("192.0.2.7", 0)
+        ("2001:db8::1", 0)
+        ("10.0.0.1", 0)
+    ] {
+        kind(host) == want
+    }
+}
+test "who was never answered from goes first when there are too many" {
+    mut all := Paths.new(False)
+    place := (port: int) -> Place { Place(net.Addr("192.0.2.1", port), 0) }
+    all.push!(Path(place(1), is_valid = True)) is None
+    all.push!(Path(place(2))) is None
+    all.push!(Path(place(3))) is None
+    all.push!(Path(place(4)))?.place.to.port == 2
+    all.find(&place(1)) == Some(0) and all.find(&place(2)) is None
+}

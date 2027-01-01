@@ -1,0 +1,372 @@
+pub(machine.wasm)
+
+use ir.form
+use ir.step
+use machine.executable.image
+use machine.machine
+use machine.wasm.arithmetic
+use machine.wasm.calls
+use machine.wasm.flow
+use machine.wasm.function
+use machine.wasm.module
+use machine.wasm.planning
+use machine.wasm.writing
+use std.lists
+
+// The module that a planned program becomes. Its memory holds, from `machine.texts_at` on, what
+// never changes, the table of sites behind that, then the globals, the stack, and what the program
+// asks for while it runs.
+
+// What of the stack is kept for saying that it is full.
+reserve := 64 * 1024
+page := 64 * 1024
+
+aligned := (at: int) -> int { (at + 15) / 16 * 16 }
+
+// Where what never changes and the globals stand in the module.
+layout := (code: &machine.Code, table: &List(u8)) -> module.Layout {
+    ending := (code.texts_at() + code.texts.len() + 15) / 16 * 16
+    module.Layout(machine.free, code.limit(), ending, aligned(ending + table.len()), code.space)
+}
+// Where what the imports take and give is counted in the types of WebAssembly.
+given := (kind: &step.Kind) -> int {
+    kind is {
+        step.Whole(size) => {
+            size == step.word or size == -step.word => writing.i64_type
+            writing.i32_type
+        }
+        step.Real(8) => writing.f64_type
+        step.Real(_) => writing.f32_type
+        _ => panic("a value that no import takes")
+    }
+}
+// Puts the addresses into the words of the texts that hold one.
+patched := (code: &mut machine.Code, m: &module.Module) {
+    from := code.texts_at()
+    for table in code.tables.copy() {
+        at := code.marks[table.label] - from
+        for (i, label) in table.entries.enumerate() {
+            image.patch(&mut code.texts, at + i * step.word, m.value(label), step.word)
+        }
+    }
+    for at in code.places.items().copy() {
+        there := m.layout.moved(image.read(&code.texts, at - from))
+        image.patch(&mut code.texts, at - from, there, step.word)
+    }
+    for one in code.pointers.copy() {
+        image.patch(&mut code.texts, one.at - from, m.value(one.label), step.word)
+    }
+}
+// The module without its bodies: which functions there are, and where each label leads.
+described := (
+    code: &machine.Code
+    plan: &planning.Plan
+    m: &mut module.Module
+    sites: int
+) {
+    m.imported = plan.imports.len()
+    for i in 0..plan.imports.len() { m.imports.set!(plan.imports[i].label, i) }
+    m.instructions = plan.instructions.copy()
+    m.taken = plan.taken.copy()
+    for one in &code.calls {
+        m.called.push!(one.label)
+        m.calls.push!(one.shape)
+        m.ids.push!(one.back)
+    }
+    // Behind the functions that the module brings for itself.
+    mut entry := arithmetic.count + 1
+    for number in &plan.numbers {
+        label := code.functions[number].label
+        m.entries.set!(label, entry)
+        m.shapes.set!(label, code.functions[number].shape)
+        entry += 1
+    }
+    for one in &code.passes {
+        m.entries.set!(one.label, entry)
+        entry += 1
+    }
+    for table in &code.tables { m.places.set!(table.label, code.marks[table.label]) }
+    if sites > 0 { m.places.set!(sites, m.layout.ending) }
+}
+// One function as the code of a module.
+lowered := (
+    code: &machine.Code
+    m: &mut module.Module
+    number: int
+    f: form.Form
+) -> (int, writing.Out) {
+    one := &code.functions[number]
+    env := m.taken.has(&one.label)
+    large := one.shape.gives > form.returned
+    words := form.quickly(one.shape.takes + { one.shape.quick => 1, 0 }, calls.given)
+    inline := function.inlined(&f)
+    count := f.ops.len()
+    mut l := function.Lowering(
+        f
+        List.repeat(-1, count)
+        inline
+        env
+        { env => 1, 0 } + words + { large => 1, 0 }
+    )
+    type := calls.signature(m, &one.shape, env)
+    begin(&mut l, m, code.fault)
+    flow.emit(&mut l, m)
+    l.out.op!(0x00)
+    (type, l.body())
+}
+// Whether it needs a frame: it calls, or has words of its own, or asks where they are.
+framed := (f: &form.Form) -> bool {
+    f.words > 0 => True
+    for b in &f.order {
+        for v in f.blocks[b].from..f.blocks[b].to + 1 {
+            if f.ops[v].what is form.Call | form.CallValue | form.Frame | form.Pointer | form.Top |
+                    form.Onto {
+                return True
+            }
+        }
+    }
+    False
+}
+// The frame, and what the function is given.
+begin := (l: &mut function.Lowering, m: &mut module.Module, fault: int) {
+    l.frame = framed(&l.f)
+    if l.frame {
+        calls.enter(l, l.f.words)
+        // A full stack says so, with what was kept back for that.
+        l.out.global!(module.stack)
+        l.out.global!(module.bottom)
+        l.out.op!(0x49)
+        l.out.op!(0x04)
+        l.out.op!(0x40)
+        overflow(l, m, fault)
+        l.out.op!(0x0B)
+    }
+    env := { l.env => 1, 0 }
+    words := l.params - env
+    entry := l.f.order[0]
+    for v in l.f.blocks[entry].from..l.f.blocks[entry].to + 1 {
+        op := l.f.ops[v]
+        op.what is {
+            form.Given and op.n < l.f.quick => l.locals[v] = env + op.n
+            form.Given => {
+                // Behind the frame of the caller and the number of the call.
+                mut off := (op.n - l.f.quick) * step.word
+                if l.frame {
+                    base := l.based!()
+                    l.out.get!(base)
+                    off += 2 * step.word
+                } else {
+                    l.out.global!(module.stack)
+                    off += step.word
+                }
+                l.out.memory!(0x29, off)
+                local := l.local!(v)
+                l.out.set!(local)
+            }
+            form.Around => {
+                if l.env {
+                    l.locals[v] = 0
+                } else {
+                    l.out.i64!(0)
+                    local := l.local!(v)
+                    l.out.set!(local)
+                }
+            }
+            form.Gift => l.locals[v] = env + words - 1
+            _ => ()
+        }
+    }
+}
+overflow := (l: &mut function.Lowering, m: &mut module.Module, fault: int) {
+    l.out.global!(module.bottom)
+    l.out.i32!(reserve)
+    l.out.op!(0x6B)
+    l.out.set_global!(module.bottom)
+    if fault > 0 {
+        l.out.global!(module.stack)
+        l.out.i32!(step.word)
+        l.out.op!(0x6B)
+        l.out.set_global!(module.stack)
+        l.out.global!(module.stack)
+        l.out.i64!(0)
+        l.out.memory!(0x37, 0)
+        l.out.i64!(0)
+        l.out.op!(0x10)
+        l.out.uint!(m.function(m.value(fault)))
+    }
+    l.out.op!(0x00)
+}
+// The word at `off` of what the second parameter leads to.
+held := (out: &mut writing.Out, off: int) {
+    out.get!(1)
+    out.wrap!()
+    out.memory!(0x29, off)
+}
+// What passes a value on that came as an `any`: it takes the value out, and goes on to what stands
+// at its place in the table of that `any`.
+passing := (m: &mut module.Module, one: &machine.PassOn) -> (int, writing.Out) {
+    shape := step.Shape(one.takes, True, one.gives)
+    type := calls.signature(m, &shape, True)
+    count := m.types[type].takes.len()
+    mut out := writing.Out()
+    // No locals.
+    out.uint!(0)
+    out.get!(0)
+    held(&mut out, 0)
+    for i in 2..count { out.get!(i) }
+    held(&mut out, step.word)
+    out.wrap!()
+    out.memory!(0x29, one.offset)
+    out.wrap!()
+    out.op!(0x11)
+    out.uint!(type)
+    out.uint!(0)
+    out.op!(0x0B)
+    (type, out)
+}
+// A part that counts its items.
+counted := (count: int) -> writing.Out {
+    mut out := writing.Out()
+    out.uint!(count)
+    out
+}
+// `i32.const at` and the end of the expression.
+constant := (out: &mut writing.Out, at: int) {
+    out.i32!(at)
+    out.op!(0x0B)
+}
+
+// The custom section that says how the functions from the number `first` on are called.
+named := (names: &List(str), first: int) -> writing.Out {
+    mut functions := counted(names.len())
+    for i in 0..names.len() {
+        functions.uint!(first + i)
+        functions.name!(&names[i])
+    }
+    mut out := writing.Out()
+    out.name!("name")
+    // The part of it for functions.
+    out.section!(1, &functions)
+    out
+}
+pub seal := (
+    code: &mut machine.Code
+    plan: planning.Plan
+    table: &List(u8)
+    sites: int
+    names: &List(str)
+) {
+    mut m := module.Module(layout(code, table))
+    described(code, &plan, &mut m, sites)
+    patched(code, &m)
+    mut types: List(int) = []
+    mut bodies: List(writing.Out) = []
+    // () that the program is started by.
+    nothing := m.type!(&[], &[])
+    upper := m.type!(&[writing.i64_type, writing.i64_type], &[writing.i64_type])
+    types.push!(upper)
+    bodies.push!(arithmetic.unsigned())
+    types.push!(upper)
+    bodies.push!(arithmetic.signed(m.function(arithmetic.high)))
+    planning.Plan(numbers, forms, _, imports, signatures, _) := plan
+    mut left := forms
+    left.reverse!()
+    for number in &numbers {
+        Some(f) := left.pop!() else => panic("a function without its form")
+        (type, body) := lowered(code, &mut m, number, f)
+        types.push!(type)
+        bodies.push!(body)
+    }
+    for one in &code.passes {
+        (type, body) := passing(&mut m, one)
+        types.push!(type)
+        bodies.push!(body)
+    }
+    mut start := -1
+    for i in 0..numbers.len() {
+        if code.functions[numbers[i]].first { start = m.imported + arithmetic.count + i }
+    }
+    if start < 0 { panic("a program without a start") }
+    if types[start - m.imported] != nothing { panic("a start that takes something") }
+
+    mut wanted := counted(imports.len())
+    for i in 0..imports.len() {
+        of := &signatures[i]
+        takes := of.takes.map((kind) { given(&kind) })
+        gives: List(int) = { of.gives is step.Nothing => [], [given(&of.gives)] }
+        wanted.name!(&imports[i].library)
+        wanted.name!(&imports[i].name)
+        wanted.op!(0)
+        wanted.uint!(m.type!(&takes, &gives))
+    }
+
+    mut kinds := counted(m.types.len())
+    for one in &m.types {
+        kinds.op!(0x60)
+        kinds.uint!(one.takes.len())
+        for t in &one.takes { kinds.op!(t) }
+        kinds.uint!(one.gives.len())
+        for t in &one.gives { kinds.op!(t) }
+    }
+    mut functions := counted(types.len())
+    for type in &types { functions.uint!(type) }
+    // The table of functions that calls through a value go by. Its entry 0 stays empty.
+    mut entries := counted(1)
+    entries.op!(0x70)
+    entries.op!(0x00)
+    entries.uint!(types.len() + 1)
+    bottom := aligned(m.layout.globals + m.layout.space)
+    top := bottom + aligned(code.stack)
+    mut memories := counted(1)
+    memories.op!(0x00)
+    memories.uint!((top + page - 1) / page)
+    mut globals := counted(3)
+    for value in [top, 0, bottom + reserve] {
+        globals.op!(writing.i32_type)
+        globals.op!(0x01)
+        constant(&mut globals, value)
+    }
+    mut exports := counted(2)
+    exports.name!("memory")
+    exports.op!(0x02)
+    exports.uint!(0)
+    exports.name!("_start")
+    exports.op!(0x00)
+    exports.uint!(start)
+    mut elements := counted(1)
+    elements.uint!(0)
+    constant(&mut elements, 1)
+    elements.uint!(types.len())
+    for i in 0..types.len() { elements.uint!(m.imported + i) }
+    mut codes := counted(bodies.len())
+    for body in &bodies { codes.sized!(body) }
+    mut data := counted(2)
+    data.uint!(0)
+    constant(&mut data, code.texts_at())
+    data.uint!(code.texts.len())
+    data.extend!(&code.texts)
+    data.uint!(0)
+    constant(&mut data, m.layout.ending)
+    data.uint!(table.len())
+    data.extend!(table)
+
+    mut out := writing.Out()
+    for one in [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00] { out.op!(one) }
+    for (number, part) in [
+        (1, &kinds)
+        (2, &wanted)
+        (3, &functions)
+        (4, &entries)
+        (5, &memories)
+        (6, &globals)
+        (7, &exports)
+        (9, &elements)
+        (10, &codes)
+        (11, &data)
+    ] {
+        out.section!(number, part)
+    }
+    if names.len() > 0 { out.section!(0, &named(names, m.imported + arithmetic.count)) }
+    writing.Out(bytes, ..) := out
+    code.image = bytes
+}

@@ -1,0 +1,310 @@
+pub(std)
+
+use std.fs.listing
+use std.io
+use std.lists
+use std.os
+use std.os.calls
+use std.os.roots
+use std.pointers
+use std.strings
+
+// Files under WASI: below the directories that whoever runs the module gave it.
+
+// How a file is opened: what `path_open` is to do in the lowest four bits, the flags of the open
+// file behind them, and then these two.
+create := 1
+directory := 2
+new := 4
+emptied := 8
+appends := 1 * 16
+writes := 1 * 512
+here := 2 * 512
+
+// The ways to open that `std.fs` asks for.
+pub reading := 0
+pub writing := create + emptied + writes
+pub appending := create + appends + writes
+pub exclusive := create + new + writes
+pub path_only := 0
+
+// All rights that there are, and those that change a file: a runtime opens it for writing when one
+// of them is asked for, which no directory can be.
+all := 0x1FFF_FFFF
+changing := 0x40_0141
+
+// The rights that what is opened below this directory can have.
+inherited := (dir: int) -> Result(int, io.Kind) {
+    // The kind and flags of the file in one word, its rights and those it passes on behind.
+    out: Array(int, 3) = [0, 0, 0]
+    os.check_unit(calls.done(calls.status(calls.word(dir), calls.word(raw.address(&out)))))?
+    Ok(out[2])
+}
+// `how` holds the open flags; there are no permission bits, so `mode` says nothing here. Under
+// `at`, a path that leads out is refused, which WASI does itself.
+pub open := (
+    at: &Option(os.Handle)
+    path: &str
+    how: int
+    _mode: int = 0x1A4
+) -> Result(os.Handle, io.Kind) {
+    (dir, rest) := roots.located(at, path)?
+    name := rest.bytes()
+    // A runtime refuses rights that the directory does not pass on.
+    passed := inherited(dir)?
+    wanted := { bits.and(how, writes) != 0 => all, bits.and(all, bits.not(changing)) }
+    out: Array(int, 1) = [0]
+    errno := calls.open(
+        calls.word(dir)
+        // Whether a link as the last name is followed.
+        calls.word({ bits.and(how, here) != 0 => 0, 1 })
+        calls.start(&name)
+        calls.word(name.len())
+        calls.word(bits.and(how, 15))
+        bits.and(wanted, passed)
+        passed
+        calls.word(bits.and(bits.shr(how, 4), 31))
+        calls.word(raw.address(&out))
+    )
+    os.check_unit(calls.done(errno))?
+    Ok(os.Handle(calls.low(out[0])))
+}
+// Without `follows`, a link as the last name is `NotDir`.
+pub open_dir := (
+    at: &Option(os.Handle)
+    path: &str
+    follows: bool = True
+) -> Result(os.Handle, io.Kind) {
+    open(at, path, directory + { follows => 0, here })
+}
+// Permission bits are none of WASI's.
+pub set_mode := (_: &os.Handle, _: int) -> Result((), io.Kind) { Err(io.Unsupported) }
+// A time that is `None` stays.
+pub set_times := (
+    file: &os.Handle
+    modified: &Option(int)
+    accessed: &Option(int)
+) -> Result((), io.Kind) {
+    // Which of the two are set.
+    which := { accessed is Some(_) => 1, 0 } + { modified is Some(_) => 4, 0 }
+    os.check_unit(calls.done(calls.set_times(
+        calls.word(file.number)
+        accessed.or(0)
+        modified.or(0)
+        calls.word(which)
+    )))
+}
+// Moves the file position to `to` bytes from the start.
+pub seek := (file: &os.Handle, to: int) -> Result((), io.Kind) {
+    now: Array(int, 1) = [0]
+    out := calls.word(raw.address(&now))
+    os.check_unit(calls.done(calls.seek(calls.word(file.number), to, 0, out)))
+}
+// Makes the file `to` bytes long, cutting it or filling up with zeros.
+pub truncate := (file: &os.Handle, to: int) -> Result((), io.Kind) {
+    os.check_unit(calls.done(calls.truncate(calls.word(file.number), to)))
+}
+// Returns once the data is on the disk.
+pub sync := (file: &os.Handle) -> Result((), io.Kind) {
+    os.check_unit(calls.done(calls.sync(calls.word(file.number))))
+}
+// WASI has no locks.
+pub lock := (_: &os.Handle, _: bool, _: bool) -> Result((), io.Kind) { Err(io.Unsupported) }
+pub unlock := (_: &os.Handle) -> Result((), io.Kind) { Err(io.Unsupported) }
+// A module does not know where it came from.
+pub itself := () -> Result(str, io.Kind) { Err(io.Unsupported) }
+pub program := (_: &str, _: &Option(str)) -> Option(str) { None }
+// The same place, from the root, which is where a module stands.
+pub absolute := (path: &str) -> Result(str, io.Kind) {
+    path.starts_with("/") => Ok(path.copy())
+    Ok("/{path}")
+}
+// A call that takes a directory and a path in it.
+named := (
+    at: &Option(os.Handle)
+    path: &str
+    ask: &((dir: u32, path: u32, size: u32) -> i32)
+) -> Result((), io.Kind) {
+    (dir, rest) := roots.located(at, path)?
+    name := rest.bytes()
+    errno := ask(calls.word(dir), calls.start(&name), calls.word(name.len()))
+    os.check_unit(calls.done(errno))
+}
+// Missing parents are not made.
+pub make_dir := (at: &Option(os.Handle), path: &str, _mode: int = 0x1ED) -> Result((), io.Kind) {
+    named(at, path, &calls.make_dir)
+}
+// A file, a link itself, or a directory, which has to be empty.
+pub remove := (at: &Option(os.Handle), path: &str) -> Result((), io.Kind) {
+    look(at, path, follows = False)?.kind is Dir => named(at, path, &calls.remove_dir)
+    named(at, path, &calls.unlink)
+}
+// Replaces what `to` names already; across given directories it may be `CrossDevice`.
+pub rename := (at: &Option(os.Handle), path: &str, to: &str) -> Result((), io.Kind) {
+    (dir, rest) := roots.located(at, path)?
+    (other, target) := roots.located(at, to)?
+    (name, new_name) := (rest.bytes(), target.bytes())
+    gone := os.check_unit(calls.done(calls.rename(
+        calls.word(dir)
+        calls.start(&name)
+        calls.word(name.len())
+        calls.word(other)
+        calls.start(&new_name)
+        calls.word(new_name.len())
+    )))
+    gone == Err(io.Outside) => Err(io.CrossDevice)
+    gone
+}
+// Makes a link at `path` that points to `to`, which need not exist.
+pub symlink := (at: &Option(os.Handle), path: &str, to: &str) -> Result((), io.Kind) {
+    (dir, rest) := roots.located(at, path)?
+    (name, target) := (rest.bytes(), to.bytes())
+    os.check_unit(calls.done(calls.symlink(
+        calls.start(&target)
+        calls.word(target.len())
+        calls.word(dir)
+        calls.start(&name)
+        calls.word(name.len())
+    )))
+}
+// Where the link points, cut off behind 4096 bytes; `NotLink` if it is none.
+pub read_link := (at: &Option(os.Handle), path: &str) -> Result(str, io.Kind) {
+    (dir, rest) := roots.located(at, path)?
+    name := rest.bytes()
+    room := List.repeat(u8(0), 4096)
+    used: Array(int, 1) = [0]
+    errno := calls.read_link(
+        calls.word(dir)
+        calls.start(&name)
+        calls.word(name.len())
+        calls.start(&room)
+        4096
+        calls.word(raw.address(&used))
+    )
+    // EINVAL.
+    errno == 28 => Err(io.NotLink)
+    os.check_unit(calls.done(errno))?
+    Ok(str.from(&room.slice(0, calls.low(used[0]))))
+}
+// The words of a `filestat`: the disk, the file, its type, its names, its size and three times.
+filled := (all: &Array(int, 8)) -> listing.Stat {
+    form := bits.and(all[2], 255)
+    listing.Stat(
+        size = all[4]
+        accessed = all[5]
+        modified = all[6]
+        created = None
+        // WASI does not say.
+        mode = 0
+        kind = {
+            form == 3 => .Dir
+            form == 4 => .File
+            form == 7 => .Symlink,
+            .Other
+        }
+        allocated = all[4]
+        links = all[3]
+        id = (disk = all[0], file = all[1])
+    )
+}
+// Of an open file.
+pub stat := (file: &os.Handle) -> Result(listing.Stat, io.Kind) {
+    room: Array(int, 8) = Array.repeat(0)
+    errno := calls.stat(calls.word(file.number), calls.word(raw.address(&room)))
+    os.check_unit(calls.done(errno))?
+    Ok(filled(&room))
+}
+// Follows links, but not out of what was given. Without `follows` a link as the last name is looked
+// at itself.
+pub look := (
+    at: &Option(os.Handle)
+    path: &str
+    follows: bool = True
+) -> Result(listing.Stat, io.Kind) {
+    (dir, rest) := roots.located(at, path)?
+    name := rest.bytes()
+    room: Array(int, 8) = Array.repeat(0)
+    errno := calls.look(
+        calls.word(dir)
+        calls.word({ follows => 1, 0 })
+        calls.start(&name)
+        calls.word(name.len())
+        calls.word(raw.address(&room))
+    )
+    os.check_unit(calls.done(errno))?
+    Ok(filled(&room))
+}
+// Whether the name there is a link.
+pub is_link := (dir: &Option(os.Handle), name: &str) -> bool {
+    look(dir, name, follows = False) is Ok(found) and found.kind is Symlink
+}
+// Regular files only. The bytes go to the end of `out`.
+pub read_into := (
+    at: &Option(os.Handle)
+    path: &str
+    out: &mut List(u8)
+) -> Result((), io.Kind) {
+    file := open(at, path, reading)?
+    form := stat(&file)?
+    form.kind is Dir => Err(io.IsDir)
+    not form.kind is File => Err(io.NotFile)
+    os.read_all(out, file.number, form.size)
+}
+// Unsorted.
+pub read_dir := (dir: &Option(os.Handle)) -> Result(List(listing.Listed), io.Kind) {
+    if dir is None {
+        top := Some(open_dir(&None, ".")?)
+        return read_dir(&top)
+    }
+    Some(handle) := dir else => panic("a directory that was opened")
+    mut out: List(listing.Listed) = []
+    piece := List.repeat(u8(0), 64 * 1024)
+    from := pointers.address(&piece)
+    used: Array(int, 1) = [0]
+    mut after := 0
+    while {
+        errno := calls.entries(
+            calls.word(handle.number)
+            calls.word(from)
+            calls.word(piece.len())
+            after
+            calls.word(raw.address(&used))
+        )
+        os.check_unit(calls.done(errno))?
+        got := calls.low(used[0])
+        mut at := 0
+        // Each entry: where the next one is, the file, the length of the name, its type, the name.
+        while at + 24 <= got {
+            long := calls.low(raw.word(from + at + 16))
+            if at + 24 + long > got { break }
+            name := str.from(&piece.slice(at + 24, at + 24 + long))
+            if name != "." and name != ".." {
+                kind: Option(listing.Kind) = raw.byte(from + at + 20) is {
+                    0 => None
+                    3 => Some(listing.Dir)
+                    4 => Some(listing.File)
+                    7 => Some(listing.Symlink)
+                    _ => Some(listing.Other)
+                }
+                out.push!(listing.Listed(name, kind))
+            }
+            after = raw.word(from + at)
+            at += 24 + long
+        }
+        // A piece that is not full has the last one.
+        if got < piece.len() { break }
+    }
+    Ok(out)
+}
+// Nothing says where an open directory is.
+pub located := (_: &os.Handle) -> Result(str, io.Kind) { Err(io.Unsupported) }
+// WASI has no files in memory, and a module starts nothing.
+pub Image := (priv file: os.Handle, path: str) {
+    // There is none.
+    pub kept := (&self) -> Option(int) { Some(self.file.number) }
+}
+// Each says `Unsupported`.
+pub image := (_: &List(u8)) -> Result(Image, io.Kind) { Err(io.Unsupported) }
+pub memfd := (_: &List(u8)) -> Result(os.Handle, io.Kind) { Err(io.Unsupported) }
+pub output := () -> Result(os.Handle, io.Kind) { Err(io.Unsupported) }
+pub written := (_: &os.Handle) -> Result(List(u8), io.Kind) { Err(io.Unsupported) }

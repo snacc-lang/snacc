@@ -40,6 +40,7 @@ ask := (host: &net.Host, what: str) -> Result(str) {
 - The loop runs forever, or until its [task](../concurrency/tasks.md) is stopped. An item is a `Result`, since one failed connection is no reason to stop.
 - When nobody connects within the timeout, `accept` is `io.TimedOut`.
 - After `close`, waits return `Stopped`.
+- As many connections can wait for `accept` as the system allows, such as `somaxconn` on Linux. A [Unix socket](sockets.md#unix-sockets) holds 128.
 
 ## Streams
 

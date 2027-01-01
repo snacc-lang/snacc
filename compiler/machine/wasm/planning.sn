@@ -1,0 +1,168 @@
+pub(machine.wasm)
+
+use ir.form
+use ir.step
+use machine.executable.pieces
+use machine.machine
+use machine.waves
+use machine.write
+use std.lists
+use std.maps
+use std.parallel
+
+// What a program consists of: the functions that somebody comes to from its start, those that are
+// called through a value, and what comes from whoever runs the module.
+
+// The libraries that a module has: what whoever runs it gives, and instructions that `std` names
+// like functions.
+pub system := "wasi_snapshot_preview1"
+pub instructions := "wasm"
+// An instruction that stands where a call does.
+pub Instruction := Grow | Fill
+instruction := (name: &str) -> Instruction {
+    name == "memory_grow" => Grow
+    name == "memory_fill" => Fill
+    panic("no instruction of WebAssembly is named `{name}`")
+}
+
+pub Plan := (
+    // The functions by their number in `code`, the program first, and their forms.
+    numbers: List(int)
+    forms: List(form.Form)
+    // Those that are called through a value.
+    taken: maps.Set(int)
+    // The labels of imports, in the order of their numbers, and what each takes and gives.
+    imports: List(machine.Import)
+    signatures: List(step.Signature)
+    instructions: maps.Map(int, Instruction)
+)
+
+// The operations of a form, block after block.
+operations := (f: &form.Form) -> List(int) {
+    mut out: List(int) = []
+    for b in &f.order {
+        for v in f.blocks[b].from..f.blocks[b].to + 1 { out.push!(v) }
+    }
+    out
+}
+// The labels that stand in a table, or the label itself.
+reached := (code: &machine.Code, label: int) -> List(int) {
+    for table in &code.tables {
+        if table.label == label { return table.entries.copy() }
+    }
+    [label]
+}
+// Numbers each call that is written, as the address that it comes back to.
+number := (code: &mut machine.Code, f: &form.Form) {
+    for v in &operations(f) {
+        what := f.ops[v].what
+        if not what is form.Call | form.CallValue | form.Stop | form.AddChecked |
+                form.SubtractChecked | form.MultiplyChecked | form.NegateChecked |
+                form.DivideChecked {
+            continue
+        }
+        n := f.ops[v].n
+        if code.calls[n].back != 0 { continue }
+        code.order.push!(n)
+        code.calls[n].back = code.order.len()
+    }
+}
+// What the imports that a function calls take and give.
+imported := (code: &machine.Code, f: &form.Form, plan: &mut Plan) {
+    for v in &operations(f) {
+        op := f.ops[v]
+        if op.what != form.Foreign { continue }
+        from := f.ops[f.links[op.a]]
+        if from.what != form.Load or f.ops[from.a].what != form.Code { continue }
+        label := f.ops[from.a].n
+        Some(at) := code.imports.find((it) { it.label == label }) else => continue
+        if code.imports[at].library == instructions {
+            plan.instructions.set!(label, instruction(&code.imports[at].name))
+            continue
+        }
+        if not plan.imports.any((it) { it.label == label }) {
+            plan.imports.push!(code.imports[at].copy())
+            plan.signatures.push!(f.foreigns[op.n].copy())
+        }
+    }
+}
+// Drops the texts that no function names, and moves the names to where the others stand then.
+left_out := (code: &mut machine.Code, forms: &mut List(form.Form)) {
+    mut named: List(int) = []
+    for f in forms.copy() {
+        for v in &operations(&f) { if f.ops[v].what == form.Static { named.push!(f.ops[v].n) } }
+    }
+    end := code.texts_at() + code.texts.len()
+    pieces.keep(code, &named)
+    for i in 0..forms.len() {
+        for v in &operations(&forms[i]) {
+            op := forms[i].ops[v]
+            // What is none of the texts is a global or the end of them all, and stays.
+            if op.what == form.Static and op.n >= code.texts_at() and op.n < end {
+                forms[i].ops[v].n = code.stands(op.n)
+            }
+        }
+    }
+}
+// Words for each table stand behind the other texts.
+tables := (code: &mut machine.Code) {
+    while code.marks.len() < code.labels { code.marks.push!(0) }
+    for table in code.tables.copy() {
+        code.marks[table.label] = code.words!(&List.repeat(0, table.entries.len()))
+    }
+}
+pub plan := (code: &mut machine.Code) -> Plan {
+    mut out := Plan([], [], maps.Set.new(), [], [], maps.Map.new())
+    mut labels: List(int) = []
+    for one in &code.functions {
+        if one.live and one.first { labels.push!(one.label) }
+    }
+    for one in &code.pointers {
+        for label in &reached(code, one.label) {
+            labels.push!(label)
+            _ = out.taken.push!(label)
+        }
+    }
+    // Every table is written, so what stands in one has to be there, whoever reads it.
+    for table in &code.tables {
+        for label in &table.entries {
+            labels.push!(label)
+            _ = out.taken.push!(label)
+        }
+    }
+    if code.fault > 0 {
+        labels.push!(code.fault)
+        _ = out.taken.push!(code.fault)
+    }
+    mut seen := List.repeat(False, code.functions.len())
+    while labels.len() > 0 {
+        mut next: List(int) = []
+        for number in &waves.numbered(code, &labels) {
+            if seen[number] { continue }
+            seen[number] = True
+            next.push!(number)
+        }
+        labels = []
+        shapes := {
+            shape := (number: &int) -> form.Form { write.shaped(&code.functions[number], code) }
+            parallel.map(&next, shape)
+        }
+        for i in 0..next.len() {
+            f := &shapes[i]
+            for label in &waves.referenced(f, &code.calls) { labels.push!(label) }
+            for v in &operations(f) {
+                if f.ops[v].what != form.Code { continue }
+                for label in &reached(code, f.ops[v].n) { _ = out.taken.push!(label) }
+            }
+            imported(code, f, &mut out)
+            number(code, f)
+            out.numbers.push!(next[i])
+        }
+        out.forms.extend!(&shapes)
+    }
+    for one in &code.passes { _ = out.taken.push!(one.label) }
+    left_out(code, &mut out.forms)
+    tables(code)
+    if code.entries.len() > 0 { panic("a function that C is to call, in a WebAssembly module") }
+    out
+}

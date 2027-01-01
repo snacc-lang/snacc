@@ -1,10 +1,14 @@
 pub(std.c)
 
 use std.c
+use std.c.attributes
+use std.c.members
+use std.c.place
 use std.numbers
 use std.os
 
-// How C lays out a value: each field behind the one before, at a multiple of what it needs.
+// How C lays out a value, and moving it there and back. Where each member goes is said by
+// `std.c.place`, which the compiler asks too.
 
 // The size and the alignment in bytes.
 pub Shape := (size: int, aligned: int)
@@ -18,63 +22,176 @@ pub of(T) := (like: &T) -> Shape {
             size := raw.size_of(&all)
             return Shape(size, size)
         }
+        Array(I, n) => {
+            item: I = raw.blank()
+            one := of(&item)
+            return Shape(one.size * n, one.aligned)
+        }
         _ => ()
     }
-    single(like)
-    mut size := 0
-    mut aligned := 1
-    for v in @T.variants {
-        for f in @v.fields {
-            one := of(&like.@f)
-            size = numbers.round_up(size, one.aligned) + one.size
-            if one.aligned > aligned { aligned = one.aligned }
-        }
-    }
-    Shape(numbers.round_up(size, aligned), aligned)
+    placed := places(like)
+    Shape(placed.size, placed.aligned)
 }
-// C has records, but no value that says which of several it is.
-single(T) := (_: &T) { if T.variants.len() != 1 { panic("C has nothing like {T.name}") } }
+// Where each field of a record, or each variant of a union, goes.
+pub places(T) := (_: &T) -> place.Placed {
+    form: Option(attributes.Form) = T.attr()
+    union := form == Some(attributes.Union)
+    if not union and T.variants.len() != 1 { panic("C has nothing like {T.name}") }
+    mut all: List(place.Member) = []
+    for v in @T.variants {
+        _ = v.new(for f in @v.fields {
+            // The field says what type this is, and nothing is ever read from it.
+            it := raw.blank()
+            bits: Option(attributes.Bits) = f.attr()
+            wanted: Option(attributes.Align) = f.attr()
+            one := of(&it)
+            all.push!(place.Member(
+                one.size
+                one.aligned
+                bits.map((b) { b.wide })
+                { wanted is Some(a) => a.to, 1 }
+            ))
+            it
+        })
+    }
+    packed: Option(attributes.Packed) = T.attr()
+    wanted: Option(attributes.Align) = T.attr()
+    rules := place.Rules(
+        union
+        { packed is Some(p) => p.to, 0 }
+        { wanted is Some(a) => a.to, 1 }
+        os.microsoft
+        os.arch == "aarch64"
+    )
+    place.place(&all, &rules)
+}
+
 // Of what a pointer leads to.
 pub behind(T) := (_: &c.Pointer(T)) -> Shape { like: T = raw.blank(), of(&like) }
-// The `T` that C laid out here.
+
+// Where the last field of what a pointer leads to stands.
+pub last(T) := (_: &c.Pointer(T)) -> int {
+    like: T = raw.blank()
+    placed := places(&like)
+    placed.spots[placed.spots.len() - 1].at
+}
+// The value at `at`, where `value` is laid out, read as another type.
+pub recast(T, U) := (value: &T, at: int) -> U {
+    wanted: U = raw.blank()
+    (have, need) := (of(value).size, of(&wanted).size)
+    if need > have { panic("{U.name} takes {need} bytes and {T.name} has {have}") }
+    read(at)
+}
+// The `T` that C laid out here. A union is read as its first variant, which covers all of it.
 pub read(T) := (at: int) -> T {
     T is {
         bool => raw.byte(at) != 0
         Number => raw.read(raw.point(at))
+        Array(I, n) => {
+            mut out: Array(I, n) = raw.blank()
+            item: I = raw.blank()
+            size := of(&item).size
+            for i in 0..n { out[i] = read(at + i * size) }
+            out
+        }
         _ => {
             like: T = raw.blank()
-            single(&like)
-            mut next := at
+            placed := places(&like)
+            mut i := 0
             for v in @T.variants {
                 return v.new(for f in @v.fields {
-                    one := of(&like.@f)
-                    here := numbers.round_up(next, one.aligned)
-                    next = here + one.size
-                    read(here)
+                    spot := placed.spots[i]
+                    i += 1
+                    cut: Option(attributes.Bits) = f.attr()
+                    // Where it stands, or for a bit field a number that has all of its bytes.
+                    mut word := u64(0)
+                    mut there := at + spot.at
+                    // It has the type of the field, which says whether the bits have a sign.
+                    mut got := raw.blank()
+                    if cut is Some(b) {
+                        word = members.read(there, spot.bit, b.wide, signed(&got))
+                        there = raw.address(&word)
+                    }
+                    got = read(there)
+                    got
                 })
             }
             panic("C has nothing like {T.name}")
         }
     }
 }
+// Whether the number in it has a sign: a record around a number, as an enum is, has that of it.
+signed(T) := (like: &T) -> bool {
+    T is {
+        Integer => return T.min() < T(0)
+        bool => return False
+        _ => for v in @T.variants { for f in @v.fields { return signed(&like.@f) } }
+    }
+    False
+}
 // Lays `value` out at this address as C does; padding is left as it was.
 pub write(T) := (at: int, value: &T) {
     T is {
         bool => raw.write(at, u8({ value => 1, 0 }))
         Number => raw.write(at, value.copy())
+        Array(I, n) => {
+            item: I = raw.blank()
+            size := of(&item).size
+            for i in 0..n { write(at + i * size, &value[i]) }
+        }
         _ => {
-            single(value)
-            mut next := at
+            placed := places(value)
+            form: Option(attributes.Form) = T.attr()
+            // A short variant leaves the rest of a union at 0 and not at what was there.
+            if form == Some(attributes.Union) {
+                for i in 0..placed.size { raw.write(at + i, u8(0)) }
+            }
+            mut i := 0
             for v in @T.variants {
                 for f in @v.fields {
-                    one := of(&value.@f)
-                    here := numbers.round_up(next, one.aligned)
-                    next = here + one.size
-                    write(here, &value.@f)
+                    spot := placed.spots[i]
+                    i += 1
+                    if not v.has(value) { continue }
+                    cut: Option(attributes.Bits) = f.attr()
+                    if cut is Some(b) {
+                        mut word := u64(0)
+                        write(raw.address(&word), &value.@f)
+                        sign := signed(&value.@f)
+                        size := 8 * of(&value.@f).size
+                        if sign and size < 64 and bits.and(bits.shr(word, size - 1), u64(1)) != 0 {
+                            word = bits.or(word, bits.shl(bits.not(u64(0)), size))
+                        }
+                        members.write(at + spot.at, spot.bit, b.wide, word, sign)
+                    } else {
+                        write(at + spot.at, &value.@f)
+                    }
                 }
             }
         }
     }
+}
+
+// For a call, which the compiler makes: C's copy of the record at `from` goes into `room`, which
+// has 15 bytes more than it takes, and its address into `to`. 0 for `from` only makes room.
+@raw.CPut
+pub put(T) := (to: int, room: int, from: int) {
+    like: T = raw.blank()
+    shape := of(&like)
+    at := numbers.round_up(room, numbers.min(shape.aligned, 16))
+    // Not a byte more than it takes, as C may give the place itself.
+    for i in 0..shape.size / 8 { raw.put(at + i * 8, 0) }
+    for i in shape.size / 8 * 8..shape.size { raw.write(at + i, u8(0)) }
+    if from != 0 {
+        value: &T = raw.point(from)
+        write(at, value)
+    }
+    raw.put(to, at)
+}
+// And back: the record that C left at `from` goes into the value at `to`.
+@raw.CTake
+pub take(T) := (from: int, to: int) {
+    value: T = read(from)
+    raw.write(to, value)
 }
 
 // `long`. It stands here since `read` makes one, and nobody else does without saying what happens

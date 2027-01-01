@@ -27,6 +27,12 @@ snacc test examples/small/greet.sn
 
 The first two lines of each say what it is and how to run it.
 
+## Without an operating system
+
+| Program | Is | Uses |
+|---|---|---|
+| [bare](bare) | a shell on the serial line of a machine with nothing else on it | `hardware`, `boards`, a timer and input by interrupt |
+
 ## Large ones
 
 | Program | Is | Lines | Uses |

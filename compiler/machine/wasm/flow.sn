@@ -1,0 +1,250 @@
+pub(machine.wasm)
+
+use ir.build.flow
+use ir.form
+use machine.wasm.calls
+use machine.wasm.function
+use machine.wasm.module
+use machine.wasm.scalar
+use std.lists
+use std.maps
+
+// WebAssembly has no jumps, only blocks that are left and loops that are begun again. Which of
+// them a function needs follows from which block comes first on all ways to another one
+// (Ramsey, "Beyond Relooper", 2022). Where a loop has two ways in, which none has, there is a
+// loop around a switch over all blocks in place of this.
+
+// What a label stands for, beside the block that it leads to.
+inside := -1
+again := -2
+
+Walk := (
+    order: flow.Order
+    // The place of each block in the order, which every way but those back goes along.
+    places: List(int)
+    merges: List(bool)
+    heads: List(bool)
+    // The blocks that stand under each one in the tree of who comes first.
+    below: List(List(int))
+    // One loop around a switch.
+    switched: bool
+    // What is open, the innermost last.
+    open: List(int) = []
+) {
+    pub depth := (&self, to: int) -> int {
+        for back in 0..self.open.len() {
+            if self.open[self.open.len() - 1 - back] == to { return back }
+        }
+        panic("a block that is not open")
+    }
+}
+
+// Every block that somebody comes to, each in front of all that it leads to but for ways back.
+sorted := (f: &form.Form) -> List(int) {
+    mut seen := List.repeat(False, f.blocks.len())
+    mut out: List(int) = []
+    mut open := [(block = f.order[0], next = 0)]
+    seen[f.order[0]] = True
+    while open.len() > 0 {
+        top := open.len() - 1
+        (b, i) := (open[top].block, open[top].next)
+        to := flow.next(f, b)
+        if i >= to.len() {
+            out.push!(b)
+            _ = open.pop!()
+            continue
+        }
+        open[top].next = i + 1
+        // The later one of two comes first, so that it stands further behind.
+        one := to[to.len() - 1 - i]
+        if not seen[one] {
+            seen[one] = True
+            open.push!((block = one, next = 0))
+        }
+    }
+    out.reverse!()
+    out
+}
+walk := (f: &mut form.Form) -> Walk {
+    // Only the order changes: what a phi gets stands in the order of the ways into its block.
+    f.order = sorted(f)
+    order := flow.Order.new(f)
+    mut places := List.repeat(-1, f.blocks.len())
+    for i in 0..f.order.len() { places[f.order[i]] = i }
+    mut merges := List.repeat(False, f.blocks.len())
+    mut heads := merges.copy()
+    mut below := List.repeat([], f.blocks.len())
+    mut switched := False
+    for b in &f.order {
+        mut forward := 0
+        for from in &f.blocks[b].ways {
+            if places[from] < places[b] {
+                forward += 1
+            } else {
+                heads[b] = True
+                if not order.covers(places[b], places[from]) { switched = True }
+            }
+        }
+        if forward > 1 { merges[b] = True }
+        // A table of jumps can only leave blocks.
+        op := f.ops[f.blocks[b].to]
+        if op.what == form.Switch { for to in &f.tables[op.n] { merges[to] = True } }
+    }
+    for i in 1..f.order.len() { below[f.order[order.above[i]]].push!(f.order[i]) }
+    Walk(order, places, merges, heads, below, switched)
+}
+// What each phi of `to` gets on the way from `from`, all read before any is written.
+moves := (l: &mut function.Lowering, m: &mut module.Module, from: int, to: int) {
+    at := flow.place(&l.f, to, from)
+    mut set: List(int) = []
+    for phi in l.f.blocks[to].phis.copy() {
+        v := l.f.links[l.f.ops[phi].a + at]
+        if v == phi { continue }
+        l.get!(m, v)
+        set.push!(phi)
+    }
+    while set.pop!() is Some(phi) {
+        local := l.local!(phi)
+        l.out.set!(local)
+    }
+}
+branch := (l: &mut function.Lowering, m: &mut module.Module, w: &mut Walk, from: int, to: int) {
+    moves(l, m, from, to)
+    if w.switched {
+        state := l.spare!(3)
+        l.out.i64!(w.places[to])
+        l.out.set!(state)
+        leave_to(l, w, again)
+        return
+    }
+    if w.places[to] <= w.places[from] or w.merges[to] {
+        leave_to(l, w, to)
+        return
+    }
+    tree(l, m, w, to)
+}
+leave_to := (l: &mut function.Lowering, w: &Walk, to: int) {
+    l.out.op!(0x0C)
+    l.out.uint!(w.depth(to))
+}
+// A block or a loop, or the part of an `if`: none of them takes or gives anything.
+begin := (l: &mut function.Lowering, w: &mut Walk, code: int, label: int) {
+    l.out.op!(code)
+    l.out.op!(0x40)
+    w.open.push!(label)
+}
+end := (l: &mut function.Lowering, w: &mut Walk) {
+    l.out.op!(0x0B)
+    _ = w.open.pop!()
+}
+// A block with all that it comes first for.
+tree := (l: &mut function.Lowering, m: &mut module.Module, w: &mut Walk, b: int) {
+    mut merged := w.below[b].filter((one) { w.merges[one] })
+    if w.heads[b] {
+        begin(l, w, 0x03, b)
+        within(l, m, w, b, &mut merged)
+        end(l, w)
+        return
+    }
+    within(l, m, w, b, &mut merged)
+}
+// Each block that more than one way leads to stands behind the end of a block around the others.
+within := (
+    l: &mut function.Lowering
+    m: &mut module.Module
+    w: &mut Walk
+    b: int
+    merged: &mut List(int)
+) {
+    Some(last) := merged.pop!() else => {
+        l.block!(m, b)
+        ends(l, m, w, b)
+        return
+    }
+    begin(l, w, 0x02, last)
+    within(l, m, w, b, merged)
+    end(l, w)
+    tree(l, m, w, last)
+}
+// What ends a block.
+ends := (l: &mut function.Lowering, m: &mut module.Module, w: &mut Walk, b: int) {
+    op := l.f.ops[l.f.blocks[b].to]
+    op.what is {
+        form.Jump => branch(l, m, w, b, op.n)
+        form.Branch and op.b == op.c => branch(l, m, w, b, op.b)
+        form.Branch => {
+            scalar.holds(l, m, op.a)
+            begin(l, w, 0x04, inside)
+            branch(l, m, w, b, op.b)
+            l.out.op!(0x05)
+            branch(l, m, w, b, op.c)
+            end(l, w)
+        }
+        form.Switch => table(l, m, w, b, op)
+        form.Leave => {
+            for i in 0..op.b { l.get!(m, l.f.links[op.a + i]) }
+            calls.leave(l)
+            l.out.op!(0x0F)
+        }
+        _ => l.out.op!(0x00)
+    }
+}
+// A jump through a table. A target that takes values gets a place of its own, which gives them.
+table := (
+    l: &mut function.Lowering
+    m: &mut module.Module
+    w: &mut Walk
+    b: int
+    op: form.Op
+) {
+    cases := l.f.tables[op.n].copy()
+    mut through: List(int) = []
+    mut seen: maps.Set(int) = maps.Set.new()
+    for to in &cases {
+        if seen.push!(to) and (w.switched or l.f.blocks[to].phis.len() > 0) { through.push!(to) }
+    }
+    // The place of the first one is the innermost.
+    for back in 0..through.len() { begin(l, w, 0x02, -3 - (through.len() - 1 - back)) }
+    l.get!(m, op.a)
+    l.out.wrap!()
+    l.out.op!(0x0E)
+    l.out.uint!(cases.len())
+    depth := (to: int) -> int {
+        through.find((one) { one == to }) is Some(i) => w.depth(-3 - i)
+        w.depth(to)
+    }
+    for to in &cases { l.out.uint!(depth(to)) }
+    // The value is one of the cases, so this is never taken.
+    l.out.uint!(depth(cases[cases.len() - 1]))
+    for to in &through {
+        end(l, w)
+        branch(l, m, w, b, to)
+    }
+}
+// All blocks in one loop, which a local says the next one of.
+switched := (l: &mut function.Lowering, m: &mut module.Module, w: &mut Walk) {
+    state := l.spare!(3)
+    count := l.f.order.len()
+    begin(l, w, 0x03, again)
+    for _ in 0..count { begin(l, w, 0x02, inside) }
+    l.out.get!(state)
+    l.out.wrap!()
+    l.out.op!(0x0E)
+    l.out.uint!(count)
+    for i in 0..count { l.out.uint!(i) }
+    l.out.uint!(count - 1)
+    for i in 0..count {
+        end(l, w)
+        b := l.f.order[i]
+        l.block!(m, b)
+        ends(l, m, w, b)
+    }
+    end(l, w)
+}
+// The blocks of a function, from the first one on.
+pub emit := (l: &mut function.Lowering, m: &mut module.Module) {
+    mut w := walk(&mut l.f)
+    if w.switched { switched(l, m, &mut w), return }
+    first := l.f.order[0]
+    tree(l, m, &mut w, first)
+}

@@ -2,11 +2,11 @@ use commands.bindings.constants
 use commands.bindings.header
 use commands.bindings.naming
 use commands.bindings.reader
+use commands.bindings.sizes
+use commands.bindings.spelling
 use commands.bindings.tokens
 use std.lists
 use std.maps
-use std.numbers
-use std.process
 use std.sort
 use std.strings
 
@@ -58,7 +58,7 @@ Writer := (
             for (name, one) in self.r.header.aliases.pairs().list() {
                 name.starts_with("_") != hidden or not self.is_own(one.at) => continue
                 self.r.header.plain(&one.type) is {
-                    header.Row(_) => self.left.push!(header.Left(one.at, name, "an array"))
+                    header.Row(_, _) => ()
                     header.Odd(why) => self.left.push!(header.Left(one.at, name, why))
                     _ => _ = self.shown!(&header.Alias(name), Behind)
                 }
@@ -88,6 +88,19 @@ Writer := (
                 Ok(it) => {
                     Some(name) := names.get(&one.name) else => panic("a function without a name")
                     out.push!(declaration(library, name, one, &it))
+                }
+                Err(why) => self.left.push!(header.Left(one.at, one.name, why))
+            }
+        }
+        for one in self.r.header.variables.values() {
+            if not self.is_own(one.at) or one.name.starts_with("_") { continue }
+            self.shown!(&one.type, Behind) is {
+                Ok(type) => {
+                    name := self.values.free!(naming.value(&one.name))
+                    named := spelling.symbol(&name, &one.name, &one.symbol)
+                    out.push!(
+                        "@{library}{named} @c.Variable\npub {name}: () -> c.Pointer({type})"
+                    )
                 }
                 Err(why) => self.left.push!(header.Left(one.at, one.name, why))
             }
@@ -149,9 +162,18 @@ Writer := (
             // Whatever stands behind a pointer, the pointer is one.
             header.Odd(why) => { where == Behind => Ok("u8"), Err(why) }
             header.Address(to) => self.pointer!(&to, where)
-            header.Row(of) => where is {
+            header.Row(of, len) => where is {
                 Takes | Called => self.pointer!(&of, where)
                 Behind => self.shown!(&of, Behind)
+                // One without a length ends a record, and takes no room in it.
+                Within => {
+                    wide := len is {
+                        header.Empty => 0
+                        header.Known(n) => n
+                        header.Unknown => return Err("how long an array is cannot be worked out")
+                    }
+                    Ok("Array({self.shown!(&of, Within)?}, {wide})")
+                }
                 _ => Err("an array")
             }
             header.Arrow(_, _, _) => { where == Behind => Ok("u8"), self.pointer!(type, where) }
@@ -164,6 +186,12 @@ Writer := (
                     return Err("it has a `{self.title(&key).or("")}` by value: {why}")
                 }
                 where == Called => Err("it takes a record")
+                wide := self.r.header.structs.get(&key).map((one) { one.align > 16 })
+                if where != Within and wide == Some(True) {
+                    return Err(
+                        "`{self.title(&key).or("")}` is aligned to more than a call can keep"
+                    )
+                }
                 Ok(self.named!(Tagged(key.copy())))
             }
         }
@@ -215,6 +243,22 @@ Writer := (
                 return Some("`{field.name.copy().or("")}`: {why}")
             }
         }
+        one.is_union and self.filling(&one) == None =>
+            Some("no member covers it, and its floats differ in size")
+        None
+    }
+    // What the first variant of a union is: the member that covers all of it, by its number, or
+    // an array that does, which stands in front of all.
+    filling := (&self, one: &header.Struct) -> Option(Result(int, str)) {
+        all := sizes.record(&self.r.header, one)?
+        for (i, field) in one.fields.enumerate() {
+            if field.bits != None { continue }
+            it := sizes.of(&self.r.header, &field.type)?
+            if it.full and it.size == all.size { return Some(Ok(i)) }
+        }
+        all.floats == 1 => Some(Err("Array(f32, {all.size / 4})"))
+        all.floats == 2 => Some(Err("Array(f64, {all.size / 8})"))
+        all.floats >= 4 => Some(Err("Array(u8, {all.size})"))
         None
     }
     define! := (&mut self, key: &Key) {
@@ -250,19 +294,54 @@ Writer := (
                     self.out.push!(opaque)
                     return
                 }
-                mut names := naming.Taken.new()
-                mut fields := ""
-                for field in &one.fields {
-                    type := self.shown!(&field.type, Within).or(address)
-                    about := self.r.header.plain(&field.type) is {
-                        header.Address(to) => self.callback!(&to).map((it) { " // {it}" }).or("")
-                        _ => ""
-                    }
-                    fields =
-                        "{fields}    {names.free!(naming.value(&field.name.copy().or("")))}: {type}{about}\n"
+                // C has no union of one member in snacc, and none is needed: it is a struct.
+                if one.is_union and one.fields.len() > 1 {
+                    self.union!(name, &one)
+                } else {
+                    self.record!(name, &one)
                 }
-                self.out.push!("pub {name} := (\n{fields})")
             }
+        }
+    }
+    record! := (&mut self, name: &str, one: &header.Struct) {
+        mut names := naming.Taken.new()
+        mut fields := ""
+        for field in &one.fields {
+            type := self.shown!(&field.type, Within).or(address)
+            mut front := ""
+            if field.bits is Some(n) { front = "@c.Bits({n}) " }
+            if field.align is Some(n) { front = "@c.Align({n}) " }
+            called := field.name is { Some(it) => naming.value(&it), None => "pad" }
+            fields = "{fields}    {front}{names.free!(called)}: {type}{self.about!(&field.type)}\n"
+        }
+        mut head := ""
+        if one.packed > 0 { head = "@c.Packed({one.packed})\n" }
+        if one.align > 0 { head = "{head}@c.Align({one.align})\n" }
+        // A record with one field is else passed as that field.
+        if one.fields.len() == 1 { head = "{head}@c.Struct\n" }
+        self.out.push!("{head}pub {name} := (\n{fields})")
+    }
+    union! := (&mut self, name: &str, one: &header.Struct) {
+        Some(first) := self.filling(one) else => panic("a union that nothing covers")
+        mut names := naming.Taken.new()
+        // The first one stands apart, and in front of the others at the end.
+        mut head := ""
+        mut ways: List(str) = []
+        if first is Err(array) { head = "{names.free!("Bytes")}({array})" }
+        for (i, field) in one.fields.enumerate() {
+            type := self.shown!(&field.type, Within).or(address)
+            word := field.name is { Some(it) => naming.type(&it), None => "M{i}" }
+            way := "{names.free!(word)}({type})"
+            if first is Ok(k) and k == i { head = way } else { ways.push!(way) }
+        }
+        all := { head == "" => ways.join(" | "), [head.copy()].concat(&ways).join(" | ") }
+        self.out.push!("@c.Union\npub {name} := {all}")
+    }
+    // The type of the function whose address a field is.
+    about! := (&mut self, type: &header.Type) -> str {
+        self.r.header.plain(type) is {
+            header.Address(to) => self.callback!(&to).map((it) { " // {it}" }).or("")
+            _ => ""
         }
     }
     macros! := (&mut self) {
@@ -273,9 +352,9 @@ Writer := (
                 constants.value(&mut self.r, &name).map((it) {
                     it is {
                         constants.Whole(number) =>
-                            ": {number.type()} = {digits(&one.body).or(number.str())}"
+                            ": {number.type()} = {spelling.digits(&one.body).or(number.str())}"
                         constants.Real(number) => " := {number}"
-                        constants.Text(bytes) => " := {quoted(&str.from(&bytes))}"
+                        constants.Text(bytes) => " := {spelling.quoted(&str.from(&bytes))}"
                     }
                 })
             }
@@ -310,12 +389,12 @@ pub write := (r: reader.Reader, order: &Order) -> Written {
     functions := w.declare!(&library)
     w.macros!()
     for one in w.r.header.left.copy() { if w.is_own(one.at) { w.left.push!(one) } }
-    version := { order.version == "" => "", ", version = {quoted(&order.version)}" }
+    version := { order.version == "" => "", ", version = {spelling.quoted(&order.version)}" }
     mut parts := [
         "pub(package)\n"
         "// {order.asked}\n"
         "use std.c\n"
-        "pub {library} := c.library({quoted(&order.library)}{version})\n"
+        "pub {library} := c.library({spelling.quoted(&order.library)}{version})\n"
     ]
     for all in [w.out.copy(), w.constants.copy(), functions.copy()] {
         if all.len() > 0 { parts.push!("{all.join("\n")}\n") }
@@ -325,44 +404,21 @@ pub write := (r: reader.Reader, order: &Order) -> Written {
     for one in w.left.sorted_on((it) { (it.at.file, it.at.line) }) {
         if one.at.file != file {
             file = one.at.file
-            parts.push!("// {legible(w.r.files[file])}")
+            parts.push!("// {spelling.legible(w.r.files[file])}")
         }
-        parts.push!("// - {one.at.line}, `{legible(one.name)}`: {legible(one.why)}")
+        parts.push!(
+            "// - {one.at.line}, `{spelling.legible(one.name)}`: {spelling.legible(one.why)}"
+        )
     }
     others := w.beside()
     if others.len() > 0 {
         parts.push!("//\n// Functions of the headers that it includes, for `--also`:")
-        for (name, count) in &others { parts.push!("// - {legible(name)}: {count}") }
+        for (name, count) in &others { parts.push!("// - {spelling.legible(name)}: {count}") }
     }
     Written("{parts.join("\n")}\n", functions.len(), w.constants.len(), w.left.len())
 }
-// As a program writes the string.
-quoted := (text: &str) -> str {
-    shown := "{[text]}"
-    legible(shown.slice(1, shown.len() - 1))
-}
-// Source has only text in it, while a header can have any bytes.
-legible := (text: &str) -> str {
-    is_text := text.is_utf8()
-    mut out: List(u8) = []
-    for c in text {
-        if c < 32 or (c >= 128 and not is_text) {
-            out.push_str!("\\x{numbers.print(c, 16).upper().pad_start(2, "0")}")
-        } else {
-            out.push!(c)
-        }
-    }
-    str.from(&out)
-}
-
 declaration := (library: &str, name: &str, one: &header.Function, of: &Signature) -> str {
-    // There each name of C has a `_` in front, which the library is asked for without.
-    symbol := {
-        process.system == "macos" and one.symbol != one.name =>
-            one.symbol.strip_prefix("_").or(one.symbol)
-        one.symbol
-    }
-    named := { symbol == name => "", ".named({quoted(&symbol)})" }
+    named := spelling.symbol(name, &one.name, &one.symbol)
     more := {
         of.more =>
             "// With values for its `...`: declared again, `@c.Variadic` in front of the first.\n"
@@ -380,8 +436,15 @@ members := (w: &mut Writer, one: &header.Enum, name: Option(str)) {
     mut all: List(header.Number) = []
     for (_, it) in &one.members { if it is Some(number) { all.push!(number) } }
     type := {
-        all.any((it) { it.is_wide }) => "int"
-        all.any((it) { it.is_unsigned }) => "u32"
+        one.fixed is Some(kind) => kind.str()
+        all.any((it) { it.value < int(i32.min()) or it.value > int(u32.max()) }) => "int"
+        all.any((it) { it.is_wide and it.is_unsigned and it.value < 0 }) => "int"
+        all.any((it) { it.value > int(i32.max()) }) => {
+            all.any((it) { it.value < 0 }) => "int"
+            "u32"
+        }
+        // `1u << 0` says that the numbers are flags, while a `sizeof` is wide and says nothing.
+        all.any((it) { it.is_unsigned and not it.is_wide }) => "u32"
         "i32"
     }
     if name is Some(it) { w.out.push!("pub {it} := (value: {type})") }
@@ -397,10 +460,4 @@ members := (w: &mut Writer, one: &header.Enum, name: Option(str)) {
             None => "pub {called}: {type} = {it}"
         })
     }
-}
-// Flags stay hexadecimal.
-digits := (body: &str) -> Option(str) {
-    text := body.trim("()").lower().trim_end("ul").strip_prefix("0x")?
-    value: u64 = numbers.parse(&text, 16)?
-    Some("0x{numbers.print(value, 16).upper()}")
 }

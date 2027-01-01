@@ -79,6 +79,7 @@ The limits are always on.
 | `limits` | the size of a head, `http.Limits(size = 65_536, headers = 100)` | 65,536 bytes, 100 headers |
 | `streams` | open requests on one HTTP/2 connection | 100 |
 | `parallel` | how many of those are worked on at once | 16 |
+| `resets` | how many more requests of one HTTP/2 connection can be given up or refused than are answered | 1,000 |
 | `idle` | the wait for the next request | 60 seconds |
 | `head` | the time for a whole head | 10 seconds |
 | `body` | the time for each 16 KB of a body, both ways | 30 seconds |
@@ -86,7 +87,7 @@ The limits are always on.
 | `unfinished` | bytes of incomplete [WebSocket](web.md#websocket) messages on the whole server | 64 MiB |
 
 - **A silent connection holds no task** and takes 1 to 2 KB, about 5 KB with TLS. When all places are taken, or the system has no room, the one silent the longest is closed, but never a WebSocket.
-- A worker is a connection with a request or a WebSocket of `request.socket`, not one whose handshake, head or frame is incomplete. Each has a task, which starts when all others are busy. An answer that takes long to make, such as a large packed file, lets others go first every 10 ms.
+- A worker is a connection with a request or a WebSocket of `request.socket`, not one whose handshake, head or frame is incomplete. Each has a task, which starts when all others are busy. An answer that takes long to make, such as a large packed file, lets others go first every 10 ms. **No client gets more than its turn.** After `resets` requests that it gave up, an HTTP/2 connection ends with `ENHANCE_YOUR_CALM`. One that sends without a pause, even pings, lets others have its worker every 10 ms. The lines around the chunks of a body can take 16 KB more than the chunks pay for (16 bytes and twice their size each).
 - **A task that waits for its client is no worker for that long**, and another one takes its place. It keeps its stack, about 70 KB, so at most `waiting` do that. One address, or one /64 of IPv6, never has more of them than are left: half when it is alone, less when others wait too. Whoever would need more gets an `io.Busy` from `body` or `read`, or its answer is cut off. Raise `waiting` behind a proxy that does not buffer, since all clients have its address then. A connection that is over also waits up to a second for the client to close it, without any task.
 - An incomplete head holds up to `limits.size` bytes. The client is told about `streams`, and more are refused. Those that wait for their turn have up to 4 x `limits.size` bytes of headers together, or are refused so that the client asks again. Of bodies a connection holds 1 MiB.
 - The first request has at least `head` to arrive, even with a shorter `idle`. A ping does not count as a request.

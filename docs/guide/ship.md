@@ -7,7 +7,7 @@ snacc build .                      # the executable, named after the directory
 snacc build . --out notes          # or where you say
 ```
 
-A hello world is about 21 kB.
+A hello world is about 20 kB.
 
 ## For other systems
 Any `snacc` builds for all of these, with no other tools:

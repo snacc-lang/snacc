@@ -20,7 +20,7 @@ To update, put a newer file in its place. To remove snacc, delete that file and 
 snacc package new hello    # makes hello/main.sn
 snacc run hello    # hello world
 snacc test hello   # 1 passed
-snacc build hello  # the executable hello/hello, about 21 kB
+snacc build hello  # the executable hello/hello, about 20 kB
 ```
 
 This is what `new` writes:

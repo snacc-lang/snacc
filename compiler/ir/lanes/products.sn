@@ -1,0 +1,147 @@
+pub(ir)
+
+use ir.build.build
+use ir.form
+use ir.lanes
+use ir.lanes.split
+
+// Products that are larger than a lane, for a machine that has no instruction for them: its halves
+// beside each other, every other lane at a time, or one after the other.
+
+pub work := (
+    b: &mut build.Builder
+    what: lanes.Work
+    n: int
+    x: &split.Row
+    y: &split.Row
+) -> split.Row {
+    (kind, type) := (lanes.kind(n), lanes.type(n))
+    vectors := split.adds(b, x)
+    what is {
+        lanes.WideLow | lanes.WideHigh and vectors => wide(b, what, &kind, type, x, y)
+        lanes.WideLow | lanes.WideHigh => {
+            from := { what is lanes.WideLow => 0, 1 }
+            each(b, &kind, x[from], y[from])
+        }
+        lanes.Pairs => pairs(b, &kind, x, y)
+        lanes.EvensSigned and vectors => signed(b, x, y)
+        lanes.MulHigh and x.len() == 2 and b.has(lanes.WideLow.code(type), 16) => {
+            low := split.work(b, lanes.WideLow.code(type), x, y)
+            high := split.work(b, lanes.WideHigh.code(type), x, y)
+            split.work(b, lanes.UnzipOdd.code(lanes.plain(kind.size)), &low, &high)
+        }
+        lanes.MulHigh and vectors and kind.size < 8 => upper(b, &kind, x, y)
+        _ => split.one_by_one(b, what, &kind, x, y)
+    }
+}
+twice := (kind: &lanes.Kind) -> int {
+    { kind.signed => lanes.signed(kind.size * 2), lanes.plain(kind.size * 2) }
+}
+// The whole products of one word of lanes, one after the other.
+each := (b: &mut build.Builder, kind: &lanes.Kind, x: int, y: int) -> split.Row {
+    mut out: split.Row = []
+    count := 4 / kind.size
+    for word in 0..2 {
+        mut all := -1
+        for i in 0..count {
+            far := (word * count + i) * kind.bits()
+            one := split.lane(b, x, far, kind.width())
+            other := split.lane(b, y, far, kind.width())
+            product := b.f.add!(form.Multiply, one, other, 0, 0)
+            cut := b.extend!(product, kind.size * 2)
+            there := { i == 0 => cut, split.moved(b, form.ShiftLeft, cut, i * kind.bits() * 2) }
+            all = { i == 0 => there, b.f.add!(form.Either, all, there, 0, 0) }
+        }
+        out.push!(all)
+    }
+    out
+}
+wide := (
+    b: &mut build.Builder
+    what: lanes.Work
+    kind: &lanes.Kind
+    type: int
+    x: &split.Row
+    y: &split.Row
+) -> split.Row {
+    zip := { what is lanes.WideLow => lanes.ZipLow, lanes.ZipHigh }
+    half := lanes.plain(kind.size)
+    // The lower and the upper halves of all products, which are then put together.
+    kind.size == 2 => {
+        low := split.work(b, lanes.Mul.code(half), x, y)
+        high := split.work(b, lanes.MulHigh.code(type), x, y)
+        split.work(b, zip.code(half), &low, &high)
+    }
+    (one, other) := (split.work(b, zip.code(half), x, x), split.work(b, zip.code(half), y, y))
+    kind.size == 4 => {
+        by := { kind.signed => lanes.EvensSigned, lanes.Evens }
+        split.work(b, by.code(lanes.plain(8)), &one, &other)
+    }
+    (first, second) := (odds(b, kind, &one), odds(b, kind, &other))
+    split.work(b, lanes.Mul.code(lanes.plain(2)), &first, &second)
+}
+// Every other lane, in the room of two: those that stand second there, and those that stand first.
+odds := (b: &mut build.Builder, kind: &lanes.Kind, x: &split.Row) -> split.Row {
+    down := { kind.signed => lanes.Sar, lanes.Shr }
+    split.shift_lanes(b, down, twice(kind), x, kind.bits())
+}
+evens := (b: &mut build.Builder, kind: &lanes.Kind, x: &split.Row) -> split.Row {
+    up := split.shift_lanes(b, lanes.Shl, twice(kind), x, kind.bits())
+    odds(b, kind, &up)
+}
+// The products of every other lane, those that stand first and those that stand second.
+products := (
+    b: &mut build.Builder
+    kind: &lanes.Kind
+    x: &split.Row
+    y: &split.Row
+) -> (split.Row, split.Row) {
+    kind.size == 4 => {
+        by := { kind.signed => lanes.EvensSigned, lanes.Evens }.code(lanes.plain(8))
+        (one, other) := (
+            split.shift_lanes(b, lanes.Shr, lanes.plain(8), x, 32)
+            split.shift_lanes(b, lanes.Shr, lanes.plain(8), y, 32)
+        )
+        (split.work(b, by, x, y), split.work(b, by, &one, &other))
+    }
+    (x_even, y_even) := (evens(b, kind, x), evens(b, kind, y))
+    (x_odd, y_odd) := (odds(b, kind, x), odds(b, kind, y))
+    by := lanes.Mul.code(twice(kind))
+    (split.work(b, by, &x_even, &y_even), split.work(b, by, &x_odd, &y_odd))
+}
+pairs := (
+    b: &mut build.Builder
+    kind: &lanes.Kind
+    x: &split.Row
+    y: &split.Row
+) -> split.Row {
+    (first, second) := products(b, kind, x, y)
+    split.work(b, lanes.Add.code(twice(kind)), &first, &second)
+}
+upper := (
+    b: &mut build.Builder
+    kind: &lanes.Kind
+    x: &split.Row
+    y: &split.Row
+) -> split.Row {
+    (first, second) := products(b, kind, x, y)
+    low := split.shift_lanes(b, lanes.Shr, lanes.plain(kind.size * 2), &first, kind.bits())
+    // The upper half of each, where it stands.
+    kept := lanes.spread(bits.shl(-1, kind.bits()), kind.size * 2)
+    high := split.with(b, lanes.And, &second, kept)
+    split.work(b, lanes.Or.code(lanes.plain(8)), &low, &high)
+}
+// A number below 0 counts 2^32 more without its sign, so the other one was added to the upper half
+// once too often.
+signed := (b: &mut build.Builder, x: &split.Row, y: &split.Row) -> split.Row {
+    word := lanes.plain(8)
+    plain := split.work(b, lanes.Evens.code(word), x, y)
+    more := (c: &mut build.Builder, of: &split.Row, other: &split.Row) -> split.Row {
+        below := split.shift_lanes(c, lanes.Sar, lanes.signed(4), of, 31)
+        split.work(c, lanes.And.code(word), &below, other)
+    }
+    (one, other) := (more(b, x, y), more(b, y, x))
+    both := split.work(b, lanes.Add.code(lanes.plain(4)), &one, &other)
+    above := split.shift_lanes(b, lanes.Shl, word, &both, 32)
+    split.work(b, lanes.Sub.code(word), &plain, &above)
+}

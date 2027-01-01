@@ -79,3 +79,22 @@ extern inline int shapes_two(void) { return 2; }
 extern const char *shapes_names[];
 _Static_assert(sizeof(int) == 4, "int; {");
 int __attribute__((ms_abi)) shapes_far(int);
+struct mixed {
+  int kind;
+  union { long long whole; double real; void *at; };
+  struct { short x; short y; } where;
+  union { float one; float all[3]; } floats;
+  int : 0;
+  unsigned low : 4, high : 4;
+  int : 3;
+  __attribute__((aligned(16))) char edge;
+  char rest[];
+};
+union bytes { struct { int a; char b; } pair; int n; };
+union only { int a; };
+enum tiny : unsigned char { TINY_ONE = 1 };
+struct small { enum tiny t; _Alignas(8) char c; };
+struct sized { unsigned long words[64 / sizeof (unsigned long int)]; char tail[_Alignof (long)]; };
+struct unsure { char c[unknown_here]; };
+extern int shapes_counter;
+struct mixed *shapes_mixed(union bytes b, union only o, struct small s, struct sized *z, struct unsure *u);

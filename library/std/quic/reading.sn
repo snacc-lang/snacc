@@ -1,0 +1,179 @@
+pub(std)
+
+use std.crypto.tls.packets
+use std.lists
+use std.quic.connection
+use std.quic.frames
+use std.quic.heads
+use std.quic.moving
+use std.quic.parameters
+use std.quic.paths
+use std.quic.recovery
+
+// What is done with the datagrams that come, up to what the packets in them say.
+
+connection.Connection {
+    // A datagram that came from there with that mark.
+    pub came! := (&mut self, datagram: &List(u8), from: paths.Place, mark: int, now: int) {
+        self.paths.arriving = Some(from)
+        self.mark = mark
+        self.take!(datagram, now)
+        self.paths.arriving = None
+        self.mark = 0
+    }
+    // A datagram that came from the other side, by the way in use unless `came!` says.
+    pub take! := (&mut self, datagram: &List(u8), now: int) {
+        if self.state is connection.Over { return }
+        if self.paths.elsewhere() is None { self.paths.on.came += datagram.len() }
+        self.each!(datagram, now)
+        // The keys for them may have come with this one.
+        if self.early.len() > 0 {
+            for one in replace(&mut self.early, []) { self.each!(&one, now) }
+        }
+        if &mut self.state is connection.Closing(goodbye) { goodbye.knock!() }
+    }
+    // Reads the packets of one datagram.
+    pub each! := (&mut self, datagram: &List(u8), now: int) {
+        mut at := 0
+        while at < datagram.len() {
+            Some(head) := heads.read(datagram, at, self.own.name.len()) else => return
+            { head } is {
+                heads.Sealed(long) => {
+                    self.packet!(datagram, at, &long, now)
+                    at = long.end
+                }
+                heads.Short(to, number) => {
+                    is_mine := self.names.is_mine(&to)
+                    if is_mine { self.on = to.copy() }
+                    is_read := is_mine and self.data!(datagram, at, number, now)
+                    // One that says that the other side forgot us looks like any other, and has no
+                    // name, 10.3.
+                    if not is_read and self.names.is_farewell(datagram) {
+                        self.state = connection.Draining(self.ends(now))
+                        self.end = Some(connection.Forgotten)
+                    }
+                    return
+                }
+                heads.Retry(to, from, token, proof) => {
+                    if to != self.own.name { return }
+                    whole := datagram.slice(at, datagram.len() - heads.proof)
+                    self.again!(from, token, &proof, &whole)
+                    return
+                }
+                heads.Versions(to, _, all) => {
+                    // Anybody could say so, but only before the server said something, 6.2.
+                    if self.is_client
+                            and to == self.own.name
+                            and self.is_fresh()
+                            and not all.has(heads.version) {
+                        self.state = connection.Over
+                        self.end = Some(connection.Said(frames.End(refused, Some(0), []), False))
+                    }
+                    return
+                }
+                heads.Unknown(_, _, _) => return
+            }
+        }
+    }
+    // Whether nothing of the other side was read so far.
+    is_fresh := (&self) -> bool { self.spaces[0].seen.newest() < 0 and not self.spaces[0].is_gone }
+    // The server wants a new first packet with this token, 8.1.2 and 17.2.5.
+    pub again! := (&mut self, from: List(u8), token: List(u8), proof: &List(u8), whole: &List(u8)) {
+        if not self.is_client or self.token.len() > 0 or not self.is_fresh() { return }
+        // A server that asks again has to give another name, 17.2.5.1.
+        if from == self.names.first { return }
+        if &packets.proof(&self.names.first, whole) != proof { return }
+        (own, other) := packets.Keys.first(&from)
+        self.names.again!(from)
+        self.token = token
+        self.recovery.forget!(frames.Initial)
+        space := &mut self.spaces[0]
+        space.reads = Some(other)
+        space.writes = Some(own)
+        space.says.lost!(0, space.says.next, False)
+    }
+    packet! := (&mut self, datagram: &List(u8), at: int, long: &heads.Long, now: int) {
+        place := recovery.index(long.level)
+        // Of data that is sent at once nothing was promised.
+        if long.level is frames.Early or self.spaces[place].is_gone { return }
+        if not self.names.is_ours(&long.to, self.is_client) { return }
+        // Nobody has shown with it that datagrams of this size get through, 14.1.
+        if place == 0 and not self.is_client and datagram.len() < parameters.least { return }
+        if not self.is_fresh() and long.from != self.names.origin { return }
+        // Only a client has a token to show.
+        if self.is_client and long.token.len() > 0 { return }
+        if self.spaces[place].reads is None { return self.wait!(datagram.slice(at, long.end)) }
+        packet := datagram.slice(at, long.end)
+        if self.opened!(place, long.level.copy(), &packet, long.at - at, now) and place == 0 {
+            self.names.call!(&long.from)
+        }
+    }
+    // Whether it was one of the other side, or may be one.
+    data! := (&mut self, datagram: &List(u8), at: int, number: int, now: int) -> bool {
+        packet := datagram.slice(at, datagram.len())
+        if self.spaces[2].reads is None {
+            self.wait!(packet)
+            return True
+        }
+        self.opened!(2, frames.Data, &packet, number - at, now)
+    }
+    // Keeps a packet for which the keys are missing, 4.1.4 of RFC 9001.
+    wait! := (&mut self, packet: List(u8)) {
+        if self.early.len() < 16 { self.early.push!(packet) }
+    }
+    // Reads a packet and does what it says. False when the other side did not make it.
+    opened! := (
+        &mut self
+        place: int
+        level: frames.Level
+        packet: &List(u8)
+        at: int
+        now: int
+    ) -> bool {
+        found := self.spaces[place].open!(packet, at, self.recovery.spaces[place].next) is {
+            Ok(it) => it
+            Err(why) => { self.fail!(why, now), return True }
+        }
+        Some((number, text)) := found else => return False
+        self.state is connection.Draining(_) => True
+        away := { place == 2 => self.paths.elsewhere(), None }
+        away is Some(from) and not self.meets!(from, packet.len(), now) => True
+        self.moment = now
+        self.has_asked = False
+        if place == 1 and not self.is_client {
+            // Whoever has these keys read what was sent there.
+            self.paths.on.is_valid = True
+            self.close_level!(0)
+        }
+        self.frames!(place, &level, &text, now) is {
+            Ok((is_asking, moves)) => {
+                space := &mut self.spaces[place]
+                newest := space.seen.newest()
+                if is_asking and number != newest + 1 { space.is_urgent = True }
+                space.seen.push!(number, now, is_asking)
+                if is_asking { space.taken += packet.len() }
+                self.count!(place)
+                // Only the newest one says where the other side is now, so that one which comes
+                // late does not lead back, 9.3.
+                if place == 2 and moves and number > self.paths.newest {
+                    self.paths.newest = number
+                    if away is Some(from) and not self.is_client { self.switch!(&from, now) }
+                }
+            }
+            Err(why) => self.fail!(why, now)
+        }
+        True
+    }
+    // Counts the mark of a packet that came, which the other side is told.
+    count! := (&mut self, place: int) {
+        marked := &mut self.spaces[place].marked
+        self.mark is {
+            0 => ()
+            1 => marked.second += 1
+            2 => marked.first += 1
+            _ => marked.full += 1
+        }
+    }
+}
+// Of `codes.Refused`.
+refused := 2

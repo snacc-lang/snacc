@@ -4,6 +4,10 @@ use ir.build.build
 use ir.form
 use ir.lanes
 use ir.lanes.across
+use ir.lanes.cuts
+use ir.lanes.ends
+use ir.lanes.packs
+use ir.lanes.products
 use ir.step
 use std.lists
 
@@ -38,6 +42,8 @@ pub work := (b: &mut build.Builder, n: int, x: &Row, y: &Row) -> Row {
         for _ in 1..x.len() { out.push!(none) }
         return out
     }
+    // Each half of the result is made of sixteen bytes of both, or of two times sixteen of one.
+    x.len() > least and (lanes.work(n).widens() or lanes.work(n).halves()) => halved(b, n, x, y)
     // Places that are known are only known after `once`: `shuffles` sees to it. Not for a machine
     // without lanes, which the passes may not all see.
     if has(n) or (lanes.work(n) is lanes.Lookup and has(lanes.And.code(lanes.plain(8)))) {
@@ -64,9 +70,18 @@ pub work := (b: &mut build.Builder, n: int, x: &Row, y: &Row) -> Row {
     signed := { kind.real => type, lanes.signed(kind.size) }
     compares := has(lanes.Lt.code(signed))
     word := lanes.plain(8)
+    what is lanes.MulHigh | lanes.Pairs | lanes.EvensSigned or what.widens() =>
+        products.work(b, what, n, x, y)
+    what.halves() => packs.work(b, what, n, x, y)
+    what is lanes.CutSat => cuts.work(b, n, x, y)
     what.crosses() => across.work(b, what, &kind, x, y)
     what is {
         lanes.Signs => signs(b, &kind, x)
+        lanes.Sums => {
+            mut out: Row = []
+            for v in x { out.push!(added(b, v)) }
+            out
+        }
         lanes.And => words(b, form.Both, x, y)
         lanes.Or => words(b, form.Either, x, y)
         lanes.Xor => words(b, form.Differ, x, y)
@@ -86,6 +101,37 @@ pub work := (b: &mut build.Builder, n: int, x: &Row, y: &Row) -> Row {
             more := work(b, lanes.Lt.code(type), y, x)
             with(b, lanes.Xor, &more, -1)
         }
+        // What is taken away from the one is as much as it has more than the other.
+        lanes.Min | lanes.Max
+                and not kind.real
+                and not kind.signed
+                and has(
+                    lanes.SubSat.code(type)
+                ) => {
+            more := work(b, lanes.SubSat.code(type), x, y)
+            {
+                what == lanes.Min => work(b, lanes.Sub.code(type), x, &more)
+                work(b, lanes.Add.code(type), y, &more)
+            }
+        }
+        // The sign comes down as zeros, and is then spread over those.
+        lanes.Sar and has(lanes.Sub.code(type)) => {
+            down := shift_by(b, lanes.Shr, lanes.plain(kind.size), x, y[0])
+            top := b.number!({ kind.size == 8 => int.min(), bits.shl(1, kind.bits() - 1) })
+            one := b.f.add!(form.ShiftRight, top, y[0], 0, 0)
+            sign := {
+                kind.size == 8 => one
+                {
+                    every := b.number!(lanes.ones(kind.size))
+                    b.f.add!(form.Multiply, one, every, 0, 0)
+                }
+            }
+            signs := List.repeat(sign, x.len())
+            turned := work(b, lanes.Xor.code(word), &down, &signs)
+            work(b, lanes.Sub.code(type), &turned, &signs)
+        }
+        lanes.AddSat | lanes.SubSat and kind.size == 4 and has(lanes.Lt.code(signed)) =>
+            ends.work(b, what, type, kind.signed, x, y)
         lanes.Min | lanes.Max and compares => {
             when := {
                 what == lanes.Min => work(b, lanes.Lt.code(type), x, y)
@@ -152,14 +198,36 @@ pub work := (b: &mut build.Builder, n: int, x: &Row, y: &Row) -> Row {
             stays := work(b, lanes.And.code(word), x, &List.repeat(mask, x.len()))
             work(b, what.code(lanes.plain(2)), &stays, y)
         }
-        _ => {
-            mut out: Row = []
-            for i in 0..x.len() {
-                out.push!(each(b, what, kind, x[i], y[{ what.shifts() => 0, i }]))
-            }
-            out
-        }
+        _ => one_by_one(b, what, &kind, x, y)
     }
+}
+halved := (b: &mut build.Builder, n: int, x: &Row, y: &Row) -> Row {
+    half := x.len() / 2
+    (low, high) := (x.slice(0, half), x.slice(half, x.len()))
+    (first, second) := (y.slice(0, half), y.slice(half, y.len()))
+    (work_of, type) := (lanes.work(n), lanes.type(n))
+    (one, other) := {
+        // A half of the products is made of the halves of one half of the lanes.
+        work_of.widens() => {
+            (a, c) := { work_of is lanes.WideHigh => (&high, &second), (&low, &first) }
+            (work(b, lanes.WideLow.code(type), a, c), work(b, lanes.WideHigh.code(type), a, c))
+        }
+        (work(b, n, &low, &high), work(b, n, &first, &second))
+    }
+    mut out := one
+    out.extend!(&other)
+    out
+}
+pub one_by_one := (
+    b: &mut build.Builder
+    what: lanes.Work
+    kind: &lanes.Kind
+    x: &Row
+    y: &Row
+) -> Row {
+    mut out: Row = []
+    for i in 0..x.len() { out.push!(each(b, what, kind, x[i], y[{ what.shifts() => 0, i }])) }
+    out
 }
 least := 2
 // The top bit of each lane, one after the other.
@@ -177,6 +245,18 @@ signs := (b: &mut build.Builder, kind: &lanes.Kind, x: &Row) -> Row {
     }
     none := b.number!(0)
     [out, none]
+}
+// The bytes of a word, added two by two and then by what a product puts into the highest sixteen
+// bits.
+added := (b: &mut build.Builder, v: int) -> int {
+    low := b.number!(lanes.spread(0xFF, 2))
+    even := b.f.add!(form.Both, v, low, 0, 0)
+    down := moved(b, form.ShiftRight, v, 8)
+    odd := b.f.add!(form.Both, down, low, 0, 0)
+    both := b.f.add!(form.Item, even, odd, 1, 0)
+    every := b.number!(lanes.ones(2))
+    all := b.f.add!(form.Multiply, both, every, 0, 0)
+    moved(b, form.ShiftRight, all, 48)
 }
 // From words to one value, and back.
 join := (b: &mut build.Builder, x: &Row, from: int, to: int) -> int {
@@ -197,18 +277,42 @@ words := (b: &mut build.Builder, what: form.What, x: &Row, y: &Row) -> Row {
     for i in 0..x.len() { out.push!(b.f.add!(what, x[i], y[i], 0, 0)) }
     out
 }
-with := (b: &mut build.Builder, what: lanes.Work, x: &Row, word: int) -> Row {
+pub with := (b: &mut build.Builder, what: lanes.Work, x: &Row, word: int) -> Row {
+    with_lanes(b, what, lanes.plain(8), x, word)
+}
+// The same with lanes of this type, which stand in the word.
+pub with_lanes := (
+    b: &mut build.Builder
+    what: lanes.Work
+    type: int
+    x: &Row
+    word: int
+) -> Row {
     v := b.number!(word)
-    work(b, what.code(lanes.plain(8)), x, &List.repeat(v, x.len()))
+    work(b, what.code(type), x, &List.repeat(v, x.len()))
+}
+// Whether the machine has lanes of this size at all.
+pub adds := (b: &build.Builder, x: &Row) -> bool {
+    has := b.has
+    has(lanes.And.code(lanes.plain(8)), x.len() * step.word)
 }
 shift := (b: &mut build.Builder, what: lanes.Work, x: &Row, far: int) -> Row {
     shift_lanes(b, what, lanes.plain(8), x, far)
 }
-shift_lanes := (b: &mut build.Builder, what: lanes.Work, type: int, x: &Row, far: int) -> Row {
+pub shift_lanes := (
+    b: &mut build.Builder
+    what: lanes.Work
+    type: int
+    x: &Row
+    far: int
+) -> Row {
     v := b.number!(far)
+    shift_by(b, what, type, x, v)
+}
+shift_by := (b: &mut build.Builder, what: lanes.Work, type: int, x: &Row, far: int) -> Row {
     none := b.number!(0)
     mut by := List.repeat(none, x.len())
-    by[0] = v
+    by[0] = far
     work(b, what.code(type), x, &by)
 }
 // The lanes of one word, each on its own.
@@ -288,66 +392,40 @@ lanewise := (b: &mut build.Builder, what: lanes.Work, kind: &lanes.Kind, x: int,
         lanes.Shl => b.f.add!(form.ShiftLeft, x, y, 0, 0)
         lanes.Shr => b.f.add!(form.ShiftRight, x, y, 0, 0)
         lanes.Sar => { wide := b.extend!(x, -size), b.f.add!(form.ShiftRightSigned, wide, y, 0, 0) }
-        lanes.AddSat | lanes.SubSat => full(b, what, kind, x, y)
+        lanes.AddSat | lanes.SubSat => ends.one(b, what, kind, x, y)
         lanes.Trunc => trunc(b, size, x)
         lanes.Make => b.f.add!(form.MakeFloat, x, 0, 0, { kind.signed or size < 8 => size, -size })
         lanes.Cut => b.f.add!(form.CutFloat, x, 0, 0, size)
+        lanes.CutSat => cuts.one(b, size, x)
         lanes.Evens => {
             half := 4
             (one, other) := (b.extend!(x, half), b.extend!(y, half))
             b.f.add!(form.Multiply, one, other, 0, 0)
         }
+        lanes.EvensSigned => {
+            half := -4
+            (one, other) := (b.extend!(x, half), b.extend!(y, half))
+            b.f.add!(form.Multiply, one, other, 0, 0)
+        }
+        lanes.MulHigh and size == 8 =>
+            b.f.add!({ kind.signed => form.HighSigned, form.High }, x, y, 0, 0)
+        lanes.MulHigh => {
+            whole := b.f.add!(form.Multiply, x, y, 0, 0)
+            moved(b, form.ShiftRight, whole, kind.bits())
+        }
         lanes.And | lanes.Or | lanes.Xor => panic("this is done a word at a time")
         lanes.ZipLow | lanes.ZipHigh | lanes.UnzipEven | lanes.UnzipOdd | lanes.Pack |
-            lanes.Lookup | lanes.AesRound | lanes.AesLast | lanes.ProductLow | lanes.ProductHigh =>
+            lanes.Lookup | lanes.AesRound | lanes.AesLast | lanes.ProductLow | lanes.ProductHigh |
+            lanes.WideLow | lanes.WideHigh | lanes.PackSigned | lanes.PackUnsigned =>
                 panic("this takes lanes from elsewhere")
-        lanes.Signs | lanes.Sums => panic("this is made of all lanes at once")
+        lanes.Signs | lanes.Sums | lanes.Pairs => panic("this is made of all lanes at once")
     }
 }
 // The first where this has every bit set, and the second where it has none.
-choose := (b: &mut build.Builder, when: int, yes: int, no: int) -> int {
+pub choose := (b: &mut build.Builder, when: int, yes: int, no: int) -> int {
     both := b.f.add!(form.Differ, yes, no, 0, 0)
     some := b.f.add!(form.Both, both, when, 0, 0)
     b.f.add!(form.Differ, no, some, 0, 0)
-}
-full := (b: &mut build.Builder, what: lanes.Work, kind: &lanes.Kind, x: int, y: int) -> int {
-    adds := what == lanes.AddSat
-    made := { adds => b.f.add!(form.Item, x, y, 1, 0), b.f.add!(form.Subtract, x, y, 0, 0) }
-    if kind.size < 8 {
-        // The word has room for more than the lane.
-        (low, high) := {
-            kind.signed =>
-                (bits.not(bits.shl(1, kind.bits() - 1) - 1), bits.shl(1, kind.bits() - 1) - 1)
-            (0, bits.shl(1, kind.bits()) - 1)
-        }
-        (least, most) := (b.number!(low), b.number!(high))
-        below := all(b, b.f.add!(form.Less, made, least, 0, 0))
-        cut := choose(b, below, least, made)
-        above := all(b, b.f.add!(form.Less, most, cut, 0, 0))
-        return choose(b, above, most, cut)
-    }
-    if not kind.signed {
-        // It went around when it is less than what it began with, or began with less than is taken
-        // away.
-        beyond := all(
-            b
-            { adds => b.f.add!(form.Inside, made, x, 0, 0), b.f.add!(form.Inside, x, y, 0, 0) }
-        )
-        end := b.number!({ adds => -1, 0 })
-        return choose(b, beyond, end, made)
-    }
-    // The sign is wrong: both had the same one, or two that differ for a difference, and the result
-    // has another.
-    (turned, other) := (
-        b.f.add!(form.Differ, x, made, 0, 0)
-        { adds => b.f.add!(form.Differ, y, made, 0, 0), b.f.add!(form.Differ, x, y, 0, 0) }
-    )
-    wrong := b.f.add!(form.Both, turned, other, 0, 0)
-    beyond := moved(b, form.ShiftRightSigned, wrong, 63)
-    sign := moved(b, form.ShiftRightSigned, x, 63)
-    most := b.number!(int.max())
-    end := b.f.add!(form.Differ, sign, most, 0, 0)
-    choose(b, beyond, end, made)
 }
 // From this one on a float has nothing behind its point, and a NaN is less than nothing.
 trunc := (b: &mut build.Builder, size: int, x: int) -> int {

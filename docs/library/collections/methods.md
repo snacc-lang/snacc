@@ -12,7 +12,7 @@ What has the same name does the same on each. `List` has many more: see [lists](
 | adds | `push!` | `push!` | `push!` | `set!` | `push!` | `set!` | `push!` | `push!` | `set!` |
 | takes out | `pop!`, `remove!` | `pop!` | `pop!` | `remove!` | `remove!` | `remove!` | `remove!` | `remove!` | `remove!` |
 | looks | `get` | `get` | `peek`, `items` | `get`, `pairs` | `items` | `get`, `pairs` | `items` | `items` | `peek` |
-| `first`, `last` | yes | yes | no [4] | no [5] | no [5] | yes | yes | no [6] | no |
+| `first`, `last` | yes | yes | no [4] | no [5] | no [5] | yes | yes | yes | no |
 | `map` | yes | no | no | yes | no | yes | no | no | no |
 | `==`, `hash` | in order | in order | the items | the pairs | the items | the pairs | the items | the items | in the order of use |
 | `union` and the like | no | no | no | no | yes | no | yes | yes | no |
@@ -22,4 +22,3 @@ What has the same name does the same on each. `List` has many more: see [lists](
 3. `items().has(item)` says that it looks at every item.
 4. `peek` is the first. The last is nowhere in particular.
 5. `remove!` moves the last into the gap, so the order says little. `keys()` and `items()` have it.
-6. `next(0)` is the first.

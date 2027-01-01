@@ -29,6 +29,8 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 | `Client(&roots, &random, &clock, protocols, ..)` | a client that connects to servers `roots` vouch for |
 | `client.connect(&socket, addr, name)` | a `Connection` after the handshake. The certificate has to be for `name`. `sys.net.resolve` gives the address |
 | `Server(&identity, &random, &clock, protocols, ..)` | a server that shows this certificate, see [`tls`](tls.md) |
+| `socket.rebind(udp)` | goes on with another socket, see [below](#when-the-way-changes) |
+| `socket.listen(udp)` | listens there too, for a server's `preferred` address |
 | `socket.arrivals()` | the incoming clients, for `sys.tasks.from`. `next!` waits for one |
 | `server.accept(&socket, arrival)` | a `Connection` after the handshake. Do it in the client's task, since a slow client takes its time |
 
@@ -36,12 +38,14 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 
 | Option | Is |
 |---|---|
-| `limits` | `quic.Limits(data, stream, both, one, idle)` |
+| `limits` | `quic.Limits(datagram, data, stream, both, one, idle)` |
 | `clients` | server only: who has to have signed client certificates |
+| `preferred` | server only: an address that clients are to use after the handshake |
 | `timeout` | for a whole handshake, in nanoseconds. 10 seconds |
 
 | `Limits` | Limits | Default |
 |---|---|---|
+| `datagram` | the longest datagram that is sent and taken, 1,200 to 65,527 | 65,527 |
 | `data`, `stream` | bytes that may wait here, in all and per stream | 1 MiB, 256 KiB |
 | `both`, `one` | streams the other side may have open, two-way and one-way | 100, 100 |
 | `idle` | nanoseconds of silence before the connection is over | 30 seconds |
@@ -56,7 +60,7 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 | `accept(..)` | returns the next `Stream` the other side opened |
 | `close(code, reason)` | ends it at once with all its streams. The other side gets both as `Closed`, after what came before |
 | `protocol()`, `peer_certificates()` | what both speak; the other side's certificates, its own first |
-| `peer_addr()` | the other side's address |
+| `peer_addr()` | where the other side is now |
 
 | On a `Stream` | Does |
 |---|---|
@@ -75,7 +79,55 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 
 ## Somebody has to wait
 
-**The connections of a socket have no thread of their own.** A task that waits for a stream, a client or a handshake also reads for all others on that socket, answers, and resends what got lost. A `write` takes in what has already come. A server that waits for clients always does. A program with only a client that computes for long stays silent to the other side.
+**The connections of a socket have no thread of their own.** A task that waits for a stream, a client or a handshake also reads for all others on that socket, answers, and resends what got lost. A `write` takes in what has already come. A server that waits for clients always does. A program with only a client that computes for long stays silent to the other side. The other side's `flush` can then wait as long, for the news that all arrived.
+
+## When the way changes
+
+**A connection stays when the other side's address changes.** A NAT that gives it another port, or a client that went to another network, is followed as soon as a datagram of the connection comes from there. The new address is asked whether it is the other side, and until it answers it gets at most three times what came from there. Somebody who copies datagrams and sends them from elsewhere cannot lead the connection away for longer than that question takes.
+
+When your own machine gets another address, such as a phone that leaves the wifi, give the socket a new one:
+
+```parts
+use std.io
+use std.net
+use std.quic
+
+moved := (sys: &System, socket: &quic.Socket) -> Result((), io.Error) {
+    socket.rebind(sys.net.udp(address = "0.0.0.0")?)
+}
+```
+
+The connections that this side began move to it. Each takes a new connection identifier first, so that somebody who sees both networks cannot tell that they are one connection by it. A connection whose server said that clients may not move stays where it was.
+
+A server can send its clients to another address after the handshake. `listen` there with the same socket, and name it:
+
+```parts
+use std.crypto.tls
+use std.io
+use std.net
+use std.quic
+use std.random
+use std.time
+
+listens := (sys: &System, socket: &quic.Socket, port: int) -> Result((), io.Error) {
+    socket.listen(sys.net.udp(port = port, address = "0.0.0.0")?)
+    Ok(())
+}
+rather := (sys: &System, identity: &tls.Identity, there: net.Addr) {
+    server := quic.Server(identity, &sys.random, &sys.clock, ["echo"], preferred = Some(there))
+    _ = server
+}
+```
+
+A client goes there only when the new address answers, and never from a public address to one of its own machine or net.
+
+## How fast the way is used
+
+- **Datagrams start at 1,200 bytes and grow** to what the way takes, found by trying (RFC 8899). When large ones stop arriving, it goes back to 1,200 and looks again. `Limits(datagram = 1200)` turns the search off.
+- Marks of routers that are full (ECN) make a connection slow down before anything is lost. A way that takes the marks off or drops marked datagrams is noticed, and they are no longer set.
+- How much is on the way grows and shrinks as CUBIC (RFC 9438) says, and datagrams are paced.
+
+On macOS and Windows datagrams grow and connections move as on Linux, but there are no marks and each datagram is a call of its own.
 
 ## Errors and limits
 
@@ -87,7 +139,8 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 | `Over` | the stream is over |
 
 - Before a client has proven its address, a server sends it at most three times what came from there. One that answers a `Retry` with a wrong or old token is told so (`INVALID_TOKEN`).
-- There is no data in the first datagram (0-RTT), which others could replay, and a connection cannot move to another address.
+- There is no data in the first datagram (0-RTT), which others could replay.
+- Of a connection three ways are remembered beside the one in use, and each side gives the other at most 4 names for it.
 
 ## Example
 

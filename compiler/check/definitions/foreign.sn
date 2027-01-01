@@ -3,8 +3,8 @@ pub(check, generate)
 use check.bodies.bodies
 use check.bodies.places
 use check.check
-use check.cover
 use check.definitions.attributes
+use check.definitions.foreign.records
 use check.explain.rights
 use check.required
 use check.types
@@ -46,87 +46,37 @@ pub fixed_count := (c: &mut check.Checker, e: int) -> Option(int) {
     }
     None
 }
-// The type that C is given for this one: that of its only field, and so on.
-pub plain := (c: &mut types.Types, type: int) -> int {
-    at := c.plain(type)
-    c.is_scalar(at) or not c.see(at) is types.Known(_, _) => at
-    cover.case_count(c, at) != 1 => at
-    parts := cover.case_parts(c, at, 0)
-    { parts.len() == 1 => plain(c, c.at(parts, 0)), at }
-}
-// A record around a signed number holds its bits alone, and the number on its own has the sign
-// above them: how many bytes that is for, 0 for all other types.
-pub wrapped := (c: &mut types.Types, type: int) -> int {
-    at := plain(c, type)
-    at == c.plain(type) => 0
-    Some(it) := c.integer(at) else => 0
-    { it.width() < 0 and it.width() > -step.word => -it.width(), 0 }
-}
-pub kind := (c: &mut types.Types, bool: int, plain: int) -> Option(step.Kind) {
-    scalar(c, bool, plain) is Some(it) => Some(it)
-    mut fields: List(step.Field) = []
-    out := layout(c, bool, plain, 0, &mut fields)?
-    Some(step.Record(out.size, fields))
-}
-// The same for what is no record.
-scalar := (c: &types.Types, bool: int, plain: int) -> Option(step.Kind) {
-    plain == types.unit_type or plain == types.never_type => Some(step.Nothing)
-    plain == bool => Some(step.Whole(1))
-    c.float(plain) is Some(it) => Some(step.Real(it.size))
-    c.integer(plain) is Some(it) => Some(step.Whole(it.width()))
+// What a function without a body stands for, when it is not one of a library: the variant of
+// `c.Symbol` in front of it.
+pub Symbol := Variable | Indirect | Address
+pub symbol := (c: &mut check.Checker, e: int) -> Option(Symbol) {
+    records.chosen(c, definition(c, e), required.CSymbol) is Some(n) => Some({
+        n == 0 => Variable
+        n == 1 => Indirect
+        Address
+    })
     None
 }
-
-// A record as C lays it out: each field behind the one before, at a multiple of what it needs, as
-// `std.c.layout` does for what `c.Memory` holds. `parts` are the types of its own fields and where
-// they stand.
-pub Layout := (size: int, aligned: int, parts: List((int, int)))
-// That of the record `type`, whose numbers go to `out`, `from` bytes on. None for what C has not.
-pub layout := (
-    c: &mut types.Types
-    bool: int
-    type: int
-    from: int
-    out: &mut List(step.Field)
-) -> Option(Layout) {
-    is_record := c.see(type) is {
-        types.Tuple(_, _) => True
-        types.Known(d, _) => d != types.array_declaration and c.declarations[d].cases.len() == 1
-        _ => False
-    }
-    parts := { is_record => cover.case_parts(c, type, 0), tree.Span(0, 0) }
-    mut done := Layout(0, 1, [])
-    for i in 0..parts.len() {
-        one := plain(c, c.at(parts, i))
-        mut inner: List(step.Field) = []
-        (size, aligned) := scalar(c, bool, one) is {
-            Some(step.Whole(n)) => {
-                inner.push!(step.Field(0, numbers.abs(n), False))
-                (numbers.abs(n), numbers.abs(n))
-            }
-            Some(step.Real(n)) => { inner.push!(step.Field(0, n, True)), (n, n) }
-            Some(_) => return None
-            None => {
-                it := layout(c, bool, one, 0, &mut inner)?
-                (it.size, it.aligned)
-            }
-        }
-        at := numbers.round_up(done.size, aligned)
-        for field in &inner { out.push!(step.Field(from + at + field.at, field.size, field.real)) }
-        done.parts.push!((one, at))
-        done.size = at + size
-        done.aligned = numbers.max(done.aligned, aligned)
-    }
-    done.size = numbers.round_up(done.size, done.aligned)
-    // C has no record without a number in it.
-    { done.size > 0 => Some(done), None }
+// The type that C is given for this one.
+pub plain := (c: &mut check.Checker, type: int) -> int { records.plain(c, type) }
+// A record around a signed number holds its bits alone, and the number on its own has the sign
+// above them: how many bytes that is for, 0 for all other types.
+pub wrapped := (c: &mut check.Checker, type: int) -> int {
+    at := plain(c, type)
+    at == c.types.plain(type) => 0
+    Some(it) := c.types.integer(at) else => 0
+    { it.width() < 0 and it.width() > -step.word => -it.width(), 0 }
+}
+pub kind := (c: &mut check.Checker, plain: int) -> Result(step.Kind, records.Why) {
+    records.kind(c, plain, records.For())
 }
 
 pub(check) call := (c: &mut check.Checker, e: int, items: tree.Span, want: int) -> check.Got {
     at := definition(c, e)
     raw_too(c, at)
     tree.Named(name, of, _, body) := c.kind(at) else => panic("a function of C without a name")
-    if library(c, e) is None {
+    means := symbol(c, e)
+    if library(c, e) is None and (means is None or means == Some(Variable)) {
         c.refuse(c.bad(
             at
             "foreign.function.library"
@@ -137,17 +87,19 @@ pub(check) call := (c: &mut check.Checker, e: int, items: tree.Span, want: int) 
         c.refuse(c.bad(at, "foreign.function.type", "a function of C has no type parameters"))
     }
     first := fixed_count(c, e).or(items.len())
+    mut takes: List(step.Kind) = []
     for i in items.from..items.to {
         tree.Item(_, value) := c.kind(c.link(i)) else => continue
         got := places.looked(c, value, -1)
         if c.types.see(c.types.plain(got.type)) is types.Arrow(_, _) {
             called_back(c, value, at, got.type)
+            takes.push!(step.Whole(step.word))
             continue
         }
-        fits(c, value, got.type)
-        kind := held(c, got.type)
-        if kind == Some(step.Nothing) { lacks(c, value, got.type) }
-        if i - items.from >= first and kind is Some(it) and widened(&it) is Some(wide) {
+        kind := held(c, value, got.type)
+        takes.push!(kind.copy())
+        if kind == step.Nothing { lacks(c, value, records.Unlike(got.type)) }
+        if i - items.from >= first and widened(&kind) is Some(wide) {
             c.refuse(c.bad(
                 value
                 "foreign.variadic.type"
@@ -158,8 +110,41 @@ pub(check) call := (c: &mut check.Checker, e: int, items: tree.Span, want: int) 
     tree.Function(_, gives, _) := c.kind(body) else => panic("a function of C without a body")
     // Nothing is wanted of a body that gives nothing.
     out := { want < 0 => types.unit_type, want }
-    fits(c, gives, out)
+    gave := held(c, gives, out)
+    if means is Some(it) { fits_symbol(c, at, &it, &takes, &gave) }
     c.plainly(out)
+}
+fits_symbol := (
+    c: &mut check.Checker
+    at: int
+    means: &Symbol
+    takes: &List(step.Kind)
+    gives: &step.Kind
+) {
+    wanted := means is {
+        Variable => {
+            takes.len() == 0 and is_word(gives) => return
+            "`@c.Variable` gives the address of a variable of C: write `() -> c.Pointer(T)`"
+        }
+        Indirect => {
+            takes.len() > 0 and is_word(&takes[0]) => return
+            "`@c.Indirect` calls the address that it is given first: write `(at: c.Pointer(u8), ...)`"
+        }
+        Address => {
+            takes.len() == 1 and is_word(gives) and takes_functions_here(c, at) => return
+            "`@c.Address` gives the address of a function: write `(f: (i32) -> ()) -> c.Pointer(u8)`"
+        }
+    }
+    c.refuse(c.bad(at, "foreign.function.type", wanted))
+}
+// An address, or a number of its size.
+is_word := (kind: &step.Kind) -> bool { kind is step.Whole(n) and numbers.abs(n) == step.word }
+// Whether the one parameter of this definition is a function.
+takes_functions_here := (c: &mut check.Checker, at: int) -> bool {
+    tree.Named(_, _, _, body) := c.kind(at) else => False
+    tree.Function(parameters, _, _) := c.kind(body) else => False
+    tree.Parameter(_, type, _) := c.kind(c.link(parameters.from)) else => False
+    c.kind(type) is tree.Arrow(_, _)
 }
 // What a value is passed as where the header has no type for it. C calls these promotions.
 widened := (kind: &step.Kind) -> Option(str) {
@@ -170,18 +155,26 @@ widened := (kind: &step.Kind) -> Option(str) {
     }
 }
 // What C gives a function of this type and gets back, when it can call one.
-pub signature := (c: &mut types.Types, bool: int, type: int) -> Option(step.Signature) {
-    types.Arrow(all, gives) := c.see(c.plain(type)) else => None
+pub signature := (c: &mut check.Checker, type: int, on: records.For) -> Option(step.Signature) {
+    types.Arrow(all, gives) := c.types.see(c.types.plain(type)) else => None
     mut takes: List(step.Kind) = []
     for i in 0..all.len() {
-        one := plain(c, c.at(all, i))
-        it := scalar(c, bool, one)?
+        one := c.types.at(all, i)
+        it := passed(c, one, on)?
         if it == step.Nothing { return None }
-        width := wrapped(c, c.at(all, i))
+        width := wrapped(c, one)
         takes.push!({ width > 0 => step.Whole(width), it })
     }
-    out := plain(c, gives)
-    Some(step.Signature(takes, scalar(c, bool, out)?))
+    Some(step.Signature(takes, passed(c, gives, on)?))
+}
+// What a call can keep: a record that is aligned to more than the stack is can't be passed.
+passed := (c: &mut check.Checker, type: int, on: records.For) -> Option(step.Kind) {
+    one := plain(c, type)
+    records.kind(c, one, on) is {
+        Ok(step.Record(_, _, align, _, _)) and align > 16 => None
+        Ok(it) => Some(it)
+        Err(_) => None
+    }
 }
 called_back := (c: &mut check.Checker, e: int, at: int, type: int) {
     // A call by a method does not say which function it goes to.
@@ -192,12 +185,11 @@ called_back := (c: &mut check.Checker, e: int, at: int, type: int) {
             "a function of C that takes a function stands outside of types"
         ))
     }
-    boolean := c.types.plain(c.core.bool)
-    if signature(&mut c.types, boolean, type) is None {
+    if signature(c, type, records.For()) is None {
         c.refuse(c.bad(
             e
             "foreign.callback.type"
-            "C cannot call `{c.show(type)}`: it gives and gets only numbers, `bool` and `c.Pointer`"
+            "C cannot call `{c.show(type)}`: it gives and gets only numbers, `bool`, `c.Pointer` and records of them"
         ))
     }
 }
@@ -278,18 +270,33 @@ raw_too := (c: &check.Checker, at: int) {
         ))
     }
 }
-fits := (c: &mut check.Checker, e: int, type: int) {
-    if held(c, type) is None { lacks(c, e, type) }
+// What the value of this type is to C, or the refusal that says why it is nothing.
+held := (c: &mut check.Checker, e: int, type: int) -> step.Kind {
+    one := plain(c, type)
+    kind(c, one) is {
+        Ok(step.Record(_, _, align, _, _)) and align > 16 => {
+            c.refuse(c.bad(
+                e
+                "foreign.function.type"
+                "`{c.show(type)}` is aligned to {align} bytes, which no call can keep: pass a `c.Pointer` to it"
+            ))
+        }
+        Ok(it) => it
+        Err(why) => lacks(c, e, why)
+    }
 }
-held := (c: &mut check.Checker, type: int) -> Option(step.Kind) {
-    one := plain(&mut c.types, type)
-    bool := c.types.plain(c.core.bool)
-    kind(&mut c.types, bool, one)
-}
-lacks := (c: &mut check.Checker, e: int, type: int) -> Never {
-    c.refuse(c.bad(
-        e
-        "foreign.function.type"
-        "C has nothing like `{c.show(type)}`: only numbers, `bool`, `c.Pointer` and records of them go there"
-    ))
+lacks := (c: &mut check.Checker, e: int, why: records.Why) -> Never {
+    message := why is {
+        records.Unlike(type) => {
+            records.is_array(&c.types, c.types.plain(type)) =>
+                "C passes no array by value: pass a `c.Pointer` to its first item"
+            "C has nothing like `{c.show(type)}`: only numbers, `bool`, `c.Pointer` and records of them go there"
+        }
+        records.Empty(type) => "`{c.show(type)}` has no number in it, and C has no such record"
+        records.Variant(type) => "each variant of the union `{c.show(type)}` holds one value"
+        records.Uncovered(type) =>
+            "the first variant of the union `{c.show(type)}` does not cover all of it, so what C returns would be lost: put first a variant that has no padding and every byte, as `Array(u8, n)`"
+        records.Width(type, wide) => "`{c.show(type)}` has no bit field of {wide} bits"
+    }
+    c.refuse(c.bad(e, "foreign.function.type", message))
 }

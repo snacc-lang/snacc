@@ -60,7 +60,7 @@ panic: index 7 out of bounds: length 3 [index.item.bounds]
   main.sn:30:5 in main
 ```
 
-The first place is the operation that panicked, followed by each call that led there, up to `main`. Inlined calls are listed too. Places inside `core` are left out, so the first one is where you called into it. With more than fifteen places you see the first ten, the last five, and how many are in between.
+The first place is the operation that panicked, followed by each call that led there, up to `main`. Inlined calls are listed too. A line that repeats, as in a recursion, is shown once with how often: `(30 times)`. Places inside `core` are left out, so the first one is where you called into it. With more than fifteen places you see the first ten, the last five, and how many are in between.
 
 ## Lists and strings
 

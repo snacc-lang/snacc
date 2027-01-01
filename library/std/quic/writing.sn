@@ -2,38 +2,63 @@ pub(std)
 
 use std.lists
 use std.numbers
+use std.os
 use std.quic.codes
 use std.quic.connection
 use std.quic.frames
 use std.quic.heads
 use std.quic.parameters
+use std.quic.paths
 use std.quic.recovery
 use std.quic.wire
 use std.time
 
 // What a connection sends next, RFC 9000, 12 to 14.
 
+// Less room than this is not worth a datagram.
+smallest := 64
+// A datagram, where it goes, and the bits that the way may change.
+pub Out := (bytes: List(u8), place: paths.Place, mark: int)
 // A packet that is not sealed yet.
-Draft := (place: int, number: int, text: List(u8), kept: List(connection.Kept), is_asking: bool)
+Draft := (
+    place: int
+    number: int
+    text: List(u8)
+    kept: List(connection.Kept)
+    is_asking: bool
+    is_about_way: bool
+)
 
-// The next datagram, if there is something to say and the way has room for it.
+// The next datagram for the way in use, if there is something to say and room for it.
 pub next := (all: &mut connection.Connection, now: int) -> Option(List(u8)) {
+    out(all, now).map((it) { it.bytes.copy() })
+}
+// The next datagram, for any way.
+pub out := (all: &mut connection.Connection, now: int) -> Option(Out) {
     &mut all.state is {
         connection.Over | connection.Draining(_) => return None
         connection.Closing(goodbye) => {
             if not goodbye.is_due { return None }
             goodbye.is_due = False
-            return farewell(all)
+            return farewell(all).map((it) { Out(it, all.paths.on.place.copy(), 0) })
         }
         connection.Open => ()
     }
     if all.spaces.any((it) { it.is_spent() }) {
         all.fail!(codes.AeadLimit, now)
-        return next(all, now)
+        return out(all, now)
     }
-    size := parameters.least
-    // Nobody may be made to send much to someone who did not ask, 8.1.
-    not all.is_known and all.went + size > 3 * all.came => None
+    other_way(all, now) is Some(found) => Some(found)
+    // Nobody may be made to send much to someone who did not ask, 8.1. During the handshake a
+    // datagram has its full size or none.
+    allowed := all.paths.on.room()
+    size := {
+        all.is_done() => numbers.min(all.paths.on.size.now, allowed)
+        allowed < parameters.least => 0
+        parameters.least
+    }
+    size < smallest => None
+    trial(all, now) is Some(found) => Some(found)
     has_room := all.recovery.wait!(size, now) is {
         Some(0) => True
         Some(left) => {
@@ -55,20 +80,19 @@ pub next := (all: &mut connection.Connection, now: int) -> Option(List(u8)) {
     }
     drafts.len() == 0 => None
     // The first packets fill a datagram, so that it is known that one of this size gets through.
-    // So does the answer about the way, 8.2.2.
+    // So do the question about the way and its answer, 8.2.
     is_first := drafts.any((one) {
-        (one.place == 0 and (all.is_client or one.is_asking)) or one.kept.any((it) {
-            it is connection.Frame(frames.Response(_))
-        })
+        (one.place == 0 and (all.is_client or one.is_asking)) or one.is_about_way
     })
+    full := numbers.min(parameters.least, size)
     last := drafts.len() - 1
     mut whole := 0
     for one in &drafts {
         whole += around(all, one.place, one.number, one.text.len()) + one.text.len()
     }
     mut missing := 0
-    if is_first and whole < size {
-        missing = size - whole
+    if is_first and whole < full {
+        missing = full - whole
         // With so many more it may take another byte to say how many.
         before := around(all, drafts[last].place, drafts[last].number, drafts[last].text.len())
         filled := drafts[last].text.len() + missing
@@ -76,27 +100,105 @@ pub next := (all: &mut connection.Connection, now: int) -> Option(List(u8)) {
     }
     drafts[last].text.extend!(&List.repeat(0, missing))
     mut out: List(u8) = []
+    mut mark := 0
+    if all.below.marks and drafts.any((one) { one.place == 2 }) { mark = all.marking.next!() }
     for i in 0..drafts.len() {
         one := &drafts[i]
         packet := sealed(all, one.place, one.number, &one.text)
         what := one.kept.copy()
         level := recovery.levels[one.place].copy()
         counts := one.is_asking or (i == last and missing > 0)
+        is_marked := mark != 0 and one.place == 2
         all.recovery.send!(
             level
-            recovery.Sent(one.number, now, packet.len(), one.is_asking, counts, what)
+            recovery.Sent(
+                one.number
+                now
+                packet.len()
+                one.is_asking
+                counts
+                what
+                is_marked = is_marked
+            )
         )
         if one.is_asking {
+            all.spaces[one.place].taken = 0
             all.probes[one.place] = numbers.max(all.probes[one.place] - 1, 0)
             // The first question since something came keeps the connection alive, 10.1.
             if not all.has_asked { all.has_asked = True, all.moment = now }
         }
         out.extend!(&packet)
     }
-    all.went += out.len()
+    all.paths.on.went += out.len()
     // Whoever has these keys needs no others for that, RFC 9001, 4.9.1.
     if all.is_client and drafts.any((one) { one.place == 1 }) { all.close_level!(0) }
-    Some(out)
+    Some(Out(out, all.paths.on.place.copy(), mark))
+}
+// A datagram for a way that is not in use, which only asks and answers, 9.1.
+other_way := (all: &mut connection.Connection, now: int) -> Option(Out) {
+    not all.is_done() => None
+    for i in 0..all.paths.others.len() {
+        path := &all.paths.others[i]
+        is_asking := path.challenge is Some(it) and it.is_due
+        if not is_asking and path.answers.len() == 0 { continue }
+        name := { &path.name is Some(it) => it.bytes.copy(), all.names.to.copy() }
+        size := numbers.min(parameters.least, path.room())
+        around := 1 + name.len() + 4 + 16
+        if size < around + 32 { continue }
+        mut text: List(u8) = []
+        ask(&mut all.paths.others[i], &mut text)
+        text.extend!(&List.repeat(0, numbers.max(size - around - text.len(), 0)))
+        number := all.recovery.spaces[2].next
+        Some(keys) := &all.spaces[2].writes else => return None
+        width := heads.width(number, all.recovery.spaces[2].acked)
+        head := heads.short(&name, number, width, all.spaces[2].phase)
+        packet := keys.seal(&head, number, width, &text)
+        all.spaces[2].sealed += 1
+        // It says nothing of how full the way in use is, and asks again by its own clock.
+        all.recovery.send!(
+            frames.Data
+            recovery.Sent(number, now, packet.len(), False, False, [])
+        )
+        all.paths.others[i].went += packet.len()
+        return Some(Out(packet, all.paths.others[i].place.copy(), 0))
+    }
+    None
+}
+// Appends what is asked and answered on a way.
+ask := (path: &mut paths.Path, text: &mut List(u8)) {
+    for bytes in replace(&mut path.answers, []) { frames.Response(bytes).write(text) }
+    if &mut path.challenge is Some(it) and it.is_due {
+        bytes := os.random(8)
+        it.asked.push!(bytes.copy())
+        it.is_due = False
+        frames.Challenge(bytes).write(text)
+    }
+}
+// A datagram of a size that is not yet known to get through, which nothing else waits for, 14.4.
+trial := (all: &mut connection.Connection, now: int) -> Option(Out) {
+    not all.below.probes or not all.is_done() or not all.paths.on.is_valid => None
+    // It never takes more than half of what may be on its way, or what waits would wait for it,
+    // and a way that closes meanwhile would lose that.
+    room := all.recovery.window / 2 - all.recovery.flying
+    size := all.paths.on.size.next!(room, now)?
+    number := all.recovery.spaces[2].next
+    mut text: List(u8) = [1]
+    text.extend!(&List.repeat(0, size - around(all, 2, number, 1) - 1))
+    packet := sealed(all, 2, number, &text)
+    all.recovery.send!(
+        frames.Data
+        recovery.Sent(
+            number
+            now
+            packet.len()
+            True
+            True
+            [connection.Probe(size)]
+            is_trial = True
+        )
+    )
+    all.paths.on.went += packet.len()
+    Some(Out(packet, all.paths.on.place.copy(), 0))
 }
 // How many bytes stand around `count` bytes in the packet with this number.
 around := (all: &connection.Connection, place: int, number: int, count: int) -> int {
@@ -148,7 +250,10 @@ draft := (
     mut is_told := False
     seen := &all.spaces[place].seen
     if seen.owed is Some(since) {
-        frames.Acked(seen.ack(now, all.own.exponent)).write(&mut text)
+        mut ack := seen.ack(now, all.own.exponent)
+        came := all.spaces[place].marked.copy()
+        if came.first + came.second + came.full > 0 { ack.marks = Some(came) }
+        frames.Acked(ack).write(&mut text)
         // It waits for another one, but not for long, 13.2.
         is_told = place < 2
             or seen.asking >= 2
@@ -158,6 +263,12 @@ draft := (
         if text.len() > room { text = [], kept = [], is_told = False }
     }
     before := text.len()
+    mut is_about_way := False
+    if place == 2 and all.is_ready() and room - text.len() > 20 {
+        length := text.len()
+        ask(&mut all.paths.on, &mut text)
+        is_about_way = text.len() > length
+    }
     if may_ask { said(all, place, room, &mut text, &mut kept) }
     is_quiet := is_told and all.recovery.spaces[place].is_quiet()
     if may_ask and text.len() == before and (all.probes[place] > 0 or is_quiet) { text.push!(1) }
@@ -169,7 +280,7 @@ draft := (
         all.spaces[place].seen.told!()
         all.spaces[place].is_urgent = False
     }
-    Some(Draft(place, all.recovery.spaces[place].next, text, kept, is_asking))
+    Some(Draft(place, all.recovery.spaces[place].next, text, kept, is_asking, is_about_way))
 }
 said := (
     all: &mut connection.Connection
@@ -233,7 +344,7 @@ farewell := (all: &mut connection.Connection) -> Option(List(u8)) {
         out.extend!(&sealed(all, place, number, &text))
         all.recovery.spaces[place].next += 1
     }
-    out.len() == 0 or (not all.is_known and all.went + out.len() > 3 * all.came) => None
-    all.went += out.len()
+    out.len() == 0 or out.len() > all.paths.on.room() => None
+    all.paths.on.went += out.len()
     Some(out)
 }

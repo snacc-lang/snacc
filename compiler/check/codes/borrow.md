@@ -48,10 +48,10 @@ f := () -> &int {
 ```
 
 ## `borrow.reference.behind`
-A reference would go behind a `&mut` or into an `any`.
+A `&` would be pointed anew through a `&mut`, or a reference would go into an `any`.
 
 ```
-f := (all: &mut List(&List(int)), y: &List(int)) { all.push!(y) }
+f := (at: &mut Option(&List(int)), y: &List(int)) { at = Some(y) }
 ```
 
 ## `borrow.reference.inside`

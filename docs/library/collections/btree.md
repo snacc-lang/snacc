@@ -15,7 +15,7 @@
 | `retain!(fits)`, `extend!(&other)`, `map(to)` | as for `maps.Map` |
 | `pairs().list()`, `range(from, to).list()` | `List((K, V))`, copies of the pairs |
 
-`TreeSet(T)` has `new()`, `from(&items)`, `len()`, `has`, `push!` (returns whether it was new), `remove!`, `retain!`, `clear!`, `first()`, `last()`, `floor`, `ceil`, `items()`, `range(from, to)` and `list()`.
+`TreeSet(T)` has `new()`, `from(&items)`, `len()`, `has`, `push!` (returns whether it was new), `remove!`, `retain!`, `clear!`, `first()`, `last()`, `pop_first!()`, `pop_last!()`, `floor`, `ceil`, `items()`, `range(from, to)` and `list()`.
 
 It combines like [`maps.Set`](maps.md): `extend!(&other)`, the new sets `union`, `intersection`, `difference` and `symmetric_difference`, and `is_subset` and `is_disjoint`. All take another `TreeSet`.
 

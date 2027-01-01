@@ -43,6 +43,7 @@ To sort by count, then by word, `use std.sort` and write `counts.pairs().list().
 | Function of `Set(T)` | Gives |
 |---|---|
 | `new()`, `from(&items)`, `len()`, `has(item)`, `items()` | as for a map |
+| `list()` | the items as a list of their own |
 | `push!(item)` | whether it was new |
 | `intern!(item)` | adds it if new, and returns its position in `items()` |
 | `remove!(item)` | whether it was there |

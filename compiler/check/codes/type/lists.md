@@ -65,7 +65,7 @@ f := (a: &Simd(f32, 3)) -> f32 { a.sum() }
 ```
 
 ## `type.lane.width`
-Lanes are turned by their bits into others that are smaller or larger together.
+Lanes are turned by their bits into others that are smaller or larger together, products have another type than asked for, or two values are joined to fewer or more lanes than both have.
 
 ```
 f := (a: Simd(f32, 2)) -> Simd(u64, 2) { a.bits() }

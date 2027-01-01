@@ -138,3 +138,10 @@ The name of the type of a function makes no value. A function or a closure is on
 Step := (int) -> int
 f := () { _ = Step(1) }
 ```
+
+## `type.view.piece`
+A `View` is asked of what has no pieces.
+
+```
+f := (one: View(int)) {}
+```

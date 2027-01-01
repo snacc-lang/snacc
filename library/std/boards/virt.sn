@@ -1,0 +1,98 @@
+use std.hardware
+use std.io
+
+// The `virt` machine of `qemu-system-aarch64`, with version 2 of its interrupt controller: the
+// serial port, the interrupt controller, the timer and the ways to turn it off. For a program
+// without an operating system.
+
+// Makes the serial port the console, says how the machine is turned off, and gives the port.
+pub start := (machine: &hardware.Machine) -> Serial {
+    machine.console(say)
+    machine.power(off)
+    Serial.open(machine)
+}
+say := (machine: &hardware.Machine, bytes: &List(u8)) {
+    port := Serial.open(machine)
+    _ = port.write(bytes)
+}
+// A code other than 0 needs `-semihosting`, which ends QEMU with it. The firmware turns the
+// machine off with 0.
+off := (machine: &hardware.Machine, code: int) {
+    // SYS_EXIT_EXTENDED: ADP_Stopped_ApplicationExit, and the code.
+    if code != 0 { _ = machine.cpu.semihost(0x20, &[0x20026, code]) }
+    // SYSTEM_OFF of PSCI.
+    _ = machine.cpu.firmware(0x8400_0008)
+}
+
+// The serial port, a PL011, which is an `io.Writer`.
+pub Serial := priv (registers: hardware.Region) {
+    // The one that the machine has.
+    pub open := (machine: &hardware.Machine) -> Serial {
+        Serial(machine.devices.at(0x0900_0000, 0x1000))
+    }
+    // Sends all of them, waiting for room.
+    pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        for b in bytes {
+            // TXFF.
+            while bits.and(self.registers.read32(0x18), 0x20) != 0 { }
+            self.registers.write32(0, u32(b))
+        }
+        Ok(())
+    }
+    // The text and a newline.
+    pub print := (&self, text: &str) { _ = self.write(&"{text}\n".bytes()) }
+    // The byte that came in, if one did.
+    pub received := (&self) -> Option(u8) {
+        bits.and(self.registers.read32(0x18), 0x10) != 0 => None
+        Some(u8.truncate(self.registers.read32(0)))
+    }
+    // Interrupts on line 33 whenever a byte comes in.
+    pub listen := (&self) { self.registers.write32(0x38, 0x50) }
+}
+
+// The interrupt controller, a GIC of version 2.
+pub Interrupts := priv (all: hardware.Region, own: hardware.Region, processor: hardware.Processor) {
+    // Turns it on, with no line let through.
+    pub open := (machine: &hardware.Machine) -> Interrupts {
+        all := machine.devices.at(0x0800_0000, 0x1_0000)
+        own := machine.devices.at(0x0801_0000, 0x1_0000)
+        all.write32(0, 1)
+        // Every priority comes through.
+        own.write32(4, 0xFF)
+        own.write32(0, 1)
+        Interrupts(all, own, machine.cpu.copy())
+    }
+    // Lets this line through: 27 is the timer, 33 the serial port.
+    pub allow := (&self, line: int) {
+        // The lines that the processors share go to the first one.
+        if line >= 32 { self.all.write(0x800 + line, 1) }
+        self.all.write32(0x100 + line / 32 * 4, u32.truncate(bits.shl(1, line % 32)))
+    }
+    // Sleeps until a line that is let through interrupts, and gives it.
+    pub wait := (&self) -> int {
+        while {
+            got := int(self.own.read32(0x0C))
+            line := bits.and(got, 0x3FF)
+            // 1023: there is none.
+            if line == 1023 {
+                _ = self.processor.wait()
+                continue
+            }
+            self.own.write32(0x10, u32.truncate(got))
+            return line
+        }
+    }
+}
+
+// The generic timer of the processor, whose line is 27.
+pub Timer := priv (processor: hardware.Processor, ticks: int) {
+    // Interrupts once after the `rate`th part of a second, and again after each `next`.
+    pub open := (machine: &hardware.Machine, rate: int) -> Timer {
+        frequency := machine.cpu.frequency().expect("the generic timer says how fast it counts")
+        timer := Timer(machine.cpu.copy(), frequency / rate)
+        timer.processor.alarm(timer.ticks)
+        timer
+    }
+    // Sets it for the next time, which has to be done before the next interrupt is waited for.
+    pub next := (&self) { self.processor.alarm(self.ticks) }
+}

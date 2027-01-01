@@ -24,10 +24,9 @@ You call it like any other function. Output that `printf` and others still buffe
 | `z.named("crc32_z")` | the same library, for a function that has another name there |
 
 ## Types
-
 You can pass and return integers, floats, `bool`, and records of these. A function that returns nothing returns `()`. A C `int` is an `i32`.
 
-A record with one field is passed as that field, so a handle or a size can have its own type. A record with more fields is passed by value, as the system's rules say: in registers, on the stack or by address. It is laid out in the order of its fields, as in `c.Memory`, and can contain records. So a C `struct` of one `float` or `double` can't be said on Windows, which passes it as a number: declare `u32` or `u64` there and take its `bits()`.
+A record with one field is passed as that field, so a handle or a size can have its own type. A C `struct` of one field is a record with `@c.Struct`. A record is passed by value as the system's rules say: in registers, on the stack or by address. It is laid out in the order of its fields, as in `c.Memory`, and can contain records and arrays: see [records of C](c/records.md).
 
 ```parts
 Parts := (quot: i32, rem: i32)
@@ -37,7 +36,6 @@ div: (n: i32, by: i32) -> Parts
 ```
 
 ## Callbacks
-
 For a parameter with a function type, pass a function by name:
 
 ```parts
@@ -59,14 +57,13 @@ pub sorted := (all: List(i32)) -> List(i32) {
 ```
 
 - The function is defined outside of all functions and has no type parameters. C holds only an address, so a closure's captures would be missing.
-- Its parameters and result are numbers, `bool`, `c.Pointer` or records with one such field. It can also return `()`.
+- Its parameters and result are numbers, `bool`, `c.Pointer` or [records](c/records.md) of them, aligned to at most 16 bytes. It can also return `()`.
 - You can only call a C function that takes a callback by its name. You cannot use it as a value.
 - C has to call back on a thread of your program. On a thread that C made itself, the program stops, so timers and audio that call from their own thread can't be used.
 - Tasks and `parallel` can call C at the same time. Whoever declares a function that is not made for that puts a lock around it, such as a [`Shared`](../concurrency/tasks.md).
 - A panic in a callback ends the program as usual. Its trace ends at the callback.
 
 ## Variadic functions
-
 For a C function whose declaration ends in `...`, declare the values that your call passes. Put `@c.Variadic` in front of the first one that the header has no name for. All after it are variadic too:
 
 ```parts
@@ -84,7 +81,6 @@ print_total: (form: c.Pointer(u8), @c.Variadic count: i32, total: f64) -> i32
 - Nothing checks the values against a format such as `"%d"`, so keep each declaration next to its format.
 
 ## Memory
-
 C takes most things by address:
 
 ```parts
@@ -105,28 +101,36 @@ pub moved := (all: &List(Point)) -> List(Point) {
 | `c.Memory.new(count = 1)`, `c.Memory.from(&list)` | room for that many values, laid out as in C and zero at first. Also use it where a function returns something through an address |
 | `get(i = 0)`, `set!(&value, i = 0)`, `len()`, `list()`, `pointer()` | on a `c.Memory`: its values and its address |
 | `c.Text.from(&text)` | a string with a 0 at its end, `None` when there is a 0 inside |
+| `c.cast(&value)` | the bytes of a value as another type: [unions](c/records.md#unions) |
 | `c.Pointer(T)` | the address of a `T`, with `at(i)`, `is_null()` and `c.Pointer.null()` |
 | `p.read()`, `p.write(&value)`, `c.read_str(p)` | what the pointer points to. Nobody knows whether it is still there, so only a file that may use `raw` can call these |
 | `c.Long.from(n)`, `n.int()`, `c.ULong.from(n)`, `n.u64()` | `long` and `unsigned long`, which have 32 bits on Windows and 64 elsewhere |
 
-**A pointer does not keep its target alive.** Give the `c.Memory` or `c.Text` a name that lasts until C is done with it. Arrays in records, unions, bit fields and packed records are not supported: write `char name[4]` as four fields, and give C a union as `c.Memory(u64)` of its size, under `c.Pointer(memory.pointer().address)`. For the other rules see [raw](../../language/raw.md), and use [`--guard`](../../language/raw.md#--guard) to check them while the program runs.
+**A pointer does not keep its target alive.** Give the `c.Memory` or `c.Text` a name that lasts until C is done with it. Arrays, unions, bit fields and packed records of C are on [their own page](c/records.md). For the other rules see [raw](../../language/raw.md), and use [`--guard`](../../language/raw.md#--guard) to check them while the program runs.
 
-**`errno`** is behind a function of the C library. Declare it as `() -> c.Pointer(i32)` with `.named("__errno_location")`, on macOS `"__error"`, and read it right after the call that failed.
+## Other things of C
+| To | Write |
+|---|---|
+| read `errno` after a call that failed, or set it before | `c.errno()` and `c.set_errno(0)` |
+| take a global variable of C | `@libc @c.Variable optind: () -> c.Pointer(i32)`, which gives its address |
+| call an address, as from `dlsym` or a table of functions | `@c.Indirect area: (at: c.Pointer(u8), of: i32) -> i32` |
+| put a function of yours into a record of C | `@c.Address entry: (f: (i32) -> ()) -> c.Pointer(u8)` |
+| pass state to a callback | a `c.Pointer` to it, from a `c.Memory` that lives as long as C calls |
+| free a string that C made | declare `free: (at: c.Pointer(u8)) -> ()` of `c`. `c.read_str` copies it first |
+| give C a string that it keeps | declare `strdup` and give it a `c.Text`, which is yours until the call returns |
+
+A function with `@c.Indirect` or `@c.Address` is in no library, so nothing names one.
 
 ## Who may
-
 C can do whatever the process can. So only a file that begins with `pub(..)` calls it, in a [package](../../tools/packages.md#rights) whose line says `raw = True`. You cannot call C at compile time.
 
 `pub(raw)` in front of a definition or a method shows it only to files that may use `raw`, in any package.
 
 ## Linux
-
 A program that calls C is loaded by the system, with its libraries. All other programs are one file that needs nothing. The target says which C library the system has: `x86_64-linux` is glibc, and `--target x86_64-linux-musl` is musl, as on Alpine.
 
 ## Example
-
-These tests call no library. For declaring library functions, see above.
-
+These tests call no library.
 ```test
 use std.c
 

@@ -37,6 +37,8 @@ ask := (sys: &System, port: int) -> Result(str) {
     link := client.connect(&socket, net.Addr("127.0.0.1", port), "example.org")?
     mut out: List(str) = []
     for word in ["one", "two", "three"] {
+        // As on another network: the connection goes on from a new socket.
+        if word == "two" { socket.rebind(sys.net.udp()?)? }
         stream := link.open()?
         stream.write(&word.bytes())?
         stream.finish()?
@@ -64,6 +66,8 @@ main := (sys: System) -> Result(()) {
     udp := sys.net.udp()?
     port := udp.port()?
     socket := quic.Socket.new(udp)?
+    // Where a `preferred` address of this server would lead.
+    socket.listen(sys.net.udp()?)
     sides := ["server", "client"]
     for said in sys.tasks.over(&sides, 2, (side) {
         { side == "server" => serve(&sys, &socket), ask(&sys, port) }

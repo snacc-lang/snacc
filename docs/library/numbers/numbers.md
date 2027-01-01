@@ -5,7 +5,7 @@ Small helpers for numbers: `min` and `clamp`, integer powers, bit counting, arit
 | Function | Gives |
 |---|---|
 | `min(a, b)`, `max(a, b)` | one of them, for any number type |
-| `clamp(n, low, high)` | `n`, or the bound it is beyond. A NaN stays NaN. A NaN bound panics, and `low` above `high` |
+| `clamp(n, low, high)` | `n`, or the bound it is beyond. A NaN stays NaN. A NaN bound panics, and so does `low` above `high` |
 | `abs(n)`, `pow(base, times: int)`, `gcd(a, b)` | an integer. Overflow panics |
 | `div_ceil(a, by)`, `round_up(n, of)` | `a / by` rounded up; the first multiple of `of` that is at least `n`. For non-negative numbers |
 | `add(a, b)`, `sub(a, b)`, `mul(a, b)` | `Option(T)`, `None` on overflow. Use them on sizes that come from outside |

@@ -11,7 +11,7 @@ s := Circle(radius = 2)
 ```
 
 ## Records and variants
-A type with its own fields or variants is a type of its own: a `Point` is not the tuple `(x: int, y: int)`.
+A type with its own fields or variants is a type of its own: a `Point` is not the tuple `(x: int, y: int)`. A variant type has two variants or more. To hold one thing, use a record.
 
 A field can have a default, like a [parameter](functions.md#default-values): with `Config := (port: int = 8080, host: str = "localhost")`, `Config(port = 80)` is enough, and so is `Config()`.
 

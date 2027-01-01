@@ -95,7 +95,7 @@ fits_word := (size: int) -> bool { size == 1 or size == 2 or size == 4 or size =
 windows := (of: &step.Signature, registers: &List(int)) -> Plan {
     mut plan := Plan()
     mut slot := 0
-    if of.gives is step.Record(size, _) {
+    if of.gives is step.Record(size, _, _, _, _) {
         if fits_word(size) {
             plan.out.push!(Move(-1, Word(x86.result), 0))
         } else {
@@ -104,7 +104,7 @@ windows := (of: &step.Signature, registers: &List(int)) -> Plan {
         }
     }
     for i in 0..of.takes.len() {
-        from := of.takes[i] is { step.Record(size, _) and fits_word(size) => 0, _ => -1 }
+        from := of.takes[i] is { step.Record(size, _, _, _, _) and fits_word(size) => 0, _ => -1 }
         to := {
             slot >= registers.len() => Stack((slot - registers.len()) * step.word)
             of.takes[i] is step.Real(_) => Real(slot)
@@ -118,52 +118,71 @@ windows := (of: &step.Signature, registers: &List(int)) -> Plan {
     }
     plan
 }
-// Whether the 8 bytes from `at` on go to a register for floats.
-all_real := (fields: &List(step.Field), at: int) -> bool {
-    fields.all((one) { one.at < at or one.at >= at + step.word or one.real })
+// Whether the 8 bytes from `at` on go to a register for floats, to one for numbers, or to none:
+// padding alone is not passed.
+reals_in := (fields: &List(step.Field), at: int) -> Option(bool) {
+    mut found: Option(bool) = None
+    for field in fields {
+        if field.at < at + step.word and field.at + field.size > at {
+            if not field.real { return Some(False) }
+            found = Some(True)
+        }
+    }
+    found
 }
 system_v := (of: &step.Signature, registers: &List(int)) -> Plan {
     mut plan := Plan()
     mut words := 0
     mut reals := 0
-    if of.gives is step.Record(size, fields) {
-        if size > 16 {
+    if of.gives is step.Record(size, fields, _, _, odd) {
+        if size > 16 or odd {
             plan.moves.push!(Move(-1, Word(registers[0])))
             words = 1
         } else {
             mut whole := 0
             mut floats := 0
             for k in 0..step.words_for(size) {
-                if all_real(&fields, k * step.word) {
-                    plan.out.push!(Move(-1, Real(floats), k * step.word))
-                    floats += 1
-                } else {
-                    to := { whole == 0 => x86.result, x86.rest }
-                    plan.out.push!(Move(-1, Word(to), k * step.word))
-                    whole += 1
+                reals_in(&fields, k * step.word) is {
+                    Some(True) => {
+                        plan.out.push!(Move(-1, Real(floats), k * step.word))
+                        floats += 1
+                    }
+                    Some(False) => {
+                        to := { whole == 0 => x86.result, x86.rest }
+                        plan.out.push!(Move(-1, Word(to), k * step.word))
+                        whole += 1
+                    }
+                    None => ()
                 }
             }
         }
     }
     for i in 0..of.takes.len() {
         of.takes[i] is {
-            step.Record(size, fields) => {
+            step.Record(size, fields, align, _, odd) => {
                 count := step.words_for(size)
-                mut floats := 0
-                for k in 0..count { if all_real(&fields, k * step.word) { floats += 1 } }
-                if size > 16 or words + count - floats > registers.len() or reals + floats > 8 {
+                mut classes: List(Option(bool)) = []
+                for k in 0..count { classes.push!(reals_in(&fields, k * step.word)) }
+                floats := classes.count((one) { one == Some(True) })
+                whole := classes.count((one) { one == Some(False) })
+                if size > 16 or odd or words + whole > registers.len() or reals + floats > 8 {
+                    if align > step.word { plan.size = numbers.round_up(plan.size, 16) }
                     for k in 0..count {
                         plan.moves.push!(Move(i, Stack(plan.size), k * step.word))
                         plan.size += step.word
                     }
                 } else {
-                    for k in 0..count {
-                        if all_real(&fields, k * step.word) {
-                            plan.moves.push!(Move(i, Real(reals), k * step.word))
-                            reals += 1
-                        } else {
-                            plan.moves.push!(Move(i, Word(registers[words]), k * step.word))
-                            words += 1
+                    for (k, class) in classes.enumerate() {
+                        class is {
+                            Some(True) => {
+                                plan.moves.push!(Move(i, Real(reals), k * step.word))
+                                reals += 1
+                            }
+                            Some(False) => {
+                                plan.moves.push!(Move(i, Word(registers[words]), k * step.word))
+                                words += 1
+                            }
+                            None => ()
                         }
                     }
                 }
@@ -178,12 +197,20 @@ system_v := (of: &step.Signature, registers: &List(int)) -> Plan {
     }
     plan
 }
+// Where the thunk keeps what it needs: the row of words for the function, C's registers for floats
+// that it keeps, those that C gave values in, and the records that it puts together from these.
+integers := 6
+saved := 128
+buffer := 32
 // What C calls. It keeps what C wants kept, puts all that it is given in a row, and hands that on
-// as a function here takes it. No frame stands above that one, so a trace ends there.
+// as a function here takes it. For a record that is the address of C's copy. No frame stands above
+// that one, so a trace ends there.
 pub entered := (code: &mut machine.Code, one: &machine.Entered) {
     how := calls.convention(code.system)
     plan := seats_of(&one.of, code.system)
-    count := one.of.takes.len()
+    // A record that is given back has its place in front of all.
+    lead := { one.of.gives is step.Record(_, _, _, _, _) => 1, 0 }
+    count := one.of.takes.len() + lead
     mut out := body.Body.new(code)
     // mov r11, rsp: what C put on the stack is found from there.
     out.all!([0x49, 0x89, 0xE3])
@@ -192,21 +219,57 @@ pub entered := (code: &mut machine.Code, one: &machine.Entered) {
     // The stack stood 8 past a multiple of 16 before rbp.
     reals := 16 - how.reals
     row := (count + 1) / 2 * 16
-    size := row + reals * 16 + (how.kept.len() % 2) * step.word
+    registers := row + reals * 16
+    records := registers + saved
+    size := records + count * buffer + (how.kept.len() % 2) * step.word
     out.with_number!(5, bytes.stack, size)
     kept := (i: int) -> body.Place { body.Place(bytes.stack, -1, 1, row + i * 16) }
     for i in 0..reals { out.store_wide!(kept(i), how.reals + i, 16) }
-    at := (i: int) -> body.Place { body.Place(bytes.stack, -1, 1, i * step.word) }
-    // It takes no records, so each value has one move.
+    at := (off: int) -> body.Place { body.Place(bytes.stack, -1, 1, off) }
+    for (k, r) in how.given.enumerate() { out.at!(0x89, r, at(registers + k * step.word)) }
+    for x in 0..8 { out.store_real!(at(registers + (integers + x) * step.word), x, step.word) }
+    // Where C has what a move says, as it is now.
+    from := (to: &Seat) -> body.Place {
+        to is {
+            Word(r) => at(registers + how.given.find((it) { it == r }).or(0) * step.word)
+            Real(x) => at(registers + (integers + x) * step.word)
+            Stack(off) => body.Place(x86.second, -1, 1, 8 + how.room + off)
+        }
+    }
+    mut words: List(step.Kind) = []
     for i in 0..count {
-        plan.moves[i].to is {
-            Word(r) => out.at!(0x89, r, at(i))
-            Real(x) => out.store_real!(at(i), x, step.word)
-            Stack(off) => {
-                out.at!(0x8B, x86.result, body.Place(x86.second, -1, 1, 8 + how.room + off))
-                out.at!(0x89, x86.result, at(i))
+        mut address: Option(body.Place) = None
+        mut source: Option(body.Place) = None
+        if i < lead {
+            words.push!(step.Whole(step.word))
+            // C says where it wants a large one.
+            if plan.moves.find((m) { m.arg < 0 }) is Some(k) {
+                source = Some(from(&plan.moves[k].to))
+            } else {
+                address = Some(at(records))
+            }
+        } else {
+            kind := one.of.takes[i - lead].copy()
+            record := kind is step.Record(_, _, _, _, _)
+            words.push!({ record => step.Whole(step.word), kind })
+            for move in &plan.moves {
+                if move.arg != i - lead { continue }
+                // One that C has in a row of the stack, or that it gave the address of.
+                if not record or move.from < 0 {
+                    source = Some(from(&move.to))
+                } else if move.to is Stack(off) {
+                    start := off - move.from
+                    address = Some(body.Place(x86.second, -1, 1, 8 + how.room + start))
+                } else {
+                    out.at!(0x8B, x86.result, from(&move.to))
+                    out.at!(0x89, x86.result, at(records + i * buffer + move.from))
+                    address = Some(at(records + i * buffer))
+                }
             }
         }
+        if source is Some(there) { out.at!(0x8B, x86.result, there) }
+        if address is Some(there) { out.at!(0x8D, x86.result, there) }
+        out.at!(0x89, x86.result, at(i * step.word))
     }
     // xor ebp, ebp
     out.all!([0x31, 0xED])
@@ -216,10 +279,10 @@ pub entered := (code: &mut machine.Code, one: &machine.Entered) {
     given := &code.machine.given
     quick := form.quickly(count, given.len())
     for i in 0..count - quick {
-        widened(&mut out, &one.of.takes[i], x86.result, i)
+        widened(&mut out, &words[i], x86.result, i)
         out.push!(x86.result)
     }
-    for i in 0..quick { widened(&mut out, &one.of.takes[count - 1 - i], given[i], count - 1 - i) }
+    for i in 0..quick { widened(&mut out, &words[count - 1 - i], given[i], count - 1 - i) }
     out.write!(code)
     x86.call(code, one.to)
     mut after := body.Body.new(code)
@@ -229,6 +292,16 @@ pub entered := (code: &mut machine.Code, one: &machine.Entered) {
     // movsx eax, al or ax: a record around a small number has no sign above it, and C looks there.
     if one.of.gives == step.Whole(-1) { after.all!([0x0F, 0xBE, 0xC0]) }
     if one.of.gives == step.Whole(-2) { after.all!([0x0F, 0xBF, 0xC0]) }
+    // The address of a large record goes back, and a small one goes to its registers.
+    if plan.moves.any((m) { m.arg < 0 }) { after.at!(0x8B, x86.result, at(0)) }
+    for move in &plan.out {
+        there := at(records + move.from)
+        move.to is {
+            Word(r) => after.at!(0x8B, r, &there)
+            Real(x) => after.load_real!(x, &there, move.size)
+            Stack(_) => ()
+        }
+    }
     for i in 0..reals { after.load_wide!(how.reals + i, kept(i), 16) }
     after.with_number!(0, bytes.stack, size)
     for i in 1..how.kept.len() + 1 { after.pop!(how.kept[how.kept.len() - i]) }

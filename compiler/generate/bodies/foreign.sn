@@ -2,22 +2,27 @@ pub(generate)
 
 use check.cover
 use check.definitions.attributes
+use check.definitions.foreign.records
 use check.required
 use check.types
 use generate.bodies.calls
 use generate.bodies.values
 use generate.constants.known
+use generate.debug.sites
 use generate.generate
 use generate.memory.frame
-use generate.memory.laying
 use generate.memory.sizes
+use generate.parallel.jobs
 use generate.parallel.ready
 use generate.program.features
+use generate.program.needs
 use ir.step
 use machine.machine
+use machine.target
 use std.lists
 use std.numbers
 use std.strings
+use syntax.source
 use syntax.tree
 
 checked := use check.definitions.foreign
@@ -34,38 +39,73 @@ pub call := (g: &mut generate.Generator, e: int, items: tree.Span, type: int) {
     features.start(g, features.Libraries)
     // The words of a thread stand elsewhere then.
     if not g.code.linked { g.code.linked = True, g.code.made = [] }
+    means := checked.symbol(&mut g.c, e)
+    if means == Some(checked.Variable) { address(g, e), return }
+    mut values_of: List(int) = []
+    for i in items.from..items.to {
+        if g.kind(g.link(i)) is tree.Item(_, value) { values_of.push!(value) }
+    }
+    if means == Some(checked.Address) { function_address(g, values_of[0]), return }
+    // The address that `@c.Indirect` calls is what is given first.
+    mut target: Option(int) = None
+    if means == Some(checked.Indirect) {
+        values.emit_value(g, values_of[0])
+        slot := frame.placed(g, 1)
+        g.emit!(step.Set, slot)
+        target = Some(slot)
+    }
     mut takes: List(step.Kind) = []
     gives := kind(g, type)
     // Where a record that it gives goes stands in front of all that it is given.
     mut back := 0
-    if gives is step.Record(size, _) {
-        room := frame.placed(g, step.words_for(size))
-        back = frame.room(g, 1)
-        frame.address(g, generate.Slot(room))
-        g.emit!(step.Set, back)
+    if gives is step.Record(size, _, _, _, _) {
+        back = frame.placed(g, 1)
+        moved_out(g, checked.plain(&mut g.c, type), back, room(g, size), None)
+        frame.load(g, generate.Slot(back), types.int_type)
         g.push!()
     }
-    for i in items.from..items.to {
-        tree.Item(_, value) := g.kind(g.link(i)) else => continue
+    first := { target is Some(_) => 1, 0 }
+    for i in first..values_of.len() {
+        value := values_of[i]
         given_type := g.real!(g.c.wanted_at(value))
         if g.see(given_type) is types.Arrow(_, _) {
-            // The address is the first word of the function that it was given.
-            at := frame.find_spot(g, value)
-            frame.load(g, at.spot, types.int_type)
+            function_address(g, value)
             takes.push!(step.Whole(step.word))
         } else {
             takes.push!(kind(g, given_type))
-            if takes[takes.len() - 1] is step.Record(size, _) {
-                laid_out(g, value, given_type, size)
+            if takes[takes.len() - 1] is step.Record(size, _, _, _, _) {
+                record(g, value, given_type, size)
             } else {
                 values.emit_value(g, value)
                 // C looks for the sign above a small number.
-                width := checked.wrapped(&mut g.c.types, given_type)
+                width := checked.wrapped(&mut g.c, given_type)
                 if width > 0 { g.emit!(step.Extend, -width) }
             }
         }
         g.push!()
     }
+    target is {
+        Some(slot) => frame.load(g, generate.Slot(slot), types.int_type)
+        None => address(g, e)
+    }
+    g.push!()
+    named := checked.fixed_count(&mut g.c, e).map((n) { n - first })
+    of := step.Signature(takes, gives.copy(), named)
+    words := of.words()
+    g.emit!(step.Foreign, g.code.foreign!(of))
+    g.frame.depth -= words
+    // What C leaves above a small value can be anything.
+    width := checked.wrapped(&mut g.c, type)
+    gives is {
+        step.Whole(_) and width > 0 => g.emit!(step.Extend, width)
+        step.Record(_, _, _, _, _) => came_back(g, checked.plain(&mut g.c, type), back)
+        step.Whole(n) and numbers.abs(n) < step.word => g.emit!(step.Extend, n)
+        step.Real(4) => g.emit!(step.Extend, 4)
+        _ => ()
+    }
+}
+// The address of the function or the variable that the library of this definition has.
+address := (g: &mut generate.Generator, e: int) {
     Some(one) := checked.library(&mut g.c, e) else => panic("a function of C without a library")
     _ = attributes.type_of(&mut g.c, &one)
     place := known.place(g, one.value)
@@ -77,20 +117,66 @@ pub call := (g: &mut generate.Generator, e: int, items: tree.Span, type: int) {
         wanted(g, at + file, at + name, checked.definition(&g.c, e))
     )
     g.emit!(step.GetAt, 0)
+}
+// The address that C calls the function `value` by, which is the first word of what it was given.
+function_address := (g: &mut generate.Generator, value: int) {
+    at := frame.find_spot(g, value)
+    frame.load(g, at.spot, types.int_type)
+}
+// Room in the frame for C's copy of a record of `size` bytes, wherever it begins in it.
+room := (g: &mut generate.Generator, size: int) -> int {
+    frame.placed(g, step.words_for(size + 2 * step.word))
+}
+// The library makes C's copy of the record in `at`, or only room for it, and puts its address in
+// the slot `to`.
+moved_out := (
+    g: &mut generate.Generator
+    type: int
+    to: int
+    at: int
+    from: Option(int)
+) {
+    label := marked(g, required.CPut, type)
+    frame.address(g, generate.Slot(to))
     g.push!()
-    of := step.Signature(takes, gives.copy(), checked.fixed_count(&mut g.c, e))
-    words := of.words()
-    g.emit!(step.Foreign, g.code.foreign!(of))
-    g.frame.depth -= words
-    // What C leaves above a small value can be anything.
-    width := checked.wrapped(&mut g.c.types, type)
-    gives is {
-        step.Whole(_) and width > 0 => g.emit!(step.Extend, width)
-        step.Record(_, _) => read(g, checked.plain(&mut g.c.types, type), back, 0)
-        step.Whole(n) and numbers.abs(n) < step.word => g.emit!(step.Extend, n)
-        step.Real(4) => g.emit!(step.Extend, 4)
-        _ => ()
+    frame.address(g, generate.Slot(at))
+    g.push!()
+    from is { Some(slot) => frame.address(g, generate.Slot(slot)), None => g.number!(0) }
+    g.push!()
+    g.send_to!(label, 3, True, True)
+}
+// C's copy of the record `value`, and its address.
+record := (g: &mut generate.Generator, value: int, type: int, size: int) {
+    plain := checked.plain(&mut g.c, type)
+    at := frame.follow(g, frame.find_spot(g, value), False)
+    // The value stands in registers or anywhere, and the library reads it at an address.
+    held := frame.placed(g, g.size!(plain))
+    frame.load(g, at.spot, plain)
+    frame.store(g, generate.Slot(held), plain)
+    to := frame.placed(g, 1)
+    moved_out(g, plain, to, room(g, size), Some(held))
+    frame.load(g, generate.Slot(to), types.int_type)
+}
+// The record that C left at the address in `back`, as the value.
+came_back := (g: &mut generate.Generator, type: int, back: int) {
+    held := frame.placed(g, g.size!(type))
+    label := marked(g, required.CTake, type)
+    frame.load(g, generate.Slot(back), types.int_type)
+    g.push!()
+    frame.address(g, generate.Slot(held))
+    g.push!()
+    g.send_to!(label, 2, True, True)
+    frame.load(g, generate.Slot(held), type)
+}
+// The function of `std.c.layout` that is marked so, for this type.
+marked := (g: &mut generate.Generator, which: required.Need, type: int) -> int {
+    at := needs.node(g, which)
+    for v in 0..g.c.values.len() {
+        if g.c.values[v].node == at {
+            return needs.of_value(g, v, g.c.types.span!(&[type]))
+        }
     }
+    panic("no function of std is marked `@raw.{which}`")
 }
 // The address that C calls the function `v` by, as a value of the type that it has.
 pub given := (g: &mut generate.Generator, v: int, type: int) {
@@ -102,13 +188,20 @@ pub given := (g: &mut generate.Generator, v: int, type: int) {
     ready.value(g, v)
     value := g.c.values[v]
     callee := generate.Callee(value.body, value.of, tree.Span(0, 0))
-    boolean := g.c.types.plain(g.c.core.bool)
     real := g.real!(type)
-    Some(of) := checked.signature(&mut g.c.types, boolean, real) else =>
+    Some(of) := checked.signature(&mut g.c, real, system_of(g)) else =>
         panic("C cannot call this function")
     message := "panic: a callback ran on a thread that C made [foreign.callback.thread]\n"
     stranger := machine.Stranger(g.trap!(required.NoLevel), g.code.text!(message), message.len())
-    label := g.code.entered!(calls.label(g, callee), of, Some(stranger))
+    is_record := (it: &step.Kind) -> bool { it is step.Record(_, _, _, _, _) }
+    to := {
+        is_record(&of.gives) or of.takes.any((it) { is_record(it) }) => {
+            none := tree.Span(0, 0)
+            jobs.wants(g, generate.FromC(v, real), none, none)
+        }
+        calls.label(g, callee)
+    }
+    label := g.code.entered!(to, of, Some(stranger))
     g.push_number!(0)
     g.emit!(step.CodeAddress, label)
     g.push!()
@@ -119,58 +212,71 @@ called := (g: &generate.Generator, e: int) -> str {
         _ => panic("a function of C without a name")
     }
 }
-// The address of a copy of the record at `value`, as C lays it out.
-laid_out := (g: &mut generate.Generator, value: int, type: int, size: int) {
-    room := frame.placed(g, step.words_for(size))
-    to := frame.room(g, 1)
-    frame.address(g, generate.Slot(room))
-    g.emit!(step.Set, to)
-    at := frame.follow(g, frame.find_spot(g, value), False)
-    write(g, generate.At(at.spot, checked.plain(&mut g.c.types, type)), to, 0)
-    frame.address(g, generate.Slot(room))
-}
-parts := (g: &mut generate.Generator, type: int) -> List((int, int)) {
-    mut fields: List(step.Field) = []
-    boolean := g.c.types.plain(g.c.core.bool)
-    Some(it) := checked.layout(&mut g.c.types, boolean, type, 0, &mut fields) else =>
-        panic("a record that C does not take")
-    it.parts.copy()
-}
-is_record := (g: &mut generate.Generator, type: int) -> bool { kind(g, type) is step.Record(_, _) }
-// Writes the record at `at` to where the address in `to` leads, `off` bytes further on.
-write := (g: &mut generate.Generator, at: generate.At, to: int, off: int) {
-    for (i, (type, from)) in parts(g, at.type).enumerate() {
-        one := laying.part(g, frame.opened(g, at), 0, i)
-        if is_record(g, type) {
-            write(g, generate.At(one.spot, type), to, off + from)
+// The function that C reaches when records are given or taken: it gets one word for each value, for
+// a record the address of C's copy, and in front of all the address for a record that it gives.
+pub wrapper := (g: &mut generate.Generator, v: int, type: int, label: int) {
+    value := g.c.values[v]
+    callee := generate.Callee(value.body, value.of, tree.Span(0, 0))
+    types.Arrow(all, gives) := g.see(type) else => panic("C calls a function")
+    back := { kind(g, gives) is step.Record(_, _, _, _, _) => 1, 0 }
+    count := all.len() + back
+    // The last word comes in the accumulator.
+    total := { count > 0 => count - 1, 0 }
+    g.open!(label, total, { back == 1 => types.unit_type, gives })
+    mut words: List(int) = []
+    mut next := step.given + total * step.word
+    for i in 0..count {
+        if i + 1 == count {
+            words.push!(g.received!())
         } else {
-            frame.load(g, one.spot, type)
-            frame.store(g, generate.Via(to, off + from), type)
+            next -= step.word
+            g.frame.rooms.push!(step.Room(next, 1))
+            words.push!(next)
         }
     }
-}
-// The record of this type that stands where the address in `of` leads, as a value.
-read := (g: &mut generate.Generator, type: int, of: int, off: int) {
-    start := laying.begin(g, type, 0)
-    declared := cover.case_parts(&mut g.c.types, type, 0)
-    for (i, (part, from)) in parts(g, type).enumerate() {
-        if is_record(g, part) {
-            read(g, part, of, off + from)
+    size := g.size!(gives)
+    g.reserve!({ size > 1 => size, 0 })
+    before := g.frame.depth
+    mut last := 0
+    for i in 0..all.len() {
+        one := g.real!(g.c.types.at(all, i))
+        if kind(g, one) is step.Record(_, _, _, _, _) {
+            came_back(g, checked.plain(&mut g.c, one), words[i + back])
         } else {
-            frame.load(g, generate.Via(of, off + from), part)
-            width := checked.wrapped(&mut g.c.types, g.c.types.at(declared, i))
-            if width > 0 { g.emit!(step.Extend, width) }
+            g.emit!(step.Get, words[i + back])
         }
-        g.words!(g.size!(part))
+        last = g.size!(one)
+        g.words!(last)
     }
-    laying.end(g, type, 0, start)
+    if last == 1 { g.pop!() }
+    sites.call(g, calls.label(g, callee), True)
+    g.forget!(g.frame.depth - before)
+    if back == 1 { gave_back(g, checked.plain(&mut g.c, gives), words[0]) }
+    g.close!()
+}
+// The value goes to C's layout at the address that is in `to`.
+gave_back := (g: &mut generate.Generator, type: int, to: int) {
+    held := frame.placed(g, g.size!(type))
+    frame.store(g, generate.Slot(held), type)
+    label := marked(g, required.CPut, type)
+    frame.address(g, generate.Slot(frame.placed(g, 1)))
+    g.push!()
+    frame.load(g, generate.Slot(to), types.int_type)
+    g.push!()
+    frame.address(g, generate.Slot(held))
+    g.push!()
+    g.send_to!(label, 3, True, True)
+}
+system_of := (g: &generate.Generator) -> records.For {
+    system := g.code.system
+    records.For(system == target.Windows, g.code.cpu == target.Arm, system == target.Macos)
 }
 kind := (g: &mut generate.Generator, type: int) -> step.Kind {
-    plain := checked.plain(&mut g.c.types, type)
-    boolean := g.c.types.plain(g.c.core.bool)
-    checked.kind(&mut g.c.types, boolean, plain) is {
-        Some(it) => it
-        None => panic("a value that C does not take")
+    plain := checked.plain(&mut g.c, type)
+    on := system_of(g)
+    records.kind(&mut g.c, plain, on) is {
+        Ok(it) => it
+        Err(_) => panic("a value that C does not take")
     }
 }
 wanted := (g: &mut generate.Generator, file: int, name: int, of: int) -> int {
@@ -195,6 +301,16 @@ pub name := (g: &mut generate.Generator) {
                     library == "" => "the library of `{one.called}` has no name"
                     "`{one.called}` is looked for in a library with a zero byte in its name"
                 }
+            ))
+        }
+        from := g.c.tree.mark(one.of).from
+        own := g.c.tree.source.files[g.c.tree.source.file_at(from)].origin == source.Library
+        if not g.code.cpu.loads(&library, own) {
+            why := "WebAssembly has no C: build this for a system that has it"
+            g.c.refuse(g.c.bad(
+                one.of
+                "foreign.target.missing"
+                "`{one.called}` needs the C library `{library}`, and {why}"
             ))
         }
         g.code.imports[i].library = library

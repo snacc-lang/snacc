@@ -1,0 +1,112 @@
+pub(std)
+
+use std.io
+use std.lists
+use std.net
+use std.os
+use std.quic.writing
+use std.tasks.waits
+
+// The sockets of datagrams that connections go by: the one that is used, the one before, and one
+// that only listens.
+
+// One of them, with what it can do.
+pub One := (
+    id: int
+    udp: Rc(net.Udp)
+    whole: bool
+    marks: bool
+    segments: bool
+)
+// All of them, and which is which.
+pub Sockets := (
+    all: List(One)
+    next: int = 0
+    // The one that new connections of this side go by.
+    main: int = 0
+    // Those that only listen, which stay whatever else changes.
+    also: List(int) = []
+) {
+    // Takes one more, and says by which number it goes.
+    pub push! := (&mut self, udp: net.Udp) -> int {
+        can := udp.prepare()
+        id := self.next
+        self.next += 1
+        self.all.push!(One(id, Rc(udp), can.whole, can.marks, can.segments))
+        id
+    }
+    // New connections go by this one from now on. The one before stays for those that cannot move
+    // yet, and older ones go.
+    pub replace! := (&mut self, id: int) {
+        before := self.main
+        self.main = id
+        self.all = self.all.filter((it) {
+            it.id == id or it.id == before or self.also.has(&it.id)
+        }).map((it) { it.copy() })
+    }
+    // The one with this number, unless it was replaced.
+    pub get := (&self, id: int) -> Option(One) {
+        for one in &self.all { if one.id == id { return Some(one.copy()) } }
+        None
+    }
+}
+// Whether one of them has a datagram before this moment, or somebody rang the bell. None is for
+// ever.
+pub comes := (all: &List(One), bell: int, until: &Option(int)) -> Result(bool, io.Error) {
+    mut files := all.map((it) { it.udp.value().number() })
+    files.push!(bell)
+    io.about("quic", waits.any_ready(&files, os.to_read, until, True))
+}
+// Sends these, each by the socket that its way names, and many in one call where they are of one
+// size and for one place. One that does not go out is like one that got lost, so only the end of
+// the task is an error.
+pub send := (all: &List(One), out: &List(writing.Out)) -> Result((), io.Error) {
+    mut at := 0
+    while at < out.len() {
+        first := &out[at]
+        mut end := at + 1
+        mut found := None
+        for one in all { if one.id == first.place.socket { found = Some(one.copy()) } }
+        // It was replaced meanwhile.
+        Some(one) := found else => { at = end, continue }
+        size := first.bytes.len()
+        mut total := size
+        if one.segments {
+            // All as long as the first, but for the last, which may be shorter.
+            while end < out.len() and end - at < segments and out[end - 1].bytes.len() == size {
+                next := &out[end]
+                if next.mark != first.mark or not next.place.same(&first.place) { break }
+                if next.bytes.len() > size or total + next.bytes.len() > most { break }
+                total += next.bytes.len()
+                end += 1
+            }
+        }
+        to := &first.place.to
+        mut is_sent := False
+        if end - at > 1 {
+            mut whole: List(u8) = []
+            whole.reserve!(total)
+            for i in at..end { whole.extend!(&out[i].bytes) }
+            one.udp.value().send_batch(&whole, size, first.mark, to) is {
+                Ok(_) => is_sent = True
+                Err(why) => { if why.kind == io.Stopped { return Err(why) } }
+            }
+        }
+        // Also when the system took them not as one: a way that got narrower, or a device that
+        // cannot.
+        if not is_sent {
+            for i in at..end {
+                if one.udp.value().send_batch(&out[i].bytes, 0, first.mark, to) is Err(why)
+                        and why.kind == io.Stopped {
+                    return Err(why)
+                }
+            }
+        }
+        at = end
+    }
+    Ok(())
+}
+// What one call takes at most: so many datagrams, and so many bytes, which is what fits behind the
+// heads of IPv4.
+segments := 64
+most := 65_507

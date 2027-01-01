@@ -107,3 +107,23 @@ There are too many calls inside each other: together they took more than the set
 down := (n: int) -> int { down(n + 1) + 1 }
 main := () { _ = down(0) }
 ```
+
+## `machine.exception.raised`
+The processor of a machine without an operating system raised an exception, such as for an address
+that nothing is at. The message has its number, where the instruction stands and the address.
+
+## `hardware.port.outside`
+A port was used that the `Ports` value does not hold. `only` narrows what it holds.
+
+## `hardware.memory.own`
+`devices.at` was asked for memory of the program itself, which is no device.
+
+## `hardware.memory.outside`
+A `Region` was read or written behind its end.
+
+## `hardware.function.kept`
+A function that the machine keeps, for its console or to turn off, captured something. It gets the
+`Machine` handed to it, and may capture nothing.
+
+## `hardware.timer.rate`
+The timer of a PC interrupts at least 19 times a second.

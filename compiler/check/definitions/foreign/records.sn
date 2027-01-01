@@ -1,0 +1,269 @@
+pub(check, generate)
+
+use check.check
+use check.cover
+use check.definitions.attributes
+use check.definitions.presets
+use check.required
+use check.types
+use ir.step
+use std.c.place
+use std.lists
+use std.numbers
+use syntax.tree
+
+// The records and unions of C: their size and what is in them, for a call. `std.c.layout` moves
+// the values, and both ask `std.c.place` where each member goes.
+
+// What is being laid out for: Microsoft has its own bit fields, arm its own rule for one of no
+// width, and Apple's compiler is another than gcc.
+pub For := (microsoft: bool = False, arm: bool = False, apple: bool = False)
+// `natural` is the alignment without that of `@c.Align` on the record itself, which arm goes by:
+// that of what is in it counts in full. `full`
+// is that no byte is padding and any bytes are a value.
+pub Layout := (size: int, aligned: int, natural: int, full: bool)
+// Why C has nothing like a type.
+pub Why :=
+    Unlike(int) |
+    Empty(int) |
+    Variant(int) |
+    Uncovered(int) |
+    Width(int, int)
+
+// The numbers that stand in a record, also in the records and arrays that are in it. `whole` are
+// those that System V asks whether they stand at a multiple of their size: as gcc, it asks only the
+// first item of an array.
+pub Numbers := (all: List(step.Field) = [], whole: List(step.Field) = []) {
+    // These numbers `by` bytes further on, behind those of `out`.
+    shifted := (&self, by: int, out: &mut Numbers, first: bool) {
+        for field in &self.all {
+            out.all.push!(step.Field(by + field.at, field.size, field.real))
+        }
+        if not first { return }
+        for field in &self.whole {
+            out.whole.push!(step.Field(by + field.at, field.size, field.real))
+        }
+    }
+    // Whether one of them does not stand so, as `@c.Packed` can have it.
+    odd := (&self) -> bool { self.whole.any((field) { field.at % field.size != 0 }) }
+}
+
+// The one attribute of this kind on what stands at `node`.
+pub marked := (c: &mut check.Checker, node: int, which: required.Need) -> Option(
+    attributes.Attribute
+) {
+    for one in attributes.of(c, node) {
+        type := attributes.plain_type(c, &one)
+        if attributes.is_marked(c, type, which) { return Some(one) }
+    }
+    None
+}
+// The number in `@c.Bits(3)`: it is written out, since the layout is needed before any code runs.
+pub written := (c: &mut check.Checker, node: int, which: required.Need) -> Option(int) {
+    one := marked(c, node, which)?
+    body := c.values[one.value].body
+    c.kind(body) is tree.Call(_, items)
+        and items.len() == 1
+        and c.kind(c.link(items.from)) is tree.Item(_, value)
+        and c.kind(value) is tree.Number(n) => Some(n)
+    c.refuse(
+        c.bad(one.node, "foreign.attribute.value", "write the number itself in this attribute")
+    )
+}
+// Which variant of the attribute's type is written: `@c.Union` or `@c.Struct`.
+pub chosen := (c: &mut check.Checker, node: int, which: required.Need) -> Option(int) {
+    one := marked(c, node, which)?
+    c.fact(c.values[one.value].body) is check.IsMade(n, _) => Some(n)
+    c.refuse(c.bad(one.node, "foreign.attribute.value", "write the attribute out, as `@c.Union`"))
+}
+// The node that the attributes of a type stand on, or 0 for one that has none.
+declared := (c: &check.Checker, type: int) -> int {
+    c.types.see(type) is { types.Known(d, _) => c.types.declarations[d].node, _ => 0 }
+}
+is_union := (c: &mut check.Checker, type: int) -> bool {
+    node := declared(c, type)
+    node != 0 and chosen(c, node, required.CForm) == Some(0)
+}
+// Whether something says that this is a struct of C of its own, and not the field that it has.
+pub own_form := (c: &mut check.Checker, type: int) -> bool {
+    node := declared(c, type)
+    node == 0 => False
+    marked(c, node, required.CForm) is Some(_)
+        or marked(c, node, required.CPacked) is Some(_)
+        or marked(c, node, required.CAlign) is Some(_) => True
+    items := presets.of_variant(c, c.types.see(type) is { types.Known(d, _) => d, _ => 0 }, 0)
+    items.len() == 1
+        and (
+            marked(c, c.link(items.from), required.CBits) is Some(_)
+                or marked(c, c.link(items.from), required.CAlign) is Some(_)
+        )
+}
+pub is_array := (c: &types.Types, type: int) -> bool {
+    c.see(type) is types.Known(d, _) and d == types.array_declaration
+}
+
+// The record, union or array of this type, whose numbers go to `out`, `from` bytes on.
+pub layout := (
+    c: &mut check.Checker
+    type: int
+    on: For
+    from: int
+    out: &mut Numbers
+) -> Result(Layout, Why) {
+    if c.types.see(type) is types.Known(d, args) and d == types.array_declaration {
+        element := c.types.plain(c.types.at(args, 0))
+        types.Value(_, count) := c.types.see(c.types.at(args, 1)) else => return Err(Unlike(type))
+        mut one: Numbers = Numbers()
+        it := member(c, element, on, 0, &mut one)?
+        // Above this size no system looks at the numbers any more.
+        if it.size * count <= 64 {
+            for i in 0..count { one.shifted(from + i * it.size, out, i == 0) }
+        }
+        return Ok(Layout(it.size * count, it.aligned, it.natural, it.full))
+    }
+    union := is_union(c, type)
+    cases := c.types.see(type) is {
+        types.Tuple(_, _) => 1
+        types.Known(d, _) => c.types.declarations[d].cases.len()
+        _ => 0
+    }
+    cases == 0 or (not union and cases != 1) => Err(Unlike(type))
+    mut members: List(place.Member) = []
+    mut inside: List((Numbers, int, Option(int), bool)) = []
+    mut natural := 1
+    packed := written(c, declared(c, type), required.CPacked).or(0)
+    for number in 0..cases {
+        parts := cover.case_parts(&mut c.types, type, number)
+        if union and parts.len() != 1 { return Err(Variant(type)) }
+        items := c.types.see(type) is {
+            types.Known(d, _) => presets.of_variant(c, d, number)
+            _ => tree.Span(0, 0)
+        }
+        for i in 0..parts.len() {
+            whole := c.types.at(parts, i)
+            mut held: Numbers = Numbers()
+            part := member(c, plain(c, whole), on, 0, &mut held)?
+            node := { items.len() == 0 => 0, c.link(items.from + i) }
+            wide := written(c, node, required.CBits)
+            wanted := written(c, node, required.CAlign).or(1)
+            if wide is Some(bits) {
+                one := plain(c, whole)
+                fits := c.types.plain(c.core.bool) == one or c.types.is_number(one)
+                if not fits or c.types.float(one) is Some(_) or bits < 0 or bits > 8 * part.size {
+                    return Err(Width(whole, bits))
+                }
+            }
+            full := numbers.max(part.aligned, wanted)
+            natural = numbers.max(natural, { packed > 0 => numbers.min(full, packed), full })
+            members.push!(place.Member(part.size, part.aligned, wide.copy(), wanted))
+            inside.push!((held, part.size, wide, part.full))
+        }
+    }
+    rules := place.Rules(
+        union
+        packed
+        written(c, declared(c, type), required.CAlign).or(1)
+        on.microsoft
+        on.arm
+    )
+    placed := place.place(&members, &rules)
+    mut covered := 0
+    for (i, (held, size, wide, full)) in inside.enumerate() {
+        spot := placed.spots[i]
+        if wide is Some(bits) {
+            covered += bits
+            // gcc takes a bit field of the width of a number, where such a number could stand in
+            // its record, for that number. clang never does, and Apple's C is clang.
+            bytes := bits / 8
+            if not on.apple
+                    and spot.bit == 0
+                    and bits is 8 | 16 | 32 | 64
+                    and spot.at % bytes == 0 {
+                out.all.push!(step.Field(from + spot.at, bytes, False))
+                out.whole.push!(step.Field(from + spot.at, bytes, False))
+            } else {
+                // One can stand anywhere, so it is one number for each byte that it touches.
+                for k in 0..{ bits > 0 => (spot.bit + bits + 7) / 8, 0 } {
+                    out.all.push!(step.Field(from + spot.at + k, 1, False))
+                }
+            }
+        } else {
+            if full { covered += 8 * size }
+            held.shifted(from + spot.at, out, True)
+        }
+        // C reads a union as any of its members, and here the first one keeps what is in it.
+        if union and i == 0 {
+            enough := {
+                wide is Some(bits) => bits == 8 * placed.size
+                full and size == placed.size
+            }
+            if not enough { return Err(Uncovered(type)) }
+        }
+    }
+    full := { union => True, covered == 8 * placed.size }
+    Ok(Layout(placed.size, placed.aligned, natural, full))
+}
+// One field: a number, or a record of its own.
+member := (
+    c: &mut check.Checker
+    type: int
+    on: For
+    from: int
+    out: &mut Numbers
+) -> Result(Layout, Why) {
+    boolean := c.types.plain(c.core.bool)
+    scalar(&c.types, boolean, type) is {
+        Some(step.Whole(n)) => {
+            size := numbers.abs(n)
+            out.all.push!(step.Field(from, size, False))
+            out.whole.push!(step.Field(from, size, False))
+            Ok(Layout(size, size, size, type != boolean))
+        }
+        Some(step.Real(n)) => {
+            out.all.push!(step.Field(from, n, True))
+            out.whole.push!(step.Field(from, n, True))
+            Ok(Layout(n, n, n, True))
+        }
+        Some(_) => Err(Unlike(type))
+        None => layout(c, type, on, from, out)
+    }
+}
+// What is no record and no array.
+pub scalar := (c: &types.Types, bool: int, plain: int) -> Option(step.Kind) {
+    plain == types.unit_type or plain == types.never_type => Some(step.Nothing)
+    plain == bool => Some(step.Whole(1))
+    c.float(plain) is Some(it) => Some(step.Real(it.size))
+    c.integer(plain) is Some(it) => Some(step.Whole(it.width()))
+    None
+}
+// The type that C is given for this one: that of its only field, and so on. A struct of its own, as
+// `@c.Struct` says, and an array in one stay records.
+pub plain := (c: &mut check.Checker, type: int) -> int {
+    at := c.types.plain(type)
+    c.types.is_scalar(at) or not c.types.see(at) is types.Known(_, _) => at
+    own_form(c, at) => at
+    parts := {
+        cover.case_count(&mut c.types, at) == 1 => cover.case_parts(&mut c.types, at, 0)
+        tree.Span(0, 0)
+    }
+    parts.len() != 1 => at
+    inner := c.types.plain(c.types.at(parts, 0))
+    is_array(&c.types, inner) => at
+    plain(c, inner)
+}
+// What a value of this type is to C.
+pub kind := (c: &mut check.Checker, plain: int, on: For) -> Result(step.Kind, Why) {
+    boolean := c.types.plain(c.core.bool)
+    scalar(&c.types, boolean, plain) is Some(it) => Ok(it)
+    is_array(&c.types, plain) => Err(Unlike(plain))
+    mut numbers: Numbers = Numbers()
+    // A field that C has not is said of the record that was written.
+    found := layout(c, plain, on, 0, &mut numbers).map_err((why) {
+        why is { Unlike(_) => Unlike(plain), _ => why }
+    })
+    it := found?
+    // C has no record without a number in it.
+    it.size == 0 => Err(Empty(plain))
+    if it.size > 64 { numbers.all = [] }
+    Ok(step.Record(it.size, numbers.all.copy(), it.aligned, it.natural, numbers.odd()))
+}

@@ -1,0 +1,161 @@
+pub(std)
+
+use std.floats
+use std.numbers
+use std.time
+
+// How the window grows: CUBIC, RFC 9438, and a start that ends before the way is full, HyStart++,
+// RFC 9406. Windows are in bytes and times in nanoseconds.
+
+// What is kept of a way for both.
+pub Cubic := (
+    // The window before the last loss.
+    top: int = 0
+    epoch: Option(Epoch) = None
+    // Bytes that arrived and did not make the window grow by a whole one yet.
+    owed: int = 0
+    start: Start = Start()
+) {
+    // Something got through: `size` bytes that went out at `moment`. Gives the new window.
+    pub grown! := (
+        &mut self
+        window: int
+        threshold: &mut int
+        size: int
+        moment: int
+        datagram: int
+        round: int
+        now: int
+    ) -> int {
+        window < threshold => self.begun!(window, threshold, size, moment, round, now)
+        epoch := { &self.epoch is Some(it) => it, self.begin(window, datagram, now) }
+        seconds := f64(now + round - epoch.since) / f64(time.second)
+        // W_cubic of the time a round from now, and what Reno would have by now.
+        off := seconds - epoch.turn
+        cubic := epoch.origin + scale * off * off * off * f64(datagram)
+        // A datagram more in each round, as Reno does. RFC 9438, 4.3 takes half as much until
+        // the window is back, which keeps a way that loses at random small: at 30 ms and 1 % it
+        // cost a quarter of the speed that others have.
+        reno := epoch.reno + f64(size) * f64(datagram) / f64(window)
+        self.epoch = Some(Epoch(epoch.since, epoch.turn, epoch.origin, reno))
+        aim := numbers.min(numbers.max(cubic, f64(window)), f64(window) * 1.5)
+        mut out := window
+        if aim > f64(window) {
+            self.owed += int(((aim - f64(window)) * f64(size)).trunc())
+            more := self.owed / window
+            self.owed -= more * window
+            out += more
+        }
+        numbers.max(out, int(reno.trunc()))
+    }
+    // The curve from here: it is flat again at the window before the last loss.
+    begin := (&self, window: int, datagram: int, now: int) -> Epoch {
+        origin := numbers.max(self.top, window)
+        turn := (f64(origin - window) / f64(datagram) / scale).cbrt()
+        Epoch(now, turn, f64(origin), f64(window))
+    }
+    // Before the first loss the window grows by what arrives, and by a quarter of that once the
+    // rounds take longer.
+    begun! := (
+        &mut self
+        window: int
+        threshold: &mut int
+        size: int
+        moment: int
+        round: int
+        now: int
+    ) -> int {
+        self.start.seen!(moment, round, now)
+        if self.start.is_done() {
+            threshold = window
+            return window
+        }
+        window + { self.start.slow is Some(_) => size / slower, size }
+    }
+    // Something was lost. Gives the window from here on.
+    pub shrunk! := (&mut self, window: int, datagram: int) -> int {
+        // Whoever did not get back to the last top has a new flow to make room for, 4.7.
+        self.top = { window < self.top => window * (10 + kept) / 20, window }
+        out := numbers.max(window * kept / 10, 2 * datagram)
+        self.epoch = None
+        self.owed = 0
+        self.start = Start()
+        out
+    }
+    // The sender had less to say than the window allows, so this time does not count.
+    pub rested! := (&mut self) { self.epoch = None }
+}
+// `since`: when it began. `turn`: after how many seconds it is flat, at `origin`.
+Epoch := (since: int, turn: f64, origin: f64, reno: f64)
+// The first rounds: the shortest time of the one before and of this one, and since when the window
+// grows slowly, with the time that made it so and how many rounds it has done that.
+Start := (
+    before: int = int.max()
+    least: int = int.max()
+    samples: int = 0
+    began: int = -1
+    slow: Option((int, int)) = None
+) {
+    seen! := (&mut self, moment: int, round: int, now: int) {
+        if moment > self.began {
+            // A new round.
+            self.began = now
+            self.before = self.least
+            self.least = int.max()
+            self.samples = 0
+            if self.slow is Some((from, rounds)) { self.slow = Some((from, rounds + 1)) }
+        }
+        self.least = numbers.min(self.least, round)
+        self.samples += 1
+        if self.samples < enough { return }
+        if self.slow is Some((from, _)) {
+            // It was a hiccup, and not the way that is full.
+            if self.least < from { self.slow = None }
+        } else if self.before < int.max() {
+            more := numbers.min(numbers.max(self.before / 8, 4 * time.millisecond), most)
+            if self.least >= self.before + more { self.slow = Some((self.least, 0)) }
+        }
+    }
+    is_done := (&self) -> bool { self.slow is Some((_, rounds)) and rounds >= trial }
+}
+// C of RFC 9438, and the tenths of the window that a loss leaves.
+scale := 0.4
+kept := 7
+// Of RFC 9406, 4.3.
+slower := 4
+enough := 8
+most := 16 * time.millisecond
+trial := 5
+
+test "a loss leaves seven tenths, and the window is back where it was after a while" {
+    mut one := Cubic()
+    mut window := 100_000
+    mut threshold := 70_000
+    window = one.shrunk!(window, 1000)
+    window == 70_000
+    // A hundred rounds of 100 ms, in each of which the whole window arrives.
+    mut now := 0
+    mut first := 0
+    for i in 0..60 {
+        now += 100 * time.millisecond
+        window = one.grown!(window, &mut threshold, window, now, 1000, 100 * time.millisecond, now)
+        if i == 10 { first = window }
+    }
+    // Fast while far from the top, and flat there.
+    first > 85_000 and first < 100_000
+    window > 100_000
+}
+test "the start ends once the rounds take longer" {
+    mut one := Cubic()
+    mut window := 10_000
+    mut threshold := int.max()
+    mut now := 0
+    for i in 0..20 {
+        round := { i < 5 => 20 * time.millisecond, 40 * time.millisecond }
+        now += round
+        for _ in 0..10 {
+            window = one.grown!(window, &mut threshold, 1000, now - round, 1000, round, now)
+        }
+    }
+    threshold < int.max() and window < 10_000 + 20 * 10_000
+}

@@ -31,7 +31,7 @@ snacc format .     # format the source files
 - **`check`**: `--list` shows all checks (of a program that is refused too, then without the rules of its package), `--only` picks some, `--fix` applies unambiguous suggestions, `--strict` fails on notes too, `--errors` only reports what is refused before constants are computed (faster), `--target` checks for another system.
 - **`test`**: `--only NAME` and `--skip NAME` filter (`--exact`: the whole name), `--shard 1/4` runs a part, `--accept` writes [expected texts](testing.md#expected-texts-in-files), `--list` runs none, `--timeout TIME` limits each test, `--repeat TIMES` finds flaky ones, `--coverage` shows [what ran](testing.md#coverage), `--lcov FILE` writes that for tools, `--fuzz TIME` searches for [values that fail](fuzzing.md), `--slowest COUNT` shows where time goes, `--junit FILE` writes a report for CI.
 - **`build`**: `--out FILE`, `--target TARGET`, `--level LEVEL`, `--tests` for the test program, `--debug` adds the lines, names and frames that `gdb`, `lldb` and `perf` read.
-- **`eval`**: the usual modules of `std` are available, `--use MODULE` adds one, and `sys` is the system.
+- **`eval`**: `std.lists`, `maps`, `numbers`, `sort`, `strings` and `time` are there, `--use MODULE` adds one, and `sys` is the system.
 - **`doc`**: `--of PATH` documents a package. `--private` adds what is not `pub`, `--all` shows every name of every module, and with `--json` also what kind of thing it is, its file and its line. `--html DIR` writes a website with links and search, for the library or a package. `--guide FILE` adds that Markdown page and all it links to. A link to a file that is no Markdown stays as plain text.
 
 `--secrets` on `test` shows that no secret changes [how long a program takes](secrets.md).
@@ -55,7 +55,7 @@ Programs use the `core` and `std` built into `snacc`. To change the library, wri
 6  int
 ```
 
-`snacc repl` has colors, completion and history. Each entry is a program of its own, with `sys` in it, so a refusal or panic only ends that entry, and nothing it changed stays. `:help` lists what the prompt takes itself, and `:quit` leaves.
+`snacc repl` has colors, completion and history. Each entry is a program of its own, with `sys` in it, so a refusal or panic only ends that entry, and nothing it changed stays. The modules of `eval` are there, and `use std.fs` brings another. `:help` lists what the prompt takes itself, and `:quit` leaves.
 
 - What names or changes a value is run again before each later entry. What only shows a value runs once. So `text := fs.read_str(&sys.fs, "a.txt")?` reads the file every time, and `sys.fs.remove("a.txt")?` removes it once.
 - A name defined again replaces the first, and everything that uses it sees the new one.

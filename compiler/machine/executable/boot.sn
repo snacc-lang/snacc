@@ -1,0 +1,123 @@
+pub(machine)
+
+use machine.executable.boot.arm
+use machine.executable.boot.x86
+use machine.executable.image
+use machine.machine
+use machine.target
+use object
+use std.encoding.binary
+use std.lists
+use std.numbers
+
+// A program for a machine without a system: what stands in front of `main`, and the file that a
+// loader reads. x86-64 is an ELF file that names its entry for PVH, which QEMU and other monitors
+// start. AArch64 is an Image of the arm64 Linux boot protocol, which boards start as well.
+//
+// It sees the addresses that it would see on Linux: its code from `image.least` on, its globals
+// from `machine.free` on, and the stack right below them, with nothing under it. The instructions
+// of `boot/` make the page tables for that, out of memory behind the program.
+
+// One page of the tables maps so much, which is what the stack and the globals come in.
+pub huge := 2 * 1024 * 1024
+// An Image begins with so many bytes of facts about it.
+header := 64
+// The note that says where PVH starts: its name and kind.
+pvh := ("Xen", 18)
+// What stands in the x86 instructions where the address of the table goes, and that of the part
+// that runs in 64 bits: `mov esi, ..` and `jmp 8:..`.
+table_here: List(u8) = [0xBE, 0x44, 0x33, 0x22, 0x11]
+long_here: List(u8) = [0xEA, 0x88, 0x77, 0x66, 0x55, 0x08, 0x00]
+
+// How many bytes the headers of the file take.
+pub head := (cpu: target.Cpu) -> int {
+    cpu is {
+        X86 => object.head(object.X86, object.Linux)
+        Arm => header
+        Wasm => unloaded()
+    }
+}
+unloaded := () -> Never { panic("a WebAssembly module has a system, and no loader") }
+// Where the memory of the stack begins, below which the program has to end.
+pub room := (code: &machine.Code) -> int {
+    (globals, _) := code.globals()
+    globals - numbers.round_up(code.stack, huge) - huge
+}
+// Puts the instructions that a loader starts behind the program, with the table that they read,
+// and makes the file of all that.
+pub write := (code: &mut machine.Code) {
+    entry := code.start
+    while code.image.len() % 16 != 0 { code.image.push!(0) }
+    at := code.image.len()
+    start := code.base + at
+    code.cpu is {
+        X86 => code.image.extend!(&x86.code)
+        Arm => for word in &arm.words { image.little(&mut code.image, word, 4) }
+        Wasm => unloaded()
+    }
+    while code.image.len() % 8 != 0 { code.image.push!(0) }
+    table := code.image.len()
+    (globals, space) := code.globals()
+    used := numbers.round_up(space, 4096)
+    stack := numbers.round_up(code.stack, huge)
+    data := numbers.round_up(used + code.heap, huge)
+    // In the order in which `boot/` reads them.
+    words := [stack, data, code.base + table + 64, entry, globals + used, table, code.base, globals]
+    for word in &words { image.little(&mut code.image, word, 8) }
+    code.cpu is {
+        X86 => {
+            fill(code, at, &table_here, 1, code.base + table)
+            long := find(&code.image, at, &long_here) + long_here.len()
+            fill(code, at, &long_here, 1, code.base + long)
+            code.image = linux(code, start)
+        }
+        Arm => described(code, at, stack, data)
+        Wasm => unloaded()
+    }
+}
+// Writes four bytes into the instruction that stands after `from`, `skip` bytes behind its start.
+fill := (code: &mut machine.Code, from: int, here: &List(u8), skip: int, value: int) {
+    image.patch(&mut code.image, find(&code.image, from, here) + skip, value, 4)
+}
+find := (bytes: &List(u8), from: int, what: &List(u8)) -> int {
+    for i in from..bytes.len() - what.len() + 1 {
+        if bytes.slice(i, i + what.len()) == what { return i }
+    }
+    panic("the instructions of the start have changed")
+}
+// The ELF file of x86-64.
+linux := (code: &mut machine.Code, start: int) -> List(u8) {
+    size := code.image.len()
+    mut there: List(u8) = []
+    binary.push(&mut there, u32(start))
+    (name, kind) := pvh
+    object.Program(
+        object.X86
+        object.Linux
+        replace(&mut code.image, [])
+        [object.Segment(.Execute, code.base, size, 0, size)]
+        start
+        notes = [object.Note(name, kind, there)]
+    ).write() is {
+        Ok(bytes) => bytes
+        Err(why) => panic("no file for this program: {why}")
+    }
+}
+// The header of an arm64 Image: a jump to the start, how many bytes it takes at run time, that it
+// can stand at any multiple of 2 MiB, and `ARM\x64`.
+described := (code: &mut machine.Code, at: int, stack: int, data: int) {
+    takes := numbers.round_up(code.image.len(), huge) + huge + stack + data
+    image.patch(&mut code.image, 0, 0x14000000 + at / 4, 4)
+    image.patch(&mut code.image, 16, takes, 8)
+    // Little-endian, pages of 4 KiB, anywhere in memory.
+    image.patch(&mut code.image, 24, 0xA, 8)
+    image.patch(&mut code.image, 56, 0x644D5241, 4)
+}
+
+test "the places that are filled in are in the instructions" {
+    find(&x86.code, 0, &table_here) > 0 and find(&x86.code, 0, &long_here) > 0
+}
+test "the table stands right behind the instructions of AArch64" {
+    // `adr x9, table` was assembled for a table at their end.
+    (arm.words.len() * 4) % 8 == 0
+}

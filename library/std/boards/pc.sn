@@ -1,0 +1,130 @@
+use std.hardware
+use std.io
+
+// A PC as `qemu-system-x86_64` makes one: the serial port, the interrupt controller, the timer,
+// the keyboard, and the ways to turn it off. For a program without an operating system.
+
+// Makes the first serial port the console, says how the machine is turned off, and gives the port.
+pub start := (machine: &hardware.Machine) -> Serial {
+    port := Serial.open(machine)
+    machine.console(say)
+    machine.power(off)
+    port
+}
+say := (machine: &hardware.Machine, bytes: &List(u8)) {
+    port := Serial(machine.ports.only(com, 8))
+    _ = port.write(bytes)
+}
+// QEMU's `-device isa-debug-exit,iobase=0xf4,iosize=4` ends it with `code * 2 + 1`. Without that
+// device the power management of its machines turns it off, with 0.
+off := (machine: &hardware.Machine, code: int) {
+    machine.ports.write32(0xF4, u32.truncate(code))
+    machine.ports.write16(0x604, 0x2000)
+}
+// COM1.
+com := 0x3F8
+
+// A serial port of the 16550 kind, which is an `io.Writer`.
+pub Serial := priv (ports: hardware.Ports) {
+    // The first one, at 115200 bits a second, 8 bits with no parity and one stop bit.
+    pub open := (machine: &hardware.Machine) -> Serial {
+        ports := machine.ports.only(com, 8)
+        // No interrupts yet; the divisor of the clock, 1; then the shape of a byte.
+        ports.write(com + 1, 0)
+        ports.write(com + 3, 0x80)
+        ports.write(com, 1)
+        ports.write(com + 1, 0)
+        ports.write(com + 3, 0x03)
+        // The queues on and empty, and the line that lets it interrupt.
+        ports.write(com + 2, 0xC7)
+        ports.write(com + 4, 0x0B)
+        Serial(ports)
+    }
+    // Sends all of them, waiting for room.
+    pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        for b in bytes {
+            while bits.and(self.ports.read(com + 5), 0x20) == 0 { }
+            self.ports.write(com, b)
+        }
+        Ok(())
+    }
+    // The text and a newline.
+    pub print := (&self, text: &str) { _ = self.write(&"{text}\n".bytes()) }
+    // The byte that came in, if one did.
+    pub received := (&self) -> Option(u8) {
+        bits.and(self.ports.read(com + 5), 1) == 0 => None
+        Some(self.ports.read(com))
+    }
+    // Interrupts on line 4 whenever a byte comes in.
+    pub listen := (&self) { self.ports.write(com + 1, 1) }
+}
+
+// The two interrupt controllers of the 8259 kind, whose 16 lines the processor sees as the numbers
+// from 32 on.
+pub Interrupts := priv (ports: hardware.Ports, processor: hardware.Processor) {
+    // Moves their lines away from the numbers of faults, and lets none through yet.
+    pub open := (machine: &hardware.Machine) -> Interrupts {
+        ports := machine.ports.only(0x20, 0x82)
+        for (port, value) in [
+            (0x20, 0x11)
+            (0xA0, 0x11)
+            (0x21, first)
+            (0xA1, first + 8)
+            (0x21, 4)
+            (0xA1, 2)
+            (0x21, 1)
+            (0xA1, 1)
+            (0x21, 0xFF)
+            (0xA1, 0xFF)
+        ] {
+            ports.write(port, u8.truncate(value))
+        }
+        Interrupts(ports, machine.cpu.copy())
+    }
+    // Lets this line through, and for one of the second controller the line that it stands on.
+    pub allow := (&self, line: int) {
+        port := { line < 8 => 0x21, 0xA1 }
+        bit := bits.shl(1, line % 8)
+        self.ports.write(port, u8.truncate(bits.and(self.ports.read(port), bits.not(u8(bit)))))
+        if line >= 8 { self.allow(2) }
+    }
+    // Sleeps until a line that is let through interrupts, and gives it.
+    pub wait := (&self) -> int {
+        while {
+            Some(number) := self.processor.wait() else => continue
+            line := number - first
+            if line >= 8 { self.ports.write(0xA0, 0x20) }
+            self.ports.write(0x20, 0x20)
+            return line
+        }
+    }
+}
+// The number of line 0.
+first := 32
+
+// The first counter of the timer of the 8254 kind, whose line is 0.
+pub Timer := priv (ports: hardware.Ports) {
+    // Interrupts so many times a second, from 19 on.
+    pub open := (machine: &hardware.Machine, rate: int) -> Timer {
+        ports := machine.ports.only(0x40, 4)
+        divisor := 1_193_182 / rate
+        if divisor > 0xFFFF { panic("the timer cannot be that slow [hardware.timer.rate]") }
+        ports.write(0x43, 0x34)
+        ports.write(0x40, u8.truncate(divisor))
+        ports.write(0x40, u8.truncate(bits.shr(divisor, 8)))
+        Timer(ports)
+    }
+}
+
+// The keyboard controller of the 8042 kind, whose line is 1.
+pub Keyboard := priv (ports: hardware.Ports) {
+    // The one that the machine has.
+    pub open := (machine: &hardware.Machine) -> Keyboard {
+        Keyboard(machine.ports.only(0x60, 5))
+    }
+    // The code of a key that went down or up, if there is one.
+    pub code := (&self) -> Option(u8) {
+        bits.and(self.ports.read(0x64), 1) == 0 => None
+        Some(self.ports.read(0x60))
+    }
+}

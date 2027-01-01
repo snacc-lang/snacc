@@ -6,9 +6,12 @@ use std.lists
 use std.numbers
 use std.quic.codes
 use std.quic.frames
-use std.quic.heads
+use std.quic.marks
+use std.quic.moving
 use std.quic.names
 use std.quic.parameters
+use std.quic.paths
+use std.quic.reading
 use std.quic.recovery
 use std.quic.spaces
 use std.quic.streams
@@ -24,8 +27,13 @@ pub Kept :=
     Told(int) |
     Crypto(int, int) |
     Stream(stream: int, from: int, to: int, is_last: bool) |
+    // A datagram of this many bytes was tried.
+    Probe(int) |
     Frame(frames.Frame)
 longest := 5 * time.second
+// What the socket of a connection can do: mark datagrams, send ones that are never cut, and how
+// long a one it wants at most.
+pub Below := (marks: bool = False, probes: bool = False, most: int = parameters.least)
 // How it stands. `Closing`: this side ended it, and says so to whatever still comes. `Draining`:
 // the other side did. Both have a time at which nothing is left to do.
 pub State := Open | Closing(Goodbye) | Draining(int) | Over
@@ -33,7 +41,7 @@ pub State := Open | Closing(Goodbye) | Draining(int) | Over
 // since.
 pub Goodbye := (until: int, is_due: bool, knocks: int) {
     // One more came. The first, the second, the fourth and so on get an answer, 10.2.1.
-    knock! := (&mut self) {
+    pub knock! := (&mut self) {
         self.knocks += 1
         if bits.and(self.knocks, self.knocks - 1) == 0 { self.is_due = True }
     }
@@ -71,12 +79,10 @@ pub Connection := (
     state: State
     end: Option(End)
     progress: Progress
-    // Whether the client is where it says it is, and whether the server knows that.
-    is_known: bool
+    // Whether the server knows that the client is where it says.
     is_sure: bool
-    // How many bytes came and went, for as long as that is not so.
-    came: int
-    went: int
+    // The ways to the other side. Until the handshake shows where a client is, a server holds back.
+    paths: paths.Paths
     // When something last came or was asked, and whether something was asked since.
     moment: int
     has_asked: bool
@@ -84,6 +90,16 @@ pub Connection := (
     later: Option(int)
     // The beginning of a message that TLS says after the handshake.
     after: List(u8)
+    // What the socket below can do, and how long a datagram it wants at most.
+    below: Below = Below()
+    marking: marks.Marking = marks.Marking()
+    // The bits that the datagram came with which is read now, and the name that it came to.
+    mark: int = 0
+    on: List(u8) = []
+    // Names that nothing is for any more, for whoever finds connections by them.
+    dropped: List(List(u8)) = []
+    // The socket that the connection is to move to, once the other side gave a name for that.
+    goes: Option(int) = None
 ) {
     // `first`: the name that the client gave the server at first. `to`: how the other side is
     // called, for a client the same. `dice`, which the other side must not know, decides which
@@ -120,10 +136,8 @@ pub Connection := (
             Open
             None
             Meeting
-            is_client
             not is_client
-            0
-            0
+            paths.Paths.new(is_client)
             now
             False
             None
@@ -200,6 +214,10 @@ pub Connection := (
         }
         self.recovery.delay = other.delay * time.millisecond
         self.streams.meet!(&other)
+        self.paths.on.size.limit = self.largest(&other)
+        if self.is_client and &other.preferred is Some(it) {
+            _ = self.names.push!(frames.Name(1, 0, it.name.copy(), it.token.copy()))?
+        }
         self.other = Some(other)
         Ok(())
     }
@@ -207,6 +225,10 @@ pub Connection := (
         self.progress = Confirmed
         self.is_sure = True
         self.close_level!(1)
+    }
+    // How long a datagram may become, as far as both sides want.
+    largest := (&self, other: &parameters.Parameters) -> int {
+        { self.below.probes => numbers.min(self.below.most, other.payload), parameters.least }
     }
     // Forgets the keys of a level that nobody needs any more, and what was on its way.
     pub close_level! := (&mut self, at: int) {
@@ -217,7 +239,7 @@ pub Connection := (
     }
     // Until when it is remembered once it is over: three times as long as an answer takes, 10.2.
     // How long that is the other side can say, so it has an end.
-    ends := (&self, now: int) -> int {
+    pub ends := (&self, now: int) -> int {
         now + numbers.min(3 * self.recovery.patience(True), longest)
     }
     // Ends it from this side, 10.2.
@@ -231,155 +253,28 @@ pub Connection := (
         self.close!(frames.End(why.number(), Some(0), []), now)
     }
 
-    // A datagram that came from the other side.
-    pub take! := (&mut self, datagram: &List(u8), now: int) {
-        if self.state is Over { return }
-        self.came += datagram.len()
-        self.each!(datagram, now)
-        // The keys for them may have come with this one.
-        if self.early.len() > 0 {
-            for one in replace(&mut self.early, []) { self.each!(&one, now) }
-        }
-        if &mut self.state is Closing(goodbye) { goodbye.knock!() }
-    }
-    each! := (&mut self, datagram: &List(u8), now: int) {
-        mut at := 0
-        while at < datagram.len() {
-            Some(head) := heads.read(datagram, at, self.own.name.len()) else => return
-            { head } is {
-                heads.Sealed(long) => {
-                    self.packet!(datagram, at, &long, now)
-                    at = long.end
-                }
-                heads.Short(to, number) => {
-                    is_read := to == self.own.name and self.data!(datagram, at, number, now)
-                    // One that says that the other side forgot us looks like any other, and has no
-                    // name, 10.3.
-                    if not is_read and self.names.is_farewell(datagram) {
-                        self.state = Draining(self.ends(now))
-                        self.end = Some(Forgotten)
-                    }
-                    return
-                }
-                heads.Retry(to, from, token, proof) => {
-                    if to != self.own.name { return }
-                    whole := datagram.slice(at, datagram.len() - heads.proof)
-                    self.again!(from, token, &proof, &whole)
-                    return
-                }
-                heads.Versions(to, _, all) => {
-                    // Anybody could say so, but only before the server said something, 6.2.
-                    if self.is_client
-                            and to == self.own.name
-                            and self.is_fresh()
-                            and not all.has(heads.version) {
-                        self.state = Over
-                        self.end = Some(Said(frames.End(refused, Some(0), []), False))
-                    }
-                    return
-                }
-                heads.Unknown(_, _, _) => return
-            }
-        }
-    }
-    // Whether nothing of the other side was read so far.
-    is_fresh := (&self) -> bool { self.spaces[0].seen.newest() < 0 and not self.spaces[0].is_gone }
-    // The server wants a new first packet with this token, 8.1.2 and 17.2.5.
-    again! := (&mut self, from: List(u8), token: List(u8), proof: &List(u8), whole: &List(u8)) {
-        if not self.is_client or self.token.len() > 0 or not self.is_fresh() { return }
-        // A server that asks again has to give another name, 17.2.5.1.
-        if from == self.names.first { return }
-        if &packets.proof(&self.names.first, whole) != proof { return }
-        (own, other) := packets.Keys.first(&from)
-        self.names.again!(from)
-        self.token = token
-        self.recovery.forget!(frames.Initial)
-        space := &mut self.spaces[0]
-        space.reads = Some(other)
-        space.writes = Some(own)
-        space.says.lost!(0, space.says.next, False)
-    }
-    packet! := (&mut self, datagram: &List(u8), at: int, long: &heads.Long, now: int) {
-        place := recovery.index(long.level)
-        // Of data that is sent at once nothing was promised.
-        if long.level is frames.Early or self.spaces[place].is_gone { return }
-        if not self.names.is_ours(&long.to, self.is_client) { return }
-        // Nobody has shown with it that datagrams of this size get through, 14.1.
-        if place == 0 and not self.is_client and datagram.len() < parameters.least { return }
-        if not self.is_fresh() and long.from != self.names.origin { return }
-        // Only a client has a token to show.
-        if self.is_client and long.token.len() > 0 { return }
-        if self.spaces[place].reads is None { return self.wait!(datagram.slice(at, long.end)) }
-        packet := datagram.slice(at, long.end)
-        if self.opened!(place, long.level.copy(), &packet, long.at - at, now) and place == 0 {
-            self.names.call!(&long.from)
-        }
-    }
-    // Whether it was one of the other side, or may be one.
-    data! := (&mut self, datagram: &List(u8), at: int, number: int, now: int) -> bool {
-        packet := datagram.slice(at, datagram.len())
-        if self.spaces[2].reads is None {
-            self.wait!(packet)
-            return True
-        }
-        self.opened!(2, frames.Data, &packet, number - at, now)
-    }
-    // Keeps a packet for which the keys are missing, 4.1.4 of RFC 9001.
-    wait! := (&mut self, packet: List(u8)) {
-        if self.early.len() < 16 { self.early.push!(packet) }
-    }
-    // Reads a packet and does what it says. False when the other side did not make it.
-    opened! := (
-        &mut self
-        place: int
-        level: frames.Level
-        packet: &List(u8)
-        at: int
-        now: int
-    ) -> bool {
-        found := self.spaces[place].open!(packet, at, self.recovery.spaces[place].next) is {
-            Ok(it) => it
-            Err(why) => { self.fail!(why, now), return True }
-        }
-        Some((number, text)) := found else => return False
-        self.state is Draining(_) => True
-        self.moment = now
-        self.has_asked = False
-        if place == 1 and not self.is_client {
-            // Whoever has these keys read what was sent there.
-            self.is_known = True
-            self.close_level!(0)
-        }
-        self.frames!(place, &level, &text, now) is {
-            Ok(is_asking) => {
-                space := &mut self.spaces[place]
-                newest := space.seen.newest()
-                if is_asking and number != newest + 1 { space.is_urgent = True }
-                space.seen.push!(number, now, is_asking)
-            }
-            Err(why) => self.fail!(why, now)
-        }
-        True
-    }
-    // Whether the other side has to hear that they came.
-    frames! := (
+    // Whether the other side has to hear that they came, and whether any of them does more than
+    // ask about a way.
+    pub frames! := (
         &mut self
         place: int
         level: &frames.Level
         text: &List(u8)
         now: int
-    ) -> Result(bool, codes.Code) {
+    ) -> Result((bool, bool), codes.Code) {
         text.len() == 0 => Err(codes.Protocol)
         mut from := wire.Reader(text)
         mut is_asking := False
+        mut moves := False
         while not from.is_done() {
             frame := frames.read(&mut from)?
             if not frame.fits(level) { return Err(codes.Protocol) }
             if frame.is_asking() { is_asking = True }
+            if not frame.is_probing() { moves = True }
             // What comes after the end is of no use.
             if self.state is Open or frame is frames.Ended(_) { self.frame!(place, frame, now)? }
         }
-        Ok(is_asking)
+        Ok((is_asking, moves))
     }
     frame! := (&mut self, place: int, frame: frames.Frame, now: int) -> Result((), codes.Code) {
         self.heed!(place, frame, now)?
@@ -389,7 +284,11 @@ pub Connection := (
     }
     heed! := (&mut self, place: int, frame: frames.Frame, now: int) -> Result((), codes.Code) {
         { frame } is {
-            frames.Padding(_) | frames.Ping | frames.Response(_) => Ok(())
+            frames.Padding(_) | frames.Ping => Ok(())
+            frames.Response(bytes) => {
+                self.answered!(&bytes, now)
+                Ok(())
+            }
             frames.Acked(ack) => self.acked!(place, &ack, now)
             frames.Crypto(at, bytes) => {
                 heard := &mut self.spaces[place].heard
@@ -410,12 +309,15 @@ pub Connection := (
             frames.Token(_) => { self.is_client => Ok(()), Err(codes.Protocol) }
             frames.Named(name) => {
                 for gone in self.names.push!(name)? { self.queue.push!(frames.Retired(gone)) }
+                self.take_back!()
                 Ok(())
             }
-            // There is only the one of the handshake, and nobody can do without it.
-            frames.Retired(_) => Err(codes.Protocol)
+            frames.Retired(number) => {
+                if self.names.retire!(number, &self.on)? is Some(name) { self.dropped.push!(name) }
+                Ok(())
+            }
             frames.Challenge(bytes) => {
-                self.queue.push!(frames.Response(bytes))
+                self.asked!(bytes)
                 Ok(())
             }
             other => {
@@ -428,7 +330,9 @@ pub Connection := (
     acked! := (&mut self, place: int, ack: &frames.Ack, now: int) -> Result((), codes.Code) {
         exponent := { &self.other is Some(it) and place == 2 => it.exponent, 3 }
         delay := numbers.min(ack.delay, 0x100_0000) * bits.shl(1, exponent) * time.microsecond
+        before := self.recovery.spaces[place].acked
         news := self.recovery.acked!(recovery.levels[place], ack, delay, self.is_done(), now)?
+        if place == 2 { self.weigh!(&news, ack, before, now) }
         for one in news.acked { for kept in one.what { self.arrived!(place, kept) } }
         for one in news.lost { for kept in one.what { self.lost!(place, kept) } }
         if place == 1 { self.is_sure = True }
@@ -439,6 +343,10 @@ pub Connection := (
             Told(last) => self.spaces[place].seen.forget!(last)
             Crypto(from, to) => self.spaces[place].says.arrived!(from, to, False)
             Stream(id, from, to, is_last) => self.streams.arrived!(id, from, to, is_last)
+            Probe(size) => {
+                self.paths.on.size.arrived!(size)
+                self.recovery.resize!(self.paths.on.size.now)
+            }
             Frame(frames.Reset(id, _, _)) => self.streams.left!(id)
             Frame(_) => ()
         }
@@ -455,6 +363,7 @@ pub Connection := (
                 if place < 2 and self.spaces[place].is_open() { self.probes[place] = 1 }
             }
             Stream(id, from, to, is_last) => self.streams.lost!(id, from, to, is_last)
+            Probe(size) => self.paths.on.size.gone!(size)
             Frame(frame) => self.queue.push!(frame.copy())
         }
     }
@@ -463,8 +372,6 @@ pub Connection := (
 ahead := 0x1_0000
 // How many frames may wait to go out.
 waiting := 10_000
-// Of `codes.Refused`.
-refused := 2
 
 // RFC 9000, 8.2: whoever never reads the answers may not make them pile up.
 test "too many answers that wait" {
@@ -472,7 +379,16 @@ test "too many answers that wait" {
     mut own := parameters.Parameters.usual([20, 21])
     own.own = Some(parameters.Own(first.copy(), None, None))
     mut out := Connection.new(False, own, first, [10, 11], 0, 7)
+    // Of the questions about a way only the newest ones are kept.
     mut text: List(u8) = []
-    for _ in 0..waiting + 1 { text.extend!(&[0x1A, 1, 2, 3, 4, 5, 6, 7, 8]) }
+    for i in 0..1000 { text.extend!(&[0x1A, 1, 2, 3, 4, 5, 6, 7, u8.truncate(i)]) }
+    out.frames!(2, &frames.Data, &text, 0) is Ok(_)
+    out.paths.on.answers.len() == paths.answers
+    // A name that was taken back before it came is answered each time it comes, 19.15.
+    text = []
+    frames.Named(frames.Name(2, 2, [2], List.repeat(2, 16))).write(&mut text)
+    for _ in 0..waiting + 1 {
+        frames.Named(frames.Name(1, 0, [1], List.repeat(1, 16))).write(&mut text)
+    }
     out.frames!(2, &frames.Data, &text, 0) == Err(codes.Internal)
 }

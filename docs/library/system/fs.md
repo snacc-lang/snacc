@@ -23,7 +23,7 @@ A function that opens files takes `(F: fs.Handle, D: fs.Opener(F))`: a `Dir` wit
 
 - An absolute path, a `..` that leaves the directory and a link that leads out are `io.Outside`.
 - The system checks this while it resolves the path, so nobody can swap a link in between.
-- `sys.fs` has no such border.
+- `sys.fs` has no such border. For C, which takes paths, [`raw`](c.md#who-may) has `dir.located()`: the path from the root.
 - A `/` at the end of a path means the directory itself. So for `remove`, `rename`, `symlink` and `read_link`, a file or a link there is `io.NotDir`.
 
 ## Open and read
@@ -64,6 +64,7 @@ The functions below are on a `Dir`. Those that can fail return a `Result` with a
 | `make_dir(path)` | creates a directory in one that exists |
 | `fs.make_dirs(&dir, path)` | creates a directory and all missing parents. An existing one is fine, and so is `""`, which `paths.dir` gives for a name |
 
+- A negative `at` for `reader` or `seek` is `io.BadPath`. A mode outside of 0 to 0o7777, or a digit of `fs.mode` outside of 0 to 7, panics. `write_atomic` and `copy` give `io.IsDir` for a path that can only be a directory, such as `d/`.
 - `write_atomic` keeps the mode of an existing file, and a new one gets what `write` would give it. It replaces a symlink itself.
 - `remove_all` removes a link and keeps what it points to. A path that ends in `.` or `..` is `io.BadPath`.
 

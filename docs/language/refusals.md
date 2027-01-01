@@ -51,6 +51,7 @@ The texts are also here:
 | [grammar/types](../../compiler/check/codes/grammar/types.md) | How types are written |
 | [grammar/values](../../compiler/check/codes/grammar/values.md) | How values are written |
 | [lexer](../../compiler/check/codes/lexer.md) | Characters and words |
+| [machine](../../compiler/check/codes/machine.md) | C and the machine |
 | [module](../../compiler/check/codes/module.md) | Modules and packages |
 | [name](../../compiler/check/codes/name.md) | Names |
 | [pattern](../../compiler/check/codes/pattern.md) | Patterns and matches |

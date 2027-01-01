@@ -26,6 +26,8 @@ main := (sys: System) -> Result {
 }
 ```
 
+On a target [without an operating system](../guide/bare.md) `System` has one field, `machine`, and the same rules hold.
+
 ## Rights
 - **A right only gets smaller.** `sys.fs.dir("notes")?` reaches what is below `notes`, and there is no way from it to what is above.
 - **An interface hides the rest.** With a `&fs.Reader` you can read and nothing else, whatever is behind it. All that shows is the name of its type, in a string like `"{reader}"`.

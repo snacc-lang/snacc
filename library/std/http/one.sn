@@ -199,9 +199,10 @@ framed := (all: &headers.Headers, is_new: bool) -> Result(Option(Body), Fault) {
 Place := Size | Chunk(int) | Tail | Trailers | Rest(int) | Open | Done | Broken(Fault)
 // What `next!` found: bytes of the body, a wish for more input, or its end.
 pub Piece := Data(List(u8)) | More | End
-// A body being read, by length, chunks or up to the end of the stream.
-pub Body := (place: Place, lines: Lines) {
-    new := (place: Place) -> Body { Body(place, Lines.new(limit, 100)) }
+// A body being read, by length, chunks or up to the end of the stream. `excess`: how many bytes
+// around the chunks were more than their content pays for.
+pub Body := (place: Place, lines: Lines, excess: int) {
+    new := (place: Place) -> Body { Body(place, Lines.new(limit, 100), 0) }
     // How much is left, when that is known.
     pub left := (&self) -> Option(int) {
         self.place is { Rest(count) => Some(count), Done => Some(0), _ => None }
@@ -243,6 +244,11 @@ pub Body := (place: Place, lines: Lines) {
                 Size => {
                     Some(line) := held.line!(longest)? else => return Ok(More)
                     size := chunk(&line).ok_or(Framing)?
+                    // Else a few bytes of body cost their reader megabytes of lines.
+                    around := line.len() + 4
+                    paid := 16 + 2 * numbers.min(size, overhead)
+                    self.excess = numbers.max(self.excess + around - paid, 0)
+                    if self.excess > overhead { return Err(TooLarge) }
                     self.place = {
                         size > 0 => Chunk(size)
                         Trailers
@@ -262,6 +268,8 @@ pub Body := (place: Place, lines: Lines) {
 limit := 8192
 // The line of a chunk, with what may stand behind its size.
 longest := 256
+// How much more than their content pays for the lines of chunks can take.
+overhead := 16_384
 chunk := (line: &str) -> Option(int) {
     size := line.split(";")[0]
     // Blanks may stand in front of the `;`, 7.1.1, and nowhere else.
@@ -400,6 +408,14 @@ test "what could hide a second request" {
     refuses(chunked, "1\r\nab\r\n0", Framing) and refuses(chunked, "1\r\na\n\n0", Framing)
     refuses(chunked, "0\r\na b: c", Syntax)
     taken("POST / HTTP/1.0\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n", 1000) is Err(Framing)
+}
+test "the lines of chunks cannot outweigh the body" {
+    chunked := "POST / HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\n\r\n"
+    padded := "1;{"x".repeat(200)}\r\na\r\n"
+    taken("{chunked}{padded.repeat(200)}0\r\n\r\n", 1000) is Err(TooLarge)
+    // Small chunks alone are no fault, and nor are a few long lines.
+    taken("{chunked}{"1\r\na\r\n".repeat(9000)}0\r\n\r\n", 1000) is Ok(Some(_))
+    taken("{chunked}{padded.repeat(50)}0\r\n\r\n", 1000) is Ok(Some(_))
 }
 test "first lines and limits" {
     fault := (text: &str) -> Option(Fault) {

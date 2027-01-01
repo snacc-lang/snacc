@@ -17,6 +17,7 @@ public := (text: &str) -> bool {
 |---|---|
 | `ip.parse(&text)` | `Result(List(u8), ip.Error)` |
 | `ip.print(&address)` | `str`, in the form of RFC 5952 |
+| `ip.unmapped(&address)` | the address of IPv4 that `::ffff:1.2.3.4` stands for, and any other as it is |
 | `ip.is_loopback`, `is_private`, `is_linklocal`, `is_multicast`, `is_unspecified` | `bool` |
 
 `parse` refuses an IPv4 part with a leading zero, since some read it as octal. An IPv4-mapped address counts as its IPv4 address.
@@ -32,7 +33,8 @@ use std.net.ip
 
 test "addresses" {
     Ok(mapped) := ip.parse("::ffff:127.0.0.1") else => panic("one")
-    ip.print(&mapped) == "127.0.0.1"
+    ip.print(&mapped) == "::ffff:127.0.0.1"
+    ip.print(&ip.unmapped(&mapped)) == "127.0.0.1"
     ip.is_loopback(&mapped) and not ip.is_private(&mapped)
     ip.is_private(&[10, 0, 0, 1])
     ip.is_linklocal(&[169, 254, 0, 1]) and ip.is_multicast(&[224, 0, 0, 1])

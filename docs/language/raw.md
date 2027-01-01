@@ -1,6 +1,8 @@
 # raw
 
-`raw` reads and writes memory by its address. **The compiler checks nothing here**, so follow the rules below. [`--guard`](#--guard) finds most violations. Only a file that [may](../library/system/c.md#who-may) use it can name it. Ordinary code needs none of this.
+`raw` reads and writes memory by its address. **The compiler checks nothing here**, so follow the rules below. [`--guard`](#--guard) finds most violations. Ordinary code needs none of this.
+
+Only a file that [may](../library/system/c.md#who-may) use it can name it. The files of a program never may: put such code into a package of its own, which the program lists with `raw = True`.
 
 ## Functions
 | Name | Does |
@@ -12,10 +14,31 @@
 | `raw.copy(from, to, count)` | copies bytes that don't overlap |
 | `raw.fetch_add(at, n)`, `raw.compare_swap(at, old, new)` | atomic for all threads. Both return what was there before |
 | `raw.size_of(&xs)` | the distance from one item of a list to the next |
+| `raw.emit(x86, arm, a, b, c, d)` | runs [instructions](#instructions) that are written out |
 
 The first word of a `List` or a `str` says where its items are, the second how many. The third word of a list says how many there is room for. So `raw.word(raw.address(&xs))` is the address of the first item. `c.Pointer` and `c.Memory` of [`std.c`](../library/system/c.md#memory) follow the same rules as `raw`.
 
 An address can be any number for `raw.word` and `raw.put`. The atomic functions need a multiple of 8.
+
+## Instructions
+`raw.emit` takes the bytes of x86-64 and the instruction words of AArch64 for one thing, and runs those of the processor that the program is for. It is for what the language cannot say, such as a port or a control register:
+
+```parts
+pub(package)
+
+// `pause`, and `yield` on AArch64.
+rest := () { _ = raw.emit([0xF3, 0x90], [0xD503203F], 0, 0, 0, 0) }
+```
+
+| | x86-64 | AArch64 |
+|---|---|---|
+| `a`, `b`, `c`, `d` are in | `rax`, `rdx`, `rcx`, `rdi` | `x0` to `x3` |
+| it gives | `rax` | `x0` |
+| at most | 16 bytes | 4 words |
+
+Both lists are numbers written out where they stand, and an empty one means that the processor has no such thing. The optimizer reads none of it: a `raw.emit` happens where and as often as it is written, and in order with other calls and writes. The instructions must leave the stack and the registers that a function keeps as they found them.
+
+Without an operating system, `raw.entered(trap)` gives the address of a vector table that calls `trap` for every exception and interrupt, as `trap(number, code, at, address) -> int`: 256 gates of 16 bytes for x86-64, the table of `VBAR_EL1` for AArch64. `core` sets one up before `main`, and a program that needs its own loads another with `raw.emit`.
 
 ## The rules
 ### Stay inside one piece
@@ -100,11 +123,11 @@ It does not assume that a `&mut` is the only way to a place: two that lead there
 ```sh
 $ snacc run --guard .
 panic: read of 8 bytes at offset 40 of a piece of 40 bytes [memory.place.outside]
-  main.sn:5:22 in sixth
-  main.sn:8:19 in main
+  low:read.sn:5:13 in sixth
+  main.sn:2:53 in main
 allocated
-  main.sn:4:11 in sixth
-  main.sn:8:19 in main
+  low:read.sn:4:11 in sixth
+  main.sn:2:53 in main
 ```
 
 A trace has the 12 innermost calls.
@@ -124,6 +147,6 @@ It can't find these:
 - **Room of a list that holds no item yet.** It belongs to the piece. `c.Memory` has whole words, so up to 7 bytes after a smaller one are let through.
 - **What was freed long ago.** Freed memory waits before it is used again, up to 16 MB for each of 16 groups of threads.
 
-How much slower a program gets depends on how much it allocates: sorting a list takes 1.2 times as long, the compiler 4 times, and a program that only makes and frees tiny pieces 17 times. A piece takes at least 64 bytes. Without the option a program is the same as ever, byte for byte.
+How much slower a program gets depends on how much it allocates: sorting a list takes twice as long, the compiler 4 times, and a program that only makes and frees tiny pieces 40 times. A piece takes at least 64 bytes. Without the option a program is the same as ever, byte for byte.
 
 A value evaluated while compiling needs no guard, since an address that is no place of the program is [refused](compile.md) there.

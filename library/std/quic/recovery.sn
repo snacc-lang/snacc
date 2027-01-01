@@ -3,6 +3,7 @@ pub(std)
 use std.lists
 use std.numbers
 use std.quic.codes
+use std.quic.cubic
 use std.quic.frames
 use std.quic.parameters
 use std.quic.slack
@@ -12,8 +13,19 @@ use std.time
 // Which packets got lost, and how much may be on its way, RFC 9002. Times are in nanoseconds, of a
 // clock that only goes forward.
 
-// A packet that is on its way. `is_asking`: it is answered. `counts`: it fills the way.
-pub Sent(T) := (number: int, moment: int, size: int, is_asking: bool, counts: bool, what: T) {
+// A packet that is on its way. `is_asking`: it is answered. `counts`: it fills the way. `is_trial`:
+// it tries a larger datagram, and its loss says nothing of how full the way is. `is_marked`: the
+// way may mark it.
+pub Sent(T) := (
+    number: int
+    moment: int
+    size: int
+    is_asking: bool
+    counts: bool
+    what: T
+    is_trial: bool = False
+    is_marked: bool = False
+) {
     // Whether nobody answers it, and nobody misses it.
     is_silent := (&self) -> bool { not self.is_asking and not self.counts }
 }
@@ -27,7 +39,6 @@ pub Space(T) := (
     asked: int
     // When the first one is lost that others overtook.
     loss: Option(int)
-    full: int
     // How many of `sent` nobody answers, and the last one that is answered.
     silent: int = 0
     last: int = -1
@@ -36,7 +47,7 @@ pub Space(T) := (
     hole: int = -1
 ) {
     // Before the first packet.
-    pub new := () -> Space(T) { Space(0, [], -1, 0, None, 0) }
+    pub new := () -> Space(T) { Space(0, [], -1, 0, None) }
     // What the first `count` of those had in them that are answered and not yet.
     pub oldest := (&self, count: int) -> List(T) {
         mut out: List(T) = []
@@ -103,10 +114,13 @@ pub Recovery(T) := (
     dice: u64 = 0
     // What the way has shown of how it mixes packets up.
     slack: slack.Slack = slack.Slack()
+    cubic: cubic.Cubic = cubic.Cubic()
+    // Since when this way is the one: what went out before tells nothing of it.
+    since: int = 0
 ) {
     // For a new way of which nothing is known.
     pub new := (datagram: int, now: int) -> Recovery(T) {
-        window := numbers.min(10 * datagram, numbers.max(14_720, 2 * datagram))
+        window := initial(datagram)
         spaces: List(Space(T)) = [Space.new(), Space.new(), Space.new()]
         Recovery(
             spaces
@@ -125,6 +139,34 @@ pub Recovery(T) := (
             window
             now
         )
+    }
+    // Datagrams have this many bytes from now on.
+    pub resize! := (&mut self, datagram: int) {
+        self.datagram = datagram
+        self.window = numbers.max(self.window, 2 * datagram)
+    }
+    // Another way, of which nothing is known, RFC 9000, 9.4. What went out on the last one neither
+    // fills this one nor tells how long it takes.
+    pub restart! := (&mut self, datagram: int, now: int) {
+        for space in &mut self.spaces {
+            for one in &mut space.sent { one.counts = False }
+        }
+        self.latest = 0
+        self.smoothed = first
+        self.varies = first / 2
+        self.least = 0
+        self.known = None
+        self.tries = 0
+        self.datagram = datagram
+        self.window = initial(datagram)
+        self.flying = 0
+        self.threshold = int.max()
+        self.recovered = -1
+        self.credit = self.window
+        self.filled = now
+        self.slack = slack.Slack()
+        self.cubic = cubic.Cubic()
+        self.since = now
     }
     // How long nothing may come before something is sent again, 6.2.1.
     pub patience := (&self, is_data: bool) -> int {
@@ -215,6 +257,7 @@ pub Recovery(T) := (
             self.window = numbers.max(self.window, it.window)
             self.threshold = numbers.max(self.threshold, it.threshold)
             self.recovered = it.recovered
+            self.cubic = it.cubic.copy()
         }
         space := &mut self.spaces[at]
         space.acked = numbers.max(space.acked, highest)
@@ -233,13 +276,10 @@ pub Recovery(T) := (
         }
         space.keep!(rest)
         last := &found[found.len() - 1]
-        if last.number == highest and found.find((it) { it.is_asking }) is Some(_) {
+        if last.number == highest
+                and last.moment >= self.since
+                and found.find((it) { it.is_asking }) is Some(_) {
             self.measured!(now - last.moment, delay, is_done, now)
-        }
-        // More were marked on a way that is full.
-        if ack.marks is Some(marks) and marks.full > self.spaces[at].full {
-            self.spaces[at].full = marks.full
-            self.shrink!(last.moment, now)
         }
         // Whoever sends less than it may learns nothing about the way, 7.8. That is about what was
         // on its way, lost or not.
@@ -248,11 +288,18 @@ pub Recovery(T) := (
         for packet in &found {
             if packet.counts {
                 self.flying -= packet.size
-                if is_filled and packet.moment > self.recovered {
-                    self.window += {
-                        self.window < self.threshold => packet.size
-                        numbers.max(self.datagram * packet.size / self.window, 1)
-                    }
+                if not is_filled {
+                    self.cubic.rested!()
+                } else if packet.moment > self.recovered {
+                    self.window = self.cubic.grown!(
+                        self.window
+                        &mut self.threshold
+                        packet.size
+                        packet.moment
+                        self.datagram
+                        self.latest
+                        now
+                    )
                 }
             }
         }
@@ -298,28 +345,30 @@ pub Recovery(T) := (
         hole := space.hole
         mut last := None
         for packet in &out {
-            if packet.counts { self.flying -= packet.size, last = Some(packet.moment) }
+            if not packet.counts { continue }
+            self.flying -= packet.size
+            if not packet.is_trial { last = Some(packet.moment) }
         }
         if last is Some(moment) { self.shrink!(moment, now) }
         for packet in &out {
-            if packet.counts {
+            if packet.counts and not packet.is_trial {
                 self.slack.lost!(at, packet.number, packet.moment <= self.recovered)
             }
         }
         if self.is_stuck(&out, hole) {
             self.window = 2 * self.datagram
             self.recovered = -1
+            self.cubic = cubic.Cubic()
         }
         out
     }
-    // Something that was sent at `moment` did not get through, 7.3.2.
-    shrink! := (&mut self, moment: int, now: int) {
+    // Something that was sent at `moment` did not get through, or was marked, 7.3.2.
+    pub shrink! := (&mut self, moment: int, now: int) {
         if moment <= self.recovered { return }
-        self.slack.narrowed!(slack.Before(self.window, self.threshold, self.recovered))
+        before := slack.Before(self.window, self.threshold, self.recovered, self.cubic.copy())
+        self.slack.narrowed!(before)
         self.recovered = now
-        // As much as CUBIC keeps, RFC 9438, 4.6. With the half that RFC 9002 suggests, a way that
-        // loses at random has so few packets on it that a lost answer often costs a timeout.
-        self.window = numbers.max(self.window * 7 / 10, 2 * self.datagram)
+        self.window = self.cubic.shrunk!(self.window, self.datagram)
         self.threshold = self.window
     }
     // Whether nothing got through for three times as long as the other side can take, 7.6.
@@ -378,6 +427,8 @@ pub Recovery(T) := (
         self.tries = 0
     }
 }
+// How much may be on its way before anything came back, 7.2.
+initial := (datagram: int) -> int { numbers.min(10 * datagram, numbers.max(14_720, 2 * datagram)) }
 // The time that stands for the one of the way, before that is known.
 first := 333 * time.millisecond
 // No timer is finer.

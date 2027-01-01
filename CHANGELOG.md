@@ -15,6 +15,8 @@ The first version. It is an alpha: a program that works today may need changes f
 - `Simd(T, n)` for many numbers at once, and functions that are compiled for each level of the CPU: [lanes](https://github.com/snacc-lang/snacc/blob/main/docs/language/lanes.md).
 - The compiler works on neighbouring fields and items as two lanes where both get the same arithmetic, with the same result to the bit.
 
+- Programs without an operating system for `x86_64-none` and `aarch64-none`: `main` gets the machine, interrupts arrive while a program waits, and `raw.emit` runs single instructions: [bare machines](https://github.com/snacc-lang/snacc/blob/main/docs/guide/bare.md).
+
 ### Commands
 - One executable with the compiler, the library and all tools. It compiles itself from its own sources.
 - `run`, `build`, `test`, `check`, `format`, `repl`, `eval`, `explain` and `doc`, and `--watch` for some of them, which checks only what changed: [commands](https://github.com/snacc-lang/snacc/blob/main/docs/tools/commands.md). At a terminal a build names the stage that works, and shells complete the names of tests and functions.
@@ -41,7 +43,7 @@ The first version. It is an alpha: a program that works today may need changes f
 - **Files and processes**: directories that nothing leads out of, atomic writes, the times of files, locks, what changes in a whole tree, open files that a test keeps in memory, globs, other programs, copies of the running one, signals.
 - **Terminal**: command lines read into a type, with dates, networks, UUIDs and versions among its values, and completion for shells, prompts, progress bars, tables, colors, logs.
 - **Concurrency**: `std.parallel` for all cores, `sys.tasks` for work that waits, with queues, pools and shared values. Thousands of tasks take little more memory than they touch.
-- **Network**: TCP, UDP and Unix sockets, HTTP/1.1, HTTP/2 and [HTTP/3](https://github.com/snacc-lang/snacc/blob/main/docs/library/network/http3.md) with routes, forms, cookies and WebSocket, TLS 1.3, and QUIC, which is not settled.
+- **Network**: TCP, UDP and Unix sockets, HTTP/1.1, HTTP/2 and [HTTP/3](https://github.com/snacc-lang/snacc/blob/main/docs/library/network/http3.md) with routes, forms, cookies and WebSocket, TLS 1.3, and QUIC, which is not settled and whose connections follow an address that changes, use longer datagrams where the way takes them, and hear marks of full routers.
 - **Cryptography**: SHA-2, SHA-3, BLAKE2b, BLAKE3, HMAC, HKDF, Argon2id, ChaCha20-Poly1305, AES-GCM and AES-GCM-SIV, X25519, Ed25519, their relatives on the curves of NIST and 448, RSA, ML-KEM, X-Wing, ML-DSA, SLH-DSA, HPKE. Nobody outside of the project has audited it.
 - **C**: functions, callbacks and records of C libraries: [C](https://github.com/snacc-lang/snacc/blob/main/docs/library/system/c.md).
 

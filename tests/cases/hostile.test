@@ -1,0 +1,161 @@
+=== pings of a WebSocket that has a task do not keep the only worker from a request
+use std.http
+use std.io
+use std.net
+use std.strings
+use std.time
+
+Door := (of: &net.Listener, left: int) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.of.accept())
+    }
+}
+open := (sys: &System, port: int) -> Result(net.Stream, io.Error) {
+    stream := sys.net.host("127.0.0.1", port).connect()?
+    stream.set_timeout(Some(10 * time.second), None)?
+    head := ["GET / HTTP/1.1", "host: a", "upgrade: websocket", "connection: Upgrade", "sec-websocket-version: 13", "sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ=="]
+    stream.write(&"{head.join("\r\n")}\r\n\r\n".bytes())?
+    mut answer := ""
+    while not answer.has("\r\n\r\n") { answer = "{answer}{str.from(&stream.read(1)?)}" }
+    Ok(stream)
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    port := door.port()?
+    door.set_timeout(Some(20 * time.second))?
+    is_done := sys.tasks.shared(False)
+    has_begun := sys.tasks.shared(0)
+    for said in sys.tasks.over(&[0, 1, 1, 1, 1, 2], 6, (side) -> Result(str) {
+        side is {
+            0 => {
+                server := http.Server(&sys.tasks, &sys.clock, workers = 1)
+                server.run(Door(&door, 5), (request) {
+                    request.url.path() is {
+                        "/" => request.socket((socket) { while socket.read() is Ok(Some(_)) { } })
+                        _ => http.Response.plain("here")
+                    }
+                })?
+                Ok("")
+            }
+            // Pings of nobody without an end, faster than they can be read.
+            1 => {
+                stream := open(&sys, port)?
+                mut some: List(u8) = []
+                for _ in 0..4_000 { some.extend!(&[0x8A, 0x80, 0, 0, 0, 0]) }
+                while not is_done.change((it) { it.copy() }) {
+                    if stream.write(&some) is Err(_) { break }
+                    has_begun.change((it) { it += 1 })
+                }
+                Ok("")
+            }
+            _ => {
+                has_begun.when((it) { it > 40 }, (_it) { })?
+                stream := sys.net.host("127.0.0.1", port).connect()?
+                // The pings only end once this is answered.
+                stream.set_timeout(Some(10 * time.second), None)?
+                stream.write(&"GET /plain HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n".bytes())?
+                got := stream.read(12)
+                is_done.change((it) { it = True })
+                Ok(str.from(&got?))
+            }
+        }
+    }) {
+        text := said?
+        if text != "" { sys.stdout.print(text) }
+    }
+    Ok(())
+}
+threads
+unguarded
+prints
+HTTP/1.1 200
+
+=== frames of HTTP/2 without an end do not keep the only worker from a request
+use std.crypto.tls
+use std.crypto.x509
+use std.http
+use std.io
+use std.net
+use std.time
+
+// Made for this test, for 127.0.0.1.
+chain := "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+key := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
+Door := (of: &net.Listener, left: int) {
+    next! := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.of.accept())
+    }
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    port := door.port()?
+    door.set_timeout(Some(20 * time.second))?
+    is_done := sys.tasks.shared(False)
+    has_begun := sys.tasks.shared(0)
+    for said in sys.tasks.over(&[0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2], 14, (side) -> Result(str) {
+        side is {
+            0 => {
+                identity := tls.Identity.from(&chain, &key).expect("a certificate and its key")
+                secure := tls.Server(&identity, &sys.random, &sys.clock, protocols = ["h2", "http/1.1"])
+                server := http.Server(&sys.tasks, &sys.clock, workers = 1)
+                server.run_tls(Door(&door, 13), &secure, (_request) { http.Response.plain("here") })?
+                Ok("")
+            }
+            // Frames of a kind that nobody knows, without an end: they are passed over and not answered.
+            1 => {
+                roots := x509.Roots.from(&chain).expect("a certificate")
+                client := tls.Client(&roots, &sys.random, &sys.clock, protocols = ["h2"])
+                stream := client.connect(sys.net.host("127.0.0.1", port).connect()?, "127.0.0.1")?
+                mut hello := "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".bytes()
+                hello.extend!(&[0, 0, 0, 4, 0, 0, 0, 0, 0])
+                stream.write(&hello)?
+                mut some: List(u8) = []
+                for _ in 0..4_000 { some.extend!(&[0, 0, 0, 99, 0, 0, 0, 0, 0]) }
+                while not is_done.change((it) { it.copy() }) {
+                    if stream.write(&some) is Err(_) { break }
+                    has_begun.change((it) { it += 1 })
+                }
+                Ok("")
+            }
+            _ => {
+                has_begun.when((it) { it > 40 }, (_it) { })?
+                roots := x509.Roots.from(&chain).expect("a certificate")
+                client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock, timeout = 10 * time.second)
+                got := client.get("https://127.0.0.1:{port}/")
+                is_done.change((it) { it = True })
+                Ok("{got?.status}")
+            }
+        }
+    }) {
+        text := said?
+        if text != "" { sys.stdout.print(text) }
+    }
+    Ok(())
+}
+threads
+prints
+200
+
+=== a burst of clients finds room before anybody lets them in
+use std.io
+use std.lists
+use std.net
+use std.time
+
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    port := door.port()?
+    mut all: List(net.Stream) = []
+    began := sys.clock.steady()
+    for _ in 0..600 { all.push!(sys.net.host("127.0.0.1", port).connect(10 * time.second)?) }
+    // A client that found no room tries again after a second.
+    sys.stdout.print("{all.len()} {sys.clock.steady() - began < time.second}")
+    Ok(())
+}
+on linux
+prints
+600 True

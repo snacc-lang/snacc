@@ -16,12 +16,16 @@ use generate.memory.elementwise
 use generate.memory.frame
 use generate.memory.laying
 use generate.memory.mixing
+use generate.memory.narrowing
 use generate.memory.owners
+use generate.memory.widening
 use generate.program.features
 use generate.program.guarding
 use ir.lanes
 use ir.step
 use machine.machine
+use machine.target
+use std.lists
 use syntax.sign
 use syntax.tree
 
@@ -95,6 +99,10 @@ pub native := (g: &mut generate.Generator, which: builtin.Builtin, items: tree.S
         builtin.LanesSwizzle => mixing.at(g, nodes[0], nodes[1], type)
         builtin.LanesBits => mixing.bits_of(g, nodes[0], type)
         builtin.LanesCast => mixing.convert(g, nodes[0], type)
+        builtin.LanesSaturate => narrowing.saturate(g, nodes[0], type)
+        builtin.LanesWide => widening.products(g, nodes[0], nodes[1], type)
+        builtin.LanesJoin => widening.join(g, nodes[0], nodes[1], type)
+        builtin.Lanes(lanes.Pairs) => widening.pairs(g, nodes[0], nodes[1], type)
         builtin.Lanes(work) => elementwise.both(g, work, nodes[0], nodes[1], type)
         builtin.Reduce(work) => elementwise.fold(g, work, nodes[0])
         builtin.LanesLoad => elementwise.from(g, nodes[0], nodes[1], type)
@@ -137,8 +145,13 @@ pub native := (g: &mut generate.Generator, which: builtin.Builtin, items: tree.S
         builtin.High => binary(g, step.High, &nodes)
         builtin.Shl => shift(g, step.ShiftLeft, &nodes)
         builtin.Shr => shift(g, step.ShiftRight, &nodes)
+        builtin.Sar => shift(g, step.ShiftRightSigned, &nodes)
         builtin.Copy => { guarded(g, &nodes), pushed_on(g, step.CopyBytes, 0, nodes.len()) }
-        builtin.System => pushed(g, step.Kernel, step.system, &nodes)
+        builtin.System => {
+            if g.code.system == target.Bare { refused(g, nodes[0], "raw.system.missing") }
+            pushed(g, step.Kernel, step.system, &nodes)
+        }
+        builtin.Emit => emitted(g, &nodes)
         builtin.FetchAdd => atomic(g, step.fetch_add, &nodes)
         builtin.CompareSwap => atomic(g, step.compare_swap, &nodes)
         builtin.StartThread => {
@@ -151,6 +164,7 @@ pub native := (g: &mut generate.Generator, which: builtin.Builtin, items: tree.S
             frame.nothing(g, type)
         }
         builtin.Imported => {
+            if g.code.system == target.Bare { refused(g, nodes[0], "c.system.missing") }
             g.emit!(step.CodeAddress, g.code.import!(literal(g, nodes[0]), literal(g, nodes[1])))
             g.emit!(step.GetAt, 0)
         }
@@ -165,6 +179,7 @@ pub native := (g: &mut generate.Generator, which: builtin.Builtin, items: tree.S
         builtin.Threaded => g.emit!(step.Threaded, 0)
         builtin.Linked => g.number!({ features.skips(g, features.Libraries) => 0, 1 })
         builtin.Release => { values.emit_value(g, nodes[0]), g.emit!(step.LessOne, 0) }
+        builtin.View => view(g, &nodes, type)
         builtin.Text => {
             for node in nodes { values.emit_value(g, node), g.push!() }
             // The two words of a string stand the other way round than they are given.
@@ -175,6 +190,72 @@ pub native := (g: &mut generate.Generator, which: builtin.Builtin, items: tree.S
             g.push!()
         }
     }
+}
+// What no loader can do for a program that has no system under it.
+refused := (g: &generate.Generator, at: int, code: str) -> Never {
+    what := {
+        code == "c.system.missing" => "there are no C libraries"
+        "there is no system to call"
+    }
+    g.c.refuse(g.c.bad(at, code, "{what} without an operating system"))
+}
+// `raw.emit`: four values for registers, then what to put behind each other, which only the
+// machine reads. x86-64 takes bytes, AArch64 whole instructions.
+emitted := (g: &mut generate.Generator, nodes: &List(int)) {
+    // Both lists are looked at for every processor, so that all say the same of a program.
+    x86 := spelled(g, nodes[0])
+    arm := spelled(g, nodes[1])
+    long := { x86.len() > 16 => Some(nodes[0]), arm.len() > 4 => Some(nodes[1]), None }
+    if long is Some(at) {
+        g.c.refuse(g.c.bad(
+            at
+            "raw.instruction.long"
+            "`raw.emit` takes at most 16 bytes of x86-64 and 4 instructions of AArch64"
+        ))
+    }
+    (from, parts, each) := g.code.cpu is {
+        X86 => (nodes[0], x86, 1)
+        Arm => (nodes[1], arm, 4)
+        Wasm => (nodes[0], [], 1)
+    }
+    if parts.len() == 0 {
+        g.c.refuse(g.c.bad(
+            from
+            "raw.instruction.missing"
+            "the processor of {g.code.target.name()} has no such instruction"
+        ))
+    }
+    for node in nodes.slice(2, nodes.len()) { values.emit_value(g, node), g.push!() }
+    mut words: Array(int, 2) = [0, 0]
+    for (i, part) in parts.enumerate() {
+        words[i * each / 8] = bits.or(words[i * each / 8], bits.shl(part, ((i * each) % 8) * 8))
+    }
+    for word in [parts.len(), words[0], words[1]] { g.number!(word), g.push!() }
+    pushed_on(g, step.Kernel, step.emit, 7)
+}
+// The numbers of a list that is written out where it is used, so that they are known here.
+spelled := (g: &generate.Generator, e: int) -> List(int) {
+    tree.Items(items) := g.kind(e) else => unwritten(g, e)
+    mut out: List(int) = []
+    for i in items.from..items.to {
+        number := g.link(i)
+        tree.Number(n) := g.kind(number) else => unwritten(g, number)
+        out.push!(n)
+    }
+    out
+}
+unwritten := (g: &generate.Generator, at: int) -> Never {
+    g.c.refuse(g.c.bad(at, "raw.instruction.unwritten", "write the instructions out as numbers"))
+}
+// Where and how many, and for a list room for no more: the words of a `str` or a `List`.
+view := (g: &mut generate.Generator, nodes: &List(int), type: int) {
+    size := g.size!(type)
+    slot := frame.room(g, size)
+    for i in 0..size {
+        values.emit_value(g, nodes[{ i == 0 => 0, 1 }])
+        g.emit!(step.Set, slot + i * step.word)
+    }
+    frame.load(g, generate.Slot(slot), type)
 }
 // The address that is read by way of `raw.point`, which then borrows nothing.
 pointed := (g: &generate.Generator, e: int) -> int {

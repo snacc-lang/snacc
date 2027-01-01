@@ -3,14 +3,22 @@ pub(std)
 use std.io
 use std.lists
 use std.net
+use std.net.batches
 use std.numbers
 use std.os
 use std.quic.callers
 use std.quic.frames
 use std.quic.heads
 use std.quic.lines
+use std.quic.moving
+use std.quic.parameters
+use std.quic.paths
 use std.quic.room
+use std.quic.routes
+use std.quic.sockets
+use std.quic.writing
 use std.random
+use std.strings
 use std.tasks.monitor
 
 // Many connections over one socket. Whoever waits for something reads for all of them, and when it
@@ -19,12 +27,13 @@ use std.tasks.monitor
 // The lock of a connection and that of the table are never held together. What the table knows of
 // the time at which a connection has something to do is never too late, only too early.
 
-// How long a datagram may be that comes here, which is more than most ways take.
-pub longest := 1500
-
 // The socket, what stands behind it, and what wakes the one who reads.
 pub Socket := priv (
-    udp: net.Udp
+    sockets: monitor.Shared(sockets.Sockets)
+    // The room that datagrams come to, which only who reads uses.
+    batch: monitor.Shared(batches.Batch)
+    // What ends a connection of a name, once this side forgot it.
+    secret: List(u8)
     held: monitor.Shared(lines.Table)
     bell: os.Handle
     // What its connections can have beyond what each begins with.
@@ -33,8 +42,12 @@ pub Socket := priv (
     // Takes over the socket. What `secret` makes of a name is what ends a connection of that name.
     pub new := (udp: net.Udp, shared: int, secret: List(u8)) -> Result(Socket, io.Error) {
         bell := os.bell(False).map_err((kind) { io.Error("quic", kind) })?
+        mut all := sockets.Sockets([])
+        _ = all.push!(udp)
         Ok(Socket(
-            udp
+            monitor.new(all)
+            monitor.new(batches.Batch.new())
+            secret.copy()
             monitor.new(lines.Table.new(secret))
             os.Handle(bell)
             room.Room.new(shared)
@@ -50,6 +63,38 @@ pub Socket := priv (
             })
         }
     }
+    // New connections of this side go by this socket, and all others move to it: after the
+    // machine got another address.
+    pub rebind := (&self, udp: net.Udp) -> Result((), io.Error) {
+        id := self.sockets.change_with(udp, (all, it) {
+            id := all.push!(it)
+            all.replace!(id)
+            id
+        })
+        for one in self.held.change((all) { all.everybody() }) {
+            self.change(&one, id, (line, to, now) {
+                if &mut line.all is Some(all) {
+                    all.move!(to, now)
+                }
+            })?
+        }
+        self.held.change((all) { self.ring(all) })
+        Ok(())
+    }
+    // Listens at this one too, as the address that a server would rather have its clients at.
+    pub add := (&self, udp: net.Udp) {
+        self.sockets.change_with(udp, (all, it) {
+            id := all.push!(it)
+            all.also.push!(id)
+        })
+        self.held.change((all) { self.ring(all) })
+    }
+    // What the socket that new connections go by can do, and its number.
+    pub main := (&self) -> sockets.One {
+        self.sockets.change((all) {
+            all.get(all.main).expect("there is always one")
+        })
+    }
     // Lends its connections what they can have beyond that.
     pub lender := (&self) -> room.Room { self.room.copy() }
     // The connection with this number, unless it is gone.
@@ -58,7 +103,9 @@ pub Socket := priv (
     pub push := (&self, to: net.Addr, name: List(u8), line: lines.Line) -> lines.Found {
         self.held.change_with((to, name, line), (all, it) {
             (whom, called, one) := it
-            all.push!(whom, called, Rc(monitor.new(one)), None)
+            mut begun := one
+            begun.secret = all.secret.copy()
+            all.push!(whom, called, Rc(monitor.new(begun)), None)
         })
     }
     // Another name for it, before the other side hears of that.
@@ -68,6 +115,18 @@ pub Socket := priv (
     // What a server says of this name in its handshake, and sends once it forgot it, 10.3.
     pub farewell := (&self, name: &List(u8)) -> List(u8) {
         self.held.change((all) { all.farewell(name) })
+    }
+    // What a server says of `address`, which it would rather have the client at, RFC 9000, 9.6.
+    pub prefer := (&self, id: int, address: &net.Addr, name: List(u8)) -> parameters.Preferred {
+        token := self.farewell(&name)
+        self.name(id, name.copy())
+        is_long := address.host.has(":")
+        parameters.Preferred(
+            { is_long => None, Some(address.copy()) }
+            { is_long => Some(address.copy()), None }
+            name
+            token
+        )
     }
     // Clients are wanted from now on.
     pub open := (&self) { self.held.change((all) { all.is_open = True }) }
@@ -132,11 +191,16 @@ pub Socket := priv (
     }
     send := (&self, one: &lines.Found, work: lines.Work) -> Result(bool, io.Error) {
         is_told := work.due is Some(_) or work.wakes or work.token is Some(_)
-        if is_told or work.is_over or work.is_news or work.is_met {
+        is_named := work.given.len() > 0 or work.dropped.len() > 0 or work.to is Some(_)
+        if is_told or is_named or work.is_over or work.is_news or work.is_met {
             (due, wakes, is_over) := (work.due, work.wakes, work.is_over)
             (is_news, is_met) := (work.is_news, work.is_met)
             token := &work.token
+            (given, dropped, to) := (&work.given, &work.dropped, &work.to)
             self.held.change((all) {
+                for name in given { all.also!(one.id, name.copy()) }
+                for name in dropped { all.unname!(one.id, name) }
+                if to is Some(it) { all.moved!(one.id, it) }
                 if token is Some(last) { all.know!(one.id, last) }
                 mut rings := wakes or is_news
                 if is_news { all.news.push!(one.id) }
@@ -149,13 +213,15 @@ pub Socket := priv (
                 if rings { self.ring(all) }
             })
         }
-        for some in &work.all { self.post(some, &one.to)? }
+        self.post(&work.all)?
         Ok(work.all.len() >= lines.burst)
     }
-    // One that does not go out is like one that got lost.
-    post := (&self, datagram: &List(u8), to: &net.Addr) -> Result((), io.Error) {
-        self.udp.send(datagram, to) is Err(why) and why.kind == io.Stopped => Err(why)
-        Ok(())
+    post := (&self, out: &List(writing.Out)) -> Result((), io.Error) {
+        out.len() == 0 => Ok(())
+        sockets.send(&self.open_sockets(), out)
+    }
+    open_sockets := (&self) -> List(sockets.One) {
+        self.sockets.change((all) { all.all.copy() })
     }
 
     // Waits until a client came.
@@ -203,7 +269,8 @@ pub Socket := priv (
                 done := self.read(looks, &end)
                 line.change((it) { it.is_leading = False })
                 self.yield()
-                return done
+                done?
+                return self.settle(one)
             }
             left := end.map((at) { numbers.max(at - os.clock(True), 0) })
             got := line.when(
@@ -215,8 +282,21 @@ pub Socket := priv (
                 left
             )
             self.leave(ticket, got != Ok(False))
-            if got? { return Ok(()) }
+            if got? { return self.settle(one) }
         }
+    }
+    // This side sends nothing while its program does other things, and who waits to hear that all
+    // came would wait as long. So a short message is answered before the program gets it. In a
+    // long run this would make the other side send datagrams one by one, and there the next ones
+    // are answered soon enough.
+    settle := (&self, one: &lines.Found) -> Result((), io.Error) {
+        self.change(one, (), (line, _, _) {
+            if &mut line.all is Some(all)
+                    and all.spaces[2].taken < small
+                    and all.spaces[2].seen.owed is Some(_) {
+                all.spaces[2].is_urgent = True
+            }
+        })
     }
     enter := (&self, at: lines.Spot) -> Option(int) {
         self.held.change_with(at, (all, it) { all.enter!(it) })
@@ -278,7 +358,7 @@ pub Socket := priv (
             if end is Some(last) and os.clock(True) >= last {
                 return Err(io.Error("quic", io.TimedOut))
             }
-            _ = self.udp.comes(self.bell.number, &until)?
+            _ = sockets.comes(&self.open_sockets(), self.bell.number, &until)?
             mut news: List(lines.Found) = []
             got := self.gather(&mut news)
             self.serve(news)?
@@ -290,20 +370,20 @@ pub Socket := priv (
         &self
         datagram: &List(u8)
         head: heads.Long
-        from: &net.Addr
+        from: &paths.Place
         now: int
     ) -> Result(Option(lines.Found), io.Error) {
         (tokens, is_crowded) := self.held.change((all) { (all.tokens.copy(), all.is_crowded()) })
-        callers.judge(datagram, &head, from, &tokens, is_crowded, now) is {
+        callers.judge(datagram, &head, &from.to, &tokens, is_crowded, now) is {
             callers.Nobody => Ok(None)
             callers.Answer(answer) => {
-                self.post(&answer, from)?
+                self.post(&[writing.Out(answer, from.copy(), 0)])?
                 Ok(None)
             }
             callers.Stays(original) => {
                 Ok(self.held.change_with((head, original), (all, it) {
                     (long, first) := it
-                    all.admit!(from.copy(), long, first, now)
+                    all.admit!(from.to.copy(), long, first, now)
                 }))
             }
         }
@@ -319,33 +399,65 @@ pub Socket := priv (
     // Hands out the datagrams that are there, and adds to `out` whom, also before an error.
     gather := (&self, out: &mut List(lines.Found)) -> Result((), io.Error) {
         self.held.change((all) { all.heard = os.clock(True) })
-        for _ in 0..most {
-            self.udp.receive_now(longest) is {
-                Ok(None) => break
-                Ok(Some(net.Datagram(bytes, from))) => {
-                    now := os.clock(True)
-                    route := self.held.change((all) { all.route(&bytes, &from) })
-                    { route } is {
-                        lines.One(one) => {
-                            one.line.value().change_with(bytes, (line, it) { line.take!(it, now) })
-                            if not out.any((it) { it.id == one.id }) { out.push!(one) }
+        for socket in self.open_sockets() {
+            mut count := 0
+            while count < most {
+                got := self.batch.change_with(socket.udp.copy(), (batch, udp) {
+                    udp.value().receive_batch(batch).map((found) {
+                        found.map((it) { (it.from, it.mark, batch.each()) })
+                    })
+                })
+                got is {
+                    Ok(None) => break
+                    Ok(Some((from, mark, datagrams))) => {
+                        place := paths.Place(from, socket.id.copy())
+                        for bytes in datagrams {
+                            count += 1
+                            self.hand(bytes.copy(), &place, mark, out)?
                         }
-                        lines.Forgot(one) => {
-                            if one.line.value().change((line) { line.forgets!(&bytes, now) }) {
-                                out.push!(one)
-                            }
-                        }
-                        lines.New(head) => if self.greet(&bytes, head, &from, now)? is Some(one) {
-                            one.line.value().change_with(bytes, (line, it) { line.take!(it, now) })
-                            out.push!(one)
-                        }
-                        lines.Answer(answer) => self.post(&answer, &from)?
-                        lines.Nothing => ()
+                    }
+                    // Of one that went out before. Whether it matters will be seen.
+                    Err(why) => {
+                        if why.kind == io.Stopped { return Err(why) }
+                        count += 1
                     }
                 }
-                // Of one that went out before. Whether it matters will be seen.
-                Err(why) => { if why.kind == io.Stopped { return Err(why) } }
             }
+        }
+        Ok(())
+    }
+    // Takes one datagram to the connection that it is for.
+    hand := (
+        &self
+        bytes: List(u8)
+        from: &paths.Place
+        mark: int
+        out: &mut List(lines.Found)
+    ) -> Result((), io.Error) {
+        now := os.clock(True)
+        route := self.held.change((all) { all.route(&bytes, &from.to) })
+        { route } is {
+            lines.One(one) => {
+                one.line.value().change_with((bytes, from.copy()), (line, it) {
+                    (datagram, place) := it
+                    line.take!(datagram, place, mark, now)
+                })
+                if not out.any((it) { it.id == one.id }) { out.push!(one) }
+            }
+            lines.Forgot(one) => {
+                if one.line.value().change((line) { line.forgets!(&bytes, now) }) {
+                    out.push!(one)
+                }
+            }
+            lines.New(head) => if self.greet(&bytes, head, from, now)? is Some(one) {
+                one.line.value().change_with((bytes, from.copy()), (line, it) {
+                    (datagram, place) := it
+                    line.take!(datagram, place, mark, now)
+                })
+                out.push!(one)
+            }
+            lines.Answer(answer) => self.post(&[writing.Out(answer, from.copy(), 0)])?
+            lines.Nothing => ()
         }
         Ok(())
     }
@@ -366,5 +478,7 @@ pub Socket := priv (
         out
     }
 }
+// What counts as a short message, in bytes of the datagrams that brought it.
+small := 65_536
 // How many datagrams are read before the answers go out.
 most := 64

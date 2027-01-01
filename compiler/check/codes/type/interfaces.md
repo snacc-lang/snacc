@@ -55,3 +55,15 @@ Same := interface { same: (&self, &Self) -> bool }
 f := (a: any Same) { _ = a }
 main := () { f(1) }
 ```
+
+## `type.interface.keeps`
+A function that changes a value could keep what it is given, and who calls it through the
+interface does not know the type behind it.
+
+```
+Takes := interface { take!: (&mut self, View(str)) -> () }
+Bag := (parts: List(View(str)))
+Bag { take! := (&mut self, one: View(str)) { self.parts.push!(one) } }
+feed(T: Takes) := (to: &mut T) {}
+main := () { mut bag := Bag([]), feed(&mut bag) }
+```

@@ -11,7 +11,7 @@ Run other programs, read environment variables and handle signals. `sys.process`
 | `sys.process.from_bytes(name, image: &List(u8))` | the same, for a program without a file |
 | `one.run(args: &List(str), how = Options())` | `Result(int, io.Error)`, the exit code, or 128 plus the signal that ended it |
 | `one.spawn(args, how = Options())` | `Result(Child, io.Error)`, which shares your input and output |
-| `one.capture(args, how = Options())` | `Result(Captured, io.Error)` with `code`, `stdout` and `stderr` |
+| `one.capture(args, how = Options())` | `Result(Captured, io.Error)` with `code: int`, `stdout: str` and `stderr: str` |
 | `one.start(args, how = Options())` | `Result(Child, io.Error)`, which runs beside yours |
 | `one.stream(args, how = Options())` | `Result(Stream, io.Error)`, with pipes for input and output |
 | `one.terminal(args, size = (80, 24), how = Options())` | a `Stream` to a program that sees a terminal of this `(width, height)` |
@@ -35,10 +35,10 @@ A `Program` is the right to start that one, with any arguments, directory and va
 | `dir = "."` | where it starts |
 | `merged = False` | whether its stderr goes to `stdout` too, in the order it came |
 | `timeout: Option(int)` | how many nanoseconds it may take from the start: [time and groups](#time-and-groups) |
-| `memory: Option(int)` | how many bytes it may ask for |
+| `memory: Option(int)` | how many bytes it may ask for; below 0 panics |
 | `confined = False` | whether it can open nothing by itself, only use what it was given |
 | `foreground: Option(bool)` | whether it stays in your process group. Unset, only `run` without `stdin` does |
-| `env = process.Patch(set = [], remove = [], clear = False)` | changes to its environment |
+| `env = process.Patch(set = [], remove = [], clear = False)` | changes to its environment; a name that `set` has twice gets the last value |
 
 `env` takes `set` pairs such as `[("LANG", "C")]`, the names in `remove`, and with `clear` only those in `set`. `confined` covers files and other programs. On Windows it works for programs of snacc, and others keep the rights they are loaded with. Elsewhere it is `io.Unsupported`.
 
@@ -100,7 +100,7 @@ A child that is not in the foreground leads its own process group (on Windows a 
 - Ctrl-C ends your program and with it the child, but not what the child started. To end that too, catch the signal and pass it on with `signal`.
 - The same holds when your program is killed, except on Windows, where the job ends as a whole. On macOS the child itself also goes on.
 
-Nothing watches the clock by itself. A child past its `timeout` is ended when `wait!` or `poll!` finds it so, or a `Stream` waits for it, and those give `io.TimedOut`. Reading and writing a `Stream` give `io.TimedOut` then too, but do not end it. A child that ended by itself, however long it took, gives its code later.
+Nothing watches the clock by itself. A child past its `timeout` is ended when `wait!` or `poll!` finds it so, or a `Stream` waits for it, and those give `io.TimedOut`. Reading and writing a `Stream` give `io.TimedOut` then too, but do not end it. A child that ended by itself, however long it took, gives its code later. A time below 0, as a `timeout` or a `grace`, is over at once.
 
 ## Ending all of it
 

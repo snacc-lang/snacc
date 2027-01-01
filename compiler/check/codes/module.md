@@ -65,13 +65,6 @@ Two lines name one package or one directory, or files would write one word for t
 ## `package.list.circle`
 Packages use each other in circles.
 
-## `raw.file.denied`
-`raw` stands in a file that may not reach the machine.
-
-```
-f := (at: int) -> int { raw.word(at) }
-```
-
 ## `parallel.capture.effect`
 Something with an effect, or a function or `any` that may have one, is used in parallel.
 
@@ -105,34 +98,3 @@ main := (names: List(str)) { _ = names }
 ```
 main := () -> str { "done" }
 ```
-
-## `foreign.function.library`
-A function without a body does not say which library of C has it, or the name that it gives is empty
-or has a zero byte, where the system would stop reading.
-
-## `foreign.function.type`
-A function of C takes or gives something that C has not.
-
-## `foreign.variadic.type`
-C has no type for a value that stands for `...`, so it passes an `f32` as an `f64`, and a `bool` or
-a number of 1 or 2 bytes as an `i32`. The declaration says the type that goes there.
-
-## `foreign.variadic.value`
-`@c.Variadic` is read while a function is checked, so it stands there itself and not a second name
-of it.
-
-## `foreign.callback.type`
-C cannot call a function of this type, or the function of C that takes one is a method. What C
-gives to a callback and gets back is a number, a `bool`, a `c.Pointer` or a record with one such
-field.
-
-## `foreign.callback.name`
-C is given the function that is written at the call, by its name, and it stands outside of all
-functions. C holds an address and nothing else, so what a closure captures would not be there.
-
-## `foreign.callback.generic`
-A function with type parameters is one function for each type, and C calls one.
-
-## `foreign.callback.value`
-A function of C that takes a function is only called by its name. As a value it could be given any
-function, and C can only be given one that is known while compiling.

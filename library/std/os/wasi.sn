@@ -1,0 +1,232 @@
+pub(std)
+
+use std.io
+use std.os.calls
+use std.os.paging
+use std.os.waiting
+use std.pointers
+
+// Memory, streams and time under WASI, the system of a WebAssembly module. It has one thread, no
+// processes and no network, and the files below the directories that whoever runs it gives.
+
+// Where a time zone would be looked for, and what the other systems name here too.
+pub zones := "/usr/share/zoneinfo"
+pub localtime := "/etc/localtime"
+pub host_zone := () -> Result(str, io.Kind) { Err(io.Unsupported) }
+pub temp := ("TMPDIR", "/tmp")
+pub Long := i32
+pub ULong := u32
+// Whether C places bit fields as Microsoft does.
+pub microsoft := False
+// The function of the C library that says where `errno` is. A module cannot call it.
+pub errno := "errno"
+pub arch := "wasm32"
+pub system := "wasi"
+pub closed_in_children := 0
+
+chunk := 64 * 1024
+
+// An open file.
+pub Handle := (number: int) {
+    pub drop! := (&mut self) { close(self.number) }
+    // The size in bytes; leaves the file position at the end.
+    pub len := (&self) -> Result(int, io.Kind) { moved(self.number, 0, 2) }
+    // Moves the file position back to 0.
+    pub rewind := (&self) -> Result((), io.Kind) { _ = moved(self.number, 0, 0)?, Ok(()) }
+    // Replaces the status flags, such as `append`: one that is not given is cleared.
+    pub set_flags := (&self, flags: int) -> Result((), io.Kind) {
+        check_unit(calls.done(calls.set_flags(calls.word(self.number), calls.word(flags))))
+    }
+    // Also clears `append`.
+    pub set_nonblocking := (&self, yes: bool) -> Result((), io.Kind) {
+        self.set_flags({ yes => nonblocking, 0 })
+    }
+    // How many bytes were taken, which may be fewer than `size`.
+    pub write_now := (&self, at: int, size: int) -> Result(Option(int), io.Kind) {
+        unless_waits(moved_bytes(self.number, at, size, True))
+    }
+}
+// Where the position is then, counted from the start, the position or the end.
+moved := (file: int, offset: int, from: int) -> Result(int, io.Kind) {
+    now: Array(int, 1) = [0]
+    at := calls.word(raw.address(&now))
+    check_unit(calls.done(calls.seek(calls.word(file), offset, calls.word(from), at)))?
+    Ok(now[0])
+}
+// One call that reads or writes: how many bytes, or an errno below 0.
+moved_bytes := (file: int, at: int, size: int, writes: bool) -> int {
+    part: Array(int, 1) = [bits.or(at, bits.shl(size, 32))]
+    count: Array(int, 1) = [0]
+    (parts, out) := (calls.word(raw.address(&part)), calls.word(raw.address(&count)))
+    errno := {
+        writes => calls.write(calls.word(file), parts, 1, out)
+        calls.read(calls.word(file), parts, 1, out)
+    }
+    errno != 0 => calls.done(errno)
+    calls.low(count[0])
+}
+
+// The result of a call, a negative one as the `Err` of its errno; `check_unit` drops the value.
+pub check := (number: int) -> Result(int, io.Kind) { number < 0 => Err(kind(-number)), Ok(number) }
+pub check_unit := (number: int) -> Result((), io.Kind) { number < 0 => Err(kind(-number)), Ok(()) }
+// Takes a positive errno of WASI; one without a kind of its own is `Other`.
+pub kind := (number: int) -> io.Kind {
+    number is {
+        2 => io.Denied
+        44 => io.NotFound
+        6 | 73 => io.TimedOut
+        45 => io.NotExec
+        3 | 10 => io.Busy
+        20 => io.Exists
+        // A runtime answers EPERM for a path that leads out of what it gave.
+        63 | 75 | 76 => io.Outside
+        54 => io.NotDir
+        31 => io.IsDir
+        28 | 32 | 37 => io.BadPath
+        33 | 41 => io.TooManyOpen
+        19 | 51 => io.Full
+        13 | 15 | 53 | 64 => io.Closed
+        52 | 58 => io.Unsupported
+        55 => io.NotEmpty
+        35 => io.TooLong
+        4 | 23 | 40 => io.Unreachable
+        14 => io.Refused
+        _ => io.Other(number)
+    }
+}
+// New zeroed pages that can be read and written; a negative errno on failure.
+pub map := (size: int) -> int { paging.map(size) }
+// Negative on failure.
+pub remap := (at: int, old: int, size: int) -> int { paging.remap(at, old, size) }
+// Whether `unmap` may be given a part of what one `map` gave.
+pub unmaps_parts := () -> bool { True }
+pub unmap := (at: int, size: int) { paging.unmap(at, size) }
+// A module has one size of pages, and its memory is never given back.
+pub want_huge := (_: int, _: int) { }
+pub unwant := (_: int, _: int) { }
+// Nothing sends signals.
+pub ignore_sigpipe := (_: bool) { }
+// Whoever runs the module gives it its streams.
+pub open_streams := () { }
+// All that a program of 32 bits can have.
+pub space := () -> int { 0x1_0000_0000 }
+pub most_open := () -> int { int.max() }
+pub cpus := () -> int { 1 }
+pub exit_group := (code: int) { calls.exit(calls.word(code)) }
+pub finish := (code: int) { exit_group(code) }
+// Nanoseconds: from an arbitrary start that never goes back when `steady`, else since 1970.
+pub clock := (steady: bool) -> int {
+    now: Array(int, 1) = [0]
+    _ = calls.clock({ steady => 1, 0 }, 1, calls.word(raw.address(&now)))
+    now[0]
+}
+// What a hash table places its keys by, so that nobody who chooses them knows where they go.
+pub table_seed := () -> int {
+    mut out := 0
+    for byte in random(8) { out = bits.or(bits.shl(out, 8), int(byte)) }
+    out
+}
+// Waits with nothing else to wait for.
+pub sleep := (nanoseconds: int) { _ = waiting.wait(&[], 0, Some(nanoseconds)) }
+// `count` random bytes; panics if the system refuses.
+pub random := (count: int) -> List(u8) {
+    out := List.repeat(u8(0), count)
+    errno := calls.random(calls.start(&out), calls.word(count))
+    if errno != 0 { panic("the system gives no random bytes: {errno}") }
+    out
+}
+
+// All `size` bytes at address `from`, over as many calls as it takes; `Full` if one takes none.
+pub write := (file: int, from: int, size: int) -> Result((), io.Kind) {
+    mut done := 0
+    while done < size {
+        got := check(moved_bytes(file, from + done, size - done, True))?
+        if got == 0 { return Err(io.Full) }
+        done += got
+    }
+    Ok(())
+}
+// All of them, as `write` does.
+pub write_bytes := (file: int, bytes: &List(u8)) -> Result((), io.Kind) {
+    write(file, pointers.address(bytes), bytes.len())
+}
+// All of them, as `write` does.
+pub write_str := (file: int, text: &str) -> Result((), io.Kind) {
+    write(file, raw.word(raw.address(text)), text.len())
+}
+// Append up to `max`; 0 at EOF.
+pub read := (out: &mut List(u8), file: int, most: int) -> Result(int, io.Kind) {
+    out.reserve!(most)
+    size := out.len()
+    got := check(moved_bytes(file, pointers.address(out) + size, most, False))?
+    raw.put(raw.address(out) + 8, size + got)
+    Ok(got)
+}
+// Reads up to EOF; `size` is only a hint of how much is to come.
+pub read_all := (out: &mut List(u8), file: int, size: int = 0) -> Result((), io.Kind) {
+    if size > 0 { out.reserve!(size + 1) }
+    while {
+        left := raw.word(raw.address(out) + 16) - out.len()
+        if read(out, file, { left > 0 => left, chunk })? == 0 { return Ok(()) }
+    }
+}
+// What a file is, as WASI counts it: 2 a device of characters, 4 a regular file.
+form := (file: int) -> int {
+    room: Array(int, 3) = [0, 0, 0]
+    calls.status(calls.word(file), calls.word(raw.address(&room))) != 0 => -1
+    bits.and(room[0], 255)
+}
+// Whether the descriptor is a terminal: a device of characters that has no position.
+pub is_tty := (file: int) -> bool {
+    room: Array(int, 3) = [0, 0, 0]
+    calls.status(calls.word(file), calls.word(raw.address(&room))) != 0 => False
+    // The rights to seek and to tell.
+    bits.and(room[0], 255) == 2 and bits.and(room[1], 0x24) == 0
+}
+// Whether a file, a pipe or a socket stands behind the descriptor, and no device.
+pub is_piped := (file: int) -> bool { not form(file) is -1 | 1 | 2 | 3 }
+// A module has no working directory: as for a program in C, it is the root.
+pub cwd := () -> Result(str, io.Kind) { Ok("/") }
+pub pipe := () -> Result((Handle, Handle), io.Kind) { Err(io.Unsupported) }
+nonblocking := 4
+// For `set_flags`.
+pub append := 1
+pub dup := (_: int, _: int) -> int { -58 }
+pub wait := (_: int) -> Result(int, io.Kind) { Err(io.Unsupported) }
+pub poll := (_: int) -> Result(Option(int), io.Kind) { Err(io.Unsupported) }
+
+// Only another thread could change the word, and there is none.
+pub park := (_: int, _: int) { panic("this waits for another thread, and a module has one") }
+// So all of the time goes by.
+pub park_for := (_: int, _: int, most: int) -> bool { sleep(most), True }
+pub wake := (_: int, _: int) { }
+
+// What a file is watched for.
+pub to_read := 1
+pub to_write := 4
+pub watched := (file: int, what: int) -> int { file + bits.shl(what, 32) }
+// Whether one of these is ready within the time.
+pub await_files := (asked: &List(int), count: int, most: &Option(int)) -> Result(bool, io.Kind) {
+    waiting.wait(asked, count, most.copy())
+}
+// A bell wakes a wait, which one thread has no use for.
+pub bell := (_: bool) -> Result(int, io.Kind) { Err(io.Unsupported) }
+pub ring := (_: int) { }
+pub hush := (_: int) { }
+// Closes a raw descriptor; a failure is not told.
+pub close := (file: int) { _ = calls.close(calls.word(file)) }
+// None when it would have to wait.
+pub read_now := (out: &mut List(u8), file: &Handle, most: int) -> Result(Option(int), io.Kind) {
+    out.reserve!(most)
+    size := out.len()
+    got := unless_waits(moved_bytes(file.number, pointers.address(out) + size, most, False))?
+    if got is Some(count) { raw.put(raw.address(out) + 8, size + count) }
+    Ok(got)
+}
+// EAGAIN.
+pub unless_waits := (got: int) -> Result(Option(int), io.Kind) {
+    got == -6 => Ok(None)
+    Ok(Some(check(got)?))
+}
+// A module loads no libraries.
+pub library := (name: &str, _: &str) -> str { name.copy() }

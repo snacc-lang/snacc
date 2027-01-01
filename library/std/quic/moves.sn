@@ -1,0 +1,377 @@
+pub(std)
+
+use std.lists
+use std.net
+use std.numbers
+use std.quic.connection
+use std.quic.frames
+use std.quic.marks
+use std.quic.moving
+use std.quic.parameters
+use std.quic.paths
+use std.quic.reading
+use std.quic.timers
+use std.quic.trials
+use std.quic.writing
+use std.random
+use std.time
+
+// Two sides on a net with addresses, which changes under them: a NAT that forgets, a client that
+// goes elsewhere, somebody who copies datagrams, a way that gets narrower, and marks.
+
+// What a datagram is on the way: when it arrives, at which side, and from where for that one.
+Flight := (at: int, up: bool, bytes: List(u8), from: paths.Place, mark: int)
+// The server is at `first`, and also listens at `second`. The client is seen at `client`, by the
+// socket `socket` of its own.
+Net := (
+    client: net.Addr
+    socket: int = 0
+    now: int = 0
+    late: List(Flight) = []
+    dice: random.Rng = random.Rng.new(7)
+    loss: f64 = 0.0
+    // The longest datagram that gets through.
+    mtu: int = 1500
+    // What a router does with marks: 0 leaves them, 1 says that it is full, 2 takes them away, 3
+    // drops what has one.
+    router: int = 0
+    // One who copies datagrams of the client and sends them from here first, so many of them.
+    thief: Option(net.Addr) = None
+    copies: int = 0
+    // The names that the client wrote to, by the socket that it wrote from.
+    written: List((int, List(u8))) = []
+    // What the server sent to the thief.
+    stolen: int = 0
+) {
+    // What one side wants out.
+    carry! := (&mut self, out: writing.Out, from_server: bool) {
+        to := out.place.to.copy()
+        if from_server and &self.thief is Some(thief) and thief == &to {
+            self.stolen += out.bytes.len()
+            return
+        }
+        // A short head begins with the name.
+        if not from_server and out.bytes[0] < 0x80 {
+            self.written.push!((out.place.socket.copy(), out.bytes.slice(1, 6)))
+        }
+        if out.bytes.len() > self.mtu or self.dice.chance!(self.loss) { return }
+        // Nobody is there any more, or the old mapping of the NAT is gone.
+        if from_server and (to != self.client or out.place.socket > 1) { return }
+        mut mark := out.mark
+        if mark != 0 {
+            self.router is {
+                1 => mark = 3
+                2 => mark = 0
+                3 => return
+                _ => ()
+            }
+        }
+        from := {
+            from_server => paths.Place(server(out.place.socket), self.socket.copy())
+            paths.Place(self.client.copy(), to.port - 443)
+        }
+        at := self.now + 10 * time.millisecond
+        if not from_server
+                and self.copies > 0
+                and &self.thief is Some(thief)
+                and out.bytes[0] < 0x80 {
+            self.copies -= 1
+            stolen := paths.Place(thief, to.port - 443)
+            self.late.push!(Flight(at - time.millisecond, True, out.bytes.copy(), stolen, mark))
+        }
+        self.late.push!(Flight(at, not from_server, out.bytes.copy(), from, mark))
+    }
+}
+server := (socket: int) -> net.Addr { net.Addr("192.0.2.1", 443 + socket) }
+at := (host: &str, port: int) -> net.Addr { net.Addr(host.copy(), port) }
+Both := (pair: trials.Pair, net: Net) {
+    // A pair with its keys, on the net, each with a spare name of the other.
+    new := () -> Both {
+        mut pair := trials.known()
+        here := at("198.51.100.7", 5000)
+        pair.one.paths.on.place = paths.Place(server(0), 0)
+        pair.two.paths.on.place = paths.Place(here.copy(), 0)
+        pair.two.paths.on.is_valid = True
+        now := pair.now
+        mut out := Both(pair, Net(here, now = now))
+        out.name!(1)
+        out
+    }
+    name! := (&mut self, round: u8) {
+        one := self.pair.one.names.give!(List.repeat(40 + round, 4), List.repeat(round, 16))
+        two := self.pair.two.names.give!(List.repeat(80 + round, 5), List.repeat(round, 16))
+        self.pair.one.queue.push!(one)
+        self.pair.two.queue.push!(two)
+    }
+    // Lets both do what they can, and goes on to when something happens next.
+    step! := (&mut self) {
+        now := self.net.now
+        while writing.out(&mut self.pair.one, now) is Some(out) { self.net.carry!(out, False) }
+        while writing.out(&mut self.pair.two, now) is Some(out) { self.net.carry!(out, True) }
+        mut soonest := now + 10 * time.second
+        for flight in &self.net.late { soonest = numbers.min(soonest, flight.at) }
+        for alarm in [self.pair.one.alarm(), self.pair.two.alarm()] {
+            if alarm is Some(it) { soonest = numbers.min(soonest, it) }
+        }
+        self.net.now = numbers.max(now + 1000, soonest)
+        mut rest: List(Flight) = []
+        for flight in replace(&mut self.net.late, []) {
+            if flight.at > self.net.now {
+                rest.push!(flight)
+                continue
+            }
+            side := { flight.up => &mut self.pair.two, &mut self.pair.one }
+            side.came!(&flight.bytes, flight.from, flight.mark, self.net.now)
+        }
+        self.net.late.extend!(&rest)
+        self.pair.one.late!(self.net.now)
+        self.pair.two.late!(self.net.now)
+    }
+    // Lets this much time pass, with whatever happens in it.
+    wait! := (&mut self, span: int) {
+        until := self.net.now + span
+        while self.net.now < until { self.step!() }
+    }
+    // The client sends `count` bytes in a new stream. Whether they all came, in good time.
+    send! := (&mut self, count: int) -> bool {
+        id := self.pair.one.streams.begin!(False).expect("a stream")
+        chunk: List(u8) = List.repeat(7, 10_000)
+        mut sent := 0
+        mut got := 0
+        until := self.net.now + 120 * time.second
+        while got < count {
+            while sent < count and self.pair.one.streams.frees!(id) {
+                self.pair.one.streams.write!(id, &chunk).expect("open")
+                sent += chunk.len()
+                if sent >= count { self.pair.one.streams.finish!(id).expect("open") }
+            }
+            self.step!()
+            if self.net.now > until
+                    or not (self.pair.one.state is connection.Open)
+                    or not (self.pair.two.state is connection.Open) {
+                return False
+            }
+            while self.pair.two.streams.is_ready(id) {
+                self.pair.two.streams.read!(id, 100_000) is {
+                    Ok(Some(some)) => got += some.len()
+                    _ => break
+                }
+            }
+        }
+        got == count
+    }
+    // Where each side takes the other to be.
+    sees := (&self) -> (str, str) {
+        one := &self.pair.one.paths.on.place.to
+        two := &self.pair.two.paths.on.place.to
+        ("{one.host}:{one.port}", "{two.host}:{two.port}")
+    }
+}
+
+test "a NAT that gives another port in the middle" {
+    mut all := Both.new()
+    all.send!(100_000)
+    window := all.pair.one.recovery.window.copy()
+    all.net.client = at("198.51.100.7", 6000)
+    all.send!(100_000)
+    all.wait!(2 * time.second)
+    all.sees() == ("192.0.2.1:443", "198.51.100.7:6000")
+    all.pair.two.paths.on.is_valid
+    all.pair.one.recovery.window >= window
+}
+test "a client that moves to another socket takes a name that nobody saw" {
+    mut all := Both.new()
+    all.send!(100_000)
+    all.net.client = at("203.0.113.9", 7000)
+    all.net.socket = 1
+    all.pair.one.move!(1, all.net.now)
+    all.send!(100_000)
+    all.wait!(2 * time.second)
+    all.sees() == ("192.0.2.1:443", "203.0.113.9:7000")
+    old := all.net.written.filter((it) {
+        (socket, _) := it
+        socket == 0
+    })
+    new := all.net.written.filter((it) {
+        (socket, _) := it
+        socket == 1
+    })
+    new.len() > 0 and not new.any((it) {
+        (_, name) := it
+        old.any((before) {
+            (_, used) := before
+            used == name
+        })
+    })
+    all.pair.one.paths.on.is_valid and all.pair.two.paths.on.is_valid
+}
+test "a move waits for a name, so that the two networks are not linked" {
+    mut pair := trials.known()
+    pair.one.paths.on.place = paths.Place(server(0), 0)
+    pair.one.move!(1, pair.now)
+    pair.one.paths.on.place.socket == 0
+    pair.one.goes == Some(1)
+}
+test "datagrams that are copied and sent from elsewhere get little, and lead nowhere" {
+    mut all := Both.new()
+    all.send!(50_000)
+    all.net.thief = Some(at("203.0.113.66", 9))
+    all.net.copies = 20
+    all.send!(200_000)
+    all.net.copies = 0
+    all.send!(50_000)
+    all.wait!(10 * time.second)
+    all.sees() == ("192.0.2.1:443", "198.51.100.7:5000")
+    // Three times what came from there at most, 9.3.1.
+    all.net.stolen <= 3 * 300_000
+}
+test "somebody who sends one copy from elsewhere gets three times its length at most" {
+    mut all := Both.new()
+    all.send!(50_000)
+    all.wait!(time.second)
+    all.pair.one.queue.push!(frames.Ping)
+    out := writing.out(&mut all.pair.one, all.net.now)?
+    copied := out.bytes.len()
+    thief := paths.Place(at("203.0.113.66", 9), 0)
+    all.net.thief = Some(thief.to.copy())
+    all.pair.two.came!(&out.bytes, thief, 0, all.net.now)
+    all.pair.two.streams.write!(all.pair.two.streams.begin!(False)?, &List.repeat(1, 40_000))?
+    // Nothing of the client comes meanwhile.
+    for _ in 0..200 {
+        while writing.out(&mut all.pair.two, all.net.now) is Some(found) {
+            all.net.carry!(found, True)
+        }
+        all.net.now += 100 * time.millisecond
+        all.pair.two.late!(all.net.now)
+    }
+    all.net.stolen <= 3 * copied
+    all.sees() == ("192.0.2.1:443", "198.51.100.7:5000")
+}
+test "a client goes where the server would rather have it" {
+    mut all := Both.new()
+    spare := all.pair.one.names.more.len()
+    if &mut all.pair.one.other is Some(other) {
+        other.preferred = Some(parameters.Preferred(
+            Some(server(1))
+            None
+            List.repeat(81, 5)
+            List.repeat(3, 16)
+        ))
+    }
+    spare == 0
+    // The client looked before there was anything to look at.
+    all.pair.one.paths.is_tried = False
+    all.pair.one.names.more.push!(frames.Name(1, 0, List.repeat(81, 5), List.repeat(1, 16)))
+    all.send!(100_000)
+    all.wait!(2 * time.second)
+    all.sees() == ("192.0.2.1:444", "198.51.100.7:5000")
+    all.pair.two.paths.on.place.socket == 1
+}
+test "datagrams get as long as the way takes, and shorter when it does" {
+    mut all := Both.new()
+    all.pair.one.below.probes = True
+    all.pair.one.paths.on.size.limit = 1452
+    all.send!(300_000)
+    all.wait!(2 * time.second)
+    all.pair.one.paths.on.size.now == 1452
+    all.net.mtu = 1300
+    all.send!(300_000)
+    all.pair.one.paths.on.size.now <= 1300
+    all.pair.one.paths.on.size.now >= 1200
+}
+test "a way that takes 9000 bytes" {
+    mut all := Both.new()
+    all.pair.one.below.probes = True
+    all.net.mtu = 9000
+    all.pair.one.below.most = 65_527
+    all.pair.one.paths.on.size.limit = 65_527
+    all.send!(2_000_000)
+    all.wait!(2 * time.second)
+    all.pair.one.paths.on.size.now >= 8952
+    all.pair.one.paths.on.size.now <= 9000
+}
+test "marks that come back shrink the window without a loss" {
+    mut all := Both.new()
+    all.pair.one.below.marks = True
+    all.send!(100_000)
+    all.pair.one.marking.state is marks.Yes
+    window := all.pair.one.recovery.window.copy()
+    lost := all.net.now
+    all.net.router = 1
+    all.send!(100_000)
+    all.pair.one.recovery.window < window
+    all.pair.one.recovery.recovered > lost
+}
+test "marks that a way takes off, or what has them, end marking" {
+    for router in [2, 3] {
+        mut all := Both.new()
+        all.pair.one.below.marks = True
+        all.net.router = router
+        all.send!(100_000)
+        all.pair.one.marking.state is marks.No
+    }
+}
+test "on a way that loses, everything above still ends where it should" {
+    for seed in 1..8 {
+        mut all := Both.new()
+        all.net.dice = random.Rng.new(u64(seed))
+        all.net.loss = 0.05
+        all.pair.one.below.probes = True
+        all.pair.one.below.marks = True
+        all.send!(50_000)
+        all.net.client = at("198.51.100.7", 6000)
+        all.send!(50_000)
+        all.name!(2)
+        all.send!(10_000)
+        all.net.client = at("203.0.113.9", 7000)
+        all.net.socket = 1
+        all.pair.one.move!(1, all.net.now)
+        all.send!(100_000)
+        all.wait!(5 * time.second)
+        all.sees() == ("192.0.2.1:443", "203.0.113.9:7000")
+    }
+}
+test "whatever the other side says, and from wherever, what is kept stays small" {
+    mut dice := random.Rng.new(3)
+    mut all := Both.new()
+    mut begun := 1
+    for round in 0..3000 {
+        if not (all.pair.one.state is connection.Open)
+                or not (all.pair.two.state is connection.Open) {
+            all = Both.new()
+            begun += 1
+        }
+        number := dice.below!(12)
+        bytes := List.repeat(u8.truncate(dice.below!(4)), 8)
+        all.pair.one.queue.push!({ dice.below!(5) } is {
+            0 => frames.Challenge(bytes)
+            1 => frames.Response(bytes)
+            2 => frames.Named(frames.Name(
+                number
+                dice.below!(number + 1)
+                List.repeat(u8.truncate(number), 5)
+                List.repeat(u8.truncate(number), 16)
+            ))
+            3 => frames.Retired(dice.below!(6))
+            _ => frames.Ping
+        })
+        from := paths.Place(at("203.0.113.9", dice.below!(9) + 1), dice.below!(2))
+        now := all.net.now
+        while writing.out(&mut all.pair.one, now) is Some(out) {
+            all.pair.two.came!(&out.bytes, from.copy(), dice.below!(4), now)
+        }
+        while writing.out(&mut all.pair.two, now) is Some(out) {
+            if dice.chance!(0.5) { all.pair.one.came!(&out.bytes, out.place.copy(), 0, now) }
+        }
+        all.net.now += dice.below!(400) * time.millisecond
+        all.pair.one.late!(all.net.now)
+        all.pair.two.late!(all.net.now)
+        two := &all.pair.two
+        if two.paths.others.len() > 3 or two.paths.on.answers.len() > 2 { panic("ways {round}") }
+        if two.paths.others.any((it) { it.answers.len() > 2 }) { panic("answers {round}") }
+        if two.names.more.len() > 8 or two.names.given.len() > 8 { panic("names {round}") }
+        if two.dropped.len() > 64 or two.queue.len() > 600 { panic("waiting {round}") }
+    }
+    // Some of it ends a connection, and much of it does not.
+    begun < 1500
+}

@@ -1,6 +1,7 @@
 pub(std)
 
 use std.lists
+use std.numbers
 use std.quic.codes
 use std.quic.frames
 use std.quic.parameters
@@ -22,6 +23,11 @@ pub Names := (
     highest: int
     // What the last bytes are of a datagram that says that it knows nothing of us any more, 10.3.
     token: Option(List(u8))
+    // The names that this side gave beside `own`, and the number of the next one. `own` has the
+    // number 0, until the other side gives it up.
+    given: List((int, List(u8))) = []
+    next: int = 1
+    is_own_gone: bool = False
 ) {
     // `first`: what the client called the server. `to`: what the other side is called.
     pub new := (own: List(u8), first: List(u8), to: List(u8)) -> Names {
@@ -32,6 +38,63 @@ pub Names := (
     // made up for the server.
     pub is_ours := (&self, to: &List(u8), is_client: bool) -> bool {
         to == &self.own or (not is_client and to == &self.first)
+    }
+    // Whether it is one of the names by which this side is called.
+    pub is_mine := (&self, to: &List(u8)) -> bool {
+        to == &self.own or self.given.any((it) {
+            (_, name) := it
+            name == to
+        })
+    }
+    // How many more names the other side should get, when it keeps `most` of them.
+    pub missing := (&self, most: int) -> int {
+        self.own.len() == 0 => 0
+        have := self.given.len() + { self.is_own_gone => 0, 1 }
+        numbers.max(numbers.min(most, offered) - have, 0)
+    }
+    // Makes `name` one of ours, and gives what tells the other side of it. `token` ends the
+    // connection once this side forgot it.
+    pub give! := (&mut self, name: List(u8), token: List(u8)) -> frames.Frame {
+        number := self.next
+        self.next += 1
+        self.given.push!((number, name.copy()))
+        frames.Named(frames.Name(number, 0, name, token))
+    }
+    // The other side wants one of our names no more, which came in a packet to `on`. Gives the
+    // name, which nothing is for any more.
+    pub retire! := (&mut self, number: int, on: &List(u8)) -> Result(Option(List(u8)), codes.Code) {
+        number >= self.next => Err(codes.Protocol)
+        if number == 0 {
+            if self.is_own_gone { return Ok(None) }
+            // 19.16: it may not take back the one that this came to.
+            if on == &self.own { return Err(codes.Protocol) }
+            self.is_own_gone = True
+            return Ok(Some(self.own.copy()))
+        }
+        for i in 0..self.given.len() {
+            (it, name) := &self.given[i]
+            if it != number { continue }
+            if on == name { return Err(codes.Protocol) }
+            (_, gone) := self.given.remove!(i)
+            return Ok(Some(gone))
+        }
+        Ok(None)
+    }
+    // One of the other side that nobody used yet.
+    pub spare! := (&mut self) -> Option(frames.Name) {
+        self.more.len() == 0 => None
+        Some(self.more.remove!(0))
+    }
+    // The name that is used now.
+    pub current := (&self) -> frames.Name {
+        token := { &self.token is Some(it) => it.copy(), [] }
+        frames.Name(self.number, 0, self.to.copy(), token)
+    }
+    // Uses this one from now on.
+    pub use! := (&mut self, name: &frames.Name) {
+        self.number = name.number
+        self.to = name.bytes.copy()
+        self.token = { name.token.len() > 0 => Some(name.token.copy()), None }
     }
     // The other side says what it is called, with its first packet, 7.2.
     pub call! := (&mut self, name: &List(u8)) {
@@ -97,6 +160,9 @@ pub Names := (
     }
 }
 
+// How many names of this side the other one has at most, if it keeps so many.
+offered := 4
+
 name := (number: int, retired: int) -> frames.Name {
     frames.Name(number, retired, [u8(number)], List.repeat(u8(number), 16))
 }
@@ -115,10 +181,24 @@ test "names that come and go" {
     all.is_farewell(&last)
     // One too many, one that is another one, and one from who has none.
     mut full := all.copy()
-    full.push!(name(3, 0)) == Err(codes.IdLimit)
+    full.push!(name(3, 0))? == [] and full.push!(name(4, 0))? == []
+    full.push!(name(5, 0)) == Err(codes.IdLimit)
     mut wrong := name(2, 0)
     wrong.bytes = [9]
     all.push!(wrong) == Err(codes.Protocol)
     mut none := Names.new([1], [2], [])
     none.push!(name(1, 0)) == Err(codes.Protocol)
+}
+test "names that this side gives, and takes back" {
+    mut all := Names.new([1], [2], [3])
+    all.missing(2) == 1 and all.missing(99) == 3
+    all.give!([5], [9]) is frames.Named(_)
+    all.give!([6], [9]) is frames.Named(_)
+    all.is_mine(&[5]) and all.is_mine(&[1]) and not all.is_mine(&[7])
+    all.retire!(3, &[1]) == Err(codes.Protocol)
+    all.retire!(1, &[5]) == Err(codes.Protocol)
+    all.retire!(1, &[1])? == Some([5])
+    all.retire!(1, &[1])? is None and not all.is_mine(&[5])
+    all.retire!(0, &[6])? == Some([1])
+    all.missing(2) == 1
 }

@@ -1,6 +1,9 @@
 pub(std)
 
+use std.lists
 use std.maps
+use std.net
+use std.net.ip
 use std.numbers
 use std.quic.codes
 use std.quic.frames
@@ -11,6 +14,34 @@ use std.quic.wire
 // What can only come from a server. `original` is the name that the client gave it at first, and
 // `again` the one in its `Retry`.
 pub Own := (original: List(u8), token: Option(List(u8)), again: Option(List(u8)))
+// Where a server would rather have its client, with the name that it has there and the token that
+// ends the connection under that name, 18.2. One address for each of the two kinds, or None.
+pub Preferred := (
+    short: Option(net.Addr)
+    long: Option(net.Addr)
+    name: List(u8)
+    token: List(u8)
+)
+Preferred {
+    // As it goes over the wire, RFC 9000, 18.2.
+    write := (&self) -> List(u8) {
+        mut out: List(u8) = []
+        for (address, size) in [(&self.short, 4), (&self.long, 16)] {
+            mut bytes: List(u8) = List.repeat(0, size)
+            mut port := 0
+            if address is Some(to) and ip.parse(&to.host) is Ok(found) and found.len() == size {
+                bytes = found
+                port = to.port
+            }
+            out.extend!(&bytes)
+            out.extend!(&[u8.truncate(port / 256), u8.truncate(port)])
+        }
+        out.push!(u8(self.name.len()))
+        out.extend!(&self.name)
+        out.extend!(&self.token)
+        out
+    }
+}
 // Times are in milliseconds, as on the wire.
 pub Parameters := (
     // How long nothing may come before the connection is over, and 0 for ever.
@@ -35,6 +66,8 @@ pub Parameters := (
     // How this side called itself in its first packet.
     name: List(u8)
     own: Option(Own)
+    // Only a server can say it.
+    preferred: Option(Preferred) = None
 ) {
     // What holds for everything that is not said.
     pub usual := (name: List(u8)) -> Parameters {
@@ -70,6 +103,7 @@ pub Parameters := (
             if &own.token is Some(token) { one(&mut out, 0x02, token) }
             if &own.again is Some(again) { one(&mut out, 0x10, again) }
         }
+        if &self.preferred is Some(it) { one(&mut out, 0x0D, &it.write()) }
         out
     }
     // What the other side said. Every mistake in it ends the connection.
@@ -109,7 +143,7 @@ pub Parameters := (
                 0x0E => out.names = within(&value, 2, wire.largest)?
                 0x0F => out.name = connection_id(value)?
                 0x10 => own.again = Some(connection_id(value)?)
-                // Another address of the server, which nobody here moves to, and what is not known.
+                0x0D => out.preferred = Some(address_of(&value)?)
                 _ => ()
             }
         }
@@ -119,6 +153,25 @@ pub Parameters := (
         Ok(out)
     }
 }
+// An address of 4 bytes and one of 16, each with its port and all zero for none, the name with its
+// length, and the token.
+address_of := (value: &List(u8)) -> Result(Preferred, codes.Code) {
+    mut from := wire.Reader(value)
+    mut found: List(Option(net.Addr)) = []
+    for size in [4, 16] {
+        bytes := from.take!(size).map_err(wrong)?
+        port := int(from.byte!().map_err(wrong)?) * 256 + int(from.byte!().map_err(wrong)?)
+        is_none := port == 0 or bytes.all((it) { it == 0 })
+        found.push!({ is_none => None, Some(net.Addr(ip.print(&bytes), port)) })
+    }
+    size := int(from.byte!().map_err(wrong)?)
+    // Who wants no name cannot be reached by another way.
+    size == 0 or size > frames.longest => Err(codes.TransportParameter)
+    name := from.take!(size).map_err(wrong)?
+    token := from.take!(frames.token).map_err(wrong)?
+    not from.is_done() => Err(codes.TransportParameter)
+    Ok(Preferred(found[0].copy(), found[1].copy(), name, token))
+}
 // How long an acknowledgement may be held back by who says nothing else, 18.2.
 pub delay := 25
 // The longest silence in milliseconds, 34 years, which still fits in nanoseconds.
@@ -127,8 +180,8 @@ patience := bits.shl(1, 40)
 longest := 65_527
 // The size of a datagram that every way has to take.
 pub least := 1200
-// How many names of the other side are kept, which is as few as is allowed.
-pub names := 2
+// How many names of the other side are kept: one in use, and one for each way that is tried.
+pub names := 4
 
 one := (out: &mut List(u8), id: int, value: &List(u8)) {
     wire.put(out, id)
@@ -164,8 +217,14 @@ test "there and back" {
     all.both = 100
     all.one = 3
     all.stays = True
-    all.names = 4
+    all.names = 8
     all.own = Some(Own([9, 9], Some(List.repeat(7, 16)), Some([])))
+    all.preferred = Some(Preferred(
+        Some(net.Addr("192.0.2.1", 4433))
+        None
+        [1, 2]
+        List.repeat(3, 16)
+    ))
     server := all.write()
     Parameters.read(&server, True)? == all
     // And what only a server may say is wrong from a client.
@@ -174,6 +233,17 @@ test "there and back" {
     mut more := client.copy()
     more.extend!(&[0x1B, 2, 5, 5])
     Parameters.read(&more, False)?.name == [1, 2, 3]
+}
+test "an address that a server would rather have, cut anywhere and without a name" {
+    long := Preferred(None, Some(net.Addr("2001:db8::1", 443)), [9], List.repeat(1, 16))
+    bytes := long.write()
+    address_of(&bytes)? == long
+    for end in 0..bytes.len() {
+        address_of(&bytes.slice(0, end)) == Err(codes.TransportParameter)
+    }
+    mut none := long.copy()
+    none.name = []
+    address_of(&none.write()) == Err(codes.TransportParameter)
 }
 test "values that are wrong" {
     name: List(u8) = [0x0F, 0]

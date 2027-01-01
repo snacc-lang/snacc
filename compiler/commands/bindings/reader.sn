@@ -1,5 +1,6 @@
 use commands.bindings.constants
 use commands.bindings.header
+use commands.bindings.packing
 use commands.bindings.tokens
 use commands.bindings.words
 use std.lists
@@ -18,8 +19,10 @@ pub Reader := (
     busy: List(str) = []
     // Those whose code stands in the header, which may be declared as well.
     inlined: List(header.Left) = []
-    // What `#pragma pack` says, the last one on top.
-    packing: List(bool) = [False]
+    // What `#pragma pack` says, the last one on top: 0 where it says nothing.
+    packing: List(int) = [0]
+    // The `packed` and `aligned` attributes that were passed since somebody last took them.
+    marks: Marks = Marks()
     unnamed: int = 0
 ) {
     pub now := (&self) -> &tokens.Token { &self.tokens[self.i] }
@@ -73,13 +76,14 @@ pub Reader := (
     }
     declaration! := (&mut self) -> Result((), str) {
         if self.now().kind == tokens.Packing {
-            self.packs!()
+            packing.apply(&mut self.packing, &self.now().text)
             self.i += 1
             return Ok(())
         }
         self.eat!(";") => Ok(())
         self.now().text is "_Static_assert" | "static_assert" | "__asm__" | "asm" =>
             self.pass!(&[";"])
+        _ = self.take_marks!()
         given := self.specifiers!()?
         self.eat!(";") => Ok(())
         while {
@@ -99,6 +103,10 @@ pub Reader := (
                 self.i == before => break
             }
             unnamed(self, &type, &declared)
+            // Only a record and its fields can be laid out in another way here.
+            if not self.take_marks!().is_plain() {
+                odd = words.either(odd, Some("it has an alignment of its own"))
+            }
             self.now().reads("\{") => {
                 self.skip!()?
                 self.inlined.push!(header.Left(at, name, "its code is in the header"))
@@ -110,7 +118,12 @@ pub Reader := (
                     self.header.aliases.set!(name, header.Typedef(made, at))
                 }
             } else if not self.header.plain(&type) is header.Arrow(_, _, _) {
-                self.leave!(at, name, "a variable, and only functions are looked up in a library")
+                if given.is_static {
+                    self.inlined.push!(header.Left(at, name, "no other file sees it"))
+                } else if not self.header.variables.has(&name) {
+                    made := odd is { Some(why) => header.Odd(why), None => type }
+                    self.header.variables.set!(name, header.Variable(name, symbol, made, at))
+                }
             } else if given.is_static {
                 self.inlined.push!(header.Left(at, name, "no other file sees it"))
             } else if not self.header.functions.has(&name) {
@@ -121,18 +134,6 @@ pub Reader := (
             not self.eat!(",") => break
         }
         self.need!(";")
-    }
-    // `pack(push, 1)`, `pack(pop)`, `pack(1)` and `pack()`.
-    packs! := (&mut self) {
-        text := self.now().text
-        now := text.bytes().any((c) { c.is_digit() })
-        if text.has("pop") {
-            if self.packing.len() > 1 { _ = self.packing.pop!() }
-        } else if text.has("push") {
-            self.packing.push!(now or self.packing[self.packing.len() - 1])
-        } else {
-            self.packing[self.packing.len() - 1] = now
-        }
     }
     // The name that the library has for it.
     label! := (&mut self) -> Result(str, str) {
@@ -207,12 +208,27 @@ pub Reader := (
             }
             from := self.i
             self.skip!()?
-            for one in self.tokens.slice(from, self.i) {
-                odd = words.either(odd, words.changes(&one.text))
+            to := self.i
+            for i in from - 1..to {
+                word := self.tokens[i].text.trim("_")
+                if word == "packed" { self.marks.packed = True }
+                if word is "aligned" | "align" | "Alignas" | "alignas" { self.raised!(i + 1)? }
+                if i >= from { odd = words.either(odd, words.changes(&self.tokens[i].text)) }
             }
+            self.i = to
         }
         Ok(odd)
     }
+    // The number of an `aligned` whose bracket may be at `i`. Without one it is the most that
+    // any type of the system asks for.
+    raised! := (&mut self, i: int) -> Result((), str) {
+        not self.tokens[i].reads("(") => { self.marks.align = Some(16), Ok(()) }
+        self.i = i + 1
+        Some(it) := constants.expression(self) else => Err("an alignment that cannot be worked out")
+        self.marks.align = Some(it.value)
+        Ok(())
+    }
+    take_marks! := (&mut self) -> Marks { replace(&mut self.marks, Marks()) }
     // What a record or an enum is found by, and its name when C gives it one.
     tag! := (&mut self) -> (str, Option(str)) {
         if self.now().kind == tokens.Word {
@@ -228,49 +244,78 @@ pub Reader := (
         at := self.now().at
         is_union := self.now().text == "union"
         self.i += 1
+        // What stood in front of `struct` is about what is declared, not about the record.
+        outer := self.take_marks!()
         before := self.attributes!()?
         (key, name) := self.tag!()
-        mut out := header.Struct(name, at)
+        mut out := header.Struct(name, at, is_union = is_union)
         out.odd = words.either(before, self.attributes!()?)
         if not self.eat!("\{") {
             if not self.header.structs.has(&key) { self.header.structs.set!(key, out) }
+            self.marks = outer
             return Ok(header.Tagged(key))
         }
-        if is_union { out.odd = Some("it is a union") }
-        if self.packing[self.packing.len() - 1] { out.odd = Some("it is packed") }
+        own := self.take_marks!()
+        pack := self.packing[self.packing.len() - 1]
         while not self.eat!("\}") { self.fields!(&mut out)? }
         out.odd = words.either(out.odd, self.attributes!()?)
+        after := self.take_marks!()
+        out.align = own.align.or(0)
+        if after.align is Some(n) { out.align = n }
+        out.packed = { own.packed or after.packed => 1, pack }
+        if out.packed > 0 and out.fields.any((f) { f.align != None }) {
+            out.odd = words.either(out.odd, Some("it is packed and a field is aligned"))
+        }
         if out.fields.len() == 0 { out.odd = words.either(out.odd, Some("it has no field")) }
         out.is_complete = True
         self.header.structs.set!(key, out)
+        self.marks = outer
         Ok(header.Tagged(key))
     }
     // One line of a record.
     fields! := (&mut self, out: &mut header.Struct) -> Result((), str) {
         self.eat!(";") => Ok(())
         self.now().text == "_Static_assert" => self.pass!(&[";"])
+        _ = self.take_marks!()
         given := self.specifiers!()?
         out.odd = words.either(out.odd, given.odd)
+        front := self.take_marks!()
         if self.eat!(";") {
-            out.odd = words.either(out.odd, Some("it has a record without a name"))
+            // A record or union without a name in another one lies in it like any field.
+            if given.type is header.Tagged(key)
+                    and self.header.structs.get(&key).map((it) { it.name == None }) == Some(True) {
+                self.unnamed += 1
+                word := "anon{self.unnamed}"
+                full := out.name is { Some(it) => Some("{it}_{word}"), None => Some(word.copy()) }
+                unnamed(self, &given.type, &full)
+                out.fields.push!(header.Item(Some(word), given.type.copy(), align = front.align))
+            } else {
+                out.odd = words.either(out.odd, Some("it has a field without a name"))
+            }
             return Ok(())
         }
         while {
+            mut name: Option(str) = None
+            mut type := given.type.copy()
             if not self.now().reads(":") {
-                (name, type) := self.declarator!(given.type.copy())?
+                (found, made) := self.declarator!(given.type.copy())?
+                name = found
+                type = made
                 word := name.copy().or("")
                 full := out.name is { Some(it) => Some("{it}_{word}"), None => name.copy() }
                 unnamed(self, &type, &full)
-                if type is header.Row(_) {
-                    out.odd = words.either(out.odd, Some("`{word}` is an array"))
-                }
-                out.fields.push!(header.Item(name, type))
             }
+            mut bits: Option(int) = None
             if self.eat!(":") {
-                self.pass!(&[",", ";"])?
-                out.odd = words.either(out.odd, Some("it has bit fields"))
+                Some(it) := constants.expression(self) else =>
+                    return Err("the width of a bit field cannot be worked out")
+                bits = Some(it.value)
             }
             out.odd = words.either(out.odd, self.attributes!()?)
+            behind := self.take_marks!()
+            if behind.packed { out.odd = words.either(out.odd, Some("a field of it is packed")) }
+            align := behind.align is { Some(n) => Some(n), None => front.align.copy() }
+            out.fields.push!(header.Item(name, type, bits, align))
             not self.eat!(",") => break
         }
         self.need!(";")
@@ -281,7 +326,9 @@ pub Reader := (
         _ = self.attributes!()?
         (key, name) := self.tag!()
         mut out := header.Enum(name, at)
-        if self.eat!(":") { _ = self.specifiers!()? }
+        if self.eat!(":") and self.specifiers!()?.type is header.Scalar(kind) {
+            out.fixed = Some(kind)
+        }
         if not self.eat!("\{") {
             if not self.header.enums.has(&key) { self.header.enums.set!(key, out) }
             return Ok(header.Tagged(key))
@@ -360,8 +407,21 @@ pub Reader := (
     }
     suffixes! := (&mut self, base: header.Type) -> Result(header.Type, str) {
         if self.now().reads("[") {
+            open := self.i
             self.skip!()?
-            return Ok(header.Row(self.suffixes!(base)?))
+            after := self.i
+            mut len := header.Empty
+            if after > open + 2 {
+                self.i = open + 1
+                count := constants.expression(self)
+                len = {
+                    count is Some(it) and self.now().reads("]") => header.Known(it.value)
+                    header.Unknown
+                }
+                self.i = after
+            }
+            of := self.suffixes!(base)?
+            return Ok(header.Row(of, len))
         }
         not self.eat!("(") => Ok(base)
         if self.now().reads("void") and self.tokens[self.i + 1].reads(")") { self.i += 1 }
@@ -409,7 +469,7 @@ pub read := (source: tokens.Source) -> Reader {
 // A record or an enum without a name is called after what it is the type of.
 unnamed := (r: &mut Reader, type: &header.Type, name: &Option(str)) {
     mut at := type.copy()
-    while at is header.Address(to) | header.Row(to) { at = to.copy() }
+    while at is header.Address(to) | header.Row(to, _) { at = to.copy() }
     header.Tagged(key) := at else => return
     if r.header.structs.get(&key) is Some(one) and one.name == None {
         mut named := one.copy()
@@ -420,6 +480,11 @@ unnamed := (r: &mut Reader, type: &header.Type, name: &Option(str)) {
         named.name = name.copy()
         r.header.enums.set!(key, named)
     }
+}
+
+// The `packed` and `aligned` of an `__attribute__` or a `__declspec`.
+Marks := (packed: bool = False, align: Option(int) = None) {
+    is_plain := (&self) -> bool { not self.packed and self.align == None }
 }
 
 // All that stands in front of the names of a declaration.

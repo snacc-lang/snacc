@@ -7,6 +7,7 @@ use std.http.frames
 use std.http.headers
 use std.http.hpack
 use std.http.one
+use std.http.tuned
 use std.lists
 use std.numbers
 
@@ -26,13 +27,14 @@ pub Event :=
 
 // Headers whose end did not come yet. `began`: how many frames there were before them.
 Pending := (id: int, is_last: bool, bytes: List(u8), cost: int, began: int)
-// How large the headers of one message can be, and how many streams the other side can have.
-pub Limits := (heads: int, streams: int)
+// How large the headers of one message can be, how many streams the other side can have, and how
+// many more of them it can let come to nothing than to their end.
+pub Limits := (heads: int, streams: int, resets: int = 1_000)
 // What the other side allows: the first window of a stream, a frame, and how many streams.
-Bounds := (window: int, frame: int, streams: int)
+pub(std.http) Bounds := (window: int, frame: int, streams: int)
 
 // What has to come next: the greeting of a client, its settings, or anything.
-Stage := Greeting | Settings | Open
+pub(std.http) Stage := Greeting | Settings | Open
 // One side of a connection: bytes go in, and events and bytes come out. It reads and sends nothing.
 pub Link := (
     is_client: bool
@@ -57,6 +59,8 @@ pub Link := (
     // Those that we reset lately. What still comes for them was on its way.
     dropped: List(int)
     count: int
+    // Of the clients of a server.
+    waste: flow.Waste
 ) {
     // What has to be sent first is there already.
     pub new := (is_client: bool, limits: Limits) -> Link {
@@ -80,6 +84,7 @@ pub Link := (
             False
             []
             0
+            flow.Waste(0, { is_client => int.max() - 1, limits.resets })
         )
         if is_client { out.out.extend!(&frames.greeting.bytes()) }
         said := frames.listed(&[
@@ -131,6 +136,7 @@ pub Link := (
             body := self.held.take!(count)
             self.count += 1
             self.frame!(&mut out, int(top[3]), int(top[4]), id, &body)?
+            if self.waste.is_over() { return Err(frames.calm) }
         }
         Ok(())
     }
@@ -168,6 +174,7 @@ pub Link := (
             body.len() != 4 => Err(frames.size)
             if self.find(id) is Some(at) and not self.streams[at].is_reset {
                 self.streams[at].is_reset = True
+                if not self.streams[at].has_said { self.waste.grows!() }
                 out.push!(Reset(id, frames.number(body, 0, 4)))
             }
             Ok(())
@@ -221,38 +228,6 @@ pub Link := (
         if self.streams[at].room > frames.top { self.abort!(&mut out, at, frames.flow) }
         Ok(())
     }
-    settle! := (&mut self, is_answer: bool, body: &List(u8)) -> Result((), int) {
-        if is_answer {
-            if body.len() > 0 { return Err(frames.size) }
-            return { self.stage == Open => Ok(()), Err(frames.protocol) }
-        }
-        body.len() % 6 != 0 => Err(frames.size)
-        for i in 0..body.len() / 6 {
-            n := frames.number(body, i * 6 + 2, 4)
-            frames.number(body, i * 6, 2) is {
-                1 => self.packer.resize!(n)
-                2 => if n > 1 or (n == 1 and self.is_client) { return Err(frames.protocol) }
-                3 => self.bounds.streams = n
-                4 => {
-                    if n > frames.top { return Err(frames.flow) }
-                    // Those that are open change with it, also below zero, 6.9.2.
-                    for at in 0..self.streams.len() {
-                        self.streams[at].room += n - self.bounds.window
-                        if self.streams[at].room > frames.top { return Err(frames.flow) }
-                    }
-                    self.bounds.window = n
-                }
-                5 => {
-                    if n < frames.largest or n > 0xFF_FFFF { return Err(frames.protocol) }
-                    self.bounds.frame = n
-                }
-                _ => { }
-            }
-        }
-        self.stage = Open
-        frames.write(&mut self.out, frames.settings, frames.ends, 0, &[])
-        Ok(())
-    }
     data! := (
         &mut self
         out: &mut List(Event)
@@ -268,7 +243,7 @@ pub Link := (
         Some(at) := self.known(id) else => {
             self.read_of!(None, body.len())
             // Whoever has much to send may hear late that nobody wants it, so the others go on.
-            if not self.dropped.has(id) { self.refuse!(id, frames.closed) }
+            if not self.dropped.has(id) { self.turn_away!(id, frames.closed) }
             return Ok(())
         }
         self.read_of!(None, body.len() - bytes.len())
@@ -360,12 +335,13 @@ pub Link := (
     ) -> () {
         // It learns from `leave!` that nobody looks at these.
         self.is_leaving => { self.forget!(id), return }
-        self.streams.len() >= self.limits.streams => { self.refuse!(id, frames.refused), return }
-        Some(asked) := fields.request(all) else => return self.refuse!(id, frames.protocol)
-        Some(size) := fields.extent(&asked.headers) else => return self.refuse!(id, frames.protocol)
-        is_last and size.or(0) > 0 => { self.refuse!(id, frames.protocol), return }
+        self.streams.len() >= self.limits.streams => { self.turn_away!(id, frames.refused), return }
+        Some(asked) := fields.request(all) else => return self.turn_away!(id, frames.protocol)
+        Some(size) := fields.extent(&asked.headers) else =>
+            return self.turn_away!(id, frames.protocol)
+        is_last and size.or(0) > 0 => { self.turn_away!(id, frames.protocol), return }
         // As many as fit into four large ones. The client can ask for the others again.
-        self.heads > 3 * self.limits.heads => { self.refuse!(id, frames.refused), return }
+        self.heads > 3 * self.limits.heads => { self.turn_away!(id, frames.refused), return }
         self.heads += asked.weight()
         self.streams.push!(
             flow.Stream.begun(id, self.bounds.window, size)
@@ -382,8 +358,13 @@ pub Link := (
     abort! := (&mut self, out: &mut List(Event), at: int, code: int) {
         id := self.streams[at].id
         self.streams[at].is_reset = True
-        self.refuse!(id, code)
+        self.turn_away!(id, code)
         out.push!(Reset(id, code))
+    }
+    // Refuses what the other side did, which counts against it.
+    turn_away! := (&mut self, id: int, code: int) {
+        self.waste.grows!()
+        self.refuse!(id, code)
     }
     refuse! := (&mut self, id: int, code: int) {
         mut body: List(u8) = []
@@ -485,6 +466,7 @@ pub Link := (
     pub done! := (&mut self, id: int) {
         Some(at) := self.find(id) else => return
         it := self.streams.remove!(at)
+        if not it.is_reset and it.has_said { self.waste.shrinks!() }
         if it.is_reset or (it.heard is flow.Ended and it.has_said) { return }
         // An answer can be whole before the request is.
         self.refuse!(id, { it.has_said and not self.is_client => frames.no_error, frames.cancel })

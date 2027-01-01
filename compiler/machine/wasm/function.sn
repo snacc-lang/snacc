@@ -1,0 +1,168 @@
+pub(machine.wasm)
+
+use ir.form
+use machine.wasm.calls
+use machine.wasm.module
+use machine.wasm.scalar
+use machine.wasm.writing
+use std.lists
+
+// One function on its way from its form to the code of a module. Each value is a local, or is
+// worked out where its only use stands.
+
+pub Lowering := (
+    f: form.Form
+    // The local of each value, or -1 while it has none.
+    locals: List(int)
+    // Whether a value is worked out where it is used.
+    inline: List(bool)
+    // Whether it takes the frame it was written in, in front of what it takes otherwise.
+    env: bool
+    // How many locals are parameters.
+    params: int
+    // The types of the locals behind those.
+    types: List(int) = []
+    out: writing.Out = writing.Out()
+    // Whether it makes a frame, and the local that says where that stands.
+    frame: bool = False
+    base: int = -1
+    spares: List(int) = []
+    wide: int = -1
+) {
+    pub local! := (&mut self, v: int) -> int {
+        if self.locals[v] < 0 {
+            self.locals[v] = self.add!(type_of(&self.f, v))
+        }
+        self.locals[v]
+    }
+    add! := (&mut self, type: int) -> int {
+        self.types.push!(type)
+        self.params + self.types.len() - 1
+    }
+    // A local for the work of one operation.
+    pub spare! := (&mut self, i: int) -> int {
+        while self.spares.len() <= i { self.spares.push!(-1) }
+        if self.spares[i] < 0 { self.spares[i] = self.add!(writing.i64_type) }
+        self.spares[i]
+    }
+    pub wide_spare! := (&mut self) -> int {
+        if self.wide < 0 { self.wide = self.add!(writing.v128_type) }
+        self.wide
+    }
+    // The local that the address of the frame is kept in.
+    pub based! := (&mut self) -> int {
+        if self.base < 0 { self.base = self.add!(writing.i32_type) }
+        self.base
+    }
+    // Leaves the value on the stack.
+    pub get! := (&mut self, m: &mut module.Module, v: int) {
+        if self.inline[v] or self.f.ops[v].what.stands_nowhere() {
+            scalar.compute(self, m, v)
+        } else {
+            local := self.local!(v)
+            self.out.get!(local)
+        }
+    }
+
+    // The operations of a block without what ends it.
+    pub block! := (&mut self, m: &mut module.Module, b: int) {
+        (from, to) := (self.f.blocks[b].from, self.f.blocks[b].to)
+        for v in from..to {
+            what := self.f.ops[v].what
+            if self.inline[v] or what.stands_nowhere() { continue }
+            what is {
+                form.Phi | form.Start | form.Gained | form.Given | form.Around | form.Gift => ()
+                form.Call | form.CallValue => calls.call(self, m, v, self.f.returns(v, to))
+                _ => scalar.statement(self, m, v)
+            }
+        }
+    }
+    // The code with its locals in front.
+    pub body := (&self) -> writing.Out {
+        mut out := writing.Out()
+        mut runs: List((count: int, type: int)) = []
+        for type in &self.types {
+            if runs.len() > 0 and runs[runs.len() - 1].type == type {
+                runs[runs.len() - 1].count += 1
+            } else {
+                runs.push!((count = 1, type = type))
+            }
+        }
+        out.uint!(runs.len())
+        for run in &runs {
+            out.uint!(run.count)
+            out.op!(run.type)
+        }
+        out.extend!(&self.out.bytes)
+        out.op!(0x0B)
+        out
+    }
+}
+
+type_of := (f: &form.Form, v: int) -> int {
+    { f.span(v) > 0 => writing.v128_type, writing.i64_type }
+}
+
+// Which values are worked out where they are used: those that only one operation of their own
+// block takes, and for which nothing on the way there can change what they give.
+pub inlined := (f: &form.Form) -> List(bool) {
+    count := f.ops.len()
+    mut uses := List.repeat(0, count)
+    mut user := List.repeat(-1, count)
+    mut home := List.repeat(-1, count)
+    // How many operations before each one write memory or call.
+    mut written := List.repeat(0, count + 1)
+    for b in &f.order {
+        mut writes := 0
+        for v in f.blocks[b].from..f.blocks[b].to + 1 {
+            home[v] = b
+            written[v] = writes
+            if f.ops[v].what.writes() or f.ops[v].what == form.Onto { writes += 1 }
+        }
+    }
+    for b in &f.order {
+        for v in f.blocks[b].from..f.blocks[b].to + 1 {
+            if f.ops[v].what == form.Phi { continue }
+            for i in 0..f.takes(v) {
+                taken := f.taken(v, i)
+                uses[taken] += 1
+                user[taken] = v
+            }
+            // A check that says what it compared takes those once more.
+            if f.ops[v].what == form.Stop and f.ops[v].b > 0 and f.bound(v) is Some(bound) {
+                (first, limit, _) := bound
+                uses[first] += 2
+                if limit >= 0 { uses[limit] += 2 }
+            }
+        }
+        for phi in &f.blocks[b].phis {
+            op := f.ops[phi]
+            for i in 0..op.b {
+                taken := f.links[op.a + i]
+                uses[taken] += 1
+                user[taken] = f.blocks[f.blocks[b].ways[i]].to
+            }
+        }
+    }
+    mut out := List.repeat(False, count)
+    // Where each is worked out in the end.
+    mut place := List.generate(count, (v) { v })
+    for back in 1..count + 1 {
+        v := count - back
+        if home[v] < 0 or uses[v] != 1 { continue }
+        by := user[v]
+        op := f.ops[v]
+        if home[by] != home[v] or not moves(op.what) { continue }
+        at := { out[by] => place[by], by }
+        if reads(op.what) and written[at] != written[v] { continue }
+        out[v] = True
+        place[v] = at
+    }
+    out
+}
+// What can be worked out later than where it stands.
+moves := (what: form.What) -> bool {
+    not what.acts()
+        and not what is form.Phi | form.Given | form.Around | form.Gift | form.Gained | form.Start
+}
+reads := (what: form.What) -> bool { what is form.Load | form.LoadLanes | form.Top }

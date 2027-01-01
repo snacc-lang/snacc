@@ -1,0 +1,396 @@
+pub(machine.wasm)
+
+use ir.form
+use ir.step
+use machine.wasm.arithmetic
+use machine.wasm.calls
+use machine.wasm.floats
+use machine.wasm.function
+use machine.wasm.module
+use machine.wasm.packed
+use machine.wasm.writing
+
+// The operations on words, on memory, and those that go to whoever runs the module.
+
+// An address on the stack as one that memory takes, and the offset that the instruction adds.
+pub address := (l: &mut function.Lowering, m: &mut module.Module, v: int, n: int) -> int {
+    l.get!(m, v)
+    l.out.wrap!()
+    n >= 0 => n
+    l.out.i32!(n)
+    l.out.op!(0x6A)
+    0
+}
+// Loads as many bytes as `width` says from the address on the stack, with a sign below 0.
+pub load := (l: &mut function.Lowering, width: int, offset: int) {
+    code := width is {
+        1 => 0x31
+        -1 => 0x30
+        2 => 0x33
+        -2 => 0x32
+        4 => 0x35
+        -4 => 0x34
+        _ => 0x29
+    }
+    l.out.memory!(code, offset)
+}
+pub store := (l: &mut function.Lowering, width: int, offset: int) {
+    code := { width < 0 => -width, width } is { 1 => 0x3C, 2 => 0x3D, 4 => 0x3E, _ => 0x37 }
+    l.out.memory!(code, offset)
+}
+// The top of the stack, or the frame, as a word.
+widened := (l: &mut function.Lowering, global: int) {
+    l.out.global!(global)
+    l.out.widen!()
+}
+// Keeps the low bytes of the word on the stack.
+cut := (l: &mut function.Lowering, width: int) {
+    width is {
+        -1 => l.out.op!(0xC2)
+        -2 => l.out.op!(0xC3)
+        -4 => l.out.op!(0xC4)
+        1 => { l.out.i64!(0xFF), l.out.op!(0x83) }
+        2 => { l.out.i64!(0xFFFF), l.out.op!(0x83) }
+        4 => { l.out.i64!(0xFFFF_FFFF), l.out.op!(0x83) }
+        _ => ()
+    }
+}
+// The instruction that holds for two words when `what` does.
+compares := (what: form.What) -> int {
+    what is {
+        form.Same => 0x51
+        form.Differs => 0x52
+        form.Less => 0x53
+        form.Inside => 0x54
+        form.More => 0x55
+        form.Above => 0x56
+        form.AtMost => 0x57
+        form.NotAbove => 0x58
+        form.AtLeast => 0x59
+        _ => 0x5A
+    }
+}
+plain := (what: form.What) -> int {
+    what is {
+        form.Subtract => 0x7D
+        form.Multiply => 0x7E
+        form.Both => 0x83
+        form.Either => 0x84
+        form.Differ => 0x85
+        form.ShiftLeft => 0x86
+        form.ShiftRightSigned => 0x87
+        form.ShiftRight => 0x88
+        form.DivideUnsigned => 0x80
+        form.Rest | form.RestChecked => 0x81
+        form.RestUnsigned => 0x82
+        _ => 0
+    }
+}
+// Whether the value is not 0, as the 32 bits that a jump asks.
+pub holds := (l: &mut function.Lowering, m: &mut module.Module, v: int) {
+    op := l.f.ops[v]
+    if l.inline[v] and op.what.compares() {
+        l.get!(m, op.a)
+        l.get!(m, op.b)
+        l.out.op!(compares(op.what))
+        return
+    }
+    if l.inline[v] and op.what is form.SameFloat | form.LessFloat | form.AtMostFloat {
+        floats.compare(l, m, v)
+        return
+    }
+    l.get!(m, v)
+    l.out.i64!(0)
+    l.out.op!(0x52)
+}
+// Dividing the smallest number by -1 traps here, and is a negation.
+divide := (l: &mut function.Lowering, m: &mut module.Module, a: int, b: int) {
+    if l.f.constant(b) is Some(n) and n != -1 {
+        l.get!(m, a)
+        l.get!(m, b)
+        l.out.op!(0x7F)
+        return
+    }
+    l.get!(m, b)
+    l.out.i64!(-1)
+    l.out.op!(0x51)
+    l.out.op!(0x04)
+    l.out.op!(writing.i64_type)
+    l.out.i64!(0)
+    l.get!(m, a)
+    l.out.op!(0x7D)
+    l.out.op!(0x05)
+    l.get!(m, a)
+    l.get!(m, b)
+    l.out.op!(0x7F)
+    l.out.op!(0x0B)
+}
+roll := (l: &mut function.Lowering, m: &mut module.Module, v: int) {
+    op := l.f.ops[v]
+    (bytes, by) := (op.n, l.f.ops[op.b].n)
+    if bytes == step.word {
+        l.get!(m, op.a)
+        l.out.i64!(by)
+        l.out.op!(0x8A)
+        return
+    }
+    size := bytes * 8
+    mask := bits.shr(-1, 64 - size)
+    l.get!(m, op.a)
+    l.out.i64!(mask)
+    l.out.op!(0x83)
+    l.out.i64!(by)
+    l.out.op!(0x88)
+    l.get!(m, op.a)
+    l.out.i64!(size - by)
+    l.out.op!(0x86)
+    l.out.i64!(mask)
+    l.out.op!(0x83)
+    l.out.op!(0x84)
+}
+// Leaves the value of an operation on the stack. It neither writes memory nor stops.
+pub compute := (l: &mut function.Lowering, m: &mut module.Module, v: int) {
+    op := l.f.ops[v]
+    op.what is {
+        form.Number => l.out.i64!(op.n)
+        form.Unset | form.Nothing => l.out.i64!(0)
+        form.Code => l.out.i64!(m.value(op.n))
+        form.Static => l.out.i64!(m.layout.moved(op.n))
+        form.Thread => l.out.i64!(m.layout.moved(m.layout.first))
+        form.Frame => {
+            base := l.based!()
+            l.out.get!(base)
+            l.out.i32!(op.n)
+            l.out.op!(0x6A)
+            l.out.widen!()
+        }
+        form.Pointer => widened(l, module.frame)
+        form.Top => widened(l, module.stack)
+        form.Item => {
+            l.get!(m, op.a)
+            if op.b >= 0 {
+                l.get!(m, op.b)
+                if op.c != 1 { l.out.i64!(op.c), l.out.op!(0x7E) }
+                l.out.op!(0x7C)
+            }
+            if op.n != 0 { l.out.i64!(op.n), l.out.op!(0x7C) }
+        }
+        form.Load => {
+            offset := address(l, m, op.a, op.n)
+            load(l, op.c, offset)
+        }
+        form.Extend => { l.get!(m, op.a), cut(l, op.n) }
+        form.Opaque => l.get!(m, op.a)
+        form.Subtract | form.Multiply | form.Both | form.Either | form.Differ | form.ShiftLeft |
+                form.ShiftRight | form.ShiftRightSigned | form.DivideUnsigned | form.Rest |
+                form.RestUnsigned | form.RestChecked => {
+            l.get!(m, op.a)
+            l.get!(m, op.b)
+            l.out.op!(plain(op.what))
+        }
+        form.Divide => divide(l, m, op.a, op.b)
+        form.Roll => roll(l, m, v)
+        form.High | form.HighSigned => {
+            l.get!(m, op.a)
+            l.get!(m, op.b)
+            l.out.op!(0x10)
+            which := { op.what == form.High => arithmetic.high, arithmetic.high_signed }
+            l.out.uint!(m.function(which))
+        }
+        form.Leading | form.Trailing => {
+            l.get!(m, op.a)
+            l.out.op!({ op.what == form.Leading => 0x79, 0x7A })
+        }
+        form.Flip => {
+            l.get!(m, op.a)
+            l.out.i64!(-1)
+            l.out.op!(0x85)
+        }
+        form.NextReturn => {
+            l.get!(m, op.a)
+            l.out.i64!(1)
+            l.out.op!(0x7C)
+        }
+        // There is one level, and no instructions for AES or SHA-256.
+        form.HasLevel => l.out.i64!(1)
+        form.HasAes | form.HasSha => l.out.i64!(0)
+        form.Holds => {
+            l.get!(m, op.b)
+            l.get!(m, op.a)
+            l.out.op!(0x88)
+            l.out.i64!(1)
+            l.out.op!(0x83)
+        }
+        form.Join | form.Low | form.Upper | form.Lanes | form.LoadLanes => packed.compute(l, m, v)
+        _ and op.what.compares() => {
+            l.get!(m, op.a)
+            l.get!(m, op.b)
+            l.out.op!(compares(op.what))
+            l.out.widen!()
+        }
+        _ and op.what.takes_float() or op.what.gives_float() => floats.compute(l, m, v)
+        _ => panic("an operation that gives no value: {op.what}")
+    }
+}
+// An operation where it stands.
+pub statement := (l: &mut function.Lowering, m: &mut module.Module, v: int) {
+    op := l.f.ops[v]
+    op.what is {
+        form.Store => {
+            offset := address(l, m, op.a, op.n)
+            l.get!(m, op.b)
+            store(l, op.c, offset)
+        }
+        form.StoreLanes => packed.store(l, m, v)
+        form.Bump => bump(l, m, op.a, op.n, { op.b < 0 => -1, 1 })
+        form.OwnText => {
+            // One more owner, unless the string stands in the program itself.
+            l.get!(m, op.a)
+            l.out.i64!(m.layout.ending)
+            l.out.op!(0x56)
+            l.out.op!(0x04)
+            l.out.op!(0x40)
+            bump(l, m, op.a, -step.word, 1)
+            l.out.op!(0x0B)
+        }
+        form.Stop => {
+            holds(l, m, op.a)
+            l.out.op!(0x04)
+            l.out.op!(0x40)
+            calls.stop(l, m, op.n, { op.b > 0 => l.f.bound(v), None })
+            l.out.op!(0x0B)
+        }
+        form.AddChecked | form.SubtractChecked | form.MultiplyChecked => checked(l, m, v)
+        form.NegateChecked | form.DivideChecked => lowest(l, m, v)
+        form.CopyBytes => {
+            // Its values are how many, where to and where from.
+            for i in [1, 2, 0] {
+                l.get!(m, l.f.links[op.a + i])
+                l.out.wrap!()
+            }
+            l.out.copy!()
+        }
+        form.CopyWords => {
+            l.get!(m, op.b)
+            l.out.wrap!()
+            l.get!(m, op.a)
+            l.out.wrap!()
+            l.out.i32!(op.n * step.word)
+            l.out.copy!()
+        }
+        form.Onto => {
+            l.get!(m, op.a)
+            l.out.wrap!()
+            l.out.set_global!(module.stack)
+        }
+        form.Kernel => calls.kernel(l, m, v)
+        form.Foreign => calls.foreign(l, m, v)
+        form.Sha256Blocks => l.out.op!(0x00)
+        _ => keep(l, m, v)
+    }
+}
+// Works out a value and keeps it in its local.
+keep := (l: &mut function.Lowering, m: &mut module.Module, v: int) {
+    compute(l, m, v)
+    local := l.local!(v)
+    l.out.set!(local)
+}
+bump := (l: &mut function.Lowering, m: &mut module.Module, at: int, off: int, by: int) {
+    offset := address(l, m, at, off)
+    again := address(l, m, at, off)
+    load(l, step.word, again)
+    l.out.i64!(by)
+    l.out.op!(0x7C)
+    store(l, step.word, offset)
+}
+// The bits in which two locals differ.
+differ := (l: &mut function.Lowering, one: int, other: int) {
+    l.out.get!(one)
+    l.out.get!(other)
+    l.out.op!(0x85)
+}
+// Stops when the result of a sum or a product does not fit.
+checked := (l: &mut function.Lowering, m: &mut module.Module, v: int) {
+    op := l.f.ops[v]
+    (x, y, out) := (l.spare!(0), l.spare!(1), l.local!(v))
+    l.get!(m, op.a)
+    l.out.set!(x)
+    l.get!(m, op.b)
+    l.out.set!(y)
+    l.out.get!(x)
+    l.out.get!(y)
+    l.out.op!(op.what is { form.AddChecked => 0x7C, form.SubtractChecked => 0x7D, _ => 0x7E })
+    l.out.set!(out)
+    op.what is {
+        form.MultiplyChecked => {
+            // Two values that fit in 32 bits cannot overflow, and asking costs far less than the
+            // upper half of a product, which no instruction gives.
+            for value in [x, y] {
+                l.out.get!(value)
+                l.out.i64!(0x8000_0000)
+                l.out.op!(0x7C)
+            }
+            l.out.op!(0x84)
+            l.out.i64!(32)
+            l.out.op!(0x88)
+            l.out.i64!(0)
+            l.out.op!(0x52)
+            l.out.op!(0x04)
+            l.out.op!(writing.i32_type)
+            // The upper half of the product says only the sign of the lower one.
+            l.out.get!(x)
+            l.out.get!(y)
+            l.out.op!(0x10)
+            l.out.uint!(m.function(arithmetic.high_signed))
+            l.out.get!(out)
+            l.out.i64!(63)
+            l.out.op!(0x87)
+            l.out.op!(0x52)
+            l.out.op!(0x05)
+            l.out.i32!(0)
+            l.out.op!(0x0B)
+        }
+        _ => {
+            if op.what == form.AddChecked {
+                differ(l, x, out)
+                differ(l, y, out)
+            } else {
+                differ(l, x, y)
+                differ(l, x, out)
+            }
+            l.out.op!(0x83)
+            l.out.i64!(0)
+            l.out.op!(0x53)
+        }
+    }
+    l.out.op!(0x04)
+    l.out.op!(0x40)
+    calls.stop(l, m, op.n, None)
+    l.out.op!(0x0B)
+}
+// A negation, or a division by -1, of the smallest number has no result.
+lowest := (l: &mut function.Lowering, m: &mut module.Module, v: int) {
+    op := l.f.ops[v]
+    l.get!(m, op.a)
+    l.out.i64!(int.min())
+    l.out.op!(0x51)
+    if op.what == form.DivideChecked {
+        l.get!(m, op.b)
+        l.out.i64!(-1)
+        l.out.op!(0x51)
+        l.out.op!(0x71)
+    }
+    l.out.op!(0x04)
+    l.out.op!(0x40)
+    calls.stop(l, m, op.n, None)
+    l.out.op!(0x0B)
+    if op.what == form.DivideChecked {
+        divide(l, m, op.a, op.b)
+    } else {
+        l.out.i64!(0)
+        l.get!(m, op.a)
+        l.out.op!(0x7D)
+    }
+    local := l.local!(v)
+    l.out.set!(local)
+}

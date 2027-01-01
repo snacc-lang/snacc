@@ -6,19 +6,15 @@ use check.types
 use check.types.numbering
 use check.types.replacing
 use compile
+use compile.ready.Ready
 use events
-use generate.bodies.spots
-use generate.debug.sites
 use generate.generate
 use generate.inline.counts
-use generate.memory.sizes
 use generate.parallel.ahead
-use generate.parallel.jobs
 use generate.program.counted
 use generate.program.entry
 use generate.program.guarding
 use interpreter.interpreter
-use ir.step
 use machine.target
 use packages.gather
 use packages.library
@@ -26,6 +22,7 @@ use std.lists
 use std.maps
 use std.package
 use std.strings
+use syntax.dotted
 use syntax.lexer
 use syntax.names
 use syntax.privacy
@@ -41,6 +38,9 @@ Prelude := (tree: tree.Tree, size: tree.Size, checker: check.Checker, rows: Rows
         mut checker := whole
         mut entered := checker.tree.taken!()
         size := entered.size()
+        // Only what is added around a node asks which stand in no other, and nothing goes around
+        // one of these.
+        entered.forget!()
         tree.Rows(strings, nodes, links, ups) := entered.lower!()
         entered.strings = strings
         rows := Rows(
@@ -60,7 +60,17 @@ Prelude := (tree: tree.Tree, size: tree.Size, checker: check.Checker, rows: Rows
             lists.Packed.from(&checker.types.links)
             lists.Packed.from(&checker.types.marks)
             lists.Packed.from(&checker.types.answers)
+            lists.Packed.from(&entered.attributes)
+            lists.Packed.from(&checker.types.declarations)
+            lists.Packed.from(&checker.types.cases)
+            lists.Packed.from(&checker.uses)
+            lists.Packed.from(&checker.borrows)
         )
+        entered.attributes = []
+        checker.types.declarations = []
+        checker.types.cases = []
+        checker.uses = []
+        checker.borrows = []
         checker.notes.facts = []
         checker.notes.typed = []
         checker.notes.wanted = []
@@ -89,6 +99,7 @@ Prelude := (tree: tree.Tree, size: tree.Size, checker: check.Checker, rows: Rows
         out.raise!(
             tree.Rows(strings, self.rows.nodes.list(), self.rows.links.list(), self.rows.ups.list())
         )
+        out.attributes = self.rows.attributes.list()
         out
     }
     under := (&self, program: tree.Tree) -> check.Checker {
@@ -106,6 +117,10 @@ Prelude := (tree: tree.Tree, size: tree.Size, checker: check.Checker, rows: Rows
         out.types.links = self.rows.arguments.list()
         out.types.marks = self.rows.marks.list()
         out.types.answers = self.rows.answers.list()
+        out.types.declarations = self.rows.declarations.list()
+        out.types.cases = self.rows.cases.list()
+        out.uses = self.rows.uses.list()
+        out.borrows = self.rows.borrows.list()
         out.types.numbered = numbering.Table.of(&out.types.all)
         out.entered.own = self.size.nodes
         out.tree = program
@@ -132,7 +147,7 @@ Prelude := (tree: tree.Tree, size: tree.Size, checker: check.Checker, rows: Rows
             events.Record(None)
             on
             0
-            usual
+            usual.copy()
         )
         counts.files(&mut generator)
         entry.program(&mut generator)
@@ -156,16 +171,25 @@ Rows := (
     arguments: lists.Packed(int)
     marks: lists.Packed(int)
     answers: lists.Packed(int)
+    attributes: lists.Packed(tree.Attributes)
+    declarations: lists.Packed(types.Declaration)
+    cases: lists.Packed(types.Case)
+    uses: lists.Packed(check.Reach)
+    borrows: lists.Packed(check.Borrowed)
 )
 // `generator` wrote the functions of `roots` and all that those need, for the machine that the
 // compiler itself is for. It is there without its checker.
 all: (prelude: Prelude, lines: List(Lines), roots: List(ahead.Root), generator: Ready) = {
-    before := entered(target.host, library.written_core(), library.written)
+    before := entered(
+        target.host
+        library.written_core(target.host.system_name())
+        library.written
+    )
     made := before.printing(target.host)
     mut ready := before.whole()
     check_ahead(&mut ready, &made.c)
     roots := ahead.roots(&made)
-    mut generator := generate.begin(ready, events.Record(None), target.host, 0, usual)
+    mut generator := generate.begin(ready, events.Record(None), target.host, 0, usual.copy())
     ahead.write(&mut generator, &roots)
     mut prelude := Prelude.of(generator.c.copy())
     mut starts: List(Lines) = []
@@ -181,7 +205,8 @@ all: (prelude: Prelude, lines: List(Lines), roots: List(ahead.Root), generator: 
     // text for that. The texts that were unpacked here would only make the compiler larger.
     for (function, once) in made.once.pairs() { generator.once.set!(function, once) }
     generator.untested = maps.Map.new()
-    (prelude, starts, roots, Ready.of(generator))
+    library_ready := Ready.of(generator, nothing())
+    (prelude, starts, roots, library_ready)
 }
 // Where the lines of a text start, which every program with a table of sites needs, and whether
 // each of its characters is one byte.
@@ -192,83 +217,6 @@ Lines := (starts: lists.Packed(int), is_ascii: bool) {
 }
 pub(syntax.source) starts := (number: int) -> List(int) { all.lines[number].starts.list() }
 pub(syntax.source) is_ascii := (number: int) -> bool { all.lines[number].is_ascii }
-// A generator that has written the library, with its long lists packed.
-Ready := (
-    generator: generate.Generator
-    shapes: lists.Packed(step.Shape)
-    calls: lists.Packed(step.Called)
-    numbers: lists.Packed(int)
-    checks: lists.Packed(int)
-    jobs: lists.Packed(jobs.Job)
-    sites: lists.Packed(sites.Site)
-    sizes: lists.Packed(int)
-    contents: lists.Packed(sizes.Content)
-    // What each function that has a name is called, by its node.
-    nodes: lists.Packed(int)
-    names: lists.Packed(int)
-    // Those of all steps, one function behind the other.
-    values: lists.Packed(int)
-) {
-    of := (whole: generate.Generator) -> Ready {
-        mut held := whole
-        // All of its functions are done, so nobody asks where a name of theirs stands.
-        held.spots = spots.Spots.new()
-        // Each program fills these anew.
-        held.code.marks = []
-        held.code.ruined = []
-        mut values: List(int) = []
-        for one in &mut held.code.functions {
-            values.extend!(&one.values)
-            one.values = []
-        }
-        mut out := Ready(
-            generate.begin(nothing(), events.Record(None), target.host, 0, usual)
-            lists.Packed.from(&held.code.shapes)
-            lists.Packed.from(&held.code.calls)
-            lists.Packed.from(&held.code.numbers)
-            lists.Packed.from(&held.code.checks)
-            lists.Packed.from(&held.jobs)
-            lists.Packed.from(&held.trail.sites)
-            lists.Packed.from(&held.sizes)
-            lists.Packed.from(&held.contents)
-            lists.Packed.from(held.trail.names.keys())
-            lists.Packed.from(held.trail.names.values())
-            lists.Packed.from(&values)
-        )
-        held.code.shapes = []
-        held.code.calls = []
-        held.code.numbers = []
-        held.code.checks = []
-        held.jobs = []
-        held.trail.sites = []
-        held.sizes = []
-        held.contents = []
-        held.trail.names = maps.Map.new()
-        out.generator = held
-        out
-    }
-    whole := (&self) -> generate.Generator {
-        mut out := self.generator.copy()
-        out.code.shapes = self.shapes.list()
-        out.code.calls = self.calls.list()
-        out.code.numbers = self.numbers.list()
-        out.code.checks = self.checks.list()
-        out.jobs = self.jobs.list()
-        out.trail.sites = self.sites.list()
-        out.sizes = self.sizes.list()
-        out.contents = self.contents.list()
-        names := self.names.list()
-        for (i, node) in self.nodes.list().enumerate() { out.trail.names.set!(node, names[i]) }
-        values := self.values.list()
-        mut from := 0
-        for one in &mut out.code.functions {
-            to := from + one.kinds.len()
-            one.values = values.slice(from, to)
-            from = to
-        }
-        out
-    }
-}
 entered := (
     on: target.Target
     core: List(source.Held)
@@ -282,7 +230,9 @@ entered := (
 // What a compiler that runs on this system has ready, so that each makes the same program.
 roots := (on: target.Target) -> List(ahead.Root) {
     on.system_name() == target.host.system_name() => all.roots.copy()
-    ahead.roots(&entered(on, library.core(), library.text).printing(on))
+    // No compiler runs without a system, so none has anything ready there.
+    on.system() == target.Bare => []
+    ahead.roots(&entered(on, library.core(on.system_name()), library.text).printing(on))
 }
 nothing := () -> check.Checker {
     lexer.Lexer(files, _, _, all_names, strings, _, _, _, _, _, _) := lexer.Lexer.new(
@@ -383,6 +333,8 @@ pub generator := (
             and build.inline == usual.inline
             and build.stack == usual.stack
             and build.align == usual.align
+            // What is ready of the library was written to be fast.
+            and not build.small.any((one) { dotted.Module(&dotted.parse(one)).is_brought() })
             and not order.verify
             and order.counts == None
             and not order.guard

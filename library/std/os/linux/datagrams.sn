@@ -1,0 +1,148 @@
+pub(std)
+
+use std.io
+use std.os
+use std.os.syscalls
+use std.pointers
+
+// Datagrams of Linux beyond one at a time: they are not cut in pieces on the way, the marks of the
+// way can be set and read, and many go or come in one call, `sendmsg` and `recvmsg` of it.
+
+ipproto_ip := 0
+ipproto_ipv6 := 41
+ipproto_udp := 17
+sol_socket := 1
+sndbuf := 7
+rcvbuf := 8
+// IP_MTU_DISCOVER and IPV6_MTU_DISCOVER, and PMTUDISC_PROBE: never cut, whatever the system thinks
+// it knows of the way.
+mtu_discover := 10
+mtu_discover_6 := 23
+probe := 3
+recvtos := 13
+recvtclass := 66
+tos := 1
+tclass := 67
+// UDP_SEGMENT and UDP_GRO.
+udp_segment := 103
+udp_gro := 104
+dontwait := 64
+nosignal := 0x4000
+// Room that is asked for at the socket, as much of it as the system allows.
+buffers := 4 * 1024 * 1024
+// Words of control data that `receive` has room for.
+room := 8
+
+// What the socket can do from now on: whether its datagrams are never cut on the way, whether the
+// marks that come are told and can be set, and whether many can go and come in one call. `long`:
+// it is one for addresses of 16 bytes, which can reach short ones as well.
+pub prepare := (socket: &os.Handle, long: bool) -> (whole: bool, marks: bool, segments: bool) {
+    // A larger one only loses less, so a system that gives less is fine.
+    _ = set(socket, sol_socket, sndbuf, buffers)
+    _ = set(socket, sol_socket, rcvbuf, buffers)
+    mut whole := set(socket, ipproto_ip, mtu_discover, probe)
+    mut marks := set(socket, ipproto_ip, recvtos, 1)
+    if long {
+        whole = set(socket, ipproto_ipv6, mtu_discover_6, probe)
+        marks = set(socket, ipproto_ipv6, recvtclass, 1)
+    }
+    // Many in one come only where a socket wants that, and older systems know neither.
+    segments := set(socket, ipproto_udp, udp_gro, 1)
+    (whole = whole, marks = marks, segments = segments)
+}
+set := (socket: &os.Handle, level: int, what: int, to: int) -> bool {
+    word := [to]
+    os.ask(syscalls.setsockopt, socket.number, level, what, pointers.address(&word), 4) == 0
+}
+// Whether a `sockaddr` is of an address of 4 bytes, also one that stands in one of 16.
+is_short := (name: &List(u8)) -> bool {
+    name[0] == 2 => True
+    for i in 8..18 { if name[i] != 0 { return False } }
+    name[18] == 0xFF and name[19] == 0xFF
+}
+// One datagram to the `sockaddr` of `name`, or with `segment` as many of that length as `size`
+// has, of which the last can be shorter. `mark` is what the way may change, 0 to 3. None where it
+// would wait.
+pub send := (
+    socket: &os.Handle
+    at: int
+    size: int
+    name: &List(u8)
+    segment: int
+    mark: int
+) -> Result(Option(()), io.Kind) {
+    parts := [at, size]
+    // Each is a length, a level and a kind, and its value, filled up to whole words.
+    mut control: List(int) = []
+    if segment > 0 and size > segment {
+        control.extend!(&[18, ipproto_udp + udp_segment * 0x1_0000_0000, segment])
+    }
+    if mark != 0 {
+        level := { is_short(name) => ipproto_ip, ipproto_ipv6 }
+        kind := { is_short(name) => tos, tclass }
+        control.extend!(&[20, level + kind * 0x1_0000_0000, mark])
+    }
+    head := [
+        pointers.address(name)
+        name.len()
+        pointers.address(&parts)
+        1
+        { control.len() == 0 => 0, pointers.address(&control) }
+        control.len() * 8
+        0
+    ]
+    got := os.ask(
+        syscalls.sendmsg
+        socket.number
+        pointers.address(&head)
+        dontwait + nosignal
+    )
+    // EINVAL: from an address of this machine there is no way to one outside.
+    got == -22 and segment == 0 => Err(io.Unreachable)
+    os.unless_waits(got)? is Some(_) => Ok(Some(()))
+    Ok(None)
+}
+// What came, at most `size` bytes to `at`: how many, how long each datagram of them is when it
+// is more than one, 0 else, and the mark that it came with. The `sockaddr` of the sender goes to
+// `name`, and its length to the first word of `count`. None where it would wait.
+pub receive := (
+    socket: &os.Handle
+    at: int
+    size: int
+    name: &List(u8)
+    count: &List(int)
+) -> Result(Option((got: int, segment: int, mark: int)), io.Kind) {
+    parts := [at, size]
+    control := List.repeat(0, room)
+    head := [
+        pointers.address(name)
+        name.len()
+        pointers.address(&parts)
+        1
+        pointers.address(&control)
+        control.len() * 8
+        0
+    ]
+    result := os.ask(syscalls.recvmsg, socket.number, pointers.address(&head), dontwait)
+    Some(got) := os.unless_waits(result)? else => return Ok(None)
+    words := pointers.address(count)
+    raw.put(words, raw.word(pointers.address(&head) + 8))
+    mut segment := 0
+    mut mark := 0
+    mut place := 0
+    // How much of it was written stands where its room did.
+    filled := raw.word(pointers.address(&head) + 40) / 8
+    while place + 2 <= filled and place + 2 <= control.len() {
+        length := control[place]
+        level := bits.and(control[place + 1], 0xFFFF_FFFF)
+        kind := bits.shr(control[place + 1], 32)
+        if length < 17 or place + 2 >= control.len() { break }
+        value := control[place + 2]
+        if level == ipproto_udp and kind == udp_gro { segment = bits.and(value, 0xFFFF_FFFF) }
+        if (level == ipproto_ip and kind == tos) or (level == ipproto_ipv6 and kind == tclass) {
+            mark = bits.and(value, 3)
+        }
+        place += (length + 7) / 8
+    }
+    Ok(Some((got = got, segment = segment, mark = mark)))
+}

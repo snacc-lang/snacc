@@ -15,3 +15,4 @@ The compiler and all tools are in one program, `snacc`. Start with [commands](co
 | [bench](bench.md) | how long functions take, and whether a change made them faster |
 | [editors](editors.md) | Neovim, Helix, VS Code, Zed and others |
 | [bindings](bindings.md) | the functions of a C header |
+| [WebAssembly](wasm.md) | a program that `wasmtime`, `node` and browsers run |

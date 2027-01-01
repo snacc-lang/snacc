@@ -50,7 +50,7 @@ main := () { }
 - Numbers have these functions too, except `%` of floats and the wrapping ones, so an interface can ask for them: `Add := interface { +: (self, Self) -> Self }`.
 
 ## Targets and CPU levels
-The compiler writes programs for Linux (`x86_64-linux`, `aarch64-linux`, and both with `-musl`), Windows (`x86_64-windows`) and macOS (`x86_64-macos`, `aarch64-macos`). `snacc build --target aarch64-linux` makes a program for another one, and any `snacc` can make all of them. Without `--target` it builds for the machine it runs on.
+The compiler writes programs for Linux (`x86_64-linux`, `aarch64-linux`, and both with `-musl`), Windows (`x86_64-windows`), macOS (`x86_64-macos`, `aarch64-macos`) and [WebAssembly](../tools/wasm.md) (`wasm32-wasi`). Without an operating system there are `x86_64-none` and `aarch64-none`: [bare machines](../guide/bare.md). `snacc build --target aarch64-linux` makes a program for another one, and any `snacc` can make all of them. Without `--target` it builds for the machine it runs on.
 
 `--level` lets a program use what newer CPUs have. The default is what every CPU of the target has.
 

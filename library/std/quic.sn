@@ -13,16 +13,19 @@ use std.quic.connection
 use std.quic.ends
 use std.quic.frames
 use std.quic.halves
+use std.quic.limits
 use std.quic.lines
+use std.quic.moving
 use std.quic.parameters
+use std.quic.paths
 use std.quic.pipe
+use std.quic.reading
 use std.quic.room
 use std.quic.ways
 use std.random
 use std.time
 
-// QUIC, RFC 9000: many streams in one connection over UDP, always with TLS 1.3. Not settled: its
-// functions can still change, and it can leave `std`.
+// QUIC (RFC 9000): many streams in one connection over UDP, with TLS 1.3. Not settled yet.
 
 // Why a connection does not go on.
 pub Error :=
@@ -56,32 +59,8 @@ pub Error :=
         }
     }
 }
-// How much one side lets the other do before it has to wait: bytes in all and in each stream, and
-// streams both ways and one way. After `idle` nanoseconds without a word it is over.
-pub Limits := (
-    data: int = 1_048_576
-    stream: int = 262_144
-    both: int = 100
-    one: int = 100
-    idle: int = 30 * time.second
-) {
-    parameters := (&self, name: List(u8)) -> parameters.Parameters {
-        mut out := parameters.Parameters.usual(name)
-        // None is for ever, so a part of a millisecond is a whole one.
-        out.idle = (self.idle + time.millisecond - 1) / time.millisecond
-        out.payload = ends.longest
-        // More than that is lent, once the program reads.
-        out.data = numbers.min(self.data, room.first)
-        out.local = self.stream
-        out.remote = self.stream
-        out.single = self.stream
-        out.both = self.both
-        out.one = self.one
-        // Nobody moves to another address here.
-        out.stays = True
-        out
-    }
-}
+// What one side lets the other do.
+pub Limits := limits.Limits
 // A socket for any number of connections, those it begins and those that come. While nobody waits
 // for one of them, or for a client, nothing is read and nothing that got lost is sent again.
 pub Socket := priv (ends: Rc(ends.Socket)) {
@@ -96,6 +75,10 @@ pub Socket := priv (ends: Rc(ends.Socket)) {
         secret := resets is { Some(it) => it.reveal().copy(), None => os.random(32) }
         Ok(Socket(Rc(ends.Socket.new(udp, shared, secret)?)))
     }
+    // Moves the connections that this side began to another `sys.net.udp` socket.
+    pub rebind := (&self, udp: net.Udp) -> Result((), io.Error) { self.ends.value().rebind(udp) }
+    // Listens there too, for a server's `preferred`.
+    pub listen := (&self, udp: net.Udp) { self.ends.value().add(udp) }
     // The clients that come from now on, for `sys.tasks.from`.
     pub arrivals := (&self) -> Arrivals {
         // Not with the first wait: others may read before that, and would turn a client away.
@@ -163,6 +146,11 @@ pub Client(R: random.Source, C: time.Clock) := (
             self.source.seed()
         )
         all.streams.widens!(self.limits.data, over.ends.value().lender())
+        socket := over.ends.value().main()
+        all.paths.on.place = paths.Place(to.copy(), socket.id.copy())
+        all.below.probes = socket.whole
+        all.below.marks = socket.marks
+        all.below.most = all.own.payload
         one := over.ends.value().push(to, own, lines.Line.new(Some(all), [], []))
         meet(ways.Way(over.ends.copy(), one), &mut talk, self.source, self.timeout)
     }
@@ -175,6 +163,8 @@ pub Server(R: random.Source, C: time.Clock) := (
     protocols: List(str)
     clients: Option(&x509.Roots) = None
     limits: Limits = Limits()
+    // Where clients are to go after the handshake, RFC 9000, 9.6. The socket `listen`s there.
+    preferred: Option(net.Addr) = None
     timeout: int = 10 * time.second
 ) {
     // The handshake with a client that came.
@@ -219,10 +209,18 @@ pub Server(R: random.Source, C: time.Clock) := (
             None => parameters.Own(name, token, None)
         })
         at := date.from_unix(self.clock.now())
+        if &self.preferred is Some(address) {
+            second := self.source.bytes(lines.size)
+            said.preferred = Some(over.ends.value().prefer(one.id, address, second))
+        }
         words := said.write()
         over.ends.value().name(one.id, own)
         dice := self.source.seed()
-        is_here := over.ends.value().change(&found, said, (line, mine, now) {
+        socket := over.ends.value().main()
+        can := (socket.whole, socket.marks, found.to.copy())
+        is_here := over.ends.value().change(&found, (said, can), (line, given, now) {
+            (mine, how) := given
+            (whole, marks, to) := how
             line.is_left => False
             mut all := connection.Connection.new(
                 False
@@ -232,7 +230,14 @@ pub Server(R: random.Source, C: time.Clock) := (
                 now
                 dice
             )
-            all.is_known = line.original is Some(_)
+            all.paths.on.is_valid = line.original is Some(_)
+            all.paths.on.place = paths.Place(to, line.via.copy())
+            all.below.probes = whole
+            all.below.marks = marks
+            all.below.most = all.own.payload
+            if &all.own.preferred is Some(it) {
+                _ = all.names.give!(it.name.copy(), it.token.copy())
+            }
             all.streams.widens!(self.limits.data, over.ends.value().lender())
             for datagram in replace(&mut line.before, []) { all.take!(&datagram, now) }
             line.all = Some(all)
@@ -283,10 +288,10 @@ pub Connection := priv (way: ways.Way, spoken: str, chain: List(x509.Certificate
     pub(std) id := (&self) -> int { self.way.one.id }
     // Whether the other side is where it says.
     pub(std) is_known := (&self) -> bool {
-        self.way.with((all, _) { all.is_known.copy() }).or(False)
+        self.way.with((all, _) { all.is_known() }).or(False)
     }
-    // Where the other side is.
-    pub peer_addr := (&self) -> net.Addr { self.way.one.to.copy() }
+    // Where the other side is now.
+    pub peer_addr := (&self) -> net.Addr { self.way.to() }
     // How many bytes wait for the other side to have them.
     pub(std) held := (&self) -> int { self.way.with((all, _) { all.streams.held() }).or(0) }
     // Has `Socket.news` give the `id` once: when the handshake goes on, the other side begins a
@@ -465,8 +470,8 @@ pub Stream := priv (way: ways.Way, id: int) {
     }
     // Nothing follows.
     pub finish := (&self) -> Result((), Error) {
-        self.way.with((all, _) { all.streams.finish!(self.id) }, True)?.map_err((why) {
-            broken(&why)
+        self.way.with((all, _) { all.streams.finish!(self.id) }, True)?.map_err((it) {
+            broken(&it)
         })
     }
     // Waits until the other side has all of it, and its end after `finish`.

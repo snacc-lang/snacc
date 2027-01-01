@@ -155,3 +155,6 @@ Shape := Dot | Line
 Mark := Dot | Cross
 main := () { x := Dot, _ = x }
 ```
+
+## `name.system.none`
+The library asks an operating system, and the target has none: leave out what calls the module.

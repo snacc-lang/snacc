@@ -42,6 +42,13 @@ A test has no name, or one with a value in it.
 test { 1 + 1 == 2 }
 ```
 
+## `grammar.function.place`
+A function with type parameters stands inside of another one. There it is one value, and not one for each type: define it beside the function that uses it.
+
+```
+f := () -> int { one(T) := (x: T) -> T { x }, one(1) }
+```
+
 ## `grammar.test.place`
 A test stands inside of something.
 
