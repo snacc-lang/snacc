@@ -8,13 +8,14 @@ The clock also counts what other programs do meanwhile. CPU time is only what th
 |---|---|---|---|
 | Linux | it and every process below it, in steps of 10 ms for each | it, and those below it that were waited for | for each process by itself, in whole seconds rounded up. Ends with `Killed(9)` |
 | macOS | the same, but not those of another user | the same | the same, but with `Killed(24)`, and one that catches signal 24 goes on |
-| Windows | all that is in its job, or was | the same | for its job as a whole, without what the system does for it. Ends with `Exited(1816)` |
+| Windows | all that is in its job, or was | the same | for its job as a whole, without what the system does for it. Ends with `Exited(0xC000_0044)` |
 
 - Below it are those it started, those they started, and who stays in its process group when the one that started it has ended. One that left the group and whose parent has ended is not found.
 - While something below it ends, a single look can miss its time or count it twice.
 - What nobody waits for is lost when it ends: one whose parent has ended before, or whose parent ignores `SIGCHLD` on Linux. So `cpu()` can fall, and stay lower. On Windows it only grows.
 - A look reads what the system says of every process, about 10 microseconds for each: a few times a second is fine, in a tight loop is not.
 - On Windows a child in the foreground counts alone, without what it starts.
+- Windows looks at the limit only every few seconds: with one of a second, programs ran for seven. The code is its `STATUS_QUOTA_EXCEEDED`.
 - On Linux and macOS the limit is not for all of them together. One below your child can run into it while the child goes on, and still ends with 0.
 - On Linux the limit goes by the ticks of the system, and `cpu()` is exact. On a busy machine a program can so reach its limit before `cpu()` says as much.
 - The limit is never above the one that your program has itself, as from `ulimit -t`.
