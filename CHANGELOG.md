@@ -30,6 +30,8 @@
 - The packages `postgres` and `redis` need `files = Some(&dir)` for a server behind a Unix socket.
 - **Breaks programs:** a name in a pattern that is the name of another field is refused, as in `Size(height, width) := s` for a `Size := (width: int, height: int)`: each got the value of the other.
 - **Breaks programs:** `copy()` also copies what a reference in an `Option` points at: `all.get(id).copy()` is an `Option(Note)`. Who wants the same reference again needs no `copy()`.
+- An argument of a copied type, written without `&`, is read where it stands, whether the function wants a value or a `&`. So `all.set(note.id, note)` is right.
+- **Breaks programs without a word:** where a function wants a `&int`, `f(n, { n = 3, 1 })` now gets the `n` from before the change, as it always did where an `int` is wanted. `f(&n, ..)` still gets the new one.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

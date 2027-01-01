@@ -44,7 +44,7 @@ An `Option` of a reference that a call returns reads the same way: `xs.get(i)` a
 ### When you can leave out `&`
 **Where a `&` is expected, a value that no name holds can be passed without one, and so can a value of a copied type.** What a call, a constructor, a literal or a match gives, and a part of that, has no name, so the mark would say nothing: `size(made())`, `ages.set(Person("Ann"), 3)`, `line.cut(":")`, `ages.get(name)`.
 
-A name that holds a moved type needs its `&`, since the mark tells lending from giving away, and a `&mut` is always written out.
+A name that holds a moved type needs its `&`, since the mark tells lending from giving away, and a `&mut` is always written out. **An argument of a copied type, written without `&`, is read where it stands, whether the function wants a value or a `&`.** So `all.set(note.id, note)` is right, and `f(n, { n = 3, 1 })` gets the old `n`. It is copied only when something changes or moves it before the call starts, so a large array costs nothing otherwise.
 
 ### Working with `&mut`
 - `=` on a name that holds a `&mut` changes the value it points at. The name points at that value as long as it lives, so it is no `mut`, and `r = &mut other` is refused.
@@ -144,7 +144,7 @@ What an expression holds has no name, so it stays borrowed until the expression 
 | a later argument, item or field | what the earlier ones borrow |
 | the test of a match | the value that is looked at, and what the match took from it |
 
-An argument that is only a name, `x`, `&x` or `&mut x`, is looked at when the call starts, and so is the place in front of a method, such as `xs[i]` in `xs[i].add(xs.len())`. So later arguments can use the name as usual, as long as it doesn't move: `add(&mut x, x.next())` does the same as `x.add(x.next())`. Everything else stays borrowed as the table says.
+An argument that is only `&x`, `&mut x` or a name of a moved type is looked at when the call starts, and so is the place in front of a method, such as `xs[i]` in `xs[i].add(xs.len())`. So later arguments can use the name as usual, as long as it doesn't move: `add(&mut x, x.next())` does the same as `x.add(x.next())`. Everything else stays borrowed as the table says.
 
 **Code that may not run isn't relied on.** After `a and b`, a name that `b` moves is gone, and a name that was gone before stays gone, even if `b` gives it a new value. What the test of a match moves is gone for the arms below it.
 
