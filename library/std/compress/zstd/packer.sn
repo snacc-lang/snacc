@@ -10,6 +10,7 @@ use std.compress.zstd.fse
 use std.compress.zstd.packing
 use std.compress.zstd.symbols
 use std.hash.xxh64
+use std.lists
 
 // Zstandard frames, RFC 8878 3, as they are written: one with its size and its checksum.
 
@@ -54,8 +55,8 @@ pub all := (text: &parse.Text, tries: int) -> List(u8) {
 put_little := (value: int, size: int, out: &mut List(u8)) {
     for i in 0..size { out.push!(u8(bits.shr(value, i * 8) % 256)) }
 }
-// The symbols of a sequence, and what stands for its distance.
-Codes := (literal: int, offset: int, length: int, value: int)
+// The symbols of a sequence, and the bits behind all three.
+Codes := (literal: int, offset: int, length: int, extra: writer.Bits)
 // What a reader keeps from block to block, as far as this writer makes use of it.
 pub State := (
     literals: Option(packing.Code) = None
@@ -138,12 +139,15 @@ pub State := (
         mut seen_length := List.repeat(0, symbols.lengths + 1)
         for one in all {
             value := self.value!(one.literals, one.distance)
-            code := Codes(
-                symbols.literal_of(one.literals)
-                fse.highest(value)
-                symbols.length_of(one.size)
-                value
-            )
+            literal := symbols.literal_of(one.literals)
+            offset := fse.highest(value)
+            length := symbols.length_of(one.size)
+            (literals, lengths) := (&symbols.literal[literal], &symbols.length[length])
+            // At most 16 bits each for a block, and less than 24 for the window.
+            extra := writer.Bits.of(one.literals - literals.first, literals.extra) + writer.Bits
+                .of(one.size - lengths.first, lengths.extra) + writer.Bits
+                .of(value - bits.shl(1, offset), offset)
+            code := Codes(literal, offset, length, extra)
             seen_literal[code.literal] += 1
             seen_offset[code.offset] += 1
             seen_length[code.length] += 1
@@ -180,27 +184,27 @@ pub State := (
         mut literal := one.first(ends.literal)
         mut offset := two.first(ends.offset)
         mut length := three.first(ends.length)
-        while {
-            here := &all[back]
-            code := &codes[back]
-            (literals, lengths) := (&symbols.literal[code.literal], &symbols.length[code.length])
-            // 16 bits, then 16 and 31.
-            to.write!(here.literals - literals.first, literals.extra)
-            to.push!(writer.Bits.of(here.size - lengths.first, lengths.extra) + writer.Bits.of(
-                code.value - bits.shl(1, code.offset)
-                code.offset
-            ))
-            if back == 0 { break }
+        mut extra := ends.extra
+        while back > 0 {
             back -= 1
             before := &codes[back]
             (state_offset, bits_offset) := two.step(offset, before.offset)
             (state_length, bits_length) := three.step(length, before.length)
             (state_literal, bits_literal) := one.step(literal, before.literal)
-            to.push!(bits_offset + bits_length + bits_literal)
+            states := bits_offset + bits_length + bits_literal
+            // Nearly always all of it goes at once.
+            if extra.len() +% states.len() <= writer.most {
+                to.push!(extra + states)
+            } else {
+                to.push!(extra)
+                to.push!(states)
+            }
+            extra = before.extra
             offset = state_offset
             length = state_length
             literal = state_literal
         }
+        to.push!(extra)
         to.push!(three.last(length))
         to.push!(two.last(offset))
         to.push!(one.last(literal))
@@ -213,6 +217,16 @@ pub State := (
     }
     // What stands for a distance: 1 to 3 name one of the last three.
     pub value! := (&mut self, literals: int, distance: int) -> int {
+        // Most are new, and then it does not matter whether there are literals.
+        if distance != self.first
+                and distance != self.second
+                and distance != self.third
+                and distance != self.first -% 1 {
+            self.third = self.second
+            self.second = self.first
+            self.first = distance
+            return distance + 3
+        }
         value := {
             literals > 0 and distance == self.first => 1
             distance == self.second => { literals > 0 => 2, 1 }
@@ -294,4 +308,23 @@ test "more sequences than two bytes can say" {
         bytes.push!(u8((seed / 0x10000) % 256))
     }
     compress.unpack(&alone(&bytes, 8), compress.Zstd) == Ok(bytes.copy())
+}
+test "a sequence that does not fit in a word" {
+    // Many literals and a long match far back, between two short ones, all in one block. What is
+    // written last goes alone, and that is the first.
+    mut bytes: List(u8) = []
+    mut seed := 1
+    for i in 0..70_000 {
+        seed = (seed * 1_103_515_245 + 12_345) % 0x80000000
+        bytes.push!(u8((seed / 0x10000) % 256))
+        if i == 1000 { bytes.extend!(&bytes.slice(100, 120)) }
+    }
+    bytes.extend!(&bytes.slice(1100, 41_100))
+    bytes.extend!(&[1, 2, 3])
+    bytes.extend!(&bytes.slice(50_000, 50_020))
+    for tries in [1, 8] {
+        packed := alone(&bytes, tries)
+        packed.len() < 71_000
+        compress.unpack(&packed, compress.Zstd) == Ok(bytes.copy())
+    }
 }
