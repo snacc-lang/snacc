@@ -14,7 +14,7 @@ What a release consists of, and how it is known to work. What goes into which ve
 What a system cannot do is an error that says so, never a silent difference.
 
 ## Checks
-`.github/workflows/ci.yml` runs on every push to `main`, on pull requests and by hand. One job builds the compiler from its seed and makes the files of a release. Then each system runs the whole suite with its own file.
+`.github/workflows/ci.yml` runs on every push to `main`, on pull requests and by hand. One job builds the compiler from a released one and makes the files of a release. Then each system runs the whole suite with its own file.
 
 `release.yml` does the same on a tag `vX.Y.Z` and publishes those very files, with `LICENSE` and `THIRD-PARTY`. It refuses
 

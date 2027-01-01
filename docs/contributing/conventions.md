@@ -72,7 +72,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 | `tests/` | `cases/` by hand, `random/` programs, `whole/` for what no case shows, `vectors/` of others, `rules/` for this page, `harness/` runs them: [the suite](../../tests/README.md) |
 | `bench/` | the same programs in `snacc/`, `c/` and `rust/`, and `std/` for the library |
 | `examples/` | programs to read and run: `small/` ones of a single file, and `large/` ones |
-| `editors/`, `release/` | files for editors, what makes a release and the first compiler in `release/seed/` |
+| `editors/`, `release/` | files for editors, what makes a release, and `first.sh`, which fetches the compiler to start from |
 
 ## Structure
 - **[gate]** A file of snacc has at most 500 lines, one of Markdown at most 160. Only the changelog may be longer.
@@ -100,7 +100,7 @@ These hold for all code in snacc. A name that others see is read far from where 
 
 ## Changes
 - **[review]** A bug gets a case that shows it before it gets a fix. The fix goes where the cause is, on both sides.
-- **[review]** A change of the language changes the pages about it, the suite and the compiler together, and renews the [seed](building.md#a-new-seed) when the compiler before it cannot build it.
+- **[review]** A change of the language changes the pages about it, the suite and the compiler together, and waits for a [release](building.md#a-newer-first-compiler) when the compiler before it cannot build it.
 - **[review]** After something big an independent reader tries to break it, without being told what to expect.
 
 ## Refusals

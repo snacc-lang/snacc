@@ -53,13 +53,19 @@ A few things we like about it:
 
 ## Getting started
 
-You need Linux, on x86-64 or 64-bit ARM:
+On Linux and macOS:
 
 ```sh
-git clone https://github.com/snacc-lang/snacc
-cd snacc && ./build
-cp bin/snacc ~/.local/bin/
+curl -fsSL https://github.com/snacc-lang/snacc/releases/download/v0.1.0-alpha.1/install.sh | sh
 ```
+
+On Windows, in PowerShell:
+
+```sh
+irm https://github.com/snacc-lang/snacc/releases/download/v0.1.0-alpha.1/install.ps1 | iex
+```
+
+It's one file, in `~/.local/bin` or in `%LOCALAPPDATA%\snacc`. You can also [download it by hand](https://github.com/snacc-lang/snacc/releases), or [build it yourself](docs/contributing/building.md).
 
 Then make something:
 
@@ -68,7 +74,7 @@ snacc package new hello
 snacc run hello
 ```
 
-It can also make programs for Windows, macOS, WebAssembly and machines without an operating system. To run snacc itself there, wait for the first release, which comes with ready-made downloads for all of them.
+It can also make programs for Windows, macOS, WebAssembly and machines without an operating system.
 
 From here, the [tour](docs/tour.md) shows the language in a few short examples, and [editors](docs/tools/editors.md) has the setup for VS Code, Neovim and Helix. In [`examples/`](examples) there are small programs to start from, and a few big ones to get lost in: a search tool, a file server and a disk usage viewer.
 

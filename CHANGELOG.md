@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0-alpha.1, not released yet
+## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
 
 ### Language

@@ -3,17 +3,23 @@
 From nothing to a program that runs, and what to do when it doesn't.
 
 ## Install
-You need Linux on x86-64 or 64-bit ARM, `sh` and `gzip`:
+On Linux and macOS:
 
 ```sh
-git clone https://github.com/snacc-lang/snacc
-cd snacc && ./build
-cp bin/snacc ~/.local/bin/     # or anywhere on your PATH
+curl -fsSL https://github.com/snacc-lang/snacc/releases/download/v0.1.0-alpha.1/install.sh | sh
 ```
 
-`./build` starts from a small compiler in `release/seed/` and lets it compile the current one ([how](contributing/building.md)). The result is one file with everything in it. Downloads for Linux, Windows and macOS come with the first release.
+On Windows, in PowerShell:
 
-To update, put a newer file in its place. To remove snacc, delete that file and `~/.cache/snacc`.
+```sh
+irm https://github.com/snacc-lang/snacc/releases/download/v0.1.0-alpha.1/install.ps1 | iex
+```
+
+The script takes the file for your machine, compares its hash, and puts it into `~/.local/bin`, or `%LOCALAPPDATA%\snacc` on Windows. The hash finds a broken download, but not somebody who changed both. For that, ask [who built it](contributing/releases.md#checking-a-file).
+
+You can also [build it yourself](contributing/building.md), on Linux.
+
+To update, run the script of the newer version. To remove snacc, delete that file and `~/.cache/snacc`.
 
 ## First program
 ```sh
