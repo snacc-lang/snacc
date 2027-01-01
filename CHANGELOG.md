@@ -42,6 +42,7 @@
 - **Breaks programs that name `hmac.Digest` for what HMAC gives.** `hmac.of` and `hmac.Hasher` give an `hmac.Code(n)` and no longer an `hmac.Digest(n)`. Its `bytes()`, `str()` and `==` are the same, and `hmac.Code.parse(text)` and `.from(bytes)` read the code that somebody sent. A hash of your own still gives an `hmac.Digest`.
 - A program that uses JSON or CSV no longer reads `std.big` unless it uses it.
 - Faster: `is_utf8` and everything else that checks UTF-8 takes blocks of 32 bytes, 5 to 16 times as fast where letters are not ASCII and about 2.5 where they are. Counting characters too.
+- Faster: `find`, `find_last`, `count` and `split` by one byte, `trim` and `join` take 15 to 90 % less time.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
