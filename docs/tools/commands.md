@@ -77,7 +77,7 @@ See [packages](packages.md) for `package.sn`.
 | `snacc package tree` | show the dependencies |
 | `snacc package settings PATH` | show the [build settings](packages.md#settings) and where each comes from |
 
-`tree` shows each dependency with what it uses below it, its version and source. Those no other uses are at the top, and `(*)` marks one whose uses are listed further up. `--json` gives one object for each, with its `uses`, commit and hash.
+`tree` shows each dependency with what it uses below it, its version and source, what its functions [take](packages.md#rights) to touch something, and whether it or one below it has `raw`. Those no other uses are at the top, and `(*)` marks one whose uses are listed further up. `--json` gives one object for each, with its `uses`, commit and hash. `takes` is `null` where a package could not be read.
 
 ## Editor queries
 

@@ -40,4 +40,4 @@ What a package says about its own dependencies is advice: what it was tested wit
 The first thing in a package is what it says of itself, with the snacc that it was made with. It is read before anything else is, so a compiler that is too old says that, and not that a `,` is missing in line 40. No later version could repair such a message.
 
 ## Trust in one word
-What a package can touch is in the signatures of its functions, so there are no permissions to read. The exception is `raw`, for memory and for C. A program has to write `raw = True` for each package that wants it, and `snacc package add` never does that for you.
+What a package can touch is in the signatures of its functions, so there are no permissions to read: `snacc package tree` lists it. The exception is `raw`, for memory and for C, which a package also has through one that it uses. A program has to write `raw = True` for each package that wants it, and `snacc package add` never does that for you.

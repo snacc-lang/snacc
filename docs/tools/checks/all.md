@@ -12,6 +12,7 @@ A local name or parameter that begins with `_` is left alone. A parameter is onl
 | `unused.import` | | a `use` that the file does not need |
 | `unused.write` | | a value that is replaced before anything reads it |
 | `unused.fill` | | a list or map that is filled and never read |
+| `unused.raw` | | `raw = True` for a package that does not need it |
 | `unused.allow` | | a `check.Allow` that allows nothing |
 
 ## suspect

@@ -8,6 +8,8 @@
 - `Child.cpu()` says how much CPU time a program used, and `process.Options.cpu` limits it: [CPU time](https://github.com/snacc-lang/snacc/blob/main/docs/library/system/process/cpu.md).
 - Date layouts read and print `%hour12` with `%ampm`, and numbers without a zero in front, as in `%-day`.
 - JSON and CSV read and print `big.Int` and `big.Decimal` with all their digits.
+- `snacc package tree` shows in `takes` what each package can be given to touch something, such as `fs.Reader` or `net.Net`, and `raw by NAME` for one that uses a package with `raw`.
+- The check `unused.raw` warns about a `raw = True` in `package.sn` that no file of that package needs, and `--fix` takes it out.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.

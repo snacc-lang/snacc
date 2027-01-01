@@ -37,6 +37,9 @@ main := (sys: System) {
 main := () { n := 4 }
 ```
 
+## `unused.raw`
+A line of `package.sn` says `raw = True` for a package in which no file names `raw` or uses `std.c`.
+
 ## `unused.write`
 ```
 f := (n: int) -> int {

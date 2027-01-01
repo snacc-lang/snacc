@@ -112,9 +112,9 @@ There is one version of each package in a program. `add` stops when two packages
 
 ## Rights
 
-A package has no rights of its own. It can only touch what its functions take, so the signatures say it all. Even then it can run forever, panic or `exit` the program. `use "file"` only reaches files in the package directory.
+A package has no rights of its own. It can only touch what its functions take, and `snacc package tree` lists that in `takes`: `fs.Reader` for one that reads files, `System` for one that can do everything. A function that you pass, or a type of yours, does what you wrote it to. Even then it can run forever, panic or `exit` the program. `use "file"` only reaches files in the package directory.
 
-**The exception is `raw`**, access to the machine, which no signature shows. A package has it only when the program says `raw = True`, and only in files that begin with `pub(...)`, which [others cannot use](../language/modules.md). This applies to that package alone: one it brings along needs its own line that says so.
+**The exception is `raw`**, access to the machine, which no signature shows. A package has it only when the program says `raw = True`, and only in files that begin with `pub(...)`, which [others cannot use](../language/modules.md). Others name its `raw` nowhere, but whoever calls its functions can do what these do. So a package without `raw` that uses one with it is listed as `raw by NAME`. One it brings along needs its own line that says so. `snacc check` warns about a `raw = True` that no file needs.
 
 ## Release a package
 
