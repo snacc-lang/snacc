@@ -11,6 +11,7 @@
 - `snacc package tree` shows in `takes` what each package can be given to touch something, such as `fs.Reader` or `net.Net`, and `raw by NAME` for one that uses a package with `raw`.
 - The check `unused.raw` warns about a `raw = True` in `package.sn` that no file of that package needs, and `--fix` takes it out.
 - `sys.net.only(&["api.org:443", "10.0.0.0/8:5432", "[::1]:*"])?` gives a `Net` that reaches these places alone: in TCP, UDP, QUIC, HTTP and DNS, after a redirect, through a proxy, and where a server names another port for HTTP/3. What is elsewhere is `io.Outside`, and a name that is not listed is not even looked up.
+- `std.secret.text` writes a secret as Base64, Base32 or hex and reads one, in a time that depends on its length only. What comes out is a `Secret` again. `suspect.secret` tells when a secret goes to `base64`, `base32` or `hex` of `std.encoding`, which look it up in tables.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.

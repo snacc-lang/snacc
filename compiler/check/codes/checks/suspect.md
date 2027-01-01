@@ -81,6 +81,8 @@ f := (a: int, b: int) -> bool { a == a and b > 0 }
 ```
 
 ## `suspect.secret`
+A compare that ends at the first difference tells how much was right. `base64.print(key.reveal())` looks the
+secret up in a table, which `std.secret.text` does not.
 ```
 use std.secret.Secret
 f := (key: &Secret(int), given: int) -> bool { key.reveal() == given }

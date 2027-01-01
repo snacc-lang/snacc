@@ -30,7 +30,7 @@ All of these compile, and nearly always mean something else.
 | `suspect.shrink` | | an item taken out of a list in a loop over its indexes |
 | `suspect.endless` | | a loop or a function that nothing ends |
 | `suspect.empty` | | a range that has nothing in it |
-| `suspect.secret` | | a secret that is compared until the first difference |
+| `suspect.secret` | | a secret that is compared until the first difference, or written as text with the help of a table |
 | `suspect.set` | | a place that is set to what it holds |
 | `suspect.swap` | | two places that are set to each other, one after the other |
 | `suspect.swapped` | | arguments in the order of each other's names |

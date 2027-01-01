@@ -11,6 +11,8 @@ With `url = True` both use the URL and file name safe form: `-` and `_` instead 
 
 `padded` says whether `=` fills up to a whole group of four. Left out, it does what is usual: padding without `url`, none with it. SSH fingerprints leave it off (`padded = Some(False)`), and Python writes it in URLs too (`url = True, padded = Some(True)`).
 
+For a secret, take [`std.secret.text`](../crypto/secret.md#stdsecrettext): how long this takes depends on the bytes.
+
 ## Example
 
 ```test

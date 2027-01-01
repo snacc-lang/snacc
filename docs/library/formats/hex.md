@@ -7,6 +7,8 @@ Turns bytes into hex text and back.
 | `hex.print(&bytes)` | `str`, two lowercase digits for each byte |
 | `hex.parse(&text)` | `Result(List(u8), hex.Error)`. Both cases of digits are read |
 
+For a secret, take [`std.secret.text`](../crypto/secret.md#stdsecrettext): how long this takes depends on the bytes.
+
 ## Example
 
 ```test

@@ -66,3 +66,33 @@ test "numbers without a branch" {
     a.chosen(&a.less(&b), &b).reveal() == 7
 }
 ```
+
+## std.secret.text
+
+`std.encoding` looks up in tables what it reads and writes, and how long that takes says something of the secret. `std.secret.text` does not:
+
+| Function | Returns |
+|---|---|
+| `text.print(&secret, text.Base64)` | a `Secret` with the text, of a `Secret`, a [`Key`](keys.md) or a private key |
+| `text.parse(&secret, text.Base64)` | `Option(Secret)`, the bytes of such a text |
+
+- There are `Base64`, `Url` (the Base64 for addresses), `Base32` and `Hex`. Both functions take `padded` as [base64](../formats/base64.md) does: left out, `Base64` and `Base32` fill up with `=`.
+- What they read is as strict as there, but `Base32` can be in either case.
+- `None` does not say where the text is wrong, since that would say something of the rest. How long it is shows.
+- For what everybody may see, take [base64](../formats/base64.md), [base32](../formats/base32.md) and [hex](../formats/hex.md), which are much faster. `suspect.secret` tells when a secret goes there.
+
+```test
+use std.secret.Secret
+use std.secret.text
+use std.strings
+
+token := (of: &str) -> Secret(List(u8)) { Secret.from(of.bytes()) }
+
+test "a key that somebody types in" {
+    given := token("MZXW6YTB")
+    key := text.parse(&given, text.Base32)?
+    key == token("fooba")
+    text.print(&key, text.Base32) == given and text.print(&key, text.Hex) == token("666f6f6261")
+    text.parse(&token("MZXW6YT"), text.Base32) is None
+}
+```
