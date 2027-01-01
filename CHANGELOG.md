@@ -68,6 +68,7 @@
 - Faster: SHA-256 of 64 bytes takes 40 % less time, HMAC 20 % and SHA-512 and SHA-1 15 %: the end of a hash is written at once.
 - Faster: unpacking 1 kB of DEFLATE takes a fifth less time, since the tables of its codes are made in one go.
 - Faster: `List.search` takes 20 to 40 % of the time in lists of up to 10 000 items, and a `TreeMap` of 1000 keys finds one in half the time on ARM and Intel. A list of 160 MB is searched a quarter slower.
+- A variant is as visible as its type. One of a type without `pub` could be made and matched in other files, by its name alone or behind the type, and is refused now. Give the type a `pub`, or a second name that has one.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

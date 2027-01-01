@@ -51,7 +51,9 @@ The names in the brackets are modules of the same package: files or directories 
 
 What other packages see is decided by `package.sn`: [packages](../tools/packages.md).
 
-### Fields
+### Variants and fields
+A variant is as visible as its type: a file that can't name the type can neither make its variants nor match on them, and `_` is all that fits such a value there. With `pub Shape := shapes.Shape`, the second name brings the variants to whoever sees that name.
+
 A field is as visible as its type. `priv` in front of one keeps it for the file, and in front of the brackets it does that for all of them. Only that file can make a value of such a type. A pattern in another file can still skip the field with `_`.
 
 ```parts
