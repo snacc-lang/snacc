@@ -20,9 +20,8 @@ alloc := (count: int) -> int {
 @Inline(Cold)
 alloc_large := (count: int) -> int {
     count > large => take_large(large_size(count))
-    size := size_class(count)
-    size >= span => take_run(bits.shr(size, span_bits))
-    list := free_list(size)
+    count > span / 2 => take_run(bits.shr(size_class(count), span_bits))
+    (size, list) := cut_size(count)
     piece := raw.word(list)
     piece == 0 => fresh(list, size)
     raw.put(list, raw.word(piece))
@@ -56,9 +55,9 @@ free := (at: int, count: int) {
 @Inline(Cold)
 free_large := (at: int, count: int) {
     if count > large { give_large(at, large_size(count)), return }
-    size := size_class(count)
-    if size >= span { give_run(at, bits.shr(size, span_bits)), return }
-    push_piece(free_list(size), at, size)
+    if count > span / 2 { give_run(at, bits.shr(size_class(count), span_bits)), return }
+    (size, list) := cut_size(count)
+    push_piece(list, at, size)
 }
 @Inline(Always)
 push_piece := (list: int, at: int, size: int) {
@@ -80,6 +79,7 @@ refill := (list: int) -> int {
     kept := raw.word(spare)
     raw.put(spare, 0)
     kept != 0 => kept
+    blocks.program().lists.full == 0 => 0
     from := shared(list)
     raw.word(from) == 0 => 0
     lock.take(shared_lock())
@@ -89,6 +89,7 @@ refill := (list: int) -> int {
     got
 }
 // The list becomes the spare, and this piece the first of a new one.
+@Inline(Cold)
 share_full := (list: int, at: int, size: int) {
     spare := slack(list)
     kept := raw.word(spare)
@@ -97,8 +98,8 @@ share_full := (list: int, at: int, size: int) {
     raw.put(at + 8, size)
     raw.put(list, at)
     if kept == 0 { return }
-    to := shared(list)
     lock.take(shared_lock())
+    to := shared(list)
     raw.put(kept + 8, raw.word(to))
     raw.put(to, kept)
     lock.give(shared_lock())
@@ -108,7 +109,13 @@ free_lists := () -> int { raw.address(&blocks.mine().free) }
 slack := (list: int) -> int {
     list - raw.address(&blocks.mine().free) + raw.address(&blocks.mine().full)
 }
-shared := (list: int) -> int { list - free_lists() + raw.address(&blocks.program().lists.full) }
+// The lists of all threads stand in a page of their own, which only whoever has the lock makes.
+shared := (list: int) -> int {
+    whole := blocks.program()
+    lists := &mut whole.lists
+    if lists.full == 0 { lists.full = map_shared(blocks.sizes * 8) }
+    list - free_lists() + lists.full
+}
 shared_lock := () -> int { raw.address(&blocks.program().lists.lock) }
 // Around a fork: the copy has only the thread that forks, and nobody else could give these back.
 // core/guard.sn has its own to take as well.
@@ -120,22 +127,32 @@ pub(std) leave_heap := () {
     lock.give(kept_lock())
     lock.give(shared_lock())
 }
-// A power of two, or whole spans.
+// Above `small` there are four sizes for each power of two, so at most a fifth of a piece is not
+// used, and from half a span on whole ones.
 size_class := (count: int) -> int {
-    count > span => bits.and(count + span - 1, -span)
-    mut size := 1024
-    while size < count { size *%= 2 }
+    count > span / 2 => bits.and(count + span - 1, -span)
+    (size, _) := cut_size(count)
     size
 }
-free_list := (size: int) -> int {
-    // Behind those for small pieces.
-    mut list := free_lists() + 256
-    mut left := bits.shr(size, 10)
-    while left > 0 {
-        list += 8
-        left = bits.shr(left, 1)
-    }
+// The size between `small` and half a span that so many bytes get, and its list.
+@Inline(Always)
+cut_size := (count: int) -> (int, int) {
+    of := quarter(count)
+    quarters := bits.shr(count -% 1, of) +% 1
+    (bits.shl(quarters, of), free_lists() +% (of *% 4 +% quarters) *% 8)
+}
+// How many bits a fourth of the power of two below `count` has.
+@Inline(Always)
+quarter := (count: int) -> int { 61 -% raw.leading(u64.truncate(count -% 1)) }
+// The list of a size, and the size of the list with this number.
+list_of := (size: int) -> int {
+    size <= small => free_lists() +% bits.shr(size, 1)
+    (_, list) := cut_size(size)
     list
+}
+size_of := (number: int) -> int {
+    number <= small / 16 => number * 16
+    bits.shl(bits.and(number - 5, 3) + 5, bits.shr(number - 5, 2))
 }
 @raw.Map
 map := (huge: bool, count: int) -> int {
@@ -153,6 +170,14 @@ map_locked := (held: int, count: int) -> int {
     got >= 0 => got
     lock.give(held)
     die("panic: out of memory [memory]")
+}
+// The same with the lock that all threads share. While compiling `map` is the evaluator's, and
+// nobody else is there. The evaluator and a constant that runs as a program give pages that were
+// used before.
+map_shared := (count: int) -> int {
+    at := { blocks.program().live => map_locked(shared_lock(), count), map(False, count) }
+    fill(at, 0, count)
+    at
 }
 @raw.Unmap
 unmap := (at: int, count: int) { os.unmap(at, page_align(count)) }
@@ -191,7 +216,14 @@ reserve := (list: int, stride: int, more: int) {
     // Use the slack. Whatever fits into this fits below too.
     (from, held) := (raw.word(list), old *% stride)
     if held > large and stretch(list, from, held, stride, size + more) { return }
-    room := usable((size * 2 + more + 4) * stride)
+    // What a list begins with is often all of it, unless it is a single item. A short one has some
+    // more, and after that it has twice as much each time: one that fills its piece then fills the
+    // next one as well.
+    mut items := { size == 0 and more > 1 => more, size * 2 + more + 4 }
+    if items * stride > small {
+        items = { size > more => size *% 2, size + more }
+    }
+    room := usable(items * stride)
     // Most are a power of two apart, and a division takes long.
     count := {
         bits.and(stride, stride -% 1) == 0 => bits.shr(room, raw.trailing(u64.truncate(stride)))

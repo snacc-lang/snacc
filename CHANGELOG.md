@@ -49,6 +49,9 @@
 - Faster: `hex` and `base64` parse a few bytes in half the time, and print in 10 to 25 % less.
 - `snacc lsp` answers its first question in about a quarter of the time: the library that it puts on the disk for an editor is written once, and not at each start.
 - Faster: a string that grows by `out = "{out}.."`, or a field of a record that does, moves into what it becomes. Threads do not count its owners for that, and a number in a string is not counted either.
+- Smaller: memory comes in four sizes for each power of two, where it was one. 100_000 pieces of 520 bytes take 64 MB instead of 102.
+- Smaller: a list begins with what it is asked for, and then has twice as much each time it grows, where it could be four times.
+- Smaller: memory that pieces from 8 KiB to half a span gave back serves other sizes too, before more is taken from the system.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
