@@ -13,7 +13,7 @@ Properties of code points: the general category, the script and simple case fold
 | `ranges(name: &str)` | `Option(List(Range))` of a category, script or property, by its short or long name |
 | `merged(all)` | the ranges sorted, without overlaps |
 | `caseless(&all)` | the ranges plus every other case of their code points |
-| `within(&all, code)` | whether the code point is in one of the ranges |
+| `within(&all, code)` | whether the code point is in one of the ranges, which are as `merged` leaves them |
 
 A `Range` has `first` and `last`, both included. `unicode.version` is the version of the Unicode Character Database that the tables come from. `release/unicode.sn` generates them.
 

@@ -131,9 +131,9 @@ A `File` is closed when it is dropped, and has:
 
 - Many programs can hold a shared lock, only one an exclusive lock.
 - Without `wait`, a file that is locked elsewhere is `io.Busy`.
-- The lock goes with the file, also when the program dies.
+- A second `lock` on a `File` gives up the first before it takes the new one, so **after an error the `File` holds no lock**.
+- The lock goes with the file, also when the program dies. A task that waits for one cannot be stopped.
 - On Linux and macOS a lock only binds those who ask for one. Windows also stops others from reading and writing.
-- A task that waits for a lock cannot be stopped.
 
 ```
 use std.fs
