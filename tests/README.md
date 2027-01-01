@@ -33,6 +33,7 @@ Programs run with [`--guard`](../docs/language/raw.md#--guard), which also puts 
 - `harness/levels.sn` builds the cases of `lanes.test` for every level that this CPU has, and runs programs on emulated CPUs that lack their level. It needs `qemu-x86_64`.
 - `rules/spec.sn` tries every example of the spec and the tour, runs those marked `test`, and compares what a program prints with the `output` below it.
 - `rules/rules.sn` has the rules of `docs/contributing/conventions.md` that a program can check, each with a page that breaks it.
+- `harness/mended.sn` asks every case written by hand what `snacc check` says to write. All of it together has to leave a right program that does the same.
 - `cases/said.txt` holds what each refusal says, word for word.
 - Every code in `compiler/check/codes/` must have a case written by hand, or the suite fails.
 

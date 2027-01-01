@@ -58,6 +58,7 @@
 - `std.http`: a server keeps the timeouts of a connection itself and no longer tells the system about them, and asks for the next connection before it waits for one. A request with a connection of its own takes 20 calls of the system and not 26.
 - `std.http` and `std.crypto.tls`: a large body is sent without two copies of it, three over TLS. An answer of 100 kB takes a server a third fewer instructions.
 - `std.http`: a server makes the URL of a request out of the host and the target as they came, where it joined both to one text and read that again, and a host without escapes is checked once. A small request takes it and its client 18% fewer instructions on x86_64 and 15% fewer on ARM.
+- **Breaks scripts:** `check --fix` removes an unused name only with `--only unused`, and while there are errors it repairs only those.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
@@ -108,6 +109,9 @@
 - Sentences of the docs and doc comments that were not true.
 - `suspect.secret` also finds a secret that got a name or was copied before it is compared, one in a text or as hex, and the code of an HMAC that is compared as text or bytes: `"sha256={hmac.of(..)}" == header`.
 - `snacc package add` and `update` no longer leave packages that use each other in a circle, which nothing builds with: a release that closes one is passed over, and your own name counts.
+- `check --fix` no longer moves where a `drop` runs, takes away the parentheses of `(-5).str()`, writes an `extend` with other items, moves a `mut` into the line above, or escapes the `{` of an unfinished interpolation.
+- `check --fix` says "fixed" once the file is written.
+- A change of `self` is answered with `&mut self`, not with a copy that loses it.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

@@ -46,8 +46,12 @@ checks := package.Checks(
 | `snacc check --list` | lists all checks with their levels, as `package.sn` has them |
 | `snacc check --only cost` | only this layer, or one check: `--only cost.copy`. One that is off then reports notes |
 | `snacc check --set cost.copy=off` | changes one for this run |
-| `snacc check --fix` | applies suggestions that are certain. With `--only`, just for those |
+| `snacc check --fix` | [writes what is certain](#fixing). With `--only`, just for those |
 | `snacc check --strict` | also exits with 1 for a note, for CI |
+
+## Fixing
+
+`--fix` only writes what keeps the meaning of a finished program: repairs of errors, and once there are none, findings that change nothing that runs. An unused name is left alone, since the next line may use it: `--only unused` takes those away, and an editor offers each.
 
 ## Exceptions
 
