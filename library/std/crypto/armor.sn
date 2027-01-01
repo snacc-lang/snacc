@@ -2,6 +2,7 @@ pub(std.crypto)
 
 use std.crypto.pem
 use std.crypto.secrets
+use std.encoding.base64
 use std.lists
 use std.secret
 use std.strings
@@ -10,20 +11,70 @@ use std.strings
 
 // The bytes of the first `BEGIN PUBLIC KEY`, or an older block whose label ends like that.
 pub public := (text: &str) -> Option(List(u8)) { first(text, "PUBLIC KEY") }
-// The same for `BEGIN PRIVATE KEY`.
-pub private := (text: &str) -> Option(secrets.Bytes) {
-    Some(secrets.Bytes(first(text, "PRIVATE KEY")?))
-}
 first := (text: &str, label: str) -> Option(List(u8)) {
     mut all := pem.parse(text).ok()?
     at := all.find((block) { block.label.ends_with(label) })?
     pem.Block(_, bytes) := all.swap_remove(at)
     Some(bytes)
 }
+// The same for `BEGIN PRIVATE KEY`. `pem.parse` would copy the key, and decodes it with `base64`,
+// which branches and divides on what it reads.
+pub private := (text: &str) -> Option(secrets.Bytes) {
+    mut out: Option(secrets.Bytes) = None
+    for (label, lines, _) in &pem.framed(text).ok()? {
+        bytes := decoded(lines)?
+        if label.ends_with("PRIVATE KEY") and out is None { out = Some(bytes) }
+    }
+    out
+}
+// The bytes of lines of Base64, as `base64.parse` takes them, in a time that says how long they
+// are and not what they hold.
+decoded := (lines: &List(View(str))) -> Option(secrets.Bytes) {
+    mut len := 0
+    for line in lines { len += line.len() }
+    mut out := secrets.Bytes(secrets.room(len / 4 * 3 + 3))
+    mut held: u32 = 0
+    mut count := 0
+    mut wrong: u32 = 0
+    mut at := 0
+    for line in lines {
+        for i in 0..line.len() {
+            // Where the padding stands shows how long the key is, which is no secret.
+            if not (len - at <= 2 and line[i] == '=') {
+                value := number(u32(line[i]))
+                wrong = bits.or(wrong, bits.shr(value, 6))
+                held = bits.and(held * 64 + bits.and(value, 63), 0xFFFF)
+                count += 6
+                if count >= 8 {
+                    count -= 8
+                    out.list.push(u8.truncate(bits.shr(held, count)))
+                }
+            }
+            at += 1
+        }
+    }
+    // The bits that no byte took have to be 0.
+    wrong = bits.or(wrong, bits.and(held, bits.shl(u32(1), count) - 1))
+    len % 4 == 0 and wrong == 0 => Some(out)
+    None
+}
+// The number of a digit of Base64, and one above 63 for what is none. The opposite of `letter`.
+number := (c: u32) -> u32 {
+    // All ones from `least` up to `most`.
+    within := (least: u32, most: u32) -> u32 {
+        bits.shr(bits.and((least - 1) -% c, c -% (most + 1)), 8)
+    }
+    mut out := bits.and(within('A', 'Z'), c -% 'A' +% 1)
+    out = bits.or(out, bits.and(within('a', 'z'), c -% 'a' +% 27))
+    out = bits.or(out, bits.and(within('0', '9'), c -% '0' +% 53))
+    out = bits.or(out, bits.and(within('+', '+'), 63))
+    out = bits.or(out, bits.and(within('/', '/'), 64))
+    out -% 1
+}
 // A public key as text.
 pub print := (key: List(u8)) -> str { pem.Block("PUBLIC KEY", key).str() }
 // A private one as the bytes of that text. Which bytes it has shows neither in a branch nor in an
-// index, unlike with `base64`.
+// index.
 pub hidden := (key: &secret.Secret(List(u8))) -> secret.Secret(List(u8)) {
     bytes := key.reveal()
     // Four letters for three bytes, an end for each line, and the two lines around them.
@@ -73,4 +124,21 @@ test "the first block that is a key" {
     text := "{block("EC PARAMETERS", 1)}{block("EC PRIVATE KEY", 2)}{block("PUBLIC KEY", 3)}"
     private(&text)?.list == [2] and public(&text)? == [3]
     public(&block("CERTIFICATE", 1)) is None and private("") is None
+}
+test "a secret is read as `base64` reads it" {
+    for text in [
+        "", "QQ==", "QUI=", "QUJD", "QUJDRA==", "+/+/", "Zg==", "Zh==", "Zm9=", "Zg=", "Z==="
+        "====", "Zg==Zg==", "Zm 9v", "Q!==", "=Zg=", "Zm9vYmFy"
+    ] {
+        wanted := base64.parse(text).ok()
+        decoded(&[text.view(0, text.len())]) is {
+            Some(it) => wanted == Some(it.list.copy())
+            None => wanted is None
+        }
+    }
+    digits := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    for c in 0..256 {
+        (number(u32(c)) < 64) == (digits.find(&str.from(&[u8(c)])) is Some(_))
+    }
+    for i in 0..64 { number(u32(digits[i])) == u32(i) }
 }

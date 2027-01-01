@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+### Security
+- A private key read from PEM was decoded in a time that depended on its last letters, and copies of it stayed in free memory. Both are gone.
+
 ### Added
 - `Child.cpu()` says how much CPU time a program used, and `process.Options.cpu` limits it: [CPU time](https://github.com/snacc-lang/snacc/blob/main/docs/library/system/process/cpu.md).
 
