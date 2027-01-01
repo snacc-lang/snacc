@@ -63,6 +63,7 @@ In a pattern:
 - `..` after the parts says that the others don't matter: `Point(y = b, ..)`, `(first, ..)`. Without it a pattern names all of them, so a new field shows up wherever the type is taken apart.
 - Parts without `=` go by their place. So `Size(height, width)` is refused for a `Size := (width: int, height: int)`: write `Size(height = height, width = width)`, or the order of the type.
 - `|` joins patterns that bind the same names.
+- A condition behind `|` in an arm is asked for each way that fits, from the left, until it holds: `(1, 9)` fits `(n, _) | (_, n) and n > 5` with `n` as 9. In an `if` or a `while` only the first way that fits counts.
 - `and` adds a condition, and one with `or` takes parentheses: `Some(n) and (n < 0 or n > 9)`.
 
 After `=>` can also come a line that has no value: `None => best = 0`, `Some(n) => if n > best { best = n }`. This holds for every arm.
