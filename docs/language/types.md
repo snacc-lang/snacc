@@ -135,7 +135,7 @@ smallest := () -> Option(int) { [3, 1, 2].least() }
 - The brackets hold new names for the type parameters. A bound limits the block to the types that fit it: `least` exists for a list of numbers and not for a list of functions. A `str` in such a block exists only for those types too, and the others are shown as [core](../library/core.md#every-value-as-a-string) shows them.
 - A block with `drop` can't ask more of the parameters than the type does.
 - For one filled-in type, give it a name first: `Words := List(str)`, then `Words { ... }`.
-- **Only functions in the file of a type make it fit `==`, `<`, `hash`, `str` and `drop`.**
+- **Only functions in the file of a type make it fit `==`, `<`, `hash`, `str` and `drop`.** A program cannot add a `str` to a type of `core` or `std`, since strings would not use it.
 - Private fields stay private.
 
 Who sees an added function:

@@ -5,6 +5,7 @@ use check.required
 use check.types
 use lint.look
 use std.lists
+use std.strings
 use syntax.refusal
 use syntax.tree
 
@@ -15,6 +16,7 @@ pub all := (l: &mut look.Look, e: int) {
         tree.Call(_, _) => {
             Some((of, name, items)) := l.method(e) else => return
             if name == "copy" and items.len() == 0 { copied(l, e, of) }
+            if name is "sorted" | "sorted_by" | "sorted_on" { sorted(l, e, of, &name) }
             chained(l, e, of, &name, &items)
             if l.loop(e) > 0 { again(l, e, of, &name, &items) }
         }
@@ -78,6 +80,54 @@ copied := (l: &mut look.Look, e: int, of: int) {
         timed := l.local(from) is Some(id) and l.observed.has(&id)
         l.say(r.try("use the value itself", behind(l, e, of), "", guess = timed))
     }
+}
+// A sorted copy of a list that is not used afterwards, which could be sorted itself.
+sorted := (l: &mut look.Look, e: int, of: int, name: &str) {
+    from := l.inner(of)
+    // A view has to be copied to be sorted, and what is behind a reference is somebody's.
+    not l.is_list(of) or l.is_reference(of) or not is_last(l, e, from) => return
+    if l.c.typed_at(from) >= 0 and l.c.types.viewed(l.c.typed_at(from)) is Some(_) { return }
+    mut by := "sort"
+    if name.cut("_") is Some((_, how)) { by = "sort_{how}" }
+    r := l.bad(
+        e
+        "cost.last"
+        "`{l.text(from)}` is not used after this, so `{name}` copies it for nothing: `{by}` sorts it itself"
+    )
+    // What stands between the parentheses, as it is written.
+    given := l.c.tree.slice(tree.Span(l.span(callee(l, e)).to, l.span(e).to))
+    l.say(in_place(l, e, from, by, &given, r))
+}
+// The two lines that say the same without a copy, where one change of the source can.
+in_place := (
+    l: &look.Look
+    e: int
+    from: int
+    by: &str
+    given: &str
+    r: refusal.Refusal
+) -> refusal.Refusal {
+    up := l.around(e)
+    mut whole := up
+    new := l.kind(up) is {
+        tree.Variable(word, type, value) and value == e and type == 0 => l.c.word(word)
+        tree.Define(left, 0, value, 0)
+            and value == e
+            and l.kind(left) is tree.Name(_) | tree.Bind(_) => l.text(left)
+        _ => { whole = e, "" }
+    }
+    at := l.span(whole)
+    start := l.c.tree.source.spot(at.from).start
+    front := l.c.tree.source.slice(start, at.from)
+    // A second line goes below the first only where the first is a line of its own.
+    front.trim() != "" => r
+    source := l.text(from)
+    new != "" => r.try("sort it itself", at, "mut {new} := {source}\n{front}{new}.{by}{given}")
+    // A value of its own line, which can be sorted in front of it where it may change.
+    tree.Block(_) := l.kind(up) else => r
+    Some(id) := l.local(from) else => r
+    not l.c.locals[id].changes => r
+    r.try("sort it itself", at, "{source}.{by}{given}\n{front}{source}")
 }
 // The name of the value that a pattern lends this part of, when nobody looks at it afterwards: a
 // copy of an `Rc` then shares with a value that is as good as gone, and of a list or a map it
@@ -144,10 +194,11 @@ changes := (l: &look.Look, call: int) -> bool {
 is_last := (l: &look.Look, e: int, of: int) -> bool {
     Some(id) := l.local(of) else => False
     one := &l.c.locals[id]
-    // Something may still look at it.
-    one.lent != check.Unlent or l.kinds.is_reference(one.type) => False
+    l.kinds.is_reference(one.type) => False
     function := l.function(e)
     l.loop(e) != l.loop(one.at) or l.function(one.at) != function => False
+    // Something may still look at it.
+    one.lent != check.Unlent and not only_called(l, id, function, l.span(of).from) => False
     l.kind(l.around(one.at)) is tree.Function(_, _, _) => False
     l.kind(function) is tree.Function(_, _, body) => {
         l.inside(body).all((i) {
@@ -157,6 +208,27 @@ is_last := (l: &look.Look, e: int, of: int) -> bool {
     False
 }
 
+// Whether all that borrowed this name before `to` were calls of its methods that gave nothing
+// which could point into it, so that no borrow of it is held.
+only_called := (l: &look.Look, id: int, function: int, to: int) -> bool {
+    tree.Function(_, _, body) := l.kind(function) else => False
+    l.inside(body).all((i) {
+        not l.kind(i.copy()) is tree.Name(_)
+                or l.local(i.copy()) != Some(id)
+                or l.span(i.copy()).from >= to
+                or {
+            mut field := l.around(i.copy())
+            // The `&` that a method asks for is put in by the checker.
+            if l.kind(field) is tree.Borrow(_, _) { field = l.around(field) }
+            call := l.around(field)
+            l.function(i.copy()) == function
+                and l.kind(field) is tree.Field(_, _)
+                and l.method(call) is Some(_)
+                and not l.is_reference(call)
+                and (l.type(call) == types.unit_type or l.kinds.is_scalar(l.type(call)))
+        }
+    })
+}
 // Two calls that one says.
 chained := (l: &mut look.Look, e: int, of: int, name: &str, items: &List(int)) {
     Some((_, first, given)) := l.method(of) else => return

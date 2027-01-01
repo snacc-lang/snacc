@@ -51,7 +51,7 @@ The program is right, and does work that nobody needs.
 | Check | Level | Finds |
 |---|---|---|
 | `cost.copy` | | a copy that is only read, or of a value that nobody else has |
-| `cost.last` | | a copy of a name that nothing reads afterwards |
+| `cost.last` | | a copy of a name that nothing reads afterwards, also one that is sorted |
 | `cost.join` | | text that is copied as a whole in each round |
 | `cost.shift` | | a list that loses or gets its first item in each round |
 | `cost.search` | off | a list that is searched in each round |

@@ -5,6 +5,9 @@
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.
 - A C record that ends in a flexible array can no longer be passed by value, since C compilers pass it in different ways: pass a `c.Pointer` to it.
 - `snacc format` puts the comments of neighbouring lines in one column, two spaces behind the longest line.
+- `run`, `build` and `test` say in one line at a terminal how many warnings and notes `snacc check` has.
+- `check` also finds `sorted`, `sorted_by` and `sorted_on` of a list that nobody uses afterwards, and `--fix` sorts it in place.
+- A program can no longer give a type of the library a `str` of its own: strings passed it by without a word.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

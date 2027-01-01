@@ -108,7 +108,7 @@ Point := (
 ```
 
 ## `name.method.twice`
-A type has a method twice.
+A type has a method twice. Every type of the library has `str`, which strings use: no program adds one.
 
 ```
 Point := (x: int) {
