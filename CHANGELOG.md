@@ -159,6 +159,7 @@
 - **Breaks programs:** a `copy` that takes nothing is `(&self) -> Self` in every interface (`copy.function.shape`). One that takes something, as in `fs.Writer`, is a function like any other.
 - **Breaks programs:** a type that claims `Dropped`, or is given for a `T: Dropped`, needs a `drop` of its own. An `any` that is not copied passes, and `T.drops` says the same.
 - **Breaks programs:** `raw.address` of a `&` to an `any` that somebody else made is refused (`raw.address.lost`): it gave the address of a copy. The name, field or item that holds the `any` still has one.
+- The docs have a page for `any`, with an example for each thing that is refused around copying one, and what to write instead.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

@@ -104,7 +104,7 @@ Lock := (name: str, log: &List(str)) {
 
 `drop` runs once per value, so a value that has one is never duplicated:
 
-- It has no `copy()`, and the same goes for anything that holds one and for an `any` [whose interface does not ask for `copy`](interfaces.md#any). An `Rc` is the exception: its owners share the value, and the last one drops it.
+- It has no `copy()`, and the same goes for anything that holds one and for an `any` [whose interface does not ask for `copy`](any.md#copying). An `Rc` is the exception: its owners share the value, and the last one drops it.
 - A pattern can't take it apart, but can take it out of what holds it, as in `Some(file) := found`.
 
 When it runs:
