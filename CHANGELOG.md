@@ -18,6 +18,7 @@
 - `std.crypto.tls`: `Identities` holds certificates by name. `tls.Server` and `quic.Server` take one as `identities`, show the one for the name that a client wants, and see one that is `put` in while they run, so a certificate can be renewed without a restart.
 - `std.http`: `http.Timeouts(whole = ..)` is a time for a whole request, with its redirects, `retry` and the reading of its body.
 - `std.archive`: `archive.unpack(&mut reader, &dir)` writes all members of a tar or zip into a directory. Nothing gets out of the directory: a path or link that leads out of it, or a path through a link, is `archive.Unsafe`. More than `most` bytes, 1 GiB unless said, are `TooLarge`.
+- A release is taken back by naming it with a reason in the `about` of a newer one: `retracted = [package.Retracted("1.2.0", "loses data")]`. `add` and `update` do not choose it, and who has it is told why.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.
@@ -92,6 +93,7 @@
 - **Breaks scripts:** `package new DIR` is always a directory. A package for others is `package new shapes --owner ann`, no longer `package new ann/shapes`.
 - `std.http`: no more workers of a server work at once than there are cores, over HTTP/1.1 and HTTP/2. The others wait, and come in when one waits for something or takes longer than 10 ms. On one core of a Neoverse the slowest of 100 answers took 139 ms with 64 busy connections, and takes 1 ms now, at the same number of requests a second.
 - `std.http`: on Linux the head of a large message says that the rest follows at once, so it is no packet of its own. An answer of 100 kB takes a server 15% fewer cycles on a Neoverse.
+- A tag that was deleted no longer breaks who depends on the version through another package, as long as a branch or a tag still leads to its commit. A warning says that it is gone.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

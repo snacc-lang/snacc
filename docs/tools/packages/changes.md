@@ -14,6 +14,20 @@ snacc check
 
 A mistake inside a package is shown with its name, as `ann/toml@1.0.0/package.sn:7:12`. Nobody can fix that in your program: tell whoever released it, or use a fork.
 
+## Taking a release back
+
+A release that should not be used is named in the `about` of a newer one, with the reason. The tag stays.
+
+```parts
+about := package.About("ann/toml", version = "1.2.1", snacc = "0.1", license = "MIT", retracted = [
+    package.Retracted("1.2.0", "loses the last line of a file")
+])
+```
+
+`add` and `update` do not choose a release that the newest one takes back. Who lists it keeps building, and `update` says why it was taken back. `--at 1.2.0` still takes it, and says the same. A compiler older than `retracted` refuses the field, unless `snacc` names a newer one.
+
+A tag that was deleted all the same does not break who depends on the version through another package, as long as a branch or a tag still leads to its commit.
+
 ## A release that is passed over
 
 `add` and `update` try the newest release first, and say why one was not taken before they try the
