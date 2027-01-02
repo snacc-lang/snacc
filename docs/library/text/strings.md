@@ -1,41 +1,10 @@
 # std.strings
 
-`use std.strings` adds searching, splitting, trimming and joining to `str`. Positions and lengths count bytes unless the table says characters.
+`use std.strings` adds searching, splitting, trimming, padding and joining to `str`, and a few questions to a `u8`. `snacc doc strings` shows them all.
 
-## Functions on a string
-
-A `View(str)` is a [piece of the string](../../language/views.md): nothing is copied, and the string can't change while the piece is used. `.copy()` makes a `str` of one, and `strs()` of a list of them.
-
-| Function | Gives |
-|---|---|
-| `starts_with(with: &str, at: int = 0)`, `ends_with(with: &str)`, `has(what: &str)` | `bool`. `at` checks from that position instead of the start |
-| `find(what: &str, from: int = 0)`, `find_last(what: &str)` | `Option(int)`, the first position from `from` on, and the last. `from` outside the string panics |
-| `find_by(fits: (u8) -> bool, from: int = 0)` | `Option(int)`, the position of the first byte that fits |
-| `count(what: &str)` | `int`, how often it occurs, without overlaps |
-| `strip_prefix(start: &str)`, `strip_suffix(end: &str)` | `Option(View(str))`, the rest, if the string starts or ends with that |
-| `cut(at: &str)`, `cut_last(at: &str)` | `Option((View(str), View(str)))`, the parts before and after the first or last occurrence |
-| `split(between: &str)` | `List(View(str))`, one more piece than there are separators |
-| `words()`, `lines()` | `List(View(str))`, split at whitespace, or at line ends |
-| `trim()`, `trim_start()`, `trim_end()` | `View(str)` without spaces, tabs and line ends on both sides or one. `trim("-")` removes these bytes instead |
-| `replace(what: &str, with: &str)` | `str` with every occurrence replaced |
-| `pad_start(width: int, with: str = " ")`, `pad_end(width, with)` | `str` at least `width` characters wide. A longer `with` is cut to fit, and an empty one panics if there is something to fill |
-| `repeat(times: int)` | `str`, empty for 0 or less |
-| `lower()`, `upper()` | `str` with A to Z lowercased or uppercased |
-| `char(at: int)` | `Option(View(str))`, the character that starts there |
-| `rune(at: int)`, `str.from_rune(code: int)` | `Option(int)`, the code point of the character there; `Option(str)`, the character with that code point |
-| `chars()`, `count_chars()` | `List(View(str))` of the characters, and their number. A byte that is not UTF-8 counts as one |
-| `is_utf8()` | `bool`. A string can hold any bytes |
-| `snake()`, `camel()` | `str`, a name as `my_var`, or as `myVar`. `camel` keeps the first letter |
-| `distance(other: &str)` | `int`, how many characters are added, removed, changed or swapped with the next |
-| `nearest(of: &List(str))` | `Option(str)`, the one that was probably meant: case aside, at most one character in three differs, and never more than three. Of equally close ones you get the first |
-
-## Lists and bytes
-
-- `List(str)` has `join(between: &str) -> str`.
-- A `u8` has `is_digit()`, `is_letter()` and `is_space()`, which know ASCII only.
-- `c.is_in("+-.eE")` says whether a byte is one of these.
-- `c.digit(base = 10)` is its value as a digit, an `Option(u8)`, up to base 36.
-- A `List(u8)` has `push_rune(code: int)`, which appends the UTF-8 of a code point, or returns `False` if the number is not a character.
+- Positions and lengths count bytes, unless a function says characters. Strings can hold any bytes, and a byte that is not UTF-8 counts as one character.
+- A `View(str)` is a [piece of the string](../../language/views.md): nothing is copied, and the string can't change while the piece is used. `.copy()` makes a `str` of one, and `strs()` of a list of them.
+- What knows of upper and lower case, digits and letters knows ASCII only.
 
 ## Example
 

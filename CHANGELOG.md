@@ -137,6 +137,7 @@
 - `takes` of `snacc package tree` names what a list or a map holds, the rights that fit an interface of the package itself, and what a method takes that the package adds to a type of others.
 - Contributing: a function of `std` is shown by its doc comment as well as by a page, and a test of its module counts as its example.
 - The pages of `std.lists` and `std.maps` say what they are for; what each function does is in its doc comment.
+- The page of `std.strings` says what it is for; what each function does is in its doc comment.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
