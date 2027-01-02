@@ -203,6 +203,7 @@
 - After `fork`, using a shared value that another task was changing at that moment panics. Before, the copy waited for ever.
 - On a busy machine the last of 2,000 tasks whose time is over was up to 2 seconds late, and is now some 50 ms late.
 - What a worker of a `Pool` pushes before its first `next` is seen by the others. Before, they could think that all work was done.
+- On Linux a short name of a host is completed by `search` and `ndots` of `/etc/resolv.conf`, as glibc does it. It was asked for as written and not found.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

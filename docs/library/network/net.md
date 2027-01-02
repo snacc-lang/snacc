@@ -48,7 +48,7 @@ main := (sys: System) -> Result(()) {
 
 A place is a host and a port: `api.example.org:443`, `10.0.0.7:5432`, `[::1]:80`, a network like `10.0.0.0/8:443`, and `*` for any port. It holds for every protocol, [UDP and QUIC](sockets.md) too, and after a redirect.
 
-- **A name counts as it is asked for.** `api.example.org:443` lets nobody ask for its address. What the name resolves to is reached, also an address of your own network, and can be used by itself from then on. So list no name that somebody else decides over, when your network has services that believe everybody.
+- **A name counts as it is asked for.** `api.example.org:443` lets nobody ask for its address. What the name resolves to is reached, also an address of your own network, and can be used by itself from then on. So list no name that somebody else decides over, when your network has services that believe everybody. A short name is judged as it is written, and then completed by the system's search list.
 - Other names are not even looked up, since a question is a message to whoever answers it. [`dns.resolver`](dns.md) needs its servers among the places, such as `127.0.0.53:53`.
 - To listen, list the address and port that `listen` gets. `udp()` on port 0 is always there, for who asks. A datagram goes to a place or nowhere, so a server on UDP also lists its clients, like `10.0.0.0/8:*`.
 - `only` of an `only` reaches what both have.
