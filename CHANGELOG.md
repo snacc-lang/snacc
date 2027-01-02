@@ -101,6 +101,7 @@
 - **Breaks programs:** `m.functions` is gone, a loop over the functions of a module. List them yourself, as in `[("copy", copy), ("list", list)]`.
 - **Breaks programs:** `i64` is gone, which was a second name for `int`.
 - **Breaks programs:** `Metres := (f64)` is refused. It looked like a type of its own, and was only a second name: write `Metres := f64` for that, or `Metres := (value: f64)`.
+- The page of `std.lru` says what it is for and its rules; what each function does is in its doc comment, and so in `snacc doc lru`.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

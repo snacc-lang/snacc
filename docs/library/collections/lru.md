@@ -1,21 +1,10 @@
 # std.lru
 
-`lru.Cache(K, V)` is a cache that holds at most `most` entries. When it is full, a new entry evicts the least recently used one, and `set` returns it. A key can be anything that `==` compares, but floats and what holds one.
+`lru.Cache(K, V)` is a cache that holds at most `most` entries. When it is full, a new entry evicts the least recently used one, and `set` returns it. `snacc doc lru` shows what it can do.
 
-| Function | Gives |
-|---|---|
-| `new(most)` | an empty cache. `most` below 1 panics |
-| `get(key)` | `Option(&V)`, and marks the entry as just used |
-| `peek(key)`, `has(key)`, `len()` | look without marking anything as used |
-| `entry(key, start)`, `entry_with(key, make)` | `&mut V`, putting the value in first if the key is missing, and marking it as used. What is evicted for it is dropped |
-| `change(key, how)` | as for `maps.Map`, and marks the entry as used |
-| `set(key, value)` | `Option((K, V))`, the evicted entry |
-| `remove(key)`, `evict()` | `Option(V)` of that key; `Option((K, V))`, the oldest entry |
-| `order()` | `List(K)`, most recently used first |
-| `retain(fits: (&K, &V) -> bool)` | nothing. Drops what doesn't fit, and keeps the order of the rest |
-| `clear()` | nothing |
-
-A cache isn't shared between threads by itself. To share one, put it in a [`Shared`](../concurrency/tasks.md#tasksshared).
+- A key can be anything that `==` compares, but floats and what holds one.
+- `get`, `change`, `set` and both forms of `entry` count as a use. `peek` and `has` only look.
+- A cache isn't shared between threads by itself. To share one, put it in a [`Shared`](../concurrency/tasks.md#tasksshared).
 
 ## Example
 
