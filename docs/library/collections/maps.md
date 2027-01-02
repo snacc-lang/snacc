@@ -36,7 +36,7 @@ A key, or an item of a `Set`, can be any type that `==` compares, but floats and
 | `pairs()` | keys with values, in order: `for (key, value) in ages.pairs()` |
 | `pairs().list()` | `List((K, V))`, copies of both, in order |
 
-To sort by count, then by word, `use std.sort` and write `counts.pairs().list().sorted_on((one) { (word, n) := one, (-n, word) })`.
+To sort by count, then by word, `use std.sort` and write `counts.pairs().list().sorted_on(((word, n)) { (-n, word) })`.
 
 ## Set
 

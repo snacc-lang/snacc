@@ -20,6 +20,7 @@
 - `std.archive`: `archive.unpack(&mut reader, &dir)` writes all members of a tar or zip into a directory. Nothing gets out of the directory: a path or link that leads out of it, or a path through a link, is `archive.Unsafe`. More than `most` bytes, 1 GiB unless said, are `TooLarge`.
 - A release is taken back by naming it with a reason in the `about` of a newer one: `retracted = [package.Retracted("1.2.0", "loses data")]`. `add` and `update` do not choose it, and who has it is told why.
 - A second name for a type can have parameters of its own, also for a record or variant type: `Reply(T) := Result(T, str)`, then `Reply(int)`. Before, only the name of a function type could.
+- A closure can take apart what it is given where it names it: `sorted_on(((word, n)) { (-n, word) })`.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.

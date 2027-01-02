@@ -42,6 +42,18 @@ module.exports = grammar({
     [$._value, $.parameter, $.tuple_type],
     [$._path, $._value, $.parameter],
     [$.parameter],
+    [$._value, $.binding],
+    [$._value, $._pattern],
+    [$.tuple, $.tuple_pattern, $.tuple_type],
+    [$._path, $._value, $.parameter, $.binding],
+    [$._value, $.literal_pattern, $._type],
+    [$._value, $.parameter, $._pattern, $.tuple_type],
+    [$.parameter, $._pattern],
+    [$._value, $.parameter, $.binding],
+    [$.tuple, $.tuple_pattern],
+    [$._value, $.parameter, $._pattern],
+    [$._path, $._value, $.shape],
+    [$._value, $.shape],
   ],
   rules: {
     file: $ => many($, $._item),
@@ -144,6 +156,8 @@ module.exports = grammar({
     parameter: $ => choice(
       seq(optional(seq('&', optional('mut'))), $.self),
       seq(field('name', choice($.name, $.self, $.blank)), optional(seq(':', field('type', $._type), optional(seq('=', field('default', $._value)))))),
+      // A closure can take apart what it is given.
+      $.tuple_pattern, $.shape,
     ),
     content: $ => seq('use', $.string),
 

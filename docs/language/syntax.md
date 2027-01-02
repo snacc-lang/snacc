@@ -134,7 +134,7 @@ atom        = number | character | string | "use" string | name | Name | tuple |
 tuple       = "(" ((name "=")? expr | for),* ")"
 list        = "[" expr,* "]"
 function    = params ("->" type)? block
-params      = "(" ("&"? "mut"? "self" | name (":" type ("=" expr)?)?),* ")"
+params      = "(" ("&"? "mut"? "self" | name (":" type ("=" expr)?)? | pattern),* ")"
 
 pattern     = one ("|" one)*
 one         = name | "_" | number_of ((".." | "..=") number_of)? | string | (name ".")* (Name ".")? Name patterns? | patterns

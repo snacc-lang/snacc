@@ -35,6 +35,8 @@ total := (xs: &List(int)) -> int { xs.fold(0, (sum, x) { sum + x }) }
 
 `filter` expects a `(&int) -> bool` here, so that is the type of the function passed to it. You can write some of the types and leave out others. A named function writes all of them.
 
+A parameter without a type can be a pattern that always fits, so a pair is taken apart where it is named: `counts.pairs().list().sorted_on(((word, n)) { (-n, word) })`.
+
 Arguments are read from left to right. So a function that takes another function, and a value that tells its type, takes the function last.
 
 A variant or a record with fields can stand where a function that takes its fields is expected: `dir.read(path).map_err(Unread)`.

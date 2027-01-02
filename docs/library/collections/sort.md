@@ -36,6 +36,6 @@ test "binary search" {
     // Where it would go.
     [1, 3, 5].search(&4) == Err(2)
     // By a key: the first that is not below 3.
-    [(1, "a"), (3, "b")].partition_point((one) { (n, _) := one, n < 3 }) == 1
+    [(1, "a"), (3, "b")].partition_point(((n, _)) { n < 3 }) == 1
 }
 ```
