@@ -215,6 +215,7 @@
 - `Child.stop(grace)` in a task that is stopped kills at once. Before, the task waited for all of `grace`.
 - On Linux, `stop` no longer waits twice as long as `grace` for a program that is just starting another one.
 - Ctrl-C while an entry of `repl` runs ends the entry, not the prompt and its session.
+- A server without files left waits before it tries to take the next connection: 1 ms, then twice as long each time, up to a second. Before, it used a whole core for that.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
