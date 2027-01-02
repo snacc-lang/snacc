@@ -4,19 +4,21 @@ use ir.build.flow
 use ir.form
 use ir.registers.lives
 use std.lists
+use std.numbers
 
 // Coalescing: the next value of a loop variable takes over its register, though the variable is
 // read behind the loop.
 
 // For each value the phi of a loop whose register it can write, or -1. That is so when it goes
 // around the loop and nobody can still ask for what the phi was: nothing in the loop reads it
-// later, and from there on no way leaves the loop but through its first block. Where ways meet on
-// the way around, what each of them brings is such a value too. Who else reads the value does so
-// before another one writes there, which the allocator looks at.
-pub heirs := (f: &form.Form, l: &lives.Lives) -> List(int) {
+// later, and when something behind the loop does, no way leaves the loop from there on but through
+// its first block. Where ways meet on the way around, what each of them brings is such a value too,
+// and with `over` what the next value is written over. Who else reads the value does so before
+// another one writes there, which the allocator looks at.
+pub heirs := (f: &form.Form, l: &lives.Lives, over: bool) -> List(int) {
     mut out := List.repeat(-1, f.ops.len())
     f.loops.len() == 0 => out
-    left := exits(f)
+    (left, back) := exits(f)
     mut open: List(int) = []
     for i in 0..f.loops.len() {
         loop := &f.loops[i]
@@ -34,21 +36,38 @@ pub heirs := (f: &form.Form, l: &lives.Lives) -> List(int) {
                     continue
                 }
                 if l.inside[phi] <= here
-                        and left[i] < here
+                        and back[i] < here
+                        and (left[i] < here or not l.outside[phi])
                         and l.real[v] == l.real[phi]
                         and f.span(v) == f.span(phi) {
                     out[v] = phi
                     if meets { for k in 0..op.b { open.push(f.taken(v, k)) } }
+                    first := l.mate[v]
+                    if over and not meets and first >= 0 and l.to[first] == v { open.push(first) }
                 }
             }
         }
     }
     out
 }
-// The last operation in each loop from which a way leads out of it, or back to something that is
-// not the first block of a loop.
-exits := (f: &form.Form) -> List(int) {
+// A phi that its next value is the last to read lives on as that one does. So both get a register
+// that lasts around the loop.
+pub join := (f: &form.Form, l: &mut lives.Lives, heirs: &List(int)) {
+    for b in &f.order {
+        for v in f.blocks[b].from..f.blocks[b].to {
+            phi := heirs[v]
+            if phi >= 0 and not f.ops[v].what is form.Phi and l.to[phi] == v and l.to[v] > v {
+                l.to[phi] = l.to[v]
+                l.weights[phi] += l.weights[v]
+            }
+        }
+    }
+}
+// The last operation in each loop from which a way leads out of it, and the last from which one
+// leads back to something that is not the first block of a loop.
+exits := (f: &form.Form) -> (List(int), List(int)) {
     mut out := List.repeat(-1, f.loops.len())
+    mut backs := out.copy()
     for b in &f.order {
         end := f.blocks[b].to
         if not f.blocks[b].loop.exists() or f.ops[end].what is form.Leave | form.Dead {
@@ -60,20 +79,19 @@ exits := (f: &form.Form) -> List(int) {
             mut l := f.blocks[b].loop
             while l.exists() {
                 loop := &f.loops[l.at]
-                if (back or from < loop.from or from > loop.to) and end > out[l.at] {
-                    out[l.at] = end
-                }
+                if back { backs[l.at] = numbers.max(backs[l.at], end) }
+                if from < loop.from or from > loop.to { out[l.at] = numbers.max(out[l.at], end) }
                 l = loop.around
             }
         }
     }
-    out
+    (out, backs)
 }
 
 // A loop counts in the phi 3 and makes the next one of it in 8, and the block behind it gives the
-// phi. `later` reads the phi once more behind 8, and with `early` a branch behind 8 leaves the
-// loop.
-heir := (later: bool, early: bool) -> int {
+// phi when it is `read`. `later` reads the phi once more behind 8, and from there a way leads to
+// the block `to` as well.
+heir := (later: bool, to: int, read: bool) -> int {
     ops := [
         form.Op(form.Start, 0, 0, 0, 0)
         form.Op(form.Given, 0, 0, 0, 0)
@@ -85,18 +103,19 @@ heir := (later: bool, early: bool) -> int {
         form.Op(form.Start, 0, 0, 0, 2)
         form.Op(form.Item, 3, 1, 1, 0)
         form.Op(form.Store, 1, { later => 3, 1 }, 8, 0)
-        { early => form.Op(form.Branch, 1, 1, 3, 0), form.Op(form.Jump, 0, 0, 0, 1) }
+        { to == 1 => form.Op(form.Jump, 0, 0, 0, 1), form.Op(form.Branch, 1, 1, to, 0) }
         form.Op(form.Start, 0, 0, 0, 3)
         form.Op(form.Leave, 2, 1, 0, 0)
     ]
-    out_of := { early => [1, 2], [1] }
+    again := { to == 2 => [1, 2], [1] }
+    out_of := { to == 3 => [1, 2], [1] }
     mut f := form.Form(
         ops
-        [1, 8, 3]
+        [1, 8, { read => 3, 1 }]
         [
             form.Block(0, 2, [], [])
             form.Block(4, 5, [0, 2], [3], form.LoopId(0))
-            form.Block(7, 10, [1], [], form.LoopId(0))
+            form.Block(7, 10, again, [], form.LoopId(0))
             form.Block(11, 12, out_of, [])
         ]
         [0, 1, 2, 3]
@@ -107,11 +126,15 @@ heir := (later: bool, early: bool) -> int {
         []
     )
     l := lives.measure(&mut f, &[0], &[0])
-    heirs(&f, &l)[8]
+    heirs(&f, &l, False)[8]
 }
-test "the next value of a loop writes over the one before" { heir(False, False) == 3 }
-test "but not when somebody reads that one later" { heir(True, False) == -1 }
-test "or when a way leaves the loop behind it" { heir(False, True) == -1 }
+test "the next value of a loop writes over the one before" { heir(False, 1, True) == 3 }
+test "but not when somebody reads that one later" { heir(True, 1, True) == -1 }
+test "or when a way leaves the loop behind it, to where it is read" {
+    heir(False, 3, True) == -1
+    heir(False, 3, False) == 3
+}
+test "or when a way leads back to where it is read" { heir(False, 2, False) == -1 }
 
 // A loop keeps a value in the phi 3, and on one of its ways around makes the next one in 12. Where
 // the ways meet again, the phi 4 is what goes around. The heirs of 4 and of 12.
@@ -156,7 +179,7 @@ met := () -> (int, int) {
         []
     )
     l := lives.measure(&mut f, &[0], &[0])
-    out := heirs(&f, &l)
+    out := heirs(&f, &l, False)
     (out[4], out[12])
 }
 test "what meets on the way around, and what meets there, write over the phi" { met() == (3, 3) }

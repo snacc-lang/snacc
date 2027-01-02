@@ -73,6 +73,7 @@
 - `T is (A, B)` no longer holds for a tuple with names, which is another type. Write `T is (x: A, y: B)` for that.
 - A loop that reads what its last round wrote, such as `row[i] = row[i - 1] + cost`, keeps that value in a register. An edit distance takes half the time on ARM, and a tenth less on x86-64.
 - An `Option` that is made and asked in one place is not asked again when only some of its ways know the answer.
+- Values that go around a loop stay in their register or their word of the frame, without a move on each round.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
