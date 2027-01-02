@@ -28,6 +28,7 @@
 - `sys.net.public()` gives a `Net` that reaches only what is out in the world, whatever a name resolves to. It is for a program that fetches addresses of strangers: the address is judged after the lookup, right before each connection, also behind a redirect. Through a proxy it asks for addresses only.
 - `ip.is_global(&address)`, by the registries of IANA.
 - `snacc package add` writes into the line of a package what it can be given, such as `takes = ["fs.Reader"]`. `add` and `update` pass over a release that takes more, until somebody changes that line, and `snacc package fetch` ends with 1 when a package takes more than its line says.
+- On ARM, a thread that seals, signs, agrees on a key or makes a code with `std.crypto` asks the CPU to take the same time for any numbers (`PSTATE.DIT`), on Linux where the CPU has it and on macOS. On a Neoverse V2 nothing got slower.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.
