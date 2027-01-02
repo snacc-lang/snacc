@@ -34,7 +34,7 @@ main := (sys: System) {
 | a type with a `parse(text)` of its own | one word, read by that function |
 | `cli.Positive` | a whole number from 1 on, in `value` |
 | `cli.Duration` | a time above 0 in `nanoseconds`, as `90` (seconds), `500ms` or `1m30s` |
-| `cli.Size` | `bytes`, as `512`, `10M`, `2GiB`. `K`, `M`, `G`, `T` are powers of 1024; `kB`, `MB`, `GB`, `TB` of 1000 |
+| `cli.Size` | `bytes`, as `512`, `10M`, `2GiB`. `K`, `M`, `G`, `T` are powers of 1000 and `Ki`, `Mi`, `Gi`, `Ti` of 1024, with a `B` behind them or none |
 
 `parse` gives `Option(Self)`, as for numbers, `date.Date` and `net.ip.Network`, or `Result(Self, str)` to say why a word is none. `uuid.Uuid` and `version.Version` say where it is wrong.
 

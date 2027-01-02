@@ -31,7 +31,7 @@ These names come from `core`, and every file sees them without `use`. For anythi
 | On | Functions |
 |---|---|
 | every type | `x.str()`, see [below](#every-value-as-a-string), and `x.copy()`, unless it has a [`drop`](../language/types.md#owning-something) |
-| `Rc(T)` | `s.value()`, a `&T`, and `s.swap(other) -> Option(T)` |
+| `Rc(T)` | `s.value()`, a `&T`, and `s.replace(other) -> Option(T)` |
 | every integer | `n.str()`, and on the type `u16.parse(&t) -> Option(u16)`, `u16.from(n) -> Option(u16)`, `u16.truncate(n)`, `u16.min()`, `u16.max()` |
 | `f32`, `f64` | `x.str()`, `x.fixed(2)` with so many digits behind the point, `x.abs()`, `x.sqrt()`, `x.floor()`, `x.ceil()`, `x.trunc()`, `x.round()`, `x.is_nan()`, `x.is_finite()`, `x.total_cmp(&y)` for a [total order](../language/values.md#floats), `x.bits()`, and on the type `f64.parse(&t) -> Option(f64)`, which reads anything `str` writes, `inf` and `nan` included, `f64.from_bits(n)`, `f64.max()`, `f64.inf()`, `f64.nan()` |
 | `bool` | `b.str()` |

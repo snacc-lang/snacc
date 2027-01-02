@@ -41,7 +41,7 @@ meeting := (sys: System) -> Result {
 | `local.single()`, `.earlier()`, `.later()` | `single` is an `Option(Time)`, set when there is exactly one; the others give the earlier and later candidate |
 | `at.date()`, `.offset()`, `.abbr()`, `.is_dst()`, `.unix()` | the local date and time, nanoseconds ahead of UTC, an abbreviation like `CET`, daylight saving as the database has it, and the moment |
 | `"{at}"` | `2026-03-29T03:30:00+02:00`, or `Z` at offset zero. Old local mean time has seconds in its offset, as in `-00:25:21` |
-| `zones.parse(text)` | `Result(Time, date.Error)` that keeps the offset of the text, with no abbreviation. `date.parse` converts to UTC instead. Neither reads a trailing `[Europe/Zurich]` |
+| `zones.parse(text)` | `Result(Time, date.Error)` that keeps the offset of the text, with no abbreviation. `date.Date.parse` converts to UTC instead. Neither reads a trailing `[Europe/Zurich]` |
 
 - In a gap, where the clocks jump forward, `earlier` and `later` are the requested time shifted back and forward by the size of the jump.
 - Two `Time`s compare by the moment alone.

@@ -67,7 +67,7 @@ test "a table" {
 }
 test "numbers for people" {
     layout.bytes(4_426_780) == "4.43 MB"
-    layout.duration(84_200_000) == "84.2 ms"
+    layout.duration(84_200_000) == "84.2 ms" and layout.duration(90_040_000_000) == "1m30s"
     layout.count(184_300) == "184k"
     layout.scaled(2_048, &["B", "KiB"], 1024) == "2.00 KiB"
     layout.bar(1, 2, 4) == "██"

@@ -11,7 +11,7 @@ Adds `map`, `filter`, `sum` and more to `List(T)`. What every list has without `
 A [range](ranges.md) can begin a chain too.
 
 - A **step** is a function that walks `self` in one `for` and pushes to the new list that it returns, like `map` and `filter`.
-- An **end** is one that walks `self` in one `for` and uses it for nothing else, like `sum`, `count`, `any`, `all`, `fold`, or a step.
+- An **end** is one that walks `self` in one `for` and uses it for nothing else, like `sum`, `count_by`, `any`, `all`, `fold`, or a step.
 
 Your own functions count the same as those of `std`. A chain still builds a list:
 
@@ -44,16 +44,15 @@ test "make another list" {
     ["1", "x"].filter_map((text) { int.parse(text) }) == [1]
     [1, 2].flat_map((n) { [n.copy(), 0] }) == [1, 0, 2, 0]
     [1, 2].concat(&[3]) == [1, 2, 3]
-    lists.flatten(&[[1], [], [2, 3]]) == [1, 2, 3]
     [1, 2, 3].reversed() == [3, 2, 1]
 }
 test "ask" {
     [1, 2].any((n) { n > 1 })
     not [1, 2].all((n) { n > 1 })
-    [5, 6, 6].find((n) { n == 6 }) == Some(1)
-    [5, 6, 6].find_last((n) { n == 6 }) == Some(2)
-    [5, 6, 6].count((n) { n == 6 }) == 2
-    [5, 6].has(&6)
+    [5, 6, 6].find_by((n) { n == 6 }) == Some(1)
+    [5, 6, 6].find_last_by((n) { n == 6 }) == Some(2)
+    [5, 6, 6].count_by((n) { n == 6 }) == 2
+    [5, 6].has(&6) and [5, 6, 6].find(&6) == Some(1)
 }
 test "one value" {
     [1, 2, 3].fold(10, (sum, n) { sum + n }) == 16

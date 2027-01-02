@@ -186,6 +186,23 @@
 - `snacc test` no longer stops a test after 60 seconds by the clock, which failed on busy machines: it stops one that used a minute of CPU time, or that waited for a minute without computing. `--timeout TIME` is by the clock, as before. A test that waits for more than a minute needs it.
 - A copy of a tuple or a record, and a pattern that takes a name apart, know which field borrows what: after `P(_, b) := p`, `b` can still be read when what `p.a` borrowed changes.
 - `std.http`: a server of HTTP/2 takes another task for a connection only when its handler waits or a core is free. Under load it needs 4 MB, not 27, on one core of a Neoverse, and about 30, not 385, on eight.
+- **Names of the library, which breaks programs.** An old name is refused with the new one, and `snacc check --fix` writes it, until 0.3:
+  | Before | Now |
+  |---|---|
+  | `push` of `maps.Set`, `btree.TreeSet`, `bitset.BitSet` | `add`, and `add_new` says whether the item was new |
+  | `list.find(fits)`, `find_last(fits)`, `count(fits)` | `find_by`, `find_last_by`, `count_by`; `find(&item)` looks for an equal one |
+  | `Map.value(at)` | `Map.at(place)` |
+  | `Heap.peek()`, `pop()`, `swap(item)` | `first()`, `pop_first()`, `push_pop(item)` |
+  | `lru.Cache.order()` | `keys()` |
+  | `Rc.swap(value)` | `replace` |
+  | `big.Int.new(n)`, `big.Int.from_u64(n)` | `big.Int.from(n)`, for every type of integer |
+  | `date.parse`, `date.from_unix` | `date.Date.parse`, `date.Date.from_unix` |
+  | `layouts.Layout.new(pattern)` | `layouts.Layout.from(pattern)` |
+- These need a look at the program, so the refusal says what to write and `--fix` leaves them: `time.brief(n)` is `layout.duration(n)`, `big.Rat.new(a, b)` is `big.Rat.from(&a, &b)` of two `big.Int`, `lists.flatten` is an `extend` in a loop. `str.snake()` and `str.camel()` are gone.
+- `keys()` and `values()` of a `btree.TreeMap` lend, as those of a `Map` do. `.list()` behind them copies.
+- `cli.Size` reads `K`, `M`, `G` and `T` as powers of 1000, and `Ki`, `Mi`, `Gi` and `Ti` as powers of 1024, as everybody else does. `10M` was 10,485,760 bytes and is 10,000,000.
+- The variants `Boolean` and `Table` of `toml.Value` are `Bool` and `Object`, as in `json.Value`.
+- `snacc check --json` gives every error and not the first ten, so that `--fix` and editors see all of them at once.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

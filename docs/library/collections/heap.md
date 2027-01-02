@@ -14,7 +14,7 @@ top := (all: &List(int)) -> List(int) {
     mut kept: heap.Heap(int) = heap.Heap.new()
     for n in all {
         kept.push(n)
-        if kept.len() > 3 { _ = kept.pop() }
+        if kept.len() > 3 { _ = kept.pop_first() }
     }
     kept.drain()
 }
@@ -28,12 +28,12 @@ use std.heap
 test "the least first" {
     mut queue := heap.Heap.from([5, 1, 4])
     queue.push(2)
-    queue.len() == 4 and queue.peek() == Some(1)
-    queue.pop() == Some(1)
-    queue.swap(3) == 2
+    queue.len() == 4 and queue.first() == Some(1)
+    queue.pop_first() == Some(1)
+    queue.push_pop(3) == 2
     queue.drain() == [3, 4, 5]
     queue.clear()
-    queue.pop() == None
+    queue.pop_first() == None
 }
 test "look and change" {
     mut queue := heap.Heap.from([5, 1, 4])
@@ -45,6 +45,6 @@ test "look and change" {
 test "the greatest first" {
     mut queue: heap.Heap(heap.Reverse(int)) = heap.Heap.new()
     for n in [5, 1, 9] { queue.push(heap.Reverse(n)) }
-    queue.pop() == Some(heap.Reverse(9))
+    queue.pop_first() == Some(heap.Reverse(9))
 }
 ```

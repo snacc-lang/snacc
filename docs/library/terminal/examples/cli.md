@@ -76,11 +76,11 @@ Filter := (
 )
 test "several values in one word, a size, and an option that needs another" {
     read := (words: List(str)) -> Result(Filter, cli.Stop) { cli.parse(words) }
-    read(["--only", "a,b", "--most", "10M"])
+    read(["--only", "a,b", "--most", "10Mi"])
         == Ok(Filter(["a", "b"], None, False, cli.Size(10 * 1024 * 1024)))
     read(["--type"]) is Err(cli.Wrong(text)) and text.has("--type needs --at")
     cli.Size.parse("2kB") == Ok(cli.Size(2000))
-    cli.Size(2 * 1024).str() == "2K"
+    cli.Size(2 * 1024).str() == "2Ki"
 }
 Format := Json | @cli.Alias(["yml"]) Yaml
 Files := (

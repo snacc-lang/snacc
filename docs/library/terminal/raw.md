@@ -40,7 +40,7 @@ typed := (own: &mut terminal.Raw, pane: &io.Writer) -> Result((), io.Error) {
     while own.next()? is Some(input) {
         input is {
             terminal.Bytes(all) => {
-                Some(at) := all.find((c) { c == 2 }) else => { pane.write(&all)?, continue }
+                Some(at) := all.find_by((c) { c == 2 }) else => { pane.write(&all)?, continue }
                 return pane.write(&all.slice(0, at))
             }
             terminal.Size(_, _) => ()

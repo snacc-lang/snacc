@@ -35,7 +35,7 @@ Other forms than RFC 3339 go by a pattern, in which `%` and the name of a part s
 | `%weekday`, `%weekday3` | `Tuesday`, `Tue` |
 | `%offset` | printed as `+00:00`; `Z`, `+01:00` or `+0100` is read and taken off |
 
-`layouts.Layout.new(pattern)` reads a pattern, and the layout has `print` and `parse`.
+`layouts.Layout.from(pattern)` reads a pattern, and the layout has `print` and `parse`.
 
 The names are English, and what is printed for the years 0 to 9999 reads back the same. So behind a number without zeros there has to be a sign that is no digit.
 
@@ -44,7 +44,7 @@ use std.date
 use std.date.layouts
 
 test "a pattern" {
-    Ok(form) := layouts.Layout.new("%weekday3, %day %month3 %year %hour:%minute") else => panic("pattern")
+    Ok(form) := layouts.Layout.from("%weekday3, %day %month3 %year %hour:%minute") else => panic("pattern")
     day := date.Date(2026, 12, 31, 23, 5)
     form.print(&day) == "Thu, 31 Dec 2026 23:05"
     form.parse("Thu, 31 Dec 2026 23:05") == Ok(day)
@@ -52,7 +52,7 @@ test "a pattern" {
     form.parse("Thu, 31 Dec 2026 23:x5") is Err(why) and why.at == 20
 }
 test "twelve hours" {
-    Ok(form) := layouts.Layout.new("%month3 %-day, %year %-hour12:%minute %ampm") else => panic("pattern")
+    Ok(form) := layouts.Layout.from("%month3 %-day, %year %-hour12:%minute %ampm") else => panic("pattern")
     form.print(&date.Date(2027, 1, 5, 15, 7)) == "Jan 5, 2027 3:07 PM"
 }
 ```
@@ -65,7 +65,6 @@ use std.time
 
 test "durations" {
     time.print(90 * time.second) == "1m30s"
-    time.brief(26_312 * time.millisecond) == "26.3s"
     time.parse("1m30s") == Ok(90 * time.second)
     time.parse("soon") is Err(_)
 }
@@ -96,12 +95,12 @@ test "a date" {
     day := date.Date(2024, 2, 29, 12, 30)
     day.str() == "2024-02-29T12:30:00Z"
     day.weekday() == date.Thursday
-    date.parse("2024-02-29T12:30:00Z") == Ok(day)
-    date.parse("2023-02-29") is Err(_)
+    date.Date.parse("2024-02-29T12:30:00Z") == Ok(day)
+    date.Date.parse("2023-02-29") is Err(_)
 }
 test "a date as a moment" {
     date.Date(1970, 1, 2).unix() == Some(24 * time.hour)
-    date.from_unix(24 * time.hour) == date.Date(1970, 1, 2)
+    date.Date.from_unix(24 * time.hour) == date.Date(1970, 1, 2)
     // What is out of range carries over.
     date.Date(2023, 12, 32).unix() == date.Date(2024, 1, 1).unix()
 }

@@ -34,7 +34,7 @@ Types work as they do with [JSON](json.md), with field defaults and the same att
 | a variant with fields | a table with one key |
 | `toml.Datetime` | any of the four kinds: offset datetime, local datetime, date, time |
 | `date.Date` | an offset datetime, or a date, which means midnight UTC |
-| `toml.Value` | anything: `String`, `Int`, `Real`, `Boolean`, `Datetime`, `Array`, `Table` |
+| `toml.Value` | anything: `String`, `Int`, `Real`, `Bool`, `Datetime`, `Array`, `Object` |
 
 **A `None` field with a non-`None` default comes back as the default** when you read the output again.
 

@@ -17,7 +17,7 @@ test "a cache of two" {
     _ = cache.set("b", 2)
     cache.get("a") == Some(1) and cache.peek("b") == Some(2)
     cache.set("c", 3) == Some(("b", 2))
-    cache.order() == ["c", "a"] and cache.len() == 2 and cache.has("a")
+    cache.keys() == ["c", "a"] and cache.len() == 2 and cache.has("a")
     cache.retain((_key, value) { value > 0 })
     cache.remove("a") == Some(1)
     cache.evict() == Some(("c", 3))

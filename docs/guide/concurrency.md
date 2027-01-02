@@ -21,7 +21,7 @@ prime := (n: int) -> bool {
 main := (sys: System) {
     numbers := List.generate(20_000, (i) { i })
     found := parallel.map(&numbers, (n) { prime(n) })
-    sys.stdout.print("{found.count((yes) { yes })} primes")
+    sys.stdout.print("{found.count_by((yes) { yes })} primes")
 }
 ```
 ```output

@@ -28,7 +28,7 @@ A function cannot give an `Option(&mut V)`: a `&mut` is never inside another val
 |---|---|
 | change it if it is there | `m.change(&key, (v) { v.push(1) }) is Some(_)` |
 | add it if it is not, and change it | `m.entry(key, 0) += 1`, or `entry_with` when making it costs |
-| do more around it: `return`, `break`, set names | `if m.find(&key) is Some(at) { v := m.value(at), .. }` |
+| do more around it: `return`, `break`, set names | `if m.find(&key) is Some(at) { v := m.at(at), .. }` |
 | change or drop while going through | `change_all`, `retain` |
 
 A function written in place cannot change the names around it, so `change` gives back what it returns: `last := queues.change(&name, (q) { q.pop() })`.
@@ -81,7 +81,7 @@ test "changing what is there" {
     queues.change("ann", (q) { q.pop() }) == Some(Some(1))
     queues.change("bob", (q) { q.pop() }) == None
     queues.change_all((name, q) { q.push(name.len()) })
-    if queues.find("ann") is Some(at) { queues.value(at).push(4) }
+    if queues.find("ann") is Some(at) { queues.at(at).push(4) }
     queues.pair("ann") == Some((&"ann", &[3, 4]))
     queues.reserve(100)
     mut seen: maps.Set(int) = maps.Set.new()
@@ -90,8 +90,8 @@ test "changing what is there" {
 }
 test "sets" {
     mut seen: maps.Set(str) = maps.Set.new()
-    seen.push("a")
-    not seen.push("a")
+    seen.add("a")
+    not seen.add_new("a")
     seen.len() == 1
     seen.intern("b") == 1
     seen.intern("a") == 0

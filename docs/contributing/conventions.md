@@ -44,7 +44,8 @@ These hold for all code in snacc. A name that others see is read far from where 
 | `get` | looks, and gives an `Option` | `lookup`, `fetch` |
 | `find` | the first place where something stands, as an `Option` | `position`, `index_of` |
 | `set` (changes) | puts a value under a key | `put`, `assign` |
-| `push` and `pop` (changes) | adds and takes at the end | `append`, `add` |
+| `push` and `pop` (changes) | adds and takes at the end | `append` |
+| `add` (changes) | puts an item into something without an end, as a set. `add_new` also says whether it was new | `insert_new`, `include` |
 | `remove` (changes) | takes out and gives what was there: an `Option` by key, a `bool` where there is only the key, the item by place | `delete`, `erase`, `discard` |
 | `has` | whether it is in there | `contains`, `includes`, `exists` |
 | `read` and `write` | bytes from something outside, and back | `save` |
@@ -125,6 +126,16 @@ These hold for all code in snacc. A name that others see is read far from where 
 - **[gate]** No job of the suite takes more CPU time than 100 builds of the compiler: `tests/harness/budget.sn`.
 - **[gate]** A test asks for port 0 and takes the one that it gets, since another program can have any other.
 - **[gate]** The suite reads the clock only in `tests/harness/clock.sn`, so that no check judges the machine, and starts programs only in `tests/harness/program.sn` and below `tests/harness/program/`, which ends each that hangs. What a check writes goes below `by.top`, an empty directory for each.
+
+## Names of the library
+- **[review]** A name says what happens to the thing, not how the thing is built: `push` and `pop` are for an end, and a set has none, so it has `add`.
+- **[review]** `new` makes an empty one and cannot fail. From a value it is `from`, from text it is `parse`.
+- **[review]** What belongs to one value is its method.
+- **[review]** A function in place of a value has `_by` in its name, also where the plain name is free: `find_by`, `count_by`.
+- **[review]** `first` looks and `pop_first` takes, where the first is not the end that `pop` takes.
+- **[review]** `keys()`, `values()` and `items()` lend, `list()` copies.
+- **[review]** What people read, such as a size or a length of time, is written by `std.layout`.
+- **[gate]** An old name stands in `compiler/syntax/parser/former.sn` until the version there, so that `snacc check --fix` writes the new one. With that version the table goes.
 
 ## Prose
 - **[gate]** No dash but the hyphen and no arrow, outside code.

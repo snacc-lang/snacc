@@ -51,7 +51,7 @@ checks := package.Checks(
 
 ## Fixing
 
-`--fix` only writes what keeps the meaning of a finished program: repairs of errors, and once there are none, findings that change nothing that runs. What it wrote is checked before it is saved: a fix that would leave more errors than there were is not written, and named. An unused name is left alone, since the next line may use it: `--only unused` takes those away, and an editor offers each.
+`--fix` only writes what keeps the meaning of a finished program: repairs of errors, and once there are none, findings that change nothing that runs. What it wrote is checked before it is saved: a fix that would leave more errors than there were is not written, and named. An unused name is left alone, since the next line may use it: `--only unused` takes those away, and an editor offers each. After an update of snacc it also writes the new names of the library.
 
 ## Exceptions
 

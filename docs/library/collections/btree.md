@@ -14,7 +14,7 @@ test "a map in order" {
     all.set(20, "b")
     all.entry(40, "") = "d"
     all.len() == 4 and all.has(20) and all.get(30) == Some("c")
-    all.keys() == [10, 20, 30, 40] and all.values() == ["a", "b", "c", "d"]
+    all.keys().list() == [10, 20, 30, 40] and all.values().list() == ["a", "b", "c", "d"]
     all.first() == Some((10, "a")) and all.last() == Some((40, "d"))
     all.floor(25) == Some((20, "b")) and all.ceil(25) == Some((30, "c"))
     mut seen: List(int) = []
@@ -38,7 +38,7 @@ test "change many" {
     mut all := btree.TreeMap.from(&[(2, "b"), (1, "a")])
     all.extend(&btree.TreeMap.from(&[(3, "c")]))
     all.retain((key, _value) { key != 2 })
-    all.map((key, value) { "{key}{value}" }).values() == ["1a", "3c"]
+    all.map((key, value) { "{key}{value}" }).values().list() == ["1a", "3c"]
     all.range(1, 3).list() == [(1, "a")]
     mut set := btree.TreeSet.from(&[1, 2, 3])
     set.retain((n) { n != 2 })
@@ -46,7 +46,7 @@ test "change many" {
 }
 test "a set in order" {
     mut all := btree.TreeSet.from(&[3, 1])
-    all.push(2) and not all.push(1)
+    all.add_new(2) and not all.add_new(1)
     all.list() == [1, 2, 3] and all.first() == Some(1) and all.last() == Some(3)
     all.floor(0) == None and all.ceil(0) == Some(1) and all.has(2) and all.len() == 3
     mut sum := 0
@@ -69,6 +69,6 @@ test "new ones" {
     mut map: btree.TreeMap(str, int) = btree.TreeMap.new()
     mut set: btree.TreeSet(str) = btree.TreeSet.new()
     map.set("a", 1)
-    set.push("a") and map.len() == 1
+    set.add_new("a") and map.len() == 1
 }
 ```

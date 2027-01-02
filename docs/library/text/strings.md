@@ -75,7 +75,6 @@ test "lanes of another width" {
     bytes: Simd(u8, 16) = word.bits()
     bytes.lanes[0] == 1 and bytes.lanes[3] == 4 and bytes.lanes[4] == 1
 }
-test "names" { "HTTPServer".snake() == "http_server" and "my_var".camel() == "myVar" }
 test "typing mistakes" {
     "lenght".distance("length") == 1
     "lenght".nearest(&["width", "length"]) == Some("length")

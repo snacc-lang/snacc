@@ -81,6 +81,6 @@ What a call may keep of what it is given, and how long a name stays borrowed, ar
 |---|---|
 | `s.copy()` | adds an owner, and costs almost nothing |
 | `s.value()` | a `&` to the value, which can be read but not changed |
-| `s.swap(other)` | gives the value back in exchange for `other`, or `None` when there is another owner |
+| `s.replace(other)` | gives the value back in exchange for `other`, or `None` when there is another owner |
 
 A name that holds an `Rc` can still be given another one, with `=` or through a `&mut` to it.
