@@ -25,7 +25,7 @@ test "both sides have the same key" {
     (ada, bob) := (x448.PrivateKey.random(&source), x448.PrivateKey.random(&source))
     mut context := ada.public().bytes()
     context.extend(&bob.public().bytes())
-    key := (shared: &keys.Key(56)) -> keys.Key(32) {
+    key := (shared: &keys.Shared(56)) -> keys.Key(32) {
         hkdf.of(sha2.Sha256.new, shared.reveal(), &[], &context)
     }
     key(&ada.shared(&bob.public())?) == key(&bob.shared(&ada.public())?)

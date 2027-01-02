@@ -20,7 +20,7 @@ These keys have `random(&sys.random)`, `from(&bytes)`, `reveal()` and `public()`
 
 ## std.crypto.ecdh
 
-`key.shared(&public)` gives the x of the common point as a `Key` of 32, 48 or 66 bytes. As with X25519 it is not a key yet, so give it to `hkdf`, and it does not say who the other side is. It never returns `None`: every point that `from` accepts is good.
+`key.shared(&public)` gives the x of the common point as a `Shared` of 32, 48 or 66 bytes. As with X25519 it is not a key yet, so give it to `hkdf`. It does not say who the other side is. It never returns `None`: every point that `from` accepts is good.
 
 ```test
 use std.encoding.base64

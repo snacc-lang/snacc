@@ -1,8 +1,8 @@
 # Key agreement
 
-Use `x25519` when two sides need a shared secret over a channel others can read. Each side has an `x25519.PrivateKey` and sends its `key.public()` to the other. `key.shared(&other)` is then the same `Key(32)` on both sides, and a listener cannot compute it.
+Use `x25519` when two sides need a shared secret over a channel others can read. Each side has an `x25519.PrivateKey` and sends its `key.public()` to the other. `key.shared(&other)` is then the same `keys.Shared(32)` on both sides, and a listener cannot compute it.
 
-- **It is not a key yet.** Derive one with `hkdf.of(hash, shared.reveal(), &salt, &context)`, with both public keys in `context`.
+- **It is not a key yet**, so no cipher takes it. Derive one with `hkdf.of(hash, shared.reveal(), &salt, &context)`, with both public keys in `context`.
 - `shared` returns `None` for a public key of low order. Such a key gives zeros with every private key, so no honest side has one.
 - **It does not say who the other side is.** Somebody in between can agree with both sides. A signature over the public keys rules that out.
 
@@ -22,7 +22,7 @@ test "both sides have the same key" {
     (ada, bob) := (x25519.PrivateKey.random(&source), x25519.PrivateKey.random(&source))
     mut context := ada.public().bytes()
     context.extend(&bob.public().bytes())
-    key := (shared: &keys.Key(32)) -> keys.Key(32) {
+    key := (shared: &keys.Shared(32)) -> keys.Key(32) {
         hkdf.of(sha2.Sha256.new, shared.reveal(), &[], &context)
     }
     key(&ada.shared(&bob.public())?) == key(&bob.shared(&ada.public())?)

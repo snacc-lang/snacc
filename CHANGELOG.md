@@ -103,6 +103,7 @@
 - **Breaks programs:** `Metres := (f64)` is refused. It looked like a type of its own, and was only a second name: write `Metres := f64` for that, or `Metres := (value: f64)`.
 - The page of `std.lru` says what it is for and its rules; what each function does is in its doc comment, and so in `snacc doc lru`.
 - `std.crypto`: `seal` of `chacha`, `gcm` and `gcmsiv` takes its nonce away instead of borrowing it, and a nonce has no copy, so that one cannot seal two messages. This breaks programs: write `seal(&key, nonce, ..)` for `seal(&key, &nonce, ..)`, and make one for each message.
+- `x25519`, `x448` and `ecdh`: `shared` gives a `keys.Shared(n)`, which no cipher takes: `hkdf` makes a key of it. This breaks programs that used it as a `Key(n)`, or name its type.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
@@ -179,6 +180,7 @@
 - Five messages that sent people the wrong way: a value behind an arm in a loop, a `&` in front of a value that a function takes, `put(&note.id, note)`, a list of what a loop lends, and a `?` in a closure.
 - `std.archive`: `archive.unpack` counts all that it makes against `most`: names, link targets and the directories on the way to a member as well. 184 bytes could make 20,000 directories. A directory keeps its mode, where a private one became readable by all. On Windows, names that it cannot open again, like `NUL`, `a.` and `a:b`, are `archive.Unsafe`.
 - `std.fs`: `remove_all`, and the end of a `temp_dir`, remove a tree that is deeper than the program may open files. It gave `io.TooManyOpen` and left the tree there.
+- `ecdh` wipes the y of the shared point too, from which its x follows but for three guesses.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

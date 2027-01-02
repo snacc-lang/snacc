@@ -4,6 +4,7 @@
 
 - `Key.random(&sys.random)` makes one.
 - `Key.from(&bytes)` takes bytes from `hkdf` or a random source, **never a password as it is**, and returns `None` for another length.
+- `keys.Shared(n)` is what [`x25519`](agreement.md), `x448` and `ecdh` give. No cipher takes it: `hkdf` makes a key of it. ML-KEM and X-Wing give a `Key(32)`.
 - `key.reveal()` lends the bytes, to use or store them. A copy is a plain list that nobody wipes.
 
 Every type here that holds a secret (a key, a private key, a `Scalar`) behaves the same:
