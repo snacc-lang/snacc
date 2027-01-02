@@ -112,6 +112,7 @@
 - `check --list` and `check --fix` refuse each other.
 - Conditions that capture nothing are asked once for all tasks that wait with the same one.
 - A queue between two tasks sleeps less often: on ARM an item takes about half as long.
+- The warning about a value that nobody uses says so when that value can be an error.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
