@@ -37,6 +37,13 @@ main := (sys: System) {
 main := () { n := 4 }
 ```
 
+## `unused.shadowed`
+```
+use std.lists
+List(T) { pub reversed := (&self) -> List(T) { [] } }
+main := () { _ = [1].reversed() }
+```
+
 ## `unused.raw`
 A line of `package.sn` says `raw = True` for a package in which no file names `raw` or uses `std.c`.
 

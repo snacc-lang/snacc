@@ -24,6 +24,7 @@
 - `snacc run tests --broken COUNT` breaks the compiler in one place at a time and tells what the suite does not notice.
 - Where a type lacks an interface, the error also names the type beside that interface that has it: `Secret.from(..)` for plain bytes where a key is asked for.
 - `snacc test --secrets` also holds ECDSA and ECDH over P-384 and P-521, the numbers that ECDSA and X-Wing draw, new keys of SLH-DSA, and the handshake of a TLS server to the same time for any secret.
+- The check `unused.shadowed` says which block of yours is hidden in that way.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.
@@ -126,6 +127,8 @@
 - **Breaks programs:** an attribute that nothing reads is refused: one of your own in front of a function, a value or a test, `@testing.Only` on anything but a test, and `@c.Library` on a function with a body.
 - `snacc package fetch` fetches every package that it can, and then names all that it could not. It
   stopped at the first.
+- Where a type's own module has a function of the name that a block of somebody else adds, the module's
+  goes first. Both being seen was refused, and a new method in the library broke packages.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
