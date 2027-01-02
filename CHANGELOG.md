@@ -114,6 +114,12 @@
 - A queue between two tasks sleeps less often: on ARM an item takes about half as long.
 - The warning about a value that nobody uses says so when that value can be an error.
 - A loop over a `net.Listener` ends when it is closed or its task is stopped, without a last `Err` of `Stopped`, as `incoming()` did already. Breaking for code that waited for that item.
+- **Breaking:** a generic function that gives out a `T`, or has a `&mut` to one, cannot test whether that `T` is a reference, as in `T is View(str)`: who calls would not know where it points.
+- What a call keeps is decided by its signature as it is written ([references](https://github.com/snacc-lang/snacc/blob/main/docs/language/references.md)). `set(key: &K, value: V)` of a map keeps what the value borrows and never the `&` to the key, so these are right now:
+  - `m.set("{word}!", word)`, where the values of `m` are views
+  - `m.set(i, &xs[i])` in a loop over `i`
+  - a map of functions that is filled line by line
+- A part of a value that would be put into another part of it is refused with words that say so.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

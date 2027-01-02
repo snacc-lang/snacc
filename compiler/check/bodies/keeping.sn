@@ -3,19 +3,148 @@ pub(check)
 use check.bodies.borrowing
 use check.bodies.lending
 use check.bodies.parts
+use check.bodies.places
 use check.check
 use check.explain.retained
 use check.types
 use syntax.tree
 
-// What a call is given, it may keep in what it may change. So behind every `&mut` of a call, what
-// can hold a reference holds afterwards what the other arguments borrow, and a function stores
-// through a `&mut` of its parameters only what lasts as long as what it returns may.
+// What a call is given, it may keep in what it may change and in what it gives, as far as its
+// signature lets it. So behind every `&mut` of a call, what can hold a reference holds afterwards
+// what the other arguments borrow, and a function stores through a `&mut` of its parameters only
+// what lasts as long as what it returns may.
+//
+// The signature counts as it is written. A `&K` never becomes a `V`, whatever the two stand for, so
+// a map does not keep the `&` to a key that it is given.
 
-// After the call at `e`, which lends all of `borrowed` and `makes` what it was not given. What it
-// may change is what it lends for changing itself: a `&mut` that rides along with a reference was
-// lent before.
-pub retain := (c: &mut check.Checker, borrowed: tree.Span, makes: bool, e: int) {
+// What the argument at a node borrows, for the parameter with this number.
+pub Argument := (at: int, place: int, borrowed: tree.Span)
+// What all arguments of a call borrow, and each.
+pub Passed := (all: tree.Span, each: List(Argument))
+// What is called: its type as it is written and as it is used here, and those of `self`, or -1.
+pub Signed := (written: int, used: int, mine: int = -1, me: int = -1)
+// What one part of a call borrows, and the type that is written for it and the one it has here.
+Source := (at: int, borrowed: tree.Span, written: int, used: int)
+pub Call := (all: tree.Span, sources: List(Source), makes: bool)
+
+// A call that borrows `first` for what stands before the arguments, at the node `at`. `makes` says
+// whether it runs code that can make what it was not given.
+pub made := (
+    c: &mut check.Checker
+    of: &Signed
+    first: tree.Span
+    at: int
+    passed: &Passed
+    makes: bool
+) -> Call {
+    mut out := Call(c.types.merged(passed.all, first), [], makes)
+    types.Arrow(written, gives) := c.types.see(of.written) else => return out
+    types.Arrow(used, _) := c.types.see(of.used) else => return out
+    if borrowing.makes(c, of.mine, written, gives) { out.makes = True }
+    // A function that is a value is lent by no `&`.
+    out.sources.push({
+        of.mine < 0 => Source(at, first, -1, -1)
+        Source(
+            at
+            first
+            c.types.make(types.Reference(False, of.mine))
+            c.types.make(types.Reference(False, of.me))
+        )
+    })
+    for one in &passed.each {
+        out.sources.push(Source(
+            one.at
+            one.borrowed
+            c.types.at(written, one.place)
+            c.types.at(used, one.place)
+        ))
+    }
+    out
+}
+// What of it all can get into a place whose type is written `place`. `points` says whether a
+// reference can stand there that is not part of what a type parameter stands for.
+reaching := (c: &mut check.Checker, call: &Call, place: int, points: bool) -> tree.Span {
+    call.makes or place < 0 => call.all
+    mut out := tree.Span(0, 0)
+    for one in &call.sources {
+        kept := {
+            one.written < 0 => one.borrowed
+            c.types.see(one.written) is {
+                types.Reference(_, _) and not points => behind(c, one)
+                types.Arrow(_, _) and only_asked(c, one, place) => tree.Span(0, 0)
+                _ => one.borrowed
+            }
+        }
+        out = c.types.merged(out, kept)
+    }
+    out
+}
+// What a parameter of this type is lent, which can be a view or a reference itself.
+lent_by := (c: &check.Checker, type: int) -> int {
+    c.types.see(type) is { types.Reference(_, of) => of, _ => type }
+}
+// What an argument borrows besides the `&` that it is. That one stands at the place that is lent,
+// or lends a value of the type that no name holds.
+behind := (c: &mut check.Checker, one: &Source) -> tree.Span {
+    type := lent_by(c, one.used)
+    not c.types.keeps(type) => tree.Span(0, 0)
+    lent := c.kind(one.at) is { tree.Borrow(_, of) => of, _ => one.at }
+    named := places.is_place(c, lent)
+    mut out: List(int) = []
+    for i in one.borrowed.from..one.borrowed.to {
+        by := &c.borrows[c.types.links[i]]
+        fresh := borrowing.is_nobody(c, by.root)
+            and by.type >= 0
+            and c.types.plain(by.type) == c.types.plain(type)
+        itself := (by.at == one.at or by.at == lent) and (named or fresh)
+        if not itself { out.push(c.types.links[i]) }
+    }
+    c.types.span(&out)
+}
+// Whether a function that is an argument gives nothing that could be kept, and no place is there
+// for a function of its type.
+only_asked := (c: &mut check.Checker, one: &Source, place: int) -> bool {
+    types.Arrow(parameters, gives) := c.types.see(one.used) else => return False
+    c.types.keeps(gives) or c.types.functions(place, one.written) => False
+    // It can also put what it captured into what it is lent for changing.
+    for i in parameters.from..parameters.to {
+        if c.types.see(c.types.links[i]) is types.Reference(True, to) and holds(c, to) {
+            return False
+        }
+    }
+    True
+}
+// The type that is written for what this borrow lends, behind its `&mut`, or -1.
+place_of := (c: &check.Checker, call: &Call, link: int) -> int {
+    for one in &call.sources {
+        for i in one.borrowed.from..one.borrowed.to {
+            if c.types.links[i] == link and one.written >= 0 { return lent_by(c, one.written) }
+        }
+    }
+    -1
+}
+// The type of a function of a type as it is written, and that of its `self`, or -1.
+pub signed := (c: &check.Checker, m: &types.Member, type: int) -> (int, int) {
+    m.own == types.everybody => (type, -1)
+    c.types.find_member(m.own, m.name) is {
+        Some(i) => (c.types.members[i].type, c.types.members[i].me)
+        None => (type, -1)
+    }
+}
+pub given_by := (c: &check.Checker, type: int) -> int {
+    c.types.see(type) is { types.Arrow(_, gives) => gives, _ => -1 }
+}
+// What the result of a call can hold. `gives` is its type as it is written, and `type` here.
+pub result := (c: &mut check.Checker, call: &Call, gives: int, type: int) -> tree.Span {
+    points := gives < 0 or c.types.keeps(gives)
+    some := reaching(c, call, gives, points)
+    borrowing.called(c, type, call.makes, some)
+}
+
+// After the call at `e`. What it may change is what it lends for changing itself: a `&mut` that
+// rides along with a reference was lent before.
+pub retain := (c: &mut check.Checker, call: &Call, e: int) {
+    borrowed := call.all
     // Nothing is given beside what is changed.
     if borrowed.len() < 2 { return }
     for i in borrowed.from..borrowed.to {
@@ -25,8 +154,11 @@ pub retain := (c: &mut check.Checker, borrowed: tree.Span, makes: bool, e: int) 
         if not target.changes or not holds(c, type) or not passed(c, target.at, e) {
             continue
         }
+        place := place_of(c, call, c.types.links[i])
+        points := place < 0 or c.types.slots(place).len() > 0
+        given := reaching(c, call, place, points)
         mut others: List(int) = []
-        for j in borrowed.from..borrowed.to {
+        for j in given.from..given.to {
             one := c.borrows[c.types.links[j]]
             // What one argument lends of the place, as the fields of `self` that a method reads, is
             // that place, and so is what is lent for changing by way of it. Two that are lent for
@@ -39,10 +171,9 @@ pub retain := (c: &mut check.Checker, borrowed: tree.Span, makes: bool, e: int) 
                         or leads(c, &one, &target)
                         or leads(c, &target, &one)
                 )
-            own := beside or lent
-            if not own and not only_asked(c, type, target.at, e) { others.push(c.types.links[j]) }
+            if not (beside or lent) { others.push(c.types.links[j]) }
         }
-        kept := fitting(c, type, makes, c.types.span(&others))
+        kept := fitting(c, type, call.makes, c.types.span(&others))
         store(c, target.root, kept, target.at)
         // Through a `&mut` that is kept in a name, that is the place it was taken from.
         held := c.locals[target.root].borrowed
@@ -52,32 +183,6 @@ pub retain := (c: &mut check.Checker, borrowed: tree.Span, makes: bool, e: int) 
         }
     }
 }
-// A method whose arguments hold nothing that it could keep in `self`: each is a value without a
-// reference, or a function written here that gives none. That one is only asked, unless `self` has
-// a place for functions of its type.
-only_asked := (c: &mut check.Checker, type: int, at: int, e: int) -> bool {
-    tree.Call(base, items) := c.kind(e) else => return False
-    type < 0 or not within(c, at, base) => False
-    for i in items.from..items.to {
-        mut given := c.link(i)
-        if c.kind(given) is tree.Item(_, value) { given = value }
-        typed := c.typed_at(given)
-        if typed < 0 { return False }
-        if c.kind(given) is tree.Function(_, _, _) {
-            types.Arrow(parameters, gives) := c.types.see(typed) else => return False
-            if c.types.keeps(gives) or c.types.functions(type, typed) { return False }
-            // It can also put what it captured into what it is lent for changing.
-            for j in parameters.from..parameters.to {
-                if c.types.see(c.types.links[j]) is types.Reference(True, to) and holds(c, to) {
-                    return False
-                }
-            }
-        } else if c.types.keeps(typed) {
-            return False
-        }
-    }
-    True
-}
 // Whether the borrow at `at` is an argument of the call at `e`. What a function written there
 // captures is changed by its own body, which is checked for itself.
 passed := (c: &check.Checker, at: int, e: int) -> bool {
@@ -86,11 +191,6 @@ passed := (c: &check.Checker, at: int, e: int) -> bool {
         if c.kind(node) is tree.Function(_, _, _) { return False }
         node = c.tree.around(node)
     }
-    node == e
-}
-within := (c: &check.Checker, at: int, e: int) -> bool {
-    mut node := at
-    while node > 0 and node != e { node = c.tree.around(node) }
     node == e
 }
 // Whether the name that `from` lends holds a `&mut` to the place that `to` lends.
@@ -190,8 +290,11 @@ pub store := (c: &mut check.Checker, root: int, kept: tree.Span, at: int) {
     // cannot be told: the value would borrow from itself.
     for i in kept.from..kept.to {
         one := c.borrows[c.types.links[i]]
-        if one.through and origin(c, one.root) == origin(c, root) {
-            return outlives_nothing(c, c.types.bare(c.locals[root].type), at)
+        whole := origin(c, root)
+        if one.through and origin(c, one.root) == whole {
+            type := c.types.bare(c.locals[root].type)
+            if c.types.refers(type) { retained.itself(c, whole, outside(c, whole), at) }
+            return outlives_nothing(c, type, at)
         }
     }
     // No function is put behind a `&mut` that came from outside or was made of one, so who calls
