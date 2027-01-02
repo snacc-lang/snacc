@@ -138,7 +138,7 @@ Nothing watches the clock by itself. A child past its `timeout` is ended when `w
 
 ## Ending all of it
 
-`stop(grace)` asks a child and every process below it with `Terminate`, and after `grace` nanoseconds kills what still runs. It finds those below also when they lead groups of their own. What one of them starts because it was asked is asked too. One whose parent had ended before is not found, and neither is what a child in the foreground starts after it was asked and leaves behind.
+`stop(grace)` asks a child and every process below it with `Terminate`, and after `grace` nanoseconds kills what still runs. In a [task](../concurrency/tasks.md#stopping) that is stopped it kills at once. It finds those below also when they lead groups of their own. What one of them starts because it was asked is asked too. One whose parent had ended before is not found, and neither is what a child in the foreground starts after it was asked and leaves behind.
 
 ## Environment
 
