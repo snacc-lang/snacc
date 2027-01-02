@@ -23,7 +23,7 @@ snacc build . --target aarch64-macos     --out notes-mac
 
 | Where | Note |
 |---|---|
-| Linux | a static executable that runs on any distribution |
+| Linux | a static executable that runs on any distribution, from Linux 5.3 on. Before 5.11, and in a container that forbids `close_range`, to start a program needs `/proc`, and is `io.Unsupported` without it |
 | Linux with [C](../library/system/c.md) | loaded by the system with its libraries. `--target x86_64-linux-musl` for Alpine |
 | newer CPUs only | `--level v3` uses AVX2, and the program stops at start on a CPU without it |
 

@@ -266,6 +266,8 @@
   page. A link or a symlink in a package put any Markdown file of the machine into the website.
 - `snacc package add ADDRESS --at COMMIT` takes a commit only if a branch or a tag of the address leads
   to it. A server can give out commits of a fork under the address of the package.
+- Files below a directory can be opened on a Linux that does not know `openat2` (before 5.6), and in a container whose filter forbids it. The path is then followed name by name, and still cannot lead out.
+- Programs can be started on a Linux without `close_range` (before 5.11) or behind a filter that forbids it. What is open is then read from `/proc`, and without that it is `io.Unsupported`.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

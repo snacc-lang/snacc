@@ -1,8 +1,11 @@
 pub(std)
 
+use std.fs
 use std.fs.listing
+use std.fs.walk
 use std.io
 use std.os
+use std.os.older
 use std.os.syscalls
 use std.paths
 use std.pointers
@@ -59,8 +62,52 @@ pub open := (
             0
         )
         // EAGAIN.
-        got != -11 => return Ok(os.Handle(os.check(got)?))
+        if got == -11 { continue }
+        got >= 0 => return Ok(os.Handle(got))
+        // Older than Linux 5.6, or behind a filter, which can call it a matter of permission.
+        os.kind(-got) is io.Denied | io.Unsupported and not knows_openat2() =>
+            return openat(at, path, how, new_mode)
+        return Err(os.kind(-got))
     }
+}
+// Whether the system looks at what it is asked. A question of no bytes is EINVAL to one that does.
+knows_openat2 := () -> bool { os.ask(syscalls.openat2, here, 0, 0, 0) == -22 }
+// The same as `openat2`, name by name.
+openat := (
+    at: &Option(os.Handle)
+    path: &str
+    how: int
+    mode: int
+) -> Result(os.Handle, io.Kind) {
+    path == "" => Err(io.NotFound)
+    // O_CREAT, and O_EXCL.
+    asked := walk.wanted(
+        path
+        creates = bits.and(how, 64) != 0
+        is_new = bits.and(how, 128) != 0
+        stays = bits.and(how, syscalls.o_nofollow) != 0
+    )?
+    place := walk.down(
+        handle_of(at)
+        path
+        asked.follows
+        (dir, name) {
+            next := os.ask(
+                syscalls.openat
+                dir
+                pointers.address(name)
+                standing_dir + syscalls.o_nofollow
+                0
+                0
+                0
+            )
+            Ok(os.Handle(os.check(next)?))
+        }
+        target
+    )?
+    flags := bits.or(how, syscalls.o_nofollow + { asked.is_dir => syscalls.o_directory, 0 })
+    got := os.ask(syscalls.openat, place.dir(), pointers.address(&place.name), flags, mode, 0, 0)
+    Ok(os.Handle(os.check(got)?))
 }
 // Without `follows`, a link as the last name is `NotDir`.
 pub open_dir := (
@@ -193,12 +240,15 @@ pub symlink := (at: &Option(os.Handle), path: &str, to: &str) -> Result((), io.K
 // Where the link points, cut off behind 4096 bytes; `NotLink` if it is none.
 pub read_link := (at: &Option(os.Handle), path: &str) -> Result(str, io.Kind) {
     (dir, name) := parent(at, path)?
+    target(handle_of(&dir), &name)
+}
+target := (dir: int, name: &List(u8)) -> Result(str, io.Kind) {
     // PATH_MAX, and `readlink` writes no 0 at the end.
     room := List.repeat(u8(0), 4097)
     got := os.ask(
         syscalls.read_link
-        handle_of(&dir)
-        pointers.address(&name)
+        dir
+        pointers.address(name)
         pointers.address(&room)
         4096
     )
@@ -372,4 +422,71 @@ test "a program for Windows has a path that is right in every process" {
     foreign.path == "/proc/{own}/fd/{foreign.file.number}"
     here := image(&"\x7FELF".bytes())?
     here.path == "/proc/self/fd/{here.file.number}"
+}
+// Opens in every way what somebody may ask for, and says what came of it.
+tries := (top: &str) -> List(str) {
+    at := Some(open_dir(&None, top).expect("a directory"))
+    seen := (got: Result(os.Handle, io.Kind)) -> str {
+        got is { Ok(file) => "{stat(&file).map((it) { it.id.file })}", Err(why) => "{why}" }
+    }
+    mut out: List(str) = []
+    for path in [
+        "", ".", "..", "./", "a", "a/", "in", "in/", "in/b", "in/../a", "in/../../a", "/a", "to_a"
+        "to_a/", "to_in", "to_in/", "to_in/b", "to_in/../a", "out", "abroad", "abroad/a", "loop"
+        "loose", "in/up", "in/up/a", "none", "none/a", "a/b", "in//b", "in/./b", "in/..", "deep/b"
+    ] {
+        for how in [
+            reading
+            path_only
+            path_only + syscalls.o_nofollow
+            reading + syscalls.o_directory
+            reading + syscalls.o_directory + syscalls.o_nofollow
+        ] { out.push("`{path}` {how}: {seen(open(&at, path, how))}") }
+    }
+    for how in [exclusive, appending] {
+        for path in [
+            "a", "in", "in/", "to_a", "out", "abroad/new", "loose", "new/", "in/up/a", "new"
+        ] {
+            said := open(&at, path, how) is { Ok(_) => "made", Err(why) => "{why}" }
+            out.push("`{path}` made {how}: {said}")
+        }
+        for path in ["absent", "new"] { _ = remove(&at, path) }
+    }
+    out
+}
+test "paths lead to the same places without `openat2`" {
+    temp := fs.scratch()?
+    dir := temp.dir()
+    dir.make_dir("top")?
+    dir.make_dir("top/in")?
+    for path in ["a", "top/a", "top/in/b"] { dir.write(path, &path.bytes())? }
+    for (path, to) in [
+        ("to_a", "a")
+        ("to_in", "in")
+        ("out", "../a")
+        ("abroad", "..")
+        ("loop", "loop")
+        ("loose", "absent")
+        ("in/up", "..")
+        ("deep", "in/up/to_in")
+    ] { dir.symlink(to, "top/{path}")? }
+    top := "{temp.path()}/top"
+    known := tries(&top)
+    // ENOSYS, and EPERM as some filters say it.
+    for error in [38, 1] {
+        code := older.ends(&[syscalls.openat2], error, () {
+            // It is the calls of a file that are tried here, and not one that stayed.
+            os.ask(syscalls.openat2, 0, 0, 0, 0) != -error => 126
+            found := tries(&top)
+            for i in 0..known.len() {
+                if found[i] != known[i] {
+                    _ = os.write_str(2, &"{known[i]}, but without the call {found[i]}\n")
+                    return 1
+                }
+            }
+            0
+        })
+        if code != 0 { panic("{error}: {code}") }
+    }
+    dir.list(".")?.len() == 2
 }

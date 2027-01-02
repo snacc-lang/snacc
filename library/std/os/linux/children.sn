@@ -4,6 +4,7 @@ use std.io
 use std.lists
 use std.os
 use std.os.files
+use std.os.older
 use std.os.signals
 use std.os.syscalls
 use std.pointers
@@ -45,6 +46,37 @@ limit := (which: int, most: int) -> List(int) {
     least := { own[1] >= 0 and own[1] < most => own[1], most }
     [least, least]
 }
+// CLOSE_RANGE_CLOEXEC.
+close_on_exec := 4
+// The words of the room for a part of a directory.
+listed_most := 512
+// Has nothing from descriptor 3 on go to the next program, without `close_range`. It runs where
+// nothing may ask for memory: `path` is that of a directory with a file for each that is open, and
+// `room` has `listed_most` words. 0, or the error.
+shut := (path: int, room: int) -> int {
+    dir := os.ask(syscalls.openat, -100, path, files.reading + syscalls.o_directory)
+    // ENOENT: without `/proc` nobody can say what is open, so this is ENOSYS.
+    dir < 0 => { dir == -2 => -38, dir }
+    while {
+        got := os.ask(syscalls.getdents64, dir, room, listed_most * 8)
+        if got <= 0 {
+            _ = os.ask(syscalls.close, dir)
+            return got
+        }
+        mut at := room
+        while at < room + got {
+            mut file := 0
+            mut c := at + 19
+            while raw.byte(c) >= '0' and raw.byte(c) <= '9' {
+                file = file * 10 + int(raw.byte(c) - '0')
+                c += 1
+            }
+            // FD_CLOEXEC.
+            if file > 2 { _ = os.ask(syscalls.fcntl, file, setfd, 1) }
+            at += raw.byte(at + 16) + int(raw.byte(at + 17)) * 256
+        }
+    }
+}
 // Dies with the parent.
 pub spawn := (path: &str, with: &environment.Spawn) -> Result(int, io.Kind) {
     // A program here locks itself.
@@ -55,6 +87,11 @@ pub spawn := (path: &str, with: &environment.Spawn) -> Result(int, io.Kind) {
     own := os.ask(syscalls.getpid)
     room := &with.memory is { Some(most) => limit(rlimit_as, most), None => [] }
     time := &with.cpu is { Some(_) => limit(rlimit_cpu, with.seconds()), None => [] }
+    // Before Linux 5.11, or behind a filter, the child looks up what is open. It may not ask for
+    // memory, so the room for that is made here.
+    knows := os.ask(syscalls.close_range, 0xFFFF_FFFF, 0xFFFF_FFFF, close_on_exec) == 0
+    listed: List(int) = { knows => [], List.repeat(0, listed_most) }
+    open_files := pointers.cstr("/proc/self/fd")?
     mut why := [0]
     // The child shares this memory until exec, so no handler may run in it. fork would copy the
     // page tables.
@@ -85,7 +122,12 @@ pub spawn := (path: &str, with: &environment.Spawn) -> Result(int, io.Kind) {
             why[0] = os.ask(syscalls.prlimit64, 0, rlimit_cpu, pointers.address(&time))
         }
         // What was inherited and is not CLOEXEC goes no further: CLOSE_RANGE_CLOEXEC, from 3 on.
-        if why[0] == 0 { why[0] = os.ask(syscalls.close_range, 3, 0xFFFF_FFFF, 4) }
+        if why[0] == 0 {
+            why[0] = {
+                listed.len() == 0 => os.ask(syscalls.close_range, 3, 0xFFFF_FFFF, close_on_exec)
+                shut(pointers.address(&open_files), pointers.address(&listed))
+            }
+        }
         if with.kept is Some(file) { _ = os.ask(syscalls.fcntl, file, setfd, 0) }
         // Restore SIGPIPE.
         os.ignore_sigpipe(False)
@@ -226,3 +268,33 @@ pub watch := (child: int) -> Result(os.Handle, io.Kind) {
 }
 
 test "one that has ended started none" { started(&[(process = 1, mark = 0)]).len() == 0 }
+test "a child gets no file that it was not given, also without `close_range`" {
+    // One that is not closed in children, unless somebody sees to it.
+    starts := () -> int {
+        os.dup(1, 200) < 0 => 124
+        args := ["sh", "-c", "test -e /proc/self/fd/1 && ! test -e /proc/self/fd/200"]
+        with := environment.Spawn(
+            args
+            0
+            [0, 1, 2]
+            None
+            None
+            False
+            None
+            []
+            []
+            True
+            False
+        )
+        spawn("/bin/sh", &with) is {
+            Ok(child) => os.wait(child).map((it) { it.code() }).or(123)
+            Err(_) => 122
+        }
+    }
+    // EINVAL is Linux 5.9 and 5.10, which have the call without this flag.
+    for error in [38, 1, 22] {
+        code := older.ends(&[syscalls.close_range], error, starts)
+        if code != 0 { panic("{error}: {code}") }
+    }
+    older.ends(&[], 0, starts) == 0
+}
