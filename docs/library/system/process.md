@@ -121,7 +121,7 @@ To hand your own terminal over to such a program, see [`terminal.raw`](../termin
 
 - Memory is shared until one of the two writes to it, so a copy starts in about a millisecond, however much there is. Neither sees what the other changes, and a panic in the copy ends only the copy.
 - **The copy has to end with `exit`**, since both run what comes after `fork`.
-- Only the thread that called `fork` goes on in the copy, which starts others of its own when it needs them. Its stdin is empty.
+- Only the thread that called `fork` goes on in the copy, which starts others of its own when it needs them. Its stdin is empty. A [shared value](../concurrency/tasks.md#tasksshared) that another task was changing at that moment can be half changed, so using it in the copy panics.
 - Open files and connections belong to both.
 - On Windows `fork` is `io.Unsupported`.
 

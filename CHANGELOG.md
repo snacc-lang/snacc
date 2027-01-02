@@ -110,6 +110,8 @@
 - `hmac`, `hkdf`, `Blake2b.keyed` and `blake3.derive` take their key as a `Secret`, a `Key(n)` or a `Shared(n)`, and `argon2.of` its `secret` as an `Option` of a `Secret`, so that key and message cannot change places. An empty key of HMAC is a panic. This breaks programs: write `&Secret.from(bytes)` for `&bytes`, and `&key` for `key.reveal()`.
 - `std.crypto`: `from_der` and `from_pem` of a key say why they refuse a file with a `keys.Refusal`: `Locked` with a password, `OtherKind`, such as "a public key of Ed25519", or `Unreadable`. `tls.Identity.from` says it with a `tls.Mismatch`. This breaks programs that take the `Option`: add `.ok()`, or match `Ok` and `Err`.
 - `check --list` and `check --fix` refuse each other.
+- Conditions that capture nothing are asked once for all tasks that wait with the same one.
+- A queue between two tasks sleeps less often: on ARM an item takes about half as long.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
@@ -195,6 +197,10 @@
 - A program with tasks gives the memory of a burst back to the system also when most of it was in pieces of a few sizes. Before, all of that stayed.
 - After `sys.tasks.trim_after(None)` a later `trim_after(Some(time))` works again. Before, one waiting task could switch it off for good.
 - The examples whose tasks wait for each other use `together`. With `over` they could wait for ever when the system gave fewer threads.
+- A `timeout` of `when`, `acquire`, `push` or `pop` also counts while another task has the value. Before, the wait for the turn had no end.
+- A very long `timeout`, such as `int.max()`, no longer panics.
+- After `fork`, using a shared value that another task was changing at that moment panics. Before, the copy waited for ever.
+- On a busy machine the last of 2,000 tasks whose time is over was up to 2 seconds late, and is now some 50 ms late.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

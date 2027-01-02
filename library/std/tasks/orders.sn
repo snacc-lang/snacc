@@ -1,0 +1,195 @@
+pub(std.tasks)
+
+use std.io
+use std.tasks.order
+use std.tasks.running
+use std.tasks.schedule
+use std.tasks.semaphore
+use std.tasks.waits
+use std.time
+
+// Tests that run `turns` in every order: std/tasks/schedule.sn.
+
+// How many tasks may have to wait although they could go on. Each more takes some 20 times as long,
+// so with four tasks it is one less. Those who wait are the first ones there.
+most := 2
+tried(R) := (run: (&running.Tasks) -> R, switches: int = most) -> List(R) {
+    schedule.every(switches, (one) { run(&running.scheduled(one.copy())) })
+}
+
+test "every order is tried, also the one that goes wrong" {
+    // Two read before one writes only when somebody else goes on in between.
+    sums := tried((tasks) {
+        held := tasks.shared(0)
+        for _ in tasks.over(&[1, 2], 2, (_) {
+            now := held.get()
+            held.change((it) { it = now + 1 })
+        }) { }
+        held.get()
+    })
+    sums.len() > 10 and sums.has(1) and sums.has(2)
+}
+test "one at a time has the turn, and all get it" {
+    _ = tried((tasks) {
+        held := tasks.shared((inside = 0, sum = 0))
+        for _ in tasks.over(&[1, 2, 3], 3, (_) {
+            held.change((it) {
+                if it.inside != 0 { panic("two have the turn") }
+                it.inside = 1
+                order.pause()
+                it.inside = 0
+                it.sum += 1
+            })
+        }) { }
+        if held.get().sum != 3 { panic("a change is gone") }
+    })
+}
+test "a permit goes around" {
+    _ = tried((tasks) {
+        gate := semaphore.new(1)
+        for got in tasks.over(&[1, 2, 3], 3, (_) { gate.acquire() is Ok(_) }) {
+            if not got { panic("no permit") }
+        }
+    })
+}
+test "who has no end gets what one with an end leaves" {
+    late := tried((tasks) {
+        free := tasks.shared(0)
+        take := (timeout: Option(int)) -> bool {
+            free.when((it) { it > 0 }, (it) { it -= 1 }, timeout) is Ok(_)
+        }
+        mut taken := 0
+        for got in tasks.over(&[0, 1, 2], 3, (which) {
+            which == 0 => take(Some(time.second))
+            which == 1 => take(None)
+            free.change((it) { it += 1 })
+            free.change((it) { it += 1 })
+            False
+        }) { if got { taken += 1 } }
+        if taken + free.get() != 2 or taken == 0 { panic("{taken} taken, {free.get()} left") }
+        taken == 1
+    })
+    late.has(True) and late.has(False)
+}
+test "conditions of all kinds are asked" {
+    _ = tried((tasks) {
+        step := tasks.shared(0)
+        for _ in tasks.over(&[0, 1, 2], 3, (which) {
+            which == 0 => step.when((it) { it >= 1 }, (it) { it += 1 }) is Ok(_)
+            // This one captures something.
+            which == 1 => step.when((it) { it > which }, (it) { it += 1 }) is Ok(_)
+            step.change((it) { it += 1 })
+            True
+        }) { }
+        if step.get() != 3 { panic("somebody did not go on") }
+    })
+}
+test "more than are woken at once all go on after one change" {
+    is_open := (it: &bool) -> bool { it.copy() }
+    _ = tried(
+        (tasks) {
+            open := tasks.shared(False)
+            for got in tasks.over(&[1, 2, 3, 0], 4, (which) {
+                which == 0 => {
+                    open.change((it) { it = True })
+                    True
+                }
+                which == 1 => {
+                    // It can be woken, and gone when its turn comes.
+                    _ = open.when(is_open, (_) { }, timeout = Some(time.second))
+                    True
+                }
+                open.when(is_open, (_) { }) is Ok(_)
+            }) { if not got { panic("one is left") } }
+        }
+        switches = most - 1
+    )
+}
+test "whoever is stopped leaves, and the others go on" {
+    _ = tried((tasks) {
+        free := tasks.shared(0)
+        for which in tasks.over(&[0, 1, 2], 3, (which) {
+            which == 0 => {
+                free.change((it) { it += 1 })
+                0
+            }
+            _ = free.when((it) { it > 1 }, (it) { it -= 1 })
+            which.copy()
+        }) { if which == 0 { break } }
+        free.when((it) { it == 1 }, (it) { it -= 1 }, timeout = Some(0)).expect("it is free")
+    })
+}
+test "who sleeps in line is woken after the turn went to the one in front" {
+    _ = tried(
+        (tasks) {
+            held := tasks.shared(0)
+            for _ in tasks.over(&[3, 0, 1, 2], 4, (which) {
+                if which == 3 {
+                    // It asks until the one in front has the turn.
+                    _ = held.when((it) { it > 9 }, (_) { }, timeout = Some(3))
+                    return
+                }
+                // The others come meanwhile.
+                held.change((it) { _ = waits.pass({ which == 0 => 1, 5 }), it += 1 })
+                // It is back before the one that it woke.
+                if which == 0 { held.change((it) { it += 1 }) }
+            }) { }
+            if held.get() != 4 { panic("a change is gone") }
+        }
+        switches = most - 1
+    )
+}
+test "a time ends the wait for the turn as well" {
+    early := tried((tasks) {
+        held := tasks.shared(0)
+        mut is_early := False
+        for which in tasks.over(&[0, 1, 2], 3, (which) {
+            which == 2 => {
+                got := held.when((_) { True }, (it) { it += 1 }, timeout = Some(time.second))
+                { got is Err(why) and why.kind == io.TimedOut => 2, 0 }
+            }
+            held.change((it) { order.pause(), it += 1 })
+            0
+        }) { if which == 2 { is_early = True } }
+        is_early
+    })
+    early.has(True) and early.has(False)
+}
+test "who was not asked is asked once those who were chosen find nothing" {
+    _ = tried(
+        (tasks) {
+            step := tasks.shared(0)
+            for got in tasks.over(&[1, 2, 3, 0], 4, (which) {
+                which == 0 => {
+                    step.change((it) { it = 1 })
+                    step.change((it) { it = 2 })
+                    True
+                }
+                which == 3 => step.when((it) { it == 2 }, (_) { }) is Ok(_)
+                _ = step.when((it) { it == 1 }, (_) { }, timeout = Some(time.second))
+                True
+            }) { if not got { panic("one is left") } }
+        }
+        switches = most - 1
+    )
+}
+test "who was chosen and goes leaves its place to the next" {
+    // One function, so both stand in one ring.
+    is_open := (it: &int) -> bool { it == 1 }
+    _ = tried((tasks) {
+        open := tasks.shared(0)
+        for got in tasks.over(&[1, 2, 0], 3, (which) {
+            which == 0 => {
+                open.change((it) { it = 1 })
+                // It has the turn for a while and changes nothing.
+                _ = open.when((it) { order.pause(), it == 7 }, (_) { }, timeout = Some(1))
+                True
+            }
+            which == 1 => {
+                _ = open.when(is_open, (_) { }, timeout = Some(time.second))
+                True
+            }
+            open.when(is_open, (_) { }) is Ok(_)
+        }) { if not got { panic("one is left") } }
+    })
+}

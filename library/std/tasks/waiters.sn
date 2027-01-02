@@ -1,0 +1,253 @@
+pub(std.tasks)
+
+use std.numbers
+use std.os
+use std.tasks.blocks
+use std.tasks.chain
+use std.tasks.lock
+use std.tasks.order
+use std.tasks.waits
+
+// The lists of those who wait for a shared value. All of them come and go under the `gate`, and
+// everything here runs while it is held.
+
+// Those who wait one behind the other.
+Row := (first: int, last: int)
+
+// `lock` is 0 while the turn is free, 1 once it is taken, and 2 once it is taken and somebody may
+// stand in line. The thread `owner` has it. In `line` are those who want the turn, the one who came
+// first in front, and so many of them are `awake`. Among those who wait for a change, `asking` has
+// one for each ring of the same condition, and `kinds` those of them whose condition others can
+// share. The one `asked` right now must stay.
+//
+// Of those in line `coming` were chosen by a change, and there can be `wave` of these, or two.
+// `unasked` says that the last change did not ask everybody, or had no room for all, and `owed`
+// that there is room again.
+//
+// The first in line gets the turn itself from `due` on, and did so the last time at `given`. `copy`
+// says in which copy of the program they all are.
+pub Turn := (
+    lock: int
+    owner: int
+    gate: int
+    line: Row
+    asking: Row
+    kinds: int
+    asked: int
+    due: int
+    given: int
+    copy: int
+    wave: int
+    coming: int
+    awake: int
+    unasked: bool
+    owed: bool
+) {
+    // Nobody waits any more.
+    pub forget := (&mut self) {
+        self.gate = 0
+        self.line.first = 0
+        self.asking.first = 0
+        self.kinds = 0
+        self.asked = 0
+        self.wave = 0
+        self.coming = 0
+        self.awake = 0
+        self.unasked = False
+        self.owed = False
+    }
+    // Goes to the end of the line, awake.
+    pub line_up := (&mut self, one: &mut Waiter) {
+        one.is_lined = True
+        one.sleeps = False
+        self.awake += 1
+        chain.append(
+            raw.address(&self.line.first)
+            raw.address(&self.line.last)
+            raw.address(&one.place)
+            raw.address(one)
+        )
+    }
+    // Waits for a change, behind all others or in front.
+    pub ask_later := (&mut self, one: &mut Waiter, is_first: bool) {
+        (head, last) := (raw.address(&self.asking.first), raw.address(&self.asking.last))
+        place := raw.address(&one.place)
+        one.ring.close()
+        first := self.ring_of(one.kind)
+        if first != 0 {
+            leader := at(first)
+            one.ring.join(&mut leader.ring)
+            if is_first { self.lead(leader, one) }
+            return
+        }
+        if is_first {
+            chain.prepend(head, last, place, raw.address(one))
+        } else {
+            chain.append(head, last, place, raw.address(one))
+        }
+        if one.kind != 0 {
+            chain.push(raw.address(&self.kinds), raw.address(&one.kin), raw.address(one))
+        }
+    }
+    // The first of the ring with this condition, or 0. There are as many as a program has such
+    // functions for one value, and mostly one or two.
+    ring_of := (&self, kind: int) -> int {
+        kind == 0 => 0
+        for one in chain.each(raw.address(&self.kinds)) { if at(one).kind == kind { return one } }
+        0
+    }
+    // Another one of the ring is asked for all of it from now on.
+    lead := (&mut self, before: &mut Waiter, one: &mut Waiter) {
+        chain.replace(
+            raw.address(&before.place)
+            raw.address(&one.place)
+            raw.address(one)
+            raw.address(&self.asking.last)
+        )
+        chain.remove(raw.address(&before.kin))
+        chain.push(raw.address(&self.kinds), raw.address(&one.kin), raw.address(one))
+    }
+    // No longer waits for a change. It gives the place of the one who is asked instead of it.
+    pub unask := (&mut self, one: &mut Waiter) -> int {
+        next := one.ring.next
+        one.ring.part()
+        not chain.stands(raw.address(&one.place)) => 0
+        if next != raw.address(&one.ring) {
+            heir := at(next - raw.address(&one.ring) + raw.address(one))
+            self.lead(one, heir)
+            return raw.address(&heir.place)
+        }
+        chain.unlink(raw.address(&one.place), raw.address(&self.asking.last))
+        chain.remove(raw.address(&one.kin))
+        0
+    }
+    // The ring that is asked at this place is the last one the next time.
+    pub turn_back := (&mut self, place: int) {
+        one := chain.named(place)
+        chain.unlink(place, raw.address(&self.asking.last))
+        chain.append(raw.address(&self.asking.first), raw.address(&self.asking.last), place, one)
+    }
+    // Whether its condition is being asked right now.
+    pub asks := (&self, one: &Waiter) -> bool { self.asked == raw.address(one) }
+    // A change lets this one go on, and it no longer stands among those who ask.
+    pub choose := (&mut self, one: &mut Waiter) {
+        one.is_chosen = True
+        self.coming += 1
+        self.line_up(one)
+    }
+    // It looks by itself.
+    pub wakes := (&mut self, one: &mut Waiter) {
+        if one.is_lined and one.sleeps { one.sleeps = False, self.awake += 1 }
+    }
+    // It is about to.
+    pub sleeps := (&mut self, one: &mut Waiter) {
+        if one.is_lined { one.sleeps = True, self.awake -= 1 }
+    }
+    // Leaves the line.
+    step_out := (&mut self, one: &mut Waiter) {
+        chain.unlink(raw.address(&one.place), raw.address(&self.line.last))
+        one.is_lined = False
+        if not one.sleeps { self.awake -= 1 }
+        // Room for one who was not asked.
+        if one.is_chosen { self.coming -= 1, self.owed = self.owed or self.unasked }
+    }
+    // It took the turn.
+    pub enter := (&mut self, one: &mut Waiter) {
+        self.step_out(one)
+        // It can have been 1 although somebody sleeps in line: whoever came in between took it so.
+        raw.put(raw.address(&self.lock), { self.line.first == 0 and not self.owed => 1, 2 })
+    }
+    // Goes without the turn.
+    pub part := (&mut self, one: &mut Waiter) {
+        if one.is_lined { self.step_out(one) } else { _ = self.unask(one) }
+    }
+    // The first in line has the turn, which stays taken. It gives the bell to wake it by.
+    pub hand := (&mut self) -> int {
+        one := at(chain.first(raw.address(&self.line.first)))
+        self.enter(one)
+        one.has_turn = True
+        // Before it is the owner, or who looks for a circle finds one that waits for itself.
+        _ = lock.swap(raw.address(&blocks.of(one.thread).wanted), 0)
+        raw.put(raw.address(&self.owner), one.thread)
+        if not order.is_scheduled() { self.given = os.clock(True) }
+        waits.raised(one.thread)
+    }
+    // It is awake and has it. The time counts from now: waking can take longer than `open` on a
+    // busy machine, and then each change would hand over. It took as long as it took, and the next
+    // one comes late enough for that to be a small part of all.
+    pub served := (&mut self) {
+        if order.is_scheduled() { return }
+        now := os.clock(True)
+        self.due = now + numbers.max(open, (now - self.given) * 4)
+    }
+    // The turn is free, so somebody in line has to be awake. It gives the bell to wake one by, or
+    // 0.
+    pub rouse := (&mut self) -> int {
+        self.line.first == 0 or self.awake > 0 => 0
+        one := at(chain.first(raw.address(&self.line.first)))
+        self.wakes(one)
+        waits.raised(one.thread)
+    }
+}
+// How long a turn is given to whoever comes first, in nanoseconds.
+open := 500_000
+// The turn at this address, and how many words of memory one takes.
+pub of := (turn: int) -> &mut Turn { raw.point(turn) }
+pub words := { none: List(Turn) = [], raw.size_of(&none) / 8 }
+
+// A thread that waits, in its own stack. `fits` is the address of its condition, and `kind` the
+// same number for all who have the same. It is in line or among those who ask by `place`, and there
+// only for its `ring`, which others with the same condition stand in. It `leaves` once nobody asks
+// its condition any more.
+pub Waiter := (
+    thread: int
+    fits: int
+    kind: int
+    place: chain.Link
+    kin: chain.Link
+    ring: chain.Ring
+    is_lined: bool
+    is_chosen: bool
+    has_turn: bool
+    sleeps: bool
+    leaves: bool
+)
+// The one at this address.
+pub at := (waiter: int) -> &mut Waiter { raw.point(waiter) }
+// Memory for one of this thread, in no list.
+pub room := () -> Array(Waiter, 1) {
+    none := chain.Link(0, 0, 0)
+    alone := chain.Ring(0, 0)
+    Array.repeat(
+        Waiter(raw.heap(), 0, 0, none.copy(), none, alone, False, False, False, False, False)
+    )
+}
+
+test "a turn is not given back without a look while somebody counts on one" {
+    memory := List.repeat(0, words)
+    all := of(raw.word(raw.address(&memory)))
+    mut mine := room()
+    one: &mut Waiter = raw.point(raw.address(&mut mine))
+    all.lock = 2
+    all.choose(one)
+    all.enter(one)
+    all.lock == 1 and not all.owed
+    // Somebody else stands in line, and the turn was taken by one who did not look.
+    mut other := room()
+    two: &mut Waiter = raw.point(raw.address(&mut other))
+    all.lock = 1
+    all.choose(one)
+    all.line_up(two)
+    all.sleeps(two)
+    all.enter(one)
+    all.lock == 2 and all.awake == 0
+    all.wakes(two)
+    all.enter(two)
+    all.lock == 1
+    all.lock = 2
+    // Somebody had no room beside this one.
+    all.unasked = True
+    all.choose(one)
+    all.enter(one)
+    all.lock == 2 and all.owed and all.coming == 0 and all.awake == 0
+}
