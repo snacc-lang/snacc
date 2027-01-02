@@ -23,6 +23,7 @@
 - A closure can take apart what it is given where it names it: `sorted_on(((word, n)) { (-n, word) })`.
 - `snacc run tests --broken COUNT` breaks the compiler in one place at a time and tells what the suite does not notice.
 - Where a type lacks an interface, the error also names the type beside that interface that has it: `Secret.from(..)` for plain bytes where a key is asked for.
+- `snacc test --secrets` also holds ECDSA and ECDH over P-384 and P-521, the numbers that ECDSA and X-Wing draw, new keys of SLH-DSA, and the handshake of a TLS server to the same time for any secret.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.

@@ -64,7 +64,7 @@ There are further exceptions, none of which reveals the key:
 - the number of attempts an ML-DSA signature takes, and its hints and challenge
 - which random bytes ML-DSA discards when it makes a key
 
-The test suite runs [`snacc test --secrets`](../../tools/secrets.md) over each function. SLH-DSA is not checked: its secrets only go into SHA-2 and SHA-3, which are, and everything else that decides is in the signature. `verifies` works on public data and is left out.
+The test suite runs [`snacc test --secrets`](../../tools/secrets.md) over each function. Of SLH-DSA only a new key is checked, since signing takes too long for that: its secrets only go into SHA-2 and SHA-3, and everything else that decides is in the signature. `verifies` works on public data and is left out.
 
 This holds for these functions, on Linux, on x86-64 and ARM, for the secrets tried. The programs for macOS and Windows come from the same compiler and are not checked. A program that compares a secret list with `==`, branches on a secret or uses it as an index shows it in its timing: [check yours the same way](../../tools/secrets.md).
 
