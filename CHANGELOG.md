@@ -261,6 +261,8 @@
 - `snacc package add` and `update` stop with the reason where an address does not give the newest
   release. What it takes back was passed by in silence, and a later refusal was reported as if it
   were that of the address.
+- `snacc doc --html --guide` reads pages only from below the current directory or that of the first
+  page. A link or a symlink in a package put any Markdown file of the machine into the website.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
