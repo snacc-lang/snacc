@@ -446,12 +446,14 @@ use std.io
 use std.lists
 use std.numbers
 use std.strings
+use std.tasks
 use std.time
 
-// The longest time without a byte until the answer to the last ping, once this side reads again.
-late := (sys: &System, port: int) -> Result(int, io.Error) {
+// Reads nothing until the server owes the answer to the last ping. The server asks nobody anything
+// for an hour, so only the room that reading makes can have it sent.
+stalled := (sys: &System, port: int, heard: &tasks.Shared(bool)) -> Result((), io.Error) {
     stream := sys.net.host("127.0.0.1", port).connect()?
-    stream.set_timeout(Some(20 * time.second), Some(20 * time.second))?
+    stream.set_timeout(Some(time.minute), Some(time.minute))?
     head := ["GET / HTTP/1.1", "host: a", "upgrade: websocket", "connection: Upgrade", "sec-websocket-version: 13", "sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ=="]
     stream.write(&"{head.join("\r\n")}\r\n\r\n".bytes())?
     // Pings whose answers nobody reads, far more than there is room for.
@@ -460,33 +462,47 @@ late := (sys: &System, port: int) -> Result(int, io.Error) {
     mut many: List(u8) = []
     for _ in 0..1000 { many.extend(&ping) }
     for _ in 0..100 { stream.write(&many)? }
+    // The last one, and a word behind it, which the server says when it has it.
     stream.write(&[0x89, 0x84, 0, 0, 0, 0, 0x6C, 0x61, 0x73, 0x74])?
-    sys.clock.sleep(300 * time.millisecond)?
-    mut longest := 0
+    stream.write(&[0x81, 0x82, 0, 0, 0, 0, 0x68, 0x69])?
+    heard.when((it) { it.copy() }, (_it) { })?
+    // The one worker of the server answers this once it has laid the socket aside.
+    other := sys.net.host("127.0.0.1", port).connect()?
+    other.set_timeout(Some(time.minute), Some(time.minute))?
+    other.write(&"GET /there HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n".bytes())?
+    mut said: List(u8) = []
+    while not str.from(&said).has("there") {
+        piece := other.read(1000)?
+        if piece.len() == 0 { return Err(io.Error("the server", io.Closed)) }
+        said.extend(&piece)
+    }
     mut end := ""
     while not end.has("last") {
-        began := sys.clock.steady()
         piece := stream.read(1_000_000)?
-        longest = numbers.max(longest, sys.clock.steady() - began)
         if piece.len() == 0 { return Err(io.Error("the server", io.Closed)) }
         end = str.from(&piece.slice(numbers.max(piece.len() - 200, 0), piece.len()))
     }
-    Ok(longest)
+    Ok(())
 }
 main := (sys: System) -> Result(()) {
     door := sys.net.listen(0)?
     port := door.port()?
-    tries := 2
+    heard := sys.tasks.shared(False)
     for said in sys.tasks.over(&[True, False], 2, (side) -> Result(str) {
         if not side {
-            // Who looks again each second is quick by chance at times, and seldom twice.
-            mut quick := 0
-            for _ in 0..tries { if late(&sys, port)? < 300 * time.millisecond { quick += 1 } }
+            stalled(&sys, port, &heard)?
             door.close()
-            return Ok("{quick} of {tries} are quick")
+            return Ok("the last answer came")
         }
-        server := http.Server(&sys.tasks, &sys.clock, workers = 1, talk = Some((_socket, _said) { }))
-        server.run(door.incoming(), (request) { request.upgrade() })?
+        server := http.Server(&sys.tasks, &sys.clock, workers = 1, talk = Some((_socket, said) {
+            if said is Said(_) { heard.change((it) { it = True }) }
+        }))
+        server.run(door.incoming(), (request) {
+            request.url.path() is {
+                "/there" => http.Response.plain("there")
+                _ => request.upgrade(idle = time.hour)
+            }
+        })?
         Ok("")
     }) {
         text := said?
@@ -496,4 +512,4 @@ main := (sys: System) -> Result(()) {
 }
 threads
 prints
-2 of 2 are quick
+the last answer came
