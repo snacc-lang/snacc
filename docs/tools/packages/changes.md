@@ -39,6 +39,20 @@ be taken because something is wrong with it, `update` ends with 1.
 An address that does not answer leaves its packages as they are. The others are updated, and
 `update` ends with 1.
 
+## A release that takes more
+
+```sh
+snacc package update  # ! ann/toml: 1.3.0 also takes net.Net: to allow that, change its line in package.sn
+```
+
+Until 1.2.0 nobody could hand `ann/toml` the network, and with 1.3.0 somebody can. `update` stays with the version before. Ask yourself why it needs that, then add it to `takes` in its line and run `update` again, or take that version with `snacc package add ann/toml@1.3.0`. After a release that takes less the line gets shorter.
+
+- **It counts for packages that others bring too**: each has a line of its own.
+- **What a type holds counts**, also in a list or a map. For an interface of the package the rights that fit it are written, so it cannot grow under the same name. A release that now uses `raw` is stopped like this as well.
+- A release whose types cannot be read is not taken.
+- A line of before has no `takes`. The next `update` writes it, and until then counts what the version that you have takes.
+- `takes` says nothing about a function that you pass, or about what a package does with what you give it.
+
 ## A package that moved
 
 `add` and `update` say when an address redirects, and give the command that writes the new one down. Until then the old one is used.

@@ -27,7 +27,7 @@ pub Known := (system: int, rights: List(int), names: maps.Map(int, str)) {
     }
     // What the public functions of this file take, by name, and those of the types that they give.
     pub taken := (&self, c: &mut check.Checker, file: int) -> List(str) {
-        mut walk := Walk(maps.Set.new(), maps.Set.new(), [])
+        mut walk := Walk(maps.Set.new(), maps.Set.new(), maps.Set.new(), [])
         for v in 0..c.values.len() {
             // A second name for a function is none of its own.
             if c.values[v].file == file
@@ -40,7 +40,24 @@ pub Known := (system: int, rights: List(int), names: maps.Map(int, str)) {
         for d in 0..c.types.declarations.len() {
             one := c.types.declarations[d]
             if one.file == file and one.node > 0 and is_shown(c, file, one.name) {
-                walk.open.push(behind(c, d))
+                // Who makes one gets its fields, which can have a value already.
+                real := behind(c, d)
+                walk.open.push(real)
+                if c.types.declarations[real].file != 0 {
+                    made := itself(c, real)
+                    self.given(c, made, &mut walk)
+                }
+            }
+        }
+        // A method that the file adds to a type of others is given one.
+        for m in 0..c.types.members.len() {
+            one := c.types.members[m]
+            if one.file == file
+                    and one.own >= 0
+                    and c.views.audiences[one.audience] == privacy.All {
+                me := itself(c, one.own)
+                self.type(c, me, &mut walk)
+                self.given(c, one.type, &mut walk)
             }
         }
         mut i := 0
@@ -56,36 +73,53 @@ pub Known := (system: int, rights: List(int), names: maps.Map(int, str)) {
         }
         walk.found.items().copy().sorted()
     }
-    // What a function of this type is given, and which types it gives.
+    // A value of this type comes from the package, as a constant or from a function. What counts is
+    // what the functions take that stand in it, wherever that is.
     given := (&self, c: &mut check.Checker, type: int, walk: &mut Walk) {
-        types.Arrow(parameters, gives) := c.types.see(type) else => return
-        for one in c.types.list(parameters) { self.type(c, one, walk) }
-        self.given(c, gives, walk)
-        mut all := [c.types.plain(gives)]
-        mut i := 0
-        while i < all.len() {
-            if c.types.see(all[i]) is types.Known(d, _) and not walk.open.has(&d) {
-                walk.open.push(d)
-            }
-            for one in parts(c, all[i]) { if not all.has(&one) { all.push(one) } }
-            i += 1
+        now := c.types.plain(type)
+        if walk.handed.has(&now) { return }
+        _ = walk.handed.push(now)
+        opened(c, now, walk)
+        if c.types.see(now) is types.Arrow(parameters, _) {
+            for one in c.types.list(parameters) { self.type(c, one, walk) }
         }
+        for one in within(c, now) { self.given(c, one, walk) }
     }
+    // A value of this type goes to the package. What a function in it takes counts too, as the
+    // package can hand it one of its own.
     type := (&self, c: &mut check.Checker, type: int, walk: &mut Walk) {
         now := c.types.plain(type)
         if walk.seen.has(&now) { return }
         _ = walk.seen.push(now)
-        is_right := c.types.see(now) is {
-            types.Known(d, _) => d == self.system or (is_library(c, d) and self.leads(c, now))
-            types.Any(d, _) => self.fits(c, d)
-            _ => False
+        opened(c, now, walk)
+        mut next := within(c, now)
+        c.types.see(now) is {
+            types.Known(d, arguments) => {
+                // What a map or a list of the library holds is what counts.
+                if self.holds(c, arguments) {
+                    next = parts(c, now)
+                } else if d == self.system or (is_library(c, d) and self.leads(c, now)) {
+                    self.name(c, d, now, walk)
+                    next = plain(c, arguments)
+                }
+            }
+            types.Any(d, _) => {
+                if is_library(c, d) {
+                    if self.fits(c, d) { self.name(c, d, now, walk) }
+                } else {
+                    // Another release can ask for more by the same name, so those that fit are
+                    // named.
+                    for one in self.fitting(c, d) { self.name(c, one, now, walk) }
+                }
+            }
+            types.Arrow(parameters, _) => next.extend(&plain(c, parameters))
+            _ => ()
         }
-        if is_right and c.types.see(now) is types.Known(d, _) | types.Any(d, _) {
-            name := self.names.get(&d) is { Some(it) => it, None => c.show(now) }
-            _ = walk.found.push(name)
-            return
-        }
-        for one in parts(c, now) { self.type(c, one, walk) }
+        for one in &next { self.type(c, one, walk) }
+    }
+    holds := (&self, c: &mut check.Checker, span: tree.Span) -> bool {
+        for one in c.types.list(span) { if self.leads(c, one) { return True } }
+        False
     }
     // Whether a value of the type holds a right.
     leads := (&self, c: &mut check.Checker, type: int) -> bool {
@@ -104,13 +138,34 @@ pub Known := (system: int, rights: List(int), names: maps.Map(int, str)) {
     }
     // Whether a right can stand behind an interface.
     fits := (&self, c: &mut check.Checker, face: int) -> bool {
-        not rights.acts(c, face) => False
-        for d in &self.rights { if fitted.satisfies(c, d, face) { return True } }
-        False
+        self.fitting(c, face).len() > 0
+    }
+    fitting := (&self, c: &mut check.Checker, face: int) -> List(int) {
+        mut out: List(int) = []
+        not rights.acts(c, face) => out
+        for d in &self.rights { if fitted.satisfies(c, d, face) { out.push(d) } }
+        out
+    }
+    name := (&self, c: &check.Checker, d: int, type: int, walk: &mut Walk) {
+        _ = walk.found.push(self.names.get(&d) is { Some(it) => it, None => c.show(type) })
     }
 }
-// What was looked at on the way, `found` by name. `open` are the types whose functions count.
-Walk := (found: maps.Set(str), seen: maps.Set(int), open: List(int))
+// What was looked at on the way, `found` by name: `seen` what goes to the package, and `handed`
+// what comes from it. `open` are the types whose functions count.
+Walk := (found: maps.Set(str), seen: maps.Set(int), handed: maps.Set(int), open: List(int))
+opened := (c: &check.Checker, type: int, walk: &mut Walk) {
+    if c.types.see(type) is types.Known(d, _) | types.Any(d, _) and not walk.open.has(&d) {
+        walk.open.push(d)
+    }
+}
+// The types that stand in this one, but for what a type of the library keeps to itself.
+within := (c: &mut check.Checker, type: int) -> List(int) {
+    c.types.see(type) is types.Known(d, arguments) and is_library(c, d) => plain(c, arguments)
+    parts(c, type)
+}
+plain := (c: &check.Checker, span: tree.Span) -> List(int) {
+    c.types.list(span).map((one) { c.types.plain(one) })
+}
 // The rights that `System` leads to: its fields, and what their functions give.
 led := (c: &mut check.Checker, system: int) -> List(int) {
     mut out: List(int) = []
@@ -152,7 +207,7 @@ parts := (c: &mut check.Checker, type: int) -> List(int) {
         types.Reference(_, of) | types.Arrow(_, of) => c.types.span(&[of])
         _ => tree.Span(0, 0)
     }
-    c.types.list(span).map((one) { c.types.plain(one) })
+    plain(c, span)
 }
 // The type of a declaration, with its own parameters in it.
 itself := (c: &mut check.Checker, d: int) -> int {

@@ -26,6 +26,7 @@ uses := [
         url = "https://example.org/toml"
         rev = "4f2a..."
         hash = "sha256:9c01..."
+        takes = ["fs.Reader"]
     )
     package.Dir("libs/shapes")
 ]
@@ -83,7 +84,7 @@ With the name of a listed package instead of a URL, `add` changes its version, o
 
 `snacc package fetch` downloads what the lists name and your machine lacks, for somebody who just got the program. No other command uses the network, so a build works without it. Packages are cached once for all programs in `~/.cache/snacc/packages`, or below `XDG_CACHE_HOME`. To clear that, delete the directory: `fetch` gets back what a program needs.
 
-In CI, run `snacc package fetch` and then build. `fetch` never changes `package.sn` and takes only the files with the hashes there, so there is no lock file and no flag to freeze one. To keep the cache between runs, point `XDG_CACHE_HOME` at a directory and use `package.sn` as its key.
+In CI, run `snacc package fetch` and then build. `fetch` never changes `package.sn` and takes only the files with the hashes there, so there is no lock file and no flag to freeze one. It ends with 1 when a package can be given more than its line [says](#rights). To keep the cache between runs, point `XDG_CACHE_HOME` at a directory and use `package.sn` as its key.
 ## Versions
 
 A release that cannot be taken [is passed over](packages/changes.md#a-release-that-is-passed-over). From 1.0 on the first number says that something breaks, and below that the middle one. `add` and `update` take the newest version that does not break and that your snacc can read. `snacc package update --check` shows what there is. It ends with 1 when `update` would change something or an address does not answer, and else with 0:
@@ -105,14 +106,13 @@ There is one version of each package in a program. `add` stops when two packages
 - A release stays what it was. When its tag is at another commit now or gone, `add` and `update` say so and keep your files.
 - A package holds plain files with names that every system can have. Links, submodules, more than 10000 files and directories and more than 64 MB are refused before a file of it is written.
 - The download has a limit of its own, since `git` gets the whole repository and not only your package: 128 MB. A server that says nothing for 120 seconds is given up, or after the seconds of `http.lowSpeedTime` in your settings of `git`.
-- A URL has only letters, digits and `-._~:/@%+`, and no password.
-- When the package at a URL calls itself something else, `update` stops.
+- A URL has only letters, digits and `-._~:/@%+`, and no password. When the package at a URL calls itself something else, `update` stops.
 - `git` never obeys the settings of the directory you stand in, only yours.
 - `add` never writes `raw = True`, but says when a package uses it. An existing `raw` stays only for the same files.
 
 ## Rights
 
-A package has no rights of its own. It can only touch what its functions take, and `snacc package tree` lists that in `takes`: `fs.Reader` for one that reads files, `System` for one that can do everything. A function that you pass, or a type of yours, does what you wrote it to. Even then it can run forever, panic or `exit` the program. `use "file"` only reaches files in the package directory.
+A package has no rights of its own. It can only touch what its functions take, and `snacc package tree` lists that in `takes`: `fs.Reader` for one that reads files, `System` for one that can do everything. A function that you pass, or a type of yours, does what you wrote it to. Even then it can run forever, panic or `exit` the program. `use "file"` only reaches files in the package directory. **No release gets more by itself**: `add` writes what a package can be given into its line, as `takes = ["fs.Reader"]`, and [`update` passes over a release that takes more](packages/changes.md#a-release-that-takes-more) until you change that line. So it is in the diff that others read.
 
 **The exception is `raw`**, access to the machine, which no signature shows. A package has it only when the program says `raw = True`, and only in files that begin with `pub(...)`, which [others cannot use](../language/modules.md). Others name its `raw` nowhere, but whoever calls its functions can do what these do. So a package without `raw` that uses one with it is listed as `raw by NAME`. One it brings along needs its own line that says so. `snacc check` warns about a `raw = True` that no file needs.
 

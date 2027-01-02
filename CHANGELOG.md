@@ -27,6 +27,7 @@
 - The check `unused.shadowed` says which block of yours is hidden in that way.
 - `sys.net.public()` gives a `Net` that reaches only what is out in the world, whatever a name resolves to. It is for a program that fetches addresses of strangers: the address is judged after the lookup, right before each connection, also behind a redirect. Through a proxy it asks for addresses only.
 - `ip.is_global(&address)`, by the registries of IANA.
+- `snacc package add` writes into the line of a package what it can be given, such as `takes = ["fs.Reader"]`. `add` and `update` pass over a release that takes more, until somebody changes that line, and `snacc package fetch` ends with 1 when a package takes more than its line says.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.
@@ -133,6 +134,7 @@
   goes first. Both being seen was refused, and a new method in the library broke packages.
 - The pages of `std.bitset` and `std.btree` say what they are for; what each function does is in its doc comment.
 - The help of `check` says that it looks for findings too, and `--open`, which only editors use, is not listed.
+- `takes` of `snacc package tree` names what a list or a map holds, the rights that fit an interface of the package itself, and what a method takes that the package adds to a type of others.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
