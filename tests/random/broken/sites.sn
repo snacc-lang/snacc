@@ -1,0 +1,433 @@
+use std.encoding.json
+use std.lists
+use std.maps
+use std.random
+use std.strings
+
+// Every place where the compiler can be broken, found in the words and signs that its own lexer
+// reads: `snacc debug tokens` of the compiler that is known to work.
+
+pub Sort :=
+        Compare | Equal | Sum | Product | Logic | Negation | Number | Truth | Condition | Arm |
+        Statement | Jump {
+    pub str := (&self) -> str {
+        for v in @Sort.variants { if v.has(self) { return v.name.snake() } }
+        ""
+    }
+}
+// Bytes `from..to` of a file become `new`.
+pub Edit := (from: int, to: int, new: str)
+// `within` is the definition that it stands in, and `number` counts those of its sort there, so
+// that the same change is found in a tree whose lines moved. `probe` makes the compiler stop where
+// the change is, which tells whether any test comes there.
+pub Change := (
+    file: str
+    line: int
+    column: int
+    sort: Sort
+    within: str
+    number: int
+    edits: List(Edit)
+    probe: List(Edit)
+    was: str
+    now: str
+) {
+    pub place := (&self) -> str { "{self.file}:{self.line}:{self.column}" }
+    pub key := (&self) -> str { "{self.file} {self.within} {self.sort} {self.number}" }
+}
+
+Said := (at: str, kind: str, text: str)
+// One word or sign, by the bytes of its file. `close` is the bracket that it opens or closes, and
+// `around` the innermost one that it stands in, or -1.
+Word := (kind: str, text: str, line: int, column: int, from: int, around: int, close: int)
+File := (path: str, text: str, words: List(Word))
+
+opens := (kind: &str) -> bool { kind is "Open" | "OpenList" | "OpenBlock" }
+closes := (kind: &str) -> bool { kind is "Close" | "CloseList" | "CloseBlock" }
+separates := (kind: &str) -> bool { kind is "Line" | "Comma" }
+// Where each line of a file starts.
+starts := (text: &str) -> List(int) {
+    mut out := [0]
+    for i in 0..text.len() { if text[i] == '\n' { out.push(i + 1) } }
+    out
+}
+// A column counts characters, and an edit counts bytes.
+offset := (text: &str, start: int, column: int) -> int {
+    mut at := start
+    for _ in 1..column {
+        at += 1
+        while at < text.len() and text[at] >= 128 and text[at] < 192 { at += 1 }
+    }
+    at
+}
+
+// The words of each file, from the lines of JSON that `debug tokens` writes.
+read := (tokens: &str, sources: &maps.Map(str, str)) -> Result(List(File), str) {
+    mut out: List(File) = []
+    mut lines: List(int) = []
+    mut open: List(int) = []
+    for line in tokens.lines() {
+        said: Said = json.parse(line).map_err((why) { "a token is no JSON: {why}: {line}" })?
+        Some((before, column)) := said.at.cut_last(":") else => return Err("no place: {said.at}")
+        Some((path, row)) := before.cut_last(":") else => return Err("no place: {said.at}")
+        if out.len() == 0 or out[out.len() - 1].path != path {
+            Some(text) := sources.get(path) else => return Err("a token of an unread file: {path}")
+            out.push(File(path.copy(), text, []))
+            lines = starts(&out[out.len() - 1].text)
+            open = []
+        }
+        last := out.len() - 1
+        Some(at_line) := int.parse(row) else => return Err("no line: {said.at}")
+        Some(at_column) := int.parse(column) else => return Err("no column: {said.at}")
+        from := offset(&out[last].text, lines[at_line - 1], at_column)
+        // A word that is not where the lexer says would make a change of something else.
+        if not said.kind is "Str" | "StrPart" | "Unquote" | "Line" | "End"
+                and not said.text.ends_with("…") {
+            here := from + said.text.len() <= out[last].text.len()
+                and out[last].text.slice(from, from + said.text.len()) == said.text
+            if not here { return Err("{said.at}: `{said.text}` does not stand there") }
+        }
+        mut close := -1
+        if closes(&said.kind) {
+            Some(other) := open.pop() else => return Err("a bracket too many at {said.at}")
+            close = other
+            out[last].words[other].close = out[last].words.len()
+        }
+        around := open.last().or(-1)
+        if opens(&said.kind) { open.push(out[last].words.len()) }
+        out[last].words.push(
+            Word(said.kind.copy(), said.text.copy(), at_line, at_column, from, around, close)
+        )
+    }
+    Ok(out)
+}
+
+File {
+    // The first word of the item that `i` stands in, among those of the same bracket.
+    head := (&self, i: int) -> int {
+        around := self.words[i].around
+        mut at := i
+        while at > 0 {
+            before := &self.words[at - 1]
+            if at - 1 == around { break }
+            if before.around == around and separates(&before.kind) { break }
+            at -= 1
+        }
+        at
+    }
+    // Behind the last word of the item that starts at `from`.
+    tail := (&self, from: int) -> int {
+        around := self.words[from].around
+        mut at := from
+        while at < self.words.len() {
+            one := &self.words[at]
+            if around >= 0 and at == self.words[around].close { break }
+            if one.around == around and (separates(&one.kind) or one.kind == "End") { break }
+            at += 1
+        }
+        at
+    }
+    // The first word of that kind from `from` up to `to`, in no bracket below that of `from`.
+    find := (&self, from: int, to: int, kinds: &List(str)) -> Option(int) {
+        for i in from..to {
+            if self.words[i].around == self.words[from].around and kinds.has(self.words[i].kind) {
+                return Some(i)
+            }
+        }
+        None
+    }
+    end := (&self, i: int) -> int { self.words[i].from + self.words[i].text.len() }
+    // Behind the last byte of the words before `i`.
+    ended := (&self, i: int) -> int {
+        mut at := self.words[i].from
+        while at > 0 and self.text[at - 1] is ' ' | '\n' { at -= 1 }
+        at
+    }
+    // Whether the block that opens at `i` holds the arms of a match.
+    matches := (&self, i: int) -> bool { i > 0 and self.words[i - 1].kind == "Is" }
+    // A panic in front of the statement that `i` is part of, or around the value of its arm. None
+    // where nothing runs.
+    probe := (&self, i: int) -> List(Edit) {
+        // A condition that holds: what follows a bare panic is refused as unreachable.
+        stop := "if 1 > 0 \{ panic(\"probe\") \}"
+        mut at := i
+        while self.words[at].around >= 0 {
+            head := self.head(at)
+            block := self.words[at].around
+            if self.words[block].kind == "OpenBlock" {
+                to := self.tail(head)
+                arrow := self.find(head, to, &["Then"])
+                if arrow is Some(then) and at > then {
+                    value := self.words[then + 1].from
+                    behind := self.ended(to)
+                    return [Edit(value, value, "\{ {stop}, "), Edit(behind, behind, " \}")]
+                }
+                if arrow is None and not self.matches(block) {
+                    from := self.words[head].from
+                    return [Edit(from, from, "{stop}, ")]
+                }
+            }
+            at = block
+        }
+        []
+    }
+    // Whether the words from `from` to `to` are a statement that can be left out: a call, a change
+    // or a jump.
+    statement := (&self, from: int, to: int) -> bool {
+        first := &self.words[from]
+        block := first.around
+        block < 0 or self.words[block].kind != "OpenBlock" or self.matches(block) => False
+        self.find(from, to, &["Becomes", "Then"]) is Some(_) => False
+        first.kind is "Return" | "Break" | "Continue" => True
+        changes := [
+            "PlusGives", "MinusGives", "TimesGives", "OverGives", "RestGives", "PlusWrapsGives"
+            "MinusWrapsGives", "TimesWrapsGives", "Equals"
+        ]
+        self.find(from, to, &changes) is Some(_) => True
+        first.kind == "Small" and self.words[to - 1].kind == "Close"
+    }
+    // The same file without these bytes: newlines stay, so that no line moves.
+    blank := (&self, from: int, to: int) -> str {
+        mut out: List(u8) = []
+        for i in from..to {
+            c := self.text[i]
+            if c == '\n' { out.push(c) } else if c < 128 or c >= 192 { out.push(' ') }
+        }
+        str.from(&out)
+    }
+
+    // What can be done at the word `i`, as its sort and the edits.
+    at := (&self, i: int) -> List((sort: Sort, edits: List(Edit))) {
+        word := &self.words[i]
+        from := word.from
+        to := self.end(i)
+        one := (sort: Sort, new: str) -> List((sort: Sort, edits: List(Edit))) {
+            [(sort = sort, edits = [Edit(from, to, new)])]
+        }
+        binary := i > 0
+            and self.words[i - 1].kind is "Small" | "Big" | "Number" | "Close" | "CloseList" |
+                "CloseBlock" | "Unquote" | "Character"
+        mut out: List((sort: Sort, edits: List(Edit))) = word.kind is {
+            "Less" => one(Compare, "<=")
+            "AtMost" => one(Compare, "<")
+            "More" => one(Compare, ">=")
+            "AtLeast" => one(Compare, ">")
+            "Same" => one(Equal, "!=")
+            "Differs" => one(Equal, "==")
+            "Plus" => one(Sum, "-")
+            "Minus" and binary => one(Sum, "+")
+            "PlusGives" => one(Sum, "-=")
+            "MinusGives" => one(Sum, "+=")
+            "Times" => one(Product, "+")
+            "Over" => one(Product, "*")
+            "Rest" => one(Product, "/")
+            "And" => one(Logic, "or")
+            "Or" => one(Logic, "and")
+            "Not" => one(Negation, "")
+            "Number" => higher(word.text) is { Some(n) => one(Number, n), None => [] }
+            "Big" and word.text == "True" => one(Truth, "False")
+            "Big" and word.text == "False" => one(Truth, "True")
+            "Break" => one(Jump, "continue")
+            "Continue" => one(Jump, "break")
+            _ => []
+        }
+        if word.kind is "If" | "While"
+                and self.words[i + 1].kind != "OpenBlock"
+                and self.find(i, self.words.len(), &["OpenBlock"]) is Some(block) {
+            out.push(self.turned(i + 1, block))
+        }
+        if word.kind == "Then" {
+            head := self.head(i)
+            block := word.around
+            mut to_word := self.tail(head)
+            if block >= 0 and self.words[block].kind == "OpenBlock" and head < i {
+                if to_word < self.words.len() and self.words[to_word].kind == "Comma" {
+                    to_word += 1
+                }
+                start := self.words[head].from
+                behind := {
+                    self.words[to_word].kind == "Comma" => self.words[to_word].from
+                    self.ended(to_word)
+                }
+                out.push((sort = Arm, edits = [Edit(start, behind, self.blank(start, behind))]))
+                if not self.matches(block) { out.push(self.turned(head, i)) }
+            }
+        }
+        if i > 0 and (separates(&self.words[i - 1].kind) or self.words[i - 1].kind == "OpenBlock") {
+            stop := self.tail(i)
+            if stop > i and self.statement(i, stop) {
+                behind := self.ended(stop)
+                out.push((sort = Statement, edits = [Edit(from, behind, self.blank(from, behind))]))
+            }
+        }
+        out
+    }
+    // `not (..)` around the condition in the words from `from` up to `to`.
+    turned := (&self, from: int, to: int) -> (sort: Sort, edits: List(Edit)) {
+        start := self.words[from].from
+        behind := self.ended(to)
+        (sort = Condition, edits = [Edit(start, start, "not ("), Edit(behind, behind, ")")])
+    }
+}
+// The number one higher, in decimal.
+higher := (text: &str) -> Option(str) {
+    mut digits := text.replace("_", "")
+    mut base := 10
+    if digits.strip_prefix("0x") is Some(rest) { base = 16, digits = rest.copy() }
+    if digits.strip_prefix("0b") is Some(rest) { base = 2, digits = rest.copy() }
+    mut n := 0
+    for c in digits.bytes() {
+        value := { c >= '0' and c <= '9' => c - '0', bits.or(c, 32) - 'a' + 10 }
+        if value >= base or n > (int.max() - 16) / base { return None }
+        n = n * base + int(value)
+    }
+    Some((n + 1).str())
+}
+
+// A file with these edits, which do not overlap and stand in the order of the file. Where the new
+// text is shorter, spaces keep all behind it in its column.
+pub changed := (text: &str, edits: &List(Edit)) -> str {
+    rewritten(text, edits, (edit, old) {
+        "{edit.new}{" ".repeat(numbers_over(old.len(), edit.new.len()))}"
+    })
+}
+// The file as it was, with spaces where `changed` has more, so that what is in it stands in the
+// same columns: a compiler that is made of both with the same bytes does the same.
+pub spaced := (text: &str, edits: &List(Edit)) -> str {
+    rewritten(text, edits, (edit, old) {
+        "{old}{" ".repeat(numbers_over(edit.new.len(), old.len()))}"
+    })
+}
+numbers_over := (a: int, b: int) -> int { a > b => a - b, 0 }
+rewritten := (text: &str, edits: &List(Edit), by: (&Edit, str) -> str) -> str {
+    mut out: List(u8) = []
+    mut from := 0
+    for edit in edits {
+        out.push_str(text.slice(from, edit.from))
+        out.push_str(by(edit, text.slice(edit.from, edit.to)))
+        from = edit.to
+    }
+    out.push_str(text.slice(from, text.len()))
+    str.from(&out)
+}
+// The first line of what was there, and of what is there now.
+shown := (text: &str, edits: &List(Edit)) -> str {
+    mut start := edits[0].from
+    while start > 0 and text[start - 1] != '\n' { start -= 1 }
+    mut stop := edits[0].from
+    while stop < text.len() and text[stop] != '\n' { stop += 1 }
+    text.slice(start, stop).trim().copy()
+}
+
+// All changes of these files, in the order of the files and their words. Nothing inside of a
+// `test` is changed.
+pub all := (
+    tokens: &str
+    sources: &maps.Map(str, str)
+) -> Result(List(Change), str) {
+    mut out: List(Change) = []
+    for file in &read(tokens, sources)? {
+        mut within := ""
+        mut counts: maps.Map(str, int) = maps.Map.new()
+        mut skip := 0
+        for i in 0..file.words.len() {
+            if i < skip { continue }
+            word := &file.words[i]
+            if word.around < 0 and word.column == 1 and word.kind is "Small" | "Big" {
+                within = word.text.copy()
+            }
+            if word.around < 0 and word.kind == "Test" {
+                if file.find(i, file.words.len(), &["OpenBlock"]) is Some(block) {
+                    skip = file.words[block].close + 1
+                }
+                continue
+            }
+            for found in &file.at(i) {
+                sort := found.sort.copy()
+                key := "{within} {sort}"
+                number := counts.get(&key).or(0)
+                counts.set(key, number + 1)
+                edits := found.edits.copy()
+                new := changed(&file.text, &edits)
+                out.push(Change(
+                    file.path.copy()
+                    word.line
+                    word.column
+                    sort
+                    within.copy()
+                    number
+                    edits.copy()
+                    file.probe(i)
+                    shown(&file.text, &edits)
+                    shown(&new, &edits)
+                ))
+            }
+        }
+    }
+    Ok(out)
+}
+// Every change once, in the order that the seed gives: each takes a sort at random, and the next of
+// that sort, so that the many numbers do not crowd out the rest. The same on every system.
+pub ordered := (all: &List(Change), seed: int) -> List(Change) {
+    mut sorts: List(List(int)) = []
+    for v in @Sort.variants {
+        mut some: List(int) = []
+        for i in 0..all.len() { if v.has(&all[i].sort) { some.push(i) } }
+        sorts.push(some)
+    }
+    mut rng := random.Rng.new(u64(seed))
+    for some in &mut sorts { rng.shuffle(&mut some) }
+    mut out: List(Change) = []
+    while {
+        mut left: List(int) = []
+        for i in 0..sorts.len() { if sorts[i].len() > 0 { left.push(i) } }
+        if left.len() == 0 { break }
+        from := left[rng.below(left.len())]
+        if sorts[from].pop() is Some(at) { out.push(all[at].copy()) }
+    }
+    out
+}
+
+test "a number one higher, in any base" {
+    higher("0") == Some("1")
+    higher("1_000") == Some("1001")
+    higher("0x1F") == Some("32")
+    higher("18446744073709551615") == None
+}
+test "what is changed and what is spaced stand in the same columns" {
+    longer := [Edit(2, 3, "<=")]
+    changed("a < b", &longer) == "a <= b"
+    spaced("a < b", &longer) == "a <  b"
+    shorter := [Edit(0, 4, "")]
+    changed("not a", &shorter) == "    a"
+    spaced("not a", &shorter) == "not a"
+}
+// `a < 1` as a statement, in a block of `test` and outside of it, with a string that holds it too.
+test "what stands in a test stays, and what is not there is refused" {
+    said := (line: int, column: int, kind: str, text: str) -> str {
+        json.print(&Said("c.sn:{line}:{column}", kind, text)).expect("JSON")
+    }
+    outcome := (text: str, tokens: &List(str)) -> str {
+        mut sources: maps.Map(str, str) = maps.Map.new()
+        sources.set("c.sn", text)
+        all(&tokens.join("\n"), &sources) is {
+            Ok(found) => found.map((one) { "{one.line} {one.sort}: {one.now}" }).join("; ")
+            Err(why) => why
+        }
+    }
+    block := (first: str, line: int) -> List(str) {
+        [
+            said(line, 1, { first == "test" => "Test", "Small" }, first)
+            said(line, 6, "OpenBlock", "\{")
+            said(line, 8, "Small", "a")
+            said(line, 10, "Less", "<")
+            said(line, 12, "Number", "1")
+            said(line, 14, "CloseBlock", "\}")
+            said(line, 15, "Line", "")
+        ]
+    }
+    outcome("test \{ a < 1 \}\n", &block("test", 1)) == ""
+    outcome("main \{ a < 1 \}\n", &block("main", 1))
+        == "1 compare: main \{ a <= 1 \}; 1 number: main \{ a < 2 \}"
+    outcome("main \{ a > 1 \}\n", &block("main", 1)) == "c.sn:1:10: `<` does not stand there"
+}

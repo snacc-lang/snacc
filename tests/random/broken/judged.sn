@@ -1,0 +1,140 @@
+use harness.cases
+use harness.jobs
+use harness.judge
+use harness.limits
+use harness.said
+use harness.seats
+use std.encoding.json
+use std.fs
+use std.lists
+use std.maps
+use std.strings
+
+// The part of a search that judges one compiler: a run of the suite in a program of its own, which
+// can be ended with all that it started. It runs the jobs that it is told to, in that order, and
+// says of each how it went.
+
+// `sound` is the compiler that is known to work, where a failure is asked of it too. With `all`
+// every job runs, in place of `jobs`.
+pub Order := (sound: Option(str), jobs: List(str), all: bool = False)
+// `Unsound` fails with the compiler that works too, and `Chance` failed once and then held.
+pub State := Started | Passed | Failed | Chance | Unsound
+pub Event := (state: State, job: str, group: str, what: str = "", took: int = 0)
+// A line that begins with this is an event, and all else is noise of the suite.
+pub mark := "broken:"
+
+// What of a failure is kept.
+kept := 300
+
+group := (job: &jobs.Job) -> str {
+    job is {
+        Case(c, _) => "cases {c.where}"
+        Together(some, _) => "cases {some[0].where}"
+        Seeds(_, _) => "families"
+        Example(_) => "spec examples"
+        Whole(one) => "whole: {one.name}"
+        Sweeps(_) => "sweeps"
+        Mended(c) => "mended {c.where}"
+    }
+}
+// What is wrong with a job, by what its failures or the words of its refusals say.
+wrong := (bench: &jobs.Bench, job: &jobs.Job) -> (what: str, took: int) {
+    found := bench.judge(job)
+    mut failures := found.failures.copy()
+    if found.said.len() > 0 {
+        failures.extend(&said.changed(
+            &bench.sys.fs
+            &bench.written
+            &found.said
+            False
+            &bench.by.colors
+        ))
+    }
+    failures.len() == 0 => (what = "", took = found.time)
+    what := "{failures[0].name}: {failures[0].what}"
+    (what = short(&what), took = found.time)
+}
+short := (what: &str) -> str {
+    mut to := what.len()
+    if to > kept {
+        to = kept
+        while to > 0 and what[to] >= 128 and what[to] < 192 { to -= 1 }
+    }
+    what.slice(0, to)
+}
+
+bench := (
+    by: &judge.Judge
+    compiler: str
+    written: &List(cases.Case)
+    count: int
+) -> Result(jobs.Bench, str) {
+    program := by.sys.process.program(compiler).map_err((e) { e.str() })?
+    judging := judge.Judge(
+        by.sys
+        program
+        compiler
+        // As long as the suite gives a program: what hangs is ended from outside, by what the job
+        // took before.
+        limits.patience
+        made = by.made.copy()
+        cores = by.cores
+        colors = by.colors.copy()
+        seats = Some(seats.Seats.new(&by.sys.tasks, count))
+    )
+    Ok(jobs.Bench(
+        by.sys
+        judging
+        fs.read_str(&by.sys.fs, said.path).or("").replace(" // here", "")
+        written.copy()
+        jobs.Wanted("", None)
+        count
+    ))
+}
+
+// `by` has the compiler that is judged, and `path` the order.
+pub run := (
+    by: &judge.Judge
+    written: &List(cases.Case)
+    path: str
+    count: int
+) -> Result((), str) {
+    text := fs.read_str(&by.sys.fs, path).map_err((e) { e.str() })?
+    order: Order = json.parse(text).map_err((why) { "{path}: {why}" })?
+    judged := bench(by, by.path.copy(), written, count)?
+    sound := &order.sound is {
+        Some(it) => Some(bench(by, it, written, count)?)
+        None => None
+    }
+    every := jobs.all(by.sys, &judged.by, written, &judged.wanted).map_err((why) { why.str() })?
+    mut chosen: List(jobs.Job) = []
+    if order.all {
+        chosen = every
+    } else {
+        mut places: maps.Map(str, int) = maps.Map.new()
+        for i in 0..every.len() { places.set(every[i].key(), i) }
+        for key in &order.jobs {
+            if places.get(key) is Some(i) { chosen.push(every[i].copy()) }
+        }
+    }
+    say := (event: Event) {
+        line := json.print(&event).expect("an event is JSON")
+        by.sys.stdout.print("{mark}{line}")
+    }
+    for _ in by.sys.tasks.over(&chosen, count, (job) {
+        key := job.key()
+        sort := group(job)
+        say(Event(Started, key.copy(), sort.copy()))
+        first := wrong(&judged, job)
+        if first.what == "" {
+            say(Event(Passed, key, sort, took = first.took))
+        } else if &sound is Some(other) and wrong(other, job).what != "" {
+            say(Event(Unsound, key, sort, first.what.copy(), first.took))
+        } else if wrong(&judged, job).what == "" {
+            say(Event(Chance, key, sort, first.what.copy(), first.took))
+        } else {
+            say(Event(Failed, key, sort, first.what.copy(), first.took))
+        }
+    }) { }
+    Ok(())
+}

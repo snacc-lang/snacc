@@ -1,0 +1,311 @@
+use harness.judge
+use harness.limits
+use random.broken.copies
+use random.broken.judged
+use random.broken.sites
+use random.broken.tally
+use std.io
+use std.lists
+use std.maps
+use std.numbers
+use std.paths
+use std.process
+use std.sort
+use std.strings
+use std.time
+
+// A suite that judges a compiler: its jobs, how long each takes, and in which order they are asked.
+
+// A job has hung when it takes this many times what it took with the compiler that works, and at
+// least `least`: many run beside it.
+slower := 10
+least := 90 * time.second
+// How long a job may take with the compiler that works, and the unit tests beside the code.
+first_run := 10 * time.minute
+// So many jobs that noticed something before run ahead of all others.
+ahead := 30
+
+describe(E: Error) := (e: E) -> str { e.str() }
+
+// Jobs that compare the compiler with what it builds of its own sources. With the sources as they
+// are, every change of what it writes would fail them, also one that changes nothing else. So they
+// judge in the tree with the change, where a compiler that is right is a fixed point again.
+fixed := [
+    "whole: the compiler compiles itself"
+    "whole: the compiler compiles itself with guarded memory"
+    "whole: a WebAssembly module of the compiler makes what the compiler makes"
+]
+// Jobs that say nothing about a change: a release is refused unless the compiler is what it builds
+// of these sources, which the one that is judged never is, and the other judges an older one.
+left := ["whole: a release installs", "whole: the seed still builds the compiler"]
+
+// A suite that judges: its tree, its program, and what it says of the compiler that works.
+pub Suite := (
+    tree: str
+    exe: Option(str)
+    took: maps.Map(str, int)
+    excluded: List(str)
+    unit: Option(int)
+    changes: maps.Map(str, sites.Change)
+    sources: maps.Map(str, str)
+)
+// The trees in which one suite judges one compiler after the other.
+pub Place := (pristine: str, mutated: str, order: str)
+pub worker := (
+    by: &judge.Judge
+    suite: &Suite
+    tree: &str
+    order: &str
+    jobs: int
+) -> Result(copies.Worker, str) {
+    program := &suite.exe is {
+        Some(path) => by.sys.process.program(path).map_err(describe)?
+        None => by.sys.process.current().map_err(describe)?
+    }
+    Ok(copies.Worker(program, tree.copy(), order.copy(), jobs))
+}
+
+// Every job once with the compiler that works: how long each takes, and which of them fail anyway.
+pub baseline := (
+    by: &judge.Judge
+    suite: &mut Suite
+    place: &Place
+    sound: &str
+) -> Result((), str) {
+    jobs := numbers.max(by.sys.cores() / 2, 1)
+    ran := worker(by, suite, &place.pristine, &place.order, jobs)?.drive(
+        by.sys
+        sound
+        &judged.Order(Some(sound.copy()), [], True)
+        &((_: &str) -> int { first_run })
+    )?
+    not ran.ended or ran.hung.len() > 0 => Err(
+        "the suite of {suite.tree} does not run through: {ran.hung.join(", ")}\n{ran.noise}"
+    )
+    // A job that got another name would be judged as any other, without a word.
+    if suite.exe is None {
+        for name in &named() {
+            if not ran.events.any((it) { it.job == name }) {
+                return Err("the suite has no job `{name}` any more")
+            }
+        }
+    }
+    for event in &ran.events {
+        if left.has(&event.job) { continue }
+        event.state is {
+            judged.Passed => suite.took.set(event.job, event.took)
+            judged.Unsound | judged.Failed | judged.Chance => suite.excluded.push(event.job.copy())
+            judged.Started => ()
+        }
+    }
+    began := by.sys.clock.steady()
+    if unit(by, sound, &place.mutated, first_run)? is None {
+        suite.unit = Some(by.sys.clock.steady() - began)
+    }
+    Ok(())
+}
+
+// All that are named above. The seed is a job only where it runs.
+named := () -> List(str) {
+    mut out := fixed.copy()
+    out.push(left[0].copy())
+    out
+}
+
+// What the unit tests beside the code of the compiler say in this tree.
+unit := (
+    by: &judge.Judge
+    compiler: &str
+    tree: &str
+    most: int
+) -> Result(Option((what: str, how: tally.How)), str) {
+    got := by.sys.process.program(compiler.copy())
+        .map_err(describe)?
+        .capture(
+            &["test", "compiler", "--library", "library"]
+            // What the tests run inherits this, so one that takes all memory ends before the search
+            // does.
+            process.Options(dir = tree.copy(), timeout = Some(most), memory = limits.plenty)
+        )
+    got is {
+        Ok(it) and it.code == 0 => Ok(None)
+        Ok(it) => Ok(Some((what = judged_short("{it.stdout}{it.stderr}"), how = tally.Wrong)))
+        Err(why) and why.kind == io.TimedOut => Ok(Some((what = "does not end", how = tally.Hang)))
+        Err(why) => Err(why.str())
+    }
+}
+judged_short := (text: str) -> str {
+    lines := text.trim().lines().strs()
+    lines.slice(0, numbers.min(lines.len(), 4)).join(" ")
+}
+
+Suite {
+    // The jobs that are likely to notice a change of this file, the likeliest first and then the
+    // rest, the shortest first.
+    pub likely := (
+        &self
+        hits: &List((file: str, job: str))
+        file: &str
+    ) -> (first: List(str), rest: List(str)) {
+        mut scores: maps.Map(str, int) = maps.Map.new()
+        dir := paths.dir(file)
+        for hit in hits {
+            weight := { hit.file == file => 9, paths.dir(&hit.file) == dir => 3, 1 }
+            scores.set(hit.job, scores.get(&hit.job).or(0) + weight)
+        }
+        mut all: List((job: str, took: int, score: int)) = []
+        for (job, took) in self.took.pairs() {
+            // By the time that it costs: a short job that often notices comes first.
+            score := scores.get(job).or(0) * 1_000_000 / (1 + took / (100 * time.millisecond))
+            all.push((job = job.copy(), took = took.copy(), score = score))
+        }
+        all.sort_by((a, b) {
+            a.score != b.score => a.score > b.score
+            a.took != b.took => a.took < b.took
+            a.job < b.job
+        })
+        mut first: List(str) = []
+        mut rest: List((job: str, took: int)) = []
+        for one in &all {
+            if one.score > 0 and first.len() < ahead {
+                first.push(one.job.copy())
+            } else {
+                rest.push((job = one.job.copy(), took = one.took))
+            }
+        }
+        rest.sort_by((a, b) {
+            a.took != b.took => a.took < b.took
+            a.job < b.job
+        })
+        (first = first, rest = rest.map((it) { it.job.copy() }))
+    }
+}
+
+// What one suite says of one compiler.
+pub Judged := (
+    by: &judge.Judge
+    suite: &Suite
+    place: &Place
+    sound: &str
+    mutant: &str
+    jobs: int
+)
+Judged {
+    pub verdict := (
+        &self
+        first: &List(str)
+        rest: &List(str)
+    ) -> Result(tally.Verdict, str) {
+        mut out := tally.Verdict(None)
+        self.both(first, &mut out)? => Ok(out)
+        if &self.suite.unit is Some(took)
+                and unit(self.by, self.mutant, &self.place.mutated, limit(took))? is Some(said) {
+            out.by = Some(tally.By(
+                "unit tests of the compiler"
+                "unit tests beside the code"
+                said.what.copy()
+                said.how.copy()
+            ))
+            return Ok(out)
+        }
+        _ = self.both(rest, &mut out)?
+        Ok(out)
+    }
+    // Each in the tree that it judges in.
+    both := (&self, jobs: &List(str), out: &mut tally.Verdict) -> Result(bool, str) {
+        self.ran(&jobs.filter((job) { not fixed.has(job) }), False, out)? => Ok(True)
+        self.ran(&jobs.filter((job) { fixed.has(job) }), True, out)
+    }
+    most := (&self, job: &str) -> int { limit(self.suite.took.get(job).or(first_run)) }
+    // The tree with the change has no compiler that works to compare with: there a job holds with
+    // the one that is judged, or it does not.
+    drive := (
+        &self
+        compiler: &str
+        jobs: List(str)
+        changed: bool
+    ) -> Result(copies.Ran, str) {
+        tree := { changed => &self.place.mutated, &self.place.pristine }
+        sound := { changed => None, Some(self.sound.copy()) }
+        most := (job: &str) -> int { self.most(job) }
+        worker(self.by, self.suite, tree, &self.place.order, self.jobs)?.drive(
+            self.by.sys
+            compiler
+            &judged.Order(sound, jobs)
+            &most
+        )
+    }
+    // Runs these jobs up to the first that notices, and says whether one did.
+    ran := (
+        &self
+        jobs: &List(str)
+        changed: bool
+        out: &mut tally.Verdict
+    ) -> Result(bool, str) {
+        mut left := jobs.copy()
+        while left.len() > 0 {
+            ran := self.drive(self.mutant, left.copy(), changed)?
+            mut started: maps.Set(str) = maps.Set.new()
+            mut done: maps.Set(str) = maps.Set.new()
+            for event in &ran.events {
+                event.state is {
+                    judged.Started => _ = started.push(event.job.copy())
+                    judged.Failed => { out.by = Some(wrong(event)), return Ok(True) }
+                    judged.Chance => {
+                        out.chance.push(event.job.copy())
+                        _ = done.push(event.job.copy())
+                    }
+                    judged.Passed | judged.Unsound => _ = done.push(event.job.copy())
+                }
+            }
+            if ran.ended and ran.hung.len() == 0 { break }
+            // Others ran beside the one that did not end, so only itself says which it was.
+            suspects := {
+                ran.hung.len() > 0 => ran.hung.copy()
+                started.items().filter((job) { not done.has(job) })
+            }
+            if suspects.len() == 0 {
+                return Err("the suite stops before its first job:\n{ran.noise}")
+            }
+            for job in &suspects {
+                self.alone(job, changed, out)? => return Ok(True)
+                _ = done.push(job.copy())
+            }
+            left = left.filter((job) { not done.has(job) })
+        }
+        Ok(False)
+    }
+    // What one job says by itself, after a run that did not come to its end. That it does not end,
+    // or stops the suite, counts only when it does neither with the compiler that works.
+    alone := (
+        &self
+        job: &str
+        changed: bool
+        out: &mut tally.Verdict
+    ) -> Result(bool, str) {
+        ran := self.drive(self.mutant, [job.copy()], changed)?
+        for event in &ran.events {
+            event.state is {
+                judged.Failed => { out.by = Some(wrong(event)), return Ok(True) }
+                judged.Passed | judged.Chance => { out.chance.push(job.copy()), return Ok(False) }
+                _ => ()
+            }
+        }
+        sound := self.drive(self.sound, [job.copy()], False)?
+        not sound.events.any((it) { it.state == judged.Passed }) => Ok(False)
+        hung := ran.hung.len() > 0
+        out.by = Some(tally.By(
+            job.copy()
+            sound.events[0].group.copy()
+            { hung => "does not end", judged_short("the suite stops: {ran.noise}") }
+            { hung => tally.Hang, tally.Stop }
+        ))
+        Ok(True)
+    }
+}
+// A job that failed. A program that the harness ended is told in its words.
+wrong := (event: &judged.Event) -> tally.By {
+    how := { event.what.has("does not end") => tally.Hang, tally.Wrong }
+    tally.By(event.job.copy(), event.group.copy(), event.what.copy(), how)
+}
+limit := (took: int) -> int { numbers.max(took * slower, least) }

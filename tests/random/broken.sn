@@ -1,0 +1,392 @@
+use harness.cases
+use harness.judge
+use random.broken.copies
+use random.broken.judged
+use random.broken.sites
+use random.broken.suite
+use random.broken.tally
+use std.cli
+use std.fs
+use std.lists
+use std.maps
+use std.numbers
+use std.paths
+use std.process
+use std.sort
+use std.strings
+use std.time
+
+// Breaks the compiler in one place at a time, and asks whether the suite notices. A change is
+// counted when it builds and makes another compiler. Each is judged in trees of its own below
+// `bin/broken`, many side by side, up to the first job that fails.
+
+// What the command line says about such a search.
+pub Asked := (
+    @cli.Value("COUNT") @cli.Help("only break the compiler, until so many changes count")
+    broken: Option(int)
+    @cli.Value("FILE[:LINE]")
+    @cli.Help("only the changes of the compiler there, once for each place")
+    at: List(str)
+    @cli.Value("DIR") @cli.Help("judge each change by the suite of this tree too")
+    against: Option(str)
+    @cli.Value("COUNT") @cli.Help("changes judged side by side, each with `--jobs` of its own")
+    side: Option(int)
+    @cli.Help("the changes as JSON lines") json: bool
+    @cli.Value("FILE") @cli.Hidden judged: Option(str)
+) {
+    pub wanted := (&self) -> bool {
+        self.broken != None or self.at.len() > 0 or self.judged != None
+    }
+}
+
+home := "bin/broken"
+// The jobs of one compiler that run at once, unless `--jobs` says otherwise.
+each := 2
+
+describe(E: Error) := (e: E) -> str { e.str() }
+
+State := (next: int, counted: int, records: List(tally.Record), hits: List((file: str, job: str)))
+
+// What every part of a search needs.
+Search := (
+    by: judge.Judge
+    sound: str
+    jobs: int
+    suites: List(suite.Suite)
+    changes: List(sites.Change)
+    want: int
+    kept: maps.Map(int, tally.Record)
+    log: str
+    json: bool
+)
+
+// The compiler of a tree: its sources by path, and every change that can be made in it.
+read := (
+    by: &judge.Judge
+    tree: &str
+) -> Result((sources: maps.Map(str, str), changes: List(sites.Change)), str) {
+    said := by.snacc.capture(
+        &["debug", "tokens", "compiler", "--library", "library", "--json"]
+        process.Options(dir = tree.copy())
+    ).map_err(describe)?
+    said.code != 0 => Err("{tree}: debug tokens: {said.stderr}")
+    mut sources: maps.Map(str, str) = maps.Map.new()
+    top := by.sys.fs.dir(tree.copy()).map_err(describe)?
+    for name in fs.walk(&top, "compiler").map_err(describe)?.files().map_err(describe)? {
+        path := "compiler/{name}"
+        if path.ends_with(".sn") { sources.set(path, fs.read_str(&top, path).map_err(describe)?) }
+    }
+    all := sites.all(&said.stdout, &sources)?
+    // `package.sn` says how to build and is no part of what is built.
+    changes := all.filter((one) { not one.file.ends_with("/package.sn") })
+    Ok((sources = sources, changes = changes))
+}
+
+// A compiler whose probe stops it while it is made ran there, which is reached as well.
+probed := (why: str) -> (reached: Option(bool), why: str) {
+    why.has("panic: probe") => (reached = Some(True), why = "only while the compiler is made")
+    (reached = None, why = "the probe does not build: {why}")
+}
+there := (one: &sites.Change, at: &str) -> bool {
+    one.file == at or "{one.file}:{one.line}" == at or one.place() == at
+}
+
+pub run := (
+    by: &judge.Judge
+    written: &List(cases.Case)
+    asked: &Asked
+    seed: int
+    jobs: Option(int)
+) -> Result((), str) {
+    sys := by.sys
+    &asked.judged is Some(path) => judged.run(by, written, path, jobs.or(each))
+    root := sys.cwd().map_err(describe)?
+    // A search has its own trees, so that two of them can run beside each other in one tree.
+    work := paths.join(&root, "{home}/{seed}")
+    count := jobs.or(each)
+    side := asked.side.or(numbers.max(sys.cores() / count, 1))
+    fs.make_dirs(&sys.fs, work).map_err(describe)?
+    mut trees := [root.copy()]
+    if &asked.against is Some(other) {
+        trees.push(sys.fs.canonicalize(other).map_err(describe)?)
+    }
+    places := prepared(sys, &work, &trees, side)?
+    sound := paths.join(&work, "sound")
+    copies.build(by, &places[0][0].pristine, "compiler", &sound)? is Some(why) =>
+        Err("the compiler of this tree does not build: {why}")
+    mut suites: List(suite.Suite) = []
+    for i in 0..trees.len() {
+        exe := {
+            i == 0 => None
+            {
+                out := paths.join(&work, "tests{i}")
+                if copies.build(by, &places[0][i].pristine, "tests", &out)? is Some(why) {
+                    return Err("the suite of {trees[i]} does not build: {why}")
+                }
+                Some(out)
+            }
+        }
+        found := read(by, &places[0][i].pristine)?
+        mut known: maps.Map(str, sites.Change) = maps.Map.new()
+        for one in &found.changes { known.set(one.key(), one.copy()) }
+        mut one := suite.Suite(
+            trees[i].copy()
+            exe
+            maps.Map.new()
+            []
+            None
+            known
+            found.sources.copy()
+        )
+        suite.baseline(by, &mut one, &places[0][i], &sound)?
+        suites.push(one)
+    }
+    mut all := read(by, &places[0][0].pristine)?.changes.copy()
+    if asked.at.len() > 0 {
+        // A place that has none is a control that would pass without having run.
+        for at in &asked.at {
+            if not all.any((one) { there(one, at) }) {
+                return Err("no change can be made at {at}")
+            }
+        }
+        all = all.filter((one) { asked.at.any((at) { there(one, at) }) })
+    }
+    changes := sites.ordered(&all, seed)
+    log := paths.join(&root, "{home}/changes-{seed}.jsonl")
+    want := {
+        asked.broken is Some(it) => it
+        changes.len()
+    }
+    search := Search(
+        seats(by)?
+        sound
+        count
+        suites
+        changes
+        want
+        tally.read(&sys.fs, &log)?
+        log
+        asked.json
+    )
+    if not asked.json {
+        sys.stdout.print(
+            "{search.changes.len()} changes possible, {side} judged side by side on {sys.cores()} cores"
+        )
+        for one in &search.suites {
+            sys.stdout.print(
+                "{one.tree}: {one.took.len()} jobs judge, excluded since they fail as it is: {one.excluded.join(", ")}"
+            )
+        }
+    }
+    records := search.searched(&places)?
+    if not asked.json { sys.stdout.print(tally.text(&records, search.suites.len())) }
+    Ok(())
+}
+seats := (by: &judge.Judge) -> Result(judge.Judge, str) {
+    program := by.sys.process.program(by.path).map_err(describe)?
+    Ok(judge.Judge(by.sys, program, by.path.copy(), by.time, cores = by.cores))
+}
+
+// For each of `side` slots a pristine and a mutated tree for each suite.
+prepared := (
+    sys: &System
+    work: &str
+    trees: &List(str)
+    side: int
+) -> Result(List(List(suite.Place)), str) {
+    mut out: List(List(suite.Place)) = []
+    for slot in 0..side {
+        mut of: List(suite.Place) = []
+        for i in 0..trees.len() {
+            top := paths.join(work, "{slot}/{i}")
+            place := suite.Place("{top}/pristine", "{top}/mutated", "{top}/order.json")
+            copies.copy(sys, trees[i].copy(), place.pristine.copy())?
+            copies.copy(sys, trees[i].copy(), place.mutated.copy())?
+            of.push(place)
+        }
+        out.push(of)
+    }
+    Ok(out)
+}
+
+Search {
+    // What becomes of the change with this index, in the trees of one slot.
+    judge := (
+        &self
+        index: int
+        _slot: int
+        places: &List(suite.Place)
+        hits: &List((file: str, job: str))
+    ) -> Result(tally.Record, str) {
+        sys := self.by.sys
+        change := &self.changes[index]
+        text := self.suites[0].sources.get(&change.file).or("")
+        own := &places[0]
+        mutant := paths.join(&paths.dir(&own.order), "mutant")
+        put := (tree: &str, what: &str) -> Result((), str) {
+            fs.write_str(&sys.fs, paths.join(tree, change.file), what).map_err(describe)
+        }
+        began := sys.clock.steady()
+        put(&own.mutated, &sites.changed(&text, &change.edits))?
+        if copies.build(&self.by, &own.mutated, "compiler", &mutant)? is Some(why) {
+            put(&own.mutated, &text)?
+            mut out := tally.Record.of(index, change, tally.Refused)
+            out.why = why
+            return Ok(out)
+        }
+        bytes := sys.fs.read(mutant.copy()).map_err(describe)?
+        if bytes == sys.fs.read(self.sound.copy()).map_err(describe)? {
+            put(&own.mutated, &text)?
+            return Ok(tally.Record.of(index, change, tally.Same))
+        }
+        mut out := tally.Record.of(index, change, tally.Counted)
+        for i in 0..self.suites.len() {
+            of := &self.suites[i]
+            place := &places[i]
+            // The other suite may stand in a tree whose compiler differs somewhere else.
+            if i > 0 { self.place_change(of, place, change)? }
+            (first, rest) := of.likely(hits, &change.file)
+            out.judged.push(
+                suite.Judged(&self.by, of, place, &self.sound, &mutant, self.jobs).verdict(
+                    &first
+                    &rest
+                )?
+            )
+        }
+        if not out.noticed(0) {
+            // The same columns without the change: the same bytes say that it makes none.
+            plain := paths.join(&paths.dir(&own.order), "spaced")
+            put(&own.mutated, &sites.spaced(&text, &change.edits))?
+            if copies.build(&self.by, &own.mutated, "compiler", &plain)? is None
+                    and sys.fs.read(plain).map_err(describe)? == bytes {
+                out = tally.Record.of(index, change, tally.Same)
+            } else if change.probe.len() > 0 {
+                said := self.reached(&text, change, own, &mutant, hits, &put)?
+                out.reached = said.reached.copy()
+                out.why = said.why.copy()
+            }
+        }
+        put(&own.mutated, &text)?
+        for i in 1..self.suites.len() {
+            if self.suites[i].sources.get(&change.file) is Some(before) {
+                fs.write_str(
+                    &sys.fs
+                    paths.join(&places[i].mutated, change.file)
+                    before
+                ).map_err(describe)?
+            }
+        }
+        out.took = (sys.clock.steady() - began) / time.second
+        Ok(out)
+    }
+    // Makes the same change in the tree of another suite, where the unit tests read it.
+    place_change := (
+        &self
+        of: &suite.Suite
+        place: &suite.Place
+        change: &sites.Change
+    ) -> Result((), str) {
+        Some(there) := of.changes.get(&change.key()) else => return Ok(())
+        Some(text) := of.sources.get(&there.file) else => return Ok(())
+        fs.write_str(
+            &self.by.sys.fs
+            paths.join(&place.mutated, there.file)
+            sites.changed(&text, &there.edits)
+        ).map_err(describe)
+    }
+    // Whether a job notices a compiler that stops where the change is.
+    reached := (
+        &self
+        text: &str
+        change: &sites.Change
+        own: &suite.Place
+        mutant: &str
+        hits: &List((file: str, job: str))
+        put: &((&str, &str) -> Result((), str))
+    ) -> Result((reached: Option(bool), why: str), str) {
+        put(&own.mutated, &sites.changed(text, &change.probe))?
+        copies.build(&self.by, &own.mutated, "compiler", mutant)? is Some(why) => Ok(probed(why))
+        of := &self.suites[0]
+        (first, rest) := of.likely(hits, &change.file)
+        said := suite.Judged(&self.by, of, own, &self.sound, mutant, self.jobs).verdict(
+            &first
+            &rest
+        )?
+        Ok((reached = Some(said.by != None), why = ""))
+    }
+}
+
+Search {
+    // Takes the changes in their order until enough of them count, and gives the records up to the
+    // last of those, which are the same on every machine.
+    searched := (&self, places: &List(List(suite.Place))) -> Result(List(tally.Record), str) {
+        sys := self.by.sys
+        mut start: List((file: str, job: str)) = []
+        for (_, record) in self.kept.pairs() {
+            if record.judged.get(0) is Some(said) and said.by is Some(by) {
+                start.push((file = record.file.copy(), job = by.job.copy()))
+            }
+        }
+        state := sys.tasks.shared(State(0, 0, [], start))
+        mut slots: List(int) = []
+        for i in 0..places.len() { slots.push(i) }
+        log := sys.fs.open(self.log.copy(), fs.Append).map_err(describe)?
+        done := (record: tally.Record, fresh: bool) -> Result((), str) {
+            text := tally.line(&record)?
+            state.change((now) {
+                if record.outcome == tally.Counted { now.counted += 1 }
+                if record.judged.get(0) is Some(said) and said.by is Some(by) {
+                    now.hits.push((file = record.file.copy(), job = by.job.copy()))
+                }
+                now.records.push(record.copy())
+                if fresh { log.write(&"{text}\n".bytes()).map_err(describe)? }
+                if self.json {
+                    sys.stdout.print(text)
+                } else if record.outcome == tally.Counted {
+                    how := record.judged[0].by is {
+                        Some(by) => "noticed by {by.job}"
+                        None => "NOT NOTICED"
+                    }
+                    sys.stdout.print(
+                        "{numbers.min(now.counted, self.want)}/{self.want} #{record.index} {record.shown()}: {how} ({record.took} s)"
+                    )
+                }
+                Ok(())
+            })
+        }
+        work := (slot: &int) -> Result((), str) {
+            while {
+                next := state.change((now) {
+                    now.counted >= self.want or now.next >= self.changes.len() => -1
+                    now.next += 1
+                    now.next - 1
+                })
+                if next < 0 { break }
+                before := self.kept.get(&next)
+                if before is Some(record) and record.about(&self.changes[next]) {
+                    done(record.copy(), False)?
+                } else {
+                    hits := state.change((now) { now.hits.copy() })
+                    done(self.judge(next, slot, &places[slot], &hits)?, True)?
+                }
+            }
+            Ok(())
+        }
+        for one in sys.tasks.over(&slots, slots.len(), work) { one? }
+        mut records := state.get().records.copy()
+        records.sort_by((a, b) { a.index < b.index })
+        mut out: List(tally.Record) = []
+        mut counted := 0
+        for one in records {
+            if counted >= self.want { break }
+            if one.outcome == tally.Counted { counted += 1 }
+            out.push(one.copy())
+        }
+        Ok(out)
+    }
+}
+
+test "a probe that stops the build of the compiler has been reached" {
+    probed("compile-time panic: probe").reached == Some(True)
+    probed("unreachable statement").reached == None
+}
