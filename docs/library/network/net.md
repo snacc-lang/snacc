@@ -62,12 +62,12 @@ A place is a host and a port: `api.example.org:443`, `10.0.0.7:5432`, `[::1]:80`
 | `door.accept()` | `Result(Stream, io.Error)`, the next connection |
 | `door.port()` | `Result(int, io.Error)` |
 | `for stream in door` | every connection, each a `Result(Stream, io.Error)` |
-| `door.incoming()` | the same without taking the listener from its owner, but it ends after `close` with no last `Err` |
+| `door.incoming()` | the same, without taking the listener from its owner |
 | `door.set_timeout(Some(nanoseconds))` | `Result((), io.Error)`. `None` waits forever |
 | `door.close()` | ends every wait for a connection, also in other tasks |
 
 - Other machines only reach the listener at an address they know. Listen on `"0.0.0.0"` for all of them. On macOS another program can then still take the same port on one address, such as `127.0.0.1`, and gets the connections to it.
-- The loop runs forever, or until its [task](../concurrency/tasks.md) is stopped. An item is a `Result`, since one failed connection is no reason to stop.
+- The loop ends when `close` is called or its [task](../concurrency/tasks.md) is stopped, with no item for it. An item is a `Result`, since one failed connection is no reason to stop.
 - When nobody connects within the timeout, `accept` is `io.TimedOut`.
 - After `close`, waits return `Stopped`.
 - As many connections can wait for `accept` as the system allows, such as `somaxconn` on Linux. A [Unix socket](sockets.md#unix-sockets) holds 128.

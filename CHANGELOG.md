@@ -113,6 +113,7 @@
 - Conditions that capture nothing are asked once for all tasks that wait with the same one.
 - A queue between two tasks sleeps less often: on ARM an item takes about half as long.
 - The warning about a value that nobody uses says so when that value can be an error.
+- A loop over a `net.Listener` ends when it is closed or its task is stopped, without a last `Err` of `Stopped`, as `incoming()` did already. Breaking for code that waited for that item.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
