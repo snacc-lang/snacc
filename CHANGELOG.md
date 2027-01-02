@@ -239,6 +239,7 @@ Old programs may be refused, each with what to write instead. The ones that most
 - `check` also finds `if x < 0 { continue }` in a loop, which the arm `x < 0 => continue` says, and `--fix` writes it.
 
 ### Fixed
+- On macOS a program whose time is up takes with it what it was just starting. Now and then such a one went on.
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
 - `snacc bindings` keeps the widths of bit fields in a union, and writes unions that only an array of `f64` covers.
 - A constant in a function of a module that is listed as `small` no longer switches that off for the rest of the function.
