@@ -48,6 +48,11 @@ A function with type parameters is one function for each type, and C calls one.
 A function of C that takes a function is only called by its name. As a value it could be given any
 function, and C can only be given one that is known while compiling.
 
+## `raw.address.lost`
+`raw.address` was given a `&` to an `any` that somebody else made. Such a `&` is a copy of the two
+words of the `any`, so it does not say where that stands. `raw.address(&x)` of a name `x` that holds
+the `any` itself does, also for an item or a field.
+
 ## `raw.instruction.missing`
 `raw.emit` was given an empty list for the processor that the program is made for, which says that
 it has no such instruction.

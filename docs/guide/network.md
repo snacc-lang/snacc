@@ -136,8 +136,8 @@ Direct := (name: str) {
         request := http.ServerRequest.from(http.Request(http.Get, url))?
         asked := request.url.param("name").or("")
         answer := http.Response.plain("{self.name} {asked}")
-        Bytes(bytes) := answer.body.copy() else => return Err("no body")
-        Ok(str.from(&bytes))
+        Bytes(bytes) := &answer.body else => return Err("no body")
+        Ok(str.from(bytes))
     }
 }
 greeting(S: Source) := (from: &S) -> Result(str) { from.get("http://localhost/?name=ada") }

@@ -115,8 +115,15 @@ f := (n: int) -> int {
 }
 ```
 
+## `copy.function.shape`
+An interface asks for a `copy` that takes nothing and is not the copy of a value. That one gives `Self`; give another function another name.
+
+```
+Number := interface { copy: (&self) -> int }
+```
+
 ## `copy.value.unique`
-A type with `drop` would be copied, or go into an `any`.
+A type with `drop` would be copied, or go into an `any` that can be copied. One whose interface asks for `drop` cannot.
 
 ```
 f := (sys: &System) -> System { sys.copy() }

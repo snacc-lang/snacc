@@ -29,6 +29,8 @@
 - `ip.is_global(&address)`, by the registries of IANA.
 - `snacc package add` writes into the line of a package what it can be given, such as `takes = ["fs.Reader"]`. `add` and `update` pass over a release that takes more, until somebody changes that line, and `snacc package fetch` ends with 1 when a package takes more than its line says.
 - On ARM, a thread that seals, signs, agrees on a key or makes a code with `std.crypto` asks the CPU to take the same time for any numbers (`PSTATE.DIT`), on Linux where the CPU has it and on macOS. On a Neoverse V2 nothing got slower.
+- In generic code a `&C` with `C: time.Clock` can be given as a `&any time.Clock`, and so for every interface. A record can keep the clock, the network or the output without a type parameter for it.
+- An `any` can hold what has a `drop`, such as an open file, and a `&any` can be lent of what holds references: `&sys.stdout` is a `&any io.Writer`, and a `&file` or a `&net.Stream` a `&any io.Reader`.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.
@@ -151,6 +153,12 @@
 - The pages of `std.tasks`, `std.cli` and `std.regex` say what each is for and its rules; what each function and attribute does is in its doc comment.
 - The pages of `std.crypto.tls`, `std.quic` and that of forms, cookies and WebSocket say what each is for and its rules; what each function does is in its doc comment.
 - The pages of `std.io`, `std.encoding.json` and `std.big` say what each is for and its rules; what each function does is in its doc comment.
+- **Breaks programs:** an `any` is never copied unless its interface asks for `copy: (&self) -> Self`. Put it in an `Rc` where several own it, or add that line to the interface. The same goes for what holds one: an `http.Response` and an `http.Body` can no longer be copied.
+- **Breaks programs:** an `any` whose interface asks for `copy` takes only types that have a `copy`, so none with a `drop`.
+- **Breaks programs:** `T is Area` is `False` for `T = any Area`, unless `Area` asks for `copy`: what has a `drop` behind it is never recognized.
+- **Breaks programs:** a `copy` that takes nothing is `(&self) -> Self` in every interface (`copy.function.shape`). One that takes something, as in `fs.Writer`, is a function like any other.
+- **Breaks programs:** a type that claims `Dropped`, or is given for a `T: Dropped`, needs a `drop` of its own. An `any` that is not copied passes, and `T.drops` says the same.
+- **Breaks programs:** `raw.address` of a `&` to an `any` that somebody else made is refused (`raw.address.lost`): it gave the address of a copy. The name, field or item that holds the `any` still has one.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
@@ -268,6 +276,12 @@
   to it. A server can give out commits of a fork under the address of the package.
 - Files below a directory can be opened on a Linux that does not know `openat2` (before 5.6), and in a container whose filter forbids it. The path is then followed name by name, and still cannot lead out.
 - Programs can be started on a Linux without `close_range` (before 5.11) or behind a filter that forbids it. What is open is then read from `/proc`, and without that it is `io.Unsupported`.
+- Freed memory was read by `f(&b, set(&mut b))` where the first parameter is a `&any` or a `View`, also in records, tuples, lists and the list of a `for`. Now `&b` is read when all the values are there.
+- Freed memory was read through a `&any` made by a function that no other file sees, or of a type that fits by a file that is not imported: it kept no borrow.
+- `any.copy(..)` with something in it, as `w.copy(from, to)` of a `&any fs.Writer`, called the `drop` of the value.
+- Freed memory was read through `(&h, { h = .. })`: a tuple and a list kept what `h` borrowed before the later value changed it. A call was right.
+- Freed memory was read by `f(&h, { h = .., y = .. })` where the new `h` borrows `y`, in calls, records, tuples and lists. That is refused.
+- A list that is left while it is filled, as `[1 + k?]`, never gave its memory back.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

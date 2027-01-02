@@ -35,9 +35,7 @@ Circle is Area
 
 The second form is for a type that exists already, also one of another file. A claim changes nothing else.
 
-Functions that a file [adds to a type](types.md#adding-functions-to-an-existing-type) count too, where that file is used.
-
-An interface can be defined in another file, like any type: `T: shapes.Area`. There is no inheritance. To reuse a type, hold one as a field.
+Functions that a file [adds to a type](types.md#adding-functions-to-an-existing-type) count too, where that file is used. An interface can be defined in another file, like any type: `T: shapes.Area`. There is no inheritance. To reuse a type, hold one as a field.
 
 ## What the language calls
 Some functions of a type are called by the language itself. Each stands in an interface of [core](../library/core.md):
@@ -50,7 +48,7 @@ Some functions of a type are called by the language itself. Each stands in an in
 | `Next(T)` | `next` | `for`, once a round |
 | `Dropped` | `drop` | the end of a value |
 
-`str`, `==`, `hash`, `<` and `drop` must look as they do there, even without a claim. Every value has a `str`, so a type that claims `Shown` must have one of its own.
+`str`, `==`, `hash`, `<` and `drop` must look as they do there, even without a claim. Every value has a `str`, so a type that claims `Shown` must have one of its own, and one that claims `Dropped` a `drop`.
 
 ## `any`
 `any Area` holds a value of any type that fits. A value becomes one wherever an `any` is expected.
@@ -66,6 +64,17 @@ List(T: Part) { put := (&self) -> str { mut out := "", for one in self { out = "
 line := (what: any Part) -> str { what.put() }
 said := (n: int) -> str { line(["found ", n, [" of ", "all"]]) }
 ```
+
+Where a `&any Area` is wanted, a `&x` can be given if `x` fits, and in generic code a `&C` with `C: Area`. Nothing is copied, and `x` stays borrowed. A `&any` itself is lent only as the one that it is, and a `&mut x` is never a `&mut any Area`, since `=` through it could put a value of another type there. So a type that keeps a clock needs no type parameter for it:
+
+```
+use std.time
+
+Timer := (clock: &any time.Clock, from: int) { elapsed := (&self) -> int { self.clock.steady() - self.from } }
+start(C: time.Clock) := (clock: &C) -> Timer { Timer(clock, clock.steady()) }
+```
+
+**An `any` is never copied, unless its interface asks for `copy: (&self) -> Self`.** So it can hold a value that has a [`drop`](types.md#owning-something), such as an open file, and a `&` to one can be lent of what holds references. Where several have to own it, put it in an `Rc`. An `any` that can be copied takes neither of the two.
 
 ## As the type of a parameter
 An interface as the type of a parameter is a type parameter without a name. Any type that fits can be passed, and the function can use only what the interface has.

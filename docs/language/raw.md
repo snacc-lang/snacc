@@ -18,6 +18,8 @@ Only a file that [may](../library/system/c.md#who-may) use it can name it. The f
 
 The first word of a `List` or a `str` says where its items are, the second how many. The third word of a list says how many there is room for. So `raw.word(raw.address(&xs))` is the address of the first item. `c.Pointer` and `c.Memory` of [`std.c`](../library/system/c.md#memory) follow the same rules as `raw`.
 
+A `&` to an `any` is a copy of its two words. So `raw.address(&x)` is refused where `x` is such a `&` itself, also for a `&T` with an `any` for `T`. A name, a field or an item that holds the `any` has an address.
+
 An address can be any number for `raw.word` and `raw.put`. The atomic functions need a multiple of 8.
 
 ## Instructions

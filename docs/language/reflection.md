@@ -42,7 +42,7 @@ size(T) := (value: &T) -> int {
 
 A function is checked once, for any `T`, with every arm. So a mistake in an arm is found even if nothing uses it.
 
-`T.name` is the name of the type as a `str`, and `T.drops` says whether it has a `drop` of its own. A `T` bound by `Integer` also has `T(n)`, `T.from(n)`, `T.truncate(n)`, `T.min()` and `T.max()`.
+`T.name` is the name of the type as a `str`, and `T.drops` says whether it has a `drop` of its own. For an `any` that cannot be copied it is `True`, since nobody knows what is in it. A `T` bound by `Integer` also has `T(n)`, `T.from(n)`, `T.truncate(n)`, `T.min()` and `T.max()`.
 
 ## Variants and fields
 `T.variants` are the variants of a type and `v.fields` the fields of one. A loop over them needs an `@`, since it is written out at compile time, once for each.
