@@ -35,6 +35,13 @@ f := (s: Shape) -> int {
 }
 ```
 
+## `pattern.choice.covered`
+What stands before it fits all that this side of a `|` fits, so it is never reached.
+
+```
+f := (n: int) -> bool { n is 0..10 | 5 }
+```
+
 ## `pattern.else.missing`
 The pattern may not fit and there is no `else`.
 
