@@ -14,6 +14,13 @@ A type has neither fields nor variants.
 Point := ()
 ```
 
+## `grammar.type.brackets`
+Brackets stand around one type without a name. That is neither a record nor a plain second name.
+
+```
+Metres := (f64)
+```
+
 ## `grammar.type.function`
 The type of a function is written in another way.
 

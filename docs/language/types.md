@@ -30,7 +30,7 @@ Keep(T) := (&T) -> bool
 Reply(T) := Result(T, str)
 ```
 
-It is only a name, so a `Reply(int)` is a `Result(int, str)`, and any function with these parameters fits a `Step`.
+It is only a name, so a `Reply(int)` is a `Result(int, str)`, and any function with these parameters fits a `Step`. `Metres := f64` is such a name too, and `Metres := (value: f64)` a type of its own. `Metres := (f64)` could be meant as either, so it is refused.
 
 ## Naming a variant
 A variant belongs to its type: `Shape.Circle`. You can leave the type out while only one type of the file has a variant of that name, and nothing else is called that. From another file it is `shapes.Circle` or `shapes.Shape.Circle`.
