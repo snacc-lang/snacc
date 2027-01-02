@@ -22,14 +22,15 @@ The compiler decides the memory layout and packs small parts together: `(a: u8, 
 A value that is stored inline takes at most 16 MiB, and an `Array` at most 1 MiB. What is larger goes into a `List`.
 
 ## Other names for a type
-`Name := Other` gives a type a second name, which works everywhere the first does. If `Other` has type parameters, `Name` has them too.
-
-A function type can have a name as well. It's only a name, so any function or closure with these parameters fits. It can have type parameters of its own, without bounds:
+`Name := Other` gives a type a second name, which works everywhere the first does, and has the same type parameters. It can also have its own, which stand on the right side. They take no bounds: what stands there asks for them.
 
 ```
 Step := (&mut int, int) -> bool
 Keep(T) := (&T) -> bool
+Reply(T) := Result(T, str)
 ```
+
+It is only a name, so a `Reply(int)` is a `Result(int, str)`, and any function with these parameters fits a `Step`.
 
 ## Naming a variant
 A variant belongs to its type: `Shape.Circle`. You can leave the type out while only one type of the file has a variant of that name, and nothing else is called that. From another file it is `shapes.Circle` or `shapes.Shape.Circle`.

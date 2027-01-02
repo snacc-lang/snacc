@@ -19,6 +19,7 @@
 - `std.http`: `http.Timeouts(whole = ..)` is a time for a whole request, with its redirects, `retry` and the reading of its body.
 - `std.archive`: `archive.unpack(&mut reader, &dir)` writes all members of a tar or zip into a directory. Nothing gets out of the directory: a path or link that leads out of it, or a path through a link, is `archive.Unsafe`. More than `most` bytes, 1 GiB unless said, are `TooLarge`.
 - A release is taken back by naming it with a reason in the `about` of a newer one: `retracted = [package.Retracted("1.2.0", "loses data")]`. `add` and `update` do not choose it, and who has it is told why.
+- A second name for a type can have parameters of its own, also for a record or variant type: `Reply(T) := Result(T, str)`, then `Reply(int)`. Before, only the name of a function type could.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.
@@ -167,6 +168,7 @@
 - Renaming a method of an interface renames those that fit it with it, and the other way round.
 - Formatting in an editor keeps the line ends of a file with `\r\n`.
 - `check --fix` no longer writes `numbers.max(a, b)` or `numbers.min(a, b)` where a value of the function is called `numbers`.
+- `K := Keep` has the parameters of `Keep` when that is a name with parameters itself: `K(int)` was refused.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

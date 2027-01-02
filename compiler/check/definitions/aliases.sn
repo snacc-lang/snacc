@@ -42,13 +42,38 @@ type := (c: &mut check.Checker, e: int) {
     entries.once(c, file, name, e, check.Kinds(d))
     variants(c, origin(c, d).or(d), file, e)
 }
-// The type that a name for the type of a function stands for, with its parameters filled in.
-pub(check) called := (c: &mut check.Checker, d: int, arguments: tree.Span) -> Option(int) {
+// What a second name stands for, with these for its parameters. One that has its own is read again
+// as it is written, so that what stands there asks for its own bounds.
+pub(check) filled := (c: &mut check.Checker, d: int, arguments: tree.Span, n: int) -> int {
     declaration := c.types.declarations[d]
-    declaration.shape != types.Alias => None
-    types.Arrow(_, _) := c.types.see(declaration.alias) else => return None
-    declaration.of.len() == 0 => Some(declaration.alias)
-    Some(c.types.replace(declaration.alias, declaration.of, arguments))
+    not is_generic(c, d) => c.types.see(declaration.alias) is {
+        types.Known(real, _) and arguments.len() > 0 => c.types.make(types.Known(real, arguments))
+        _ => declaration.alias
+    }
+    tree.TypeOf(_, _, type, _) := c.kind(declaration.node) else => return declaration.alias
+    from := c.spelled.len()
+    where := check.Where(declaration.file, declaration.of, arguments, -1)
+    t := reading.read_type(c, type, where, True)
+    for i in from..c.spelled.len() { c.spelled[i].at = n }
+    t
+}
+// The same for a value that is made, where nothing says yet what the parameters are.
+pub(check) opened := (c: &mut check.Checker, d: int) -> int {
+    declaration := c.types.declarations[d]
+    unknowns := c.types.open_all(declaration.of.len())
+    c.types.replace(declaration.alias, declaration.of, unknowns)
+}
+// Whether a second name has parameters of its own, as `Reply(T) := Result(T, str)` does.
+pub(check) is_generic := (c: &check.Checker, d: int) -> bool {
+    c.types.declarations[d].shape == types.Alias
+        and c.kind(c.types.declarations[d].node) is tree.TypeOf(_, of, _, _)
+        and of.len() > 0
+}
+// `Answer := Reply` has the parameters of `Reply`: this is the one that they are written at.
+pub(check) same := (c: &check.Checker, d: int) -> int {
+    c.types.declarations[d].shape != types.Alias => d
+    at := last(c, d)
+    { is_generic(c, at) => at, d }
 }
 // Methods behind another name for a type.
 pub(check) methods := (c: &check.Checker, d: int) -> Never {
@@ -59,9 +84,8 @@ pub(check) methods := (c: &check.Checker, d: int) -> Never {
         "a type alias takes no methods here: put them in a block, `{name} \{ .. \}`"
     ))
 }
-// `Out := (int) -> int` is a name for the type of a function, which no declaration of its own
-// stands behind. Its parameters are replaced where it is used.
-pub(check) signature := (
+// Reads a second name. The type of a function can have one as well.
+pub(check) define := (
     c: &mut check.Checker
     d: int
     of: tree.Span
@@ -69,33 +93,67 @@ pub(check) signature := (
     members: tree.Span
 ) {
     declaration := c.types.declarations[d]
-    mut plain := True
     for i in of.from..of.to {
-        if not (
-            c.kind(c.link(i)) is tree.TypeParameter(_, bounds, other)
-                and bounds.len() == 0
-                and other == 0
-        ) {
-            plain = False
+        c.kind(c.link(i)) is {
+            tree.TypeParameter(_, bounds, 0) and bounds.len() == 0 => ()
+            tree.ValueParameter(_, _, 0) => ()
+            _ => c.refuse(c.bad(
+                declaration.node
+                "grammar.method.type"
+                "a parameter of a type alias takes no bound and no default"
+            ))
         }
-    }
-    if members.len() > 0 { methods(c, d) }
-    if not plain {
-        c.refuse(c.bad(
-            declaration.node
-            "grammar.method.type"
-            "a parameter of a type alias takes no bound and no default"
-        ))
     }
     c.types.declarations[d].shape = types.Busy
     c.asking.push(declaration.node)
-    rigid := entries.rigid(c, check.of_file(declaration.file), of, tree.Span(0, 0))
-    where := check.Where(declaration.file, declaration.of, rigid, -1)
-    t := reading.read_type(c, type, where, False)
+    if again(c, d) is Some(next) { reading.shape(c, next) }
+    first := last(c, d)
+    t := {
+        first != d and is_generic(c, first) => {
+            c.types.declarations[d].of = c.types.declarations[first].of
+            c.types.declarations[first].alias
+        }
+        {
+            file := check.of_file(declaration.file)
+            rigid := entries.rigid(c, file, of, tree.Span(0, 0))
+            from := c.spelled.len()
+            where := { of.len() == 0 => file, check.Where(file.file, declaration.of, rigid, -1) }
+            out := reading.read_type(c, type, where, True)
+            // The bounds are asked for where the parameters are known.
+            if of.len() > 0 { c.spelled.truncate(from) }
+            out
+        }
+    }
     _ = c.asking.pop()
+    // What is no type at all is said first.
+    if members.len() > 0 { methods(c, d) }
+    c.types.see(t) is {
+        types.Arrow(_, _) => ()
+        types.Known(real, arguments) => {
+            if of.len() == 0 and arguments.len() == 0 {
+                c.types.declarations[d].of = c.types.declarations[real].of
+            }
+        }
+        _ => c.refuse(
+            c.bad(declaration.node, "grammar.type.empty", "a type needs fields or variants")
+        )
+    }
     c.types.declarations[d].alias = t
     c.types.declarations[d].shape = types.Alias
     c.types.declarations[d].ready = True
+}
+// A block of functions is for a whole type, or for one that is filled in.
+pub(check) whole := (c: &mut check.Checker, node: int, path: tree.Span, file: int) {
+    name := c.link(path.to - 1)
+    Some(check.Kinds(d)) := c.entry(reading.module_at(c, path, file, node), name) else => return
+    reading.shape(c, d)
+    if not is_generic(c, same(c, d)) { return }
+    of := c.show(c.types.declarations[d].alias)
+    c.refuse(c.bad(
+        node
+        "grammar.method.type"
+        "`{c.word(name)}` stands for `{of}`: give the functions to that type"
+    ))
 }
 
 // What a name of one file means in another, when it may be used there.
@@ -130,23 +188,32 @@ final := (c: &check.Checker, first: int) -> Option(int) {
 }
 // The type of another file that this one names again, as it is.
 origin := (c: &check.Checker, d: int) -> Option(int) {
+    at := last(c, d)
+    { at != d and c.types.declarations[at].file != c.types.declarations[d].file => Some(at), None }
+}
+// Where a row of names for one type ends.
+last := (c: &check.Checker, d: int) -> int {
     mut at := d
     for _ in 0..c.types.declarations.len() {
-        declaration := c.types.declarations[at]
-        tree.TypeOf(_, of, type, _) := c.kind(declaration.node) else => break
-        tree.NamedType(path, items, _) := c.kind(type) else => break
-        if of.len() > 0 or items.len() > 0 or path.len() > 2 { break }
-        name := c.link(path.to - 1)
-        found := {
-            path.len() == 1 => c.entry(declaration.file, name)
-            c.entry(declaration.file, c.link(path.from)) is Some(check.Uses(other)) =>
-                seen(c, declaration.file, other, name)
-            None
-        }
-        Some(check.Kinds(next)) := found else => break
+        Some(next) := again(c, at) else => return at
         at = next
     }
-    { at != d and c.types.declarations[at].file != c.types.declarations[d].file => Some(at), None }
+    at
+}
+// The type that this is only another name of.
+again := (c: &check.Checker, d: int) -> Option(int) {
+    declaration := c.types.declarations[d]
+    tree.TypeOf(_, of, type, _) := c.kind(declaration.node) else => return None
+    tree.NamedType(path, items, _) := c.kind(type) else => return None
+    of.len() > 0 or items.len() > 0 or path.len() > 2 => None
+    name := c.link(path.to - 1)
+    found := {
+        path.len() == 1 => c.entry(declaration.file, name)
+        c.entry(declaration.file, c.link(path.from)) is Some(check.Uses(other)) =>
+            seen(c, declaration.file, other, name)
+        None
+    }
+    found is { Some(check.Kinds(next)) => Some(next), _ => None }
 }
 // `by` is what brings them, which says who sees them here.
 variants := (c: &mut check.Checker, from: int, file: int, by: int) {
