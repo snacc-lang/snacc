@@ -5,6 +5,8 @@ use std.archive.tar
 use std.fs
 use std.io
 use std.lists
+use std.os
+use std.os.files
 use std.paths
 use std.strings
 use std.testing
@@ -16,7 +18,8 @@ pub Members := interface {
     next: (&mut self) -> Result(Option(archive.Entry), archive.Error)
     read: (&mut self, most: int) -> Result(List(u8), archive.Error)
 }
-// What each member counts for besides its bytes: many empty files fill a disk as well.
+// What each file, directory and link counts for besides its bytes: many empty ones fill a disk as
+// well.
 each := 512
 // How many bytes can still be written.
 Room := (most: int, left: int) {
@@ -35,16 +38,21 @@ pub all(R: Members) := (
 ) -> Result((), archive.Error) {
     mut room := Room(most, most)
     while from.next()? is Some(entry) {
-        room.take(each)?
-        name := paths.normalize(archive.safe(entry.name.copy())?)
+        // A name can be far longer than what it names.
+        room.take(each + entry.name.len() + entry.target.len())?
+        name := held(paths.normalize(archive.safe(entry.name.copy())?))?
         // The directory itself.
         if name == "." { continue }
-        inner := below(dir, paths.dir(name), True)?
+        inner := below(dir, paths.dir(name), True, &mut room)?
         last := paths.name(name)
         if entry.kind is archive.Dir {
             if inner.child(last) is Ok(_) { continue }
             clear(&inner, last)?
             inner.make_dir(last).map_err(archive.Stream)?
+            // The owner has to write into it, and the system may have allowed others less already.
+            before := inner.lstat(last).map_err(archive.Stream)?.mode
+            mode := bits.and(before, bits.or(entry.permissions(), 0x1C0))
+            if mode != before { inner.set_mode(last, mode).map_err(archive.Stream)? }
             continue
         }
         if entry.kind is archive.Symlink {
@@ -58,7 +66,7 @@ pub all(R: Members) := (
         // Nobody else may write to it, and it does not run as its owner.
         mode := bits.and(entry.permissions(), 0x1ED)
         if entry.kind is archive.Hardlink {
-            source := original(dir, &entry)?
+            source := original(dir, &entry, &mut room)?
             clear(&inner, last)?
             file := inner.open(last, fs.New, mode).map_err(archive.Stream)?
             while {
@@ -82,9 +90,28 @@ pub all(R: Members) := (
 }
 // How much is held of a file at once.
 piece := 64 * 1024
+// The same name, if the system can open it again. On Windows `NUL` is a device, `a.` is `a`, and
+// `a:b` is a stream of `a`. They are names like any other elsewhere.
+held := (name: str) -> Result(str, archive.Error) {
+    os.system != "windows" => Ok(name)
+    for part in paths.parts(name) {
+        whole := files.absolute(part).map_err((why) { archive.Stream(io.Error(name, why)) })?
+        if part.has(":")
+                or whole.starts_with("\\\\.\\")
+                or (part != "." and not whole.ends_with("\\{part}")) {
+            return Err(archive.Unsafe(name))
+        }
+    }
+    Ok(name)
+}
 // A directory below this one, step by step: no step goes through a link, which could lead
-// anywhere. `makes` those that are missing.
-below := (dir: &fs.Dir, path: str, makes: bool) -> Result(fs.Dir, archive.Error) {
+// anywhere. `makes` those that are missing, each of which takes from `room`.
+below := (
+    dir: &fs.Dir
+    path: str
+    makes: bool
+    room: &mut Room
+) -> Result(fs.Dir, archive.Error) {
     mut at := dir.child(".").map_err(archive.Stream)?
     path == "" or path == "." => Ok(at)
     for part in paths.parts(path) {
@@ -92,6 +119,7 @@ below := (dir: &fs.Dir, path: str, makes: bool) -> Result(fs.Dir, archive.Error)
         at = { next } is {
             Ok(it) => it
             Err(why) and makes and why.kind == io.NotFound => {
+                room.take(each)?
                 at.make_dir(part.copy()).map_err(archive.Stream)?
                 at.child(part).map_err(archive.Stream)?
             }
@@ -104,9 +132,13 @@ below := (dir: &fs.Dir, path: str, makes: bool) -> Result(fs.Dir, archive.Error)
     Ok(at)
 }
 // The file that a hard link is another name for. There are none here, so it is copied.
-original := (dir: &fs.Dir, entry: &archive.Entry) -> Result(fs.File, archive.Error) {
+original := (
+    dir: &fs.Dir
+    entry: &archive.Entry
+    room: &mut Room
+) -> Result(fs.File, archive.Error) {
     name := paths.normalize(archive.safe(entry.target.copy())?)
-    inner := below(dir, paths.dir(name), False)?
+    inner := below(dir, paths.dir(name), False, room)?
     last := paths.name(name)
     found := inner.lstat(last).map_err(archive.Stream)?
     not found.kind is File => Err(archive.Unsafe("{entry.name} -> {entry.target}"))
@@ -211,15 +243,81 @@ test "nothing gets out of the directory" {
     unpacked(&inner, &[archive.Entry("way", "x".bytes())]) == Ok(())
     dir.lstat("in/way")?.kind is File
 }
-test "all of it counts, also copies and empty files" {
+test "all of it counts, also copies, names, and what has no bytes" {
     temp := fs.scratch()?
     dir := temp.dir()
+    // To the byte: this much is enough, and one less is not.
+    takes := (name: str, entries: &List(archive.Entry), most: int) -> Result((), io.Error) {
+        dir.make_dir(name)?
+        inner := dir.child(name)?
+        done := unpacked(&inner, entries, most - 1)
+        if done != Err(archive.TooLarge(most - 1)) { panic("{name}: {done}") }
+        dir.remove_all(name)?
+        dir.make_dir(name)?
+        again := unpacked(&dir.child(name)?, entries, most)
+        if again != Ok(()) { panic("{name}: {again}") }
+        Ok(())
+    }
     one := archive.Entry("a", List.repeat(7, 1000))
-    unpacked(dir, &[one.copy()], 1512) == Ok(())
-    unpacked(dir, &[one.copy()], 1511) == Err(archive.TooLarge(1511))
-    two := [one, link("b", "a", archive.Hardlink)]
-    unpacked(dir, &two, 3024) == Ok(())
-    unpacked(dir, &two, 3023) == Err(archive.TooLarge(3023))
-    many := List.generate(10, (i) { archive.Entry(i.str()) })
-    unpacked(dir, &many, 5119) == Err(archive.TooLarge(5119))
+    takes("bytes", &[one.copy()], 1000 + 513)?
+    takes("copy", &[one, link("b", "a", archive.Hardlink)], 2 * 1000 + 513 + 514)?
+    takes("empty", &List.generate(10, (i) { archive.Entry(i.str()) }), 10 * 513)?
+    takes("target", &[link("l", "a".repeat(200))], 512 + 201)?
+    // The directories that a name needs are made as well, each once.
+    takes("deep", &[archive.Entry("{"d/".repeat(40)}x")], 41 * 512 + 81)?
+    takes("again", &[archive.Entry("d/x"), archive.Entry("d/y")], 3 * 512 + 6)?
+}
+test "a directory is not open to more than it was" {
+    temp := fs.scratch()?
+    dir := temp.dir()
+    of := (name: str, mode: int) -> archive.Entry {
+        archive.Entry(name, kind = archive.Dir, mode = Some(mode))
+    }
+    // Without the right to write into it, what is in it could not be unpacked.
+    unpacked(dir, &[
+        of("own", 0x1C0)
+        archive.Entry("own/key", "k".bytes())
+        of("closed", 0)
+        archive.Entry("closed/a", "a".bytes())
+        of("all", 0xFFF)
+    ]) == Ok(())
+    fs.read_str(dir, "own/key") == Ok("k") and fs.read_str(dir, "closed/a") == Ok("a")
+    if os.system != "windows" {
+        bits.and(dir.stat("own")?.mode, 0x3F) == 0 and bits.and(dir.stat("closed")?.mode, 0x3F) == 0
+        bits.and(dir.stat("all")?.mode, 0x12) == 0
+    }
+}
+test "what is there already is no way out either" {
+    temp := fs.scratch()?
+    dir := temp.dir()
+    dir.make_dir("in")?
+    dir.make_dir("out")?
+    inner := dir.child("in")?
+    way := link("d", "s")
+    for (entries, is_unsafe) in [
+        // A directory that becomes a link between two members, and the other way round.
+        ([archive.Entry("d", kind = archive.Dir), way.copy(), archive.Entry("d/x")], True)
+        ([way.copy(), archive.Entry("d", kind = archive.Dir), archive.Entry("d/x")], False)
+        // One with something in it stays.
+        ([archive.Entry("d/x"), way], False)
+        // A link to itself, and two that lead to each other.
+        ([link("a", "a"), archive.Entry("a/x")], True)
+        ([link("a", "b"), link("b", "a"), archive.Entry("b/x")], True)
+        ([link("a", "a", archive.Hardlink)], False)
+    ] {
+        done := unpacked(&inner, &entries)
+        if (done is Err(archive.Unsafe(_))) != is_unsafe { panic("{entries}: {done}") }
+        for one in inner.list(".")? { inner.remove_all(one.name)? }
+    }
+    // A hard link to itself is still the same file.
+    unpacked(&inner, &[archive.Entry("a", "a".bytes()), link("a", "a", archive.Hardlink)]) == Ok(())
+    fs.read_str(&inner, "a") == Ok("a") and dir.list("out")?.len() == 0
+}
+test "names that Windows does not hold" {
+    temp := fs.scratch()?
+    for name in ["NUL", "a/con", "a.", "a ", "b /c", "C:x", "C:\\x", "a:b", "..\\x", "\\x"] {
+        done := unpacked(temp.dir(), &[archive.Entry(name, "x".bytes())])
+        // They are names like any other elsewhere.
+        if (done is Ok(_)) != (os.system != "windows") { panic("{name}: {done}") }
+    }
 }

@@ -175,6 +175,7 @@
 - `check --fix` no longer writes `numbers.max(a, b)` or `numbers.min(a, b)` where a value of the function is called `numbers`.
 - `K := Keep` has the parameters of `Keep` when that is a name with parameters itself: `K(int)` was refused.
 - Five messages that sent people the wrong way: a value behind an arm in a loop, a `&` in front of a value that a function takes, `put(&note.id, note)`, a list of what a loop lends, and a `?` in a closure.
+- `std.archive`: `archive.unpack` counts all that it makes against `most`: names, link targets and the directories on the way to a member as well. 184 bytes could make 20,000 directories. A directory keeps its mode, where a private one became readable by all. On Windows, names that it cannot open again, like `NUL`, `a.` and `a:b`, are `archive.Unsafe`.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

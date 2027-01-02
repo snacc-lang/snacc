@@ -75,10 +75,12 @@ A compressed tar is [`compress.unpack`](compress.md) followed by `tar.read`, as 
 `archive.unpack(&mut reader, &dir, most = ..)` writes what a `tar.Reader` or `zip.Reader` gives below an [`fs.Dir`](../system/fs.md). **Nothing gets out of that directory**, whoever made the archive:
 
 - A link that is absolute or leads out is `Unsafe`, and so is a member or hard link whose path goes through a link. `..` is only allowed at the front of a link's target.
-- All files together have at most `most` bytes, 1 GiB by default, and each member counts 512 bytes more.
-- Modes stay, without write access for others and without setuid, setgid and sticky bits. Times are not set. A hard link becomes a copy.
+- It writes at most `most` bytes, 1 GiB by default, and everything counts: the bytes of each file and of each copy for a hard link, those of every name and link target, and 512 for each member and for each directory that is made on the way to one. More is `TooLarge`.
+- Modes stay, without write access for others and without setuid, setgid and sticky bits. The owner can always use a directory. Times are not set. A hard link becomes a copy.
+- Devices and FIFOs of a tar are `Unsupported`. In a zip they are files.
+- On Windows, a name that it cannot open again is `Unsafe`: a device like `NUL`, a dot or a space at the end, as in `a.`, and a `:`. Linux and macOS have such files, and there they are written.
 
-What has the same name is replaced, except a directory that is not empty. After an error the members before it are there, so unpack into a new directory and rename it at the end.
+What has the same name is replaced, except a directory that is not empty. After an error the members before it are there, and maybe a part of the next, so unpack into a new directory and rename it at the end.
 
 ## Example
 
