@@ -1,0 +1,171 @@
+pub(ir)
+
+use ir.form
+use ir.meaning.world
+use ir.step
+use std.lists
+use std.maps
+use std.sort
+
+// The memory of a form that is tried. A call can have changed all of it but the private rooms, so
+// behind each it begins anew.
+
+// What was written of a word of the frame: its bytes, and which of them, as a mask.
+Written := (word: int, mask: int)
+pub(ir) Seen := (at: int, word: int, mask: int)
+
+pub(ir) Memory := (
+    // What nobody set is rubbish, which depends on this.
+    rubbish: int
+    quick: int
+    calls: int = 0
+    heap: maps.Map(int, int) = maps.Map.new()
+    frame: maps.Map(int, Written) = maps.Map.new()
+    // Where each word of a room goes that takes turns with others, and the one that was written
+    // last of those that go there.
+    turns: maps.Map(int, int) = maps.Map.new()
+    last: maps.Map(int, int) = maps.Map.new()
+) {
+    pub(ir) new := (rubbish: int, f: &form.Form) -> Memory {
+        mut out := Memory(rubbish, f.quick)
+        for one in &f.homes {
+            for i in 0..one.size / step.word {
+                out.turns.set(world.frame + one.at + i * step.word, one.to + i * step.word)
+            }
+        }
+        out
+    }
+    // The aligned word at this address.
+    whole := (&self, w: &mut world.World, at: int, kind: world.Kind) -> int {
+        not is_frame(at) => self.heap.get(&at) is {
+            Some(word) => word
+            None => w.word(world.Cell(self.calls, at), kind)
+        }
+        below := {
+            // What was given on the stack stands above the frame.
+            at >= world.frame + step.given =>
+                w.word(world.Given(self.quick + (at - world.frame - step.given) / step.word), kind)
+            world.mixed(self.rubbish, at)
+        }
+        self.frame.get(&at) is {
+            Some(one) => bits.or(one.word, bits.and(below, bits.not(one.mask)))
+            None => below
+        }
+    }
+    put := (&mut self, w: &mut world.World, at: int, word: int, mask: int) {
+        if is_frame(at) {
+            // Whoever had its turn there before is gone.
+            if self.turns.get(&at) is Some(to) {
+                other := self.last.get(to).or(&at).copy()
+                if other != at { _ = self.frame.remove(&other) }
+                self.last.set(to.copy(), at)
+            }
+            old := { self.frame.get(&at) is { Some(one) => one, None => Written(0, 0) } }
+            kept := bits.and(old.word, bits.not(mask))
+            self.frame.set(
+                &at
+                Written(bits.or(kept, bits.and(word, mask)), bits.or(old.mask, mask))
+            )
+            return
+        }
+        old := { mask == -1 => 0, self.whole(w, at, world.Plain) }
+        self.heap.set(&at, bits.or(bits.and(old, bits.not(mask)), bits.and(word, mask)))
+    }
+    pub(ir) load := (&self, w: &mut world.World, at: int, width: int, kind: world.Kind) -> int {
+        shift := bits.and(at, 7) * 8
+        from := at -% bits.and(at, 7)
+        low := self.whole(w, from, { width == step.word and shift == 0 => kind, world.Plain })
+        shift == 0 => step.cut(low, width)
+        word := bits.shr(low, shift)
+        shift + step.bits_of(width) <= 64 => step.cut(word, width)
+        high := self.whole(w, from +% step.word, world.Plain)
+        step.cut(bits.or(word, bits.shl(high, 64 - shift)), width)
+    }
+    // So many words of this width, side by side.
+    pub(ir) row := (&self, w: &mut world.World, at: int, count: int, width: int) -> List(int) {
+        mut out: List(int) = []
+        for i in 0..count { out.push(self.load(w, at +% i * width, width, world.Plain)) }
+        out
+    }
+    pub(ir) store := (&mut self, w: &mut world.World, at: int, word: int, width: int) {
+        shift := bits.and(at, 7) * 8
+        from := at -% bits.and(at, 7)
+        mask := step.cut(-1, { width == step.word => width, step.bits_of(width) / 8 })
+        self.put(w, from, bits.shl(word, shift), bits.shl(mask, shift))
+        if shift + step.bits_of(width) > 64 {
+            self.put(
+                w
+                from +% step.word
+                bits.shr(word, 64 - shift)
+                bits.shr(mask, 64 - shift)
+            )
+        }
+    }
+    // What others see of it: what was changed outside of the frame.
+    pub(ir) changed := (&self, w: &mut world.World) -> List(Seen) {
+        mut out: List(Seen) = []
+        for (at, word) in self.heap.pairs() {
+            if w.word(world.Cell(self.calls, at.copy()), world.Plain) != word {
+                out.push(Seen(at.copy(), word.copy(), -1))
+            }
+        }
+        out.sort_on((one) { one.at })
+        out
+    }
+    // What was set of these areas of the frame.
+    pub(ir) shown := (&self, areas: &List(form.Area)) -> List(Seen) {
+        mut out: List(Seen) = []
+        for (at, one) in self.frame.pairs() {
+            here := form.Area(at - world.frame, step.word)
+            if areas.any((area) { area.meets(&here) }) {
+                out.push(Seen(at.copy(), one.word, one.mask))
+            }
+        }
+        out.sort_on((one) { one.at })
+        out
+    }
+    // A call ran, which can have written wherever it came. What it left in a room that it was
+    // given goes by where in that it stands, since the room can be another one.
+    pub(ir) called := (&mut self, w: &mut world.World, rooms: &List((int, form.Area))) {
+        self.calls += 1
+        self.heap.clear()
+        for (number, area) in rooms {
+            for i in 0..area.size / step.word {
+                word := w.word(world.Gave(self.calls, number, i), world.Plain)
+                self.put(w, world.frame + area.at + i * step.word, word, -1)
+            }
+        }
+    }
+}
+// How far a frame goes.
+pub(ir) reach := 0x1000_0000
+pub(ir) is_frame := (at: int) -> bool { at >= world.frame - reach and at < world.frame + reach }
+// Which place of the frame a word is the address of, also when only its lower half is left.
+pub(ir) place := (word: int) -> Option(int) {
+    for from in [world.frame, step.cut(world.frame, 4)] {
+        here := word -% from
+        if here >= -reach and here < 0 { return Some(here) }
+    }
+    None
+}
+
+test "bytes of a word, and of two" {
+    mut w := world.World(1)
+    mut m := Memory(5, 1)
+    at := w.word(world.Given(0), world.Address)
+    m.store(&mut w, at + 6, 0x11223344, 4)
+    m.load(&mut w, at + 6, 4, world.Plain) == 0x11223344
+    m.load(&mut w, at + 8, 1, world.Plain) == 0x22
+    m.changed(&mut w).len() == 2
+    m.store(&mut w, world.frame - 15, 0x80, -1)
+    m.load(&mut w, world.frame - 15, -1, world.Plain) == -128
+    m.shown(&[form.Area(-16, 8)]) == [Seen(world.frame - 16, 0x8000, 0xFF00)]
+    // Two rooms that take turns in one word.
+    m.turns.set(world.frame - 48, -8)
+    m.turns.set(world.frame - 32, -8)
+    m.store(&mut w, world.frame - 48, 1, 8)
+    m.store(&mut w, world.frame - 32, 2, 8)
+    m.shown(&[form.Area(-48, 8), form.Area(-32, 8)]) == [Seen(world.frame - 32, 2, -1)]
+    m.called(&mut w, &[])
+    m.changed(&mut w) == []
+}

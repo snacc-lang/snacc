@@ -1,0 +1,375 @@
+pub(ir)
+
+use ir.form
+use ir.meaning.kinds
+use ir.meaning.memory
+use ir.meaning.world
+use ir.optimize.homes
+use ir.optimize.spans
+use ir.step
+use ir.sums
+use std.lists
+
+packed := use ir.meaning.lanes
+
+// A form, one operation after the other, in a world that is made up.
+
+// Something that others see: what it was with its number, the words that went with it, and what
+// was changed of the memory that they can read by then, outside of the frame and in it.
+pub(ir) Event := (
+    what: form.What
+    number: int
+    words: List(int)
+    changed: List(memory.Seen)
+    shown: List(memory.Seen)
+    open: List(form.Area)
+)
+// `Done`: it left, stopped or came to where nobody comes back from. `Long`: it took too many
+// steps. `Nowhere`: this world is none that a program can be in.
+pub(ir) End := Done | Long | Nowhere
+pub(ir) Trace := (events: List(Event), end: End)
+
+// `built` is what the form did before its passes, for one that is looked at after them. They can do
+// early what nobody asks for, so a place that is none is no reason to give up there. And rooms take
+// turns in the frame by then, so only what was built says which of them a call reaches.
+pub(ir) run := (
+    f: &form.Form
+    w: &mut world.World
+    rubbish: int
+    steps: int
+    built: Option(Trace)
+) -> Trace {
+    mut out := Run(
+        kinds.kinds(f)
+        List.repeat([], f.ops.len())
+        memory.Memory.new(rubbish, f)
+        []
+        built
+    )
+    out.begin(f, w)
+    end := out.go(f, w, steps)
+    Run(events = events, ..) := out
+    Trace(events, { w.clashes => Nowhere, end })
+}
+Run := (
+    kinds: List(world.Kind)
+    values: List(List(int))
+    memory: memory.Memory
+    events: List(Event)
+    built: Option(Trace)
+    lost: bool = False
+) {
+    // What stands in no block, and what is the same wherever it is asked for.
+    begin := (&mut self, f: &form.Form, w: &mut world.World) {
+        for v in 0..f.ops.len() {
+            op := f.ops[v]
+            word := op.what is {
+                form.Number => op.n
+                form.Frame => world.frame + op.n
+                form.Static | form.Code => world.code + op.n
+                form.Unset => world.mixed(self.memory.rubbish, v)
+                form.Given => w.word(world.Given(op.n), self.kinds[v].copy())
+                form.Pointer => world.frame
+                form.Around => w.word(world.Given(-1), world.Address)
+                form.Gift => w.word(world.Given(-2), world.Address)
+                form.Thread => w.word(world.Given(-3), world.Address)
+                form.Top => w.word(world.Given(-4), world.Address)
+                form.HasLevel | form.HasAes | form.HasSha =>
+                    bits.and(w.word(world.Given(-5 - bits.tag(&op.what)), world.Plain), 1)
+                _ => continue
+            }
+            self.values[v] = [word]
+        }
+    }
+    one := (&self, v: int) -> int { self.values[v].get(0).or(0) }
+    go := (&mut self, f: &form.Form, w: &mut world.World, steps: int) -> End {
+        mut b := f.order[0]
+        mut left := steps
+        while {
+            for v in f.blocks[b.at].from..f.blocks[b.at].to {
+                left -= 1
+                if left < 0 { return Long }
+                if not f.ops[v].what is form.Phi | form.Nothing {
+                    self.does(f, w, v)
+                    if self.lost { return Nowhere }
+                    if f.ops[v].what.stops() and self.stopped() { return Done }
+                }
+            }
+            left -= 1
+            if left < 0 { return Long }
+            last := f.ops[f.blocks[b.at].to]
+            to := last.what is {
+                form.Jump => last.to()
+                form.Branch => { self.one(last.a) != 0 => last.yes(), last.no() }
+                form.Switch => {
+                    i := self.one(last.a)
+                    if i < 0 or i >= f.tables[last.n].len() { return Nowhere }
+                    f.tables[last.n][i]
+                }
+                form.Leave => {
+                    words := self.row(f, &last)
+                    self.says(f, w, form.Leave, 0, words, [])
+                    return Done
+                }
+                _ => return Done
+            }
+            self.enter(f, b, to)
+            b = to
+        }
+    }
+    stopped := (&self) -> bool {
+        self.events.len() > 0 and self.events[self.events.len() - 1].what.stops()
+    }
+    enter := (&mut self, f: &form.Form, from: form.BlockId, to: form.BlockId) {
+        block := &f.blocks[to.at]
+        if block.phis.len() == 0 { return }
+        mut way := 0
+        while block.ways[way] != from { way += 1 }
+        words := block.phis.map((phi) { self.values[f.links[f.ops[phi].a + way]].copy() })
+        for (i, phi) in block.phis.enumerate() { self.values[phi] = words[i].copy() }
+    }
+    row := (&self, f: &form.Form, op: &form.Op) -> List(int) {
+        List.generate(op.b, (i) { self.one(f.links[op.a + i]) })
+    }
+    says := (
+        &mut self
+        f: &form.Form
+        w: &mut world.World
+        what: form.What
+        number: int
+        words: List(int)
+        open: List(form.Area)
+    ) {
+        seen := (all: List(memory.Seen)) -> List(memory.Seen) {
+            all.map((one) { memory.Seen(placed(f, one.at), placed(f, one.word), one.mask) })
+        }
+        changed := seen(self.memory.changed(w))
+        told := words.map((word) { placed(f, word) })
+        shown := seen(self.memory.shown(&open))
+        rooms := open.map((one) { homes.area(f, one) })
+        self.events.push(Event(what, number, told, changed, shown, rooms))
+    }
+    // A check that fails: what it is told counts, and no memory, which nobody reads any more.
+    stops := (&mut self, what: form.What, number: int, words: List(int)) {
+        self.events.push(Event(what, number, words, [], [], []))
+    }
+    does := (&mut self, f: &form.Form, w: &mut world.World, v: int) {
+        op := f.ops[v]
+        kind := self.kinds[v].copy()
+        a := { op.what.has_first() => self.one(op.a), 0 }
+        b := { op.what.has_second() and op.b >= 0 => self.one(op.b), 0 }
+        word := op.what is {
+            form.Item => a +% b *% { op.b < 0 => 0, op.c } +% op.n
+            form.Load => {
+                at := a +% op.n
+                self.comes(at)
+                wanted := {
+                    op.is_length() => world.Length
+                    op.is_buffer() => world.Address
+                    kind
+                }
+                got := self.memory.load(w, at, op.c, wanted)
+                // What the program put there can be another number than such a word ever is.
+                if op.is_length() and (got < 0 or got > spans.counts.high) { self.loses() }
+                if op.is_buffer() { self.comes(got) }
+                got
+            }
+            form.Store => {
+                self.comes(a +% op.n)
+                self.memory.store(w, a +% op.n, b, op.c)
+                0
+            }
+            form.Bump => { self.owns(w, a +% op.n, op.b), 0 }
+            form.OwnText => { self.owns(w, a -% step.word, 1), 0 }
+            form.LoadLanes => {
+                self.comes(a +% op.n)
+                self.values[v] = self.memory.row(w, a +% op.n, op.c / step.word, step.word)
+                return
+            }
+            form.StoreLanes => {
+                self.comes(a +% op.n)
+                words := self.values[op.b].copy()
+                for (i, word) in words.enumerate() {
+                    self.memory.store(w, a +% op.n +% i * step.word, word.copy(), step.word)
+                }
+                0
+            }
+            form.Join => {
+                mut all := self.values[op.a].copy()
+                all.extend(&self.values[op.b])
+                self.values[v] = all
+                return
+            }
+            form.Low | form.Upper => {
+                all := &self.values[op.a]
+                count := op.c / step.word
+                from := { op.what == form.Low => 0, all.len() - count }
+                words := all.slice(from, from + count)
+                self.values[v] = words
+                return
+            }
+            form.Lanes => {
+                words := packed.work(op.n, op.c, &self.values[op.a], &self.values[op.b])
+                self.values[v] = words
+                return
+            }
+            form.Extend => step.cut(a, op.n)
+            form.Roll => sums.rolled(a, b, op.n)
+            form.Flip => bits.not(a)
+            form.Opaque => a
+            form.Leading | form.Trailing => {
+                a == 0 => { self.loses(), world.mixed(self.memory.rubbish, v) }
+                sums.zeros(op.what, a)
+            }
+            form.Overflows => {
+                sum := f.ops[op.a]
+                (x, y) := (self.one(sum.a), { sum.b >= 0 => self.one(sum.b), sum.n })
+                what := { sum.what == form.Subtract => form.SubtractChecked, form.AddChecked }
+                { sums.checked(what, x, y) == None => 1, 0 }
+            }
+            form.Stop => {
+                if a != 0 {
+                    told := {
+                        op.b == 0 => []
+                        f.bound(v) is Some((first, limit, past)) => [
+                            self.one(first)
+                            { limit < 0 => -1, self.one(limit) +% { past => 1, 0 } }
+                        ]
+                        []
+                    }
+                    self.stops(op.what, op.n, told)
+                }
+                0
+            }
+            form.AddChecked | form.SubtractChecked | form.MultiplyChecked | form.DivideChecked |
+                    form.NegateChecked => {
+                if op.what == form.DivideChecked and b == 0 { self.loses(), return }
+                sums.checked(op.what, a, b) is {
+                    Some(n) => n
+                    None => { self.stops(form.Stop, op.n, []), return }
+                }
+            }
+            form.Divide | form.Rest | form.RestChecked | form.DivideUnsigned | form.RestUnsigned =>
+                {
+                b == 0 => { self.loses(), 0 }
+                sums.plain(op.what, a, b)
+            }
+            form.Call | form.CallValue | form.Kernel | form.Foreign | form.Sha256Blocks => {
+                self.calls(f, w, &op)
+                w.word(world.Gave(self.memory.calls, -1, 0), world.Plain)
+            }
+            form.Gained => w.word(world.Gave(self.memory.calls, -1, op.n), kind)
+            form.CopyBytes => {
+                all := self.row(f, &op)
+                self.copies(w, all[2], all[1], all[0])
+                0
+            }
+            form.CopyWords => { self.copies(w, a, b, op.n * step.word), 0 }
+            form.NextReturn | form.Onto => { self.loses(), 0 }
+            form.Start | form.Given | form.Around | form.Gift | form.Top | form.Pointer |
+                form.Thread | form.HasLevel | form.HasAes | form.HasSha => return
+            _ and op.what.stands_nowhere() => return
+            _ and (op.what.takes_float() or op.what.gives_float()) =>
+                packed.real(op.what, op.n, a, b)
+            _ and op.what.compares() => {
+                if op.what == form.Outside and op.n == 1 and (b < 0 or b > spans.counts.high) {
+                    self.loses()
+                }
+                { sums.compare(op.what, a, b) => 1, 0 }
+            }
+            _ => sums.plain(op.what, a, b)
+        }
+        // A number that is made up can lead out of a room, and no number of a program does.
+        if op.what is form.Item | form.AddChecked and not stays(f, a, word) { self.loses() }
+        self.values[v] = [word]
+    }
+    loses := (&mut self) { if self.built is None { self.lost = True } }
+    // An address that no program has: below all that the world gives.
+    comes := (&mut self, at: int) {
+        if at < world.frame - memory.reach { self.loses() }
+    }
+    owns := (&mut self, w: &mut world.World, at: int, more: int) {
+        // What stands in the program has no owners.
+        if at < world.first - step.word { return }
+        word := self.memory.load(w, at, step.word, world.Plain)
+        self.memory.store(w, at, word +% more, step.word)
+    }
+    copies := (&mut self, w: &mut world.World, from: int, to: int, count: int) {
+        if count < 0 or count > most { self.lost = True, return }
+        if count == 0 { return }
+        self.comes(from)
+        self.comes(to)
+        width := { count % step.word == 0 => step.word, 1 }
+        words := self.memory.row(w, from, count / width, width)
+        for (i, word) in words.enumerate() {
+            self.memory.store(w, to +% i * width, word.copy(), width)
+        }
+    }
+    // The rooms that somebody finds who is given these words: through them, through what was left
+    // on the heap, and through what stands in such rooms. What an earlier call kept is not known.
+    reached := (&self, f: &form.Form, w: &mut world.World, words: &List(int)) -> List(form.Area) {
+        if f.homes.len() == 0 and &self.built is Some(built) {
+            return built.events.get(self.events.len()).map((one) { one.open.copy() }).or([])
+        }
+        mut left := words.copy()
+        for seen in self.memory.changed(w) { left.push(seen.word) }
+        mut out: List(form.Area) = []
+        while left.pop() is Some(word) {
+            // Whoever has the frame itself, as a function inside of this one does, has all of them.
+            found := {
+                word == world.frame => f.rooms.copy()
+                room(f, word) is Some(one) => [one]
+                []
+            }
+            for one in &found {
+                if out.has(one) { continue }
+                out.push(one.copy())
+                for seen in self.memory.shown(&[one.copy()]) { left.push(seen.word) }
+            }
+        }
+        out
+    }
+    // All that others can reach is seen by a call, and can be something else behind it.
+    calls := (&mut self, f: &form.Form, w: &mut world.World, op: &form.Op) {
+        mut words := self.row(f, op)
+        gift := { op.what is form.Call | form.CallValue and op.c > 0 => words.pop(), None }
+        open := self.reached(f, w, &words)
+        mut left := open.map((one) { (homes.home(f, one.at), one.copy()) })
+        if gift is Some(at) {
+            // Where the result goes is up to the passes, as long as that is in the frame.
+            inside := memory.is_frame(at)
+            if inside { left.push((1, form.Area(at - world.frame, op.c * step.word))) }
+            words.push({ inside => 0, at })
+        }
+        self.says(f, w, op.what, op.n, words, open)
+        self.memory.called(w, &left)
+    }
+}
+// Where a place of the frame is once rooms take turns, as only then two forms have the same ones.
+placed := (f: &form.Form, word: int) -> int {
+    memory.place(word) is {
+        Some(here) => word - here + homes.home(f, here)
+        None => word
+    }
+}
+// The area of the frame that an address is in.
+room := (f: &form.Form, at: int) -> Option(form.Area) {
+    here := memory.place(at)?
+    i := f.rooms.find((one) { here >= one.at and here < one.at + one.size })?
+    Some(f.rooms[i].copy())
+}
+// Whether an address is in a room that another one is in, or right behind it where no other room
+// begins. One that is in no room can be anywhere.
+stays := (f: &form.Form, from: int, to: int) -> bool {
+    (here, there) := (from -% world.frame, to -% world.frame)
+    mut all := True
+    for one in &f.rooms {
+        if here < one.at or here >= one.at + one.size { continue }
+        if there >= one.at and there < one.at + one.size { return True }
+        if there == one.at + one.size and room(f, to) is None { return True }
+        all = False
+    }
+    all
+}
+// The most bytes that one copy has here.
+most := 1024
