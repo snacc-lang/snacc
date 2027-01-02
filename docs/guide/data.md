@@ -107,30 +107,3 @@ test "dates" {
 ```
 
 `date.from_unix(sys.clock.now())` is now.
-
-## Count words
-```
-use std.lists
-use std.maps
-use std.sort
-use std.strings
-
-main := (sys: System) {
-    mut counts: maps.Map(str, int) = maps.Map.new()
-    for word in "to be or not to be".words() { counts.entry(word, 0) += 1 }
-
-    mut all := counts.pairs().list()
-    all.sort_by((a, b) {
-        (_, x) := a
-        (_, y) := b
-        x > y
-    })
-    for (word, count) in all.slice(0, 2) { sys.stdout.print("{count} {word}") }
-}
-```
-```output
-2 to
-2 be
-```
-
-A map keeps the order in which the keys came.

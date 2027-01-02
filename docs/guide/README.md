@@ -7,7 +7,7 @@ Common tasks, each as short as it goes. New to snacc? Read [start](../start.md) 
 | [files](files.md) | read a file line by line, write a file, walk a directory, filter stdin |
 | [command line](cli.md) | options and subcommands, environment variables, run another program |
 | [everyday things](everyday.md) | ask a question, format a number, sort, random numbers, sleep, exit |
-| [data](data.md) | JSON, TOML, CSV, regular expressions, dates, count words |
+| [data](data.md) | JSON, TOML, CSV, regular expressions, dates |
 | [concurrency](concurrency.md) | work on all cores, many slow things at once, a queue |
 | [network](network.md) | an HTTP request, a web server |
 | [projects](projects.md) | files and packages, tests without the real world, calling C |

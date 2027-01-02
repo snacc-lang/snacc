@@ -47,7 +47,7 @@ A line continues on the next one when it can't end there, or the next one can't 
 ## Keywords
 `mut` `if` `else` `for` `while` `break` `continue` `return` `is` `in` `and` `or` `not` `use` `interface` `any` `test` `pub` `priv` `self`
 
-That makes 20. `self` is the first parameter of a function of a type, and nothing else can be called that.
+`self` is the first parameter of a function of a type, and nothing else can be called that.
 
 ## Operators
 From tightest to loosest:

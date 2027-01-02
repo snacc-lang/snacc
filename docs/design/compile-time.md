@@ -14,18 +14,7 @@ last := () -> int { @squares(256)[255] }
 There is no second language for this, so there are no macros, no templates and no code generators.
 
 ## Libraries that look at your types
-A JSON library has to go through the fields of a type that it has never seen. In Rust a macro writes that code for each type, in Go a library does it at run time. Here `json.print` is a function with a loop over the fields:
-
-```
-listed(T) := (value: &T) -> List(str) {
-    mut out: List(str) = []
-    for v in @T.variants {
-        if not v.has(value) { continue }
-        for f in @v.fields { out.push("{f.name}: {value.@f}") }
-    }
-    out
-}
-```
+A JSON library has to go through the fields of a type that it has never seen. In Rust a macro writes that code for each type, in Go a library does it at run time. Here `json.print` is a function with [a loop over the fields](../language/reflection.md).
 
 The loop is unrolled while compiling, and each field has its own type in it. You can write a library like that yourself, and read the ones that are there.
 

@@ -28,7 +28,7 @@ So when you read a function and ask what can change, you look for `mut`.
 ## Why a method has no mark
 `counter.add()` changes `counter`, and the call doesn't say so. It is said where the name is: only a `mut` name, or one behind a `&mut`, takes such a call, and the signature of `add` has its `&mut self`. A call on anything else is refused, and the refusal names the method. An editor that asks `snacc lsp` can show such calls in a way of their own.
 
-Rust, Swift and Zig write the call like any other. Ruby and Julia end such names in `!` as a habit. snacc asked for that sign until 0.1 and gave it up: it stood on one call in nine, and readers took it for a macro or for "not".
+Rust, Swift and Zig write the call like any other. Ruby and Julia end such names in `!` as a habit. snacc has no such sign: it would stand on one call in nine, and readers take it for a macro or for "not".
 
 ## Why `mut` is on the name that changes
 Most names never change, so the rare case is the one that is written out. If you add a `mut` that nothing needs, `snacc check` tells you.
