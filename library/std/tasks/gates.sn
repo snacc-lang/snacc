@@ -1,0 +1,322 @@
+pub(std)
+
+use std.io
+use std.lists
+use std.numbers
+use std.os
+use std.pointers
+use std.ranges
+use std.tasks.blocks
+use std.tasks.lock
+use std.tasks.monitor
+use std.tasks.running
+use std.tasks.threads
+use std.time
+
+// Lets as many of a crew work at once as there are cores. With more of them each one only waits
+// longer for its core, with a request in its hand, or a turn that others wait for.
+
+// A task has a place, has none, or lent its place to others for as long as it waits.
+without := 0
+inside := 1
+lent := 2
+// What a gate knows of a task. `bell` wakes it. `work` is the number of the work that it does, or
+// 0, and `seen` the one that it did when somebody looked last.
+Member := (gate: int, place: int, bell: int, work: int, seen: int)
+member := (at: int) -> &mut Member { raw.point(at) }
+// Under its `lock`: who is there, and who waits for a place, the last one first, since it was busy
+// a moment ago. One of those, the `guard`, looks now and then whether somebody is stuck: a wait
+// that nobody tells of, or work that takes long, leaves its place to another one. It sleeps while
+// nobody works, and is not `awake` then.
+State := (
+    lock: int
+    most: int
+    taken: int
+    count: int
+    guard: int
+    awake: int
+    is_open: bool
+    all: List(int)
+    waiting: List(int)
+)
+state := (at: int) -> &mut State { raw.point(at) }
+close := (at: int) { lock.take(raw.address(&state(at).lock)) }
+free := (at: int) { lock.give(raw.address(&state(at).lock)) }
+words(T) := (of: &List(T)) -> int { raw.size_of(of) / 8 }
+
+// How long somebody can work before another one may come in beside it.
+tick := 10 * time.millisecond
+
+// The memory of a gate. It has to outlive those who join.
+pub Gate := priv (room: List(int)) {
+    // One for as many as there are cores.
+    pub new := () -> Gate { Gate.of(threads.cores()) }
+    of := (most: int) -> Gate {
+        none: List(State) = []
+        out := Gate(List.repeat(0, words(&none)))
+        state(out.at()).most = most
+        out
+    }
+    at := (&self) -> int { pointers.address(&self.room) }
+    // This task is one of them until what this gives is dropped. It has no place yet.
+    pub join := (&self) -> Joined {
+        none: List(Member) = []
+        // In a test its schedule says who goes on.
+        blocks.mine().schedule != 0 => Joined([], 0)
+        out := Joined(List.repeat(0, words(&none)), blocks.mine().gate)
+        me := pointers.address(&out.room)
+        member(me).gate = self.at()
+        close(self.at())
+        all := state(self.at())
+        all.all.push(me)
+        free(self.at())
+        blocks.mine().gate = me
+        out
+    }
+    // Nobody waits here any more.
+    pub open := (&self) {
+        close(self.at())
+        all := state(self.at())
+        all.is_open = True
+        for one in &all.waiting { ring(one) }
+        all.waiting = []
+        free(self.at())
+    }
+    // Whether somebody waits for a place, and so would come if one were free.
+    pub has_more := (&self) -> bool {
+        close(self.at())
+        out := state(self.at()).waiting.len() > 0
+        free(self.at())
+        out
+    }
+    pub drop := (&mut self) {
+        state(self.at()).all = []
+        state(self.at()).waiting = []
+    }
+}
+// A task of a gate. `outer` is what it is in another one, which a server in a handler has.
+pub Joined := priv (room: List(int), outer: int) {
+    pub drop := (&mut self) {
+        if self.room.len() == 0 { return }
+        me := pointers.address(&self.room)
+        gate := member(me).gate
+        blocks.mine().gate = self.outer
+        close(gate)
+        if member(me).place == inside { state(gate).taken -= 1 }
+        all := state(gate)
+        if all.all.find((it) { it == me }) is Some(at) { _ = all.all.swap_remove(at) }
+        admit(gate)
+        free(gate)
+    }
+}
+ring := (one: int) {
+    bell := raw.address(&member(one).bell)
+    _ = raw.fetch_add(bell, 1)
+    lock.wake(bell, 1)
+}
+// Gives the free places to those who wait. The lock is held.
+admit := (gate: int) {
+    all := state(gate)
+    while all.taken < all.most and all.waiting.pop() is Some(one) {
+        all.taken += 1
+        member(one).place = inside
+        ring(one)
+    }
+}
+// Whether this task has a place now.
+pub is_counted := () -> bool {
+    me := blocks.mine().gate
+    me != 0 and lock.look(raw.address(&member(me).place)) == inside
+}
+// Waits until this task may look for work.
+pub enter := () {
+    me := blocks.mine().gate
+    if me == 0 { return }
+    gate := member(me).gate
+    close(gate)
+    member(me).work = 0
+    all := state(gate)
+    if member(me).place == inside and all.taken > all.most {
+        member(me).place = without
+        all.taken -= 1
+    }
+    if member(me).place == without and all.taken < all.most {
+        member(me).place = inside
+        all.taken += 1
+    }
+    if member(me).place == without and not all.is_open { all.waiting.push(me), wait(gate, me) }
+    free(gate)
+}
+// The lock is held before and behind it.
+wait := (gate: int, me: int) {
+    all := state(gate)
+    bell := raw.address(&member(me).bell)
+    while member(me).place == without and not all.is_open {
+        // Somebody can have begun before there was a guard to wake.
+        if all.guard == 0 { all.guard = me, all.awake = 1 }
+        rung := lock.look(bell)
+        most := { all.guard == me and all.awake == 1 => tick, int.max() }
+        free(gate)
+        if most == int.max() { lock.wait(bell, rung) } else { lock.wait_for(bell, rung, most) }
+        close(gate)
+        if all.guard == me and lock.look(bell) == rung { watch(gate) }
+    }
+    if all.guard == me {
+        all.guard = 0
+        all.awake = 0
+        if all.waiting.last() is Some(next) { ring(next) }
+    }
+}
+// Takes the place of each who does the same as the last time. The lock is held.
+watch := (gate: int) {
+    all := state(gate)
+    all.awake = 0
+    for one in &all.all {
+        it := member(one)
+        if it.place != inside or it.work == 0 { continue }
+        all.awake = 1
+        if it.work == it.seen { it.place = without, all.taken -= 1 }
+        it.seen = it.work
+    }
+    admit(gate)
+}
+// This task has something to do now, which may take long.
+pub begin := () {
+    me := blocks.mine().gate
+    if me == 0 { return }
+    gate := member(me).gate
+    close(gate)
+    state(gate).count += 1
+    member(me).work = state(gate).count
+    if state(gate).awake == 0 and state(gate).guard != 0 {
+        state(gate).awake = 1
+        ring(state(gate).guard)
+    }
+    free(gate)
+}
+// This task waits for something, and others can have its place for that long.
+pub lend := () {
+    me := blocks.mine().gate
+    if me == 0 or lock.look(raw.address(&member(me).place)) != inside { return }
+    gate := member(me).gate
+    close(gate)
+    // Somebody can have taken it just now.
+    if member(me).place == inside {
+        member(me).place = lent
+        state(gate).taken -= 1
+        admit(gate)
+    }
+    free(gate)
+}
+// It goes on at once, whoever is there: it can hold what the others wait for.
+pub back := () {
+    me := blocks.mine().gate
+    // Nobody else ends that.
+    if me == 0 or lock.look(raw.address(&member(me).place)) != lent { return }
+    gate := member(me).gate
+    close(gate)
+    member(me).place = inside
+    state(gate).taken += 1
+    free(gate)
+}
+
+// Tasks of one gate with room for one, each of which does its own.
+beside := (all: &List(() -> ()), gate: &Gate) -> Result((), io.Error) {
+    for _ in running.plain().together(all, (by) {
+        _place := gate.join()
+        enter()
+        begin()
+        by()
+    })? { }
+    Ok(())
+}
+test "no more work at once than there is room for" {
+    gate := Gate.of(2)
+    now := monitor.new((here = 0, top = 0))
+    for _ in running.plain().over(&(0..8).list(), 8, (_) {
+        _place := gate.join()
+        for _ in 0..50 {
+            enter()
+            now.change((it) { it.here += 1, it.top = numbers.max(it.top, it.here) })
+            os.sleep(time.microsecond)
+            now.change((it) { it.here -= 1 })
+        }
+    }) { }
+    now.change((it) { it.top.copy() }) == 2
+}
+test "who waits lends its place, and goes on at once when that is over" {
+    gate := Gate.of(1)
+    met := monitor.new(0)
+    first := () {
+        met.when((it) { it == 1 }, (it) { it = 2 }, timeout = Some(time.minute)).expect("one")
+    }
+    // It keeps its place until the first one went on.
+    second := () {
+        met.change((it) { it = 1 })
+        while met.change((it) { it == 1 }) { }
+    }
+    beside(&[first, second], &gate)?
+    met.change((it) { it.copy() }) == 2
+}
+test "who works for long or is stuck where nobody is told leaves room for another one" {
+    gate := Gate.of(1)
+    came := [0]
+    at := pointers.address(&came)
+    each := () {
+        _ = raw.fetch_add(at, 1)
+        while lock.look(at) < 3 { }
+    }
+    beside(&[each, each, each], &gate)?
+    came[0] == 3
+}
+test "a gate in a gate" {
+    outer := Gate.of(1)
+    inner := Gate.of(1)
+    _one := outer.join()
+    enter()
+    before := blocks.mine().gate
+    within := () -> bool {
+        _two := inner.join()
+        enter()
+        blocks.mine().gate != before and state(inner.at()).taken == 1
+    }
+    within() and blocks.mine().gate == before
+    state(inner.at()).taken == 0 and state(outer.at()).taken == 1
+}
+test "nobody waits at a gate that is open" {
+    gate := Gate.of(1)
+    came := [0]
+    at := pointers.address(&came)
+    each := () {
+        gate.open()
+        _ = raw.fetch_add(at, 1)
+        while lock.look(at) < 3 { enter() }
+    }
+    beside(&[each, each, each], &gate)?
+    came[0] == 3
+}
+test "nobody looks for those who are stuck while nobody works" {
+    gate := Gate.of(1)
+    came := [0]
+    at := pointers.address(&came)
+    for _ in running.plain().over(&[True, False], 2, (is_first) {
+        _place := gate.join()
+        if is_first {
+            enter()
+            begin()
+            // On a busy machine the other one can have been in and gone by now.
+            while not gate.has_more() and lock.look(at) == 0 { os.sleep(time.microsecond) }
+            // It looks for work, and finds none.
+            enter()
+            while state(gate.at()).awake == 1 { os.sleep(time.millisecond) }
+            _ = raw.fetch_add(at, 1)
+        } else {
+            while lock.look(raw.address(&state(gate.at()).count)) == 0 {
+                os.sleep(time.microsecond)
+            }
+            enter()
+            _ = raw.fetch_add(at, 1)
+        }
+    }) { }
+    came[0] == 2
+}
