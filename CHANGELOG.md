@@ -165,6 +165,7 @@
 - `std.compress`: a `Decoder` of deflate, zlib or gzip copied 32 KB for each piece that came. Input in pieces of a few bytes is unpacked ten times as fast.
 - Renaming a method of an interface renames those that fit it with it, and the other way round.
 - Formatting in an editor keeps the line ends of a file with `\r\n`.
+- `check --fix` no longer writes `numbers.max(a, b)` or `numbers.min(a, b)` where a value of the function is called `numbers`.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
