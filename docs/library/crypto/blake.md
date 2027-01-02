@@ -3,11 +3,12 @@
 BLAKE2b and BLAKE3 hash data, with or without a key. BLAKE3 is fast for much data, but it is not a NIST standard. The types work like the other [hashes](hashes.md).
 
 - `blake2.blake2b(&bytes)` gives a `Digest(64)`. `blake2.Blake2b(n)`, for `n` from 1 to 64, gives a `Digest(n)`.
-- `blake2.Blake2b.keyed(&key)` takes a key of 1 to 64 bytes and then gives a code, as HMAC does.
+- `blake2.Blake2b.keyed(&key)` takes a `Secret` or a `Key` of 1 to 64 bytes and then gives a code, as HMAC does.
 - The size is part of the hash: a 32-byte digest is not the start of a 64-byte one.
 
 ```test
 use std.crypto.blake2
+use std.secret.Secret
 use std.strings
 
 test "BLAKE2b" {
@@ -20,11 +21,11 @@ test "BLAKE2b" {
     hasher.finish().str() == "bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319"
 }
 test "of who has the key" {
-    mut code: blake2.Blake2b(32) = blake2.Blake2b.keyed(&"a key of any length".bytes())
+    mut code: blake2.Blake2b(32) = blake2.Blake2b.keyed(&Secret.from("a key of any length".bytes()))
     code.push(&"abc".bytes())
     tag := code.finish()
     code.wipe()
-    mut other: blake2.Blake2b(32) = blake2.Blake2b.keyed(&"another key".bytes())
+    mut other: blake2.Blake2b(32) = blake2.Blake2b.keyed(&Secret.from("another key".bytes()))
     other.push(&"abc".bytes())
     tag != other.finish()
 }
@@ -40,6 +41,7 @@ test "of who has the key" {
 ```test
 use std.crypto.blake3
 use std.crypto.keys
+use std.secret.Secret
 
 test "BLAKE3" {
     digest := blake3.of(&"abc".bytes())
@@ -53,7 +55,7 @@ test "BLAKE3" {
 }
 test "with a key" {
     // `keys.Key.random(&sys.random)` in a program.
-    secret := List.repeat(u8(7), 32)
+    secret := Secret.from(List.repeat(u8(7), 32))
     key: keys.Key(32) = blake3.derive(&secret, "example.org 2026-12-30 codes")
     other: keys.Key(32) = blake3.derive(&secret, "example.org 2026-12-30 files")
     key != other

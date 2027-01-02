@@ -9,7 +9,7 @@ Store passwords with Argon2id, which makes each guess cost an attacker memory an
 | `argon2.of(&password, &salt)` | a key, such as `keys.Key(32)`, to encrypt a file with a password |
 
 - `matches` returns an `argon2.Refusal`: `Unreadable` for what is no such line, `TooCostly` for one that asks for more than 1 GiB, 16 passes or 64 lanes. `most = argon2.Cost(..)` allows more or less.
-- The `salt` of `of` has at least 8 bytes, better 16 random ones, and is kept beside the file. You can also add a `secret` kept elsewhere and `associated` bytes.
+- The `salt` of `of` has at least 8 bytes, better 16 random ones, and is kept beside the file. You can also add a `secret`, which is a `Secret` of its own and kept elsewhere, and `associated` bytes.
 
 ## Cost
 

@@ -22,6 +22,7 @@
 - A second name for a type can have parameters of its own, also for a record or variant type: `Reply(T) := Result(T, str)`, then `Reply(int)`. Before, only the name of a function type could.
 - A closure can take apart what it is given where it names it: `sorted_on(((word, n)) { (-n, word) })`.
 - `snacc run tests --broken COUNT` breaks the compiler in one place at a time and tells what the suite does not notice.
+- Where a type lacks an interface, the error also names the type beside that interface that has it: `Secret.from(..)` for plain bytes where a key is asked for.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.
@@ -105,6 +106,7 @@
 - `std.crypto`: `seal` of `chacha`, `gcm` and `gcmsiv` takes its nonce away instead of borrowing it, and a nonce has no copy, so that one cannot seal two messages. This breaks programs: write `seal(&key, nonce, ..)` for `seal(&key, &nonce, ..)`, and make one for each message.
 - `x25519`, `x448` and `ecdh`: `shared` gives a `keys.Shared(n)`, which no cipher takes: `hkdf` makes a key of it. This breaks programs that used it as a `Key(n)`, or name its type.
 - `std.crypto`: `from_pem` of a private key, and the key of `tls.Identity.from`, are the bytes of the file and no `str`, of which nobody can wipe the copies. This breaks programs: write `from_pem(&sys.fs.read(path)?)`, or `&text.bytes()` for a text.
+- `hmac`, `hkdf`, `Blake2b.keyed` and `blake3.derive` take their key as a `Secret`, a `Key(n)` or a `Shared(n)`, and `argon2.of` its `secret` as an `Option` of a `Secret`, so that key and message cannot change places. An empty key of HMAC is a panic. This breaks programs: write `&Secret.from(bytes)` for `&bytes`, and `&key` for `key.reveal()`.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
