@@ -256,6 +256,7 @@
 - A rename from a use site reaches the other packages of the program, such as the `pub name := ..` of a directory package.
 - A rename is refused where a `.sn` file of the directory that the program does not reach may use the name, which it would leave broken.
 - Names and completion in a file of many definitions take time in line with its length: with 8000 functions in a row, completion takes 0.05 s and not 5.
+- `snacc lsp` refuses a request with the reason when the compiler did not answer it, as when it ran out of time or memory. It said `null`, which an editor shows as nothing being there.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
