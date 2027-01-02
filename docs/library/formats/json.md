@@ -14,12 +14,7 @@ done := (src: str) -> Result(str) {
 }
 ```
 
-| Function | Gives |
-|---|---|
-| `parse(src: str, depth: int = 128)` | `Result(T, json.Error)`, where `T` is the type you expect. `depth` limits how deeply lists and objects nest; each level takes some of the stack, so raise it only as far as you need |
-| `print(value: &T, indent: int = 0)` | `Result(str, json.PrintError)`. With no indent it is one line without spaces. A NaN, an infinity or a string that is not UTF-8 is an error with the path to it, `[0].title: invalid UTF-8` |
-| `value(of: &T)` | `Result(json.Value, json.PrintError)`, what `print` would write, as a value |
-| `from(value: &json.Value)` | `Result(T, json.Error)`. Use it when you only learn the type while reading, such as from a `kind` member |
+`json.parse` reads text into the type you expect, and `json.print` writes a value, on one line or with `indent`. For a type that you only learn while reading, `from` reads a `json.Value`, and `value` makes one. `snacc doc encoding.json` lists all of it, with what each does.
 
 ## How types map to JSON
 
@@ -51,20 +46,7 @@ An error gives the line, the column and the path to the value: `3:14: [0].title:
 ## Values of any shape
 These look inside a `json.Value`. Each returns `None` when there is nothing there, or when the value is not an object or a list.
 
-| Function | Gives |
-|---|---|
-| `get(name: &str)` | `Option(&Value)`, a member of an object |
-| `at(place: int)` | `Option(&Value)`, an item of a list |
-| `pointer(way: &str)` | `Option(&Value)` at a JSON Pointer (RFC 6901) like `"/tasks/0/title"` |
-
-```parts
-use std.encoding.json
-
-port := (settings: &json.Value) -> Option(int) {
-    found := settings.pointer("/servers/0/port")?
-    json.from(found).ok()
-}
-```
+`get(name)` is a member of an object, `at(place)` an item of a list, and `pointer("/tasks/0/title")` follows a JSON Pointer.
 
 ## Example
 

@@ -31,14 +31,7 @@ Streams of bytes, the program's standard streams, and the error type that files,
 
 ## Functions
 
-| Function | Returns |
-|---|---|
-| `read_all(from: &Reader)` | all that comes, as `Result(List(u8), Error)` |
-| `read_str(from)` | the same as a `str` |
-| `write_str(to: &Writer, text: &str)` | `Result((), Error)` |
-| `copy(from: &Reader, to: &Writer)` | `Result(int, Error)`. Copies everything, piece by piece |
-| `lines(from: &Reader, most: int = int.max())` | the lines, each a `Result(str, Error)` |
-| `buffered(to: &Writer)` | a buffered `Writer` |
+`read_all`, `read_str`, `write_str` and `copy` move everything, `lines` reads line by line and `buffered` collects small writes. `snacc doc io` lists all of it, with what each does.
 
 Loop over lines in a function that returns a `Result`: `for line in io.lines(&sys.stdin) { sys.stdout.print("{line?}") }`.
 

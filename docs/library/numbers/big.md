@@ -13,46 +13,21 @@ factorial := (n: int) -> big.Int {
 ```
 
 ## Integers
-| Function | Gives |
-|---|---|
-| `Int.new(n)`, `Int.from_u64(n)`, `Int.zero()` | a `big.Int` |
-| `Int.parse(&text, base = 10)` | `Option(big.Int)`, in base 2 to 36, with a `-` in front of one below 0 |
-| `Int.from_bytes(&bytes)`, `bytes()` | from and to the magnitude as big-endian bytes |
-| `str`, `print(base)`, `int()`, `float()` | text; `Option(int)`; the nearest `f64`, infinite when too large |
-| `+ - *`, `/ %` | as for `int`: the quotient rounds toward zero. Dividing by zero panics |
-| `div_rem(&by)` | `Option((big.Int, big.Int))`, `None` for a zero divisor |
-| `neg()`, `abs()`, `sign()`, `is_zero()`, `is_even()` | |
-| `pow(times)`, `shl(count)`, `shr(count)`, `bit_len()` | a negative `times` or `count` panics |
-| `gcd(&other)` | never negative |
-| `mod_pow(&exponent, &by)`, `inverse(&by)` | from 0 up to the magnitude of `by`; `inverse` is an `Option` |
+`big.Int.new(n)` and `big.Int.parse(&text)` make one. `/` and `%` round toward zero as for `int`, and dividing by zero panics. `pow`, `gcd`, `mod_pow` and `inverse` are there too.
 
 **Don't use these for secrets**: the running time depends on the values. [`std.crypto`](../crypto/README.md) has its own arithmetic.
 
 ## Decimals
 A `big.Decimal` is an integer plus a number of digits after the point, so `0.1 + 0.2 == 0.3`, which is what you want for money. `1.50` and `1.5` are equal, and each keeps its digits.
 
-| Function | Gives |
-|---|---|
-| `Decimal.new(units, scale = 0)` | `new(1999, 2)` is `19.99`; `Decimal.from(&int, scale)` for a `big.Int`, `Decimal.zero()` |
-| `Decimal.parse(&text, most = 10_000)` | `Option(big.Decimal)` of `-12.50`, `2.5e-3` or `1e+5`. An exponent beyond `most` is `None` |
-| `new(unscaled, places)` and the others that take places | negative places panic |
-| `+ - *` | exact: a sum has as many places as the longer operand, a product as many as both together |
-| `div(&by, places, rounding = HalfEven)` | `Option`, `None` for a zero divisor. A quotient may not be exact, so you choose the places |
-| `round(places, rounding = HalfEven)`, `trimmed()` | with exactly `places` digits; without trailing zeros |
-| `str`, `float()`, `units()`, `scale()`, `sign()`, `is_zero()`, `neg()`, `abs()` | |
+`big.Decimal.new(1999, 2)` is `19.99`, and `Decimal.parse` reads one from text. `+ - *` are exact. A quotient may not be, so `div` and `round` take the number of places and how to round.
 
 `big.Rounding` is `HalfEven`, `HalfUp` (away from zero at a tie), `Down` (towards zero), `Up`, `Floor` or `Ceil`.
 
 ## Fractions
 A `big.Rat` is a fraction in lowest terms with a positive denominator.
 
-| Function | Gives |
-|---|---|
-| `Rat.new(num, den = 1)`, `Rat.from(&num, &den)` | `Option(big.Rat)`, `None` for a zero `den`; `Rat.zero()` |
-| `Rat.parse(&text)` | `Option(big.Rat)` of `-3/4`, `3` or `0.125` |
-| `+ - * /`, `neg()`, `sign()` | exact; a zero divisor panics |
-| `num()`, `den()`, `str` | the parts; `3/4`, or `3` when whole |
-| `decimal(places, rounding)`, `float()` | a `big.Decimal`; an `f64` within one step |
+`big.Rat.new(num, den)` and `Rat.parse("-3/4")` make one, and `+ - * /` are exact. `snacc doc big` lists all three types, with what each does.
 
 ## Example
 
