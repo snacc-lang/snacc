@@ -173,6 +173,7 @@
 - Formatting in an editor keeps the line ends of a file with `\r\n`.
 - `check --fix` no longer writes `numbers.max(a, b)` or `numbers.min(a, b)` where a value of the function is called `numbers`.
 - `K := Keep` has the parameters of `Keep` when that is a name with parameters itself: `K(int)` was refused.
+- Five messages that sent people the wrong way: a value behind an arm in a loop, a `&` in front of a value that a function takes, `put(&note.id, note)`, a list of what a loop lends, and a `?` in a closure.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
