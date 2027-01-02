@@ -89,6 +89,7 @@
 - `std.http`: `body`, `copy` and `download` of an answer end with `io.TimedOut` when 16 KB take longer than the `body` timeout. A server that sent a byte now and then could hold them for ever. `read` still waits for news that come now and then.
 - `bench.measure` takes `&sys.clock` and no longer all of `System`.
 - `progress.open` takes `&sys.stderr, &sys.clock, &sys.env` and no longer all of `System`, and so draws on any `io.Output`.
+- **Breaks scripts:** `package new DIR` is always a directory. A package for others is `package new shapes --owner ann`, no longer `package new ann/shapes`.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

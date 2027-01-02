@@ -118,7 +118,7 @@ A package has no rights of its own. It can only touch what its functions take, a
 
 ## Release a package
 
-`snacc package new ann/shapes` makes one in the directory `shapes`. A name without an owner makes a program instead. A package says what it is:
+`snacc package new shapes --owner ann` makes the package `ann/shapes` in the directory `shapes`. Without `--owner` it makes a program. A package says what it is:
 
 ```parts
 use std.package
