@@ -6,12 +6,17 @@ use std.http
 use std.io
 use std.net
 use std.strings
+use std.tasks
 use std.time
 
-// Ends after so many connections.
-Door := (of: &net.Listener, left: int) {
+// Takes so many, and says that nobody comes any more only once `is_over`: a server that ends lets go
+// whoever says nothing for a second, and on a busy machine that is also one who has just come.
+Door := (of: &net.Listener, left: int, is_over: &tasks.Shared(bool)) {
     next := (&mut self) -> Option(Result(net.Stream, io.Error)) {
-        self.left == 0 => None
+        if self.left == 0 {
+            _ = self.is_over.when((it) { it.copy() }, (_it) { })
+            return None
+        }
         self.left -= 1
         Some(self.of.accept())
     }
@@ -27,9 +32,9 @@ answer := (request: &http.ServerRequest) -> http.Response {
         )
     }
 }
-serve := (sys: &System, door: &net.Listener, count: int) -> Result(str) {
+serve := (sys: &System, door: &net.Listener, count: int, is_over: &tasks.Shared(bool)) -> Result(str) {
     door.set_timeout(Some(20 * time.second))?
-    http.Server(&sys.tasks, &sys.clock).run(Door(door, count), (request) { answer(request) })?
+    http.Server(&sys.tasks, &sys.clock).run(Door(door, count, is_over), (request) { answer(request) })?
     Ok("")
 }
 ask := (sys: &System, one: int, two: int) -> Result(str) {
@@ -67,10 +72,15 @@ ask := (sys: &System, one: int, two: int) -> Result(str) {
 main := (sys: System) -> Result(()) {
     doors := [sys.net.listen(0)?, sys.net.listen(0)?]
     ports := [doors[0].port()?, doors[1].port()?]
+    is_over := sys.tasks.shared(False)
     for said in sys.tasks.over(&[0, 1, 2], 3, (side) {
-        side == 0 => ask(&sys, ports[0], ports[1])
+        if side == 0 {
+            said := ask(&sys, ports[0], ports[1])
+            is_over.change((it) { it = True })
+            return said
+        }
         // Only so many connections, so each one is used again until the server ends it.
-        serve(&sys, &doors[side - 1], { side == 1 => 4, 1 })
+        serve(&sys, &doors[side - 1], { side == 1 => 4, 1 }, &is_over)
     }) {
         text := said?
         if text != "" { sys.stdout.print("{text}") }
@@ -312,26 +322,31 @@ use std.http
 use std.io
 use std.net
 use std.strings
+use std.tasks
 use std.testing
 use std.time
 
 // Made for this test, for 127.0.0.1.
 chain := "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
 key := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
-Door := (of: &net.Listener, left: int) {
+// Takes so many, and says that nobody comes any more only once `is_over`: a server that ends lets go
+// whoever says nothing for a second, and on a busy machine that is also one who has just come.
+Door := (of: &net.Listener, left: int, is_over: &tasks.Shared(bool)) {
     next := (&mut self) -> Option(Result(net.Stream, io.Error)) {
-        self.left == 0 => None
+        if self.left == 0 {
+            _ = self.is_over.when((it) { it.copy() }, (_it) { })
+            return None
+        }
         self.left -= 1
         Some(self.of.accept())
     }
 }
-serve := (sys: &System, door: &net.Listener) -> Result(str) {
+serve := (sys: &System, door: &net.Listener, is_over: &tasks.Shared(bool)) -> Result(str) {
     identity := tls.Identity.from(&chain, &key.bytes()).expect("a certificate and its key")
     secure := tls.Server(&identity, &sys.random, &sys.clock, protocols = ["h2", "http/1.1"])
     door.set_timeout(Some(20 * time.second))?
     met := sys.tasks.shared(0)
-    // Nobody else comes, and the server would end the one that there is a grace after that.
-    http.Server(&sys.tasks, &sys.clock, grace = time.minute).run_tls(Door(door, 1), &secure, (request) {
+    http.Server(&sys.tasks, &sys.clock).run_tls(Door(door, 1, is_over), &secure, (request) {
         request.url.path() is {
             // Each waits until both are there, so they are worked on at once. With 1 GB of addresses
             // there are nine threads.
@@ -384,9 +399,12 @@ main := (sys: System) -> Result(()) {
     port := door.port()?
     // This task asks itself, since there are not many.
     one := [()]
-    sides := sys.tasks.over(&one, 1, (_side) { serve(&sys, &door) })
-    sys.stdout.print("{ask(&sys, port)?}")
-    for said in sides { _ = said? }
+    is_over := sys.tasks.shared(False)
+    sides := sys.tasks.over(&one, 1, (_side) { serve(&sys, &door, &is_over) })
+    said := ask(&sys, port)
+    is_over.change((it) { it = True })
+    sys.stdout.print("{said?}")
+    for done in sides { _ = done? }
     Ok(())
 }
 prints
@@ -538,12 +556,18 @@ use std.http
 use std.io
 use std.net
 use std.strings
+use std.tasks
 use std.time
 
 chain := "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
-Door := (of: &net.Listener, left: int) {
+// Takes so many, and says that nobody comes any more only once `is_over`: a server that ends lets go
+// whoever says nothing for a second, and on a busy machine that is also one who has just come.
+Door := (of: &net.Listener, left: int, is_over: &tasks.Shared(bool)) {
     next := (&mut self) -> Option(Result(net.Stream, io.Error)) {
-        self.left == 0 => None
+        if self.left == 0 {
+            _ = self.is_over.when((it) { it.copy() }, (_it) { })
+            return None
+        }
         self.left -= 1
         Some(self.of.accept())
     }
@@ -559,16 +583,20 @@ kept := (sys: &System, wait: int) -> Result(bool) {
     door := sys.net.listen(0)?
     port := door.port()?
     mut is_kept := False
+    is_over := sys.tasks.shared(False)
     for said in sys.tasks.over(&[True, False], 2, (side) -> Result(bool) {
         if side {
-            http.Server(&sys.tasks, &sys.clock).run(Door(&door, 1), (request) {
+            http.Server(&sys.tasks, &sys.clock).run(Door(&door, 1, &is_over), (request) {
                 request.socket(echo, idle = wait * time.millisecond)
             })?
             return Ok(False)
         }
         roots := x509.Roots.from(&chain).expect("a certificate")
         client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
-        socket := client.socket("ws://127.0.0.1:{port}/")?
+        opened := client.socket("ws://127.0.0.1:{port}/")
+        // It is the only one, and a server that ends does not end it here.
+        is_over.change((it) { it = True })
+        socket := opened?
         mut heard := False
         for part in sys.tasks.over(&[True, False], 2, (reads) -> bool {
             if reads { return socket.read() is Ok(Some(message)) and message == http.Text("late") }
@@ -629,9 +657,14 @@ main := (sys: System) -> Result(()) {
     door := sys.net.listen(0)?
     port := door.port()?
     door.set_timeout(Some(20 * time.second))?
+    is_over := sys.tasks.shared(False)
     for said in sys.tasks.over(&[True, False], 2, (side) -> Result(str) {
-        not side => talk(&sys, port)
-        http.Server(&sys.tasks, &sys.clock, grace = int.max()).run(Door(&door, 5), (request) {
+        if not side {
+            said := talk(&sys, port)
+            is_over.change((it) { it = True })
+            return said
+        }
+        http.Server(&sys.tasks, &sys.clock).run(Door(&door, 5, &is_over), (request) {
             request.url.path() is {
                 "/chat" => request.socket(echo, most = 500_000, protocols = ["a"])
                 _ => http.Response.plain("no", status = 404)

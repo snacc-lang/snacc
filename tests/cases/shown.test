@@ -3,26 +3,33 @@ use std.crypto.tls
 use std.crypto.x509
 use std.http
 use std.io
+use std.lists
 use std.net
 use std.strings
+use std.tasks
 use std.testing
 use std.time
 
 // Made for this test, for 127.0.0.1.
 chain := "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
 key := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
-Door := (of: &net.Listener, left: int) {
+// Takes one, and says that nobody comes any more only once it has its answer: a server that ends lets
+// go whoever says nothing for a second, and on a busy machine that is also one who has just come.
+Door := (of: &net.Listener, left: int, answered: &tasks.Shared(int), count: int) {
     next := (&mut self) -> Option(Result(net.Stream, io.Error)) {
-        self.left == 0 => None
+        if self.left == 0 {
+            _ = self.answered.when((it) { it >= self.count }, (_it) { })
+            return None
+        }
         self.left -= 1
         Some(self.of.accept())
     }
 }
-serve := (sys: &System, door: &net.Listener) -> Result(str) {
+serve := (sys: &System, door: &net.Listener, answered: &tasks.Shared(int)) -> Result(str) {
     identity := tls.Identity.from(&chain, &key.bytes()).expect("a certificate and its key")
     roots := x509.Roots.from(&chain).expect("a certificate")
     door.set_timeout(Some(20 * time.second))?
-    for spoken in ["http/1.1", "h2"] {
+    for (i, spoken) in ["http/1.1", "h2"].enumerate() {
         secure := tls.Server(
             &identity
             &sys.random
@@ -30,13 +37,13 @@ serve := (sys: &System, door: &net.Listener) -> Result(str) {
             protocols = [spoken]
             clients = Some(&roots)
         )
-        http.Server(&sys.tasks, &sys.clock).run_tls(Door(door, 1), &secure, (request) {
+        http.Server(&sys.tasks, &sys.clock).run_tls(Door(door, 1, answered, i + 1), &secure, (request) {
             names := request.peer_certificates()[0].names()
             http.Response.plain("{request.url.scheme()} by {names}")
         })?
     }
     // Who is not asked shows nothing, and without TLS there is nothing to show.
-    http.Server(&sys.tasks, &sys.clock).run(Door(door, 1), (request) {
+    http.Server(&sys.tasks, &sys.clock).run(Door(door, 1, answered, 3), (request) {
         http.Response.plain("{request.url.scheme()} by {request.peer_certificates().len()}")
     })?
     Ok("")
@@ -49,7 +56,7 @@ framed := () -> List(u8) {
     out.extend(&"127.0.0.1".bytes())
     out
 }
-ask := (sys: &System, port: int) -> Result(str) {
+ask := (sys: &System, port: int, answered: &tasks.Shared(int)) -> Result(str) {
     roots := x509.Roots.from(&chain).expect("a certificate")
     own := tls.Identity.from(&chain, &key.bytes()).expect("a certificate and its key")
     wanted := "https by [\"127.0.0.1\"]"
@@ -72,6 +79,7 @@ ask := (sys: &System, port: int) -> Result(str) {
             heard = "{heard}{str.from(&more)}"
         }
         out = "{out}{spoken}: {heard.has(wanted)}\n"
+        answered.change((it) { it += 1 })
     }
     client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
     Ok("{out}{str.from(&client.get("http://127.0.0.1:{port}/")?.body(100)?)}")
@@ -79,7 +87,14 @@ ask := (sys: &System, port: int) -> Result(str) {
 main := (sys: System) -> Result(()) {
     door := sys.net.listen(0)?
     port := door.port()?
-    for said in sys.tasks.over(&[True, False], 2, (side) { side => serve(&sys, &door), ask(&sys, port) }) {
+    answered := sys.tasks.shared(0)
+    for said in sys.tasks.over(&[True, False], 2, (side) {
+        side => serve(&sys, &door, &answered)
+        said := ask(&sys, port, &answered)
+        // Also when it failed.
+        answered.change((it) { it = 3 })
+        said
+    }) {
         text := said?
         if text != "" { sys.stdout.print("{text}") }
     }
