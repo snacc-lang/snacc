@@ -177,6 +177,7 @@
 - A `.` at the end of a line, and a value that stands on the line below `x :=`, are named in the messages they lead to.
 - **Breaks programs:** A `push` to a `Queue` that fails gives the item back: its error is `tasks.Refused(item, why)` instead of an `io.Error`, and so is that of `Shared.when_with`. For the old error write `.map_err((it) { it.why })`.
 - `std.http`: a server of HTTP/3 grows with the cores. On Linux it reads from a socket for each core (16 at most), and who finds a request answers it. With eight cores of a Neoverse it gives 162,000 answers a second, not 44,000.
+- A field can move out of a name: after `names := c.names` the other fields of `c` are still there, and `c` is whole again once `c.names` has a new value. A type with a `drop` still needs all of its fields: [references](https://github.com/snacc-lang/snacc/blob/main/docs/language/references.md#what-copies-and-what-moves).
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

@@ -2,6 +2,7 @@ pub(check)
 
 use check.check
 use std.lists
+use std.numbers
 use syntax.tree
 
 // What the names here have lost on the way to this line: their value, what it borrowed, or what the
@@ -10,13 +11,14 @@ use syntax.tree
 
 // Why a name cannot be used: it moved at a node, for sure or only on some of the ways that lead
 // here, or its borrow ended, by its number in `ended`. `Freed` is no reason: the name had this
-// borrow once and has another value now.
-pub Gone := Moved(int, bool) | Ended(int) | Freed(int)
+// borrow once and has another value now. Of a `Part` the rest of the name is still there.
+pub Gone := Moved(int, bool) | Ended(int) | Freed(int) | Part(int)
 Gone {
     // A set of these is pairs of a local and a row, so that equal sets are the same span. The end
-    // of a borrow is negative, and the other two have a bit that no node has.
+    // of a borrow is negative, and the others have a bit that no node has.
     of := (row: int) -> Gone {
         row < 0 => Ended(-1 - row)
+        row >= taken => Part(row - taken)
         row >= before => Freed(row - before)
         row >= perhaps => Moved(row - perhaps, False)
         Moved(row, True)
@@ -26,6 +28,7 @@ Gone {
             Ended(number) => -1 - number
             Moved(at, is_sure) => { is_sure => at, at + perhaps }
             Freed(borrow) => borrow + before
+            Part(number) => number + taken
         }
     }
     // The same where it meets a way with `there`: only what moved on both has moved for sure.
@@ -34,8 +37,13 @@ Gone {
         self
     }
 }
+// A name that held this borrow, which ended when the place it leads to was used at a node.
+pub Ending := (borrow: check.Borrowed, by: check.Use, at: int)
+// A part of a name that was moved out of it at a node.
+pub Away := (path: tree.Span, at: int)
 perhaps := bits.shl(1, 48)
 before := bits.shl(1, 49)
+taken := bits.shl(1, 50)
 // A name can have lost its borrow on one way here and its value on another. Then the value counts:
 // without it nothing of the name is left.
 pub gone := (c: &check.Checker, set: tree.Span, local: int) -> Option(Gone) {
@@ -61,15 +69,64 @@ has_ended := (c: &check.Checker, set: tree.Span, local: int) -> bool {
 pub moved_at := (c: &check.Checker, set: tree.Span, local: int) -> Option(int) {
     gone(c, set, local) is { Some(Moved(at, _)) => Some(at), _ => None }
 }
+// Where the name was moved, or a part of it.
+pub away := (c: &check.Checker, set: tree.Span, local: int) -> Option(int) {
+    moved_at(c, set, local) is Some(at) => Some(at)
+    lacks(c, set, local, tree.Span(0, 0)).map((number) { c.taken[number].at })
+}
 // Whether the name had this borrow and has a new value since.
 pub is_freed := (c: &check.Checker, set: tree.Span, local: int, borrow: int) -> bool {
-    row := Freed(borrow).row()
+    has(c, set, local, Freed(borrow).row())
+}
+has := (c: &check.Checker, set: tree.Span, local: int, row: int) -> bool {
     mut i := set.from
     while i < set.to {
         if c.types.links[i] == local and c.types.links[i + 1] == row { return True }
         i += 2
     }
     False
+}
+// Where a part of this place was moved away, or something that it is a part of.
+pub lacks := (c: &check.Checker, set: tree.Span, local: int, path: tree.Span) -> Option(int) {
+    mut i := set.from
+    while i < set.to {
+        if c.types.links[i] == local
+                and Gone.of(c.types.links[i + 1]) is Part(number)
+                and along(c, c.taken[number].path, path) {
+            return Some(number)
+        }
+        i += 2
+    }
+    None
+}
+// Whether one of two ways into a value goes on where the other one ends.
+along := (c: &check.Checker, a: tree.Span, b: tree.Span) -> bool {
+    for i in 0..numbers.min(a.len(), b.len()) {
+        if c.types.at(a, i) != c.types.at(b, i) { return False }
+    }
+    True
+}
+// The part is moved out of the name.
+pub part := (c: &mut check.Checker, local: int, path: tree.Span, at: int) {
+    known := c.taken.find((one) { one.at == at and one.path == path })
+    if known is None { c.taken.push(Away(path, at)) }
+    one := made(c, &[(local, Part(known.or(c.taken.len() - 1)))])
+    c.body.moved = c.types.joined(c.body.moved, one)
+}
+// A place has a new value, and with it every part of that.
+pub whole := (c: &mut check.Checker, local: int, path: tree.Span) {
+    path.len() == 0 => { c.body.moved = without(c, c.body.moved, local), return }
+    if lacks(c, c.body.moved, local, path) is None { return }
+    left := each(c, c.body.moved).filter((it) {
+        (other, one) := it
+        not (
+            other == local
+                and one is Part(number)
+                and c.taken[number].path.len() >= path.len()
+                and along(c, c.taken[number].path, path)
+        )
+    })
+    c.body.moved = made(c, &left)
 }
 // All of a set.
 pub each := (c: &check.Checker, set: tree.Span) -> List((int, Gone)) {
@@ -103,6 +160,7 @@ pub both := (c: &mut check.Checker, a: tree.Span, b: tree.Span) -> tree.Span {
     for (local, one) in each(c, b) {
         known := one is {
             Freed(_) => True
+            Part(_) => has(c, a, local, one.row())
             Ended(_) => has_ended(c, a, local)
             Moved(_, _) => moved_at(c, a, local) is Some(_)
         }

@@ -25,7 +25,7 @@ demo := () -> int {
 
 Definitions, `=`, arguments, fields and results all move. `a.copy()` makes a second value, and you always have to write it. It copies what a reference points at, also one in an `Option`: `all.get(id).copy()` is an `Option(Note)` for a list of notes.
 
-You can only move a whole name, never a field or an item out of one: use `copy` or a reference. A name that is moved inside a loop must get a new value before the round ends.
+A field can move out of a name that owns it: after `names := c.names` the other fields of `c` are still there, and `c` is whole again once `c.names` has a new value. That doesn't work out of an item, through a reference, or out of a type with a `drop`, which needs all of its fields: use `copy`, or `replace` to leave something there. A name or a field that is moved inside a loop must get a new value before the round ends.
 
 `self`, the left side of an operator and `?` move like `:=` does, so a value that is only borrowed can't be given away through them.
 
