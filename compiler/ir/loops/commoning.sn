@@ -1,0 +1,357 @@
+pub(ir)
+
+use ir.build.flow
+use ir.build.insert
+use ir.form
+use ir.loops.hoist
+use ir.loops.nesting
+use ir.optimize.writes
+use ir.step
+use ir.verifier
+use std.lists
+use std.numbers
+
+// Predictive commoning: what a round of a loop loads is often what the round before stored or
+// loaded, as in `row[j + 1] = row[j] + x`. That value stays in a register. Only the first round
+// loads it, in front of the loop and behind the question whether there is a round at all.
+
+pub commoning := (f: &mut form.Form) {
+    if f.loops.len() == 0 { return }
+    mut inner := List.repeat(True, f.loops.len())
+    for one in &f.loops { if one.around.exists() { inner[one.around.at] = False } }
+    order := flow.Order.new(f)
+    home := hoist.homes(f)
+    first := f.ops.len()
+    mut all: List(Plan) = []
+    for l in 0..f.loops.len() {
+        if inner[l] and counted(f, &home, form.LoopId(l)) is Some(loop) {
+            kept := loop.kept(f, &order, &home)
+            if kept.len() > 0 { all.push(Plan(loop, kept)) }
+        }
+    }
+    if all.len() == 0 { return }
+    mut w := Work([], List.repeat(-1, first))
+    for plan in &all { w.carry(f, plan) }
+    Work(before, same) := w
+    mut names := same
+    while names.len() < f.ops.len() { names.push(-1) }
+    f.rename(&names)
+    f.prune(&names)
+    insert.insert(f, &before, first)
+    f.nest()
+}
+// A load, and the store or the load of the round before that had the same word in `value`.
+Kept := (load: int, place: Place, value: int)
+Plan := (loop: Loop, kept: List(Kept))
+// A loop that only asks `asked` in its first block, and goes on to `body` when that says so. Its
+// other ways in and out are `entry` and the one block that goes back. `into` is the place of
+// `entry` among the ways into the first block.
+Loop := (
+    number: form.LoopId
+    head: int
+    entry: int
+    into: int
+    asked: int
+    body: int
+    blocks: List(int)
+)
+counted := (f: &form.Form, home: &List(int), l: form.LoopId) -> Option(Loop) {
+    head := f.loops[l.at].block
+    one := &f.blocks[head]
+    entry := hoist.entry(f, l)
+    entry < 0 or one.ways.len() != 2 or f.ops[f.blocks[entry].to].what == form.Switch => None
+    end := &f.ops[one.to]
+    end.what != form.Branch => None
+    (yes, no) := (f.blocks[end.b].loop == l, f.blocks[end.c].loop == l)
+    yes == no => None
+    asked := &f.ops[end.a]
+    not asked.what.compares() => None
+    for v in one.from + 1..one.to {
+        if v != end.a and not f.ops[v].what.stands_nowhere() and f.ops[v].what != form.Phi {
+            return None
+        }
+    }
+    into := flow.place(f, head, entry)
+    for v in [asked.a, asked.b] {
+        if not hoist.is_outside(f, home, l, v)
+                and not (f.ops[v].what == form.Phi and f.ops[v].n == head) {
+            return None
+        }
+    }
+    Some(Loop(
+        l
+        head
+        entry
+        into
+        end.a
+        { yes => end.b, end.c }
+        f.order.filter((b) { f.blocks[b].loop == l })
+    ))
+}
+// The address `base` + `count` * `times` + `more`, where a loop changes only `count`.
+Place := (base: int, count: int, times: int, more: int) {
+    // Whether the other one is the same address, `far` further on.
+    is_behind := (&self, other: &Place, far: int) -> bool {
+        self.base == other.base
+            and self.count == other.count
+            and self.times == other.times
+            and other.more - self.more == far
+    }
+}
+Loop {
+    place := (&self, f: &form.Form, home: &List(int), op: &form.Op) -> Option(Place) {
+        mut at := op.a
+        mut more := op.n
+        while f.ops[at].what == form.Item and f.ops[at].b < 0 {
+            more += f.ops[at].n
+            at = f.ops[at].a
+        }
+        item := &f.ops[at]
+        item.what != form.Item
+            or item.b < 0
+            or not hoist.is_outside(f, home, self.number, item.a) => None
+        mut count := item.b
+        more += item.n
+        while further(f, count) is Some(by) { more += by * item.c, count = f.ops[count].a }
+        f.ops[count].what != form.Phi or f.ops[count].n != self.head or not form.near(more) => None
+        Some(Place(item.a, count, item.c, more))
+    }
+    // What a value of the first block is in the first round.
+    begins := (&self, f: &form.Form, v: int) -> int {
+        f.ops[v].what == form.Phi and f.ops[v].n == self.head => f.taken(v, self.into)
+        v
+    }
+    // By how much a counter grows in a round, or 0.
+    step := (&self, f: &form.Form, count: int) -> int {
+        mut at := f.taken(count, 1 - self.into)
+        mut out := 0
+        while further(f, at) is Some(by) { out += by, at = f.ops[at].a }
+        { at == count and form.near(out) => out, 0 }
+    }
+    // The loads that a round before makes needless.
+    kept := (&self, f: &form.Form, order: &flow.Order, home: &List(int)) -> List(Kept) {
+        mut loads: List((op: int, place: Place)) = []
+        mut all: List((op: int, place: Place)) = []
+        mut stores: List((op: int, place: Option(Place))) = []
+        // Once a check or a way out may end the round, an address is only good behind it.
+        mut open := True
+        none := List.repeat(-1, f.ops.len())
+        for b in &self.blocks {
+            always := hoist.is_always(f, order, self.number, b)
+            for v in f.blocks[b].from..f.blocks[b].to + 1 {
+                op := &f.ops[v]
+                if op.what is form.Call | form.CallValue { return [] }
+                if op.what == form.Stop { open = False }
+                if op.what is form.Load | form.Store
+                        and always
+                        and self.place(f, home, op) is Some(place) {
+                    all.push((op = v, place = place))
+                    if open and op.what == form.Load { loads.push((op = v, place = place)) }
+                }
+                if op.what.writes() {
+                    wrote := writes.written(f, op, &none)
+                    // What is in the frame is reached by its own address only.
+                    if not wrote.anywhere and wrote.areas.len() == 0 { continue }
+                    stores.push((
+                        op = v
+                        place = { op.what == form.Store => self.place(f, home, op), None }
+                    ))
+                }
+            }
+            if b != self.head {
+                for to in flow.next(f, b) {
+                    last := f.ops[f.blocks[to].to].what
+                    if f.blocks[to].loop != self.number or last is form.Dead | form.Leave {
+                        open = False
+                    }
+                }
+            }
+        }
+        mut out: List(Kept) = []
+        for load in &loads {
+            far := self.step(f, load.place.count) * load.place.times
+            if far == 0 { continue }
+            op := &f.ops[load.op]
+            size := numbers.abs(op.c)
+            source := all.find((one) {
+                other := &f.ops[one.op]
+                load.place.is_behind(&one.place, far)
+                    and other.c == op.c
+                    and (other.what == form.Load or op.c == step.word)
+                    and stores.all((write) {
+                        write.op == one.op
+                            or (
+                                write.place is Some(to)
+                                    and to.base == one.place.base
+                                    and to.count == one.place.count
+                                    and to.times == one.place.times
+                                    and is_apart(f, write.op, to.more - one.place.more, size)
+                                    and is_apart(f, write.op, to.more - load.place.more, size)
+                            )
+                    })
+            })
+            if source is Some(at) {
+                from := &f.ops[all[at].op]
+                out.push(Kept(
+                    load.op
+                    load.place.copy()
+                    { from.what == form.Store => from.b, all[at].op }
+                ))
+            }
+        }
+        out
+    }
+}
+// Whether a store this far behind a word leaves it as it is.
+is_apart := (f: &form.Form, store: int, far: int, size: int) -> bool {
+    far >= size or far <= -numbers.abs(f.ops[store].c)
+}
+// By how much a value is more than its first one.
+further := (f: &form.Form, v: int) -> Option(int) {
+    op := &f.ops[v]
+    op.what is {
+        form.Item and op.b < 0 => Some(op.n)
+        form.AddChecked => near(f.constant(op.b)?)
+        form.SubtractChecked => near(0 -% f.constant(op.b)?)
+        _ => None
+    }
+}
+near := (n: int) -> Option(int) { { form.near(n) => Some(n), None } }
+
+Work := (before: List(int), same: List(int)) {
+    // Another operation in front of `at`, or a phi for -1.
+    add := (
+        &mut self
+        f: &mut form.Form
+        at: int
+        what: form.What
+        a: int
+        b: int
+        c: int
+        n: int
+    ) -> int {
+        self.before.push(at)
+        f.add(what, a, b, c, n)
+    }
+    block := (&mut self, f: &mut form.Form, ways: List(int), at: int) -> int {
+        b := f.blocks.len()
+        start := self.add(f, at, form.Start, 0, 0, 0, b)
+        f.blocks.push(form.Block(start, start, ways, []))
+        b
+    }
+    // A phi of a block with two ways, for what comes by the way `place` and by the other one.
+    phi := (&mut self, f: &mut form.Form, b: int, place: int, one: int, other: int) -> int {
+        links := f.links.len()
+        f.links.push({ place == 0 => one, other })
+        f.links.push({ place == 0 => other, one })
+        out := self.add(f, -1, form.Phi, links, 2, 0, b)
+        f.blocks[b].phis.push(out)
+        out
+    }
+    // Three blocks in front of the loop: one asks whether there is a round, one loads what that
+    // takes, and one goes into the loop.
+    carry := (&mut self, f: &mut form.Form, plan: &Plan) {
+        loop := &plan.loop
+        at := f.blocks[loop.head].from
+        f.now = 0
+        ask := self.block(f, [loop.entry], at)
+        asked := f.ops[loop.asked]
+        (one, other) := (loop.begins(f, asked.a), loop.begins(f, asked.b))
+        when := self.add(f, at, asked.what, one, other, asked.c, asked.n)
+        unset := self.add(f, at, form.Number, 0, 0, 0, 0)
+        branch := self.add(f, at, form.Branch, when, 0, 0, 0)
+        load := self.block(f, [ask], at)
+        mut firsts: List(int) = []
+        for kept in &plan.kept {
+            (place, op) := (&kept.place, f.ops[kept.load])
+            count := loop.begins(f, place.count)
+            to := self.add(f, at, form.Item, place.base, count, place.times, place.more)
+            firsts.push(self.add(f, at, form.Load, to, op.b, op.c, 0))
+        }
+        into := f.blocks.len()
+        jump := self.add(f, at, form.Jump, 0, 0, 0, into)
+        _ = self.block(f, [ask, load], at)
+        enter := self.add(f, at, form.Jump, 0, 0, 0, loop.head)
+        f.blocks[ask].to = branch
+        f.blocks[load].to = jump
+        f.blocks[into].to = enter
+        turned := f.ops[f.blocks[loop.head].to].b != loop.body
+        f.ops[branch].b = { turned => into, load }
+        f.ops[branch].c = { turned => load, into }
+        for i in 0..firsts.len() {
+            first := self.phi(f, into, 0, unset, firsts[i])
+            kept := &plan.kept[i]
+            self.same[kept.load] = self.phi(f, loop.head, loop.into, first, kept.value)
+        }
+        flow.turn(f, loop.entry, loop.head, ask)
+        f.blocks[loop.head].ways[loop.into] = into
+        mut order: List(int) = []
+        for b in &f.order {
+            if b == loop.head { for new in [ask, load, into] { order.push(new) } }
+            order.push(b)
+        }
+        f.order = order
+    }
+}
+
+// A loop stores at the first given word, by its count and `to` further on, what it loads there by
+// its count, `from` further on, and the second given word. It counts up by `by` as long as that is
+// below the second one.
+sums := (from: int, to: int, by: int, other: form.Op) -> form.Form {
+    ops := [
+        form.Op(form.Start, 0, 0, 0, 0)
+        form.Op(form.Given, 0, 0, 0, 0)
+        form.Op(form.Given, 0, 0, 0, 1)
+        form.Op(form.Number, 0, 0, 0, 0)
+        form.Op(form.Jump, 0, 0, 0, 1)
+        form.Op(form.Phi, 0, 2, 0, 1)
+        form.Op(form.Start, 0, 0, 0, 1)
+        form.Op(form.Less, 5, 2, 0, 0)
+        form.Op(form.Branch, 7, 2, 3, 0)
+        form.Op(form.Start, 0, 0, 0, 2)
+        other
+        form.Op(form.Item, 1, 5, 8, from)
+        form.Op(form.Load, 11, 0, 8, 0)
+        form.Op(form.Item, 12, 2, 1, 0)
+        form.Op(form.Item, 1, 5, 8, to)
+        form.Op(form.Store, 14, 13, 8, 0)
+        form.Op(form.Item, 5, -1, 0, by)
+        form.Op(form.Jump, 0, 0, 0, 1)
+        form.Op(form.Start, 0, 0, 0, 3)
+        form.Op(form.Leave, 2, 1, 0, 0)
+    ]
+    form.Form.of(ops, [3, 16, 1], loops = [form.Loop(1, 6, 17)], words = 2, quick = 2)
+}
+// How many loads are left in the loop, and how many there are in front of it.
+loads := (built: form.Form) -> (int, int) {
+    mut f := built
+    f.nest()
+    commoning(&mut f)
+    if verifier.wrong(&f) is Some(what) { panic("{what}\n{f}") }
+    mut inside := 0
+    mut before := 0
+    for b in &f.order {
+        for v in f.blocks[b].from..f.blocks[b].to {
+            if f.ops[v].what != form.Load { continue }
+            if f.blocks[b].loop.exists() { inside += 1 } else { before += 1 }
+        }
+    }
+    (inside, before)
+}
+nothing := form.Op(form.Nothing, 0, 0, 0, 0)
+test "what the round before stored is not loaded" {
+    loads(sums(0, 8, 1, nothing)) == (0, 1)
+    loads(sums(16, 0, -2, nothing)) == (0, 1)
+}
+test "but what an earlier round stored is" {
+    loads(sums(0, 16, 1, nothing)) == (1, 0)
+    loads(sums(0, 8, -1, nothing)) == (1, 0)
+    loads(sums(0, 4, 1, nothing)) == (1, 0)
+}
+test "or what something else may have written since" {
+    loads(sums(0, 8, 1, form.Op(form.Store, 2, 1, 8, 0))) == (1, 0)
+    loads(sums(0, 8, 1, form.Op(form.Call, 2, 1, 0, 0))) == (1, 0)
+}
+test "or what a check in front of it makes sure is there" {
+    loads(sums(0, 8, 1, form.Op(form.Stop, 7, 0, 0, 0))) == (1, 0)
+}
