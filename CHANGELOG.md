@@ -1,6 +1,39 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.2, 2027-01-02
+Please update from alpha.1: two of its mistakes give wrong results without a word.
+
+- **Wrong sums on x86-64.** Adding up a `List(i32)` into an `int` gave a wrong number, from four items on.
+- **Freed memory could be read without `raw`.** The borrow checker let several rare shapes pass, such as a copy of what a call points at: after `q := same(&p)`, where `p` holds `&xs`, `xs` could change while `q` still read it. They are refused now.
+
+Two more are about other people's code:
+
+- `snacc doc --html --guide` could put a Markdown file from elsewhere on your machine into the website, through a link in a package.
+- `snacc package add ADDRESS --at COMMIT` took a commit of a fork for one of the original.
+
+**What is new**
+
+- Rights get smaller in one line: `sys.net.only(&["api.org:443"])?` reaches these places alone, and `sys.net.public()` only the public internet. The same goes for `sys.process.only`, `sys.env.only`, a directory that can only be added to (`fs.Adder`) and one with a limit (`dir.limited`).
+- `package.sn` says what each package can be given, such as `takes = ["fs.Reader"]`, and no update gets more by itself.
+- Interfaces fit together: a record can hold any clock or any output without a type parameter, and `&sys.stdout`, a file or a stream is lent where an interface is wanted.
+- Renaming, completion and `check --fix` are faster and no longer leave broken files.
+- A program whose tasks all wait for each other says so, and where each one waits. `sys.tasks.within(time, () { .. })` gives any work a limit.
+- A field can move out of a record while the rest stays, and the borrow checker knows which field borrows what.
+- Programs are faster: sorting, UTF-8, regular expressions, hashes, and servers over HTTP. HTTP/3 uses every core.
+
+**What breaks**
+
+Old programs may be refused, each with what to write instead. The ones that most people will meet:
+
+- Many names of the library changed so that the same thing has the same name everywhere: `find(x)` takes an item and `find_by` a function, `count` is `count_by`, a set has `add`. `snacc check --fix` writes the new ones.
+- `10M` on a command line is ten million, and `10Mi` what it was.
+- A value behind an interface is not copied unless the interface asks for `copy`. Put it in an `Rc`.
+- Keys and codes of `std.crypto` have types of their own, and `from_pem` takes bytes.
+- `http.Client.only` is `sys.net.only`, and `sys.net.unix` is `dir.socket`.
+- `i64` is gone, it was a second name for `int`.
+- `check --fix` removes unused names only with `--only unused`, and a package for others is `package new DIR --owner NAME`.
+- One changes what a program does without a word: where a function wants a `&int`, `f(n, { n = 3, 1 })` gets the `n` from before the change.
+
 ### Security
 - A private key read from PEM was decoded in a time that depended on its last letters, and copies of it stayed in free memory. Both are gone.
 
