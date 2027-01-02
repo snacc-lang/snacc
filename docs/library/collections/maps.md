@@ -14,44 +14,10 @@ ages := () -> maps.Map(str, int) {
 
 A key, or an item of a `Set`, can be any type that `==` compares, but floats and what holds one. Every function borrows it, and **only a new key is copied**, so counting the words of a text makes one string for each different word. That holds for a key made on the spot too: it is copied once when it is new. You iterate in insertion order, except that **removing an entry moves the last one into its place**.
 
-## Map
+## Map and Set
+`snacc doc maps` shows what both can do. A `Set` has the methods that make sense without values, and those that combine two sets.
 
-| Function of `Map(K, V)` | Gives |
-|---|---|
-| `new()`, `from(pairs: &List((K, V)))`, `len()` | an empty map; one with these; `int` |
-| `has(key: &K)`, `get(key: &K)` | `bool`; `Option(&V)` |
-| `find(key: &K)` | `Option(int)`, where the key stands in `keys()` |
-| `pair(key: &K)` | `Option((&K, &V))`, the stored key with its value |
-| `set(key: &K, value: V)`, `extend(other: &Map(K, V))` | nothing. The later value wins |
-| `entry(key: &K, start: V)` | `&mut V` of the value in the map, inserting `start` first if the key is missing: `counts.entry(word, 0) += 1` |
-| `entry_with(key: &K, make: () -> V)` | the same, and `make` runs only when the key is missing: `groups.entry_with(name, () -> List(int) { [] }).push(n)` |
-| `change(key: &K, how: (&mut V) -> R)` | `Option(R)`, what `how` made of the value it changed, `None` without the key |
-| `change_all(how: (&K, &mut V) -> ())` | nothing. Changes every value |
-| `value(at: int)` | `&mut V` of the value at a place that `find` gave |
-| `remove(key: &K)` | `Option(V)`, the removed value |
-| `reserve(more: int)` | nothing. Makes room for so many more keys |
-| `retain(fits: (&K, &V) -> bool)`, `clear()` | nothing. Drops what doesn't fit, or everything |
-| `map(to: (&K, &V) -> W)` | `Map(K, W)` with the same keys |
-| `keys()`, `values()` | `&List(K)` and `&List(V)`, in the same order |
-| `pairs()` | keys with values, in order: `for (key, value) in ages.pairs()` |
-| `pairs().list()` | `List((K, V))`, copies of both, in order |
-
-To sort by count, then by word, `use std.sort` and write `counts.pairs().list().sorted_on(((word, n)) { (-n, word) })`.
-
-## Set
-
-| Function of `Set(T)` | Gives |
-|---|---|
-| `new()`, `from(&items)`, `len()`, `has(item)`, `items()` | as for a map |
-| `list()` | the items as a list of their own |
-| `push(item)` | whether it was new |
-| `intern(item)` | adds it if new, and returns its position in `items()` |
-| `remove(item)` | whether it was there |
-| `reserve(more)` | nothing, as for a map |
-| `union(&other)`, `intersection(&other)`, `difference(&other)` | a new set |
-| `symmetric_difference(&other)` | a new set of what only one of the two has |
-| `is_subset(&other)`, `is_disjoint(&other)` | `bool` |
-| `extend`, `retain`, `clear` | as for a map |
+To count, write `counts.entry(word, 0) += 1`. To sort by count, then by word, `use std.sort` and write `counts.pairs().list().sorted_on(((word, n)) { (-n, word) })`.
 
 Two maps, or two sets, are equal when they have the same content, in any order.
 
