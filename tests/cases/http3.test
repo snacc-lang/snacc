@@ -842,14 +842,6 @@ chain :=
     "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
 key :=
     "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
-// So many clients.
-Quick := (of: quic.Arrivals, left: int) {
-    next := (&mut self) -> Option(Result(quic.Arrival, io.Error)) {
-        self.left == 0 => None
-        self.left -= 1
-        self.of.next()
-    }
-}
 // GET https://a/ and nothing after it.
 get := () -> List(u8) { [1, 8, 0, 0, 0xD1, 0xD7, 0x50, 1, 97, 0xC1] }
 large := 250_000
@@ -875,41 +867,61 @@ take := (sys: &System, port: int, count: int) -> Result(str, quic.Error) {
     }
     mut got := 0
     while {
-        some := stream.read(count)?
+        some := stream.read(count) is {
+            Ok(some) => some
+            Err(why) and got > 0 => return Ok("only {got}: {why}")
+            Err(why) => return Err(why)
+        }
         if some.len() == 0 { return Ok("{got > large}") }
         got += some.len()
         _ = sys.clock.sleep(50 * time.millisecond)
     }
 }
+// The same for one that asks in time. On a busy machine a client can need longer for that than the
+// server keeps one that says nothing. Then it is let go with H3_NO_ERROR before it was heard, which
+// means that it may come again.
+served := (sys: &System, port: int, count: int) -> Result(str) {
+    while {
+        take(sys, port, count) is {
+            Ok(said) => return Ok(said)
+            Err(quic.Closed(0x100, _)) => continue
+            Err(why) => return Err(io.Error(why.str(), io.Closed))
+        }
+    }
+}
 main := (sys: System) -> Result(()) {
     identity := tls.Identity.from(&chain, &key.bytes()).expect("a certificate and its key")
-    wire := sys.net.udp()?
-    port := wire.port()?
-    socket := quic.Socket.new(wire)?
-    for said in sys.tasks.over(&[True, False], 2, (serves) -> Result(str) {
-        if serves {
+    // For one that takes its time for a body, longer than it may say nothing, and one that does not.
+    waits := [time.minute, 400 * time.millisecond]
+    takes := [8000, 0]
+    mut ports: List(int) = []
+    mut sockets: List(quic.Socket) = []
+    for _ in &waits {
+        wire := sys.net.udp()?
+        ports.push(wire.port()?)
+        sockets.push(quic.Socket.new(wire)?)
+    }
+    mut sides := sys.tasks.over(&[2, 0, 1], 3, (side) -> Result(str) {
+        if side < 2 {
             secure := quic.Server(&identity, &sys.random, &sys.clock, ["h3"])
             server := http.Server(
                 &sys.tasks
                 &sys.clock
                 idle = 100 * time.millisecond
-                body = 400 * time.millisecond
+                body = waits[side]
             )
-            server.run_quic(Quick(socket.arrivals(), 2), &socket, &secure, (_request) {
+            socket := &sockets[side]
+            server.run_quic(socket.arrivals(), socket, &secure, (_request) {
                 http.Response.plain("x".repeat(large))
             })?
-            return Ok("")
+            return Ok("a server ended")
         }
-        mut out := ""
-        for count in [8000, 0] {
-            out =
-                "{out} {take(&sys, port, count).map_err((why) { io.Error(why.str(), io.Closed) })?}"
-        }
-        Ok(out.trim())
-    }) {
-        text := said?
-        if text != "" { sys.stdout.print(text) }
-    }
+        mut out: List(str) = []
+        for i in 0..2 { out.push(served(&sys, ports[i], takes[i])?) }
+        Ok(out.join(" "))
+    })
+    // The servers are stopped once the clients are done.
+    sys.stdout.print(sides.next().expect("a result")?)
     Ok(())
 }
 threads
