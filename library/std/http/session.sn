@@ -80,19 +80,46 @@ pub Session := (stream: Rc(wire.Stream), state: tasks.Shared(boxes.State)) {
     // How long a write can take without getting on.
     pub patience := (&self) -> int { self.state.change((all) { all.pace.copy() }).or(patience) }
     // Sends what waits, unless somebody is at it, who then takes this too. Nobody tries again after
-    // one that failed.
-    pub flush := (&self) -> Result((), io.Error) {
+    // one that failed. A client leaves the rest at `until` for who comes next, unless it stands for
+    // others than its `own` requests: they wait for an answer, and nobody would write for them.
+    pub flush := (&self, until: int = int.max(), own: int = 1) -> Result((), io.Error) {
         while {
-            (bytes, is_first) := self.state.change((all) {
-                all.is_writing => ([], False)
-                out := all.link.sent()
-                all.is_writing = out.len() > 0
-                (out, all.time == 0)
+            found := self.state.change((all) {
+                all.is_writing => None
+                all.behind is None and all.link.waiting() == 0 => None
+                all.is_writing = True
+                new := all.link.sent()
+                is_first := all.time == 0
+                replace(&mut all.behind, None) is {
+                    Some((rest, pace)) => {
+                        mut both := rest
+                        both.extend(&new)
+                        Some((both, pace, is_first))
+                    }
+                    None => Some((new, paces.Pace(Some(all.pace.copy().or(patience))), is_first))
+                }
             })
-            if bytes.len() == 0 { return Ok(()) }
-            mut pace := paces.Pace(Some(self.patience()))
-            ready := { is_first => self.limit(patience), Ok(()) }
-            done := { ready is Ok(_) => self.stream.value().pour(&bytes, &mut pace), ready }
+            Some((all_bytes, kept, is_first)) := found else => return Ok(())
+            mut bytes := all_bytes
+            mut pace := kept
+            pace.until = until
+            mut done := { is_first => self.limit(patience), Ok(()) }
+            while done is Ok(_) {
+                went := self.stream.value().pour(&bytes, &mut pace)
+                Ok(count) := went else => {
+                    done = went.map((_) { })
+                    break
+                }
+                if count == bytes.len() and not self.stream.value().is_behind() { break }
+                bytes = bytes.slice(count, bytes.len())
+                pace.until = int.max()
+                leaves := self.state.change_with((bytes.copy(), pace.copy()), (all, left) {
+                    leaves := all.link.is_client and all.boxes.len() <= own
+                    if leaves { all.is_writing = False, all.behind = Some(left) }
+                    leaves
+                })
+                if leaves { return Err(io.Error("stream", io.TimedOut)) }
+            }
             self.state.change((all) {
                 Err(why) := &done else => { all.is_writing = False, return }
                 // Nobody knows how much of it went out, and nobody has to ask that anew.
@@ -116,7 +143,7 @@ pub Session := (stream: Rc(wire.Stream), state: tasks.Shared(boxes.State)) {
         })
         done is Some(_) => Ok(done.expect("a result"))
         // What this task said before may wait for what follows it.
-        _ = self.flush()
+        _ = self.flush(until)
         out := self.waited(who, until, fits, by)
         self.state.change((all) { all.leave(who) })
         out
@@ -144,7 +171,7 @@ pub Session := (stream: Rc(wire.Stream), state: tasks.Shared(boxes.State)) {
             // Others may have read for long, and something can always be there: the time first.
             heard := { until > os.clock(True) => self.hear(until - os.clock(True)), Ok(False) }
             // Answers to a ping, and more room for the other side.
-            _ = self.flush()
+            _ = self.flush(until)
             if heard is Err(why) { return Err(io.Error("stream", why)) }
             if heard == Ok(False) { return Err(io.Error("stream", io.TimedOut)) }
         }
@@ -180,10 +207,10 @@ pub Session := (stream: Rc(wire.Stream), state: tasks.Shared(boxes.State)) {
     }
     // Waits until little enough waits to be written. Who waits for that does not read: another task
     // can be the one that writes, and nothing comes from the other side when it is done.
-    drain := (&self, wait: int) -> Result((), io.Error) {
-        self.flush()?
+    drain := (&self, wait: int, until: int) -> Result((), io.Error) {
+        self.flush(until)?
         self.rest(
-            wait
+            paces.within(wait, until)
             (all) { all.link.waiting() < ahead or all.over is Some(_) }
             (_all) { }
         ).map_err((why) { io.Error("stream", why.kind.copy()) })
@@ -195,15 +222,16 @@ pub Session := (stream: Rc(wire.Stream), state: tasks.Shared(boxes.State)) {
         id: int
         bytes: &List(u8)
         is_last: bool
+        until: int = int.max()
     ) -> Result(bool, io.Error) {
         mut from := 0
         while {
             to := numbers.min(from + ahead, bytes.len())
             part := bytes.view(from, to)
-            self.drain(wait)?
+            self.drain(wait, until)?
             began := os.clock(True)
             (sent, is_slow) := self.wait(
-                wait
+                paces.within(wait, until)
                 (all) { part.len() == 0 or all.link.has_room(id) }
                 (all) {
                     sent := all.link.send(id, part, 0, is_last and to == bytes.len())
@@ -216,7 +244,7 @@ pub Session := (stream: Rc(wire.Stream), state: tasks.Shared(boxes.State)) {
             is_slow => return Err(io.Error("stream", io.TimedOut))
             Some(count) := sent else => return Ok(False)
             from += count
-            self.flush()?
+            self.flush(until)?
             if from == bytes.len() { return Ok(True) }
         }
     }
@@ -228,9 +256,10 @@ pub Session := (stream: Rc(wire.Stream), state: tasks.Shared(boxes.State)) {
         id: int
         body: &messages.Body
         sent: &mut int
+        until: int = int.max()
     ) -> Result(bool, io.Error) {
         if body is messages.Bytes(bytes) {
-            is_whole := self.send(wait, id, bytes, True) == Ok(True)
+            is_whole := self.send(wait, id, bytes, True, until) == Ok(True)
             if is_whole { sent = bytes.len() }
             return Ok(is_whole)
         }
@@ -238,7 +267,7 @@ pub Session := (stream: Rc(wire.Stream), state: tasks.Shared(boxes.State)) {
         while {
             bytes := body.piece(sent, paces.piece)?
             is_last := bytes.len() == 0 or body.len() == Some(sent + bytes.len())
-            if self.send(wait, id, &bytes, is_last) != Ok(True) { return Ok(False) }
+            if self.send(wait, id, &bytes, is_last, until) != Ok(True) { return Ok(False) }
             sent += bytes.len()
             if is_last { return Ok(True) }
             since = self.stream.value().turn(since)
@@ -276,7 +305,8 @@ pub Session := (stream: Rc(wire.Stream), state: tasks.Shared(boxes.State)) {
             all.link.done(id)
             all.quiet = os.clock(True)
         })
-        _ = self.flush()
+        // A client has its answer or wants none, and waits for nobody any more.
+        _ = self.flush(os.clock(True), 0)
     }
     // Asks. None: this connection takes no more now.
     pub ask := (
@@ -285,6 +315,7 @@ pub Session := (stream: Rc(wire.Stream), state: tasks.Shared(boxes.State)) {
         is_last: bool
         is_head: bool
         has_more: bool = False
+        until: int = int.max()
     ) -> Result(Option(int), io.Error) {
         id := self.state.change((it) {
             not it.can_ask() => None
@@ -292,7 +323,11 @@ pub Session := (stream: Rc(wire.Stream), state: tasks.Shared(boxes.State)) {
             it.boxes.push(boxes.Box.new(id, None, it.pace.copy()))
             Some(id)
         })
-        if not has_more { self.flush()? }
+        if not has_more and id is Some(number) and self.flush(until) is Err(why) {
+            // Of a connection that goes on only this request failed.
+            if not self.is_over() { self.release(number) }
+            return Err(why)
+        }
         Ok(id)
     }
     // The answer, or the code with which the server gave it up.

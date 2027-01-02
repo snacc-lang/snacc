@@ -1,179 +1,22 @@
 pub(std.http)
 
-use std.crypto.tls
-use std.crypto.x509
+use std.http.carriers
 use std.http.headers
 use std.http.messages
 use std.http.one
-use std.http.own
 use std.http.paces
-use std.http.seats
 use std.http.topics
 use std.io
-use std.lists
-use std.net
 use std.numbers
 use std.numbers.integers
 use std.os
-use std.tasks.watching
 use std.time
 
 // A connection that speaks HTTP/1.1, for both sides.
 
-// A connection: plain TCP, TLS over TCP, or a transport of the caller.
-pub Stream := Plain(seats.Tcp) | Sealed(tls.Stream(seats.Tcp)) | Own(any own.Transport) {
-    // A transport of one's own.
-    pub from(S: own.Transport) := (stream: S) -> Stream { Own(own.Boxed(Rc(stream))) }
-    // At most `most` bytes, and none at the end.
-    pub read := (&self, most: int) -> Result(List(u8), io.Error) {
-        self is {
-            Plain(it) => it.read(most)
-            Sealed(it) => it.read(most)
-            Own(it) => it.read(most)
-        }
-    }
-    // The same within so many nanoseconds, whatever the timeout says. None when nothing came, or
-    // only a part of a record, which stays there. A stream of one's own has only its timeout.
-    pub read_within := (&self, most: int, time: int) -> Result(Option(List(u8)), io.Error) {
-        self is {
-            Plain(it) => it.read_within(most, time)
-            Sealed(it) => {
-                until := integers.saturating_add(os.clock(True), time)
-                while {
-                    found := unless_late(it.read_by(most, (below, count) {
-                        below.read_within(count, 0)?.ok_or(io.Error("tls", io.TimedOut))
-                    }))?
-                    if found is Some(_) { return Ok(found) }
-                    // A part of a record, or one that is only for TLS, does not end the wait.
-                    left := until - os.clock(True)
-                    if left <= 0 or not it.under().hears(left)? { return Ok(None) }
-                }
-            }
-            Own(it) => unless_late(it.read(most))
-        }
-    }
-    // Sends all of them.
-    pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
-        self is {
-            Plain(it) => it.write(bytes)
-            Sealed(it) => it.write(bytes)
-            Own(it) => it.write(bytes)
-        }
-    }
-    // Who is on the other side, when this runs over TCP and is still open.
-    pub peer_addr := (&self) -> Option(net.Addr) {
-        self is {
-            Own(_) => None
-            _ => self.tcp()?.of.peer_addr().ok()
-        }
-    }
-    // Who the other side showed that it is. None for who was not asked.
-    pub peer_certificates := (&self) -> List(x509.Certificate) {
-        self is { Sealed(it) => it.peer_certificates(), _ => [] }
-    }
-    tcp := (&self) -> Option(&seats.Tcp) {
-        self is {
-            Plain(it) => Some(it)
-            Sealed(it) => Some(it.under())
-            Own(_) => None
-        }
-    }
-    // One more task works for this one.
-    pub join := (&self) {
-        if self.seat() is Some(it) { it.join() }
-    }
-    // One less.
-    pub part := (&self) {
-        if self.seat() is Some(it) { it.part() }
-    }
-    // For who has worked since that moment: `seats.Seat.turn`.
-    pub turn := (&self, since: int) -> int {
-        self.seat() is { Some(it) => it.turn(since), None => since }
-    }
-    // What a server counts it by.
-    pub seat := (&self) -> Option(&seats.Seat) {
-        &self.tcp()?.seat is { Some(it) => Some(it.value()), None => None }
-    }
-    // Calls `by`, which waits for the other side.
-    pub waits(R) := (&self, by: () -> Result(R, io.Error)) -> Result(R, io.Error) {
-        self.tcp() is { Some(it) => it.waits(by), None => by() }
-    }
-    // Whether a few bytes can be written without a wait.
-    pub has_room := (&self) -> bool { self.tcp() is { Some(it) => it.of.has_room(), None => True } }
-    // Sends all of them, and goes on only while somebody takes them fast enough.
-    pub pour := (&self, bytes: &List(u8), pace: &mut paces.Pace) -> Result((), io.Error) {
-        mut from := 0
-        while from < bytes.len() {
-            to := numbers.min(from + paces.load, bytes.len())
-            began := os.clock(True)
-            if to - from == bytes.len() {
-                self.write(bytes)?
-            } else {
-                self.write(bytes.view(from, to))?
-            }
-            if not pace.keeps(began, to - from) { return Err(io.Error("stream", io.TimedOut)) }
-            from = to
-        }
-        Ok(())
-    }
-    // Whether it is certain that nothing came and that it is open, without a wait.
-    pub is_silent := (&self) -> bool {
-        self is {
-            Plain(it) => it.is_silent()
-            Sealed(it) => it.is_silent((below) { below.is_silent() })
-            Own(_) => False
-        }
-    }
-    // Whether something is there that came with what was read before.
-    pub holds := (&self) -> bool {
-        self is Sealed(it) => not it.is_silent((_below) { True })
-        False
-    }
-    // `net.Stream.watch`. A stream of one's own has none.
-    pub watch := (
-        &self
-        by: &watching.Watch
-        key: int
-        writes: bool = False
-    ) -> Result((), io.Kind) {
-        self.tcp() is { Some(it) => it.of.watch(by, key, writes), None => Err(io.Unsupported) }
-    }
-    // Whether something was written that has not gone yet.
-    pub is_behind := (&self) -> bool { self is Sealed(it) and it.is_behind() }
-    // Says that nothing more comes.
-    pub shutdown := (&self) -> Result((), io.Error) {
-        self is {
-            Plain(it) => it.shutdown()
-            Sealed(it) => it.shutdown()
-            Own(it) => it.shutdown()
-        }
-    }
-    // In nanoseconds, `None` for no limit.
-    pub set_timeout := (&self, read: Option(int), write: Option(int)) -> Result((), io.Error) {
-        self is {
-            Plain(it) => it.set_timeout(read, write)
-            Sealed(it) => it.set_timeout(read, write)
-            Own(it) => it.set_timeout(read, write)
-        }
-    }
-    // Says that nothing more comes, and takes what is still on its way for a second at most, so
-    // that the last bytes are not lost.
-    pub closed := (&self) {
-        if self.shutdown() is Err(_) { return }
-        until := os.clock(True) + linger
-        while {
-            left := until - os.clock(True)
-            if left <= 0 or self.set_timeout(Some(left), None) is Err(_) { return }
-            Ok(bytes) := self.read(paces.piece) else => return
-            if bytes.len() == 0 { return }
-        }
-    }
-}
-// None for one that took too long.
-unless_late := (got: Result(List(u8), io.Error)) -> Result(Option(List(u8)), io.Error) {
-    got is Err(why) and why.kind == io.TimedOut => Ok(None)
-    Ok(Some(got?))
-}
+// What it runs over.
+pub Stream := carriers.Stream
+pub linger := carriers.linger
 // How many bytes a head can have, and how many headers.
 pub Limits := (size: int = 65_536, headers: int = 100)
 // How long to wait, in nanoseconds: for a whole head, and for each piece of a body.
@@ -224,8 +67,10 @@ pub Conn := (
             None
         )
     }
+    // From this moment on nothing is read or written any more.
+    pub ends := (&mut self, until: int) { self.reading.until = until, self.writing.until = until }
     write := (&mut self, bytes: &List(u8)) -> bool {
-        self.stream.value().pour(bytes, &mut self.writing) is Ok(_)
+        self.stream.value().pour(bytes, &mut self.writing) == Ok(bytes.len())
     }
     // The head was read, and this follows it. `asked`: not before a word of this side.
     pub begin := (&mut self, body: one.Body, asked: bool) {
@@ -281,7 +126,7 @@ pub Conn := (
     }
     // Whether something came within so many nanoseconds, which can be none.
     pub hears := (&mut self, within: int) -> Result(bool, messages.Error) {
-        if self.stream.value() is Own(_) {
+        if self.stream.value() is carriers.Own(_) {
             write := { &self.timeouts is Some(old) => old.write.copy(), None }
             most := numbers.max(within, time.microsecond)
             self.limit(Some(most), write).map_err(messages.Io)?
@@ -375,6 +220,7 @@ pub Conn := (
                     return Ok([])
                 }
                 one.More => {
+                    self.hurries()?
                     began := os.clock(True)
                     bytes := self.stream.value().read(paces.piece)?
                     if not self.reading.keeps(began, bytes.len()) {
@@ -391,6 +237,14 @@ pub Conn := (
                 }
             }
         }
+    }
+    // Lets the next read take no longer than what is left of the whole.
+    hurries := (&mut self) -> Result((), io.Error) {
+        self.reading.until == int.max() => Ok(())
+        (read, write) := self.timeouts.copy().or((read = None, write = None))
+        left := paces.within(read.or(int.max()), self.reading.until)
+        left == 0 => Err(io.Error("body", io.TimedOut))
+        self.limit(Some(left), write)
     }
     // Whether the rest of the body came in time. It is gone then. Without that nobody can go on
     // here.
@@ -485,5 +339,3 @@ pub Conn := (
 }
 // How much a server takes of a body that nobody read, to keep the connection.
 most_passed := 65_536
-// So long what is still on its way can take once nobody wants it any more.
-pub linger := time.second

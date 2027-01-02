@@ -16,6 +16,7 @@
 - `dir.set_mode(path, mode)` changes the mode of a file or a directory.
 - `std.http`: `request.peer_certificates()` has the certificates that a client showed, for a `tls.Server` or `quic.Server` with `clients`.
 - `std.crypto.tls`: `Identities` holds certificates by name. `tls.Server` and `quic.Server` take one as `identities`, show the one for the name that a client wants, and see one that is `put` in while they run, so a certificate can be renewed without a restart.
+- `std.http`: `http.Timeouts(whole = ..)` is a time for a whole request, with its redirects, `retry` and the reading of its body.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.
@@ -84,6 +85,7 @@
   - A number or another part that holds no reference can still be read and changed after the borrow of its record ended: `p.at` of a `Parser(&text, 0)`.
 - A refused borrow more often says what to write, as a fix the editor can apply: loop over a copy, take the value or a copy of an item, take an item out with `replace`, or define a name in the inner block.
 - `std.http`: `Rate.answer` counts all addresses of one IPv6 network of 64 bits together. Whoever had one of those networks had as many counts as they wanted.
+- `std.http`: `body`, `copy` and `download` of an answer end with `io.TimedOut` when 16 KB take longer than the `body` timeout. A server that sent a byte now and then could hold them for ever. `read` still waits for news that come now and then.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
@@ -149,6 +151,7 @@
 - On Linux, `stop` also reaches what becomes another program after it was asked, as a command that a shell was just starting. It could run on, and `stop` with it, until the time for grace was over.
 - On macOS too, a `lock` that fails leaves the `File` with no lock. It kept the shared one there.
 - `doc --guide` names a start page that is not there, `run` and `test` say when a program is built for a machine that cannot run it, and `profile cpu --stack` above 64 is refused instead of cut.
+- `std.http`: a client over HTTP/2 no longer waits twice, for its answer and then to say that it wants none, when the server reads nothing.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

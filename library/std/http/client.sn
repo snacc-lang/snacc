@@ -10,6 +10,7 @@ use std.http.jar
 use std.http.messages
 use std.http.one
 use std.http.own
+use std.http.paces
 use std.http.proxy
 use std.http.retry
 use std.http.session
@@ -129,12 +130,19 @@ pub Client(R: random.Source, C: time.Clock) := priv (
         request: &messages.Request
         retry: Option(retry.Retry) = None
     ) -> Result(answers.ClientResponse, messages.Error) {
+        until := paces.end(&self.waits.whole)
         retry is {
-            Some(how) => how.run(self.clock, self.source, request, () { self.asked(request) })
-            None => self.asked(request)
+            Some(how) => how.run(self.clock, self.source, request, until, () {
+                self.asked(request, until)
+            })
+            None => self.asked(request, until)
         }
     }
-    asked := (&self, request: &messages.Request) -> Result(answers.ClientResponse, messages.Error) {
+    asked := (
+        &self
+        request: &messages.Request
+        until: int
+    ) -> Result(answers.ClientResponse, messages.Error) {
         nothing := messages.Bytes([])
         mut method := request.method.copy()
         mut url := messages.address(&request.url)?
@@ -147,7 +155,7 @@ pub Client(R: random.Source, C: time.Clock) := priv (
                 whole := said.get("cookie") is { Some(own) => "{own}; {found}", None => found }
                 _ = said.set("cookie", &whole)
             }
-            answer := self.once(&method, &url, &said, body)?
+            answer := self.once(&method, &url, &said, body, until)?
             if &self.jar is Some(jar) { jar.set(&url, &answer.headers, self.clock.now()) }
             place := {
                 answer.status is 301 | 302 | 303 | 307 | 308 => answer.headers.get("location")
@@ -248,19 +256,20 @@ pub Client(R: random.Source, C: time.Clock) := priv (
         url: &urls.Url
         all: &headers.Headers
         body: &messages.Body
+        until: int
     ) -> Result(answers.ClientResponse, messages.Error) {
         host := url.host().or("")
         self.allows(url, &host)?
         from := answers.origin(url)
         if &self.beside is Some(way) and self.through is None and url.scheme() == "https" {
             asked := answers.Asked(method, url, all, body)
-            with := answers.With(self.net, self.roots, self.source, self.clock, &self.waits)
+            with := answers.With(self.net, self.roots, self.source, self.clock, &self.waits, until)
             if way.ask(&asked, &with)? is Some(answer) { return Ok(answer) }
         }
         for _ in 0..attempts {
             Some(way) := self.waiting(&from) else => break
             link := { &way is answers.Among(link) => Some(link.copy()), None }
-            self.over(way, method, url, all, body) is {
+            self.over(way, method, url, all, body, until) is {
                 Ok(Some(answer)) => return Ok(answer)
                 Ok(None) => break
                 Err(why) => {
@@ -275,8 +284,8 @@ pub Client(R: random.Source, C: time.Clock) := priv (
             }
         }
         for _ in 0..attempts {
-            way := self.begun(url, &host, &from)?
-            if self.over(way, method, url, all, body)? is Some(answer) {
+            way := self.begun(url, &host, &from, until)?
+            if self.over(way, method, url, all, body, until)? is Some(answer) {
                 if &self.beside is Some(other) and url.scheme() == "https" {
                     other.note(&from, &answer.headers, self.clock.now())
                 }
@@ -292,18 +301,27 @@ pub Client(R: random.Source, C: time.Clock) := priv (
         url: &urls.Url
         host: &str
         from: &str
+        until: int
     ) -> Result(answers.Way, messages.Error) {
-        url.scheme() == "http" => Ok(answers.Alone(wire.Conn.of(self.connected(url, host)?)))
-        is_first := self.pool.value().when((it) { not it.opening.has(from) }, (it) {
-            is_first := not it.single.has(from)
-            if is_first { it.opening.push(from.copy()) }
-            is_first
-        }).map_err(messages.Io)?
+        url.scheme() == "http" =>
+            Ok(answers.Alone(wire.Conn.of(self.connected(url, host, until = until)?)))
+        wait := self.waits.whole.copy().map((_) { paces.within(int.max(), until) })
+        is_first := self.pool.value()
+            .when(
+                (it) { not it.opening.has(from) }
+                (it) {
+                    is_first := not it.single.has(from)
+                    if is_first { it.opening.push(from.copy()) }
+                    is_first
+                }
+                wait
+            )
+            .map_err(messages.Io)?
         if self.linked(from) is Some(link) {
             if is_first { self.opened(from) }
             return Ok(answers.Among(link))
         }
-        stream := self.connected(url, host)
+        stream := self.connected(url, host, until = until)
         is_shared := &stream is Ok(wire.Sealed(it)) and it.protocol() == Some("h2")
         out := stream.map((it) {
             not is_shared => answers.Alone(wire.Conn.of(it))
@@ -330,9 +348,10 @@ pub Client(R: random.Source, C: time.Clock) := priv (
         url: &urls.Url
         all: &headers.Headers
         body: &messages.Body
+        until: int
     ) -> Result(Option(answers.ClientResponse), messages.Error) {
         &way is answers.Among(link) =>
-            answers.shared(link.copy(), &self.waits, method, url, all, body)
+            answers.shared(link.copy(), &self.waits, method, url, all, body, until)
         answers.Alone(conn) := way else => return Ok(None)
         pool := Some(self.pool.copy())
         waits := wire.Waits(self.waits.head, self.waits.body)
@@ -341,10 +360,11 @@ pub Client(R: random.Source, C: time.Clock) := priv (
             mut said := all.copy()
             if &it.auth is Some(auth) { _ = said.set("proxy-authorization", &auth) }
             whole := "http://{asking.authority(url)}{asking.target(url)}"
-            answers.ask(conn, self.clock, waits, method, url, &said, body, pool, &whole).map(Some)
+            answers.ask(conn, self.clock, waits, method, url, &said, body, pool, &whole, until)
+                .map(Some)
         }
         target := asking.target(url)
-        answers.ask(conn, self.clock, waits, method, url, all, body, pool, &target).map(Some)
+        answers.ask(conn, self.clock, waits, method, url, all, body, pool, &target, until).map(Some)
     }
     connected := (
         &self
@@ -352,6 +372,7 @@ pub Client(R: random.Source, C: time.Clock) := priv (
         host: &str
         protocols: List(str) = ["h2", "http/1.1"]
         is_tunnel: bool = False
+        until: int = int.max()
     ) -> Result(wire.Stream, messages.Error) {
         proxy.dial(
             self.net
@@ -366,6 +387,7 @@ pub Client(R: random.Source, C: time.Clock) := priv (
             asking.port(url)
             protocols
             is_tunnel
+            until
         )
     }
     // One to this origin that is still open.

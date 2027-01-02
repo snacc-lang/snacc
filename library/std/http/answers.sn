@@ -7,6 +7,7 @@ use std.http.frames
 use std.http.headers
 use std.http.messages
 use std.http.one
+use std.http.paces
 use std.http.proxy
 use std.http.session
 use std.http.wire
@@ -15,6 +16,7 @@ use std.lists
 use std.net
 use std.numbers
 use std.numbers.integers
+use std.os
 use std.random
 use std.tasks
 use std.tasks.monitor
@@ -41,11 +43,12 @@ pub Waiting := (all: List(Kept), next: int, opening: List(str), single: List(str
 pub Pool := Rc(tasks.Shared(Waiting))
 pub empty := () -> Pool { Rc(monitor.new(Waiting([], 0, [], []))) }
 
-// One stream of HTTP/2. `wait`: for each piece of its body.
-pub Hold := (link: Rc(session.Session), id: int, wait: int) {
+// One stream of HTTP/2. `wait`: for each piece of its body, and `until` for all of it.
+pub Hold := (link: Rc(session.Session), id: int, wait: int, until: int) {
     drop := (&mut self) { self.link.value().release(self.id) }
     read := (&self, most: int) -> Result(List(u8), io.Error) {
-        out := self.link.value().read(self.wait, self.id, most)?
+        wait := paces.within(self.wait, self.until)
+        out := self.link.value().read(wait, self.id, most)?
         // Others can have its place then.
         if out.len() == 0 and most > 0 { self.link.value().release(self.id) }
         Ok(out)
@@ -66,6 +69,7 @@ pub With(R: random.Source, C: time.Clock) := (
     source: &R
     clock: &C
     waits: &proxy.Timeouts
+    until: int
 )
 // Another way to ask than over TCP. A client holds it behind this, so that a program without it has
 // nothing of it.
@@ -88,6 +92,8 @@ pub ClientResponse := (
     priv from: From
     priv origin: str
     priv pool: Option(Pool)
+    // How long each 16 KB can take for who wants all of it.
+    priv wait: int
 ) {
     // At most `most` bytes of the body, and none at its end.
     pub read := (&self, most: int) -> Result(List(u8), io.Error) {
@@ -114,7 +120,16 @@ pub ClientResponse := (
     }
     // All that is left of the body. The error is `io.TooLong` for one of more than `most` bytes.
     pub body := (&self, most: int) -> Result(List(u8), messages.Error) {
-        messages.whole((count) { self.read(count) }, most).map_err(messages.Io)
+        pace := monitor.new(paces.Pace(Some(self.wait)))
+        messages.whole((count) { self.next(count, &pace) }, most).map_err(messages.Io)
+    }
+    // For who wants all of it. Who only reads can wait for news that come now and then.
+    next := (&self, most: int, pace: &tasks.Shared(paces.Pace)) -> Result(List(u8), io.Error) {
+        began := os.clock(True)
+        bytes := self.read(most)?
+        bytes.len() > 0 and not pace.change((it) { it.keeps(began, bytes.len()) }) =>
+            Err(io.Error("body", io.TimedOut))
+        Ok(bytes)
     }
     // Writes the body to `to` while it comes, at most `most` bytes, and gives how many there were.
     // `progress` hears after each piece how many are there, and how many there will be when the
@@ -128,8 +143,10 @@ pub ClientResponse := (
         // Of the bytes as they arrive, so of the packed ones when they are packed.
         total := int.parse(&self.headers.get("content-length").or(""))
         mut done := 0
+        pace := monitor.new(paces.Pace(Some(self.wait)))
         while {
-            bytes := self.read(numbers.min(chunk - 1, most - done) + 1).map_err(messages.Io)?
+            size := numbers.min(chunk - 1, most - done) + 1
+            bytes := self.next(size, &pace).map_err(messages.Io)?
             if bytes.len() == 0 { return Ok(done) }
             done += bytes.len()
             if done > most { return Err(messages.Io(io.Error("body", io.TooLong))) }
@@ -182,8 +199,10 @@ pub ask(C: time.Clock) := (
     body: &messages.Body
     pool: Option(Pool)
     target: &str
+    until: int = int.max()
 ) -> Result(ClientResponse, messages.Error) {
     mut conn := from
+    conn.ends(until)
     name := asking.method_name(method)?
     all := asking.heads(url, given)
     what := {
@@ -195,7 +214,7 @@ pub ask(C: time.Clock) := (
     conn.limit(Some(waits.head), Some(waits.body)).map_err(messages.Io)?
     sent := conn.send("{name} {target} HTTP/1.1", all, body, what, True).map_err(messages.Io)?
     // A server can answer before it has read all, and close.
-    answer := heard(&mut conn, clock, &waits)?
+    answer := heard(&mut conn, clock, &waits, until)?
     rest := answer.body(&name).map_err(messages.Malformed)?
     is_kept := sent and answer.is_kept() and not rest.is_open() and given.get("connection") is None
     is_over := rest.left() == Some(0)
@@ -211,6 +230,7 @@ pub ask(C: time.Clock) := (
             One(monitor.new(None))
             whose
             None
+            waits.body
         ))
     }
     Ok(ClientResponse(
@@ -220,6 +240,7 @@ pub ask(C: time.Clock) := (
         One(monitor.new(Some(conn)))
         whose
         keeper
+        waits.body
     ))
 }
 // Asks over HTTP/2. None: the server did not look at it.
@@ -230,19 +251,20 @@ pub shared := (
     url: &urls.Url
     given: &headers.Headers
     body: &messages.Body
+    until: int
 ) -> Result(Option(ClientResponse), messages.Error) {
     name := asking.method_name(method)?
     said := asking.head_fields(method, url, given, body)?
     is_bare := body.len() == Some(0)
     has_more := not is_bare and body is messages.Bytes(_)
-    found := link.value().ask(&said, is_bare, name == "HEAD", has_more).map_err(messages.Io)?
+    found := link.value().ask(&said, is_bare, name == "HEAD", has_more, until).map_err(messages.Io)?
     Some(id) := found else => return Ok(None)
-    hold := Hold(link, id, waits.body)
+    hold := Hold(link, id, waits.body, until)
     if not is_bare {
         mut sent := 0
-        _ = hold.link.value().pour(waits.body, id, body, &mut sent).map_err(messages.Io)?
+        _ = hold.link.value().pour(waits.body, id, body, &mut sent, until).map_err(messages.Io)?
     }
-    hold.link.value().answer(waits.head, id).map_err(messages.Io)? is {
+    hold.link.value().answer(paces.within(waits.head, until), id).map_err(messages.Io)? is {
         Ok(answer) => Ok(Some(ClientResponse(
             answer.status
             answer.headers.copy()
@@ -250,6 +272,7 @@ pub shared := (
             Two(hold)
             origin(url)
             None
+            waits.body
         )))
         Err(code) => {
             code == frames.refused and body is messages.Bytes(_) => Ok(None)
@@ -258,7 +281,12 @@ pub shared := (
     }
 }
 // One whose body comes from `rest`.
-pub beside := (answer: &one.Response, url: &urls.Url, rest: any io.Reader) -> ClientResponse {
+pub beside := (
+    answer: &one.Response
+    url: &urls.Url
+    rest: any io.Reader
+    wait: int
+) -> ClientResponse {
     ClientResponse(
         answer.status
         answer.headers.copy()
@@ -266,6 +294,7 @@ pub beside := (answer: &one.Response, url: &urls.Url, rest: any io.Reader) -> Cl
         Three(rest)
         origin(url)
         None
+        wait
     )
 }
 // The first answer that is the last word, RFC 9110, 15.2.
@@ -273,10 +302,11 @@ heard(C: time.Clock) := (
     conn: &mut wire.Conn
     clock: &C
     waits: &wire.Waits
+    until: int
 ) -> Result(one.Response, messages.Error) {
-    until := integers.saturating_add(clock.steady(), waits.head)
+    end := integers.saturating_add(clock.steady(), waits.head)
     for _ in 0..16 {
-        left := wire.Waits(until - clock.steady(), waits.body)
+        left := wire.Waits(paces.within(end - clock.steady(), until), waits.body)
         lines := conn.head(clock, &left, &wire.Limits())?
         answer := one.Response.read(lines).map_err(messages.Malformed)?
         // Nobody asked for another protocol.

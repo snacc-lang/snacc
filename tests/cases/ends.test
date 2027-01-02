@@ -1,0 +1,138 @@
+=== a request has an end, however slowly a server says what it says
+use std.crypto.x509
+use std.http
+use std.io
+use std.net
+use std.strings
+use std.time
+
+// Says a byte now and then, until nobody listens.
+drips := (stream: &net.Stream, sys: &System, first: str, byte: str) -> Result((), io.Error) {
+    _ = stream.read(4096)?
+    stream.write(&first.bytes())?
+    while {
+        stream.write(&byte.bytes())?
+        sys.clock.sleep(5 * time.millisecond)?
+    }
+}
+serve := (sys: &System, door: &net.Listener) -> Result(str) {
+    endless := "HTTP/1.1 200 OK\r\ncontent-length: 9999999\r\n\r\n"
+    for first in ["HTTP/1.1 200 OK\r\na: ", endless, endless, "HTTP/1.1 103 Early\r\n\r\n"] {
+        early := { first.has("103") => "HTTP/1.1 103 Early\r\n\r\n", "a" }
+        _ = drips(&door.accept()?, sys, first, early)
+    }
+    Ok("")
+}
+late(T) := (got: Result(T, http.Error)) -> bool { got is Err(http.Io(why)) and why.kind == io.TimedOut }
+ask := (sys: &System, port: int) -> Result(str) {
+    roots := x509.Roots.system(&sys.fs)?
+    plain := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
+    client := plain.timed(http.Timeouts(whole = Some(300 * time.millisecond)))
+    url := "http://127.0.0.1:{port}/"
+    mut out := "{late(client.get(url))}"
+    out = "{out} {late(client.get(url)?.body(9_999_999))}"
+    // Who reads piece by piece can wait for news, and who wants all of it has a time for 16 KB.
+    hasty := plain.timed(http.Timeouts(body = 100 * time.millisecond))
+    answer := hasty.get(url)?
+    began := sys.clock.steady()
+    while sys.clock.steady() - began < 200 * time.millisecond { _ = answer.read(100)? }
+    out = "{out} {late(answer.body(9_999_999))}"
+    Ok("{out} {client.get(url) is Err(_)}")
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    door.set_timeout(Some(20 * time.second))?
+    port := door.port()?
+    for said in sys.tasks.over(&[True, False], 2, (side) { side => serve(&sys, &door), ask(&sys, port) }) {
+        text := said?
+        if text != "" { sys.stdout.print("{text}") }
+    }
+    Ok(())
+}
+prints
+True True True True
+
+=== HTTP/2: what a request had no time to write goes first with the next one
+use std.crypto.tls
+use std.crypto.x509
+use std.http
+use std.io
+use std.lists
+use std.net
+use std.sort
+use std.strings
+use std.tasks
+use std.time
+
+// Made for this test, for 127.0.0.1.
+chain := "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+key := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
+// Takes nothing until the first request was given up, and then reads it, and answers the next one.
+serve := (sys: &System, door: &net.Listener, gone: &tasks.Shared(bool)) -> Result(str) {
+    identity := tls.Identity.from(&chain, &key).expect("a certificate and its key")
+    secure := tls.Server(&identity, &sys.random, &sys.clock, protocols = ["h2"])
+    stream := secure.accept(door.accept()?)?
+    stream.set_timeout(read = Some(20 * time.second))?
+    // A stream can have so much on its way, and all of them together too.
+    stream.write(&[
+        0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 4, 0x3F, 0xFF, 0xFF, 0xFF
+        0, 0, 4, 8, 0, 0, 0, 0, 0, 0x3F, 0xFF, 0xFF, 0xFF
+    ])?
+    gone.when((it) { it.copy() }, (_it) { })?
+    mut held: List(u8) = []
+    take := (from: &mut List(u8), count: int) -> Result(List(u8), io.Error) {
+        while from.len() < count {
+            more := stream.read(65_536)?
+            if more.len() == 0 { return Err(io.Error("client", io.Closed)) }
+            from.extend(&more)
+        }
+        out := from.slice(0, count)
+        from = from.slice(count, from.len())
+        Ok(out)
+    }
+    _ = take(&mut held, 24)?
+    mut kinds: List(int) = []
+    while {
+        head := take(&mut held, 9)?
+        size := int(head[0]) * 65_536 + int(head[1]) * 256 + int(head[2])
+        body := take(&mut held, size)?
+        // Each byte of a body is the same, and a frame that lost some would show others.
+        if head[3] == 0 and not body.all((it) { it == 'a' }) { return Ok("broken") }
+        kind := int(head[3])
+        if kind is 0 | 1 | 3 and kinds.last() != Some(&kind) { kinds.push(kind) }
+        if head[3] == 1 and head[8] == 3 {
+            stream.write(&[0, 0, 1, 1, 5, 0, 0, 0, 3, 0x88])?
+            _ = stream.read(1)
+            return Ok("{kinds}")
+        }
+    }
+}
+ask := (sys: &System, port: int, gone: &tasks.Shared(bool)) -> Result(str) {
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
+    hasty := client.timed(http.Timeouts(whole = Some(time.second)))
+    url := "https://127.0.0.1:{port}/"
+    large := http.Bytes("a".repeat(64_000_000).bytes())
+    first := hasty.send(&http.Request(http.Post, url, body = large))
+    gone.change((it) { it = True })
+    is_late := first is Err(http.Io(why)) and why.kind == io.TimedOut
+    Ok("{is_late} {client.get(url)?.status}")
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    door.set_timeout(Some(20 * time.second))?
+    port := door.port()?
+    gone := sys.tasks.shared(False)
+    mut lines: List(str) = []
+    for said in sys.tasks.over(&[True, False], 2, (side) {
+        side => serve(&sys, &door, &gone)
+        ask(&sys, port, &gone)
+    }) { lines.push(said?) }
+    lines.sort()
+    for line in &lines { sys.stdout.print(line) }
+    Ok(())
+}
+prints
+True 200
+[1, 0, 3, 1]
+

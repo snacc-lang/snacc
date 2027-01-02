@@ -89,7 +89,7 @@ Each of these returns a client like the one it is called on:
 
 | On a `Client` | |
 |---|---|
-| `timed(http.Timeouts(connect, head, body))` | a timeout for each part, 30 seconds where unset |
+| `timed(http.Timeouts(connect, head, body, whole))` | a timeout for each part, 30 seconds where unset, and with `whole` one for all of it: redirects, `retry` and reading the body too. Without it a server can go on for as long as it says something in time |
 | `via("http://name:password@host:3128")` | goes through a proxy. TLS goes through a tunnel (CONNECT), which the proxy cannot read |
 | `keeping(&jar)` | keeps cookies in an `http.Jar.new()` and sends them back, also along redirects |
 | `send(&request, retry = Some(http.Retry(attempts = 3, wait = .., most = ..)))` | sends again after a lost connection, 429, 502, 503 and 504, waiting twice as long each time, or as `retry-after` says. Only for what can be sent twice |
@@ -98,7 +98,7 @@ The jar follows RFC 6265bis: an answer without TLS changes no `Secure` cookie, `
 
 | On an answer | |
 |---|---|
-| `copy(&to, most = .., progress = ..)` | writes the body into a writer as it arrives. `progress` hears how much has come and how much there will be |
+| `copy(&to, most = .., progress = ..)` | writes the body into a writer as it arrives. `progress` hears how much has come and how much there will be. 16 KB that take longer than the `body` timeout are `io.TimedOut` here and in `body(most)`, while `read` can wait for news that come now and then |
 | `download(&dir, path, most = .., progress = ..)` | saves the body of a 200 as a file, which appears once complete. Else `http.Status` |
 
 To send a form with files, use [`http.multipart`](web.md#file-uploads).
