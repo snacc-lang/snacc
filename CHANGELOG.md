@@ -25,6 +25,8 @@
 - Where a type lacks an interface, the error also names the type beside that interface that has it: `Secret.from(..)` for plain bytes where a key is asked for.
 - `snacc test --secrets` also holds ECDSA and ECDH over P-384 and P-521, the numbers that ECDSA and X-Wing draw, new keys of SLH-DSA, and the handshake of a TLS server to the same time for any secret.
 - The check `unused.shadowed` says which block of yours is hidden in that way.
+- `sys.net.public()` gives a `Net` that reaches only what is out in the world, whatever a name resolves to. It is for a program that fetches addresses of strangers: the address is judged after the lookup, right before each connection, also behind a redirect. Through a proxy it asks for addresses only.
+- `ip.is_global(&address)`, by the registries of IANA.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.
@@ -228,6 +230,7 @@
 - An error about a missing interface names a type such as `str` or `Secret` as a way out only when its `from` takes the value and gives what is asked for.
 - A release whose `package.sn` is refused is passed over and said, like any other that cannot be
   taken. It ended `add` and `update`, also when it was a newer one that nobody asked for.
+- A QUIC client does not follow a server out in the world to a `preferred` address in a private network.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

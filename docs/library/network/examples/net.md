@@ -48,10 +48,14 @@ main := (sys: System) -> Result(()) {
     for (host, other) in [("127.0.0.2", port), ("localhost", port + 1), ("example.org", 443)] {
         sys.stdout.print("{mine.host(host, other).connect() is Err(why) and why.kind == io.Outside}")
     }
+    // For an address that a stranger gave, whatever it leads to.
+    world := sys.net.public()
+    sys.stdout.print("{world.host("localhost", port).connect() is Err(why) and why.kind == io.Outside}")
     Ok(())
 }
 ```
 ```output
+True
 True
 True
 True

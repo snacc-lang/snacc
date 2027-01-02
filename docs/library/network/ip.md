@@ -5,12 +5,8 @@ Parse, print and classify IP addresses. An address is bytes, 4 for IPv4 or 16 fo
 ```parts
 use std.net.ip
 
-// Whether a server should fetch from this address when a stranger asks it to.
-public := (text: &str) -> bool {
-    Ok(address) := ip.parse(text) else => return False
-    not (ip.is_loopback(&address) or ip.is_private(&address) or ip.is_linklocal(&address)
-        or ip.is_multicast(&address) or ip.is_unspecified(&address))
-}
+// Whether this is an address out in the world. To keep a client there, lend it `sys.net.public()`.
+public := (text: &str) -> bool { ip.parse(text) is Ok(address) and ip.is_global(&address) }
 ```
 
 | Function | Returns |
@@ -18,6 +14,7 @@ public := (text: &str) -> bool {
 | `ip.parse(&text)` | `Result(List(u8), ip.Error)` |
 | `ip.print(&address)` | `str`, in the form of RFC 5952 |
 | `ip.unmapped(&address)` | the address of IPv4 that `::ffff:1.2.3.4` stands for, and any other as it is |
+| `ip.is_global(&address)` | `bool`: out in the world, by the registries of IANA. None of the kinds below is, nor what is set aside for carriers, examples or tests. One of IPv6 that stands for one of IPv4 counts as that |
 | `ip.is_loopback`, `is_private`, `is_linklocal`, `is_multicast`, `is_unspecified` | `bool` |
 
 `parse` refuses an IPv4 part with a leading zero, since some read it as octal. An IPv4-mapped address counts as its IPv4 address.
@@ -36,7 +33,8 @@ test "addresses" {
     ip.print(&mapped) == "::ffff:127.0.0.1"
     ip.print(&ip.unmapped(&mapped)) == "127.0.0.1"
     ip.is_loopback(&mapped) and not ip.is_private(&mapped)
-    ip.is_private(&[10, 0, 0, 1])
+    ip.is_private(&[10, 0, 0, 1]) and not ip.is_global(&[10, 0, 0, 1])
+    ip.is_global(&[1, 1, 1, 1])
     ip.is_linklocal(&[169, 254, 0, 1]) and ip.is_multicast(&[224, 0, 0, 1])
     ip.is_unspecified(&[0, 0, 0, 0])
 }

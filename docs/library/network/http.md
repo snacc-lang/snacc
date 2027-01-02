@@ -41,7 +41,7 @@ See also [HTTP/3](http3.md), [routes](routes.md), [forms, cookies and WebSocket]
 | `redirects`: how many to follow. 0 returns them as answers | 10 |
 | `oldest`: `tls.V13` refuses servers with only TLS 1.2 | `tls.V12` |
 
-**A client reaches what its `Net` reaches**, also when a server redirects it. Give it `&sys.net.only(&["api.example.org:443"])?` for a service that you know.
+**A client reaches what its `Net` reaches**, also when a server redirects it. Give it `&sys.net.only(&["api.example.org:443"])?` for a service that you know, and `&sys.net.public()` for an address that a stranger wrote, so that nobody leads it to a service of this machine or of your network.
 
 The answer is a `ClientResponse` with `status`, `headers` and `url`, the one after all redirects. **Any status is an answer, not an error.**
 

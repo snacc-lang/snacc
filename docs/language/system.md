@@ -30,7 +30,7 @@ On a target [without an operating system](../guide/bare.md) `System` has one fie
 
 ## Rights
 - **A right only gets smaller.** `sys.fs.dir("notes")?` reaches what is below `notes`, and there is no way from it to what is above.
-- So does the network: `sys.net.only(&["api.org:443"])?` reaches one place.
+- So does the network: `sys.net.only(&["api.org:443"])?` reaches one place, and `sys.net.public()` nothing of this machine or the networks around it.
 - **An interface hides the rest.** With a `&fs.Reader` you can read and nothing else, whatever is behind it: no [test](reflection.md#testing-which-type-it-is) finds out that it could also write. A string like `"{reader}"` shows the name of its type, and the fields of a type of yours that are not `priv`.
 - **What is lent comes back.** A `&dir` is gone when the call returns. None of this can be copied, and if you hand over `dir` itself, you no longer have it. What was made from it, like `dir.dir(".")`, stays with whoever the signature lets keep it.
 - **Nobody can make one.** The fields are private. `raw`, which reaches the machine, exists only in `core` and in the files of `std` that begin with `pub(...)`, and in [packages that the program allows](../tools/packages.md#rights).

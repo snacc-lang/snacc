@@ -19,45 +19,63 @@ Place := (host: Host, port: Option(int)) {
         &self.host is Within(all) and all.has(address) and self.fits(port)
     }
 }
+// A list of places, or all that is out in the world.
+Rule := Listed(List(Place)) | Public
 // An address that this border let through, for this port or for every one.
 Passed := (address: List(u8), port: Option(int))
 // How many of those it remembers. A name can have more and more of them over time.
 most := 4096
 // The border around a `Net`, and the one around the `Net` that it came from.
 pub Border := (
-    places: List(Place)
+    rule: Rule
     above: Option(Rc(Border))
     passed: monitor.Shared(lru.Cache(Passed, ()))
 ) {
+    of := (rule: Rule, above: &Option(Rc(Border))) -> Rc(Border) {
+        Rc(Border(rule, above.copy(), monitor.new(lru.Cache.new(most))))
+    }
+    // What no router keeps inside.
+    pub public := (above: &Option(Rc(Border))) -> Rc(Border) { Border.of(Public, above) }
     // The places of a list.
-    pub new := (
+    pub listed := (
         all: &List(str)
         above: &Option(Rc(Border))
     ) -> Result(Rc(Border), mismatch.Error) {
         mut places: List(Place) = []
         for text in all { places.push(parse(text)?) }
-        Ok(Rc(Border(places, above.copy(), monitor.new(lru.Cache.new(most)))))
+        Ok(Border.of(Listed(places), above))
     }
-    // Whether this may be asked for, before a name is looked up: with `None` for any port.
-    pub asks := (&self, name: &str, port: Option(int)) -> bool {
-        &self.above is Some(above) and not above.value().asks(name, port) => False
+    // Whether this may be asked for, before a name is looked up: with `None` for any port. Who is
+    // `blind` hands the name on, so nobody here sees which address it has.
+    pub asks := (&self, name: &str, port: Option(int), blind: bool = False) -> bool {
+        &self.above is Some(above) and not above.value().asks(name, port, blind) => False
         ip.parse(name) is Ok(one) => {
             // Without a port nothing is reached, and an address is not looked up.
             port is { Some(at) => self.passes(&ip.unmapped(&one), at), None => True }
         }
+        Listed(all) := &self.rule else => return not blind
         plain := plain(name)
-        self.places.any((one) {
-            one.host == Named(plain) and { port is Some(at) => one.fits(at), True }
-        })
+        all.any((one) { one.host == Named(plain) and { port is Some(at) => one.fits(at), True } })
     }
-    // The name had these addresses. They can be used by themselves from then on, as datagrams do.
-    pub found := (&self, name: &str, all: &List(List(u8))) {
-        if &self.above is Some(above) { above.value().found(name, all) }
-        if ip.parse(name) is Ok(_) { return }
-        plain := plain(name)
+    // Those of the addresses of a name that may be reached. They can be used by themselves from
+    // then on, as datagrams do.
+    pub found := (&self, name: &str, all: List(List(u8))) -> List(List(u8)) {
+        // The name itself is the address, and `asks` has judged it.
+        ip.parse(name) is Ok(_) => all
+        out := all.filter((one) { self.is_open(one) })
+        self.note(&plain(name), &out)
+        out
+    }
+    is_open := (&self, address: &List(u8)) -> bool {
+        &self.above is Some(above) and not above.value().is_open(address) => False
+        self.rule is Listed(_) or ip.is_global(address)
+    }
+    note := (&self, name: &str, all: &List(List(u8))) {
+        if &self.above is Some(above) { above.value().note(name, all) }
+        Listed(places) := &self.rule else => return
         self.passed.change((passed) {
-            for place in &self.places {
-                if place.host != Named(plain) { continue }
+            for place in places {
+                if place.host != Named(name.copy()) { continue }
                 for one in all { _ = passed.set(&Passed(ip.unmapped(one), place.port), ()) }
             }
         })
@@ -69,16 +87,21 @@ pub Border := (
     }
     // The same for this border alone.
     passes := (&self, address: &List(u8), port: int) -> bool {
-        self.places.any((place) { place.holds(address, port) }) or self.passed.change((all) {
-            all.get(&Passed(address.copy(), Some(port))) is Some(_)
-                or all.get(&Passed(address.copy(), None)) is Some(_)
+        Listed(all) := &self.rule else => return ip.is_global(address)
+        all.any((place) { place.holds(address, port) }) or self.passed.change((passed) {
+            passed.get(&Passed(address.copy(), Some(port))) is Some(_)
+                or passed.get(&Passed(address.copy(), None)) is Some(_)
         })
     }
     // Whether somebody may be waited for there. What a name had is no place of this machine.
     pub listens := (&self, address: &List(u8), port: int) -> bool {
         &self.above is Some(above) and not above.value().listens(address, port) => False
         plain := ip.unmapped(address)
-        self.places.any((one) { one.holds(&plain, port) })
+        &self.rule is Listed(all) and all.any((one) { one.holds(&plain, port) })
+    }
+    // Whether any name may be asked for, so that a question of DNS tells nobody more.
+    pub asks_all := (&self) -> bool {
+        self.rule is Public and { &self.above is Some(above) => above.value().asks_all(), True }
     }
 }
 plain := (name: &str) -> str { name.strip_suffix(".").or(name).lower() }
@@ -169,7 +192,7 @@ test "a place" {
     }
 }
 test "what a border lets through" {
-    names := Border.new(&["api.org:443", "10.0.0.0/8:80"], &None)?
+    names := Border.listed(&["api.org:443", "10.0.0.0/8:80"], &None)?
     it := names.value()
     four := (a: u8) -> List(u8) { [a, 0, 0, 7] }
     it.asks("API.org.", Some(443)) and not it.asks("api.org", Some(80)) and it.asks("api.org", None)
@@ -178,11 +201,26 @@ test "what a border lets through" {
     it.asks("::ffff:10.0.0.7", Some(80))
     // An address only counts once the name had it, and for the port of the name.
     not it.reaches(&four(93), 443)
-    it.found("api.org", &[four(93)])
+    it.found("api.org", [four(93)]) == [four(93)]
     it.reaches(&four(93), 443) and not it.reaches(&four(93), 80) and not it.reaches(&four(94), 443)
     it.listens(&four(10), 80) and not it.listens(&four(93), 443)
     // One inside of another needs both.
-    inner := Border.new(&["api.org:*", "other.org:443"], &Some(names))?
+    inner := Border.listed(&["api.org:*", "other.org:443"], &Some(names.copy()))?
     inner.value().asks("api.org", Some(443)) and not inner.value().asks("api.org", Some(80))
     not inner.value().asks("other.org", Some(443))
+}
+test "what is out in the world" {
+    world := Border.public(&None)
+    it := world.value()
+    (near, far) := (List.repeat(u8(10), 4), List.repeat(u8(8), 4))
+    it.asks("a.org", Some(1)) and not it.asks("a.org", Some(1), blind = True)
+    it.found("a.org", [near.copy(), far.copy()]) == [far.copy()]
+    it.reaches(&far, 9) and not it.reaches(&near, 9) and not it.listens(&far, 9)
+    it.asks("8.8.8.8", Some(1), blind = True) and not it.asks("127.0.0.1", Some(1))
+    it.asks_all()
+    // Below it a name has to be listed, and to lead out.
+    own := Border.listed(&["a.org:443"], &Some(world.copy()))?
+    own.value().found("a.org", [near.copy(), far.copy()]) == [far.copy()]
+    own.value().reaches(&far, 443) and not own.value().reaches(&near, 443)
+    not own.value().asks_all()
 }
