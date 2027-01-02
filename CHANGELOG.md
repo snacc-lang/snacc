@@ -37,6 +37,7 @@
 - The suite traces the signature of one small tree of each kind of SLH-DSA, with SHA-256, SHA-512 and SHAKE256, for the same time with any secret.
 - `unused.shadowed` also speaks at a call that gets the function of the type's module where a package
   that the file uses adds one of the name, and says which of the two is called.
+- When every task and `main` wait for each other, and nothing else can end that, the program panics and shows where they wait. Before, it hung. A program stays quiet while anything else can still wake a task: a timeout, a file, a socket, another program, a signal or a function of C.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.

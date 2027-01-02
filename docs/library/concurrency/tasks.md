@@ -67,9 +67,9 @@ leave := (room: &tasks.Shared(int)) { room.change((inside) { inside -= 1 }) }
 - A task that waits in `change` can't be stopped, so keep it short. Turns are not in order, but at least about every half millisecond the one that waits longest is next.
 - A `timeout` counts while another task has the value, too. `Some(0)` asks once: it waits for a change that is being made, but for no other one.
 - Conditions that capture nothing, such as `(free) { free > 0 }`, are asked once for all tasks that wait with the same one. One that captures something is asked for each task, so thousands of those make a change slow.
+- When every task and `main` wait for each other without a `timeout`, and nothing else can end that, the program panics and shows where they wait. A program that also waits for a time, a file, a socket, another program or a signal, or that is inside of a C function, goes on waiting.
 - Tasks that each hold one value and wait for the other's panic, with the call stacks of all of them. So does changing a value inside its own change.
 - Inside a change, starting a loop over tasks, ending one, waiting in `when` on another value, waiting for a full or empty queue or a semaphore, or reading the same value with `get` panics, since other tasks may need what you hold. What gives `timeout = Some(0)` does not wait.
-- Nothing detects a `when` whose condition never becomes true.
 
 ## tasks.Semaphore
 Lets at most `most` tasks run a part of their work at once, even across several loops. `most` below 1 panics. For a single loop, the `count` of `over` already does that.
@@ -98,7 +98,7 @@ check := (_job: &str) -> Result((), io.Error) { Ok(()) }
 - With `timeout = Some(0)` nothing waits: a full queue returns `io.TimedOut` at once.
 - Items hold no references.
 - You can't wait on several queues. Use one queue whose items say what they are.
-- Nothing detects a queue that is never closed, so the last producer has to close it.
+- The last producer has to close it, or the consumers wait for more.
 
 ## tasks.Pool
 For work that creates more work, such as walking a directory tree. The pool knows it is done when nothing is left and no task is busy with an item that could add more, so you don't close it.
