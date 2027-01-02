@@ -1,0 +1,166 @@
+pub(check)
+
+use check.check
+use std.lists
+use syntax.tree
+
+// What the names here have lost on the way to this line: their value, what it borrowed, or what the
+// value before this one borrowed. Each way through a program has a set of its own, and where two
+// meet they are joined.
+
+// Why a name cannot be used: it moved at a node, for sure or only on some of the ways that lead
+// here, or its borrow ended, by its number in `ended`. `Freed` is no reason: the name had this
+// borrow once and has another value now.
+pub Gone := Moved(int, bool) | Ended(int) | Freed(int)
+Gone {
+    // A set of these is pairs of a local and a row, so that equal sets are the same span. The end
+    // of a borrow is negative, and the other two have a bit that no node has.
+    of := (row: int) -> Gone {
+        row < 0 => Ended(-1 - row)
+        row >= before => Freed(row - before)
+        row >= perhaps => Moved(row - perhaps, False)
+        Moved(row, True)
+    }
+    row := (self) -> int {
+        self is {
+            Ended(number) => -1 - number
+            Moved(at, is_sure) => { is_sure => at, at + perhaps }
+            Freed(borrow) => borrow + before
+        }
+    }
+    // The same where it meets a way with `there`: only what moved on both has moved for sure.
+    met := (self, there: Option(Gone)) -> Gone {
+        self is Moved(at, _) and not (there is Some(Moved(_, True))) => Moved(at, False)
+        self
+    }
+}
+perhaps := bits.shl(1, 48)
+before := bits.shl(1, 49)
+// A name can have lost its borrow on one way here and its value on another. Then the value counts:
+// without it nothing of the name is left.
+pub gone := (c: &check.Checker, set: tree.Span, local: int) -> Option(Gone) {
+    mut i := set.from
+    mut out: Option(Gone) = None
+    while i < set.to {
+        if c.types.links[i] == local and c.types.links[i + 1] < before {
+            out = Some(Gone.of(c.types.links[i + 1]))
+            if out is Some(Moved(_, _)) { return out }
+        }
+        i += 2
+    }
+    out
+}
+has_ended := (c: &check.Checker, set: tree.Span, local: int) -> bool {
+    mut i := set.from
+    while i < set.to {
+        if c.types.links[i] == local and c.types.links[i + 1] < 0 { return True }
+        i += 2
+    }
+    False
+}
+pub moved_at := (c: &check.Checker, set: tree.Span, local: int) -> Option(int) {
+    gone(c, set, local) is { Some(Moved(at, _)) => Some(at), _ => None }
+}
+// Whether the name had this borrow and has a new value since.
+pub is_freed := (c: &check.Checker, set: tree.Span, local: int, borrow: int) -> bool {
+    row := Freed(borrow).row()
+    mut i := set.from
+    while i < set.to {
+        if c.types.links[i] == local and c.types.links[i + 1] == row { return True }
+        i += 2
+    }
+    False
+}
+// All of a set.
+pub each := (c: &check.Checker, set: tree.Span) -> List((int, Gone)) {
+    List.generate(set.len() / 2, (i) {
+        at := set.from + 2 * i
+        (c.types.links[at], Gone.of(c.types.links[at + 1]))
+    })
+}
+made := (c: &mut check.Checker, all: &List((int, Gone))) -> tree.Span {
+    mut out: List(int) = []
+    for (local, one) in all { out.extend(&[local, one.row()]) }
+    c.types.span(&out)
+}
+pub without := (c: &mut check.Checker, set: tree.Span, local: int) -> tree.Span {
+    mut i := set.from
+    while i < set.to and c.types.links[i] != local { i += 2 }
+    i >= set.to => set
+    made(c, &each(c, set).filter((it) { (other, _) := it, other != local }))
+}
+// Where two ways meet: what was lost on one of them is lost, and what was freed on both is free.
+pub both := (c: &mut check.Checker, a: tree.Span, b: tree.Span) -> tree.Span {
+    a == b => a
+    mut out: List((int, Gone)) = []
+    for (local, one) in each(c, a) {
+        if one is Freed(borrow) {
+            if is_freed(c, b, local, borrow) { out.push((local, one)) }
+        } else {
+            out.push((local, one.met(gone(c, b, local))))
+        }
+    }
+    for (local, one) in each(c, b) {
+        known := one is {
+            Freed(_) => True
+            Ended(_) => has_ended(c, a, local)
+            Moved(_, _) => moved_at(c, a, local) is Some(_)
+        }
+        if not known { out.push((local, one.met(None))) }
+    }
+    made(c, &out)
+}
+// What was lost in `before` and is there again in `back` was lost on some ways only, and what
+// `back` has again is not free.
+pub revived := (c: &mut check.Checker, set: tree.Span, back: tree.Span) -> tree.Span {
+    mut out: List((int, Gone)) = []
+    for (local, one) in each(c, set) {
+        if one is Freed(borrow) and not is_freed(c, back, local, borrow) { continue }
+        out.push((local, one.met(gone(c, back, local))))
+    }
+    made(c, &out)
+}
+// The same way, where these names may have lost what they borrowed as well.
+pub with := (c: &mut check.Checker, set: tree.Span, more: tree.Span) -> tree.Span {
+    more.len() == 0 => set
+    mut out := each(c, both(c, set, more)).filter((it) { (_, one) := it, not one is Freed(_) })
+    for (local, one) in each(c, set) { if one is Freed(_) { out.push((local, one)) } }
+    made(c, &out)
+}
+// The names in there whose borrow ended.
+pub ended := (c: &mut check.Checker, set: tree.Span) -> tree.Span {
+    made(c, &each(c, set).filter((it) { (_, one) := it, one is Ended(_) }))
+}
+// The borrow of the name ended, by its number in `ended`.
+pub end := (c: &mut check.Checker, local: int, number: int) {
+    one := made(c, &[(local, Ended(number))])
+    c.body.moved = c.types.joined(c.body.moved, one)
+}
+// The name has a new value: nothing needs what the old one borrowed.
+pub renewed := (c: &mut check.Checker, local: int) {
+    had := c.locals[local].borrowed
+    if had.len() == 0 { return }
+    mut out := each(c, c.body.moved).filter((it) { (other, _) := it, other != local })
+    for i in had.from..had.to { out.push((local, Freed(c.types.links[i]))) }
+    c.body.moved = made(c, &out)
+}
+// It has one of those once more.
+pub again := (c: &mut check.Checker, local: int, borrow: int) {
+    if not is_freed(c, c.body.moved, local, borrow) { return }
+    c.body.moved = made(
+        c
+        &each(c, c.body.moved).filter((it) { it != (local, Freed(borrow)) })
+    )
+}
+// What the value that a name has here borrows.
+pub held := (c: &mut check.Checker, local: int) -> tree.Span {
+    all := c.locals[local].borrowed
+    set := c.body.moved
+    all.len() == 0 or set.len() == 0 => all
+    mut out: List(int) = []
+    for i in all.from..all.to {
+        if not is_freed(c, set, local, c.types.links[i]) { out.push(c.types.links[i]) }
+    }
+    out.len() == all.len() => all
+    c.types.span(&out)
+}

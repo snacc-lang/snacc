@@ -15,6 +15,8 @@ main.sn:3:8: cannot borrow `xs` while it is borrowed [borrow.value.busy]
   `r` is used later
     4 |     r.copy()
       |       ^^^^
+  try: take the value
+    2 |     r := xs[0]
 ```
 
 A reason on a line that is already shown is one more mark below it. The compiler then exits with 1.

@@ -67,7 +67,7 @@ failed := (code: int) -> str { "failed with {code}" }
 ## Surrounding names
 A name in a block can be the same as one outside all functions, and hides it there. So adding a definition to a file never breaks an existing block. Inside one function a name can't hide another, though two blocks beside each other can both use it.
 
-A function written inside a block can read the names around it. It holds [references](references.md) to them and follows their rules. To change something, it needs a `&mut` parameter.
+A function written inside a block can read the names around it. It holds [references](references.md) to them and follows their rules. Of a record it borrows only the fields that it names, so in `self.items.retain((x) { x < self.limit })` the function leaves `items` free. To change something, it needs a `&mut` parameter.
 
 **So it can't outlive the names it reads**, and `adder := (by: int) -> (int) -> int { (n) { n + by } }` is refused. Write such a function where `by` lives on, or give it `by` at each call. A function that makes one and needs what it does takes the rest as a parameter: `adding(R) := (by: int, rest: ((int) -> int) -> R) -> R { rest((n) { n + by }) }`.
 

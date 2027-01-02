@@ -76,6 +76,11 @@
 - Values that go around a loop stay in their register or their word of the frame, without a move on each round.
 - Divisions and remainders by a constant take fewer instructions when the number is known to be small, and what `%` leaves is known to be small too. So overflow checks and sign corrections behind `%` go where they cannot fail.
 - The BLAKE2b and BLAKE3 hashers wipe themselves when dropped, so one with a key fits in a `Secret`. Breaking: they have no `copy()` any more.
+- The borrow checker refuses fewer programs that are right: [references](https://github.com/snacc-lang/snacc/blob/main/docs/language/references.md).
+  - A new value for a name frees what only the old one borrowed: after `r = &ys`, `xs` can change.
+  - A function written in a block borrows only the fields it names: `self.items.retain((x) { x < self.limit })`.
+  - A number or another part that holds no reference can still be read and changed after the borrow of its record ended: `p.at` of a `Parser(&text, 0)`.
+- A refused borrow more often says what to write, as a fix the editor can apply: loop over a copy, take the value or a copy of an item, take an item out with `replace`, or define a name in the inner block.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
