@@ -250,6 +250,8 @@
 - The help for `b += -1` with a `u8` is `b = u8(b + -1)`, and no longer `u8(b += -1)`, which is no program. A pattern of another type is no longer offered a conversion.
 - A function that takes the length `k` out of its type parameter and calls itself with a longer array is refused where it stands, and no longer only once somebody calls it with an array.
 - `size(bytes.view(0, 1))`, where `size` takes a `&List(u8)`, is right inside of a generic function that is used with a type that has a `drop`, as it was in any other. So is `size(&bytes.view(0, 1))` with the `&` written, which was refused everywhere.
+- A rename from a use site reaches the other packages of the program, such as the `pub name := ..` of a directory package.
+- A rename is refused where a `.sn` file of the directory that the program does not reach may use the name, which it would leave broken.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
