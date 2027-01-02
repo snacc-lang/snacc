@@ -232,6 +232,7 @@
   taken. It ended `add` and `update`, also when it was a newer one that nobody asked for.
 - A QUIC client does not follow a server out in the world to a `preferred` address in a private network.
 - A copy of what a call or a part only points at keeps the references in it: after `q := same(&p)`, where `p` holds `&xs`, `xs` could change or go while `q` still pointed into it.
+- On Windows, Ctrl-C reaches a program at a terminal that `std.process` opens for it, also when the program that starts it ignores Ctrl-C.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
