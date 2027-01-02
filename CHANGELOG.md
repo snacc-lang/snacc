@@ -31,6 +31,8 @@
 - On ARM, a thread that seals, signs, agrees on a key or makes a code with `std.crypto` asks the CPU to take the same time for any numbers (`PSTATE.DIT`), on Linux where the CPU has it and on macOS. On a Neoverse V2 nothing got slower.
 - In generic code a `&C` with `C: time.Clock` can be given as a `&any time.Clock`, and so for every interface. A record can keep the clock, the network or the output without a type parameter for it.
 - An `any` can hold what has a `drop`, such as an open file, and a `&any` can be lent of what holds references: `&sys.stdout` is a `&any io.Writer`, and a `&file` or a `&net.Stream` a `&any io.Reader`.
+- `risk.system` is a note for every function that takes all of `System` and needs one or two parts of it, and a warning for what a `package.sn` shows. `snacc check --fix` narrows the function and everybody who calls it, in all files at once or not at all.
+- A suggestion can change several places, and an editor applies all of them together.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.

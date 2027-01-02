@@ -1,0 +1,384 @@
+use check.check
+use check.definitions.entries
+use check.explain.imports
+use check.types
+use check.typing.reading
+use lint.look
+use packages.packages
+use std.lists
+use std.maps
+use std.paths
+use std.strings
+use syntax.lexer
+use syntax.privacy
+use syntax.refusal
+use syntax.sign
+use syntax.source
+use syntax.tree
+
+// Functions that take all of `System` and need one or two rights of it.
+
+// A function that hands `sys` on is left alone until the other one takes less. So the last ones in
+// a chain come first, and nobody has to follow calls.
+
+// `function` and `parameter` are its nodes, `place` the number of that parameter among those that
+// a call gives, and `word` what it is called. `parts` are the fields of `System` that it uses, and
+// `calls` the calls of it. It is `bound` when nothing else can be taken: where it is a value, where
+// all of `sys` goes on, or where an interface says what it takes.
+Taking := (
+    function: int
+    parameter: int
+    place: int
+    word: str
+    name: int
+    parts: List(Part)
+    uses: List((at: tree.Span, part: int))
+    calls: List((call: int, moved: int))
+    bound: bool
+)
+// A field, and the type that it has.
+Part := (field: str, type: int)
+// More than two are no longer shorter to read than `sys`.
+most := 2
+// What a right is called where the name of its field is that of its module, which a parameter would
+// hide.
+words := [
+    (field = "fs", word = "files")
+    (field = "net", word = "network")
+    (field = "process", word = "programs")
+    (field = "random", word = "entropy")
+    (field = "tasks", word = "work")
+]
+
+// Says it of each, and gives the places of those that a package has for others.
+pub all := (l: &mut look.Look) -> List(int) {
+    mut found := taking(l)
+    found.len() == 0 => []
+    used(l, &mut found)
+    others := offered(l)
+    mut out: List(int) = []
+    for one in &found {
+        is_offered := others.has(&one.function)
+        fits := not one.bound and one.parts.len() > 0 and one.parts.len() <= most
+        if not fits and not is_offered { continue }
+        (_, type, _) := parameter(l, one.parameter)
+        if is_offered { out.push(l.span(type).from) }
+        what := {
+            fits =>
+                "this needs only {one.parts.map((it) { "`{one.word}.{it.field}`" }).join(" and ")}, and can do everything"
+            "this can do everything: take only what it needs, like `&fs.Dir`"
+        }
+        r := l.bad(type, "risk.system", what)
+        l.say({ fits and change(l, one, is_offered) is Some(help) => r.helped(help), r })
+    }
+    out
+}
+parameter := (l: &look.Look, e: int) -> (int, int, tree.How) {
+    tree.Parameter(name, type, how) := l.kind(e) else => panic("a parameter")
+    (name, type, how)
+}
+taking := (l: &look.Look) -> List(Taking) {
+    c := l.c
+    mut out: List(Taking) = []
+    for e in c.entered.own..c.tree.nodes.len() {
+        tree.Named(name, _, _, value) := l.kind(e) else => continue
+        tree.Function(parameters, _, _) := l.kind(value) else => continue
+        file := c.tree.source.file_at(l.span(e).from)
+        if not c.tree.source.tests(file)
+                or (c.word(name) == "main" and file == c.tree.source.first) {
+            continue
+        }
+        mut place := 0
+        for i in l.list(parameters) {
+            tree.Parameter(word, type, _) := l.kind(i) else => continue
+            // `self`.
+            if type == 0 { continue }
+            if all_of(l, file, type) is Some(is_kept) {
+                out.push(Taking(
+                    value
+                    i
+                    place
+                    c.word(word)
+                    name
+                    []
+                    []
+                    []
+                    is_kept or asked(l, name)
+                ))
+                break
+            }
+            place += 1
+        }
+    }
+    out
+}
+// Whether this is written for the `System` of core, and then whether it is given away. A file can
+// have a type of its own with that name.
+all_of := (l: &look.Look, file: int, type: int) -> Option(bool) {
+    (of, is_kept) := l.kind(type) is {
+        tree.ReferenceType(False, it) => (it, False)
+        _ => (type, True)
+    }
+    tree.NamedType(path, _, _) := l.kind(of) else => None
+    word := l.c.link(path.from)
+    path.len() == 1 and l.c.word(word) == "System" and l.c.entry(file, word) == None =>
+        Some(is_kept)
+    None
+}
+// Whether an interface asks for a function of this name, which then has to take what that says.
+asked := (l: &look.Look, name: int) -> bool {
+    l.c.types.declarations.any((one) {
+        tree.Interface(_, _, all) := l.kind(one.node) else => return False
+        l.list(all).any((i) { l.kind(i) is tree.Member(other, _) and other == name })
+    })
+}
+// What a package has for others.
+offered := (l: &look.Look) -> List(int) {
+    c := l.c
+    first := c.tree.source.first
+    mut out: List(int) = []
+    c.tree.source.files[first].name != packages.file => out
+    is_open := (name: int) -> bool { reading.audience_of(c, first, name) == privacy.All }
+    mut own: List(int) = []
+    for (i, one) in c.types.declarations.enumerate() {
+        if one.file == first and one.node > 0 and is_open(one.name) {
+            own.push(entries.unalias(c, i))
+        }
+    }
+    for one in &c.values {
+        if one.file == first
+                and is_open(one.name)
+                and c.entry(first, one.name) is Some(check.Defines(v)) {
+            out.push(c.values[v].body)
+        }
+    }
+    for one in &c.types.members {
+        if own.has(&one.own) and c.views.audiences[one.audience] == privacy.All {
+            out.push(one.node)
+        }
+    }
+    out
+}
+// Goes once through the program and notes what each does with its `sys`, and who calls it.
+used := (l: &look.Look, found: &mut List(Taking)) {
+    c := l.c
+    mut locals: maps.Map(int, int) = maps.Map.new()
+    mut functions: maps.Map(int, int) = maps.Map.new()
+    for i in 0..found.len() {
+        locals.set(found[i].parameter, i)
+        functions.set(found[i].function, i)
+    }
+    callee := (node: int) -> Option(int) {
+        node <= 0 => None
+        value := { l.kind(node) is tree.Named(_, _, _, it) => it, node }
+        functions.get(&value).map((i) { i })
+    }
+    // `sys` as an argument, which is no use of it when the call is one that is written anew.
+    mut handed: maps.Map(int, int) = maps.Map.new()
+    for e in 1..c.tree.nodes.len() {
+        (which, call) := c.fact(e) is {
+            check.IsValue(v, _) => (callee(c.values[v].body), called(l, e))
+            // A method that is called on its type is given `self` among the others.
+            check.IsOwn(m, _) => (
+                callee(c.types.members[m].node)
+                { has_self(l, c.types.members[m].node) => None, called(l, e) }
+            )
+            check.IsDot(_, _, _) => (
+                l.member(e) is { Some(m) => callee(c.types.members[m].node), None => None }
+                Some(e)
+            )
+            _ => continue
+        }
+        Some(i) := which else => continue
+        Some(at) := call else => { found[i].bound = True, continue }
+        Some(moved) := given(l, &found[i], at) else => { found[i].bound = True, continue }
+        found[i].calls.push((at, moved))
+        if place_of(l, moved) is Some(of) { handed.set(of, i) }
+    }
+    unread(l, found)
+    for e in 1..c.tree.nodes.len() {
+        check.IsLocal(id) := c.fact(e) else => continue
+        Some(i) := locals.get(&c.locals[id].at).map((i) { i }) else => continue
+        if handed.get(&e) is Some(to) and to == i { continue }
+        part(l, &found[i], e) is {
+            Some((at, field, type)) => {
+                number := found[i].parts.find((one) { one.field == field }) is {
+                    Some(there) => there
+                    None => {
+                        found[i].parts.push(Part(field, type))
+                        found[i].parts.len() - 1
+                    }
+                }
+                found[i].uses.push((at, number))
+            }
+            None => found[i].bound = True
+        }
+    }
+}
+// A branch for another system has no types, so what stands there can be one of these.
+unread := (l: &look.Look, found: &mut List(Taking)) {
+    for e in 1..l.c.tree.nodes.len() {
+        name := l.kind(e) is { tree.Name(it) | tree.Field(_, it) => it, _ => continue }
+        if not l.c.fact(e) is check.Unsaid or l.c.typed_at(e) >= 0 { continue }
+        around := l.around(e)
+        if around > 0 and l.c.fact(around) is check.IsDot(_, _, _) { continue }
+        at := l.span(e).from
+        // Bodies of the library that nobody needs have no types either, and call none of these.
+        files := &l.c.tree.source
+        if files.files[files.file_at(at)].origin == source.Library { continue }
+        for one in &mut found {
+            within := l.span(one.function)
+            if name == one.name
+                    or (
+                        within.from <= at and at < within.to and l.c.word(name) == one.word
+                    ) {
+                one.bound = True
+            }
+        }
+    }
+}
+has_self := (l: &look.Look, node: int) -> bool {
+    value := { l.kind(node) is tree.Named(_, _, _, it) => it, node }
+    tree.Function(all, _, _) := l.kind(value) else => False
+    l.list(all).any((i) { l.kind(i) is tree.Parameter(_, 0, _) })
+}
+// The call of what stands there, and nothing where it is a value.
+called := (l: &look.Look, e: int) -> Option(int) {
+    around := l.around(e)
+    { l.kind(around) is tree.Call(of, _) and of == e => Some(around), None }
+}
+// The argument that is the `sys` of a function, when it is written there.
+given := (l: &look.Look, one: &Taking, call: int) -> Option(int) {
+    tree.Call(_, items) := l.kind(call) else => None
+    all := l.list(items)
+    for i in &all {
+        if l.kind(i) is tree.Item(name, _) and name >= 0 and l.c.word(name) == one.word {
+            return Some(i)
+        }
+    }
+    all.len() <= one.place => None
+    for i in 0..one.place + 1 {
+        tree.Item(name, _) := l.kind(all[i]) else => return None
+        if name >= 0 { return None }
+    }
+    Some(all[one.place])
+}
+// What a place is called that has a `System` or leads to one: `sys` of `&sys`.
+place_of := (l: &look.Look, item: int) -> Option(int) {
+    tree.Item(_, value) := l.kind(item) else => None
+    mut at := value
+    while l.kind(at) is tree.Borrow(_, of) { at = of }
+    mut top := at
+    while l.kind(top) is tree.Field(base, _) { top = base }
+    l.kind(top) is tree.Name(_) => Some(at)
+    None
+}
+// The field of `sys` that is used there: what is written for it, its name and its type.
+part := (l: &look.Look, one: &Taking, e: int) -> Option((tree.Span, str, int)) {
+    field := l.around(e)
+    tree.Field(base, name) := l.kind(field) else => None
+    base != e or l.text(e) != one.word => None
+    // `sys.args()` is none of its fields.
+    around := l.around(field)
+    l.kind(around) is tree.Call(of, _) and of == field => None
+    l.c.typed_at(field) < 0 => None
+    // `&sys.fs` is what the parameter is already.
+    at := {
+        l.kind(around) is tree.Borrow(_, _) and l.text(around).starts_with("&") => around
+        field
+    }
+    Some((l.span(at), l.c.word(name), l.c.typed_at(field)))
+}
+// All that has to be written for it, or nothing where it is not clear what.
+change := (l: &look.Look, one: &Taking, is_offered: bool) -> Option(refusal.Help) {
+    mut names: List(str) = []
+    mut types: List(str) = []
+    mut edits: List(refusal.Edit) = []
+    file := l.c.tree.source.file_at(l.span(one.parameter).from)
+    for it in &one.parts {
+        names.push(free(l, one, file, &it.field)?)
+        (type, brings) := written(l, file, it.type)?
+        types.push(type)
+        if brings is Some(edit) and not edits.has(&edit) { edits.push(edit) }
+    }
+    for (at, part) in &one.uses { edits.push(refusal.Edit(at, names[part])) }
+    for (_, moved) in &one.calls {
+        tree.Item(name, value) := l.kind(moved) else => return None
+        of := place_of(l, moved)?
+        is_own := l.c.fact(of) is check.IsLocal(id) and l.c.locals[id].at == one.parameter
+        mut all: List(str) = []
+        for (i, it) in one.parts.enumerate() {
+            what := { is_own => names[i].copy(), "&{l.text(of)}.{it.field}" }
+            all.push({ name >= 0 => "{names[i]} = {what}", what })
+        }
+        _ = value
+        edits.push(refusal.Edit(l.span(moved), all.join(", ")))
+    }
+    mut takes: List(str) = []
+    for i in 0..names.len() { takes.push("{names[i]}: &{types[i]}") }
+    others := one.calls.len() is {
+        0 => ""
+        1 => ", here and in 1 call"
+        n => ", here and in {n} calls"
+    }
+    Some(refusal.Help(
+        "take {takes.map((it) { "`{it}`" }).join(" and ")}{others}"
+        l.span(one.parameter)
+        takes.join(", ")
+        // Who else calls it is not known here.
+        guess = is_offered
+        also = Some(edits)
+    ))
+}
+// A name for the right that means nothing else in the function.
+free := (l: &look.Look, one: &Taking, file: int, field: &str) -> Option(str) {
+    word := words.find((it) { it.field == field }) is {
+        Some(i) => words[i].word.copy()
+        None => field.copy()
+    }
+    all := lexer.words(&l.text(l.around(one.function)))
+    for i in 0..all.len() {
+        if all[i].word == word and not (i > 0 and all[i - 1].kind == sign.Dot) { return None }
+    }
+    modules(l, file).any((path) { paths.name(path) == word }) => None
+    Some(word)
+}
+modules := (l: &look.Look, file: int) -> List(str) {
+    mut out: List(str) = []
+    for i in imports.uses(l.c, file) {
+        if l.kind(i) is tree.Use(path, _) { out.push(imports.module_path(l.c, path)) }
+    }
+    out
+}
+// The type as this file writes it, and the `use` that it lacks for that.
+written := (l: &look.Look, file: int, type: int) -> Option((str, Option(refusal.Edit))) {
+    (home, name) := shown(l, type)?
+    there := &l.c.tree.source.files[home]
+    home == file => Some((name, None))
+    used := modules(l, file)
+    path := there.name.copy()
+    word := paths.name(&path)
+    used.any((it) { it != path and paths.name(it) == word }) => None
+    edit := imports.line(l.c, file, &path, &imports.uses(l.c, file)).map((it) {
+        refusal.Edit(it.at, it.write)
+    })
+    Some(("{word}.{name}", edit))
+}
+// The file of the library that has the type for others, and its name there.
+shown := (l: &look.Look, type: int) -> Option((int, str)) {
+    c := l.c
+    d := l.kinds.see(type) is { types.Known(it, _) => it, _ => return None }
+    mut out: Option((int, str)) = None
+    for (i, one) in c.types.declarations.enumerate() {
+        file := &c.tree.source.files[one.file]
+        if one.node > 0
+                and entries.unalias(c, i) == d
+                and file.origin == source.Library
+                and file.audience == privacy.All
+                and reading.audience_of(c, one.file, one.name) == privacy.All {
+            out = Some((one.file, c.word(one.name)))
+            if i == d { break }
+        }
+    }
+    out
+}

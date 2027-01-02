@@ -7,6 +7,7 @@ use saving
 use std.fs
 use std.lists
 use std.maps
+use std.numbers
 use std.paths
 use std.sort
 use std.strings
@@ -60,64 +61,141 @@ round := (
     if on is Some(of) { args.extend(&["--target", of.name()]) }
     got := sys.process.current().map_err(gather.io_text)?.capture(&args).map_err(gather.io_text)?
     got.stdout == "" => Ok(0)
-    mut edits: maps.Map(str, List(refused.Help)) = maps.Map.new()
-    all := refused.read(&got.stdout)?
+    mut all: List(Fix) = []
+    wrong := refused.read(&got.stdout)?
     // Beside an error somebody may still be writing, so only errors are repaired.
-    is_wrong := all.any((one) { one.level is refused.Wrong })
+    is_wrong := wrong.any((one) { one.level is refused.Wrong })
     // An unused name may be used by the next line that is written, so it goes only when asked for.
     asked := only.any((one) { one == "unused" or one == "unused.name" })
-    for one in &all {
+    for one in &wrong {
         if is_wrong and not one.level is refused.Wrong { continue }
         if one.code == "unused.name" and not asked { continue }
         // Two suggestions are ambiguous, and a guess can be wrong.
-        if one.help.len() != 1 or one.help[0].guess or not is_own(&one.help[0].at.file) { continue }
+        if one.help.len() != 1 or one.help[0].guess { continue }
+        help := &one.help[0]
+        edits := [refused.Edit(help.at, help.write)].joined(&help.also.copy().or([]))
+        if not edits.all((it) { is_own(&it.at.file) }) { continue }
         // What was wrong says more than what is done about it.
-        help := refused.Help(one.what, one.help[0].at, one.help[0].write)
-        some := edits.entry(help.at.file, [])
-        if not some.any((it) { it.at == help.at and it.write == help.write }) {
-            some.push(help.copy())
+        fix := Fix(one.what, edits)
+        if not all.any((it) { it.edits == fix.edits }) { all.push(fix) }
+    }
+    mut texts: maps.Map(str, str) = maps.Map.new()
+    for one in &all {
+        for it in &one.edits {
+            if not texts.has(&it.at.file) {
+                texts.set(it.at.file, fs.read_str(&sys.fs, it.at.file).map_err(gather.io_text)?)
+            }
         }
     }
-    mut count := 0
-    for (path, some) in edits.pairs() {
-        text := fs.read_str(&sys.fs, path).map_err(gather.io_text)?
-        (changed, made) := applied(&text, some)
-        saving.replace(&sys.fs, path, &changed).map_err(gather.io_text)?
-        for one in &made {
-            out.done("fixed", "{path}:{one.at.from.line}:{one.at.from.column}", [one.what.copy()])
+    (changed, made) := applied(&texts, &all)
+    mut written: List(str) = []
+    for (path, text) in changed.pairs() {
+        saving.replace(&sys.fs, path, text) is {
+            Ok(_) => written.push(path.copy())
+            Err(why) => {
+                // Half of a change is wrong, so those that were written go back.
+                for one in &written {
+                    saving.replace(&sys.fs, one, &texts.get(one).or("")).map_err(gather.io_text)?
+                }
+                return Err(gather.io_text(why))
+            }
         }
-        count += made.len()
     }
-    Ok(count)
+    for one in &made {
+        at := &one.edits[0].at
+        out.done("fixed", "{at.file}:{at.from.line}:{at.from.column}", [one.what.copy()])
+    }
+    Ok(made.len())
 }
-// The text with these edits, and which of them were made: one that overlaps another waits for the
-// next round.
-applied := (text: &str, given: &List(refused.Help)) -> (str, List(refused.Help)) {
-    lines := text.split("\n")
-    mut starts: List(int) = [0]
-    for line in &lines { starts.push(starts[starts.len() - 1] + line.len() + 1) }
-    place := (at: refused.Point) -> int {
-        line := lines.get(at.line - 1).or("")
-        starts[at.line - 1] + line.chars().take(at.column - 1).join("").len()
+// What was wrong, and all that is written for it. Only the first one is told of.
+Fix := (what: str, edits: List(refused.Edit))
+List(T) {
+    joined := (self, other: &List(T)) -> List(T) {
+        mut out := self
+        out.extend(other)
+        out
     }
-    all := given.sorted_by((a, b) { place(a.at.from) < place(b.at.from) })
-    mut out := ""
-    mut made: List(refused.Help) = []
-    mut from := 0
-    for one in all {
-        if place(one.at.from) < from { continue }
-        out = "{out}{text.slice(from, place(one.at.from))}{one.write}"
-        from = place(one.at.to)
+}
+Cut := (from: int, to: int, write: str)
+
+// The texts that change, and what was made. One that meets another waits for the next round as a
+// whole; what two of them write alike stands there once.
+applied := (texts: &maps.Map(str, str), all: &List(Fix)) -> (maps.Map(str, str), List(Fix)) {
+    mut starts: maps.Map(str, List(int)) = maps.Map.new()
+    for (path, text) in texts.pairs() {
+        mut own := [0]
+        for line in &text.split("\n") { own.push(own[own.len() - 1] + line.len() + 1) }
+        starts.set(path, own)
+    }
+    place := (file: &str, at: &refused.Point) -> int {
+        from := starts.get(file).or([0])
+        text := texts.get(file).or("")
+        begins := from.get(at.line - 1).or(text.len())
+        ends := numbers.max(begins, from.get(at.line).or(text.len() + 1) - 1)
+        begins + text.slice(begins, ends).chars().take(at.column - 1).join("").len()
+    }
+    mut cuts: maps.Map(str, List(Cut)) = maps.Map.new()
+    mut made: List(Fix) = []
+    first := (one: &Fix) -> (str, int) {
+        at := &one.edits[0].at
+        (at.file, place(&at.file, &at.from))
+    }
+    for one in all.sorted_by((a, b) { first(a) < first(b) }) {
+        own := one.edits.map((it) {
+            (
+                file = it.at.file
+                cut = Cut(place(&it.at.file, &it.at.from), place(&it.at.file, &it.at.to), it.write)
+            )
+        })
+        meets := own.any((it) {
+            cuts.get(&it.file).or([]).any((there) {
+                there != it.cut and there.from < it.cut.to and it.cut.from < there.to
+            })
+        })
+        if meets { continue }
+        for it in &own {
+            some := cuts.entry(it.file, [])
+            if not some.has(&it.cut) { some.push(it.cut.copy()) }
+        }
         made.push(one)
     }
-    ("{out}{text.slice(from, text.len())}", made)
+    mut out: maps.Map(str, str) = maps.Map.new()
+    for (path, some) in cuts.pairs() {
+        text := texts.get(path).or("")
+        mut whole := ""
+        mut from := 0
+        for it in some.sorted_by((a, b) { (a.from, a.to) < (b.from, b.to) }) {
+            whole = "{whole}{text.slice(from, it.from)}{it.write}"
+            from = it.to
+        }
+        out.set(path, "{whole}{text.slice(from, text.len())}")
+    }
+    (out, made)
 }
 
 test "edits" {
-    help := (from: int, to: int, write: str) -> refused.Help {
-        refused.Help("", refused.Place("", refused.Point(2, from), refused.Point(2, to)), write)
+    fix := (from: int, to: int, write: str) -> Fix {
+        at := refused.Place("a", refused.Point(2, from), refused.Point(2, to))
+        Fix("", [refused.Edit(at, write)])
     }
-    (text, made) := applied("a\nbécd", &[help(3, 4, "x"), help(1, 2, "yy"), help(1, 4, "z")])
-    text == "a\nyyéxd"
+    (texts, made) := applied(&maps.Map.from(&[("a", "a\nbécd")]), &[
+        fix(3, 4, "x")
+        fix(1, 2, "yy")
+        fix(1, 4, "z")
+    ])
+    texts.get(&"a") == Some("a\nyyéxd")
     made.len() == 2
+}
+test "a change in several places is made as a whole or not at all" {
+    edit := (file: str, from: int, to: int, write: str) -> refused.Edit {
+        refused.Edit(refused.Place(file, refused.Point(1, from), refused.Point(1, to)), write)
+    }
+    all := [
+        Fix("one", [edit("a", 1, 2, "x"), edit("b", 1, 2, "x")])
+        Fix("two", [edit("a", 2, 3, "y"), edit("b", 1, 3, "y")])
+        Fix("three", [edit("a", 3, 4, "z"), edit("b", 1, 2, "x")])
+    ]
+    (texts, made) := applied(&maps.Map.from(&[("a", "123"), ("b", "123")]), &all)
+    texts.get(&"a") == Some("x2z") and texts.get(&"b") == Some("x23")
+    made.map((one) { one.what.copy() }) == ["one", "three"]
 }

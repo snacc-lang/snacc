@@ -109,7 +109,9 @@ For a program that has to go on, like a server. Tests are left out.
 | `risk.error` | | an error that is replaced without a look at it |
 | `risk.recursion` | | a function that calls itself |
 | `risk.todo` | | a comment that begins with TODO or FIXME |
-| `risk.system` | | a function that takes all of `System` |
+| `risk.system` | note | a function that takes all of `System` and needs one or two parts of it |
+
+`risk.system` is a warning where `package.sn` shows such a function to others, however much of `System` it needs.
 
 ## docs
 For a package that others use.
