@@ -40,6 +40,10 @@
 - When every task and `main` wait for each other, and nothing else can end that, the program panics and shows where they wait. Before, it hung. A program stays quiet while anything else can still wake a task: a timeout, a file, a socket, another program, a signal or a function of C.
 - `sys.tasks.within(time, () { .. })` gives one time to all that a function does, with the tasks it starts. The error is `io.TimedOut`.
 - `sys.tasks.finish(time, () { .. })` lets a task finish something when it is stopped, such as a goodbye or a rollback.
+- `sys.env.only(&["HOME", "LANG"])` shows these variables alone. Whoever gets it does not learn of the others, neither their values nor their names.
+- `sys.process.only(&["git"])?` starts these programs alone. They are looked up once, so a `PATH` that changes later brings in no other. What is started still has every right of the user.
+- `fs.Adder`, an interface for who may only add to a directory: a new file with `add`, more behind a file with `append`, and `make_dir`. Nothing that is there can be changed, renamed or removed through it. A `Dir` has both functions too.
+- `dir.limited(bytes)?` is the same directory, through which at most so many bytes are written, all files and all that comes from it together. For uploads, and for the archives of strangers.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.

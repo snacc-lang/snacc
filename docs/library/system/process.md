@@ -1,6 +1,6 @@
 # std.process
 
-Run other programs, and read environment variables. `sys.process` is the right to start programs (see [system](../../language/system.md)), and `sys.env` has the environment variables.
+Run other programs, and read environment variables. `sys.process` is the right to start programs (see [system](../../language/system.md)), and [`only`](less.md#programs-stdprocess) the right to start some of them, and `sys.env` has the environment variables.
 
 ## std.process
 
@@ -108,7 +108,7 @@ Nothing watches the clock by itself. A child past its `timeout` is ended when `w
 
 ## Environment
 
-`sys.env` reads variables: `get(name)`, `names()`, and `temp()`, the directory for temporary files, for [`fs.temp_dir`](fs.md).
+`sys.env` reads variables: `get(name)`, `names()`, and `temp()`, the directory for temporary files, for [`fs.temp_dir`](fs.md). [`only`](less.md#variables-stdprocess) shows some of them.
 
 ## Platforms
 

@@ -15,7 +15,7 @@ settings := (dir: &fs.Reader) -> Result(str, io.Error) {
 }
 ```
 
-A function that takes a `&fs.Reader` or a `&fs.Writer` also accepts the files of `std.testing`. `snacc doc fs` lists what a `Dir`, a `File` and the two interfaces have, with what each does.
+A function that takes a `&fs.Reader` or a `&fs.Writer` also accepts the files of `std.testing`. `snacc doc fs` lists what a `Dir`, a `File` and the two interfaces have, with what each does. An `Adder` can [only add](less.md#files-that-only-grow-stdfs): `add`, `append` and `make_dir`. [`limited`](less.md#files-up-to-a-size-stdfs) gives a `Dir` for so many bytes.
 
 A function that opens files takes `(F: fs.Handle, D: fs.Opener(F))`: a `Dir` with its `File`, or a directory [for tests](../testing.md#files-that-are-opened) with its own. Through the interface all of `open(path, how, mode)` is given. `make_dirs` reads and writes, so a function that passes its own directory to it is `(D: fs.Reader + fs.Writer)`.
 

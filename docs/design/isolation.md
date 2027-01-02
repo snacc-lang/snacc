@@ -50,7 +50,7 @@ What comes with a right:
 - **A host is a name**, looked up at each connection. Whoever answers for the name decides which machine that is, unless the `Net` is [`public`](../library/network/net.md#a-part-of-the-network).
 - **`sys.net` as a whole reaches the services of this machine**, also those that believe everybody who gets there. Lend [`net.only(..)`](../library/network/net.md#a-part-of-the-network) or a `net.Host`. The sockets of Docker or `ssh-agent` are files, and belong to `fs`.
 - **Streams reach the terminal** as bytes, so they can send it any command it takes.
-- `sys.env` is all variables, secrets among them. Hand over a value instead, or an `Env` of your own.
+- `sys.env` is all variables, secrets among them. Hand over a value instead, or [`sys.env.only(&names)`](../library/system/less.md).
 - A type that wraps a right to narrow it keeps it `priv`, or whoever gets a value of that type uses the field.
 
 ## Threads

@@ -70,7 +70,7 @@ Only what is used goes into a program. A few names are there without `use`, such
 | [std.io](system/io.md) | streams, and the error that all of these share |
 | [std.paths](system/paths.md) | paths as strings |
 | [std.paths.glob, std.paths.ignore](system/glob.md) | patterns over paths, and the rules of `.gitignore` |
-| [std.process](system/process.md) | other programs, variables of the environment, [signals](system/signals.md) |
+| [std.process](system/process.md) | other programs, variables of the environment, [signals](system/signals.md), and how to [lend less](system/less.md) of a right |
 | [std.c](system/c.md) | functions of C libraries |
 | [std.hardware, std.boards](system/hardware.md) | a machine without an operating system |
 
