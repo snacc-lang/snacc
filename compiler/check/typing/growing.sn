@@ -1,0 +1,226 @@
+pub(check)
+
+use check.check
+use check.cycles
+use check.types
+use check.types.covering
+use check.types.marked
+use check.types.parts
+use check.typing.expansion
+use std.lists
+use std.maps
+use syntax.tree
+
+// Types that grow although a test takes them apart on the way: `T is List(I)` passes `I` on, and
+// what gets it passes `List(List(I))` back. Each use is followed with the types as the tests show
+// them, until the same function gets what it began with inside of something larger. The tests hold
+// for that as well, so this goes on without end.
+
+// A function with what it was given for its type parameters.
+State := (node: int, given: List(int))
+// The uses by the function that they stand in.
+Uses := maps.Map(int, List(int))
+
+// The uses that stand in a body where a test holds, with the tests that what they pass on is from.
+pub note := (
+    c: &mut check.Checker
+    from: cycles.Definition
+    names: tree.Span
+    to: cycles.Definition
+    parameters: tree.Span
+    arguments: tree.Span
+    at: int
+) {
+    given := c.types.list(arguments)
+    mut tests: List(cycles.Test) = []
+    for (part, one) in c.found.pairs() {
+        if c.types.find(names, one.name) < 0 and not c.found.has(&one.name) { continue }
+        if given.any((t) { expansion.mentions(c, t, part.copy()) }) {
+            tested(c, names, part.copy(), &mut tests)
+        }
+    }
+    c.growth.uses.push(cycles.Use(
+        from
+        c.types.list(names)
+        to
+        c.types.list(parameters)
+        given
+        tests
+        at
+    ))
+}
+// The test that this part is from, behind those that it stands in.
+tested := (c: &check.Checker, names: tree.Span, part: int, out: &mut List(cycles.Test)) {
+    Some(one) := c.found.get(&part) else => return
+    if c.types.find(names, one.name) < 0 { tested(c, names, one.name, out) }
+    if out.any((other) { other.name == one.name and other.whole == one.whole }) { return }
+    mut beside: List(int) = []
+    for (other, its) in c.found.pairs() {
+        if its.name == one.name and its.whole == one.whole { beside.push(other.copy()) }
+    }
+    out.push(cycles.Test(one.name, one.whole, beside))
+}
+
+pub refuse := (c: &mut check.Checker) {
+    if not c.growth.uses.any((one) { one.tests.len() > 0 }) { return }
+    mut out: Uses = maps.Map.new()
+    mut into: Uses = maps.Map.new()
+    for (i, one) in c.growth.uses.enumerate() {
+        out.entry(&one.from.node, []).push(i)
+        into.entry(&one.to.node, []).push(one.from.node)
+    }
+    for i in 0..c.growth.uses.len() {
+        one := c.growth.uses[i].copy()
+        if one.tests.len() == 0 { continue }
+        back := leading(&into, one.from.node)
+        if not back.has(&one.to.node) { continue }
+        Some(given) := begun(c, &one) else => continue
+        mut seen: maps.Set((int, List(int))) = maps.Set.new()
+        follow(c, &out, &back, &[State(one.from.node, given)], -1, &mut seen)
+    }
+}
+// The functions that lead to this one.
+leading := (into: &Uses, to: int) -> maps.Set(int) {
+    mut out: maps.Set(int) = maps.Set.new()
+    mut todo := [to]
+    while todo.pop() is Some(node) {
+        if not out.push(node) { continue }
+        if into.get(&node) is Some(all) { todo.extend(all) }
+    }
+    out
+}
+// What stands for anything, which no name of a program is.
+symbol := (c: &mut check.Checker, number: int) -> int {
+    c.types.make(types.Rigid(-2 - number, tree.Span(0, 0), marked.clear, marked.clear))
+}
+// What a function can be given at most where the tests around a use hold.
+begun := (c: &mut check.Checker, one: &cycles.Use) -> Option(List(int)) {
+    mut names := one.names.copy()
+    mut given: List(int) = []
+    for i in 0..names.len() { given.push(symbol(c, i)) }
+    for asks in &one.tests {
+        at := names.find((name) { name == asks.name })?
+        was := given[at]
+        // Another test of the same one says more of it.
+        types.Rigid(name, _, _, _) := c.types.see(was) else => return None
+        for part in &asks.parts {
+            given.push(symbol(c, names.len()))
+            names.push(part)
+        }
+        now := c.types.replace(asks.whole, c.types.span(&names), c.types.span(&given))
+        (old, new) := (c.types.span(&[name]), c.types.span(&[now]))
+        for i in 0..given.len() { given[i] = c.types.replace(given[i], old, new) }
+    }
+    Some(given.slice(0, one.names.len()))
+}
+// What a use passes on where its function was given this, or None where a test does not hold.
+passed := (c: &mut check.Checker, one: &cycles.Use, had: &List(int)) -> Option(List(int)) {
+    mut names := one.names.copy()
+    mut given := had.copy()
+    for asks in &one.tests {
+        at := names.find((name) { name == asks.name })?
+        whole := c.types.replace(asks.whole, c.types.span(&names), c.types.span(&given))
+        mut found := List.repeat(-1, asks.parts.len())
+        new := c.types.span(&asks.parts)
+        if not covering.covers(&c.types, whole, given[at], new, &mut found) { return None }
+        if found.has(&-1) { return None }
+        names.extend(&asks.parts)
+        given.extend(&found)
+    }
+    (from, to) := (c.types.span(&names), c.types.span(&given))
+    mut out: List(int) = []
+    for t in &one.arguments { out.push(c.types.replace(t, from, to)) }
+    Some(out)
+}
+// `way` are the functions so far, and `larger` the first use on it that made a type larger.
+follow := (
+    c: &mut check.Checker
+    out: &Uses
+    back: &maps.Set(int)
+    way: &List(State)
+    larger: int
+    seen: &mut maps.Set((int, List(int)))
+) {
+    last := &way[way.len() - 1]
+    Some(all) := out.get(&last.node) else => return
+    for i in all {
+        one := c.growth.uses[i].copy()
+        if not back.has(&one.to.node) { continue }
+        Some(given) := passed(c, &one, &last.given) else => continue
+        blamed := { larger < 0 and made(c, &one) >= 0 => i, larger }
+        if one.to.node == way[0].node and blamed >= 0 and grows(c, &way[0].given, &given) {
+            told(c, &c.growth.uses[blamed])
+        }
+        // What has one from before inside comes back to this without end, or never does.
+        if way.any((state) { state.node == one.to.node and within(c, &state.given, &given) })
+                or not seen.push((one.to.node, given.copy())) {
+            continue
+        }
+        mut longer := way.copy()
+        longer.push(State(one.to.node, given))
+        follow(c, out, back, &longer, blamed, seen)
+    }
+}
+// Whether these are the first ones with something larger in place of what stands for anything.
+grows := (c: &mut check.Checker, first: &List(int), given: &List(int)) -> bool {
+    mut names: List(int) = []
+    for t in first { symbols(c, t, &mut names) }
+    new := c.types.span(&names)
+    mut found := List.repeat(-1, names.len())
+    for i in 0..first.len() {
+        if not covering.covers(&c.types, first[i], given[i], new, &mut found) { return False }
+    }
+    mut larger := False
+    for (i, name) in names.enumerate() {
+        t := found[i]
+        bare := c.types.see(t) is types.Rigid(_, _, _, _)
+        if not bare and expansion.mentions(c, t, name.copy()) { larger = True }
+    }
+    larger
+}
+symbols := (c: &check.Checker, t: int, out: &mut List(int)) {
+    if c.types.see(t) is types.Rigid(name, _, _, _) {
+        if not out.has(&name) { out.push(name) }
+        return
+    }
+    held := parts.of(&c.types.all[c.types.plain(t)])
+    for i in held.all.from..held.all.to { symbols(c, c.types.links[i], out) }
+    if held.last >= 0 { symbols(c, held.last, out) }
+}
+// Whether each of the first stands in that of the others, with more around it or between its parts.
+// In an endless row of types one of them always does, so this ends every way: Kruskal's theorem.
+within := (c: &check.Checker, first: &List(int), given: &List(int)) -> bool {
+    for i in 0..first.len() { if not stands_in(c, first[i], given[i]) { return False } }
+    True
+}
+stands_in := (c: &check.Checker, small: int, large: int) -> bool {
+    (a, b) := (c.types.plain(small), c.types.plain(large))
+    a == b => True
+    (one, other) := (parts.of(&c.types.all[a]), parts.of(&c.types.all[b]))
+    for i in other.all.from..other.all.to {
+        if stands_in(c, a, c.types.links[i]) { return True }
+    }
+    other.last >= 0 and stands_in(c, a, other.last) => True
+    one.all.len() != other.all.len() or (one.last < 0) != (other.last < 0) => False
+    one.all.len() == 0 and one.last < 0 => False
+    parts.with(&c.types.all[a], other.all, other.last) != c.types.all[b] => False
+    for i in 0..one.all.len() {
+        if not stands_in(c, c.types.at(one.all, i), c.types.at(other.all, i)) { return False }
+    }
+    one.last < 0 or stands_in(c, one.last, other.last)
+}
+// Which argument has something around what the function was given, or -1.
+made := (c: &check.Checker, one: &cycles.Use) -> int {
+    for (i, t) in one.arguments.enumerate() {
+        if not c.types.see(t.copy()) is types.Rigid(_, _, _, _) and c.types.any(t.copy(), (it) {
+            c.types.all[it] is types.Rigid(_, _, _, _)
+        }) {
+            return i
+        }
+    }
+    -1
+}
+told := (c: &check.Checker, one: &cycles.Use) -> Never {
+    i := made(c, one)
+    expansion.endless(c, one.from, one.to, one.arguments[i], one.parameters[i], one.at)
+}

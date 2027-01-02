@@ -170,6 +170,7 @@
 - The pages of the language start with values, types, control and functions, and the grammar comes last. A type's own `==` and `hash` have a page of their own.
 - The guide no longer counts words, which the tour does, and the pages of the design give reasons without history.
 - What a call may keep and how long a borrow lasts have a page of their own, and the page on references is shorter.
+- A function that takes its type apart with a test and passes on something larger than before, on any way back to itself, is refused where it stands. It was found only when somebody called it with such a type, after 1024 copies.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
