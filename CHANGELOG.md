@@ -306,6 +306,7 @@
 - `check --fix` checks what it wrote before it saves it: a fix that would leave more errors is not written, and named.
 - `package new` leaves no half directory behind when a file cannot be written.
 - Ctrl-C in `test` takes the progress bar away, and what it killed is not reported as a failed test.
+- `std.fs`: on macOS, and on a Linux without `openat2`, to write a file at a path that leads out of the directory and ends in `/` is `Outside` again, and no longer `IsDir`.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
