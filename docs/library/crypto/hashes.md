@@ -23,7 +23,7 @@ A module with one algorithm has `of(&bytes)` and `Hasher`: `sha1`, `blake3`, `hm
 - `==` takes the same time however much of a digest matches.
 - A hasher has `new()`, `push(&bytes)` and `finish()`, which gives the digest of all pushed so far. A SHAKE has `bytes(count)` instead.
 - `wipe()` zeroes what a hasher holds, for when that was secret. HMAC and everything built on it here do this by themselves.
-- Nothing wipes itself when dropped. A wiped hasher is useless: make a new one.
+- The BLAKE hashers also wipe themselves when dropped, so they have no `copy()`. The others do not. A wiped hasher is useless: make a new one.
 - Longer SHAKE output starts with the shorter output. So two uses of one input need different inputs, not just different lengths.
 
 The keyed and derive functions of [BLAKE2b and BLAKE3](blake.md) are on their own page.
