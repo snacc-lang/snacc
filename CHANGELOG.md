@@ -160,6 +160,7 @@
 - **Breaks programs:** a type that claims `Dropped`, or is given for a `T: Dropped`, needs a `drop` of its own. An `any` that is not copied passes, and `T.drops` says the same.
 - **Breaks programs:** `raw.address` of a `&` to an `any` that somebody else made is refused (`raw.address.lost`): it gave the address of a copy. The name, field or item that holds the `any` still has one.
 - The docs have a page for `any`, with an example for each thing that is refused around copying one, and what to write instead.
+- `snacc doc` shows a type whose methods are those of one further up as one line, so `snacc doc core` no longer lists the same block for each number type. `--json` and `--html` have all of it.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
