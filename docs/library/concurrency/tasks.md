@@ -85,7 +85,7 @@ For a rate per second with bursts, use [`http.Rate`](../network/site.md) and its
 ## tasks.Queue
 Passes items from producer tasks to consumer tasks, first in first out. It holds at most `most` items, so fast producers wait. `most` below 1 panics.
 
-`push` waits for room and `pop` for the next item. `close` ends it: what is inside can still be taken, and then `pop` gives `None`.
+`push` waits for room and `pop` for the next item. A `push` that fails gives the item back: its error is a `tasks.Refused` with `item` and `why`, an `io.Error`. `close` ends it: what is inside can still be taken, and then `pop` gives `None`.
 
 ```parts
 use std.io
@@ -100,6 +100,7 @@ check := (_job: &str) -> Result((), io.Error) { Ok(()) }
 
 - A queue has one owner. To keep queues in a list or a map, wrap each: `Rc(sys.tasks.queue(8))`.
 - With `timeout = Some(0)` nothing waits: a full queue returns `io.TimedOut` at once.
+- After a `push` that failed, `Err(tasks.Refused(item, _))` takes the item out. In a function whose error is `io.Error`, write `jobs.push(job).map_err((it) { it.why })?`.
 - Items hold no references.
 - You can't wait on several queues. Use one queue whose items say what they are.
 - The last producer has to close it, or the consumers wait for more.

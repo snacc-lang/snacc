@@ -3,7 +3,6 @@
 A program that uses most of [std.tasks](../tasks.md): loops over items and over an endless source, a shared value, a queue and a pool.
 
 ```
-use std.io
 use std.tasks
 use std.time
 
@@ -17,7 +16,7 @@ first := (all: &tasks.Tasks) -> Option(int) {
     None
 }
 
-main := (sys: System) -> Result((), io.Error) {
+main := (sys: System) -> Result(()) {
     // Threads that wait keep their memory for a minute.
     sys.tasks.trim_after(Some(time.minute))
     // Each waits for all four, so all of them have to be there.

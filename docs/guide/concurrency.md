@@ -55,17 +55,16 @@ To give up after a while, set a timeout where the waiting happens: on the stream
 
 ## Hand work over through a queue
 ```
-use std.io
 use std.tasks
 
 main := (sys: System) -> Result(()) {
     jobs: tasks.Queue(str) = sys.tasks.queue(2)
-    make := () -> Result((), io.Error) {
+    make := () -> Result(()) {
         for job in ["a", "b", "c"] { jobs.push(job)? }
         jobs.close()
         Ok(())
     }
-    take := () -> Result((), io.Error) {
+    take := () -> Result(()) {
         mut taken := 0
         while jobs.pop()? is Some(_) { taken += 1 }
         sys.stdout.print("{taken} done")

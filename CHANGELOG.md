@@ -175,6 +175,7 @@
 - What a call may keep and how long a borrow lasts have a page of their own, and the page on references is shorter.
 - A function that takes its type apart with a test and passes on something larger than before, on any way back to itself, is refused where it stands. It was found only when somebody called it with such a type, after 1024 copies.
 - A `.` at the end of a line, and a value that stands on the line below `x :=`, are named in the messages they lead to.
+- **Breaks programs:** A `push` to a `Queue` that fails gives the item back: its error is `tasks.Refused(item, why)` instead of an `io.Error`, and so is that of `Shared.when_with`. For the old error write `.map_err((it) { it.why })`.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
