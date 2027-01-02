@@ -231,6 +231,7 @@
 - A release whose `package.sn` is refused is passed over and said, like any other that cannot be
   taken. It ended `add` and `update`, also when it was a newer one that nobody asked for.
 - A QUIC client does not follow a server out in the world to a `preferred` address in a private network.
+- A copy of what a call or a part only points at keeps the references in it: after `q := same(&p)`, where `p` holds `&xs`, `xs` could change or go while `q` still pointed into it.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
