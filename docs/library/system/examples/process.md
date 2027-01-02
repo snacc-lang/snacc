@@ -34,7 +34,7 @@ main := (sys: System) -> Result((), io.Error) {
     bare := process.Options(env = process.Patch([("ONLY", "this")], clear = True))
     _ = sys.process.current()?.run(&["alone"], bare)?
     // One that goes on beside this program.
-    mut child := sh.start(&["-c", "sleep 10"])?
+    mut child := sh.start(&["-c", "exec sleep 10"])?
     sys.stdout.print("{child.poll()?}")
     child.signal(process.Terminate)?
     sys.stdout.print("{child.wait()?.code}")
