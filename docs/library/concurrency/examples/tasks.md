@@ -29,6 +29,13 @@ main := (sys: System) -> Result((), io.Error) {
     })? { sum += n }
     sys.stdout.print("{sum}")
     sys.stdout.print("{first(&sys.tasks) is Some(_)}, stopped: {sys.tasks.stopped()}")
+    // A millisecond for all of it, and then a minute for the goodbye.
+    done := sys.tasks.within(time.millisecond, () {
+        _ = sys.clock.sleep(time.hour)
+        bye := sys.tasks.finish(time.minute, () { sys.clock.sleep(time.millisecond) })
+        sys.stdout.print("bye: {bye}")
+    })
+    sys.stdout.print("{done}")
     // What several tasks change.
     count := sys.tasks.shared(0)
     for _ in sys.tasks.over(&[1, 2, 3], 3, (n) { count.change((all) { all += n }) }) { }
@@ -63,6 +70,8 @@ main := (sys: System) -> Result((), io.Error) {
 ```output
 100
 True, stopped: False
+bye: Ok(Ok(()))
+Err(tasks: timed out)
 6 Some("b")
 0
 4

@@ -8,6 +8,7 @@ use std.os
 use std.tasks.blocks
 use std.tasks.chain
 use std.tasks.gates
+use std.tasks.groups
 use std.tasks.lock
 use std.tasks.order
 
@@ -19,8 +20,9 @@ use std.tasks.order
 // there are `inside`, and `idle` of them wait. Somebody is `taking` an item, there are no more
 // (`ended`), or the loop was `left`. `asking` are its threads that wait for a shared value to
 // change. `schedule` is the one of a test that says which of its tasks goes on, or 0. `results` are
-// there that the loop did not take yet, and `room` and `news` are the bells for both sides. When
-// it is `lazy`, threads only come when one of its tasks calls for them.
+// there that the loop did not take yet, and `room` and `news` are the bells for both sides. When it
+// is `lazy`, threads only come when one of its tasks calls for them. Its one task is out of time at
+// the moment `until`, if that is not 0, and was in the group `before`.
 pub Group := (
     lock: int
     stopped: int
@@ -42,6 +44,8 @@ pub Group := (
     asking: int
     schedule: int
     lazy: int
+    until: int
+    before: int
     // In the list of those that got no thread, when it got none.
     want: chain.Link
 )
@@ -56,9 +60,28 @@ pub after := (nanoseconds: int) -> int {
     integers.saturating_add(os.clock(True), numbers.max(nanoseconds, 0))
 }
 // Whether this thread runs a task of a group.
-pub is_task := () -> bool { raw.threaded() and current() != 0 }
-// Whether the group of this task was stopped; False outside of a task.
-pub is_stopped := () -> bool { is_task() and lock.look(raw.address(&at(current()).stopped)) != 0 }
+pub is_task := () -> bool { current() != 0 }
+// Whether the group of this task was stopped, or is out of time; False outside of a task.
+pub is_over := () -> bool {
+    is_task()
+        and (lock.look(raw.address(&at(current()).stopped)) != 0 or (
+            at(current()).until != 0 and order.clock() >= at(current()).until
+        ))
+}
+// The same, and it stops what stands under the group when that is out of time. So whoever calls
+// this holds no lock.
+pub is_stopped := () -> bool {
+    not is_over() => False
+    if lock.look(raw.address(&at(current()).stopped)) == 0 { groups.expire(current()) }
+    True
+}
+// How long this task can wait before it is out of time.
+pub left := () -> int {
+    not is_task() or at(current()).until == 0 => int.max()
+    // Once it is stopped, it waits for those who have to end too.
+    lock.look(raw.address(&at(current()).stopped)) != 0 => int.max()
+    numbers.max(at(current()).until - order.clock(), 0)
+}
 // Whether the file is ready before this moment. After it nothing is, unless `late` asks how it is
 // now.
 pub ready := (
@@ -78,21 +101,21 @@ pub any_ready := (
 ) -> Result(bool, io.Kind) {
     is_stopped() => Err(io.Stopped)
     mut asked: List(int) = files.map((file) { os.watched(file, what) })
-    if is_task() { asked.push(os.watched(stop_file(current())?, os.to_read)) }
+    if raw.threaded() and is_task() { asked.push(os.watched(stop_file(current())?, os.to_read)) }
     lock.rest()
     mut long := lock.Long.new()
     while {
-        left := until.map((moment) { numbers.max(moment - os.clock(True), 0) })
-        if left == Some(0) and not late { long.end(), return Ok(False) }
-        part := long.part(left.or(int.max()))
+        rest := until.map((moment) { numbers.max(moment - os.clock(True), 0) })
+        if rest == Some(0) and not late { long.end(), return Ok(False) }
+        part := long.part(numbers.min(rest.or(int.max()), left()))
         if part > 0 { gates.lend() }
         got := os.await_files(&asked, asked.len(), &{ part == int.max() => None, Some(part) })
         if part > 0 { gates.back() }
-        if got != Ok(False) or is_stopped() or left == Some(0) { long.end() }
+        if got != Ok(False) or is_stopped() or rest == Some(0) { long.end() }
         if is_stopped() { return Err(io.Stopped) }
         if got? { return Ok(True) }
         // Otherwise a signal came or that part is over, and it waits for what is left.
-        if left == Some(0) { return Ok(False) }
+        if rest == Some(0) { return Ok(False) }
         long.next()
     }
 }
@@ -130,9 +153,11 @@ stop_file := (of: int) -> Result(int, io.Kind) {
     lock.give(raw.address(&at(of).lock))
     made
 }
+// What `stopped` is when the time was over.
+pub late := 2
 // Ends every wait of a group. Its lock is held.
-pub stop := (of: int) {
-    _ = lock.swap(raw.address(&at(of).stopped), 1)
+pub stop := (of: int, why: int = 1) {
+    _ = lock.swap(raw.address(&at(of).stopped), why)
     order.wake(raw.address(&at(of).stopped), lock.all)
     if at(of).file != 0 { os.ring(at(of).file) }
     for thread in chain.each(raw.address(&at(of).asking)) { ring(thread) }
@@ -175,20 +200,21 @@ pub sleep := (nanoseconds: int) -> Result((), io.Kind) {
 }
 slept := (nanoseconds: int) -> Result((), io.Kind) {
     began := os.clock(True)
-    if not is_task() {
+    if not raw.threaded() or not is_task() {
         mut long := lock.Long.new()
         while {
-            left := nanoseconds - (os.clock(True) - began)
-            if left <= 0 { long.end(), return Ok(()) }
-            part := long.part(left)
+            if is_stopped() { long.end(), return Err(io.Stopped) }
+            rest := nanoseconds - (os.clock(True) - began)
+            if rest <= 0 { long.end(), return Ok(()) }
+            part := long.part(numbers.min(rest, left()))
             os.sleep(part)
-            if part < left { long.next() }
+            if part < rest { long.next() }
         }
     }
     while {
-        left := nanoseconds - (os.clock(True) - began)
-        if left <= 0 { return Ok(()) }
-        lock.wait_for(raw.address(&at(current()).stopped), 0, left)
+        rest := nanoseconds - (os.clock(True) - began)
+        if rest <= 0 { return Ok(()) }
+        lock.wait_for(raw.address(&at(current()).stopped), 0, numbers.min(rest, left()))
         if is_stopped() { return Err(io.Stopped) }
     }
 }
@@ -199,9 +225,9 @@ pub pass := (nanoseconds: int) -> Result((), io.Kind) {
     now := { is_task() => 0, lock.look(word) }
     while {
         if is_stopped() { return Err(io.Stopped) }
-        left := until - order.clock()
-        if left <= 0 { return Ok(()) }
-        order.wait(word, now, left)
+        rest := until - order.clock()
+        if rest <= 0 { return Ok(()) }
+        order.wait(word, now, numbers.min(rest, left()))
     }
 }
 // Several tasks can read here, and only one gets what is there.

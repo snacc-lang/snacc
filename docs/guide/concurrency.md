@@ -51,7 +51,7 @@ main := (sys: System) {
 the first: slept 0
 ```
 
-To give up after a while, set a timeout where the waiting happens: on the stream, on the client, or `Options(timeout = ..)` for a program.
+To give up after a while, set a timeout where the waiting happens: on the stream, on the client, or `Options(timeout = ..)` for a program. For several steps together, `sys.tasks.within(2 * time.second, () { .. })` gives one time for all that the function does.
 
 ## Hand work over through a queue
 ```

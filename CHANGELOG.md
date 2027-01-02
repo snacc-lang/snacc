@@ -38,6 +38,8 @@
 - `unused.shadowed` also speaks at a call that gets the function of the type's module where a package
   that the file uses adds one of the name, and says which of the two is called.
 - When every task and `main` wait for each other, and nothing else can end that, the program panics and shows where they wait. Before, it hung. A program stays quiet while anything else can still wake a task: a timeout, a file, a socket, another program, a signal or a function of C.
+- `sys.tasks.within(time, () { .. })` gives one time to all that a function does, with the tasks it starts. The error is `io.TimedOut`.
+- `sys.tasks.finish(time, () { .. })` lets a task finish something when it is stopped, such as a goodbye or a rollback.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.

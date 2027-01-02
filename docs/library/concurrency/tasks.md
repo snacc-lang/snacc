@@ -9,6 +9,8 @@ Complete programs are in [examples/tasks.md](examples/tasks.md).
 
 `together(&items, work)` gives one task to each item and starts none before all exist. Tasks that wait for each other need it: with `over` they can wait for ever. For parts that do different things, `together(&[make, take], (part) { part() })` runs a function each.
 
+`within(time, () { .. })` gives one time to all that a function does, and `finish(time, () { .. })` lets it come to an end [when the task is stopped](#stopping).
+
 `shared`, `queue`, `semaphore` and `pool` make what tasks share, described below. `snacc doc tasks` lists all of it, with what each does.
 
 ```parts
@@ -32,6 +34,8 @@ The loop ends when all tasks are done. **Leaving it early stops the other tasks 
 - In a stopped task, every wait returns `io.Stopped`, this one and all later ones: on streams, listeners, clocks, programs, their pipes and stdin.
 - A program that the task ran is ended.
 - Files, stdout and stderr are not cut off, since a half-written output would be worse.
+- `within` stops its function, and the loops in it, in the same way when the time is over. What the function gives is lost then, and the error is `io.TimedOut`. Work that never waits goes on, and one that ends without having been cut off counts, even if it is late.
+- In `finish` nothing is stopped before its own time is over, also in a task that is stopped already. So a goodbye or a rollback belongs in there. Whoever left the loop waits for it.
 - A loop is stopped together with the task that takes its results. Before the first result, it is stopped with the task that created it.
 
 ## Limits and failures
