@@ -3,63 +3,13 @@ pub(ir)
 use ir.build.flow
 use ir.build.insert
 use ir.form
+use ir.optimize.facts
 use ir.optimize.spans
 use ir.step
 use ir.verifier
 use std.lists
 
 // Value range propagation: a check that a value's range makes needless goes.
-
-// What a branch or a check proves about a value: this comparison with `other` holds in the block
-// and in all that it covers, there behind the operation `after`.
-// With `count`, `other` is how many there are of something.
-pub Fact := (
-    what: form.What
-    other: int
-    block: int
-    after: int
-    before: int
-    count: bool = False
-)
-pub Facts := (heads: List(int), all: List(Fact)) {
-    add := (&mut self, f: &form.Form, when: int, holds: bool, block: int, after: int) {
-        op := f.ops[when]
-        if not op.what.compares() or op.a == op.b { return }
-        what := { holds => op.what, op.what.opposite() }
-        count := op.what == form.Outside and op.n == 1
-        self.of(f, op.a, what, op.b, block, after, count)
-        self.of(f, op.b, what.mirrored(), op.a, block, after, False)
-    }
-    of := (
-        &mut self
-        f: &form.Form
-        v: int
-        what: form.What
-        other: int
-        block: int
-        after: int
-        count: bool
-    ) {
-        if f.ops[v].what == form.Number { return }
-        self.all.push(Fact(what, other, block, after, self.heads[v], count))
-        self.heads[v] = self.all.len() - 1
-    }
-}
-facts := (f: &form.Form) -> Facts {
-    mut out := Facts(List.repeat(-1, f.ops.len()), [])
-    for b in &f.order {
-        for v in f.blocks[b].from..f.blocks[b].to {
-            if f.ops[v].what == form.Stop { out.add(f, f.ops[v].a, False, b, v) }
-        }
-        last := f.ops[f.blocks[b].to]
-        if last.what != form.Branch or last.b == last.c { continue }
-        // Only a block that nobody else goes to knows how it was reached.
-        for (to, holds) in [(last.b, True), (last.c, False)] {
-            if f.blocks[to].ways.len() == 1 { out.add(f, last.a, holds, to, -1) }
-        }
-    }
-    out
-}
 
 // `a` and `b` are the values that it takes, the same one twice when there is
 // no second, and -1 for a phi.
@@ -71,7 +21,7 @@ Open := (value: int, block: int, a: int, b: int)
 pub Known := (
     spans: List(spans.Span)
     open: List(Open)
-    facts: Facts
+    facts: facts.Facts
     order: flow.Order
     moved: List(int)
     seen: List(int)
@@ -95,7 +45,7 @@ pub Known := (
         }
         out
     }
-    holds := (&self, fact: &Fact, block: int, here: int) -> bool {
+    holds := (&self, fact: &facts.Fact, block: int, here: int) -> bool {
         fact.block == block => fact.after < here
         self.order.covers(self.order.places[fact.block], self.order.places[block])
     }
@@ -125,9 +75,9 @@ pub Known := (
         b := { one.b != one.a => self.at(one.b, one.block, one.value), a.copy() }
         spans.of(&f.ops[one.value], &a, &b)
     }
-    // One round over all values. While they grow, what still grows in a later round is taken for
-    // endless. After that each round makes them smaller. An operation that takes what it took
-    // before gives what it gave, so only `all` looks at that too.
+    // One round over all values. While they grow, what still grows when it went around twice is
+    // taken for endless. After that each round makes them smaller. An operation that takes what it
+    // took before gives what it gave, so only `all` looks at that too.
     round := (&mut self, f: &form.Form, grows: bool, again: bool, all: bool) -> bool {
         before := self.changes
         for i in 0..self.open.len() {
@@ -201,7 +151,7 @@ pub Known := (
 // How many facts are looked at for one value, and how many rounds it may take. With more than that
 // everything stays as it is.
 far := 16
-most := 8
+most := 9
 
 pub ranges := (f: &mut form.Form) {
     if f.ops.any((op) { is_checked(op.what) }) and known(f) is Some(w) { shorten(f, &w) }
@@ -242,14 +192,14 @@ pub known := (f: &form.Form) -> Option(Known) {
     mut w := Known(
         start
         open
-        facts(f)
+        facts.Facts.new(f)
         flow.Order.new(f)
         List.repeat(0, f.ops.len())
         List.repeat(0, f.ops.len())
         0
     )
     mut rounds := 0
-    while w.round(f, True, rounds > 0, rounds == 0) {
+    while w.round(f, True, rounds > 1, rounds == 0) {
         rounds += 1
         if f.loops.len() == 0 { break }
         if rounds == most { return None }
@@ -275,6 +225,18 @@ shorten := (f: &mut form.Form, w: &Known) {
                     f.constant(op.a) == Some(0) => Some(form.Op(form.Nothing, 0, 0, 0, 0))
                     None
                 }
+                // A value that was cut to what it is already is itself.
+                op.what == form.Extend => {
+                    wide := spans.unbounded(op.n)
+                    span := w.at(op.a, b, v)
+                    if not span.is_empty() and span.low >= wide.low and span.high <= wide.high {
+                        same[v] = form.root(&same, op.a)
+                    }
+                    None
+                }
+                op.what is form.Same | form.Differs
+                    and form.root(&same, op.a) == form.root(&same, op.b) =>
+                        Some(form.Op(form.Number, 0, 0, 0, { op.what == form.Same => 1, 0 }))
                 // A check that surely fails is told what was compared.
                 op.what.compares() => {
                     w.decided(f, v, b) is Some(holds) and not (holds and op.checks()) =>
@@ -497,3 +459,23 @@ test "what is left of a count needs neither its sign nor a check" {
     left.what == form.Both and left.a == 3 and left.b == 6
     not f.ops.any((one) { one.what is form.Stop | form.ShiftRightSigned | form.Subtract })
 }
+
+// A sum of two bytes that is cut to this width, with a check that it is what it was.
+cut := (width: int) -> bool {
+    ops := [
+        form.Op(form.Start, 0, 0, 0, 0)
+        form.Op(form.Given, 0, 0, 0, 0)
+        form.Op(form.Load, 1, 0, 1, 0)
+        form.Op(form.Item, 2, 2, 1, 0)
+        form.Op(form.Extend, 3, 0, 0, width)
+        form.Op(form.Differs, 4, 3, 0, 1)
+        form.Op(form.Stop, 5, 0, 0, 7)
+        form.Op(form.Leave, 0, 1, 0, 0)
+    ]
+    mut f := form.Form.of(ops, [4])
+    ranges(&mut f)
+    if verifier.wrong(&f) is Some(what) { panic(what) }
+    f.ops.any((one) { one.what is form.Extend | form.Stop })
+}
+test "a value that fits is not cut" { not cut(2) and not cut(4) and not cut(-2) }
+test "one that may not fit is" { cut(1) and cut(-1) }

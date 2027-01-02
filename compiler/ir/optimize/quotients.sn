@@ -1,15 +1,90 @@
 pub(ir)
 
+use ir.build.insert
 use ir.form
+use ir.optimize.ranges
+use ir.optimize.spans
 use ir.step
 use ir.sums
+use ir.verifier
+use std.lists
 use std.numbers
 
 // Division by a constant as multiply and shift.
 
-// What `a` divided by `by` is, or what is left of it. Nothing when it is better divided. It adds
-// its operations at the end.
-pub quotient := (f: &mut form.Form, what: form.What, a: int, by: int) -> Option(int) {
+// Until here such a division stands as it is, and so its range is known to whoever asks for it.
+// What the range of the number leaves out makes it shorter.
+pub quotients := (f: &mut form.Form) {
+    if not f.ops.any((op) { divides(f, op) }) { return }
+    known := ranges.known(f)
+    first := f.ops.len()
+    mut before: List(int) = []
+    mut same := List.repeat(-1, first)
+    // The quotients of this block, for who takes the rest as well.
+    mut made: List((of: form.Op, value: int)) = []
+    for b in f.order.copy() {
+        made.clear()
+        for v in f.blocks[b].from..f.blocks[b].to {
+            op := f.ops[v]
+            if not divides(f, &op) { continue }
+            span := { known is Some(w) => w.at(op.a, b, v), spans.full }
+            by := f.constant(op.b).or(0)
+            rest := op.what is form.Rest | form.RestUnsigned
+            whole := form.Op(
+                {
+                    op.what is form.Rest => form.Divide
+                    op.what is form.RestUnsigned => form.DivideUnsigned
+                    op.what
+                }
+                op.a
+                by
+                0
+                0
+            )
+            had := made.find((one) { one.of == whole })
+            value := {
+                had is Some(i) => made[i].value
+                quotient(f, whole.what, op.a, by, &span) is Some(it) => it
+                continue
+            }
+            if had == None { made.push((of = whole, value = value)) }
+            same[v] = { rest => left(f, op.a, value, by), value }
+            while before.len() < f.ops.len() - first { before.push(v) }
+        }
+    }
+    while same.len() < f.ops.len() { same.push(-1) }
+    f.rename(&same)
+    f.prune(&same)
+    insert.insert(f, &before, first)
+}
+divides := (f: &form.Form, op: &form.Op) -> bool {
+    op.what is form.Divide | form.Rest | form.DivideUnsigned | form.RestUnsigned
+        and f.constant(op.b) is Some(by)
+        and bits.and(by, bits.not(1)) != 0
+        and f.constant(op.a) == None
+}
+left := (f: &mut form.Form, a: int, value: int, by: int) -> int {
+    f.constant(value) == Some(0) => a
+    size := add_number(f, by)
+    whole := f.add(form.Multiply, value, size, 0, 0)
+    f.add(form.Subtract, a, whole, 0, 0)
+}
+// The same for a power of 2, which who builds a form asks for: what a mask leaves of a number is
+// good to know early.
+pub power := (f: &mut form.Form, what: form.What, a: int, by: int) -> Option(int) {
+    size := { by < 0 and by > int.min() => -by, by }
+    size < 2 or bits.and(size, size - 1) != 0 => None
+    quotient(f, what, a, by, &spans.full)
+}
+// What `a` divided by `by` is, or what is left of it, when `a` is inside of this range. Nothing
+// when it is better divided. It adds its operations at the end.
+quotient := (
+    f: &mut form.Form
+    what: form.What
+    a: int
+    by: int
+    span: &spans.Span
+) -> Option(int) {
     rest := what is form.Rest | form.RestUnsigned | form.RestChecked
     signed := not what is form.DivideUnsigned | form.RestUnsigned
     f.constant(a) is Some(_) or bits.and(by, bits.not(1)) == 0 => None
@@ -17,13 +92,13 @@ pub quotient := (f: &mut form.Form, what: form.What, a: int, by: int) -> Option(
     // the sign.
     by < 0 => {
         signed and by > int.min() and by != -1 and not rest => {
-            value := quotient(f, what, a, -by)?
+            value := quotient(f, what, a, -by, span)?
             none := add_number(f, 0)
             Some(f.add(form.Subtract, none, value, 0, 0))
         }
         None
     }
-    small := not signed or is_natural(f, a)
+    small := not signed or span.low >= 0 or is_natural(f, a)
     power := bits.and(by, by - 1) == 0
     power and rest and small => {
         mask := add_number(f, by - 1)
@@ -52,13 +127,41 @@ pub quotient := (f: &mut form.Form, what: form.What, a: int, by: int) -> Option(
     }
     value := {
         power => shifted(f, { small => form.ShiftRight, form.ShiftRightSigned }, raised, log2(by))
+        // Without a sign, what is below 0 here is more than half of all there is.
+        (signed or span.low >= 0) and short(by, span) is Some(one) =>
+            narrow(f, a, &one, span.low >= 0)
         signed => truncated(f, a, by, small)
         unsigned(f, a, by)
     }
-    not rest => Some(value)
-    size := add_number(f, by)
-    whole := f.add(form.Multiply, value, size, 0, 0)
-    Some(f.add(form.Subtract, a, whole, 0, 0))
+    Some({ rest => left(f, a, value, by), value })
+}
+// The smallest factor, and how far down after it, whose product with every number of the range
+// stays in a word and comes close enough: what the factor is too large by, as often as the number
+// says, is less than one of what the divisor leaves.
+short := (by: int, span: &spans.Span) -> Option((factor: int, down: int)) {
+    span.is_empty() or span.low == int.min() => None
+    most := numbers.max(span.high, -span.low)
+    most < by => Some((factor = 0, down = 0))
+    for down in log2(by)..62 {
+        whole := bits.shl(1, down)
+        factor := (whole - 1) / by + 1
+        if sums.checked(form.MultiplyChecked, most, factor) == None { return None }
+        if sums.checked(form.MultiplyChecked, most, factor * by - whole) is Some(over)
+                and over < whole {
+            return Some((factor = factor, down = down))
+        }
+    }
+    None
+}
+narrow := (f: &mut form.Form, a: int, one: &(factor: int, down: int), small: bool) -> int {
+    one.factor == 0 => add_number(f, 0)
+    factor := add_number(f, one.factor)
+    product := f.add(form.Multiply, a, factor, 0, 0)
+    small => shifted(f, form.ShiftRight, product, one.down)
+    // Toward zero: what is below it gets one more.
+    cut := shifted(f, form.ShiftRightSigned, product, one.down)
+    sign := shifted(f, form.ShiftRight, a, 63)
+    f.add(form.Item, cut, sign, 1, 0)
 }
 // A value that is 0 just when `v` is. What a power of 2 leaves of a number has its sign, which says
 // nothing about whether something is left: ((a + m) & mask) - m is 0 when a & mask is, for any m
@@ -153,9 +256,9 @@ reciprocal := (by: int, log: int, spare: int = 0) -> (factor: int, carries: bool
 
 // Whether this gives what a division gives, for numbers on both sides of everything that could go
 // wrong.
-agrees := (what: form.What, by: int) -> bool {
+agrees := (what: form.What, by: int, span: &spans.Span) -> bool {
     mut f := form.Form([form.Op(form.Given, 0, 0, 0, 0)], [], [], [], [], [], 0, 1, [])
-    Some(last) := quotient(&mut f, what, 0, by) else => return by < 0
+    Some(last) := quotient(&mut f, what, 0, by, span) else => return by < 0
     for near in [
         0
         by
@@ -171,9 +274,14 @@ agrees := (what: form.What, by: int) -> bool {
         -1
         -1 -% by
         int.min() / by *% by
+        span.low
+        span.high
+        span.high / by *% by
+        span.low / by *% by
     ] {
         for step in -3..4 {
             a := near +% step
+            if a < span.low or a > span.high { continue }
             mut values := [a]
             for v in 1..f.ops.len() {
                 op := &f.ops[v]
@@ -190,7 +298,7 @@ agrees := (what: form.What, by: int) -> bool {
 }
 test "a division by a number that is known is exact" {
     for what in [form.Divide, form.Rest, form.DivideUnsigned, form.RestUnsigned] {
-        for by in 2..200 { agrees(what, by) }
+        for by in 2..200 { agrees(what, by, &spans.full) }
         for by in [
             641
             1000
@@ -206,20 +314,20 @@ test "a division by a number that is known is exact" {
             int.max() - 1
             int.max()
         ] {
-            agrees(what, by)
+            agrees(what, by, &spans.full)
         }
-        for by in [-2, -3, -7, -8, -10, -1_000_003, int.min() + 1] { agrees(what, by) }
+        for by in [-2, -3, -7, -8, -10, -1_000_003, int.min() + 1] { agrees(what, by, &spans.full) }
         for by in 1..62 {
-            agrees(what, bits.shl(1, by))
-                and agrees(what, bits.shl(1, by) + 1)
-                and agrees(what, bits.shl(3, by) - 1)
+            agrees(what, bits.shl(1, by), &spans.full)
+                and agrees(what, bits.shl(1, by) + 1, &spans.full)
+                and agrees(what, bits.shl(3, by) - 1, &spans.full)
         }
     }
 }
 test "whether a power of 2 leaves something needs no sign" {
     for by in [2, 8, bits.shl(1, 62)] {
         mut f := form.Form([form.Op(form.Given, 0, 0, 0, 0)], [], [], [], [], [], 0, 1, [])
-        rest := quotient(&mut f, form.Rest, 0, by).expect("a power of 2")
+        rest := quotient(&mut f, form.Rest, 0, by, &spans.full).expect("a power of 2")
         less := bare(&mut f, rest)
         op := f.ops[less]
         op.what == form.Both and op.a == 0 and f.constant(op.b) == Some(by - 1)
@@ -227,7 +335,7 @@ test "whether a power of 2 leaves something needs no sign" {
 }
 test "and any other rest stays as it is" {
     mut f := form.Form([form.Op(form.Given, 0, 0, 0, 0)], [], [], [], [], [], 0, 1, [])
-    rest := quotient(&mut f, form.Rest, 0, 6).expect("a factor")
+    rest := quotient(&mut f, form.Rest, 0, 6, &spans.full).expect("a factor")
     bare(&mut f, rest) == rest
     bare(&mut f, 0) == 0
     // Something else taken away from what a mask leaves.
@@ -236,4 +344,62 @@ test "and any other rest stays as it is" {
     left := f.add(form.Both, sum, mask, 0, 0)
     less := f.add(form.Subtract, left, 0, 0, 0)
     bare(&mut f, less) == less
+}
+test "and of a number that is inside of a range" {
+    for what in [form.Divide, form.Rest, form.DivideUnsigned, form.RestUnsigned] {
+        for span in [
+            spans.Span(0, 255)
+            spans.Span(0, 65_520 * 2)
+            spans.Span(-128, 127)
+            spans.Span(0, 4_294_967_295)
+            spans.Span(-2_147_483_648, 2_147_483_647)
+            spans.Span(0, int.max())
+            spans.Span(int.min() + 1, 0)
+            spans.Span(-1_000_000_000_000, 7)
+        ] {
+            for by in 2..300 { agrees(what, by, &span) }
+            for by in [
+                641
+                1000
+                65_521
+                1_000_003
+                1_000_000_007
+                4_294_967_297
+                1_000_000_000_001
+                int.max()
+            ] {
+                agrees(what, by, &span)
+            }
+        }
+    }
+}
+test "the product of a small number stays in a word" {
+    short(10, &spans.Span(0, 99)) is Some(one) and one.factor < 256
+    short(10, &spans.full) == None
+    short(10, &spans.Span(-9, 9)) == Some((factor = 0, down = 0))
+}
+
+// A sum of a byte and what a division left of the sum before, which goes around. Whether the number
+// that is divided is known not to be below 0, so that one shift is enough.
+test "a rest that goes around a loop is not below 0" {
+    ops := [
+        form.Op(form.Start, 0, 0, 0, 0)
+        form.Op(form.Given, 0, 0, 0, 0)
+        form.Op(form.Number, 0, 0, 0, 1)
+        form.Op(form.Jump, 0, 0, 0, 1)
+        form.Op(form.Phi, 0, 2, 0, 1)
+        form.Op(form.Start, 0, 0, 0, 1)
+        form.Op(form.Load, 1, 0, 1, 0)
+        form.Op(form.Item, 6, 4, 1, 0)
+        form.Op(form.Number, 0, 0, 0, 65_521)
+        form.Op(form.Rest, 7, 8, 0, 0)
+        form.Op(form.Branch, 6, 1, 2, 0)
+        form.Op(form.Start, 0, 0, 0, 2)
+        form.Op(form.Leave, 2, 1, 0, 0)
+    ]
+    mut f := form.Form.of(ops, [2, 9, 4], loops = [form.Loop(1, 5, 10)])
+    quotients(&mut f)
+    verifier.wrong(&f).or("") == ""
+    f.ops.count((op) { op.what is form.ShiftRight }) == 1
+    not f.ops.any((op) { op.what is form.ShiftRightSigned | form.Rest | form.HighSigned })
 }
