@@ -169,6 +169,7 @@
 - `snacc doc` shows a type whose methods are those of one further up as one line, so `snacc doc core` no longer lists the same block for each number type. `--json` and `--html` have all of it.
 - The pages of the language start with values, types, control and functions, and the grammar comes last. A type's own `==` and `hash` have a page of their own.
 - The guide no longer counts words, which the tour does, and the pages of the design give reasons without history.
+- What a call may keep and how long a borrow lasts have a page of their own, and the page on references is shorter.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

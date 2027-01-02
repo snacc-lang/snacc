@@ -41,6 +41,7 @@ number := (source: str, from: int) -> Option((value: int, end: int)) {
 | [iterators](iterators.md) | `next`, loops over a type of your own, `@Steps` |
 | [errors](errors.md) | what can fail: `Result`, `?`, saying more, `main` |
 | [references](references.md) | moving, copying, `&`, `&mut`, `Rc` |
+| [borrows](borrows.md) | what a call keeps, and how long a name stays borrowed |
 | [views](views.md) | pieces of text and lists, without a copy |
 | [interfaces](interfaces.md) | what a type can do, as a bound or behind `any` |
 | [any](any.md) | one value of any type that fits: lending, copying, what it can hold |
