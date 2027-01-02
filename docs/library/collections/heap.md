@@ -2,15 +2,7 @@
 
 `heap.Heap(T)` is a priority queue: you always take out the smallest item by `<`. It works with numbers, strings, tuples, or a type with its own `<`.
 
-| Function | Gives |
-|---|---|
-| `new()`, `from(items)` | an empty heap; one that takes over a list, in linear time |
-| `len()`, `peek()` | `int`; `Option(&T)`, the smallest |
-| `push(item)`, `pop()` | nothing; `Option(T)`, the smallest, removed |
-| `swap(item)` | `T`: adds `item` and removes the smallest, in one step |
-| `drain()`, `clear()` | `List(T)`, all items in order; nothing |
-| `items()` | `&List(T)`, all items in no particular order |
-| `retain(fits)`, `extend(&other)` | nothing. Drops what doesn't fit, or adds copies, in linear time |
+`snacc doc heap` shows what it can do.
 
 To take out the largest first, wrap items in `heap.Reverse(x)`. `.item` gives you `x` back.
 

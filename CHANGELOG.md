@@ -122,6 +122,7 @@
 - A part of a value that would be put into another part of it is refused with words that say so.
 - The guide has a page of everyday things, and several places that the docs left open are said.
 - `check --fix` no longer pulls in a library module for a bare name that is not defined: the message still says where one of that name stands.
+- The pages of `std.deque` and `std.heap` say what they are for; what each function does is in its doc comment.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

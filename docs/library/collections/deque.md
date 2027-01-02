@@ -1,17 +1,6 @@
 # std.deque
 
-`deque.Deque(T)` is a double-ended queue, for when you add or take items at both ends. `push` and `pop` work at the back, as on a list.
-
-| Function | Gives |
-|---|---|
-| `new()`, `from(&items)`, `len()` | an empty one; copies of these; `int` |
-| `push(item)`, `push_front(item)` | nothing |
-| `pop()`, `pop_front()` | `Option(T)`, taken from the back, or the front |
-| `get(at)`, `first()`, `last()` | `Option(&T)`, counted from the front |
-| `at(at)` | `&mut T` of an existing position |
-| `items()`, `list()` | the items front to back, borrowed one by one, or copied into a list |
-| `has(item)` | `bool` |
-| `retain(fits)`, `extend(&other)`, `clear()` | nothing. Drops what doesn't fit, adds copies at the back, or drops all |
+`deque.Deque(T)` is a double-ended queue, for when you add or take items at both ends. `push` and `pop` work at the back, as on a list, and `push_front` and `pop_front` at the front. Places are counted from the front. `snacc doc deque` shows what it can do.
 
 ## Example
 
