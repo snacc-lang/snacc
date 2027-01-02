@@ -136,6 +136,7 @@
 - WebAssembly: a full stack always says `stack overflow`, also in a function with a large frame.
 - On ARM, `--target x86_64-linux --level v3` stopped the compiler when a constant took many steps to work out.
 - `std.crypto`: `from_der` of a key refuses a file with more bytes behind it that begin like a further field. It took some of them.
+- `@Omitted` leaves out fields with names only. A variant such as `Two(Option(int), int)` lost a `None` in front, and what was written could not be read back.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
