@@ -282,6 +282,8 @@
 - Freed memory was read through `(&h, { h = .. })`: a tuple and a list kept what `h` borrowed before the later value changed it. A call was right.
 - Freed memory was read by `f(&h, { h = .., y = .. })` where the new `h` borrows `y`, in calls, records, tuples and lists. That is refused.
 - A list that is left while it is filled, as `[1 + k?]`, never gave its memory back.
+- On Windows a release whose `package.sn` is refused is passed over too. It ended the command, since
+  the file was read first by a copy of the process, which Windows does not have.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
