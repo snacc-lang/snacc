@@ -4,12 +4,7 @@ What a web app needs on top of [`std.http`](http.md), in the same module. Which 
 
 ## Forms
 
-| Function | Returns |
-|---|---|
-| `http.Form.read(&request, most)` | `Result(Form, FormError)` for `application/x-www-form-urlencoded` of at most `most` bytes |
-| `form.get(name)`, `form.list(name)`, `form.pairs` | the first value, all values of this name, all fields in order |
-| `http.Request.form(url, &pairs)` | a request that POSTs them |
-| `why.status()` | the status for a `FormError`: 415 for another type, 413 for too much, 400 otherwise |
+`http.Form.read(&request, most)` reads an `application/x-www-form-urlencoded` body of at most `most` bytes, and the form has `get`, `list` and `pairs`. `http.Request.form(url, &pairs)` is a request that POSTs one.
 
 ### File uploads
 
@@ -33,22 +28,13 @@ keep := (request: &http.ServerRequest, to: &fs.File) -> Result((), http.FormErro
 }
 ```
 
-| Function | Returns |
-|---|---|
-| `http.Parts.from(&request, most = 1000)` | `Result(Parts, FormError)`. More than `most` parts are an error |
-| `parts.next()` | `Result(Option(Part), FormError)` with `name`, `file` and `headers`, `None` at the end |
-| `parts.read(most)`, `parts.body(most)` | a piece of this part, empty at its end; all that is left of it |
-| `http.multipart(url, sections, &random)` | `Option(Request)` that sends each `http.Section(name, body, file, kind)`. With a `file` name it is a file |
+`parts.read(most)` is a piece of the part, and `parts.body(most)` all that is left of it. `http.multipart(url, sections, &random)` is the request that a client sends.
 
 `file` is the name without directories. **It can still name an existing file, or one the system treats specially, so make up your own name.**
 
 ## Cookies
 
-| Function | Does |
-|---|---|
-| `headers.cookie(name)`, `headers.cookies()` | returns the first cookie of this name; all of them |
-| `headers.set_cookie(&cookie)` | adds one to a response. False for one a browser would not keep |
-| `http.Cookie.gone(name)` | removes a cookie |
+`headers.cookie(name)` reads a cookie, `headers.set_cookie(&cookie)` adds one to a response, and `http.Cookie.gone(name)` removes one.
 
 `http.Cookie(name, value, ..)` has these fields too:
 
@@ -80,11 +66,7 @@ answer := (request: &http.ServerRequest) -> http.Response {
 }
 ```
 
-| Function | Does |
-|---|---|
-| `request.socket(work, ..)` | turns the connection into a socket, runs `work` with it and closes it. Returns the handler's answer, also when nobody asked for a socket |
-| `request.upgrade(..)` | turns it into a socket that the server looks after. **It holds no task while it is silent**, so thousands can be open |
-| `client.socket(url, headers, ..)` | opens one to a `ws://` or `wss://` URL |
+`request.socket(work)` runs `work` with the socket in the task of the request. `request.upgrade()` leaves it to the server, **which holds no task while it is silent**. `client.socket(url, headers)` opens one to a `ws://` or `wss://` URL.
 
 | Option | Is |
 |---|---|
@@ -95,13 +77,7 @@ answer := (request: &http.ServerRequest) -> http.Response {
 
 **Without `origins`, only pages of the host that the request names can connect, and on TLS only those loaded over TLS.** A browser sends cookies no matter who asks. Set `origins` on a server without a login in a private network: a page can point its own name at an address in there, and then both names match.
 
-| On a `Socket` | Returns |
-|---|---|
-| `read()` | `Result(Option(Message), io.Error)`: `http.Text(str)` or `http.Binary(bytes)`, and `None` after the other side closed |
-| `send(&message)` | `Result((), io.Error)`. Several tasks can send while one reads |
-| `close(code = 1000, reason = "")` | closes it, as do the end of the function and dropping the value |
-| `closing()` | `Option(Closing)` with the `code` and `reason` of the other side, or the code this side refused a message with |
-| `protocol` | the protocol both chose |
+A `Socket` has `read`, which is `None` after the other side closed, and `send`, which several tasks can use while one reads. `close`, the end of `work` and dropping the value close it.
 
 - Each 16 KB of a started message has to arrive within twice `idle`. `read` answers pings, so a side that never reads is dropped after a while. `talk` needs no answer to them: one that waits for room is replaced by the next.
 - Each open socket of `request.socket` has a task: one of the server's `workers`, or of those [`waiting`](http.md#limits) while it waits for its client.

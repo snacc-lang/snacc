@@ -23,16 +23,9 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 
 ## Connecting
 
-| Function | Returns |
-|---|---|
-| `Socket.new(udp, shared = .., resets = None)` | `Result(Socket, io.Error)` over a `sys.net.udp` socket, for any number of outgoing and incoming connections. A server that restarts passes the same `keys.Key(32)` as `resets`, so that old clients hear at once that their connections are gone. No other server behind its address may have the key |
-| `Client(&roots, &random, &clock, protocols, ..)` | a client that connects to servers `roots` vouch for |
-| `client.connect(&socket, addr, name)` | a `Connection` after the handshake. The certificate has to be for `name`. `sys.net.resolve` gives the address |
-| `Server(&identity, &random, &clock, protocols, ..)` | a server that shows this certificate, see [`tls`](tls.md) |
-| `socket.rebind(udp)` | goes on with another socket, see [below](#when-the-way-changes) |
-| `socket.listen(udp)` | listens there too, for a server's `preferred` address |
-| `socket.arrivals()` | the incoming clients, for `sys.tasks.from`. `next` waits for one |
-| `server.accept(&socket, arrival)` | a `Connection` after the handshake. Do it in the client's task, since a slow client takes its time |
+`quic.Socket.new(sys.net.udp())` takes over a UDP socket, for any number of connections that go out and come in. A `Client` has `connect(&socket, addr, name)`, and a `Server` has `accept(&socket, arrival)` for each of `socket.arrivals()`. Accept in the client's task, since a slow client takes its time. `sys.net.resolve` gives the address of a name.
+
+A server that restarts passes the same `keys.Key(32)` as `resets`, so that old clients hear at once that their connections are gone. No other server behind its address may have the key.
 
 `protocols` names what you speak inside, such as `["h3"]`. Both sides need one in common, or there is no connection.
 
@@ -55,23 +48,7 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 
 ## Connections and streams
 
-| On a `Connection` | Does |
-|---|---|
-| `open(both = True, ..)` | returns a new `Stream`, two-way or only from here. Waits when the other side allows no more. The other side hears of it with the first bytes |
-| `accept(..)` | returns the next `Stream` the other side opened |
-| `close(code, reason)` | ends it at once with all its streams. The other side gets both as `Closed`, after what came before |
-| `protocol()`, `peer_certificates()` | what both speak; the other side's certificates, its own first |
-| `peer_addr()` | where the other side is now |
-
-| On a `Stream` | Does |
-|---|---|
-| `read(most, ..)` | returns `Result(List(u8), Error)`, empty at the end |
-| `write(&bytes, ..)` | writes all of them. They may still be on their way afterwards |
-| `finish()` | says nothing follows. The other side can still write. No error if it wants no more |
-| `flush(..)` | waits until the other side has all that was written, and the end after `finish()` |
-| `reset(code)`, `stop(code)` | gives up sending, or stops receiving. The other side gets the code as `Reset` or `Stopped` |
-| `is_both()`, `number()` | whether it is two-way; its number |
-| `io(timeout = None)` | a `quic.Pipe`, which is an `io.Reader` and an `io.Writer` |
+A `Connection` has `open` for a new `Stream` and `accept` for one that the other side opened. The other side hears of a stream with its first bytes. A `Stream` has `read`, `write`, `finish`, after which the other side can still write, and `flush`, which waits until all has arrived. `reset(code)` and `stop(code)` give up sending or receiving, and `close(code, reason)` ends the whole connection. `snacc doc quic` lists all of it, with what each does.
 
 - `io.read_all`, `io.lines` and `io.copy` take `&stream.io()`. Its errors are `io.Error`: `TimedOut` for a wait, `Closed` for a stream that is over, with any code of the other side in `what`. `finish()` stays with the stream.
 - A connection can be used by several tasks, and one task can read a stream while another writes. **Waits have no end by themselves**, since the other side can stay and say nothing. `open`, `accept`, `read`, `write` and `flush` take a `timeout` in nanoseconds, such as `timeout = Some(5 * time.second)`. After that the error is `Io` with `io.TimedOut`, and the stream can still be used.

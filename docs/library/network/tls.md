@@ -16,15 +16,7 @@ page := (sys: &System) -> Result(str) {
 }
 ```
 
-| Function | Returns |
-|---|---|
-| `Client(&roots, &random, &clock, ..)` | a client that connects to servers `roots` vouch for |
-| `client.connect(stream, name)` | a `Stream` over this one, after the handshake. The certificate has to be for `name`, a domain or address |
-| `client.connect(stream, name, ticket = ..)` | the same, [resuming](#resumption) an earlier connection |
-| `client.connect(stream, name, ech = ..)` | the same, with the name [hidden](#hiding-the-name) |
-| `Identity.from(&chain, &key)` | a certificate chain, and the bytes of its key, both PEM. The error is a `Mismatch`: `Chain` cannot be read, `Secret(why)` is a [refused key](../crypto/keys.md#keys-in-files), or they are `Apart` |
-| `Server(&identity, &random, &clock, ..)` | a server that shows this certificate |
-| `server.accept(stream)` | a `Stream` over this one, after the handshake |
+A `tls.Client(&roots, &random, &clock)` has `connect(stream, name)`, and the certificate has to be for `name`, a domain or address. `connect` also takes a `ticket` to [resume](#resumption) and `ech` to [hide the name](#hiding-the-name). A `tls.Server(&identity, &random, &clock)` has `accept(stream)`, and `tls.Identity.from(&chain, &key)` reads its certificate and key from PEM.
 
 `connect` and `accept` take any `Transport`: anything with the `read`, `write`, `set_timeout` and `timeouts` of a `net.Stream`. The options:
 
@@ -41,26 +33,11 @@ page := (sys: &System) -> Result(str) {
 
 The first protocol of the server that the client also has is taken. If both name some with none in common, there is no connection. A side that names none is accepted, and `protocol()` says so.
 
-| On a `Stream` | Does |
-|---|---|
-| `read(most)`, `write(&bytes)`, `ready(timeout)` | like those of a [`net.Stream`](net.md#streams), so [`std.io`](../system/io.md) works. `ready` is `False` while only a part of a record is there. One task can read while another writes |
-| `shutdown()` | says nothing more comes; you can still read. **Without it the other side has to treat the end as a cut** |
-| `set_timeout(read, write)`, `timeouts()` | of the stream below. A handshake leaves them as they were |
-| `protocol()` | the agreed protocol, `None` when one side named none |
-| `peer_certificates()` | the other side's certificates, its own first. Empty for a client that was not asked |
-| `ticket()` | `Option(Ticket)` for the next connection. It arrives with data you read, and is given once |
-| `version()` | `tls.V13`, or `tls.V12` if allowed |
-| `is_resumed()`, `is_hidden()` | whether it resumed from a ticket; whether the name was hidden |
+A `Stream` reads and writes like a [`net.Stream`](net.md#streams), so [`std.io`](../system/io.md) works. **Call `shutdown()` when you are done**, or the other side has to treat the end as a cut. `snacc doc crypto.tls` lists all of it, with what each does.
 
 ## Errors
 
-| `Error` of a handshake | |
-|---|---|
-| `Io(error)` | the stream below failed, was silent too long, or was cut |
-| `Certificate(why)` | an [`x509.Refusal`](x509.md): the other side is not who it should be |
-| `Alert(why)` | the other side refused to go on |
-| `Protocol(why)` | it sent something it may not, and was told so |
-| `EchRefused(bytes)` | the server has other keys to hide the name, see below |
+A handshake gives a `tls.Error`, which says whether the stream below failed or which side refused what.
 
 After the handshake all errors are an `io.Error`. **An unannounced end is `io.Corrupt`, never an end**, or somebody in between could cut a message short. A changed record is `io.Corrupt` too. **What the other side disliked is `io.Alert(why)`** on the next read. In TLS 1.3 a client without a requested certificate learns it there. After one of these you cannot read more.
 
