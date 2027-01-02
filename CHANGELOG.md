@@ -109,6 +109,7 @@
 - `std.crypto`: `from_pem` of a private key, and the key of `tls.Identity.from`, are the bytes of the file and no `str`, of which nobody can wipe the copies. This breaks programs: write `from_pem(&sys.fs.read(path)?)`, or `&text.bytes()` for a text.
 - `hmac`, `hkdf`, `Blake2b.keyed` and `blake3.derive` take their key as a `Secret`, a `Key(n)` or a `Shared(n)`, and `argon2.of` its `secret` as an `Option` of a `Secret`, so that key and message cannot change places. An empty key of HMAC is a panic. This breaks programs: write `&Secret.from(bytes)` for `&bytes`, and `&key` for `key.reveal()`.
 - `std.crypto`: `from_der` and `from_pem` of a key say why they refuse a file with a `keys.Refusal`: `Locked` with a password, `OtherKind`, such as "a public key of Ed25519", or `Unreadable`. `tls.Identity.from` says it with a `tls.Mismatch`. This breaks programs that take the `Option`: add `.ok()`, or match `Ok` and `Err`.
+- `check --list` and `check --fix` refuse each other.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
@@ -186,6 +187,9 @@
 - `std.archive`: `archive.unpack` counts all that it makes against `most`: names, link targets and the directories on the way to a member as well. 184 bytes could make 20,000 directories. A directory keeps its mode, where a private one became readable by all. On Windows, names that it cannot open again, like `NUL`, `a.` and `a:b`, are `archive.Unsafe`.
 - `std.fs`: `remove_all`, and the end of a `temp_dir`, remove a tree that is deeper than the program may open files. It gave `io.TooManyOpen` and left the tree there.
 - `ecdh` wipes the y of the shared point too, from which its x follows but for three guesses.
+- A full disk no longer panics `--help` of a program that uses `std.cli`.
+- `doc` keeps a code example out of the list of modules.
+- Clearer messages: a wrong check name in `package.sn`, `use a/b`, `package add` of a directory without git, `debug time --against` something that is no snacc, and `drop` is no longer offered among what can be called.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
