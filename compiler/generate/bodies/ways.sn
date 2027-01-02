@@ -4,80 +4,182 @@ use check.cover
 use generate.bodies.patterns
 use generate.generate
 use generate.memory.frame
+use generate.memory.laying
 use generate.memory.owners
 use ir.step
+use std.lists
+use std.maps
+use syntax.tree
 
 // `(n, _) | (_, n) and n > 5`: one value can fit several ways of a pattern, and each gives the
 // names something else. So the condition is asked for each way that fits, until it holds.
 
-// The ways of a pattern, each without a choice, or only the pattern when one look is enough.
-pub of := (g: &mut generate.Generator, cell: int) -> List(int) {
+// Whether one value can fit several ways of a pattern that has names.
+pub several := (g: &generate.Generator, cell: int) -> bool {
     g.c.cells[cell] is {
-        cover.Joined(all) and has_names(g, cell) => {
-            mut out: List(int) = []
-            for i in all.from..all.to { out.extend(&of(g, g.c.types.links[i])) }
-            out.len() == all.len() and all_apart(g, &out) => [cell]
-            out
-        }
-        cover.Taken(number, parts) => {
-            mut rows: List(List(int)) = [[]]
-            for i in parts.from..parts.to {
-                ways := of(g, g.c.types.links[i])
-                mut more: List(List(int)) = []
-                for row in &rows {
-                    for way in &ways {
-                        mut longer := row.copy()
-                        longer.push(way)
-                        more.push(longer)
-                    }
-                }
-                rows = more
-            }
-            rows.len() == 1 => [cell]
-            mut out: List(int) = []
-            for row in &rows {
-                one := g.c.types.span(row)
-                g.c.cells.push(cover.Taken(number, one))
-                out.push(g.c.cells.len() - 1)
-            }
-            out
-        }
-        _ => [cell]
+        cover.Joined(all) => is_choice(g, cell, all)
+        cover.Taken(_, parts) => g.c.types.list(parts).any((one) { several(g, one) })
+        _ => False
     }
 }
-// Goes on with the names of the first way that fits and whose condition holds, and to `fail` when
-// there is none.
+is_choice := (g: &generate.Generator, cell: int, all: tree.Span) -> bool {
+    ways := g.c.types.list(all)
+    has_names(g, cell) and (ways.any((one) { several(g, one) }) or not all_apart(g, &ways))
+}
+// Goes on with the names of the first ways that fit and whose condition holds, and to `fail` when
+// there are none. Each way stands in the program once, however many there are together: when the
+// condition fails, the last choice takes its next way, and the pattern is gone through again.
 pub tried := (
     g: &mut generate.Generator
     cell: int
-    ways: &List(int)
     look: generate.Look
     cond: int
     fail: step.LabelId
     mark: int
 ) {
     patterns.homes(g, cell)
-    (turn, again, fits) := (frame.room(g, 1), g.label(), g.label())
-    g.number(0)
-    g.emit(step.Set, turn)
-    g.put_label(again)
+    mut turns := Turns(maps.Map.new(), g.label())
+    turns.found(g, cell)
+    for slot in turns.slots.values() { g.number(0), g.emit(step.Set, slot) }
+    g.put_label(turns.start)
     g.frame.shared += 1
-    for i in 0..ways.len() {
-        last := i + 1 == ways.len()
-        next := { last => fail, g.label() }
-        g.emit(step.Get, turn)
-        patterns.beside(g, i)
-        g.emit(step.AtMost, 0)
-        g.emit(step.JumpZero, next)
-        patterns.match(g, ways[i], look, next)
-        g.number(i + 1)
-        g.emit(step.Set, turn)
-        if not last { g.emit(step.Jump, fits), g.put_label(next) }
-    }
+    turns.matched(g, cell, look, fail, Leave(fail))
     g.frame.shared -= 1
-    g.put_label(fits)
     _ = owners.maybe(g)
-    patterns.condition(g, cond, again, mark)
+    (failed, holds) := (g.label(), g.label())
+    patterns.condition(g, cond, failed, mark)
+    g.emit(step.Jump, holds)
+    g.put_label(failed)
+    turns.back(g, turns.last(g, cell, Leave(fail)))
+    g.put_label(holds)
+}
+// What is left when a choice has no more ways: a label, or the choice in front of it.
+Back := Leave(step.LabelId) | Turn(int)
+// The slot of each choice has the way that fits now, from 1, or that it takes next, and 0 while
+// none did. The pattern begins at `start`.
+Turns := (slots: maps.Map(int, int), start: step.LabelId) {
+    found := (&mut self, g: &mut generate.Generator, cell: int) {
+        if not several(g, cell) { return }
+        g.c.cells[cell] is {
+            cover.Joined(all) | cover.Taken(_, all) => {
+                if g.c.cells[cell] is cover.Joined(_) { self.slots.set(cell, frame.room(g, 1)) }
+                for i in all.from..all.to { self.found(g, g.c.types.links[i]) }
+            }
+            _ => ()
+        }
+    }
+    slot := (&self, cell: int) -> int { self.slots.get(&cell).or(&-1) }
+    // The last choice of a pattern, or `none` when there is none in it.
+    last := (&self, g: &generate.Generator, cell: int, none: Back) -> Back {
+        self.slots.has(&cell) => Turn(cell)
+        mut out := none
+        if g.c.cells[cell] is cover.Taken(_, parts) {
+            for i in parts.from..parts.to { out = self.last(g, g.c.types.links[i], out) }
+        }
+        out
+    }
+    // `fail` is for what does not fit at all, which no other way of a part beside it changes.
+    matched := (
+        &self
+        g: &mut generate.Generator
+        cell: int
+        look: generate.Look
+        fail: step.LabelId
+        before: Back
+    ) {
+        if self.slots.has(&cell) and g.c.cells[cell] is cover.Joined(all) {
+            self.chosen(g, cell, all, look, fail, before)
+            return
+        }
+        if not several(g, cell) { patterns.match(g, cell, look, fail), return }
+        cover.Taken(number, parts) := g.c.cells[cell] else => return
+        inside := patterns.opened(g, number, look.at, fail)
+        taken := look.taken and not g.is_reference(look.at.type)
+        mut behind := before
+        for i in 0..parts.len() {
+            one := g.c.types.at(parts, i)
+            if one != 0 {
+                there := generate.Look(laying.part(g, inside, number, i), taken)
+                self.matched(g, one, there, fail, behind)
+                behind = self.last(g, one, behind)
+            }
+        }
+    }
+    chosen := (
+        &self
+        g: &mut generate.Generator
+        cell: int
+        all: tree.Span
+        look: generate.Look
+        fail: step.LabelId
+        before: Back
+    ) {
+        (slot, fits) := (self.slot(cell), g.label())
+        for i in 0..all.len() {
+            next := g.label()
+            g.emit(step.Get, slot)
+            patterns.beside(g, i + 1)
+            g.emit(step.AtMost, 0)
+            g.emit(step.JumpZero, next)
+            self.matched(g, g.c.types.at(all, i), look, next, Leave(next))
+            g.number(i + 1)
+            g.emit(step.Set, slot)
+            g.emit(step.Jump, fits)
+            g.put_label(next)
+            self.cleared(g, g.c.types.at(all, i))
+        }
+        turned(g, slot, 0, (every) { every.emit(step.Jump, fail) })
+        self.cleared(g, cell)
+        self.back(g, before)
+        g.put_label(fits)
+    }
+    // The choices in a pattern begin again.
+    cleared := (&self, g: &mut generate.Generator, cell: int) {
+        if self.slots.has(&cell) { g.number(0), g.emit(step.Set, self.slot(cell)) }
+        g.c.cells[cell] is {
+            cover.Joined(all) | cover.Taken(_, all) => {
+                for i in all.from..all.to { self.cleared(g, g.c.types.links[i]) }
+            }
+            _ => ()
+        }
+    }
+    back := (&self, g: &mut generate.Generator, to: Back) {
+        to is {
+            Leave(label) => g.emit(step.Jump, label)
+            Turn(cell) => {
+                cover.Joined(all) := g.c.cells[cell] else => return
+                slot := self.slot(cell)
+                for i in 0..all.len() {
+                    // What is chosen inside of a way is turned before the way is.
+                    inner := self.last(g, g.c.types.at(all, i), Leave(self.start))
+                    turned(g, slot, i + 1, (every) {
+                        if inner is Turn(_) {
+                            self.back(every, inner)
+                        } else {
+                            every.number(i + 2)
+                            every.emit(step.Set, slot)
+                            every.emit(step.Jump, self.start)
+                        }
+                    })
+                }
+                g.emit(step.Jump, self.start)
+            }
+        }
+    }
+}
+// Does this where the slot has the number.
+turned := (
+    g: &mut generate.Generator
+    slot: int
+    value: int
+    does: (&mut generate.Generator) -> ()
+) {
+    other := g.label()
+    g.emit(step.Get, slot)
+    patterns.against(g, value)
+    g.emit(step.JumpZero, other)
+    does(&mut g)
+    g.put_label(other)
 }
 has_names := (g: &generate.Generator, cell: int) -> bool {
     g.c.cells[cell] is {
