@@ -1,0 +1,177 @@
+pub(std)
+
+use std.io
+use std.lists
+use std.net
+use std.net.batches
+use std.numbers
+use std.os
+use std.quic.ends
+use std.quic.lines
+use std.quic.news
+use std.quic.sockets
+use std.ranges
+use std.tasks.monitor
+
+// Who reads from the sockets of a server, and how those who wait for news of its connections get
+// them. Which one a datagram came to does not matter: the connections are the same for all, and
+// answers go out by the first one.
+
+// One more socket at the same address, and what wakes its reader.
+pub Lane := (udp: Rc(net.Udp), batch: Rc(monitor.Shared(batches.Batch)), bell: Rc(os.Handle))
+// More are of no use, and each costs a file and 64 KiB.
+pub most := 16
+
+ends.Socket {
+    // Lets a task for each core read, where the system spreads what comes over several sockets. It
+    // goes by who sent it, so what one client sends stays in order.
+    pub spread := (&self) -> Result((), io.Error) {
+        not self.lanes.change((it) { it.len() == 0 }) => Ok(())
+        mut all: List(Lane) = []
+        for udp in self.main().udp.value().beside(numbers.min(os.cpus(), most) - 1)? {
+            _ = udp.prepare()
+            bell := os.bell(False).map_err((kind) { io.Error("quic", kind) })?
+            all.push(Lane(Rc(udp), Rc(monitor.new(batches.Batch.new())), Rc(os.Handle(bell))))
+        }
+        all.len() == 0 => Ok(())
+        fresh := (1..all.len() + 1).list()
+        self.lanes.change_with(all, (it, new) { it = new })
+        self.then(self.told.change((it) { self.rung(it.pass(&fresh)) }))
+        Ok(())
+    }
+    // Rings while nobody else changes the news, so that whoever finds its bell rung can hush it.
+    rung := (&self, then: news.Then) -> news.Then {
+        then is {
+            news.Ring(lane) and lane > 0 => {
+                self.lanes.change((it) { os.ring(it[lane - 1].bell.value().number) })
+                news.Quiet
+            }
+            _ => then
+        }
+    }
+    then := (&self, then: news.Then) {
+        then is {
+            news.Free => self.release()
+            news.Ring(_) => self.held.change((all) { self.ring(all) })
+            news.Quiet => ()
+        }
+    }
+    // This connection has something for the program.
+    pub tell := (&self, id: int) { self.then(self.told.change((it) { self.rung(it.push(id)) })) }
+    // Waits until a client came. It reads for all only while nobody waits for news.
+    pub await := (&self) -> Result((), io.Error) {
+        comes := () -> bool { self.held.change((all) { all.fresh.len() > 0 }) }
+        while {
+            Some(ticket) := self.enter(lines.Door) else => {
+                done := self.read(() { comes() or self.told.change((it) { it.is_free() }) }, &None)
+                self.yield()
+                done?
+                if comes() { return Ok(()) }
+                continue
+            }
+            got := self.held.when(
+                (all) { all.fresh.len() > 0 or all.turn }
+                (all) {
+                    all.turn = False
+                    all.fresh.len() > 0
+                }
+            )
+            self.leave(ticket, got != Ok(False))
+            if got? { return Ok(()) }
+        }
+    }
+    // Waits for the next connection that has something for the program, `lines.Line.watch`. None:
+    // nobody wants to hear more.
+    pub news := (&self) -> Result(Option(int), io.Error) {
+        first := self.told.change((it) {
+            out := it.take()
+            if out is None { it.waits += 1 }
+            out
+        })
+        got := { first is Some(it) => it, self.awaits()? }
+        got is {
+            news.One(id) => Ok(Some(id))
+            news.Turn(lanes) => self.seek(lanes.copy())
+            news.Over => Ok(None)
+        }
+    }
+    // What comes for one who is among those that wait.
+    awaits := (&self) -> Result(news.Got, io.Error) {
+        if self.held.change((all) { all.lead() }) { self.yield() }
+        got := self.told.when((it) { it.has() }, (it) { (it.take(), self.rung(it.leave())) })
+        { got } is {
+            Ok((Some(found), then)) => {
+                self.then(then)
+                Ok(found)
+            }
+            Ok((None, _)) => panic("it waited for something")
+            Err(why) => {
+                self.then(self.told.change((it) { self.rung(it.leave()) }))
+                Err(why)
+            }
+        }
+    }
+    // Reads these until there is something for this one.
+    seek := (&self, given: List(int)) -> Result(Option(int), io.Error) {
+        mut lanes := given
+        mut out: Result(Option(int), io.Error) = Ok(None)
+        while {
+            until := { lanes[0] == 0 => self.due(&None), Ok(None) }
+            if until is Err(why) { out = Err(why), break }
+            (more, got) := self.told.change((it) {
+                more := it.rests(&lanes)
+                got := { more is None => it.take(), None }
+                (more, got)
+            })
+            Some(all) := more else => {
+                if got is Some(news.One(id)) { out = Ok(Some(id)) }
+                break
+            }
+            // Who gets lane 0 here does first what is due.
+            is_first := all[0] == 0 and lanes[0] != 0
+            lanes = all
+            if is_first { continue }
+            if self.round(&lanes, &until.or(None)) is Err(why) { out = Err(why), break }
+        }
+        self.then(self.told.change((it) { self.rung(it.pass(&lanes)) }))
+        out
+    }
+    // Waits once, and takes in what came.
+    round := (&self, lanes: &List(int), until: &Option(int)) -> Result((), io.Error) {
+        all := self.lanes.change((it) {
+            lanes.filter((lane) { lane > 0 }).map((lane) { it[lane - 1].copy() })
+        })
+        some := { lanes[0] == 0 => self.open_sockets(), [] }
+        bell := { lanes[0] == 0 => self.bell.number, all[0].bell.value().number }
+        came := sockets.comes(&some, &all.map((it) { it.udp.value().number() }), bell, until)
+        // The one of lane 0 is hushed with what is due.
+        if not self.told.change((it) { it.wakes(lanes[0]) }) and lanes[0] > 0 { os.hush(bell) }
+        _ = came?
+        mut busy: List(lines.Found) = []
+        got := self.gather(&mut busy, lanes[0] == 0, &all)
+        self.serve(busy)?
+        got
+    }
+    // Ends all waits for news.
+    pub finish := (&self) {
+        asleep := self.told.change((it) {
+            it.is_over = True
+            asleep := replace(&mut it.asleep, [])
+            for lane in &asleep { _ = self.rung(news.Ring(lane)) }
+            asleep
+        })
+        if asleep.has(&0) { self.then(news.Ring(0)) }
+    }
+    // This one reads lane 0 no more, so another one that waits has to. Who waits for news is the
+    // first, since it is free to work on what it finds.
+    pub yield := (&self) { self.then(self.told.change((it) { self.rung(it.pass(&[0])) })) }
+    release := (&self) {
+        self.follow(self.held.change((all) {
+            all.is_led = False
+            all.follower()
+        }))
+        // One who came meanwhile found that somebody still reads.
+        is_free := self.told.change((it) { it.is_free() })
+        if is_free and self.held.change((all) { all.lead() }) { self.yield() }
+    }
+}

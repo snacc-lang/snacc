@@ -176,6 +176,7 @@
 - A function that takes its type apart with a test and passes on something larger than before, on any way back to itself, is refused where it stands. It was found only when somebody called it with such a type, after 1024 copies.
 - A `.` at the end of a line, and a value that stands on the line below `x :=`, are named in the messages they lead to.
 - **Breaks programs:** A `push` to a `Queue` that fails gives the item back: its error is `tasks.Refused(item, why)` instead of an `io.Error`, and so is that of `Shared.when_with`. For the old error write `.map_err((it) { it.why })`.
+- `std.http`: a server of HTTP/3 grows with the cores. On Linux it reads from a socket for each core (16 at most), and who finds a request answers it. With eight cores of a Neoverse it gives 162,000 answers a second, not 44,000.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

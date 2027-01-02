@@ -11,11 +11,13 @@ use std.quic.frames
 use std.quic.heads
 use std.quic.lines
 use std.quic.moving
+use std.quic.news
 use std.quic.parameters
 use std.quic.paths
 use std.quic.room
 use std.quic.routes
 use std.quic.sockets
+use std.quic.turns
 use std.quic.writing
 use std.random
 use std.strings
@@ -28,14 +30,16 @@ use std.tasks.monitor
 // the time at which a connection has something to do is never too late, only too early.
 
 // The socket, what stands behind it, and what wakes the one who reads.
-pub Socket := priv (
+pub Socket := (
     sockets: monitor.Shared(sockets.Sockets)
     // The room that datagrams come to, which only who reads uses.
     batch: monitor.Shared(batches.Batch)
     // What ends a connection of a name, once this side forgot it.
     secret: List(u8)
     held: monitor.Shared(lines.Table)
+    told: monitor.Shared(news.News)
     bell: os.Handle
+    lanes: monitor.Shared(List(turns.Lane))
     // What its connections can have beyond what each begins with.
     room: room.Room
 ) {
@@ -49,7 +53,9 @@ pub Socket := priv (
             monitor.new(batches.Batch.new())
             secret.copy()
             monitor.new(lines.Table.new(secret))
+            monitor.new(news.News())
             os.Handle(bell)
+            monitor.new([])
             room.Room.new(shared)
         ))
     }
@@ -138,29 +144,9 @@ pub Socket := priv (
         })
     }
 
-    // Waits for the next connection that has something for the program, `lines.Line.watch`. None:
-    // nobody wants to hear more.
-    pub news := (&self) -> Result(Option(int), io.Error) {
-        while {
-            self.expect((all) { all.news.len() > 0 or all.is_over })?
-            (found, is_over) := self.held.change((all) {
-                all.is_over => (None, True)
-                all.news.len() == 0 => (None, False)
-                (Some(all.news.remove(0)), False)
-            })
-            // Somebody else may be faster.
-            if found is Some(_) or is_over { return Ok(found) }
-        }
-    }
-    // Ends all waits for news.
-    pub finish := (&self) {
-        self.held.change((all) {
-            all.is_over = True
-            self.ring(all)
-        })
-    }
-    ring := (&self, all: &mut lines.Table) {
-        if not all.is_led or all.is_rung { return }
+    // Wakes the one who reads lane 0, if it sleeps.
+    pub ring := (&self, all: &mut lines.Table) {
+        if not all.is_led or not all.sleeps or all.is_rung { return }
         all.is_rung = True
         os.ring(self.bell.number)
     }
@@ -187,14 +173,22 @@ pub Socket := priv (
     // Does what is due for this one. Whether there may be more.
     work := (&self, one: &lines.Found) -> Result(bool, io.Error) {
         now := os.clock(True)
-        self.send(one, one.line.value().change((line) { line.work(now) }))
+        self.send(
+            one
+            one.line.value().change((line) {
+                mut work := line.work(now)
+                // Another one may have brought what the one who sleeps waits for.
+                if line.is_leading { work.wakes = True }
+                work
+            })
+        )
     }
     send := (&self, one: &lines.Found, work: lines.Work) -> Result(bool, io.Error) {
         is_told := work.due is Some(_) or work.wakes or work.token is Some(_)
         is_named := work.given.len() > 0 or work.dropped.len() > 0 or work.to is Some(_)
-        if is_told or is_named or work.is_over or work.is_news or work.is_met {
+        if is_told or is_named or work.is_over or work.is_met {
             (due, wakes, is_over) := (work.due, work.wakes, work.is_over)
-            (is_news, is_met) := (work.is_news, work.is_met)
+            is_met := work.is_met
             token := &work.token
             (given, dropped, to) := (&work.given, &work.dropped, &work.to)
             self.held.change((all) {
@@ -202,8 +196,7 @@ pub Socket := priv (
                 for name in dropped { all.unname(one.id, name) }
                 if to is Some(it) { all.moved(one.id, it) }
                 if token is Some(last) { all.know(one.id, last) }
-                mut rings := wakes or is_news
-                if is_news { all.news.push(one.id) }
+                mut rings := wakes
                 if is_met { all.meet(one.id) }
                 if is_over {
                     all.remove(one.id)
@@ -213,6 +206,7 @@ pub Socket := priv (
                 if rings { self.ring(all) }
             })
         }
+        if work.is_news { self.tell(one.id) }
         is_new := work.given.len() > 0
         if is_new { one.line.value().change((line) { line.give(&work.given) }) }
         self.post(&work.all)?
@@ -222,32 +216,11 @@ pub Socket := priv (
         out.len() == 0 => Ok(())
         sockets.send(&self.open_sockets(), out)
     }
-    open_sockets := (&self) -> List(sockets.One) {
+    // Those of lane 0.
+    pub open_sockets := (&self) -> List(sockets.One) {
         self.sockets.change((all) { all.all.copy() })
     }
 
-    // Waits until a client came.
-    pub await := (&self) -> Result((), io.Error) { self.expect((all) { all.fresh.len() > 0 }) }
-    // Waits until the table `fits`.
-    expect := (&self, fits: (&lines.Table) -> bool) -> Result((), io.Error) {
-        while {
-            Some(ticket) := self.enter(lines.Door) else => {
-                looks := () -> bool { self.held.change((all) { fits(all) }) }
-                done := self.read(looks, &None)
-                self.yield()
-                return done
-            }
-            got := self.held.when(
-                (all) { fits(all) or all.turn }
-                (all) {
-                    all.turn = False
-                    fits(all)
-                }
-            )
-            self.leave(ticket, got != Ok(False))
-            if got? { return Ok(()) }
-        }
-    }
     // Waits until this connection `fits`. `io.TimedOut` at `end`.
     pub wait := (
         &self
@@ -300,25 +273,20 @@ pub Socket := priv (
             }
         })
     }
-    enter := (&self, at: lines.Spot) -> Option(int) {
+    // The turn to read lane 0, or the number of one who waits for it.
+    pub enter := (&self, at: lines.Spot) -> Option(int) {
         self.held.change_with(at, (all, it) { all.enter(it) })
     }
-    // Nobody reads now, so another one that waits has to.
-    yield := (&self) {
-        self.follow(self.held.change((all) {
-            all.is_led = False
-            all.follower()
-        }))
-    }
     // This one waits no more. It may have been told to read, so with `passes` another one is.
-    leave := (&self, ticket: int, passes: bool) {
+    pub leave := (&self, ticket: int, passes: bool) {
         self.follow(self.held.change((all) {
             all.waiters = all.waiters.filter((it) { it.id != ticket })
             passes => all.follower()
             None
         }))
     }
-    follow := (&self, next: Option(Rc(monitor.Shared(lines.Line)))) {
+    // Has this one read next, if somebody waits.
+    pub follow := (&self, next: Option(Rc(monitor.Shared(lines.Line)))) {
         if next is Some(line) { line.value().change((it) { it.turn = True }) }
     }
     // Takes in what came, when nobody reads. Who only writes would not hear else that the other
@@ -326,46 +294,58 @@ pub Socket := priv (
     pub hear := (&self) -> Result((), io.Error) {
         not self.held.change((all) { all.hears(os.clock(True)) }) => Ok(())
         mut news: List(lines.Found) = []
-        got := self.gather(&mut news)
+        got := self.gather(&mut news, True, &[])
         done := self.serve(news)
         self.yield()
         got?
         done
     }
-    // Reads for all until this one has what it wants.
-    read := (&self, looks: () -> bool, end: &Option(int)) -> Result((), io.Error) {
+    // Reads for all until this one has what it wants: lane 0, and those that nobody else reads.
+    pub read := (&self, looks: () -> bool, end: &Option(int)) -> Result((), io.Error) {
         while {
-            late := self.held.change((all) {
-                if all.is_rung { all.is_rung = False, os.hush(self.bell.number) }
-                all.late(os.clock(True))
+            until := self.due(end)?
+            lanes := self.told.change((it) {
+                it.seen = it.turns.copy()
+                it.turns.copy()
             })
-            mut busy: List(lines.Found) = []
-            for one in late {
-                if one.line.value().change((line) { line.ring() }) {
-                    busy.push(one.copy())
-                } else {
-                    self.held.change((all) { all.remove(one.id) })
-                }
-            }
-            self.serve(busy)?
             if looks() { return Ok(()) }
-            until := self.held.change((all) {
-                alarm := all.alarm()
-                all.until = end is {
-                    Some(last) => Some({ alarm is Some(at) => numbers.min(at, last), last })
-                    None => alarm
-                }
-                all.until.copy()
-            })
             if end is Some(last) and os.clock(True) >= last {
                 return Err(io.Error("quic", io.TimedOut))
             }
-            _ = sockets.comes(&self.open_sockets(), self.bell.number, &until)?
+            some := self.lanes.change((all) { lanes.map((lane) { all[lane - 1].copy() }) })
+            files := some.map((it) { it.udp.value().number() })
+            _ = sockets.comes(&self.open_sockets(), &files, self.bell.number, &until)?
             mut news: List(lines.Found) = []
-            got := self.gather(&mut news)
+            got := self.gather(&mut news, True, &some)
             self.serve(news)?
             got?
         }
+    }
+    // Does what is due by now. Gives until when to wait at most, and `end` is one more such time.
+    // What comes after this rings.
+    pub due := (&self, end: &Option(int)) -> Result(Option(int), io.Error) {
+        late := self.held.change((all) {
+            if all.is_rung { all.is_rung = False, os.hush(self.bell.number) }
+            all.late(os.clock(True))
+        })
+        mut busy: List(lines.Found) = []
+        for one in late {
+            if one.line.value().change((line) { line.ring() }) {
+                busy.push(one.copy())
+            } else {
+                self.held.change((all) { all.remove(one.id) })
+            }
+        }
+        self.serve(busy)?
+        Ok(self.held.change((all) {
+            alarm := all.alarm()
+            all.sleeps = True
+            all.until = end is {
+                Some(last) => Some({ alarm is Some(at) => numbers.min(at, last), last })
+                None => alarm
+            }
+            all.until.copy()
+        }))
     }
     // Looks at a client that is new, and gives its place if it may stay.
     greet := (
@@ -385,6 +365,8 @@ pub Socket := priv (
             callers.Stays(original) => {
                 Ok(self.held.change_with((head, original), (all, it) {
                     (long, first) := it
+                    // Who waits for a client can be the one who sleeps.
+                    self.ring(all)
                     all.admit(from.to.copy(), long, first, now)
                 }))
             }
@@ -399,30 +381,54 @@ pub Socket := priv (
         })
     }
     // Hands out the datagrams that are there, and adds to `out` whom, also before an error.
-    gather := (&self, out: &mut List(lines.Found)) -> Result((), io.Error) {
-        self.held.change((all) { all.heard = os.clock(True) })
-        for socket in self.open_sockets() {
-            mut count := 0
-            while count < most {
-                got := self.batch.change_with(socket.udp.copy(), (batch, udp) {
-                    udp.value().receive_batch(batch).map((found) {
-                        found.map((it) { (it.from, it.mark, batch.each()) })
-                    })
+    pub gather := (
+        &self
+        out: &mut List(lines.Found)
+        leads: bool
+        lanes: &List(turns.Lane)
+    ) -> Result((), io.Error) {
+        if leads {
+            self.held.change((all) {
+                all.heard = os.clock(True)
+                all.sleeps = False
+            })
+            for socket in self.open_sockets() {
+                self.empty(&socket.udp, socket.id, &self.batch, out)?
+            }
+        }
+        if lanes.len() > 0 {
+            main := self.main().id
+            for lane in lanes { self.empty(&lane.udp, main, lane.batch.value(), out)? }
+        }
+        Ok(())
+    }
+    empty := (
+        &self
+        udp: &Rc(net.Udp)
+        id: int
+        room: &monitor.Shared(batches.Batch)
+        out: &mut List(lines.Found)
+    ) -> Result((), io.Error) {
+        mut count := 0
+        while count < most {
+            got := room.change_with(udp.copy(), (batch, it) {
+                it.value().receive_batch(batch).map((found) {
+                    found.map((of) { (of.from, of.mark, batch.each()) })
                 })
-                got is {
-                    Ok(None) => break
-                    Ok(Some((from, mark, datagrams))) => {
-                        place := paths.Place(from, socket.id.copy())
-                        for bytes in datagrams {
-                            count += 1
-                            self.hand(bytes.copy(), &place, mark, out)?
-                        }
-                    }
-                    // Of one that went out before. Whether it matters will be seen.
-                    Err(why) => {
-                        if why.kind == io.Stopped { return Err(why) }
+            })
+            got is {
+                Ok(None) => break
+                Ok(Some((from, mark, datagrams))) => {
+                    place := paths.Place(from, id)
+                    for bytes in datagrams {
                         count += 1
+                        self.hand(bytes.copy(), &place, mark, out)?
                     }
+                }
+                // Of one that went out before. Whether it matters will be seen.
+                Err(why) => {
+                    if why.kind == io.Stopped { return Err(why) }
+                    count += 1
                 }
             }
         }
@@ -465,7 +471,7 @@ pub Socket := priv (
     }
     // Does what is due for these, in turns. All of them have a turn also when this task is stopped,
     // since only then the table knows when something is due again.
-    serve := (&self, busy: List(lines.Found)) -> Result((), io.Error) {
+    pub serve := (&self, busy: List(lines.Found)) -> Result((), io.Error) {
         mut left := busy
         mut out: Result((), io.Error) = Ok(())
         while left.len() > 0 {
