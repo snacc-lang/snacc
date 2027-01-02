@@ -35,6 +35,8 @@
 - A suggestion can change several places, and an editor applies all of them together.
 - `std.crypto.refusals`: `checked` says why a file is not the key that was wanted, for packages with keys of their own. The reasons also name secp256k1.
 - The suite traces the signature of one small tree of each kind of SLH-DSA, with SHA-256, SHA-512 and SHAKE256, for the same time with any secret.
+- `unused.shadowed` also speaks at a call that gets the function of the type's module where a package
+  that the file uses adds one of the name, and says which of the two is called.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.
