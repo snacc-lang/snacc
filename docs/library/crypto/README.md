@@ -46,6 +46,7 @@ Keys, hashes, sealed messages, key agreement and signatures, all in ordinary sna
 | `std.crypto.rsa` | [RSA signatures](rsa.md), RFC 8017 |
 | `std.crypto.hpke` | [encrypting to a public key](hpke.md), RFC 9180 |
 | `std.crypto.tls` | [TLS](../network/tls.md), RFC 9846 |
+| `std.crypto.refusals` | [why a file is not the key](keys.md#keys-in-files), for packages with keys of their own |
 | `std.crypto.x509`, `std.crypto.pem` | [certificates and PEM](../network/x509.md) |
 
 Also here: [`std.secret`](secret.md) to keep secrets out of logs.
@@ -64,7 +65,7 @@ There are further exceptions, none of which reveals the key:
 - the number of attempts an ML-DSA signature takes, and its hints and challenge
 - which random bytes ML-DSA discards when it makes a key
 
-The test suite runs [`snacc test --secrets`](../../tools/secrets.md) over each function. Of SLH-DSA only a new key is checked, since signing takes too long for that: its secrets only go into SHA-2 and SHA-3, and everything else that decides is in the signature. `verifies` works on public data and is left out.
+The test suite runs [`snacc test --secrets`](../../tools/secrets.md) over each function. Signing with SLH-DSA takes too long for that as a whole. Checked are a new key and the signature of one small tree of each kind, at a fixed place. Which place it is comes from the message and is in the signature. `verifies` works on public data and is left out.
 
 On ARM a thread that handles a secret asks the CPU to take the same time for any numbers (`PSTATE.DIT`), if it has that. On x86 only the kernel could ask.
 

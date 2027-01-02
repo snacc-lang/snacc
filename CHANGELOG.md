@@ -33,6 +33,8 @@
 - An `any` can hold what has a `drop`, such as an open file, and a `&any` can be lent of what holds references: `&sys.stdout` is a `&any io.Writer`, and a `&file` or a `&net.Stream` a `&any io.Reader`.
 - `risk.system` is a note for every function that takes all of `System` and needs one or two parts of it, and a warning for what a `package.sn` shows. `snacc check --fix` narrows the function and everybody who calls it, in all files at once or not at all.
 - A suggestion can change several places, and an editor applies all of them together.
+- `std.crypto.refusals`: `checked` says why a file is not the key that was wanted, for packages with keys of their own. The reasons also name secp256k1.
+- The suite traces the signature of one small tree of each kind of SLH-DSA, with SHA-256, SHA-512 and SHAKE256, for the same time with any secret.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.

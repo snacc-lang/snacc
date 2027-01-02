@@ -49,7 +49,7 @@ Every asymmetric key type of `std.crypto` is read and written in the same way, a
 
 [RSA](rsa.md) has no bytes of its own: `PublicKey.from(&modulus, exponent)` and `parts()` are its two numbers. [SLH-DSA](signatures.md) has several kinds, and `from` asks for it.
 
-They return `None` for:
+They refuse:
 
 - a key of another kind or curve
 - a key with a password (`BEGIN ENCRYPTED PRIVATE KEY`)
@@ -57,6 +57,27 @@ They return `None` for:
 - [sizes that `rsa` does not support](rsa.md#keys-that-are-refused)
 - a public key inside a private key file that does not belong to it
 - a file that is no key
+
+A package with keys of its own says the same with `std.crypto.refusals`. `checked` takes what the package read, or `None`, and the bytes to look for a reason in:
+
+```test
+use std.crypto.ed25519
+use std.crypto.keys
+use std.crypto.refusals
+use std.testing
+
+// Of secp256k1, as DER has it.
+curve: List(u8) = [0x2B, 0x81, 4, 0, 10]
+opened := (file: &List(u8)) -> Result(int, keys.Refusal) {
+    key: Option(int) = None
+    refusals.checked(key, file, True, &curve)
+}
+
+test "another key" {
+    file := ed25519.PrivateKey.random(&testing.entropy(1)).der()
+    opened(file.reveal()) == Err(keys.OtherKind("a private key of Ed25519"))
+}
+```
 
 There is no JSON Web Key here, since it is JSON with rules about its use. `parts()` and `bytes()` give what belongs into one.
 
