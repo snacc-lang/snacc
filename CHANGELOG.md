@@ -302,6 +302,8 @@
 - The help for two numbers of which neither type holds the other does what was meant: `int(a) + b` for a `u32` and an `i32`, and no longer `a + u32(b)`, which panics below 0. Where no type holds both, it says what the conversion does: `panics below 0`, `panics above ..` or `rounds large ones`.
 - A pattern with a `|` in many parts and a condition is written out once for each way, and no longer once for each combination of them: 20 parts took more memory than there is.
 - `check --fix` checks what it wrote before it saves it: a fix that would leave more errors is not written, and named.
+- `package new` leaves no half directory behind when a file cannot be written.
+- Ctrl-C in `test` takes the progress bar away, and what it killed is not reported as a failed test.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
