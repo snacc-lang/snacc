@@ -342,6 +342,7 @@
 - On macOS, several threads or programs that open the same new file through a `Dir` at once no longer get `NotFound`.
 - `snacc check --fix` repairs every file of a package. In one without a program it judged the new text beside the old one, said "it would leave more errors" and changed nothing.
 - An editor sees what is not saved yet in every file of such a package, and not the file on disk as well.
+- An editor suggests modules in one order, those of the program first, and of two with the same last name always the same one. It went by which file was read first.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
