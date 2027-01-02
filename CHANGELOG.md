@@ -203,6 +203,7 @@
 - `cli.Size` reads `K`, `M`, `G` and `T` as powers of 1000, and `Ki`, `Mi`, `Gi` and `Ti` as powers of 1024, as everybody else does. `10M` was 10,485,760 bytes and is 10,000,000.
 - The variants `Boolean` and `Table` of `toml.Value` are `Bool` and `Object`, as in `json.Value`.
 - `snacc check --json` gives every error and not the first ten, so that `--fix` and editors see all of them at once.
+- `check` also finds `if x < 0 { continue }` in a loop, which the arm `x < 0 => continue` says, and `--fix` writes it.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

@@ -72,7 +72,7 @@ Nearly all of these come with what to write instead.
 | `plain.bool` | | a comparison with `True` or `False`, or branches that give them |
 | `plain.negation` | | a `not` in front of a comparison or another `not` |
 | `plain.last` | | a `return` in the last line, which gives its value anyway |
-| `plain.arm` | | an `if` with a `return` that an arm says |
+| `plain.arm` | | an `if` with a `return`, or in a loop any way out, that an arm says |
 | `plain.assign` | | `x = x + y` for `x += y` |
 | `plain.text` | | a string that holds nothing but one value |
 | `plain.identity` | | arithmetic that changes nothing |
