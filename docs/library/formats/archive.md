@@ -1,6 +1,6 @@
 # std.archive
 
-Read and write [tar](tar.md) and [zip](zip.md) archives, either whole as a `List(u8)` or [member by member](#member-by-member). Neither writes files to disk: to unpack, you write each member through an [`fs.Dir`](../system/fs.md) yourself.
+Read and write [tar](tar.md) and [zip](zip.md) archives, either whole as a `List(u8)` or [member by member](#member-by-member), or [unpack](#into-a-directory) one into a directory.
 
 ```parts
 use std.archive
@@ -70,7 +70,40 @@ Use these for an archive that may not fit in memory:
 
 A compressed tar is [`compress.unpack`](compress.md) followed by `tar.read`, as in the example at the top.
 
+## Into a directory
+
+`archive.unpack(&mut reader, &dir, most = ..)` writes what a `tar.Reader` or `zip.Reader` gives below an [`fs.Dir`](../system/fs.md). **Nothing gets out of that directory**, whoever made the archive:
+
+- A link that is absolute or leads out is `Unsafe`, and so is a member or hard link whose path goes through a link. `..` is only allowed at the front of a link's target.
+- All files together have at most `most` bytes, 1 GiB by default, and each member counts 512 bytes more.
+- Modes stay, without write access for others and without setuid, setgid and sticky bits. Times are not set. A hard link becomes a copy.
+
+What has the same name is replaced, except a directory that is not empty. After an error the members before it are there, so unpack into a new directory and rename it at the end.
+
 ## Example
+
+```
+use std.archive
+use std.archive.tar
+use std.fs
+use std.testing
+
+main := (sys: System) -> Result(()) {
+    temp := sys.fs.temp_dir(sys.env.temp())?
+    packed := tar.write(&[
+        archive.Entry("notes/a.txt", "hello".bytes())
+        archive.Entry("out", kind = archive.Symlink, target = "../secrets")
+    ])
+    mut from := tar.Reader.new(testing.input(str.from(&packed)))
+    sys.stdout.print("{archive.unpack(&mut from, temp.dir()) is Err(archive.Unsafe(_))}")
+    sys.stdout.print("{fs.read_str(temp.dir(), "notes/a.txt")?}")
+    Ok(())
+}
+```
+```output
+True
+hello
+```
 
 ```test
 use std.archive

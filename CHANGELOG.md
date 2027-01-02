@@ -17,6 +17,7 @@
 - `std.http`: `request.peer_certificates()` has the certificates that a client showed, for a `tls.Server` or `quic.Server` with `clients`.
 - `std.crypto.tls`: `Identities` holds certificates by name. `tls.Server` and `quic.Server` take one as `identities`, show the one for the name that a client wants, and see one that is `put` in while they run, so a certificate can be renewed without a restart.
 - `std.http`: `http.Timeouts(whole = ..)` is a time for a whole request, with its redirects, `retry` and the reading of its body.
+- `std.archive`: `archive.unpack(&mut reader, &dir)` writes all members of a tar or zip into a directory. Nothing gets out of the directory: a path or link that leads out of it, or a path through a link, is `archive.Unsafe`. More than `most` bytes, 1 GiB unless said, are `TooLarge`.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.

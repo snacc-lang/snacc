@@ -1,0 +1,225 @@
+pub(std.archive)
+
+use std.archive
+use std.archive.tar
+use std.fs
+use std.io
+use std.lists
+use std.paths
+use std.strings
+use std.testing
+
+// The members of an archive as files below a directory, and nowhere else.
+
+// Gives members one by one, as the readers of tar and of zip do.
+pub Members := interface {
+    next: (&mut self) -> Result(Option(archive.Entry), archive.Error)
+    read: (&mut self, most: int) -> Result(List(u8), archive.Error)
+}
+// What each member counts for besides its bytes: many empty files fill a disk as well.
+each := 512
+// How many bytes can still be written.
+Room := (most: int, left: int) {
+    take := (&mut self, count: int) -> Result((), archive.Error) {
+        count > self.left => Err(archive.TooLarge(self.most))
+        self.left -= count
+        Ok(())
+    }
+}
+
+// Writes all of them.
+pub all(R: Members) := (
+    from: &mut R
+    dir: &fs.Dir
+    most: int
+) -> Result((), archive.Error) {
+    mut room := Room(most, most)
+    while from.next()? is Some(entry) {
+        room.take(each)?
+        name := paths.normalize(archive.safe(entry.name.copy())?)
+        // The directory itself.
+        if name == "." { continue }
+        inner := below(dir, paths.dir(name), True)?
+        last := paths.name(name)
+        if entry.kind is archive.Dir {
+            if inner.child(last) is Ok(_) { continue }
+            clear(&inner, last)?
+            inner.make_dir(last).map_err(archive.Stream)?
+            continue
+        }
+        if entry.kind is archive.Symlink {
+            if not stays(&entry.target, paths.parts(name).len() - 1) {
+                return Err(archive.Unsafe("{name} -> {entry.target}"))
+            }
+            clear(&inner, last)?
+            inner.symlink(entry.target, last).map_err(archive.Stream)?
+            continue
+        }
+        // Nobody else may write to it, and it does not run as its owner.
+        mode := bits.and(entry.permissions(), 0x1ED)
+        if entry.kind is archive.Hardlink {
+            source := original(dir, &entry)?
+            clear(&inner, last)?
+            file := inner.open(last, fs.New, mode).map_err(archive.Stream)?
+            while {
+                bytes := source.read(piece).map_err(archive.Stream)?
+                if bytes.len() == 0 { break }
+                room.take(bytes.len())?
+                file.write(&bytes).map_err(archive.Stream)?
+            }
+            continue
+        }
+        clear(&inner, last)?
+        file := inner.open(last, fs.New, mode).map_err(archive.Stream)?
+        while {
+            bytes := from.read(piece)?
+            if bytes.len() == 0 { break }
+            room.take(bytes.len())?
+            file.write(&bytes).map_err(archive.Stream)?
+        }
+    }
+    Ok(())
+}
+// How much is held of a file at once.
+piece := 64 * 1024
+// A directory below this one, step by step: no step goes through a link, which could lead
+// anywhere. `makes` those that are missing.
+below := (dir: &fs.Dir, path: str, makes: bool) -> Result(fs.Dir, archive.Error) {
+    mut at := dir.child(".").map_err(archive.Stream)?
+    path == "" or path == "." => Ok(at)
+    for part in paths.parts(path) {
+        next := at.child(part.copy())
+        at = { next } is {
+            Ok(it) => it
+            Err(why) and makes and why.kind == io.NotFound => {
+                at.make_dir(part.copy()).map_err(archive.Stream)?
+                at.child(part).map_err(archive.Stream)?
+            }
+            Err(why) => {
+                is_link := at.lstat(part) is Ok(it) and it.kind is Symlink
+                return Err({ is_link => archive.Unsafe(path), archive.Stream(why) })
+            }
+        }
+    }
+    Ok(at)
+}
+// The file that a hard link is another name for. There are none here, so it is copied.
+original := (dir: &fs.Dir, entry: &archive.Entry) -> Result(fs.File, archive.Error) {
+    name := paths.normalize(archive.safe(entry.target.copy())?)
+    inner := below(dir, paths.dir(name), False)?
+    last := paths.name(name)
+    found := inner.lstat(last).map_err(archive.Stream)?
+    not found.kind is File => Err(archive.Unsafe("{entry.name} -> {entry.target}"))
+    inner.open(last).map_err(archive.Stream)
+}
+// Makes room for a name: what an archive says twice counts the second time. A directory with
+// something in it stays, and is an error.
+clear := (dir: &fs.Dir, name: str) -> Result((), archive.Error) {
+    dir.lstat(name) is Err(_) => Ok(())
+    dir.remove(name).map_err(archive.Stream)
+}
+// Whether a link leads to what is below the directory, when it is itself so many directories deep.
+// A `..` behind a name does not count as a step back: the name can be a link.
+stays := (target: &str, depth: int) -> bool {
+    target == "" or target.has("\x00") => False
+    parts := paths.parts(target)
+    // A root, which is a part of its own.
+    parts[0] != ".." and paths.escapes(&parts[0]) => False
+    mut up := 0
+    mut is_front := True
+    for part in parts {
+        if part == ".." {
+            if not is_front { return False }
+            up += 1
+        } else if part != "." {
+            is_front = False
+        }
+    }
+    up <= depth
+}
+
+test "where a link may lead" {
+    stays("a/b", 0) and stays("../a", 1) and stays("./a", 0) and stays("../..", 2)
+    for (target, depth) in [
+        ("", 0)
+        ("/etc", 3)
+        ("..", 0)
+        ("../../a", 1)
+        ("s/../x", 3)
+        ("./../..", 1)
+        ("a\x00", 0)
+    ] { if stays(target, depth) { panic(target) } }
+}
+link := (name: str, target: str, kind: archive.Kind = archive.Symlink) -> archive.Entry {
+    archive.Entry(name, kind = kind, target = target)
+}
+unpacked := (
+    dir: &fs.Dir
+    entries: &List(archive.Entry)
+    most: int = 100_000
+) -> Result((), archive.Error) {
+    mut from := tar.Reader.new(testing.input(str.from(&tar.write(entries))))
+    all(&mut from, dir, most)
+}
+test "files, directories and links" {
+    temp := fs.scratch()?
+    dir := temp.dir()
+    file := (name: str, text: str, mode: int) -> archive.Entry {
+        archive.Entry(name, text.bytes(), mode = Some(mode))
+    }
+    unpacked(dir, &[
+        archive.Entry(".", kind = archive.Dir)
+        file("a/b/c", "one", 0xFFF)
+        file("a/b/c", "two", 0x1ED)
+        archive.Entry("a", kind = archive.Dir)
+        link("a/l", "b/../b/c")
+    ]) == Err(archive.Unsafe("a/l -> b/../b/c"))
+    unpacked(dir, &[
+        file("a/b/c", "three", 0xFFF)
+        link("a/l", "b/c")
+        link("a/h", "a/b/c", archive.Hardlink)
+        // Takes the place of the link, and nothing goes through it.
+        file("a/l", "four", 0x1A4)
+        link("a/up", "../a/h")
+    ]) == Ok(())
+    fs.read_str(dir, "a/b/c") == Ok("three") and fs.read_str(dir, "a/h") == Ok("three")
+    fs.read_str(dir, "a/l") == Ok("four") and fs.read_str(dir, "a/up") == Ok("three")
+    // No bits that let others write, or run it as its owner.
+    bits.and(dir.stat("a/b/c")?.mode, 0xE12) == 0
+}
+test "nothing gets out of the directory" {
+    temp := fs.scratch()?
+    dir := temp.dir()
+    dir.make_dir("in")?
+    dir.make_dir("out")?
+    fs.write_str(dir, "out/kept", "kept")?
+    inner := dir.child("in")?
+    inner.symlink("../out", "way")?
+    evil := archive.Entry("way/kept", "gone".bytes())
+    for entries in [
+        // Through a link that was there, or that the archive makes.
+        [evil.copy()]
+        [link("s", "."), archive.Entry("s/x", "x".bytes())]
+        [link("s", "../out")]
+        [link("s", "."), link("l", "s/../out")]
+        [link("h", "way/kept", archive.Hardlink)]
+        [link("h", "way", archive.Hardlink)]
+        [link("h", "../out/kept", archive.Hardlink)]
+    ] { if not unpacked(&inner, &entries) is Err(archive.Unsafe(_)) { panic("{entries}") } }
+    fs.read_str(dir, "out/kept") == Ok("kept") and dir.list("out")?.len() == 1
+    // A file of this name takes the place of the link.
+    unpacked(&inner, &[archive.Entry("way", "x".bytes())]) == Ok(())
+    dir.lstat("in/way")?.kind is File
+}
+test "all of it counts, also copies and empty files" {
+    temp := fs.scratch()?
+    dir := temp.dir()
+    one := archive.Entry("a", List.repeat(7, 1000))
+    unpacked(dir, &[one.copy()], 1512) == Ok(())
+    unpacked(dir, &[one.copy()], 1511) == Err(archive.TooLarge(1511))
+    two := [one, link("b", "a", archive.Hardlink)]
+    unpacked(dir, &two, 3024) == Ok(())
+    unpacked(dir, &two, 3023) == Err(archive.TooLarge(3023))
+    many := List.generate(10, (i) { archive.Entry(i.str()) })
+    unpacked(dir, &many, 5119) == Err(archive.TooLarge(5119))
+}
