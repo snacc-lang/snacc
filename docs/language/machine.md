@@ -44,7 +44,7 @@ main := () { }
 
 - With one parameter, `- := (self)` is the minus in `-x`, and with two the one in `a - b`. A type can have both.
 - The other comparisons follow from `<`, so you don't define them: `a > b` is `b < a`, `a <= b` is `not (b < a)`, and `a >= b` is `not (a < b)`. Both sides are still evaluated left to right.
-- `==` compares the parts of two values, unless the type has [its own `==` and `hash`](values.md#types-with-their-own-equality).
+- `==` compares the parts of two values, unless the type has [its own `==` and `hash`](equality.md#types-with-their-own-equality).
 - `and`, `or`, `not` and `is` are part of the language and not functions.
 - Without `pub` an operator is for its own file, like any method, except `==` and `<` of a type that others [see](modules.md#visibility).
 - Numbers have these functions too, except `%` of floats and the wrapping ones, so an interface can ask for them: `Add := interface { +: (self, Self) -> Self }`.
