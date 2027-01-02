@@ -16,7 +16,7 @@ main := (sys: System) -> Result {
 - A directory below it that cannot be read is an error, and so is the directory itself when it is gone. The next call looks again. Use `skip`, as for a walk, for what you don't want.
 - Each call that finds something looks at all files again. On macOS each file is also held open, so a large tree can be `io.TooManyOpen`.
 
-To hear only that one of a few files changed, [`watch`](fs.md#links-watching-temporary-files) is enough.
+To hear only that one of a few files changed, [`watch`](fs.md#systems-differ) is enough.
 
 ## Example
 

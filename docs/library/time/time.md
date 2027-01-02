@@ -6,40 +6,20 @@ Clocks, durations and calendar dates. A program reads the time through a `&time.
 
 A moment or a duration is an `int` of nanoseconds. Write durations with the constants `microsecond`, `millisecond`, `second`, `minute`, `hour` and `day`, as in `2 * time.second`.
 
-A `Clock` has:
+- `time.print` and `time.parse` write a duration for people and read it back.
+- A `Clock` has a wall clock, `now`, and one that never goes back, `steady`. Measure with `steady`, as `time.Stopwatch` and `time.Deadline` do.
 
-| Method | Gives |
-|---|---|
-| `now()` | nanoseconds since 1970 |
-| `steady()` | a time that never goes back, for measuring |
-| `sleep(nanoseconds)` | `Result((), io.Error)`, an error only when a [task](../concurrency/tasks.md) is stopped |
-
-| Function | Gives |
-|---|---|
-| `time.print(nanoseconds)` | `str` for people: `1h30m`, `2.5s`, `40ms` |
-| `time.brief(nanoseconds)` | the same, rounded off below a tenth of a second, or below a millisecond for shorter times |
-| `time.parse(text)` | `Result(int, time.Error)`. Reads what `print` writes, or any series of numbers with units. A fraction of a nanosecond is refused |
-| `time.Stopwatch.new(&clock)` | has `elapsed()`, and `lap()`, which returns the same and restarts |
-| `time.Deadline.new(&clock, after)` | has `left()`, 0 once passed, and `has_passed()`. `int.max()` never passes |
+`snacc doc time` lists all of it, with what each does.
 
 ## std.date
 
-A `Date` has `year`, `month`, `day`, `hour`, `minute`, `second` and `nanosecond`, in UTC. You can leave out the fields after the day: `date.Date(2026, 12, 29)`. An earlier date compares as less.
+A `Date` is in UTC. You can leave out the fields after the day: `date.Date(2026, 12, 29)`. An earlier date compares as less.
 
 A field out of range carries over, so `Date(2026, 1, 32) == Date(2026, 2, 1)` and prints as the latter. The fields themselves keep the values you gave.
 
-| Function | Gives |
-|---|---|
-| `date.from_unix(moment)` | the `Date` of a clock's time |
-| `day.unix()` | `Option(int)`, nanoseconds since 1970, `None` more than 292 years away |
-| `"{day}"` | RFC 3339: `2026-12-29T14:06:00Z` |
-| `date.parse(text)` | `Result(Date, date.Error)` from RFC 3339 or a day alone. An offset like `+01:00`, with or without seconds, is converted to UTC |
-| `day.weekday()` | `date.Monday` to `date.Sunday` |
-| `day.plus(years, months, days)` | a later `Date`, or an earlier one for negative numbers |
-| `day.days_until(&other)` | `int`, calendar days between them, ignoring the time of day |
-| `date.is_leap(year)`, `date.days_in(year, month)` | `bool`, `int` |
-
 `plus` adds years and months first, then days. A day that the new month lacks becomes its last day: one month after 31 January is 28 February (29 in a leap year), and two months after it is 31 March. So adding a month and taking it away may not get you back.
+
+`snacc doc date` lists the rest.
 
 ## std.date.layouts
 Other forms than RFC 3339 go by a pattern, in which `%` and the name of a part stand for that part and `%%` for a `%`.
@@ -55,11 +35,7 @@ Other forms than RFC 3339 go by a pattern, in which `%` and the name of a part s
 | `%weekday`, `%weekday3` | `Tuesday`, `Tue` |
 | `%offset` | printed as `+00:00`; `Z`, `+01:00` or `+0100` is read and taken off |
 
-| Function | Gives |
-|---|---|
-| `layouts.Layout.new(pattern)` | `Result(layouts.Layout, layouts.Error)`. A name that is none, or a part named twice, is an error |
-| `it.print(&day)` | `str` |
-| `it.parse(text, from)` | `Result(Date, layouts.Error)`. The whole text has to fit, and a weekday has to be that of the date. What the pattern leaves out is that of `from`, 1 January 1970 by default |
+`layouts.Layout.new(pattern)` reads a pattern, and the layout has `print` and `parse`.
 
 The names are English, and what is printed for the years 0 to 9999 reads back the same. So behind a number without zeros there has to be a sign that is no digit.
 
