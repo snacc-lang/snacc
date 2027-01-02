@@ -94,6 +94,7 @@
 - `std.http`: no more workers of a server work at once than there are cores, over HTTP/1.1 and HTTP/2. The others wait, and come in when one waits for something or takes longer than 10 ms. On one core of a Neoverse the slowest of 100 answers took 139 ms with 64 busy connections, and takes 1 ms now, at the same number of requests a second.
 - `std.http`: on Linux the head of a large message says that the rest follows at once, so it is no packet of its own. An answer of 100 kB takes a server 15% fewer cycles on a Neoverse.
 - A tag that was deleted no longer breaks who depends on the version through another package, as long as a branch or a tag still leads to its commit. A warning says that it is gone.
+- A record with one part is compared and hashed as that part, without a call.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
