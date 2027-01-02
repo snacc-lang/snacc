@@ -159,6 +159,8 @@
 - `std.html`: a forbidden scheme is `BadAddress` also in `background`, `manifest`, `codebase`, `longdesc`, `lowsrc` and `dynsrc`, in each URL of `srcset`, `imagesrcset` and `ping`, in `to`, `from`, `by` and `values` of `<set>` and `<animate>`, and in the URL of a `<meta http-equiv="refresh">`.
 - `std.quic`: a server told a client a new name of the connection before it knew that name itself. Under load a client that used it at once got a stateless reset, which ended the connection with all its requests.
 - `std.compress`: a `Decoder` of deflate, zlib or gzip copied 32 KB for each piece that came. Input in pieces of a few bytes is unpacked ten times as fast.
+- Renaming a method of an interface renames those that fit it with it, and the other way round.
+- Formatting in an editor keeps the line ends of a file with `\r\n`.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
