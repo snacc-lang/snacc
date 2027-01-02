@@ -4,23 +4,12 @@ Run other programs, and read environment variables. `sys.process` is the right t
 
 ## std.process
 
-| Function | Returns |
-|---|---|
-| `sys.process.program(name)` | `Result(Program, io.Error)` |
-| `sys.process.current()` | the same, for this program itself |
-| `sys.process.from_bytes(name, image: &List(u8))` | the same, for a program without a file |
-| `one.run(args: &List(str), how = Options())` | `Result(int, io.Error)`, the exit code, or 128 plus the signal that ended it |
-| `one.spawn(args, how = Options())` | `Result(Child, io.Error)`, which shares your input and output |
-| `one.capture(args, how = Options())` | `Result(Captured, io.Error)` with `code: int`, `stdout: str` and `stderr: str` |
-| `one.start(args, how = Options())` | `Result(Child, io.Error)`, which runs beside yours |
-| `one.stream(args, how = Options(), apart = False)` | `Result(Stream, io.Error)`, with pipes for input and output |
-| `one.terminal(args, size = (80, 24), how = Options(), raw = False)` | a `Stream` to a program that sees a [terminal](#at-a-terminal) of this `(width, height)` |
-| `sys.process.fork()` | `Result(Option(Child), io.Error)`, a [copy](#copies) of this program |
-
-- `program(name)` with no `/` finds what a shell would. With a path, it is looked up when it starts, from the directory where it starts.
-- `run` shares your output, and your input unless `how` has an `stdin`. `merged` changes nothing there.
-- `stream` inherits your stderr, unless `how` has `merged`. With `apart = True` it gets a pipe of its own, for `read_either`.
+- `sys.process.program(name)` finds a `Program`, as a shell would a name with no `/`.
+- `run`, `spawn`, `capture`, `start` and `stream` start it: waiting or beside yours, with its output shared, kept or piped.
+- `terminal` gives it a [terminal](#at-a-terminal), and `sys.process.fork()` a [copy](#copies) of this program.
 - A program that was started without some of its streams has nothing to read there, and what it prints is lost.
+
+`snacc doc process` lists all of it, with what each does.
 
 A `Program` is the right to start that one, with any arguments, directory and variables, which for many programs means anything. A `Child` or `Stream` that is dropped while it runs is ended, and so is every child when your program ends.
 
@@ -43,38 +32,15 @@ A `Program` is the right to start that one, with any arguments, directory and va
 
 ## While it runs
 
-| On a `Child` | Returns |
-|---|---|
-| `wait()` | `Result(Captured, io.Error)`, once it has ended |
-| `status()` | `Result(int, io.Error)`, only the exit code, once it has ended |
-| `ending()` | `Result(Ending, io.Error)`, the same as `process.Exited(code)` or `process.Killed(signal)` |
-| `output()` | `Result(List(u8), io.Error)`, what it wrote to stdout so far |
-| `poll(timeout = 0)` | `Result(Option(int), io.Error)`, the exit code, or `None` while it still runs, now or after so many nanoseconds |
-| `cpu()` | `Result(int, io.Error)`, the nanoseconds of [CPU time](process/cpu.md) it used so far, or until it ended |
-| `signal(which)` | `Result((), io.Error)` |
-| `pid()` | `int`, the number that the system knows it by, as for a debugger |
-| `stop(grace)` | `Result(int, io.Error)`, once it and [all that it started](#ending-all-of-it) have ended |
-
-`which` is `Terminate` (asks it to end), `Kill` (does not ask), `Hangup`, `Interrupt`, `Quit`, `User1` or `User2`. Signaling a child that has ended does nothing and is no error. On Windows `Terminate` and `Kill` both end it at once, and the others are `io.Unsupported`.
+A `Child` has `wait` and `status` for when it has ended, `poll` for while it runs, and `signal` and `stop` to end it.
 
 Only `ending` tells a program that exits with 139 from one that signal 11 ended, for which `status` gives 139 too. `code()` of an `Ending` is that one number. Windows has no signals, so there it is always `Exited`. A shell that runs a program for you exits with 139 itself when that one is killed.
 
-A `Stream` is an `io.Reader` and an `io.Writer`. `signal`, `poll`, `pid`, `cpu`, `ending` and `stop` are those of a `Child`, and what the program writes while it is stopped is lost.
-
-| On a `Stream` | Returns |
-|---|---|
-| `ready(timeout)` | `Result(bool, io.Error)`, whether reading would not wait, now or within so many nanoseconds |
-| `write_within(bytes, timeout)` | `Result(int, io.Error)`, how many of them the program took within so many nanoseconds. `write` waits for all |
-| `close_stdin()` | `Result((), io.Error)`. Its stdin has ended, and writing is `io.Closed`. At a [terminal](#at-a-terminal) it can fail |
-| `read_either(most, timeout = None)` | `Result(Said, io.Error)`: `Stdout(bytes)`, `Stderr(bytes)`, `Silent` when that many nanoseconds are over, or `Over` when both have ended |
-| `status()` | `Result(int, io.Error)`, the exit code. It closes its stdin and discards the rest of the output |
-| `resize((width, height))` | `Result((), io.Error)`. Gives its terminal another size, as a dragged window does |
+A `Stream` is an `io.Reader` and an `io.Writer`, and can be signaled and stopped as a `Child`. What the program writes while it is stopped is lost.
 
 A program with its stderr `apart` waits when nobody reads one of the two pipes, so read it with `read_either` only. What was written to both at about the same time can come in either order.
 
-With a timeout of 0, `write_within` writes what there is room for. Fewer than all are also written when an error comes behind them, which the next call gives: so go on with `bytes.slice(count, bytes.len())`.
-
-For a program that may never end, or say more than fits into memory, `limited(most, silence)` makes a `process.Limited` of the stream: at most so many bytes, and never so many nanoseconds without one. `next()` waits 50 ms at most and gives `Bytes(all)`, `Quiet` for nothing yet, `Done`, or `TooMuch` or `TooSilent` when it was stopped. `moved()` begins the silence again, `status()` gives the exit code, and `stop(grace)` ends it.
+For a program that may never end, or say more than fits into memory, `limited(most, silence)` makes a `process.Limited` of the stream.
 
 **A pipe holds 64 KB, so writing more than that without reading can deadlock**, until `how.timeout` makes it `io.TimedOut`. `capture` cannot deadlock, since it uses files in memory.
 
@@ -142,11 +108,7 @@ Nothing watches the clock by itself. A child past its `timeout` is ended when `w
 
 ## Environment
 
-| Function | Returns |
-|---|---|
-| `sys.env.get(name)` | `Option(str)`. A function that only needs this takes a `&process.Env` |
-| `sys.env.temp()` | `str`, the directory for temporary files, for [`fs.temp_dir`](fs.md) |
-| `sys.env.names()` | `List(str)`, the names of all variables set |
+`sys.env` reads variables: `get(name)`, `names()`, and `temp()`, the directory for temporary files, for [`fs.temp_dir`](fs.md).
 
 ## Platforms
 
