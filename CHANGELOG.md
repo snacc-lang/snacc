@@ -317,6 +317,9 @@
 - Ctrl-C in `test` takes the progress bar away, and what it killed is not reported as a failed test.
 - `std.fs`: on macOS, and on a Linux without `openat2`, to write a file at a path that leads out of the directory and ends in `/` is `Outside` again, and no longer `IsDir`.
 - On Linux, stopping a program no longer leaves behind one that a shell was just starting.
+- `format` of a link to a file replaces that file as a whole, so a full disk or a kill no longer cuts it. The link stays.
+- `check` says which directory beside the program it could not read, and checks the rest.
+- `test` stopped by Ctrl-C says which tests were running.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
