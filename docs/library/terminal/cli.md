@@ -20,17 +20,7 @@ main := (sys: System) {
 }
 ```
 
-| Function | Returns |
-|---|---|
-| `args(sys: &System, settings, aliases)` | the value. `--help` and `--version` print and exit with 0, a mistake exits with 2 |
-| `parse(words, name, colors, env, width, settings, aliases)` | `Result(T, cli.Stop)`, for a test or a program that goes on |
-| `complete(&words, &none, aliases, settings)` | what can stand as the last word |
-| `quoted(word)` | `str`, the word as you would type it in a shell |
-| `script(shell, program, asks)` | the completion script for `Bash`, `Zsh`, `Fish` or `Nushell` |
-
-- Only `words` is required by `parse`. `env` is a function from a name to an `Option(str)`. `width` is the terminal's: help wraps there, and a mistake cuts a long command line around its word.
-- `complete` returns `Ok` with the offers, or `Err` with the path to what is asked for, like `"run [PATH]"`. `none: Option(Tool) = None` says which type.
-- `asks` in `script` are the words of your command that prints the offers.
+`cli.args(&sys)` reads the command line of the program: `--help` and `--version` print and exit with 0, a mistake exits with 2. `cli.parse` does the same for given words and returns, and `complete`, `script` and `quoted` are for completion. `snacc doc cli` lists all of it, with what each does.
 
 ## Fields
 
@@ -52,34 +42,14 @@ The help names a value `NUMBER`, `TIME` or `SIZE` for the last three types, also
 
 ## Attributes
 
-| Attribute | Does |
-|---|---|
-| `Help(text)` | the help text of a field, a command or the program |
-| `Short(letter)` | `-l` for `--loud`. `-lt 3` and `-lt3` work |
-| `Name(name)`, `Value(name)` | another name, and what the help calls the value |
-| `Arg` | the next word that is no option. A `List` takes all of those, with options anywhere between them |
-| `Rest` | like `Arg` for a `List`, but from its first word on everything is taken as it is, options too: for the arguments of another program |
-| `Flat` | the fields of this record are options here |
-| `Command` | the field is a command. An `Option(Tool)` can be left out |
-| `Version(number)` | what `--version` shows |
-| `Alias(names)` | other names of a command, option or value: [aliases](#aliases) |
-| `Count` | how often it appears: `-vv` is 2 |
-| `Env(name)` | the environment variable to use when the option is not given |
-| `Delimiter(text)` | one word holds several values of a `List`: `--only a,b` |
-| `Requires(name)` | the option of this name has to be given too |
-| `OneOf(word)` | only one of the options with the same word can be given |
-| `LastOf(word)` | of the options with the same word the last one counts |
-| `Dashed` | the next word is the value, even if it begins with `-`: `-e -x` |
-| `Group(title)` | the help lists it under that title |
-| `Seen.Hidden` | it works, and nothing mentions it |
-| `More(text)`, `Examples([(line = "tool run", about = "start it")])` | what the help says above and below |
+An attribute is written as `@cli.Help("..")` before what it is about:
 
-- With a digit as `Short`, `-0` is that option and no longer a number.
-- The program is called by the name it was started with.
-- `Env` for a `bool` takes `1`, `true`, `yes`, `on`, or `0`, `false`, `no`, `off` or nothing. For `Count` it takes a number.
-- `OneOf` is per command. A choice on the command line beats one in the environment.
-- `LastOf` also counts one option given twice, as `-A1 -A2`. It suits programs that others call with their own options in front.
-- Without `Dashed` a value that begins with `-` is a mistake, since a value was probably forgotten. `--name=-x` always works.
+- `Help`, `Name`, `Value`, `Group`, `Seen.Hidden`, `More` and `Examples` are about what the help says.
+- `Short`, `Alias`, `Env`, `Delimiter`, `Dashed` and `Count` are about how a value is given.
+- `Arg`, `Rest`, `Flat` and `Command` are about where a field is filled from, and `Version(number)` is what `--version` shows.
+- `Requires(name)`, `OneOf(word)` and `LastOf(word)` are about which options go together.
+
+The program is called by the name it was started with.
 
 ## Commands
 

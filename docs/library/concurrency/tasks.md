@@ -5,17 +5,11 @@ Runs many things at once that spend their time waiting, such as connections or d
 Complete programs are in [examples/tasks.md](examples/tasks.md).
 
 ## sys.tasks
-| Function | Gives |
-|---|---|
-| `over(&items, count, (item) { .. })` | a loop over the results, each as soon as it is ready. `count` items run at once, and the function gets a `&` of each |
-| `from(source, count, (item) { .. })` | the same for anything with `next`, such as a `net.Listener`. The function gets the item by value, and it holds no references |
-| `together(&items, (item) { .. })` | a `Result` of such a loop, with one task per item. None starts before all exist. Tasks that wait for each other need it: with `over` they can wait for ever. For parts that do different things, `together(&[make, take], (work) { work() })` runs a function each |
-| `shared(value)` | a [`Shared(T)`](#tasksshared), for data that several tasks change |
-| `queue(most)` | a [`Queue(T)`](#tasksqueue), for passing items from some tasks to others |
-| `semaphore(most)` | a [`Semaphore`](#taskssemaphore), for a part of the work that only `most` tasks may do at once |
-| `pool(items)` | a [`Pool(T)`](#taskspool), for work that creates more work |
-| `stopped()` | `bool`, whether the loop around this task was left. Check it in long work that never waits |
-| `trim_after(time)` | nothing. A thread that waits for longer than `time` gives up [the memory that it freed](#memory), after 5 seconds if you do not call this. `None` is never |
+`over(&items, count, work)` runs `work` on `count` items at once and is a loop over the results, each as soon as it is ready. `from` does the same for anything with `next`, such as a `net.Listener`.
+
+`together(&items, work)` gives one task to each item and starts none before all exist. Tasks that wait for each other need it: with `over` they can wait for ever. For parts that do different things, `together(&[make, take], (part) { part() })` runs a function each.
+
+`shared`, `queue`, `semaphore` and `pool` make what tasks share, described below. `snacc doc tasks` lists all of it, with what each does.
 
 ```parts
 use std.io
@@ -57,13 +51,7 @@ The first requests after such a pause are slower, because the system has to supp
 ## tasks.Shared
 A value that only one task at a time can change. Tasks capture a `&` of it, as of anything around them.
 
-| Method | Gives |
-|---|---|
-| `change((held) { .. })` | the function's result. It gets a `&mut` of the value once no other task holds it |
-| `change_with(item, (held, item) { .. })` | the same, moving `item` in |
-| `when((held) { yes }, (held) { .. }, timeout = None)` | `Result(R, io.Error)`: waits until the first function returns true, then works like `change`. The error is `io.TimedOut` or `io.Stopped` |
-| `when_with(item, (held) { yes }, (held, item) { .. }, timeout = None)` | the same, moving `item` in. After an error it is gone |
-| `get()` | a copy |
+`change` lends the value to a function as `&mut`, once no other task holds it, and `when` waits for a condition first. `get` gives a copy.
 
 The task that makes a change checks the conditions of the waiting `when` calls. It wakes those that have waited the longest of the ones that can go on: a few, and more with each that does go on. So a change that lets one go on does not wake all who wait.
 
@@ -86,21 +74,14 @@ leave := (room: &tasks.Shared(int)) { room.change((inside) { inside -= 1 }) }
 ## tasks.Semaphore
 Lets at most `most` tasks run a part of their work at once, even across several loops. `most` below 1 panics. For a single loop, the `count` of `over` already does that.
 
-| Method | Gives |
-|---|---|
-| `acquire(timeout = None)` | `Result(Permit, io.Error)`: waits for a free permit, which is returned when the `Permit` is dropped. The error is `io.TimedOut` or `io.Stopped` |
+`acquire` waits for a free permit, which is returned when the `Permit` is dropped.
 
 For a rate per second with bursts, use [`http.Rate`](../network/site.md) and its `rate.wait()`.
 
 ## tasks.Queue
 Passes items from producer tasks to consumer tasks, first in first out. It holds at most `most` items, so fast producers wait. `most` below 1 panics.
 
-| Method | Gives |
-|---|---|
-| `push(item, timeout = None)` | `Result((), io.Error)`; waits for room. The error is `io.Closed` after `close()`, or `io.TimedOut` or `io.Stopped`, and `item` is gone |
-| `pop(timeout = None)` | `Result(Option(T), io.Error)`; waits for the next item. `None` when the queue is closed and empty |
-| `close()` | nothing. No more items can be added, and the ones inside can still be taken |
-| `len()` | `int`, the number of items inside |
+`push` waits for room and `pop` for the next item. `close` ends it: what is inside can still be taken, and then `pop` gives `None`.
 
 ```parts
 use std.io
@@ -124,10 +105,7 @@ For work that creates more work, such as walking a directory tree. The pool know
 
 Each task calls `pool.worker()` to get its own worker:
 
-| Method | Gives |
-|---|---|
-| `push(item)` | nothing. Adds work, which is handed out from the next `next` on |
-| `next()` | `Result(Option(T), io.Error)`; the next item, and marks the previous one as done. Waits while others are busy. `None` when all is done. The error is `io.Stopped` |
+`push` adds work, and `next` takes an item and marks the one before as done. It waits while others are busy, and gives `None` when all is done.
 
 ```parts
 use std.io

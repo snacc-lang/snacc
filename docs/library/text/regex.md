@@ -21,21 +21,7 @@ groups, 1000 groups with the whole match as one, a repeat count over 100_000, or
 
 ## Searching
 
-| Call | Gives |
-|---|---|
-| `is_match(text)` | whether there is a match |
-| `find(text)` | the first one, as a `Match` with `start` and `end` |
-| `find_all(text)` | all matches that don't overlap, one by one |
-| `count(text)` | how many there are, faster than iterating over them |
-| `captures(text)`, `captures_all(text)` | the groups, read with `get(1)`, `named("key")` or `span(1)`. `expand("$2 $1")` fills in a replacement |
-| `str()` | the pattern as it was written, without its flags |
-| `groups()`, `group("key")`, `name(2)` | the number of groups, the number of a name, the name of a number |
-| `split(text)` | the pieces between the matches |
-| `replace(text, with)` | replaces matches. `with` can use `$1`, `$name`, `${name}` and `$$`. `most` stops after the first few |
-| `replace_by(text, with)` | replaces each match with what a function returns |
-| `searcher()` | a `Searcher` for many searches in a row: `is_match`, `find`, `captures`, and `find_all`, which returns a list |
-
-`regex.escape(text)` returns a pattern that matches the text literally.
+A `Regex` has `is_match`, `find`, `find_all`, `count`, `captures`, `split` and `replace`, and `searcher()` keeps its memory for many searches in a row. `regex.escape(text)` is a pattern that matches the text literally. `snacc doc regex` lists all of it, with what each does.
 
 A search takes a `str` or a `List(u8)`. Pass `from` and `to` to search only a part; anchors and
 word boundaries still see the whole text. Positions are byte offsets, and a match never begins or
