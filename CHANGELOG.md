@@ -140,6 +140,7 @@
 - `@Omitted` leaves out fields with names only. A variant such as `Two(Option(int), int)` lost a `None` in front, and what was written could not be read back.
 - On Linux, `stop` also reaches what becomes another program after it was asked, as a command that a shell was just starting. It could run on, and `stop` with it, until the time for grace was over.
 - On macOS too, a `lock` that fails leaves the `File` with no lock. It kept the shared one there.
+- `doc --guide` names a start page that is not there, `run` and `test` say when a program is built for a machine that cannot run it, and `profile cpu --stack` above 64 is refused instead of cut.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.

@@ -18,7 +18,7 @@ A panic prints its message and place, as everywhere, and the module ends with 10
 | `fs` | below the directories that the runtime gives |
 | `net`, `process`, `signals`, locks, permissions, watching files, terminals | `io.Unsupported` |
 
-A module sees no file until the runtime gives it a directory. Its working directory is `/`, which is the one given as `.`:
+A module sees no file until the runtime gives it a directory. Its working directory is `/`, which is the one given as `.`. Without `--dir`, opening any path fails with `path escapes the directory`:
 
 ```sh
 wasmtime run --dir . --env WHO=you hello.wasm first second
@@ -48,5 +48,5 @@ A browser needs the same imports from a script, which is not part of snacc.
 
 - A module cannot load libraries of C. A program that calls one is refused, and so is one that
   hands C a function, calls by an address or uses `raw.entered`.
-- The stack of a program is at most 64 MiB. The runtime has a stack of its own, which usually runs out first with a deep recursion and ends the module without the message of snacc: `wasmtime run -W max-wasm-stack=67108864` gives it more, and `--set stack=1M` makes the program stop itself earlier.
+- The stack of a program is at most 64 MiB, and a larger `stack` setting is cut to that. The runtime has a stack of its own, which usually runs out first with a deep recursion and ends the module without the message of snacc: `wasmtime run -W max-wasm-stack=67108864` gives it more, and `--set stack=1M` makes the program stop itself earlier.
 - The module needs 128-bit SIMD and bulk memory, which all current runtimes have.
