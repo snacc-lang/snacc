@@ -1,10 +1,16 @@
 use harness.budget
 use harness.cases
+use harness.clock
 use harness.judge
 use harness.levels
+use harness.machine
 use harness.mended
+use harness.place
+use harness.program
 use harness.refusals
 use harness.report
+use harness.running
+use harness.script
 use harness.seats
 use harness.together
 use random.families
@@ -16,6 +22,7 @@ use std.maps
 use std.numbers
 use std.sort
 use std.strings
+use std.time
 use whole.whole
 
 // The work of a run, in pieces that do not need each other.
@@ -44,7 +51,8 @@ pub Job :=
         Example(spec.Example) |
         Whole(whole.Check) |
         Sweeps(Sweep) |
-        Mended(cases.Case) {
+        Mended(cases.Case) |
+        Typed(file: str) {
     // A job is known by this from one run to the next.
     pub key := (&self) -> str {
         self is {
@@ -58,6 +66,7 @@ pub Job :=
             Whole(one) => "whole: {one.name}"
             Sweeps(one) => one.name.copy()
             Mended(c) => "mended: {name(&c)}"
+            Typed(file) => typed(file)
         }
     }
 }
@@ -90,7 +99,7 @@ pub Times := (all: maps.Map(str, int)) {
 }
 // What a job found out. `names` are its cases, and `again` those to judge again: all of a program
 // with a failure, since it may need the others. `said` is what each refusal says, and `time` how
-// long it took.
+// long it took by the clock.
 pub Found := (
     key: str
     names: List(str)
@@ -100,7 +109,10 @@ pub Found := (
     programs: int
     checks: int
     time: int
+    cpu: int
+    builds: int
 ) {
+    pub none := () -> Found { Found("", [], [], [], [], 0, 0, 0, 0, budget.most) }
     pub add := (&mut self, other: &Found) {
         self.names.extend(&other.names)
         self.failures.extend(&other.failures)
@@ -118,6 +130,8 @@ pub Found := (
         if done is Err(what) { self.failures.push(report.Failure(name, what)) }
     }
 }
+// How long a job took by the clock, its CPU time, and how many builds of the compiler that may be.
+pub Timed := (name: str, time: int, cpu: int, builds: int)
 // How many of these are for other systems.
 pub elsewhere := (every: &List(cases.Case), wanted: &Wanted) -> int {
     asked := every.filter((one) { not cases.here(&one.systems) and wanted.has(name(one)) })
@@ -126,6 +140,8 @@ pub elsewhere := (every: &List(cases.Case), wanted: &Wanted) -> int {
     })
     asked.len() + checks.len()
 }
+// The name of a file of commands.
+typed := (file: &str) -> str { "commands: {file.replace(".txt", "")}" }
 pub name := (c: &cases.Case) -> str { "{c.where}: {c.name}" }
 
 pub all := (
@@ -143,6 +159,9 @@ pub all := (
         }
     }
     for one in sweeps { if wanted.has(one.name) { out.push(Sweeps(one)) } }
+    for one in sys.fs.list(script.dir)? {
+        if wanted.has(typed(&one.name)) { out.push(Typed(one.name.copy())) }
+    }
     for way in judge.ways {
         for some in grouped(&written, wanted) { out.push(Together(some, way.copy())) }
     }
@@ -201,25 +220,51 @@ pub Bench := (
     written: List(cases.Case)
     wanted: Wanted
     seats: int
+    running: running.Running
 ) {
+    // Judges it again. Whether it holds.
+    pub holds := (&self, job: &Job) -> bool { self.found(job).failures.len() == 0 }
     pub judge := (&self, job: &Job) -> Found {
+        key := job.key()
+        self.running.begins(key.copy())
+        mut out := self.found(job)
+        self.running.ends(&key)
+        if out.failures.len() > 0 {
+            others := { &self.by.seats is Some(all) => all.taken(self.seats), 0 }
+            cost := "{time.brief(out.time)}, {time.brief(out.cpu)} of CPU time"
+            for one in &mut out.failures {
+                one.what =
+                    "{one.what.trim()}\n  ran {cost}; {machine.said(&self.by)}, {others} places taken beside it"
+            }
+        }
+        out
+    }
+    found := (&self, job: &Job) -> Found {
         // A check that takes more memory than a case takes more of the seats.
-        who := self.seated(job)
+        mut who := self.seated(job)
         who.sit()
-        began := self.sys.clock.steady()
-        mut out := Found(job.key(), [], [], [], [], 0, 0, 0)
+        spent := Rc(self.sys.tasks.shared(0))
+        who.spent = Some(spent.copy())
+        began := clock.Stopwatch.new(&self.sys.clock)
+        mut out := Found.none()
+        out.key = job.key()
         job is {
-            Case(c, ways) => self.one(c, ways, &mut out)
-            Together(some, way) => self.some(some, way, &mut out)
-            Seeds(family, from) => self.seeds(family, from, &mut out)
+            Case(c, ways) => self.one(&who, c, ways, &mut out)
+            Together(some, way) => self.some(&who, some, way, &mut out)
+            Seeds(family, from) => self.seeds(&who, family, from, &mut out)
             Example(one) => {
                 out.judged("spec: {one.at}", 1)
-                out.noted("spec: {one.at}", one.judge(&self.by, self.said))
+                out.noted("spec: {one.at}", one.judge(&who, self.said))
             }
             Whole(one) => {
                 check := one.judge
                 out.judged("whole: {one.name}", 1)
-                out.noted("whole: {one.name}", check(&who))
+                out.noted(
+                    "whole: {one.name}"
+                    place.within(&who, one.slug(), (at) {
+                        check(&at.judge()?)
+                    })
+                )
             }
             Sweeps(one) => {
                 out.judged(one.name, 1)
@@ -228,6 +273,13 @@ pub Bench := (
                     Ok(all) => if all.len() > 0 { out.noted(one.name, Err(all.join("\n"))) }
                     Err(error) => out.noted(one.name, Err(error.str()))
                 }
+            }
+            Typed(file) => {
+                out.judged(typed(file), 1)
+                out.noted(
+                    typed(file)
+                    place.within(&who, "commands", (at) { script.judged(&at.judge()?, file) })
+                )
             }
             Mended(c) => {
                 if mended.kept(&self.by, c) is Err(what) {
@@ -238,22 +290,21 @@ pub Bench := (
         }
         who.leave()
         if out.failures.len() > 0 { out.again = out.names.copy() }
-        out.time = self.sys.clock.steady() - began
+        out.time = began.elapsed()
+        out.cpu = spent.value().get()
+        if job is Whole(one) { out.builds = one.builds }
         out
     }
-    // What took longer than the machine allows, also when it was alone.
-    pub late := (&self, all: &List(Job), times: &Times) -> Result(List(report.Failure), str) {
+    // What took more CPU time than any job may.
+    pub late := (&self, all: &List(Timed)) -> Result(List(report.Failure), str) {
         mut out: List(report.Failure) = []
         mut unit: Option(int) = None
-        for job in all {
-            took := times.took(&job.key())
-            if took <= budget.least { continue }
-            if unit is None { unit = Some(budget.unit(&self.by)?) }
-            Some(build) := unit else => continue
-            if budget.within(took, build) is Ok(_) { continue }
-            again := self.judge(job)
-            if budget.within(again.time, build) is Err(why) {
-                out.push(report.Failure(again.key.copy(), why))
+        for one in all {
+            if one.cpu <= budget.least { continue }
+            build := unit is { Some(it) => it, None => program.unit(&self.by)? }
+            unit = Some(build)
+            if budget.within(one.cpu, build, one.builds) is Err(why) {
+                out.push(report.Failure(one.name.copy(), why))
             }
         }
         Ok(out)
@@ -279,6 +330,7 @@ pub Bench := (
                 Whole(one) => _ = out.push("whole: {one.name}")
                 Sweeps(one) => _ = out.push(one.name)
                 Mended(c) => _ = out.push("mended: {name(c)}")
+                Typed(file) => _ = out.push(typed(file))
             }
         }
         out.items().copy()
@@ -291,28 +343,28 @@ pub Bench := (
         }
         out
     }
-    seeds := (&self, family: &families.Seeded, from: int, out: &mut Found) {
+    seeds := (&self, by: &judge.Judge, family: &families.Seeded, from: int, out: &mut Found) {
         way := &judge.ways[(from / together.most) % judge.ways.len()]
         mut some: List(cases.Case) = []
         for c in &self.batch(family, from) {
             if together.fits(c) {
                 some.push(c.copy())
             } else {
-                self.one(c, &[way.copy()], &mut out)
+                self.one(by, c, &[way.copy()], &mut out)
             }
         }
-        if some.len() > 0 { self.some(&some, way, &mut out) }
+        if some.len() > 0 { self.some(by, &some, way, &mut out) }
     }
-    one := (&self, c: &cases.Case, ways: &List(List(str)), out: &mut Found) {
+    one := (&self, by: &judge.Judge, c: &cases.Case, ways: &List(List(str)), out: &mut Found) {
         out.judged(name(c), { c.asks.len() > 0 => c.asks.len(), 1 })
-        self.by.case(c, ways.copy()) is {
+        by.case(c, ways.copy()) is {
             Ok(text) => { if text != "" { out.said.push((name = name(c), text = text)) } }
             Err(what) => out.noted(name(c), Err(what))
         }
     }
-    some := (&self, some: &List(cases.Case), way: &List(str), out: &mut Found) {
+    some := (&self, by: &judge.Judge, some: &List(cases.Case), way: &List(str), out: &mut Found) {
         for c in some { out.judged(name(c), c.asks.len()) }
-        for one in together.judged(&self.by, some, way) {
+        for one in together.judged(by, some, way) {
             out.noted(one.name, Err(one.what))
         }
     }

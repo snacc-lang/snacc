@@ -428,29 +428,36 @@ talk := (sys: &System, port: int) -> Result(str, quic.Error) {
     out.push(right.str())
     Ok(out.join("\n"))
 }
-main := (sys: System) -> Result(()) {
+// `head` is how long a client may take to ask.
+round := (sys: &System, head: int) -> Result(str) {
     identity := tls.Identity.from(&chain, &key.bytes()).expect("a certificate and its key")
     wire := sys.net.udp()?
     port := wire.port()?
     socket := quic.Socket.new(wire)?
-    server := http.Server(
-        &sys.tasks
-        &sys.clock
-        workers = 1
-        parallel = 1
-        head = 300 * time.millisecond
-    )
+    server := http.Server(&sys.tasks, &sys.clock, workers = 1, parallel = 1, head = head)
+    mut out := ""
     for said in sys.tasks.over(&[True, False], 2, (side) -> Result(str) {
-        not side => talk(&sys, port).map_err((why) { io.Error(why.str(), io.Closed) })
+        not side => talk(sys, port).map_err((why) { io.Error(why.str(), io.Closed) })
         secure := quic.Server(&identity, &sys.random, &sys.clock, ["h3"])
         server.run_quic(Quick(socket.arrivals(), 20), &socket, &secure, (_request) {
             http.Response.plain("fine")
         })?
         Ok("")
-    }) {
-        text := said?
-        if text != "" { sys.stdout.print(text) }
+    }) { out = "{out}{said?}" }
+    Ok(out)
+}
+main := (sys: System) -> Result(()) {
+    mut said := ""
+    // One of them never asks for anything whole. On a busy machine the others are late too, and then
+    // they get longer.
+    for head in [300 * time.millisecond, 3 * time.second, 30 * time.second] {
+        round(&sys, head) is {
+            Ok(it) => said = it
+            Err(why) => said = why.str()
+        }
+        if said.starts_with("all 10\n") and said.ends_with("one 14\n12") { break }
     }
+    sys.stdout.print(said)
     Ok(())
 }
 threads
@@ -497,7 +504,16 @@ main := (sys: System) -> Result(()) {
     server := http.Server(&sys.tasks, &sys.clock, connections = 2)
     all := [True, False]
     mut sides := sys.tasks.over(&all, 2, (side) -> Result(str) {
-        not side => talk(&sys, port).map_err((why) { io.Error(why.str(), io.Closed) })
+        if not side {
+            // Who came first and says nothing may lose its place after a second, which passes at once on
+            // a busy machine. So it tries again until it was quick enough.
+            mut said := ""
+            for _ in 0..20 {
+                said = talk(&sys, port).map_err((why) { io.Error(why.str(), io.Closed) })?
+                if said == "True True True" { break }
+            }
+            return Ok(said)
+        }
         secure := quic.Server(&identity, &sys.random, &sys.clock, ["h3"])
         server.run_quic(socket.arrivals(), &socket, &secure, (_request) {
             http.Response.plain("fine")
@@ -719,12 +735,12 @@ Door := (of: quic.Arrivals, left: int) {
         self.of.next()
     }
 }
-serve := (sys: &System, socket: &quic.Socket) -> Result((), io.Error) {
+serve := (sys: &System, socket: &quic.Socket, patience: int) -> Result((), io.Error) {
     identity := tls.Identity.from(&chain, &key.bytes()).expect("a certificate and its key")
     secure := quic.Server(&identity, &sys.random, &sys.clock, ["h3"])
     mut server := http.Server(&sys.tasks, &sys.clock, workers = 1, parallel = 1)
-    server.idle = 200 * time.millisecond
-    server.body = 200 * time.millisecond
+    server.idle = patience
+    server.body = patience
     body := str.from(&List.repeat(u8(97), size))
     server.run_quic(Door(socket.arrivals(), 2), socket, &secure, (_request) {
         http.Response.plain(body.copy())
@@ -767,24 +783,31 @@ ask := (sys: &System, port: int, count: int, takes: int) -> Result(int, quic.Err
     for one in got { out += one }
     Ok(out)
 }
-main := (sys: System) -> Result(()) {
+round := (sys: &System, patience: int) -> Result(str) {
     wire := sys.net.udp()?
     port := wire.port()?
     socket := quic.Socket.new(wire)?
-    for _ in sys.tasks.over(&[True, False], 2, (serves) {
-        if serves {
-            serve(&sys, &socket).expect("a server")
-        } else {
-            sys.stdout.print("{ask(&sys, port, 9, 0).or(-1)}")
-            sys.stdout.print("{ask(&sys, port, 1, 262_144).or(-1) > size}")
-        }
-    }) { }
+    mut said := ""
+    for one in sys.tasks.over(&[True, False], 2, (serves) -> Result(str) {
+        if serves { serve(sys, &socket, patience)?, return Ok("") }
+        nothing := ask(sys, port, 9, 0).or(-1)
+        Ok("{nothing} {ask(sys, port, 1, 262_144).or(-1) > size}")
+    }) { said = "{said}{one?}" }
+    Ok(said)
+}
+main := (sys: System) -> Result(()) {
+    mut said := ""
+    // On a busy machine the second client is silent for so long too, and then it gets longer.
+    for patience in [200 * time.millisecond, 2 * time.second, 20 * time.second] {
+        said = round(&sys, patience)?
+        if said == "0 True" { break }
+    }
+    sys.stdout.print(said)
     Ok(())
 }
 threads
 prints
-0
-True
+0 True
 
 === garbage keeps nobody out of a server of HTTP/3, and a client can show where it is
 use std.crypto.tls

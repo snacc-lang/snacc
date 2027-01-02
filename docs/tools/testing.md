@@ -35,11 +35,13 @@ A test also fails when it panics or ends the process itself. [What a failed test
 | `--skip size` | leaves those out. It can stand several times, also beside `--only` |
 | `--shard 1/4` | runs the first of four parts of the tests, for machines that divide a run |
 | `--accept` | writes the [expected texts](#expected-texts-in-files) |
-| `--timeout 5` | stops a test after that many seconds, 60 by default |
+| `--timeout 5` | stops a test after that many seconds, however busy the machine is |
 | `--jobs 1` | how many run at once |
 | `--fuzz 1m` | searches that long for [values that fail](fuzzing.md) |
 | `--secrets` | shows that no [secret](secrets.md) of a test changes what runs |
 | `--guard` | checks what they do with [memory](../language/raw.md#--guard), and that each gives back what it took |
+
+Without `--timeout`, a test is stopped when it has used a minute of CPU time, or when it waits and has used next to none for a minute. So it does not fail because other programs take the processor. A test that has to wait longer needs `--timeout`.
 
 `snacc build --tests` makes a program that runs them one after another without a time limit, and counts them in its last line. It reports the same failures, without the colours and the layout of `snacc test`.
 

@@ -3,6 +3,7 @@ use harness.clock
 use harness.limits
 use harness.place
 use harness.program
+use harness.questions
 use harness.refusals
 use harness.seats
 use harness.wasm
@@ -16,6 +17,7 @@ use std.numbers
 use std.process
 use std.sort
 use std.strings
+use std.tasks
 
 // Judges a case with a compiler: it makes the program, and then the program itself runs.
 
@@ -48,14 +50,12 @@ pub levels: List(str) = { process.arch == "x86_64" => ["v2", "v3"], [] }
 traced := 101
 
 // `made` are the options that all programs are built with, unless a check asks for a target or a
-// level of its own. `path` is where the compiler stands, `time` is how long each program may take,
-// in nanoseconds, and `memory` how much the compiler gets. `cores` is how many threads a case that
-// needs some has room for.
+// level of its own. `path` is where the compiler stands, and `memory` how much it gets. `cores`
+// is how many threads a case that needs some has room for.
 pub Judge := (
     sys: &System
     snacc: process.Program
     path: str
-    time: int
     memory: Option(int) = limits.memory
     made: List(str) = []
     cores: int = 0
@@ -63,13 +63,16 @@ pub Judge := (
     seats: Option(seats.Seats) = None
     // A check that keeps what it saw writes it anew.
     accept: bool = False
+    // What this machine cannot judge.
+    missing: Option(Rc(tasks.Shared(List(str)))) = None
+    // An empty directory for what is judged, which goes when it holds.
+    top: str = "bin/run"
+    // The CPU time of all that it started, when somebody wants to know.
+    spent: Option(Rc(tasks.Shared(int))) = None
 ) {
     // What the compiler says of itself, which no answer in the suite repeats.
     pub version := (&self) -> str {
-        got := self.snacc.capture(&["--version"]) is {
-            Ok(it) => it.stdout
-            Err(why) => panic(why.str())
-        }
+        got := self.ask(&["--version"]) is { Ok(it) => it.stdout, Err(why) => panic(why) }
         got.trim().strip_prefix("snacc ").or("")
     }
     // Each of these on a core of its own. A check that waits for others has no work itself, so all
@@ -105,6 +108,12 @@ pub Judge := (
         done.sort_by((a, b) { a.at < b.at })
         done.map((it) { it.gave.copy() })
     }
+    // For a check that leaves something out, as its program is not here.
+    pub lacks := (&self, what: str) {
+        if &self.missing is Some(all) {
+            all.value().change((now) { if not now.has(&what) { now.push(what.copy()) } })
+        }
+    }
     pub sit := (&self) { if &self.seats is Some(all) { all.sit() } }
     pub leave := (&self) { if &self.seats is Some(all) { all.leave() } }
     // The compiler reads the files from its input and writes the program to its output.
@@ -135,18 +144,35 @@ pub Judge := (
         how: process.Options = process.Options()
         within: clock.Limits = clock.Limits()
     ) -> Result(process.Captured, str) {
-        given := program.How(
-            how.env.copy()
-            how.stdin.copy()
-            apart = not how.merged
-            memory = { how.memory is None => limits.memory, how.memory.copy() }
-            limits = within
-        )
+        given := with(&how, { how.memory is None => limits.memory, how.memory.copy() }, within)
         at := place.Place(self, how.dir.copy())
         bytes := made.stdout.bytes()
         wasm.is_module(&bytes) => Ok(wasm.ran(&at, &bytes, &args, given)?.captured())
         image := self.sys.process.from_bytes("program", &bytes).map_err((e) { e.str() })?
         Ok(program.begin(self, image, "program", args, &at, given)?.ends()?.captured())
+    }
+    // What the compiler says to these arguments.
+    pub ask := (
+        &self
+        args: &List(str)
+        how: process.Options = process.Options()
+        within: clock.Limits = clock.Limits()
+    ) -> Result(process.Captured, str) {
+        at := place.Place(self, how.dir.copy())
+        given := with(&how, how.memory.copy(), within)
+        Ok(program.snacc(self, args.copy(), &at, given)?.ends()?.captured())
+    }
+    // What another program says, one of the system or at a path.
+    pub call := (
+        &self
+        name: str
+        args: &List(str)
+        how: process.Options = process.Options()
+        within: clock.Limits = clock.Limits()
+    ) -> Result(process.Captured, str) {
+        at := place.Place(self, how.dir.copy())
+        given := with(&how, how.memory.copy(), within)
+        Ok(program.start(self, name, args.copy(), &at, given)?.ends()?.captured())
     }
     // Where the suite itself stands.
     pub here := (&self) -> place.Place { place.Place(self, ".") }
@@ -295,7 +321,7 @@ pub Judge := (
     }
 
     asked := (&self, c: &cases.Case, by: &List(List(str))) -> Result((), str) {
-        files := posed(c)
+        files := questions.posed(c)
         self.each(by, (way) {
             self.answers(c, &self.built(&files, threaded, guarded(way.copy()))?).map_err((what) {
                 "{way.join(" ")} {what}"
@@ -414,16 +440,19 @@ length := (files: &List(cases.File)) -> int {
     for file in files { out += file.text.len() }
     out
 }
+with := (how: &process.Options, memory: Option(int), within: clock.Limits) -> program.How {
+    program.How(
+        how.env.copy()
+        how.stdin.copy()
+        apart = not how.merged
+        memory = memory
+        limits = within
+    )
+}
 // The columns of a table with two spaces between them.
 close := (line: &str) -> str {
     parts := line.split("  ").filter((one) { one != "" }).map((one) { one.trim() })
     "{" ".repeat(line.len() - line.trim_start().len())}{parts.join("  ")}"
-}
-// A question as a function, which says whether the answer is right.
-pub asking := (one: &cases.Ask, i: int) -> str {
-    one.answer is cases.Equals(value) =>
-        "\npub ask_{i} := () -> bool \{ ({one.what}) == ({value}) \}"
-    "\npub ask_{i} := () \{ _ = {one.what} \}"
 }
 // Whether a program panicked with this code, at these places.
 pub stopped := (
@@ -455,42 +484,4 @@ plainly := cases.Refused("")
 ended := (made: &process.Captured) -> Result((), str) {
     made.code == 0 or made.code == 1 => Ok(())
     Err("the compiler ends with {made.code}: {made.stderr.trim()}")
-}
-// The questions go into the file, to see its private names, and a small main picks one by number.
-pub posed := (c: &cases.Case) -> List(cases.File) {
-    mut files := c.files.copy()
-    mut own := False
-    mut text := ""
-    for file in &c.files {
-        if file.name == "main" { text = file.text, own = "\n{file.text}".has("\nmain := ") }
-    }
-    mut out: List(u8) = []
-    out.push_str(text)
-    for i in 0..c.asks.len() {
-        one := &c.asks[i]
-        out.push_str(asking(one, i))
-    }
-    at := { own => "tested.", "" }
-    start := "{ own => "use tested\n", "" }{main(c, at)}"
-    if not own { out.push_str("\n{start}") }
-    for file in &mut files {
-        if file.name == "main" { file = cases.File("main", { own => start, str.from(&out) }) }
-    }
-    if own { files.push(cases.File("tested", str.from(&out))) }
-    files
-}
-// Asks all that are equal to something, each twice, so that what the first one spoils shows, or one
-// that stops.
-main := (c: &cases.Case, at: str) -> str {
-    mut equal := ""
-    mut stops := ""
-    for i in 0..c.asks.len() {
-        if c.asks[i].answer is cases.Equals(_) {
-            equal =
-                "{equal}        holds_{i} := {at}ask_{i}()\n        _ = {at}ask_{i}()\n        sys.stdout.print(\{ holds_{i} => \"1\", \"0\" \}, end = \"\")\n"
-        } else {
-            stops = "{stops}    if n == {i} \{ {at}ask_{i}() \}\n"
-        }
-    }
-    "asked_number := (digits: List(u8)) -> int \{\n    mut n := 0\n    for c in digits \{ n = n * 10 + (c - '0') \}\n    n\n\}\nmain := (sys: System) -> int \{\n    n := asked_number(sys.stdin.read(20).or([]))\n    if n == {c.asks.len()} \{\n{equal}    \}\n{stops}    0\n\}\n"
 }

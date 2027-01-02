@@ -1,22 +1,18 @@
+use harness.clock
 use harness.judge
 use harness.limits
+use harness.place
+use harness.program
 use random.broken.judged
 use std.encoding.json
 use std.fs
-use std.io
-use std.lists
-use std.maps
 use std.paths
 use std.process
 use std.strings
-use std.time
 
 // A tree of its own for each compiler that is judged beside others, the builds in it, and the
 // program that judges there.
 
-// How long a build may take, and how long a worker gets to end by itself.
-building := 5 * time.minute
-farewell := 2 * time.second
 // So much of what a worker says beside its events is kept, for when it ends too soon.
 noise := 2000
 
@@ -44,94 +40,67 @@ pub copy := (sys: &System, from: str, to: str) -> Result((), str) {
 pub build := (
     by: &judge.Judge
     tree: &str
-    program: str
+    what: str
     out: &str
 ) -> Result(Option(str), str) {
-    made := by.snacc.capture(
-        &["build", program, "--library", "library", "--out", out.copy()]
-        process.Options(
-            dir = tree.copy()
-            timeout = Some(building)
-            memory = limits.broken
-        )
+    made := by.ask(
+        &["build", what, "--library", "library", "--out", out.copy()]
+        process.Options(dir = tree.copy(), memory = limits.broken)
     )
     made is {
         Ok(it) and it.code == 0 => Ok(None)
         Ok(it) => Ok(Some(it.stderr.trim().lines().strs().get(0).or("ends with {it.code}")))
-        Err(why) and why.kind == io.TimedOut => Ok(Some("the build does not end"))
-        Err(why) => Err(why.str())
+        Err(why) and program.hung(&why) => Ok(Some("the build does not end"))
+        Err(why) => Err(why)
     }
 }
 
-// What a run of the suite said. `hung` are the jobs that took longer than they may, and `ended`
-// says that it came to its end by itself.
-pub Ran := (events: List(judged.Event), hung: List(str), ended: bool, noise: str)
+// What a run of the suite said. `ended` says that it came to its end by itself.
+pub Ran := (events: List(judged.Event), ended: bool, noise: str)
 
 pub Worker := (
-    program: process.Program
+    by: &judge.Judge
+    // The program of another suite, or nothing for this one.
+    suite: Option(str)
     tree: str
     order: str
     jobs: int
 ) {
-    // Runs the jobs of `order` with this compiler, up to the first that fails or takes too long.
-    pub drive := (
-        &self
-        files: &fs.Dir
-        clock: &time.SystemClock
-        snacc: &str
-        order: &judged.Order
-        most: &((&str) -> int)
-    ) -> Result(Ran, str) {
+    // Runs the jobs of `order` with this compiler, up to the first that fails.
+    pub drive := (&self, snacc: &str, order: &judged.Order) -> Result(Ran, str) {
         text := json.print(order).map_err(describe)?
-        fs.write_str(files, self.order, text).map_err(describe)?
-        mut stream := self.program.stream(
-            &["--snacc", snacc.copy(), "--judged", self.order.copy(), "--jobs", self.jobs.str()]
-            // Everything that a broken compiler runs inherits this, and asking for more gives no
-            // more: one that takes all memory ends before the search does.
-            process.Options(dir = self.tree.copy(), merged = True, memory = limits.broken)
-        ).map_err(describe)?
-        mut out := Ran([], [], False, "")
-        mut running: maps.Map(str, int) = maps.Map.new()
-        mut rest: List(u8) = []
-        while {
-            mut going := True
-            if stream.ready(time.second).map_err(describe)? {
-                piece := stream.read(64 * 1024).map_err(describe)?
-                if piece.len() == 0 { out.ended = True, going = False }
-                rest.extend(&piece)
-            }
-            mut from := 0
-            for i in 0..rest.len() {
-                if rest[i] != '\n' { continue }
-                line := str.from(&rest.slice(from, i))
-                from = i + 1
-                Some(said) := line.strip_prefix(judged.mark) else => {
-                    if out.noise.len() < noise { out.noise = "{out.noise}{line}\n" }
-                    continue
-                }
-                event: judged.Event = json.parse(said).map_err((why) { "{why}: {said}" })?
-                if event.state == judged.Started {
-                    running.set(event.job, clock.steady())
-                } else {
-                    _ = running.remove(&event.job)
-                }
-                if event.state == judged.Failed { going = False }
-                out.events.push(event)
-            }
-            rest = rest.slice(from, rest.len())
-            if not out.ended {
-                now := clock.steady()
-                for (job, began) in running.pairs() {
-                    if now - began > most(&job) { out.hung.push(job.copy()), going = False }
-                }
-            }
-            if not going { break }
+        fs.write_str(&self.by.sys.fs, self.order, text).map_err(describe)?
+        args := ["--snacc", snacc.copy(), "--judged", self.order.copy(), "--jobs", self.jobs.str()]
+        at := place.Place(self.by, self.tree.copy())
+        how := program.How(limits = clock.whole, memory = limits.broken)
+        // All that it started ends with it, and inherits the limit of memory: one that takes all
+        // ends before the search does.
+        suite := &self.suite is {
+            Some(path) => self.by.sys.process.program(path).map_err(describe)?
+            None => self.by.sys.process.current().map_err(describe)?
         }
-        if out.ended {
-            code := stream.status().map_err(describe)?
-            if code != 0 { out.ended = False, out.noise = "{out.noise}ends with {code}" }
-        } else {
-            _ = stream.stop(farewell).map_err(describe)?
+        mut run := program.begin(self.by, suite, "tests", args, &at, how)?
+        mut out := Ran([], False, "")
+        while {
+            Some(line) := run.upto("\n") is {
+                Ok(it) => it
+                Err(why) => { out.noise = "{out.noise}{why}", return Ok(out) }
+            } else => break
+            Some(said) := line.strip_prefix(judged.mark) else => {
+                if out.noise.len() < noise { out.noise = "{out.noise}{line}\n" }
+                continue
+            }
+            event: judged.Event = json.parse(said).map_err((why) { "{why}: {said}" })?
+            failed := event.state == judged.Failed
+            out.events.push(event)
+            if failed { return Ok(out) }
+        }
+        run.ends() is {
+            Ok(done) => {
+                out.ended = done.code == 0
+                if not out.ended { out.noise = "{out.noise}{done.out}ends with {done.code}" }
+            }
+            Err(why) => out.noise = "{out.noise}{why}"
         }
         Ok(out)
     }

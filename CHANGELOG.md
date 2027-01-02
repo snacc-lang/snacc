@@ -183,6 +183,7 @@
 - `std.http`: a server of HTTP/3 grows with the cores. On Linux it reads from a socket for each core (16 at most), and who finds a request answers it. With eight cores of a Neoverse it gives 162,000 answers a second, not 44,000.
 - A field can move out of a name: after `names := c.names` the other fields of `c` are still there, and `c` is whole again once `c.names` has a new value. A type with a `drop` still needs all of its fields: [references](https://github.com/snacc-lang/snacc/blob/main/docs/language/references.md#what-copies-and-what-moves).
 - A tuple or a record that is written out knows which field borrows what: after `p := P(&xs, &ys)`, `p.b` can still be read when `xs` changes.
+- `snacc test` no longer stops a test after 60 seconds by the clock, which failed on busy machines: it stops one that used a minute of CPU time, or that waited for a minute without computing. `--timeout TIME` is by the clock, as before. A test that waits for more than a minute needs it.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

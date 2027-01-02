@@ -1,8 +1,10 @@
+use harness.again
 use harness.cases
 use harness.jobs
 use harness.judge
-use harness.limits
+use harness.place
 use harness.report
+use harness.running
 use harness.said
 use harness.seats
 use harness.shards
@@ -56,6 +58,10 @@ Config := (
     @cli.Help("parallel jobs (default: cores)") jobs: Option(int)
     @cli.Value("I/N") @cli.Help("only one of N shards, for machines that divide a run")
     shard: Option(shards.Shard)
+    @cli.Value("MINUTES") @cli.Help("fail shortly before this, and say what still runs")
+    within: Option(int)
+    @cli.Help("fail where something cannot be judged here") all: bool
+    @cli.Help("print failures, or the changes of `--broken`, as lines of JSON") json: bool
     @cli.Help("color output") color: ansi.When = ansi.Auto
     @cli.Flat broken: broken.Asked
 )
@@ -71,7 +77,8 @@ main := (sys: System) -> Result {
     snacc := paths.join(sys.cwd()?, config.snacc)
     colors := ansi.detect(&sys.env, sys.stdout.is_tty(), config.color)
     wanted := jobs.Wanted(config.only, { config.failed => Some(last(&sys.fs)?), None })
-    if not sys.fs.has("bin/run") { fs.make_dirs(&sys.fs, "bin/run")? }
+    fs.make_dirs(&sys.fs, place.runs)?
+    place.swept(&sys.fs, &sys.clock)?
     sources.mirror(&sys.fs, &sources.plain(&sys.fs)?, judge.plain)?
     sources.mirror(&sys.fs, &sources.threaded(&sys.fs)?, judge.threaded)?
     mut made: List(str) = []
@@ -79,98 +86,95 @@ main := (sys: System) -> Result {
     if config.target is Some(target) { made.extend(&["--target", target]) }
     count := config.jobs.or(sys.cores())
     places := seats.Seats.new(&sys.tasks, count)
+    missing := Rc(sys.tasks.shared([]))
     judging := () -> Result(judge.Judge) {
         Ok(judge.Judge(
             &sys
             sys.process.program(snacc)?
             snacc
-            limits.patience
             made = made.copy()
             cores = sys.cores()
             colors = colors.copy()
             seats = Some(places.copy())
             accept = config.accept
+            missing = Some(missing.copy())
         ))
     }
-    // A search takes a place like a check, and gives it back while its parts run.
-    searching := judging()?
-    if [config.smith, config.hunt, config.edit, config.crash, config.peers, config.library].any(
-        (it) {
-            it is Some(_)
-        }
-    ) {
-        searching.sit()
-    }
-    if config.smith is Some(seconds) {
+    for (name, asked, work) in [
+        ("smith", &config.smith, smith.searched)
+        ("hunt", &config.hunt, borrows.searched)
+        ("edit", &config.edit, edits.searched)
+        ("crash", &config.crash, crashes.searched)
+        ("peers", &config.peers, peers.searched)
+        ("library", &config.library, library.searched)
+    ] {
+        Some(seconds) := asked else => continue
+        by := judging()?
+        // It takes a place like a check, and gives it back while its parts run.
+        by.sit()
         sys.stdout.print(
-            smith.searched(&searching, &search.Asked(config.seed, seconds, config.one))?
-        )
-        return Ok(())
-    }
-    if config.hunt is Some(seconds) {
-        sys.stdout.print(
-            borrows.searched(&searching, &search.Asked(config.seed, seconds, config.one))?
-        )
-        return Ok(())
-    }
-    if config.edit is Some(seconds) {
-        sys.stdout.print(
-            edits.searched(&searching, &search.Asked(config.seed, seconds, config.one))?
-        )
-        return Ok(())
-    }
-    if config.crash is Some(seconds) {
-        sys.stdout.print(
-            crashes.searched(&searching, &search.Asked(config.seed, seconds, config.one))?
-        )
-        return Ok(())
-    }
-    if config.peers is Some(seconds) {
-        sys.stdout.print(
-            peers.searched(&searching, &search.Asked(config.seed, seconds, config.one))?
-        )
-        return Ok(())
-    }
-    if config.library is Some(seconds) {
-        sys.stdout.print(
-            library.searched(&searching, &search.Asked(config.seed, seconds, config.one))?
+            place.within(&by, name, (at) {
+                work(&at.judge()?, &search.Asked(config.seed, seconds, config.one))
+            })?
         )
         return Ok(())
     }
     written := read_suite(&sys.fs)?
     config.broken.wanted() =>
-        broken.run(&searching, &written, &config.broken, config.seed, config.jobs)
+        broken.run(&judging()?, &written, &config.broken, config.seed, config.jobs, config.json)
+    every := jobs.all(&sys, &judging()?, &written, &wanted)?
+    // Shards are taken before the order, which is what each machine timed for itself.
+    mut all := every.filter((job) {
+        config.shard is { Some(one) => one.has(&job.key()), None => True }
+    })
+    mut known := jobs.Times.read(&fs.read_str(&sys.fs, timed).or(""))
+    // A job holds functions, which could keep what they are ordered by: the order reads a copy.
+    timed_last := known.copy()
+    timed_last.order(&mut all)
     bench := jobs.Bench(
         &sys
         judging()?
         fs.read_str(&sys.fs, said.path).or("").replace(" // here", "")
         written.copy()
-        wanted
+        wanted.copy()
         count
+        running.Running.new(&sys, all.len())
     )
-    every := jobs.all(&sys, &bench.by, &written, &bench.wanted)?
-    // Shards are taken before the order, which is what each machine timed for itself.
-    mut all := { config.shard is Some(shard) => shard.of(&every), every.copy() }
-    mut known := jobs.Times.read(&fs.read_str(&sys.fs, timed).or(""))
-    // A job holds functions, which could keep what they are ordered by: the order reads a copy.
-    timed_last := known.copy()
-    timed_last.order(&mut all)
     if config.list { for name in bench.names(&all) { sys.stdout.print(name) }, return Ok(()) }
 
-    mut shown := report.Report.new(&sys, colors.copy(), all.len())
-    mut whole := jobs.Found("", [], [], [], [], 0, 0, 0)
-    mut times: List((time: int, name: str)) = []
-    for found in sys.tasks.over(&all, count, (job) { bench.judge(job) }) {
+    mut shown := report.Report.new(&sys, colors.copy(), config.json, all.len())
+    mut whole := jobs.Found.none()
+    mut times: List(jobs.Timed) = []
+    mut works: List(Work) = []
+    mut wrong: List(str) = []
+    // It waits at no seat.
+    if config.within is Some(minutes) { works.push(Guards(minutes * time.minute)) }
+    for job in &all { works.push(Judges(job.copy())) }
+    for done in sys.tasks.over(&works, count + 1, (one) -> Result(jobs.Found, str) {
+        one is {
+            Judges(job) => Ok(bench.judge(job))
+            Guards(limit) => bench.running.guard(&sys, limit) is {
+                Some(why) => Err(why)
+                None => Ok(jobs.Found.none())
+            }
+        }
+    }) {
+        found := done is {
+            Ok(it) => it
+            Err(why) => {
+                shown.fail(&report.Failure("the time of this run", why))
+                break
+            }
+        }
+        if found.key == "" { continue }
         shown.step(&found.failures)
         if found.names.len() > 0 {
-            times.push((
-                time = found.time
-                name = {
-                    found.names.len() == 1 => found.names[0]
-                    "{found.names[0]} and {found.names.len() - 1} more"
-                }
-            ))
+            one := found.names[0]
+            others := found.names.len() - 1
+            name := { others == 0 => one.copy(), "{one} and {others} more" }
+            times.push(jobs.Timed(name, found.time, found.cpu, found.builds))
         }
+        if found.failures.len() > 0 { wrong.push(found.key.copy()) }
         whole.add(&found)
         known.set(found.key, found.time)
         if shown.failed >= enough { break }
@@ -189,24 +193,31 @@ main := (sys: System) -> Result {
             whole.again.push(one.name.copy())
         }
     }
-    // A job that is wrong can also be long, so only a run that holds is timed.
-    if shown.failed == 0 {
-        for one in &bench.late(&all, &known)? { shown.fail(one) }
-    }
+    // The unit is a build of the compiler, which a wrong one cannot always do.
+    if shown.failed == 0 { for one in &bench.late(&times)? { shown.fail(one) } }
     // A name that is written wrong would look like a success.
-    if whole.programs == 0 {
+    if whole.programs == 0 and shown.failed == 0 {
         shown.fail(&report.Failure(config.only, "nothing has this in its name"))
+    }
+    unjudged := missing.value().get()
+    if config.all { for one in &unjudged { shown.fail(&report.Failure("not judged", one.copy())) } }
+    for one in &again.looked(&bench, &all.filter((job) { wrong.has(&job.key()) })) {
+        shown.look(one)
     }
     fs.write_str(&sys.fs, failed, whole.again.join("\n"))?
     fs.write_str(&sys.fs, timed, known.print())?
-    shown.end(whole.programs, whole.checks, jobs.elsewhere(&written, &bench.wanted))
+    shown.end(whole.programs, whole.checks, jobs.elsewhere(&written, &bench.wanted), unjudged)
     times.sort_by((a, b) { a.time > b.time })
     for one in times.slice(0, numbers.min(config.slowest, times.len())) {
-        sys.stdout.print("{time.brief(one.time).pad_start(8)}  {one.name}")
+        sys.stdout.print(
+            "{time.brief(one.time).pad_start(8)}  {time.brief(one.cpu).pad_start(8)} CPU  {one.name}"
+        )
     }
     if shown.failed > 0 { exit(1) }
     Ok(())
 }
+// What one of those that run beside each other does.
+Work := Judges(jobs.Job) | Guards(int)
 last := (dir: &fs.Dir) -> Result(maps.Set(str)) {
     all := fs.read_str(dir, failed).or("").lines().strs()
     all.len() == 0 => Err("nothing failed last time")
