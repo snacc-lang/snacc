@@ -263,6 +263,8 @@
   were that of the address.
 - `snacc doc --html --guide` reads pages only from below the current directory or that of the first
   page. A link or a symlink in a package put any Markdown file of the machine into the website.
+- `snacc package add ADDRESS --at COMMIT` takes a commit only if a branch or a tag of the address leads
+  to it. A server can give out commits of a fork under the address of the package.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
