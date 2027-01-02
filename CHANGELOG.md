@@ -143,6 +143,7 @@
 - Values that two ways through a loop change stay in their register, also when one of the ways reads the old value. Counting the steps of the 3n + 1 problem takes 22 % fewer instructions.
 - `xs[i - 1]`, `xs[i / 2]` and an index that only goes down, as in an insertion sort, are not checked when `i` is known to be inside. What can be outside still stops the program.
 - A function with a loop or a `match` is written out where it is called, when that is its only call. Methods count too, when no other type of the program has the name. A hash table written by hand takes 40 % fewer instructions.
+- `{ x == 3 => 1, 0 }` and a small function given to `count` no longer keep a loop over bytes from running on lanes.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
