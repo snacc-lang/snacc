@@ -102,6 +102,7 @@
 - **Breaks programs:** `i64` is gone, which was a second name for `int`.
 - **Breaks programs:** `Metres := (f64)` is refused. It looked like a type of its own, and was only a second name: write `Metres := f64` for that, or `Metres := (value: f64)`.
 - The page of `std.lru` says what it is for and its rules; what each function does is in its doc comment, and so in `snacc doc lru`.
+- `std.crypto`: `seal` of `chacha`, `gcm` and `gcmsiv` takes its nonce away instead of borrowing it, and a nonce has no copy, so that one cannot seal two messages. This breaks programs: write `seal(&key, nonce, ..)` for `seal(&key, &nonce, ..)`, and make one for each message.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
