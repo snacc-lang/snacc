@@ -22,7 +22,7 @@ page := (sys: &System) -> Result(str) {
 | `client.connect(stream, name)` | a `Stream` over this one, after the handshake. The certificate has to be for `name`, a domain or address |
 | `client.connect(stream, name, ticket = ..)` | the same, [resuming](#resumption) an earlier connection |
 | `client.connect(stream, name, ech = ..)` | the same, with the name [hidden](#hiding-the-name) |
-| `Identity.from(&chain, &key)` | a certificate chain and its key, both PEM. `None` when one cannot be read or they do not match |
+| `Identity.from(&chain, &key)` | a certificate chain, and the bytes of its key, both PEM. `None` when one cannot be read or they do not match |
 | `Server(&identity, &random, &clock, ..)` | a server that shows this certificate |
 | `server.accept(stream)` | a `Stream` over this one, after the handshake |
 

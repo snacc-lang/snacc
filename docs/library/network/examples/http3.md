@@ -24,7 +24,7 @@ Door := (of: quic.Arrivals, open: bool) {
     }
 }
 serve := (sys: &System, socket: &quic.Socket) -> Result(str) {
-    identity := tls.Identity.from(&chain, &key).expect("a certificate and its key")
+    identity := tls.Identity.from(&chain, &key.bytes()).expect("a certificate and its key")
     secure := quic.Server(&identity, &sys.random, &sys.clock, ["h3"])
     server := http.Server(&sys.tasks, &sys.clock)
     server.run_quic(Door(socket.arrivals(), True), socket, &secure, (request) {

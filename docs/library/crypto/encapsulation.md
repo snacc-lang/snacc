@@ -51,7 +51,7 @@ test "from the DER of a file" {
     key := mlkem.DecapsulationKey512.from_der(&file)?
     key == mlkem.DecapsulationKey512.from(&List.repeat(u8(1), 64))?
     mlkem.EncapsulationKey512.from_der(&file) is None
-    mlkem.DecapsulationKey512.from_pem(&str.from(key.pem().reveal()))? == key
+    mlkem.DecapsulationKey512.from_pem(key.pem().reveal())? == key
     mlkem.EncapsulationKey512.from_pem(&key.public().pem())? == key.public()
 }
 ```
@@ -82,7 +82,7 @@ test "a secret for the holder of a key" {
 test "a key as a file" {
     key := xwing.DecapsulationKey.random(&testing.entropy(1))
     xwing.DecapsulationKey.from_der(key.der().reveal())? == key
-    xwing.DecapsulationKey.from_pem(&str.from(key.pem().reveal()))? == key
+    xwing.DecapsulationKey.from_pem(key.pem().reveal())? == key
     public := key.public()
     xwing.EncapsulationKey.from_der(&public.der())? == public
     xwing.EncapsulationKey.from_pem(&public.pem())? == public

@@ -16,7 +16,7 @@ chain := "-----BEGIN CERTIFICATE-----\nMIIBYDCCARKgAwIBAgIUPtfjvnJMcnQpkq0crWOMg
 key := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIPaR1oPLh60mHthlHgtaDVrqjqdxz4j4lYOoW2sPYoIL\n-----END PRIVATE KEY-----\n"
 
 serve := (sys: &System, listener: &net.Listener) -> Result(str) {
-    identity := tls.Identity.from(&chain, &key).expect("a certificate and its key")
+    identity := tls.Identity.from(&chain, &key.bytes()).expect("a certificate and its key")
     server := tls.Server(&identity, &sys.random, &sys.clock, protocols = ["echo"])
     stream := server.accept(listener.accept()?)?
     stream.write(&io.read_all(&stream)?)?
@@ -54,7 +54,7 @@ True hello by Some("echo") from ["example.org"]
 use std.crypto.tls
 
 test "an identity needs both" {
-    tls.Identity.from("no certificate", "no key") is None
+    tls.Identity.from("no certificate", &"no key".bytes()) is None
     tls.Alert.from(40).str() == "the two sides have nothing in common"
 }
 ```

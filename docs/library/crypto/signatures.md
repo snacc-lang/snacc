@@ -35,7 +35,7 @@ test "kept and sent" {
     mut file: List(u8) = [0x30, 46, 2, 1, 0, 0x30, 5, 6, 3, 0x2B, 0x65, 112, 4, 34, 4, 32]
     file.extend(key.reveal())
     ed25519.PrivateKey.from_der(&file)? == key
-    ed25519.PrivateKey.from_pem(&str.from(key.pem().reveal()))? == key
+    ed25519.PrivateKey.from_pem(key.pem().reveal())? == key
     ed25519.PublicKey.from_pem(&key.public().pem())? == key.public()
     public := ed25519.PublicKey.from(&key.public().bytes())?
     signature := ed25519.Signature.from(&key.sign(&[]).bytes())?
@@ -86,7 +86,7 @@ test "kept and sent" {
     file.extend(&[4, 34, 0x80, 32])
     file.extend(key.reveal())
     mldsa.PrivateKey44.from_der(&file)? == key
-    mldsa.PrivateKey44.from_pem(&str.from(key.pem().reveal()))? == key
+    mldsa.PrivateKey44.from_pem(key.pem().reveal())? == key
     mldsa.PublicKey44.from_pem(&key.public().pem())? == key.public()
     public := mldsa.PublicKey44.from(&key.public().bytes())?
     signature := mldsa.Signature44.from(&key.sign_deterministic(&[]).bytes())?
@@ -138,7 +138,7 @@ test "signed, checked and kept" {
     mut file: List(u8) = [0x30, 48, 0x30, 11, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 3, 27, 3, 33, 0]
     file.extend(&[u8(7)].concat(&List.repeat(u8(7), 31)))
     slhdsa.PublicKey.from_der(&file) is Some(_)
-    slhdsa.PrivateKey.from_pem(&str.from(key.pem().reveal()))? == key
+    slhdsa.PrivateKey.from_pem(key.pem().reveal())? == key
     slhdsa.PublicKey.from_pem(&key.public().pem())? == key.public()
 }
 test "the same signature each time" {

@@ -104,6 +104,7 @@
 - The page of `std.lru` says what it is for and its rules; what each function does is in its doc comment, and so in `snacc doc lru`.
 - `std.crypto`: `seal` of `chacha`, `gcm` and `gcmsiv` takes its nonce away instead of borrowing it, and a nonce has no copy, so that one cannot seal two messages. This breaks programs: write `seal(&key, nonce, ..)` for `seal(&key, &nonce, ..)`, and make one for each message.
 - `x25519`, `x448` and `ecdh`: `shared` gives a `keys.Shared(n)`, which no cipher takes: `hkdf` makes a key of it. This breaks programs that used it as a `Key(n)`, or name its type.
+- `std.crypto`: `from_pem` of a private key, and the key of `tls.Identity.from`, are the bytes of the file and no `str`, of which nobody can wipe the copies. This breaks programs: write `from_pem(&sys.fs.read(path)?)`, or `&text.bytes()` for a text.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

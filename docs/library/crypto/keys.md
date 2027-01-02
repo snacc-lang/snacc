@@ -38,11 +38,12 @@ Every asymmetric key type of `std.crypto` is read and written in the same way, a
 |---|---|---|
 | its own bytes | `T.from(&bytes)`, `bytes()` | `T.from(&bytes)`, `reveal()` |
 | DER | `T.from_der(&bytes)`, `der()` | `T.from_der(&bytes)`, `der()` |
-| PEM, which is DER as text | `T.from_pem(&text)`, `pem()` | `T.from_pem(&text)`, `pem()` |
+| PEM, which is DER as text | `T.from_pem(&text)`, `pem()` | `T.from_pem(&bytes)`, `pem()` |
 
 - `from` and the others return an `Option`. `from_pem` takes the first block that fits, and ignores text around it.
 - `der()` of a public key is a SubjectPublicKeyInfo (`BEGIN PUBLIC KEY`), and that of a private key is PKCS #8 (`BEGIN PRIVATE KEY`).
 - **A private key comes out as a [`Secret`](secret.md)**: it cannot be printed, and only its `reveal()` gives the bytes, which is the word to search for in a program. What `reveal` lends is not wiped once you copy it, and a file is as secret as whoever may read it.
+- **A private key is read from the bytes of its file**, as `sys.fs.read` gives them, and not from a `str`, which nobody can wipe.
 - The older `BEGIN EC PRIVATE KEY`, `BEGIN RSA PRIVATE KEY` and `BEGIN RSA PUBLIC KEY` are read too, and never written.
 
 [RSA](rsa.md) has no bytes of its own: `PublicKey.from(&modulus, exponent)` and `parts()` are its two numbers. [SLH-DSA](signatures.md) has several kinds, and `from` asks for it.
@@ -70,10 +71,10 @@ test "a key as a file" {
     ed25519.PublicKey.from_pem(&public)? == key.public()
     secret := key.pem()
     // In a program: `sys.fs.write("key.pem", secret.reveal())`, for a file that only you can read.
-    text := str.from(secret.reveal())
-    text.starts_with("-----BEGIN PRIVATE KEY-----\n")
-    ed25519.PrivateKey.from_pem(&text)? == key
+    ed25519.PrivateKey.from_pem(secret.reveal())? == key
     // The one is not taken for the other.
-    ed25519.PrivateKey.from_pem(&public) is None and ed25519.PublicKey.from_pem(&text) is None
+    text := str.from(secret.reveal())
+    text.starts_with("-----BEGIN PRIVATE KEY-----\n") and ed25519.PublicKey.from_pem(&text) is None
+    ed25519.PrivateKey.from_pem(&public.bytes()) is None
 }
 ```

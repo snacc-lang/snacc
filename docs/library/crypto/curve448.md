@@ -39,7 +39,7 @@ test "kept and sent" {
     public := base64.parse("MEIwBQYDK2VvAzkAOAFF6icLAkNZg03YO1Yjouwq1ddh/GoD+Ky2VhNv1THWMGig7riiRt+a49S98Ypcyj2NGYcHQSg=")?
     own := x448.PrivateKey.from_der(&private)?
     x448.PublicKey.from_der(&public)?.bytes() == own.public().bytes()
-    x448.PrivateKey.from_pem(&str.from(key.pem().reveal()))? == key
+    x448.PrivateKey.from_pem(key.pem().reveal())? == key
     x448.PublicKey.from_pem(&key.public().pem())? == key.public()
     // A key of low order.
     key.shared(&x448.PublicKey.from(&List.repeat(u8(0), 56))?) == None
@@ -67,7 +67,7 @@ test "kept and sent" {
     mut file: List(u8) = [0x30, 71, 2, 1, 0, 0x30, 5, 6, 3, 0x2B, 0x65, 113, 4, 59, 4, 57]
     file.extend(key.reveal())
     ed448.PrivateKey.from_der(&file)? == key
-    ed448.PrivateKey.from_pem(&str.from(key.pem().reveal()))? == key
+    ed448.PrivateKey.from_pem(key.pem().reveal())? == key
     ed448.PublicKey.from_pem(&key.public().pem())? == key.public()
     public := ed448.PublicKey.from(&key.public().bytes())?
     signature := ed448.Signature.from(&key.sign(&[]).bytes())?
