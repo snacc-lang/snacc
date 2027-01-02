@@ -40,6 +40,7 @@ ask := (sys: &System, to: net.Addr) -> Result(str) {
 |---|---|
 | `limits` | `quic.Limits(datagram, data, stream, both, one, idle)` |
 | `clients` | server only: who has to have signed client certificates |
+| `identities` | server only: [more certificates](tls.md#several-names), by name |
 | `preferred` | server only: an address that clients are to use after the handshake |
 | `timeout` | for a whole handshake, in nanoseconds. 10 seconds |
 

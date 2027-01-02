@@ -34,6 +34,7 @@ page := (sys: &System) -> Result(str) {
 | `identity` | client: for a server that asks who you are |
 | `oldest` | client: `tls.V12` for servers with [nothing newer](#servers-with-only-tls-12). `tls.V13` |
 | `clients` | server: who has to have signed client certificates. Clients without one are refused |
+| `identities` | server: [others](#several-names) that it can show |
 | `ech` | server: its `EchKey`s, to read hidden names |
 | `keys` | server: what seals its tickets. Servers with one name can share a `tls.TicketKeys.new()` |
 | `timeout` | for a whole handshake, in nanoseconds. 10 seconds |
@@ -71,6 +72,12 @@ With a `Ticket` neither side signs or sends certificates again, though both stil
 - The client checks the old certificates again, for this name, time and `roots`. The server does so for a client's.
 - Only a `Server` with the same `keys` can read a ticket, so keep one `Server` for all connections, or give several the same `keys`.
 
+## Several names
+
+A `tls.Identities.new()` holds identities by the names in their certificates, and `put(identity)` adds one. Pass it as `identities`: a server shows the one for the name that the client wants, then one for `*.` above it, else `identity`.
+
+**This also renews a certificate while the server runs.** What you `put` takes the place of the one with the same names, and of `identity` if that has them, from the next handshake on. Tasks and servers can share the value, `quic.Server` too.
+
 ## Hiding the name
 
 Everybody on the way can read which name a client asks for. With Encrypted Client Hello (RFC 9849) they only see a public name that many servers share. The client needs the server's key, which DNS has as `ech` in the HTTPS record. Pass those bytes to `connect`.
@@ -102,59 +109,4 @@ Not supported: [certificate revocation](x509.md), TLS 1.2 for servers, anything 
 
 ## Example
 
-A server and a client in one program, with a certificate that signed itself:
-
-```
-use std.crypto.tls
-use std.crypto.x509
-use std.io
-use std.net
-use std.time
-
-// Made for this page. Nobody else may trust it, since everybody has the key.
-chain := "-----BEGIN CERTIFICATE-----\nMIIBYDCCARKgAwIBAgIUPtfjvnJMcnQpkq0crWOMguzobwwwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTczNDM5WhgPMjEyNjEyMDYxNzM0Mzla\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCNp5qJ4dRWB9KS0BKypP5s\nT76Q+9w+lVo0CSYqZvtOXqN4MHYwHQYDVR0OBBYEFGQd3bHbtJrnlg2CMtYUS9Ns\nkFtiMB8GA1UdIwQYMBaAFGQd3bHbtJrnlg2CMtYUS9NskFtiMBYGA1UdEQQPMA2C\nC2V4YW1wbGUub3JnMA4GA1UdDwEB/wQEAwIHgDAMBgNVHRMBAf8EAjAAMAUGAytl\ncANBAHOLXIhyvpWv1o7ABwdeqleVqpCi3fLXhKV8L8IY/V1gL8iXi0Zbb0QWPVGd\nOjFQAsuY0h1URhxTSohbgcCYFgk=\n-----END CERTIFICATE-----\n"
-key := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIPaR1oPLh60mHthlHgtaDVrqjqdxz4j4lYOoW2sPYoIL\n-----END PRIVATE KEY-----\n"
-
-serve := (sys: &System, listener: &net.Listener) -> Result(str) {
-    identity := tls.Identity.from(&chain, &key).expect("a certificate and its key")
-    server := tls.Server(&identity, &sys.random, &sys.clock, protocols = ["echo"])
-    stream := server.accept(listener.accept()?)?
-    stream.write(&io.read_all(&stream)?)?
-    stream.shutdown()?
-    Ok("")
-}
-ask := (sys: &System, port: int) -> Result(str) {
-    roots := x509.Roots.from(&chain).expect("a certificate")
-    client := tls.Client(&roots, &sys.random, &sys.clock, protocols = ["echo"])
-    stream := client.connect(sys.net.host("127.0.0.1", port).connect()?, "example.org")?
-    stream.set_timeout(read = Some(5 * time.second))?
-    stream.write(&"hello".bytes())?
-    stream.shutdown()?
-    Ok("{stream.ready(5 * time.second)?} {io.read_str(&stream)?} by {stream.protocol()} from {stream.peer_certificates()[0].names()}")
-}
-
-main := (sys: System) -> Result(()) {
-    listener := sys.net.listen(0)?
-    port := listener.port()?
-    sides := ["server", "client"]
-    for said in sys.tasks.over(&sides, 2, (side) {
-        { side == "server" => serve(&sys, &listener), ask(&sys, port) }
-    }) {
-        text := said?
-        if text != "" { sys.stdout.print("{text}") }
-    }
-    Ok(())
-}
-```
-```output
-True hello by Some("echo") from ["example.org"]
-```
-
-```test
-use std.crypto.tls
-
-test "an identity needs both" {
-    tls.Identity.from("no certificate", "no key") is None
-    tls.Alert.from(40).str() == "the two sides have nothing in common"
-}
-```
+The tested programs are in [examples/tls.md](examples/tls.md).

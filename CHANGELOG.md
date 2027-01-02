@@ -15,6 +15,7 @@
 - A test of a type parameter for an interface finds what the names of the interface stand for: where `T is Listed(I)` holds, `I` is a type.
 - `dir.set_mode(path, mode)` changes the mode of a file or a directory.
 - `std.http`: `request.peer_certificates()` has the certificates that a client showed, for a `tls.Server` or `quic.Server` with `clients`.
+- `std.crypto.tls`: `Identities` holds certificates by name. `tls.Server` and `quic.Server` take one as `identities`, show the one for the name that a client wants, and see one that is `put` in while they run, so a certificate can be renewed without a restart.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.
