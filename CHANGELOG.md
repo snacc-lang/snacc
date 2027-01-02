@@ -30,7 +30,7 @@
 - `check` also finds `sorted`, `sorted_by` and `sorted_on` of a list that nobody uses afterwards, and `--fix` sorts it in place.
 - A program can no longer give a type of the library a `str` of its own: strings passed it by without a word.
 - A condition behind a pattern has the rule of every other: `Some(n) and (n < 0 or n > 9)` needs its parentheses.
-- `T is Type`, `T is Interface` and `f.value()` say no, and give nothing, for a type that holds a right, a function or an `any`. Nobody learns behind a `&fs.Reader` that it can write as well. Take what you need as a parameter with its own type instead.
+- `T is Type`, `T is Interface` and `f.attr()` say no, and give nothing, for a type that holds a right, a function or an `any`. Nobody learns behind a `&fs.Reader` that it can write as well. Take what you need as a parameter with its own type instead.
 - `c.errno()` and `c.set_errno()` are only for files that may use `raw`.
 - `tasks.Semaphore.new(n)` is `sys.tasks.semaphore(n)`, since waiting for one needs the right to.
 - `big.Int.parse` and `big.Decimal.parse` take no `_` between digits and no `+` in front, as `int.parse` and `f64.parse` always did.
@@ -97,6 +97,8 @@
 - `std.http`: on Linux the head of a large message says that the rest follows at once, so it is no packet of its own. An answer of 100 kB takes a server 15% fewer cycles on a Neoverse.
 - A tag that was deleted no longer breaks who depends on the version through another package, as long as a branch or a tag still leads to its commit. A warning says that it is gone.
 - A record with one part is compared and hashed as that part, without a call.
+- **Breaks programs:** `m.functions` is gone, a loop over the functions of a module. List them yourself, as in `[("copy", copy), ("list", list)]`.
+- **Breaks programs:** `i64` is gone, which was a second name for `int`.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

@@ -75,7 +75,7 @@ empty(T) := () -> T {
 ```
 
 ## Attributes
-An `@` in front of a type, a variant, a field or a function of a file attaches a value to it. The value can be of any type that you define, and does nothing by itself.
+An `@` in front of a type, a variant or a field attaches a value to it. The value can be of any type that you define, and does nothing by itself.
 
 ```
 Short := (letter: u8)
@@ -97,32 +97,9 @@ letters(T) := (_: &T) -> List(u8) {
 }
 ```
 
-`f.attr()` gives an `Option`, and the expected type decides which attribute it is: `Some(Short(letter))` asks for a `Short`. So each place has one attribute of each type, and a library never sees another library's by accident. `T.attr()` and `v.attr()` read those of a type and a variant.
+`f.attr()` gives an `Option`, and the expected type decides which attribute it is: `Some(Short(letter))` asks for a `Short`. So each place has one attribute of each type, and a library never sees another library's by accident. `T.attr()` and `v.attr()` read those of a type and a variant. Where a `T` that stands for [a right](#testing-which-type-it-is) is asked for a function that takes it, the answer is `None`.
 
 Attributes are evaluated at compile time, like everything behind an [`@`](compile.md), and see what their file defines.
-
-## Functions of a module
-`m.functions` are the functions of the module `m` that this file can name, in the order of `m`. A loop over them is written out like one over variants.
-
-```parts
-use commands
-
-// The commands that say what they do.
-listed := () -> List(str) {
-    mut out: List(str) = []
-    for f in @commands.functions { if f.attr() is Some(commands.Help(text)) { out.push("{f.name}: {text}") } }
-    out
-}
-```
-
-| Written | Is |
-|---|---|
-| `f.name` | its name |
-| `f.attr()` | its attribute of the type that is expected |
-| `f.value()` | the function, when it is of the type that is expected |
-| `m.functions.len()` | how many there are |
-
-`f.value()` is `None` for a function of another type, and for one with type parameters. So it is when you ask for a function that takes a `T`, and `T` stands for [a right](#testing-which-type-it-is). `attr()` does the same. Functions without `pub` are not listed, and neither are second names for a function from elsewhere.
 
 ## What stays closed
 A field with `priv` is not in `v.fields` outside its file. `v.sealed` says that there is one, and `v.new` is refused for a type that has one. So nobody can make a capability this way.

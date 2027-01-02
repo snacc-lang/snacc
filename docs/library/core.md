@@ -6,7 +6,7 @@ These names come from `core`, and every file sees them without `use`. For anythi
 
 | Name | Meaning |
 |---|---|
-| `int`, `i8` to `i64`, `u8` to `u64`, `str`, `List(T)`, `Array(T, n)` | see [values](../language/values.md) |
+| `int`, `i8` to `i32`, `u8` to `u64`, `str`, `List(T)`, `Array(T, n)` | see [values](../language/values.md) |
 | `bool := True \| False` | the value of a condition |
 | `Option(T) := Some(T) \| None` | something that may be missing |
 | `Result(T = (), E = any Error) := Ok(T) \| Err(E)` | something that may fail, and why: [errors](../language/errors.md) |

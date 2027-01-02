@@ -93,9 +93,6 @@ f(T) := (value: &T, n: int) { for v in @T.variants { for f in @v.fields { _ = &n
 main := () { f(&(1, 2), 1) }
 ```
 
-## `type.reflection.value`
-A value is asked for as something that it is not.
-
 ## `type.reflection.variants`
 The type has no variants.
 
