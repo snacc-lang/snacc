@@ -129,6 +129,7 @@
   stopped at the first.
 - Where a type's own module has a function of the name that a block of somebody else adds, the module's
   goes first. Both being seen was refused, and a new method in the library broke packages.
+- The pages of `std.bitset` and `std.btree` say what they are for; what each function does is in its doc comment.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

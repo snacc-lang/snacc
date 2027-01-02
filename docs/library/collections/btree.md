@@ -2,22 +2,7 @@
 
 `btree.TreeMap(K, V)` and `btree.TreeSet(T)` keep their keys sorted by `<`. Use them for range queries and nearest keys. Otherwise [`maps.Map`](maps.md) is faster, and it keeps insertion order.
 
-| Function of `TreeMap(K, V)` | Gives |
-|---|---|
-| `new()`, `from(&pairs)`, `len()` | as for `maps.Map` |
-| `has(key)`, `get(key)`, `set(key, value)`, `entry(key, start)`, `remove(key)`, `clear()` | as for `maps.Map` |
-| `entry_with`, `change`, `change_all`, `pair` | as for `maps.Map` |
-| `pop_first()`, `pop_last()` | `Option((K, V))`, takes out the least or the greatest |
-| `first()`, `last()` | `Option((&K, &V))`, the least and the greatest |
-| `floor(key)`, `ceil(key)` | the pair with the greatest key `<= key`, and with the smallest key `>= key` |
-| `pairs()`, `range(from, to)` | the pairs in order: all, or those with `from <= key < to` |
-| `keys()`, `values()` | copies, in key order |
-| `retain(fits)`, `extend(&other)`, `map(to)` | as for `maps.Map` |
-| `pairs().list()`, `range(from, to).list()` | `List((K, V))`, copies of the pairs |
-
-`TreeSet(T)` has `new()`, `from(&items)`, `len()`, `has`, `push` (returns whether it was new), `remove`, `retain`, `clear`, `first()`, `last()`, `pop_first()`, `pop_last()`, `floor`, `ceil`, `items()`, `range(from, to)` and `list()`.
-
-It combines like [`maps.Set`](maps.md): `extend(&other)`, the new sets `union`, `intersection`, `difference` and `symmetric_difference`, and `is_subset` and `is_disjoint`. All take another `TreeSet`.
+A `TreeMap` has the methods of a `maps.Map`, and a `TreeSet` those of a [`maps.Set`](maps.md). Both add what goes by order: the first and last, the nearest key with `floor` and `ceil`, and a `range(from, to)` with `from <= key < to`. `snacc doc btree` shows them.
 
 ## Example
 

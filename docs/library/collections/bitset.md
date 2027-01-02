@@ -2,14 +2,7 @@
 
 `bitset.BitSet` is a set of non-negative integers, stored as bits. It takes as many bits as the largest number needs, so use it when your numbers are small.
 
-It has the same methods as [`maps.Set`](maps.md): `new()`, `from(&items)`, `len()`, `has(n)`, `push(n)`, `remove(n)`, `clear()`, `retain`, `extend`, `union`, `intersection`, `difference`, `symmetric_difference`, `is_subset`, `is_disjoint` and `list()`, and of those of [`TreeSet`](btree.md) that go by order, `first` and `last`.
-
-| Method | Gives |
-|---|---|
-| `items()` | the numbers one by one, smallest first |
-| `list()` | the same as a list |
-| `first()`, `last()` | the smallest and the largest number |
-| `ceil(n)`, `floor(n)` | the smallest number from `n` on, the largest up to `n` |
+Its methods have the names of those of [`maps.Set`](maps.md), and what goes by order in a [`TreeSet`](btree.md) is here too: the numbers come smallest first, and there are `first`, `last`, `ceil` and `floor`. `snacc doc bitset` shows them.
 
 ## Example
 
