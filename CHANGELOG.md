@@ -138,6 +138,7 @@
 - Contributing: a function of `std` is shown by its doc comment as well as by a page, and a test of its module counts as its example.
 - The pages of `std.lists` and `std.maps` say what they are for; what each function does is in its doc comment.
 - The page of `std.strings` says what it is for; what each function does is in its doc comment.
+- A call is refused where an argument says one number for a type parameter and the wanted result another, as `x: int = add(a, a)` with two `u8`. It worked with `int`, and `y := add(a, a)` with `u8`. Write `add(int(a), a)` or `int(add(a, a))`. In a later version the argument goes first.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

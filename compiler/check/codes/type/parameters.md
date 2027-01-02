@@ -15,6 +15,16 @@ f(n: int) := () -> int { n }
 main := () { _ = f() }
 ```
 
+## `type.parameter.wanted`
+An argument says one number for a type parameter, and the wanted result another. What the function
+works out depends on which of them it is, so write it: `int(a)` for the argument, or `int(..)` around
+the call.
+
+```
+add(T: Integer) := (a: T, b: T) -> T { a +% b }
+f := (a: u8) -> int { add(a, a) }
+```
+
 ## `type.parameter.constant`
 A value parameter gets something that only code gives. Types are checked before any code runs, so a number, a constant and `+ - * / %` of them can stand there, and no call.
 

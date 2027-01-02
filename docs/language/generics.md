@@ -91,6 +91,8 @@ Log := (lines: List(str)) {
 ## What is known without an annotation
 Types come from the arguments, and from the type that is expected of the result. That also goes through methods and operators: what a method is called on gets its type from what is wanted of the method, when both are the same type with other parameters.
 
+Where an argument says one number and the wanted result another, the call is refused, since `add(a, a)` with two `u8` wraps elsewhere than with two `int`. Write `add(int(a), a)` to work with `int`, or `int(add(a, a))` to widen only the result.
+
 ```
 low := (v: Simd(u32, 4)) -> Simd(u32, 4) { v +% Simd.splat(1).shl(2) }
 ```
