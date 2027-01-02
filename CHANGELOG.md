@@ -124,6 +124,8 @@
 - `check --fix` no longer pulls in a library module for a bare name that is not defined: the message still says where one of that name stands.
 - The pages of `std.deque` and `std.heap` say what they are for; what each function does is in its doc comment.
 - **Breaks programs:** an attribute that nothing reads is refused: one of your own in front of a function, a value or a test, `@testing.Only` on anything but a test, and `@c.Library` on a function with a body.
+- `snacc package fetch` fetches every package that it can, and then names all that it could not. It
+  stopped at the first.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
