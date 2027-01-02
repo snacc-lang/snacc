@@ -16,13 +16,9 @@ ask := (host: &net.Host, what: str) -> Result(str) {
 
 ## Connecting
 
-| Function | Returns |
-|---|---|
-| `sys.net.host(name, port)` | a `Host`, the right to connect to this port of this machine only |
-| `host.connect(timeout = 30 * time.second)` | `Result(Stream, io.Error)` |
-| `sys.net.resolve(name, timeout = 30 * time.second)` | `Result(List(str), io.Error)`, the addresses of a host name. For other records see [`std.net.dns`](dns.md) |
+`sys.net.host(name, port)` is a `Host`, the right to connect to this port of this machine only, and `host.connect()` gives a `Stream`. `sys.net.resolve(name)` gives the addresses of a host name; for other records see [`std.net.dns`](dns.md).
 
-`connect` looks up the addresses of the name and tries one after the other, IPv4 and IPv6 in turn. One that is silent for 250 ms is not given up, but the next one is tried beside it, and the first that answers wins ([RFC 8305](https://www.rfc-editor.org/rfc/rfc8305)). All of that takes `timeout` at most, and the other side may stay silent that long later too. When no address works, the error is that of the first one.
+`snacc doc net` lists all of `std.net`, with what each does.
 
 ## A part of the network
 
@@ -41,11 +37,7 @@ main := (sys: System) -> Result(()) {
 }
 ```
 
-| Function | Returns |
-|---|---|
-| `net.only(&places)` | a `Result(Net, ip.Error)` that reaches these places alone |
-| `net.public()` | a `Net` that reaches only what is out in the world, by [`ip.is_global`](ip.md) |
-| `net.host(name, port)` | a `Host`, which is one place |
+`only` and `public` give a `Net` that reaches less than the one it came from.
 
 A place is a host and a port: `api.example.org:443`, `10.0.0.7:5432`, `[::1]:80`, a network like `10.0.0.0/8:443`, and `*` for any port. It holds for every protocol, [UDP and QUIC](sockets.md) too, and after a redirect.
 
@@ -58,36 +50,17 @@ A place is a host and a port: `api.example.org:443`, `10.0.0.7:5432`, `[::1]:80`
 
 ## Listening
 
-| Function | Returns |
-|---|---|
-| `sys.net.listen(port, address = "127.0.0.1")` | `Result(Listener, io.Error)`. Port 0 picks any free one |
-| `door.accept()` | `Result(Stream, io.Error)`, the next connection |
-| `door.port()` | `Result(int, io.Error)` |
-| `for stream in door` | every connection, each a `Result(Stream, io.Error)` |
-| `door.incoming()` | the same, without taking the listener from its owner |
-| `door.set_timeout(Some(nanoseconds))` | `Result((), io.Error)`. `None` waits forever |
-| `door.close()` | ends every wait for a connection, also in other tasks |
+`sys.net.listen(port)` gives a `Listener`. `accept` waits for one connection, and `for stream in door` takes them all until `close`.
 
 - Other machines only reach the listener at an address they know. Listen on `"0.0.0.0"` for all of them. On macOS another program can then still take the same port on one address, such as `127.0.0.1`, and gets the connections to it.
-- The loop ends when `close` is called or its [task](../concurrency/tasks.md) is stopped, with no item for it. An item is a `Result`, since one failed connection is no reason to stop.
-- When nobody connects within the timeout, `accept` is `io.TimedOut`.
-- After `close`, waits return `Stopped`.
+- An item of the loop is a `Result`, since one failed connection is no reason to stop.
 - As many connections can wait for `accept` as the system allows, such as `somaxconn` on Linux. A [Unix socket](sockets.md#unix-sockets) holds 128.
 
 ## Streams
 
 A `Stream` is an `io.Reader` and an `io.Writer`, and it closes when it is dropped.
 
-| On a `Stream` | Does |
-|---|---|
-| `shutdown()` | says that nothing more will be sent from here |
-| `peer_addr()`, `own_addr()` | return a `Result(Addr, io.Error)` with `host` and `port`, of the other end and of this one |
-| `set_timeout(read = Some(nanoseconds), write = Some(nanoseconds))` | sets the timeouts, after which reading and writing are `io.TimedOut`. A side you leave out gets none |
-| `timeouts()` | returns both timeouts |
-| `ready(timeout)` | returns a `Result(bool, io.Error)`, whether reading would not wait, now or within so many nanoseconds |
-| `write_within(bytes, timeout)` | returns a `Result(int, io.Error)`, how many of them went within so many nanoseconds |
-
-An accepted stream has no timeouts. After a `write` that was `io.TimedOut` nobody knows how much went: `write_within` says it, and [that of a program](../system/process.md#while-it-runs) works the same.
+`write` waits until all is gone, and `write_within` says how much went in a given time, as [that of a program](../system/process.md#while-it-runs) does. `shutdown` ends one direction only.
 
 ## Example
 

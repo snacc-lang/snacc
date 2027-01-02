@@ -146,6 +146,7 @@
 - `{ x == 3 => 1, 0 }` and a small function given to `count` no longer keep a loop over bytes from running on lanes.
 - The pages of `std.fs`, `std.time` and `std.date` say what each is for and its rules; what each function does is in its doc comment.
 - The page of `std.process` says what it is for and its rules; what each function does is in its doc comment.
+- The pages of `std.net` and `std.http` say what each is for and its rules; what each function does is in its doc comment.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
