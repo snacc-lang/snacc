@@ -185,6 +185,7 @@
 - A tuple or a record that is written out knows which field borrows what: after `p := P(&xs, &ys)`, `p.b` can still be read when `xs` changes.
 - `snacc test` no longer stops a test after 60 seconds by the clock, which failed on busy machines: it stops one that used a minute of CPU time, or that waited for a minute without computing. `--timeout TIME` is by the clock, as before. A test that waits for more than a minute needs it.
 - A copy of a tuple or a record, and a pattern that takes a name apart, know which field borrows what: after `P(_, b) := p`, `b` can still be read when what `p.a` borrowed changes.
+- `std.http`: a server of HTTP/2 takes another task for a connection only when its handler waits or a core is free. Under load it needs 4 MB, not 27, on one core of a Neoverse, and about 30, not 385, on eight.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

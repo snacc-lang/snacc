@@ -6,6 +6,7 @@ use std.os
 use std.pointers
 use std.ranges
 use std.tasks.blocks
+use std.tasks.groups
 use std.tasks.lock
 use std.tasks.monitor
 use std.tasks.running
@@ -21,8 +22,18 @@ without := 0
 inside := 1
 lent := 2
 // What a gate knows of a task. `bell` wakes it. `work` is the number of the work that it does, or
-// 0, and `seen` the one that it did when somebody looked last.
-Member := (gate: int, place: int, bell: int, work: int, seen: int)
+// 0, and `seen` the one that it did when somebody looked last. It `owes` somebody to this group, or
+// to none with 0, `since` that number and when somebody looked last since `old`.
+Member := (
+    gate: int
+    place: int
+    bell: int
+    work: int
+    seen: int
+    owes: int
+    since: int
+    old: int
+)
 member := (at: int) -> &mut Member { raw.point(at) }
 // Under its `lock`: who is there, and who waits for a place, the last one first, since it was busy
 // a moment ago. One of those, the `guard`, looks now and then whether somebody is stuck: a wait
@@ -59,20 +70,7 @@ pub Gate := priv (room: List(int)) {
     }
     at := (&self) -> int { pointers.address(&self.room) }
     // This task is one of them until what this gives is dropped. It has no place yet.
-    pub join := (&self) -> Joined {
-        none: List(Member) = []
-        // In a test its schedule says who goes on.
-        blocks.mine().schedule != 0 => Joined([], 0)
-        out := Joined(List.repeat(0, words(&none)), blocks.mine().gate)
-        me := pointers.address(&out.room)
-        member(me).gate = self.at()
-        close(self.at())
-        all := state(self.at())
-        all.all.push(me)
-        free(self.at())
-        blocks.mine().gate = me
-        out
-    }
+    pub join := (&self) -> Joined { join(self.at()) }
     // Nobody waits here any more.
     pub open := (&self) {
         close(self.at())
@@ -93,6 +91,26 @@ pub Gate := priv (room: List(int)) {
         state(self.at()).all = []
         state(self.at()).waiting = []
     }
+}
+// The gate of this task, or 0.
+pub own := () -> int {
+    me := blocks.mine().gate
+    { me == 0 => 0, member(me).gate }
+}
+// The same as `Gate.join` by what `own` gave. 0 is none.
+pub join := (gate: int) -> Joined {
+    none: List(Member) = []
+    // In a test its schedule says who goes on.
+    gate == 0 or blocks.mine().schedule != 0 => Joined([], 0)
+    out := Joined(List.repeat(0, words(&none)), blocks.mine().gate)
+    me := pointers.address(&out.room)
+    member(me).gate = gate
+    close(gate)
+    all := state(gate)
+    all.all.push(me)
+    free(gate)
+    blocks.mine().gate = me
+    out
 }
 // A task of a gate. `outer` is what it is in another one, which a server in a handler has.
 pub Joined := priv (room: List(int), outer: int) {
@@ -163,18 +181,70 @@ wait := (gate: int, me: int) {
             lock.wait_for(bell, rung, most)
         }
         close(gate)
-        if all.guard == me and lock.look(bell) == rung { watch(gate) }
+        if all.guard == me and lock.look(bell) == rung { pay(gate, &watch(gate)) }
     }
-    if all.guard == me {
-        all.guard = 0
-        all.awake = 0
-        if all.waiting.last() is Some(next) { ring(next) }
+    if all.guard == me { all.guard = 0, all.awake = 0 }
+    if all.guard == 0 {
+        // Without anybody to look after them nobody may owe, and a core may be free as well.
+        if all.waiting.last() is Some(next) { ring(next) } else { pay(gate, &due(gate, False)) }
     }
 }
-// Takes the place of each who does the same as the last time. The lock is held.
-watch := (gate: int) {
+// Has somebody come to each of these groups, which were counted with `due`. The lock is held before
+// and behind it.
+pay := (gate: int, all: &List(int)) {
+    if all.len() == 0 { return }
+    free(gate)
+    for group in all { groups.begin(group) }
+    close(gate)
+}
+// The groups that somebody has to come to now: of all who owe, or only of those who did the same
+// the last time. The lock is held, so none of these groups ends before it was counted.
+due := (gate: int, is_old: bool) -> List(int) {
+    mut out: List(int) = []
+    for one in &state(gate).all {
+        it := member(one)
+        if it.owes == 0 { continue }
+        state(gate).awake = 1
+        if is_old and it.since != it.old { it.old = it.since, continue }
+        if groups.count(it.owes) { out.push(it.owes) }
+        it.owes = 0
+    }
+    out
+}
+// The group of this task needs somebody else for its next item only once this task waits, or takes
+// long: all cores have work. False: somebody has to come now.
+pub owe := (group: int) -> bool {
+    me := blocks.mine().gate
+    me == 0 => False
+    gate := member(me).gate
+    close(gate)
+    all := state(gate)
+    fits := member(me).owes == 0 and all.guard != 0 and all.taken >= all.most
+    if fits {
+        all.count += 1
+        member(me).owes = group
+        member(me).since = all.count
+        if all.awake == 0 { all.awake = 1, ring(all.guard) }
+    }
+    free(gate)
+    fits
+}
+// This task takes the next item of that group itself.
+pub settle := (group: int) {
+    me := blocks.mine().gate
+    if me == 0 or lock.look(raw.address(&member(me).owes)) != group { return }
+    gate := member(me).gate
+    close(gate)
+    // Somebody can have come just now.
+    if member(me).owes == group { member(me).owes = 0 }
+    free(gate)
+}
+// Takes the place of each who does the same as the last time, and gives the groups that somebody
+// has to come to. The lock is held.
+watch := (gate: int) -> List(int) {
     all := state(gate)
     all.awake = 0
+    out := due(gate, True)
     for one in &all.all {
         it := member(one)
         if it.place != inside or it.work == 0 { continue }
@@ -183,6 +253,7 @@ watch := (gate: int) {
         it.seen = it.work
     }
     admit(gate)
+    out
 }
 // This task has something to do now, which may take long.
 pub begin := () {
@@ -201,9 +272,13 @@ pub begin := () {
 // This task waits for something, and others can have its place for that long.
 pub lend := () {
     me := blocks.mine().gate
-    if me == 0 or lock.look(raw.address(&member(me).place)) != inside { return }
+    if me == 0 { return }
+    owes := lock.look(raw.address(&member(me).owes)) != 0
+    if not owes and lock.look(raw.address(&member(me).place)) != inside { return }
     gate := member(me).gate
     close(gate)
+    group := member(me).owes
+    member(me).owes = 0
     // Somebody can have taken it just now.
     if member(me).place == inside {
         member(me).place = lent
@@ -211,6 +286,7 @@ pub lend := () {
         admit(gate)
     }
     free(gate)
+    if group != 0 and groups.count(group) { groups.begin(group) }
 }
 // It goes on at once, whoever is there: it can hold what the others wait for.
 pub back := () {
@@ -325,4 +401,77 @@ test "nobody looks for those who are stuck while nobody works" {
         }
     }) { }
     came[0] == 2
+}
+// Four numbers.
+Four := (at: int = 0) {
+    next := (&mut self) -> Option(int) {
+        self.at == 4 => None
+        self.at += 1
+        Some(self.at - 1)
+    }
+}
+// A gate with room for one, where one task waits for a place and the other shares four numbers out.
+// Gives how often that one had something to do, and None when the other got its place meanwhile, as
+// it does when the first one stands still for long.
+tried := (by: (&Gate, int) -> ()) -> Option(int) {
+    gate := Gate.of(1)
+    none: Option(int) = None
+    out := monitor.new(none)
+    gone := [0]
+    left := pointers.address(&gone)
+    for _ in running.plain().over(&[True, False], 2, (is_first) {
+        _place := gate.join()
+        if is_first {
+            enter()
+            begin()
+            while not gate.has_more() and lock.look(left) == 0 { os.sleep(time.microsecond) }
+            running.plain().spread(Four(), 4, (n) { by(&gate, n) })
+            count := lock.look(raw.address(&state(gate.at()).count))
+            if lock.look(left) == 0 { out.change((it) { it = Some(count) }) }
+            gate.open()
+        } else {
+            while lock.look(raw.address(&state(gate.at()).count)) == 0 {
+                os.sleep(time.microsecond)
+            }
+            enter()
+            _ = raw.fetch_add(left, 1)
+        }
+    }) { }
+    out.get()
+}
+test "nobody else comes for the next item while all cores have work" {
+    // It began once, and owed somebody for each.
+    mut found: Option(int) = None
+    while found is None { found = tried((_gate, _n) { }) }
+    found == Some(5)
+}
+test "somebody comes for the next item once one waits, is stuck, or nobody looks after it" {
+    for how in 0..3 {
+        came := monitor.new(0)
+        _ = tried((gate, n) {
+            came.change((it) { it += 1 })
+            if n == 0 {
+                how is {
+                    0 => came.when((it) { it > 1 }, (_it) { }).expect("no end")
+                    1 => while came.get() < 2 { }
+                    _ => {
+                        gate.open()
+                        while came.get() < 2 { }
+                    }
+                }
+            }
+        })
+        came.get() == 4
+    }
+}
+test "who owes somebody to one group keeps that while it works for another" {
+    came := monitor.new(0)
+    _ = tried((_gate, n) {
+        came.change((it) { it += 1 })
+        if n == 0 {
+            running.plain().spread(Four(), 4, (_m) { })
+            while came.get() < 2 { }
+        }
+    })
+    came.get() == 4
 }

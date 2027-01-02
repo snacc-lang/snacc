@@ -7,6 +7,7 @@ use std.os.stacks
 use std.pointers
 use std.tasks.blocks
 use std.tasks.chain
+use std.tasks.gates
 use std.tasks.lock
 use std.tasks.order
 use std.tasks.still
@@ -90,8 +91,13 @@ pub expire := (group: int) {
     if lock.look(raw.address(&record(group).stopped)) == 0 { stop(group, waits.late) }
     lock.give(family)
 }
-// Counts this thread to those of the group.
-pub join := (group: int) { open(group), record(group).inside += 1, shut(group) }
+// Counts this thread to those of the group. All that come later are at its gate as well.
+pub join := (group: int) {
+    open(group)
+    record(group).inside += 1
+    record(group).gate = gates.own()
+    shut(group)
+}
 // Calls `by` as a task of the group that this thread was counted to.
 pub work(R) := (group: int, by: () -> R) -> R {
     before := lock.swap(raw.address(&blocks.mine().group), group)
@@ -126,6 +132,7 @@ holds := (group: int, one: int) -> bool {
 }
 // Whether this thread gets the next item. It waits for the others, and for room for a result.
 pub may_take := (group: int) -> bool {
+    if record(group).gate != 0 { gates.settle(group) }
     lock.take(raw.address(&record(group).lock))
     while record(group).ended == 0 and record(group).left == 0 {
         if record(group).taking == 0 and record(group).results < record(group).most {
@@ -142,24 +149,40 @@ pub may_take := (group: int) -> bool {
 }
 // Whether to work on the item, after getting one or none.
 pub took := (group: int, found: bool) -> bool {
+    owes := found and record(group).gate != 0 and gates.owe(group)
     lock.take(raw.address(&record(group).lock))
     record(group).taking = 0
     if not found { record(group).ended = 1 }
     goes_on := found and record(group).left == 0
     more := goes_on
+        and not owes
         and record(group).idle == 0
         and record(group).lazy == 0
         and record(group).inside < record(group).most
     if more { record(group).inside += 1 }
-    is_awaited := record(group).idle > 0
+    is_awaited := record(group).idle > 0 and not (goes_on and owes)
     if is_awaited { _ = raw.fetch_add(raw.address(&record(group).room), 1) }
     // Whoever wakes up needs the lock next. This thread is inside, so the group stays.
     lock.give(raw.address(&record(group).lock))
     if is_awaited { order.wake(raw.address(&record(group).room), { goes_on => 1, lock.all }) }
-    if more and hire(group, False) is Err(_) { leave(group) }
+    if owes and not goes_on { gates.settle(group) }
+    if more { begin(group) }
     order.pause()
     goes_on
 }
+// For a task that took an item and owes somebody for the next one: wakes one who waits for that.
+// True: nobody does, and one more was counted, for `begin`.
+pub count := (group: int) -> bool {
+    lock.take(raw.address(&record(group).lock))
+    goes_on := record(group).ended == 0 and record(group).left == 0
+    more := goes_on and record(group).idle == 0 and record(group).inside < record(group).most
+    if more { record(group).inside += 1 }
+    if goes_on and record(group).idle > 0 { ring(raw.address(&record(group).room), 1) }
+    lock.give(raw.address(&record(group).lock))
+    more
+}
+// Finds a thread for one that was counted.
+pub begin := (group: int) { if hire(group, False) is Err(_) { leave(group) } }
 // Starts one more thread for the group of this task. False: it has as many as it may, or the system
 // gives none.
 pub call := () -> bool {
@@ -341,6 +364,10 @@ waiting := () -> int {
         if fits { return group }
     }
 }
+placed := (group: int, work: (int) -> ()) {
+    _place := gates.join(record(group).gate)
+    work(record(group).state)
+}
 serve := () {
     stacks.settle()
     while {
@@ -353,7 +380,7 @@ serve := () {
         schedule := record(group).schedule
         if schedule != 0 { order.begin(schedule) }
         work: &((int) -> ()) = raw.point(raw.address(&record(group).work))
-        work(record(group).state)
+        if record(group).gate == 0 { work(record(group).state) } else { placed(group, work) }
         _ = lock.swap(raw.address(&blocks.mine().group), 0)
         leave(group)
         if schedule != 0 { order.leave(schedule) }
