@@ -1,6 +1,7 @@
 use harness.clock
 use harness.judge
 use harness.place
+use harness.program.family
 use std.bytes
 use std.io
 use std.lists
@@ -15,7 +16,7 @@ words := (e: io.Error) -> str { e.str() }
 // What says more has no end.
 most := 64 * 1024 * 1024
 // A program that has ended leaves the pipe to whoever it started. Those get so many beats to end.
-farewell := 10
+pub farewell := 10
 
 // Besides its arguments. With `apart` what it writes to stderr is `err` and not in between.
 pub How := (
@@ -38,8 +39,9 @@ pub snacc := (
     at: &place.Place
     how: How = How()
 ) -> Result(Run, str) {
-    stream := started(&by.snacc, &args, at.path, &how)?
-    Ok(Run.of(by, args, stream, how.limits, how.terminal))
+    mark := marked(by)
+    stream := started(&by.snacc, &args, at.path, &how, mark)?
+    Ok(Run.of(by, args, stream, how.limits, how.terminal, mark))
 }
 // A program of the system, or one at a path.
 pub start := (
@@ -60,25 +62,32 @@ pub begin := (
     at: &place.Place
     how: How = How()
 ) -> Result(Run, str) {
-    stream := started(&program, &args, at.path, &how)?
+    mark := marked(by)
+    stream := started(&program, &args, at.path, &how, mark)?
     mut all := [name]
     all.extend(&args)
-    mut run := Run.of(by, all, stream, how.limits, how.terminal)
+    mut run := Run.of(by, all, stream, how.limits, how.terminal, mark)
     run.program = Some(program)
     Ok(run)
 }
+// All that a program starts has this in its environment, also what leaves its tree. So it is found
+// when it stays. One that only begins to start still has the environment of the suite.
+marked := (by: &judge.Judge) -> str { "{family.mark}={by.sys.random.seed()}" }
 started := (
     program: &process.Program
     args: &List(str)
     dir: str
     how: &How
+    mark: &str
 ) -> Result(process.Stream, str) {
+    mut env := how.env.copy()
+    if mark.cut("=") is Some((name, value)) { env.set.push((name, value)) }
     options := process.Options(
         stdin = how.input.copy()
         dir = dir
         merged = not how.apart and not how.terminal
         memory = how.memory.copy()
-        env = how.env.copy()
+        env = env
     )
     {
         how.terminal => program.terminal(args, how = options)
@@ -91,8 +100,9 @@ pub unit := (by: &judge.Judge) -> Result(int, str) {
     how := How(limits = clock.Limits(units = 1, unit = Some(10 * time.minute)))
     place.within(by, "unit", (at) {
         args := ["build", "compiler", "--library", "library", "--out", at.at("compiler")]
-        stream := started(&by.snacc, &args, ".", &how)?
-        done := Run.of(by, args, stream, how.limits.copy(), False).ends()?
+        mark := marked(by)
+        stream := started(&by.snacc, &args, ".", &how, mark)?
+        done := Run.of(by, args, stream, how.limits.copy(), False, mark).ends()?
         done.code != 0 => Err("the compiler cannot be built, to measure others by it: {done.out}")
         Ok(done.cpu)
     })
@@ -105,6 +115,7 @@ pub Run := (
     stream: process.Stream
     watch: clock.Watch
     terminal: bool
+    mark: str
     // Its file goes with this, and Windows needs it until the end.
     program: Option(process.Program) = None
     said: List(u8) = []
@@ -118,9 +129,10 @@ pub Run := (
         stream: process.Stream
         limits: clock.Limits
         terminal: bool
+        mark: str
     ) -> Run {
         watch := clock.Watch.new(&by.sys.clock, limits)
-        Run(by, args.join(" "), stream, watch, terminal)
+        Run(by, args.join(" "), stream, watch, terminal, mark)
     }
     // Waits until it has said this.
     pub says := (&mut self, word: &str) -> Result((), str) {
@@ -186,22 +198,24 @@ pub Run := (
         while it.hear("waited for its end")? {
             if it.stream.poll().map_err(words)? is None { continue }
             since := ended.or(it.watch.beats)
-            ended = Some(since)
-            if it.watch.beats - since >= farewell {
+            if it.watch.beats - since < farewell {
+                ended = Some(since)
+                continue
+            }
+            // Each program that starts has all pipes of this one from the `clone` to the `exec`,
+            // for seconds on a busy machine. Then nobody is left here, and the pipe ends by itself.
+            if family.left(it.by, it.stream.pid(), it.mark)?.len() > 0 {
                 return Err(it.failed("has ended, and left a program behind"))
             }
+            ended = None
         }
         mut code := it.stream.poll().map_err(words)?
         while code is None {
             it.look("waited for its end")?
             code = it.stream.poll(clock.beat).map_err(words)?
         }
-        Ok(Done(
-            code.or(0)
-            it.rest()
-            str.from(&it.err)
-            it.stream.cpu().map_err(words)?
-        ))
+        cpu := it.stream.cpu().map_err(words)?
+        Ok(Done(code.or(0), it.rest(), str.from(&it.err), cpu))
     }
     // Takes what it says next, or nothing after a beat. False once there is no more.
     hear := (&mut self, why: str) -> Result(bool, str) {
@@ -229,73 +243,17 @@ pub Run := (
     }
     // Ends all of it, and says what it was like.
     failed := (&mut self, what: str) -> str {
-        family := family(self.by, self.stream.pid())
+        left := family.left(self.by, self.stream.pid(), self.mark)
         _ = self.stream.stop(0)
-        left := family is {
+        shown := left is {
             Ok(all) => {
                 // Those of one that has ended are not found by `stop`.
-                gone := ended(self.by, &all)
-                shown := all.map((one) { "{one.name} {one.process} ({one.state})" }).join(", ")
-                "{ shown == "" => "nothing", shown }{ gone is Err(why) => ", not ended: {why}", "" }"
+                gone := family.ended(self.by, &all)
+                "{ all.len() == 0 => "nothing", family.shown(&all) }{ gone is Err(why) => ", not ended: {why}", "" }"
             }
             Err(why) => "unknown, {why}"
         }
         last := str.from(&self.said.slice(numbers.max(self.said.len() - 300, 0), self.said.len()))
-        "`{self.what}` {what}\n  used {self.watch}\n  there were {left}\n  last said {last.trim()}"
+        "`{self.what}` {what}\n  used {self.watch}\n  there were {shown}\n  last said {last.trim()}"
     }
-}
-// One of the programs that a run consists of, with its `state` as `ps` says it.
-Member := (process: int, parent: int, group: int, state: str, name: str)
-// Whether the process with this number runs.
-pub lives := (by: &judge.Judge, number: &str) -> Result(bool, str) {
-    Ok(running(by)?.any((one) { one.process.str() == number }))
-}
-// A program and those below it that still run.
-family := (by: &judge.Judge, top: int) -> Result(List(Member), str) {
-    all := running(by)?
-    mut known := [top]
-    mut at := 0
-    while at < known.len() {
-        above := known[at]
-        for one in &all {
-            if (one.parent == above or one.group == above) and not known.has(&one.process) {
-                known.push(one.process)
-            }
-        }
-        at += 1
-    }
-    Ok(all.filter((one) { known.has(&one.process) }))
-}
-// All that run. Windows has no `ps`.
-running := (by: &judge.Judge) -> Result(List(Member), str) {
-    process.system == "windows" => Ok([])
-    ps := by.sys.process.program("ps").map_err(words)?
-    // Each by itself: what stands behind a `=` is the heading, up to the end of the argument.
-    mut args := ["-A"]
-    for column in ["pid=", "ppid=", "pgid=", "stat=", "comm="] { args.extend(&["-o", column]) }
-    got := ps.capture(&args).map_err(words)?
-    got.code != 0 => Err("ps ends with {got.code}: {got.stderr}")
-    mut all: List(Member) = []
-    for line in got.stdout.lines() {
-        parts := line.words()
-        if parts.len() < 5 or parts[3].starts_with("Z") { continue }
-        mut numbers: List(int) = []
-        for part in parts.slice(0, 3) {
-            Some(number) := int.parse(&part) else => return Err("ps says what nobody knows: {line}")
-            numbers.push(number)
-        }
-        name := parts.slice(4, parts.len()).join(" ")
-        all.push(Member(numbers[0], numbers[1], numbers[2], parts[3].copy(), name))
-    }
-    Ok(all)
-}
-// Ends those that are still there.
-ended := (by: &judge.Judge, all: &List(Member)) -> Result((), str) {
-    all.len() == 0 => Ok(())
-    mut args := ["-KILL"]
-    for one in all { args.push(one.process.str()) }
-    kill := by.sys.process.program("kill").map_err(words)?
-    // It fails for one that is gone already.
-    _ = kill.capture(&args).map_err(words)?
-    Ok(())
 }
