@@ -124,7 +124,7 @@ serve := (sys: &System) -> Result(()) {
 
 - `Opened` comes first and once, `Ended` last and once, with what `closing()` says. Keep a copy of the `Rc` to send at any time, and drop it on `Ended`: until then the connection stays open.
 - `send` waits while the client reads too slowly, up to `idle` for each 16 KB. In `talk` that takes one of the tasks that can be [`waiting`](http.md#limits).
-- When the door gives nobody anymore, a socket that is silent for a second is closed with 1001, and one that goes on talking after the [`grace`](http.md#limits).
+- When the listener gives nobody anymore, a socket that is silent for a second is closed with 1001, and one that goes on talking after the [`grace`](http.md#limits).
 
 ## Example
 

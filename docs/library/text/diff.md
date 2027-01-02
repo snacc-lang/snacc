@@ -7,6 +7,8 @@ Compares two texts line by line, for when you want to show what changed.
 | `lines(&old, &new)` | `List(Edit)`, with the fewest lines removed and added. An `Edit` is `Same(line)`, `Removed(line)` or `Added(line)` |
 | `print(&old, &new, colors, around = 3)` | `str`, with `-` and `+` in front of changed lines, `around` lines of context, and `...` for what is left out |
 
+Line ends are not compared: a last line with and without one is the same, and so are `\n` and `\r\n`.
+
 `colors` is an [`ansi.Colors`](../terminal/ansi.md) and is off by default.
 
 ## Example

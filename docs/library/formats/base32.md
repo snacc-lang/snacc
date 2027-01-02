@@ -10,7 +10,7 @@ Write bytes as text that people can read out and type: it uses one case only. It
 Both take an `alphabet` and `padded = True`, which have to be the same for writing and reading.
 
 - `Standard` is the usual alphabet, and `Hex` sorts as the bytes do.
-- `Crockford` is for people. It leaves out letters that look like digits, has no padding, and reads either case.
+- `Crockford` is for people. It leaves out letters that look like digits, has no padding, reads either case, and skips `-`.
 - `padded = False` leaves out the `=` at the end.
 
 For a secret, take [`std.secret.text`](../crypto/secret.md#stdsecrettext): how long this takes depends on the bytes.

@@ -40,7 +40,6 @@ Routes are a list, and a handler is a function of the shared state, the request 
 
 ```parts
 use std.http
-use std.net
 
 site := () -> http.Router {
     http.Router.new([

@@ -64,7 +64,7 @@ main := (sys: System) {
 3.14
 6.0
 ```
-A record has fields, a variant type is one of several cases. `is` matches a value and must cover every case. Functions between the braces are methods.
+A record has fields, a variant type is one of several cases. `is` matches a value and must cover every case. Functions between the braces are methods, and `&self` lends them the value to read, as [section 6](#6-ownership) says.
 
 ## 5. Missing values and errors
 ```
@@ -113,7 +113,7 @@ main := (sys: System) {
 ```output
 [("to", 2), ("be", 2), ("or", 1), ("not", 1)]
 ```
-`use std.maps` is a module of the library, `use shapes.circle` the file `shapes/circle.sn` next to `main.sn`. A definition is for its own file until it says `pub`. A method that changes its value needs a `mut` to change, as `counts` is here. In `sorted_on` below, `(entry) { ... }` is a function without a name.
+`use std.maps` is a module of the library, `use shapes.circle` the file `shapes/circle.sn` next to `main.sn`. A definition is for its own file until it says `pub`. A method that changes its value needs a `mut` to change, as `counts` is here.
 
 ## 8. The outside world
 ```
@@ -131,10 +131,10 @@ main := (sys: System) -> Result((), io.Error) {
 ```output
 2 lines, 0 arguments
 ```
-`sys` has `fs`, `net`, `clock`, `env`, `process` and more. Hand a function only the part that it needs, and its signature says what it can do. A test hands it a stand-in. For work on all cores and many requests at once, see [concurrency](guide/concurrency.md).
+`print` ends the line, unless you give it another `end`. A line that somebody types comes from `sys.stdin`, and [std.io](library/system/io.md) reads it. `sys` has `fs`, `net`, `clock`, `env`, `process` and more. Hand a function only the part that it needs, and its signature says what it can do. A test hands it a stand-in. For work on all cores and many requests at once, see [concurrency](guide/concurrency.md).
 
 ## 9. A small program
-`tally` prints the five most frequent words of a file, the most frequent first. Put it in `tally/main.sn`.
+`tally` prints the five most frequent words of a file, the most frequent first. Put it in `tally/main.sn`. Here `(entry) { ... }` is a function without a name, a bare `Result` is `Result((), any Error)` with `()` for no value, and `take(5)` gives the first five items.
 ```test
 use std.(fs, lists, maps, sort, strings)
 Entry := (word: str, times: int)

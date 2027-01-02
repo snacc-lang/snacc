@@ -10,7 +10,7 @@ greet := (sys: System, name: str) { sys.stdout.print("hello {name}") }
 Without `->`, a function returns `()`. Its type is written `(int, int) -> int`. Functions can call themselves and each other.
 
 ## Calls
-Arguments can be named: `add(1, 2)` or `add(a = 1, b = 2)`. Named ones come after unnamed ones. Names work where the function itself is known. A function that was passed along has only its type, `(int, int) -> int`, which has no names. No two functions share a name.
+Arguments can be named: `add(1, 2)` or `add(a = 1, b = 2)`. Named ones come after unnamed ones. Names work where the function itself is known. A function that was passed along has only its type, `(int, int) -> int`, which has no names. There is no overloading: no two functions share a name.
 
 ### Default values
 A parameter can have a default, which is used when a call leaves it out:

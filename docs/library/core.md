@@ -32,7 +32,7 @@ These names come from `core`, and every file sees them without `use`. For anythi
 |---|---|
 | every type | `x.str()`, see [below](#every-value-as-a-string), and `x.copy()`, unless it has a [`drop`](../language/types.md#owning-something) |
 | `Rc(T)` | `s.value()`, a `&T`, and `s.swap(other) -> Option(T)` |
-| every integer | `n.str()`, and on the type `u16.parse(&t) -> Option(u16)`, `u16.from(n)`, `u16.truncate(n)`, `u16.min()`, `u16.max()` |
+| every integer | `n.str()`, and on the type `u16.parse(&t) -> Option(u16)`, `u16.from(n) -> Option(u16)`, `u16.truncate(n)`, `u16.min()`, `u16.max()` |
 | `f32`, `f64` | `x.str()`, `x.fixed(2)` with so many digits behind the point, `x.abs()`, `x.sqrt()`, `x.floor()`, `x.ceil()`, `x.trunc()`, `x.round()`, `x.is_nan()`, `x.is_finite()`, `x.total_cmp(&y)` for a [total order](../language/values.md#floats), `x.bits()`, and on the type `f64.parse(&t) -> Option(f64)`, which reads anything `str` writes, `inf` and `nan` included, `f64.from_bits(n)`, `f64.max()`, `f64.inf()`, `f64.nan()` |
 | `bool` | `b.str()` |
 | `Option(T)`, `Result(T, E)` | [`or`, `map`, `map_err`, `context`, `ok`, `ok_or`, `expect`](../language/errors.md#handling-one) |
@@ -40,7 +40,7 @@ These names come from `core`, and every file sees them without `use`. For anythi
 | `List(u8)` | `xs.push_str(&t)` adds the bytes of a string, `xs.push_slice(&t, from, to)` those from `from` up to `to`, and `xs.push_int(n)` the digits of an integer, without making one |
 | `Array(T, n)` | `n` items stored inline in the value: `key: Array(u8, 32) = Array.repeat(0)`, `Array.from(&list, at)`, and a literal `[1, 2, 3]` where an array is expected. `a.len()`, `a.get(i)`, `a[i]`, `a.swap(one, other)`, `a.list()`. It takes at most 1 MiB |
 | `Simd(T, n)` | `n` numbers processed together, where `n` is a power of two: see [lanes](../language/lanes.md) |
-| `List(T)` | `List.repeat(0, 9)`, each item a copy of the first, `xs.len()`, `xs.get(i)`, `xs[i]`, `xs.push(item)`, `xs.pop() -> Option(T)`, `xs.truncate(len)`, `xs.swap(one, other)`, `xs.pushed(item) -> List(T)`, which takes the list and gives it back one longer |
+| `List(T)` | `List.repeat(0, 9)`, each item a copy of the first, `xs.len()`, `xs.get(i)`, `xs[i]`, `xs.push(item)`, `xs.pop() -> Option(T)`, `xs.truncate(len)`, which empties the list for a negative `len`, `xs.swap(one, other)`, `xs.pushed(item) -> List(T)`, which takes the list and gives it back one longer |
 
 ## Every value as a string
 Every value has `str` and can go inside a string: `"{config}"`. That only borrows it. A type chooses how it looks with a `str` of its own. Without one, it prints as you would write it in a program, with all of its fields:

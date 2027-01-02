@@ -52,7 +52,7 @@ Brotli is not offered, since std has none.
 - `next` can wait for an event. An empty event is a comment, which keeps the connection busy.
 - **The answer holds one of the server's [`workers`](http.md#limits) while it lasts.** A server has at most `workers - 1` of them at once, 63 by default, and one address at most half of those. The next gets a 503. Behind a proxy all have its address, so give the server more `workers` there. When all listeners hear the same, use a topic. One that leaves gives its place back within a second, also while `next` waits.
 - It holds no borrow, since it outlives the handler.
-- Once the door gives nobody anymore, it ends with its next event. One with no event within `grace` (5 seconds) is stopped: a wait in `next` fails, as in any stopped [task](../concurrency/tasks.md).
+- Once the listener gives nobody anymore, it ends with its next event. One with no event within `grace` (5 seconds) is stopped: a wait in `next` fails, as in any stopped [task](../concurrency/tasks.md).
 
 ### A topic
 
@@ -105,7 +105,7 @@ To send a form with files, use [`http.multipart`](web.md#file-uploads).
 
 ## std.http: a server that ends well
 
-This logs each request and lets the answers under way finish. Once the door is closed, it gives nobody anymore:
+This logs each request and lets the answers under way finish. Once the listener is closed, it gives nobody anymore:
 
 ```
 use std.crypto.x509

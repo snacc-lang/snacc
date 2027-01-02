@@ -20,7 +20,7 @@ serve := (sys: &System, identity: &tls.Identity) -> Result(()) {
 
 ## The server
 
-`server.run_quic(door, &socket, &secure, handler)` answers who comes through the door, which gives the arrivals of `socket`. It ends as `run` does. The protocol of `secure` has to be `h3`.
+`server.run_quic(door, &socket, &secure, handler)` answers who comes through the listener, which gives the arrivals of `socket`. It ends as `run` does. The protocol of `secure` has to be `h3`.
 
 Browsers come over TCP first. Run a server with `run_tls` beside it, and have its answers say where HTTP/3 is: `alt-svc: h3=":443"; ma=86400`.
 

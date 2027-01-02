@@ -7,7 +7,7 @@ Searches a `List(u8)` the way `std.strings` searches a `str`, so you don't have 
 | `find(src, what: &str)`, `find_last(src, what: &str)` | `Option(int)`, the first and the last position in the list |
 | `count(src, what: &str)` | `int`, how often it occurs, without overlaps |
 
-The last two arguments, `from` and `to`, search only that part. `from` outside the list panics, and `to` stops at its end.
+The last two arguments, `from` and `to`, search only that part. `from` outside the list panics, and `to` stops at its end. A `to` before `from` panics.
 
 Searching for one byte takes a step per 64 bytes of input. A longer `what` checks two of its rarer bytes, 16 positions at a time. No input makes it slow.
 

@@ -35,6 +35,7 @@ A `big.Decimal` is an integer plus a number of digits after the point, so `0.1 +
 |---|---|
 | `Decimal.new(units, scale = 0)` | `new(1999, 2)` is `19.99`; `Decimal.from(&int, scale)` for a `big.Int`, `Decimal.zero()` |
 | `Decimal.parse(&text, most = 10_000)` | `Option(big.Decimal)` of `-12.50`, `2.5e-3` or `1e+5`. An exponent beyond `most` is `None` |
+| `new(unscaled, places)` and the others that take places | negative places panic |
 | `+ - *` | exact: a sum has as many places as the longer operand, a product as many as both together |
 | `div(&by, places, rounding = HalfEven)` | `Option`, `None` for a zero divisor. A quotient may not be exact, so you choose the places |
 | `round(places, rounding = HalfEven)`, `trimmed()` | with exactly `places` digits; without trailing zeros |

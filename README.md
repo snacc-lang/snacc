@@ -10,7 +10,7 @@
 <p align="center">
   <a href="https://snacc.bar">Website</a> &nbsp;&nbsp;
   <a href="docs/tour.md">Tour</a> &nbsp;&nbsp;
-  <a href="docs/guide/README.md">Cookbook</a> &nbsp;&nbsp;
+  <a href="docs/guide/README.md">Guide</a> &nbsp;&nbsp;
   <a href="https://snacc.bar/manual">Docs</a>
 </p>
 
