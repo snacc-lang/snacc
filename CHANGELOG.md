@@ -81,6 +81,7 @@
   - A function written in a block borrows only the fields it names: `self.items.retain((x) { x < self.limit })`.
   - A number or another part that holds no reference can still be read and changed after the borrow of its record ended: `p.at` of a `Parser(&text, 0)`.
 - A refused borrow more often says what to write, as a fix the editor can apply: loop over a copy, take the value or a copy of an item, take an item out with `replace`, or define a name in the inner block.
+- `std.http`: `Rate.answer` counts all addresses of one IPv6 network of 64 bits together. Whoever had one of those networks had as many counts as they wanted.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

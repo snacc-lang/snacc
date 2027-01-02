@@ -77,7 +77,7 @@ On a `Rate`:
 
 - `rate.take(key)` returns None, or how long to wait.
 - `rate.wait(key = "")` waits that long, also for what is no request, such as so many calls a second.
-- `rate.answer(&request, by)` counts by address and says 429 with `retry-after`.
+- `rate.answer(&request, by)` counts by address, and by network of 64 bits for IPv6, where one owner has all of those addresses. It says 429 with `retry-after`.
 
 ## A log
 
