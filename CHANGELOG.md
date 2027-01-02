@@ -184,6 +184,7 @@
 - A field can move out of a name: after `names := c.names` the other fields of `c` are still there, and `c` is whole again once `c.names` has a new value. A type with a `drop` still needs all of its fields: [references](https://github.com/snacc-lang/snacc/blob/main/docs/language/references.md#what-copies-and-what-moves).
 - A tuple or a record that is written out knows which field borrows what: after `p := P(&xs, &ys)`, `p.b` can still be read when `xs` changes.
 - `snacc test` no longer stops a test after 60 seconds by the clock, which failed on busy machines: it stops one that used a minute of CPU time, or that waited for a minute without computing. `--timeout TIME` is by the clock, as before. A test that waits for more than a minute needs it.
+- A copy of a tuple or a record, and a pattern that takes a name apart, know which field borrows what: after `P(_, b) := p`, `b` can still be read when what `p.a` borrowed changes.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
