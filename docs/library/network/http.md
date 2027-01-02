@@ -66,7 +66,7 @@ The answer is a `ClientResponse` with `status`, `headers` and `url`, the one aft
 
 `run` ends with an error when the task is stopped, when the door's timeout runs out, or when nobody could be let in for some time. **When the door gives nobody anymore, it answers what was asked, closes a connection that is silent for a second, and ends without error.** Nobody holds it up by asking on: after the `grace` the next answer is the last one of its connection.
 
-A handler gets a `&http.ServerRequest` with `method`, `url` and `headers`, `body(most)` and `read(most)` as on an answer, and `peer_addr()`, an `Option` of the client's address. **The host in `url` is what the client says, so it proves nothing.** When the client sent a whole URL, the header `host` is the one of that URL. The scheme is `https` when the client came over TLS, whatever it says: a whole URL with another one gets 421.
+A handler gets a `&http.ServerRequest` with `method`, `url` and `headers`, `body(most)` and `read(most)` as on an answer, and `peer_addr()`, an `Option` of the client's address. `peer_certificates()` are those that the client showed, its own first, when the `tls.Server` has `clients`: `[0].names()` says who asks. **The host in `url` is what the client says, so it proves nothing.** When the client sent a whole URL, the header `host` is the one of that URL. The scheme is `https` when the client came over TLS, whatever it says: a whole URL with another one gets 421.
 
 ### Limits
 

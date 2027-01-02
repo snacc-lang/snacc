@@ -14,6 +14,7 @@
 - `std.secret.text` writes a secret as Base64, Base32 or hex and reads one, in a time that depends on its length only. What comes out is a `Secret` again. `suspect.secret` tells when a secret goes to `base64`, `base32` or `hex` of `std.encoding`, which look it up in tables.
 - A test of a type parameter for an interface finds what the names of the interface stand for: where `T is Listed(I)` holds, `I` is a type.
 - `dir.set_mode(path, mode)` changes the mode of a file or a directory.
+- `std.http`: `request.peer_certificates()` has the certificates that a client showed, for a `tls.Server` or `quic.Server` with `clients`.
 
 ### Changed
 - `c.read_str(p)` is now `c.Text.read(p)`, beside the other functions of `c.Text`.

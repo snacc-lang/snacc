@@ -1,0 +1,92 @@
+=== a handler knows who asks by the certificate of the client, over HTTP/1.1 and HTTP/2
+use std.crypto.tls
+use std.crypto.x509
+use std.http
+use std.io
+use std.net
+use std.strings
+use std.testing
+use std.time
+
+// Made for this test, for 127.0.0.1.
+chain := "-----BEGIN CERTIFICATE-----\nMIIBXDCCAQ6gAwIBAgIUDrmbtQCetC8JKgj9knXe/XUtNAcwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTk1MjI4WhgPMjEyNjEyMDYxOTUyMjha\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCrNMgpjHvidZZNdVi3wAsY\nZWs+e7F58aEG4LqF6zmum6N0MHIwHQYDVR0OBBYEFEYDBIS5+3KO6yS7Rn00OpnN\n6DxYMB8GA1UdIwQYMBaAFEYDBIS5+3KO6yS7Rn00OpnN6DxYMA8GA1UdEwEB/wQF\nMAMBAf8wDwYDVR0RBAgwBocEfwAAATAOBgNVHQ8BAf8EBAMCB4AwBQYDK2VwA0EA\nQUEMpOoSF7upuX4ty2iToGsChsp8MlRr0Z4BprgZsKR526kaqo6et6uLX59rqLdr\niKICAOMyOXuC4o0uH4vkCw==\n-----END CERTIFICATE-----\n"
+key := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEILBIX+HEZKrWSGGYW9V9cQFgirl+q+02Dh++TKyimm83\n-----END PRIVATE KEY-----\n"
+Door := (of: &net.Listener, left: int) {
+    next := (&mut self) -> Option(Result(net.Stream, io.Error)) {
+        self.left == 0 => None
+        self.left -= 1
+        Some(self.of.accept())
+    }
+}
+serve := (sys: &System, door: &net.Listener) -> Result(str) {
+    identity := tls.Identity.from(&chain, &key).expect("a certificate and its key")
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    door.set_timeout(Some(20 * time.second))?
+    for spoken in ["http/1.1", "h2"] {
+        secure := tls.Server(
+            &identity
+            &sys.random
+            &sys.clock
+            protocols = [spoken]
+            clients = Some(&roots)
+        )
+        http.Server(&sys.tasks, &sys.clock).run_tls(Door(door, 1), &secure, (request) {
+            names := request.peer_certificates()[0].names()
+            http.Response.plain("{request.url.scheme()} by {names}")
+        })?
+    }
+    // Who is not asked shows nothing, and without TLS there is nothing to show.
+    http.Server(&sys.tasks, &sys.clock).run(Door(door, 1), (request) {
+        http.Response.plain("{request.url.scheme()} by {request.peer_certificates().len()}")
+    })?
+    Ok("")
+}
+// A request over HTTP/1.1, and the same over HTTP/2: the preface, no settings, and one head.
+plain := "GET / HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n\r\n"
+framed := () -> List(u8) {
+    mut out := "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".bytes()
+    out.extend(&[0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 14, 1, 5, 0, 0, 0, 1, 0x82, 0x87, 0x84, 0x41, 9])
+    out.extend(&"127.0.0.1".bytes())
+    out
+}
+ask := (sys: &System, port: int) -> Result(str) {
+    roots := x509.Roots.from(&chain).expect("a certificate")
+    own := tls.Identity.from(&chain, &key).expect("a certificate and its key")
+    wanted := "https by [\"127.0.0.1\"]"
+    mut out := ""
+    for spoken in ["http/1.1", "h2"] {
+        client := tls.Client(
+            &roots
+            &sys.random
+            &sys.clock
+            protocols = [spoken]
+            identity = Some(&own)
+        )
+        stream := client.connect(sys.net.host("127.0.0.1", port).connect()?, "127.0.0.1")?
+        stream.set_timeout(read = Some(20 * time.second))?
+        stream.write(&{ spoken == "h2" => framed(), plain.bytes() })?
+        mut heard := ""
+        while not heard.has(wanted) {
+            more := stream.read(1000)?
+            if more.len() == 0 { break }
+            heard = "{heard}{str.from(&more)}"
+        }
+        out = "{out}{spoken}: {heard.has(wanted)}\n"
+    }
+    client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
+    Ok("{out}{str.from(&client.get("http://127.0.0.1:{port}/")?.body(100)?)}")
+}
+main := (sys: System) -> Result(()) {
+    door := sys.net.listen(0)?
+    port := door.port()?
+    for said in sys.tasks.over(&[True, False], 2, (side) { side => serve(&sys, &door), ask(&sys, port) }) {
+        text := said?
+        if text != "" { sys.stdout.print("{text}") }
+    }
+    Ok(())
+}
+prints
+http/1.1: True
+h2: True
+http by 0
+
