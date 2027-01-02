@@ -46,7 +46,7 @@ words  9.81 µs   ±0.9%  -12.4%
 - A change counts when it is more than three times the spread and at least 1%.
 - Compare runs from the same machine with nothing else running. A busy one makes everything slower, and the numbers cannot tell.
 
-`bench.measure(&sys, &case, nanoseconds)` returns the `bench.Sample` of one case, with `time` and `spread` in picoseconds.
+`bench.measure(&sys.clock, &case, nanoseconds)` returns the `bench.Sample` of one case, with `time` and `spread` in picoseconds.
 
 ## Example
 
@@ -56,7 +56,7 @@ use std.time
 
 main := (sys: System) {
     one := bench.Case("add", () { bench.keep(sys.cores() + 1) })
-    got := bench.measure(&sys, &one, 5 * time.millisecond)
+    got := bench.measure(&sys.clock, &one, 5 * time.millisecond)
     sys.stdout.print("{got.time > 0} {got.spread >= 0}")
     sys.stdout.print("{bench.run(&sys, &[]) > 0}")
 }

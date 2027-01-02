@@ -6,7 +6,7 @@ Progress bars and spinners on `sys.stderr`, below the lines that stay.
 use std.terminal.progress
 
 copy := (sys: &System, files: &List(str)) {
-    board := progress.open(sys)
+    board := progress.open(&sys.stderr, &sys.clock, &sys.env)
     bar := board.bar("copy", files.len())
     for file in files {
         bar.note(file)
@@ -18,7 +18,7 @@ copy := (sys: &System, files: &List(str)) {
 
 | Function | Does |
 |---|---|
-| `progress.open(sys, quiet = False)` | returns a `Progress` on `sys.stderr`. With `quiet` nothing is drawn |
+| `progress.open(&to, &clock, &env, quiet = False)` | returns a `Progress` on an `io.Output` such as `sys.stderr`. `env` says which colors it takes. With `quiet` nothing is drawn |
 | `progress.new(&to, &clock, colors, quiet, plain)` | the same on anything with `write` and `dimensions` |
 | `bar(name, total, bytes = False)` | returns a `Bar` with share done, rate and time left. With `bytes` the numbers are sizes |
 | `spinner(name)` | returns a `Bar` without a total |
@@ -43,7 +43,7 @@ use std.time
 
 // Counts on `sys.stderr`, a line above the bar for each name.
 copy := (sys: &System, names: &List(str)) {
-    board := progress.open(sys)
+    board := progress.open(&sys.stderr, &sys.clock, &sys.env)
     bar := board.bar("copy", names.len())
     spin := board.spinner("look")
     for name in names {
@@ -80,7 +80,7 @@ use std.io
 use std.terminal.progress
 
 main := (sys: System) -> Result((), io.Error) {
-    board := progress.open(&sys, quiet = True)
+    board := progress.open(&sys.stderr, &sys.clock, &sys.env, quiet = True)
     bar := board.bar("items", 100)
     for _ in sys.tasks.over(&List.repeat(1, 100), 8, (n) { bar.add(n), n }) { }
     bar.done()

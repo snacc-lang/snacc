@@ -87,6 +87,8 @@
 - A refused borrow more often says what to write, as a fix the editor can apply: loop over a copy, take the value or a copy of an item, take an item out with `replace`, or define a name in the inner block.
 - `std.http`: `Rate.answer` counts all addresses of one IPv6 network of 64 bits together. Whoever had one of those networks had as many counts as they wanted.
 - `std.http`: `body`, `copy` and `download` of an answer end with `io.TimedOut` when 16 KB take longer than the `body` timeout. A server that sent a byte now and then could hold them for ever. `read` still waits for news that come now and then.
+- `bench.measure` takes `&sys.clock` and no longer all of `System`.
+- `progress.open` takes `&sys.stderr, &sys.clock, &sys.env` and no longer all of `System`, and so draws on any `io.Output`.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.
