@@ -153,6 +153,7 @@
 - On macOS too, a `lock` that fails leaves the `File` with no lock. It kept the shared one there.
 - `doc --guide` names a start page that is not there, `run` and `test` say when a program is built for a machine that cannot run it, and `profile cpu --stack` above 64 is refused instead of cut.
 - `std.http`: a client over HTTP/2 no longer waits twice, for its answer and then to say that it wants none, when the server reads nothing.
+- `std.html`: a forbidden scheme is `BadAddress` also in `background`, `manifest`, `codebase`, `longdesc`, `lowsrc` and `dynsrc`, in each URL of `srcset`, `imagesrcset` and `ping`, in `to`, `from`, `by` and `values` of `<set>` and `<animate>`, and in the URL of a `<meta http-equiv="refresh">`.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
