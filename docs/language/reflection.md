@@ -99,6 +99,8 @@ letters(T) := (_: &T) -> List(u8) {
 
 `f.attr()` gives an `Option`, and the expected type decides which attribute it is: `Some(Short(letter))` asks for a `Short`. So each place has one attribute of each type, and a library never sees another library's by accident. `T.attr()` and `v.attr()` read those of a type and a variant. Where a `T` that stands for [a right](#testing-which-type-it-is) is asked for a function that takes it, the answer is `None`.
 
+In front of a function, a value or a test nothing reads an attribute of your own, so it is refused. Only these go there: [`@Inline`](functions.md), [`@PerLevel`](lanes.md), [`@Steps`](iterators.md), [`@check.Allow` and `@check.Rule`](../tools/checks.md#exceptions), [`@testing.Only`](../library/testing.md#systems), and those of [`std.c`](../library/system/c.md).
+
 Attributes are evaluated at compile time, like everything behind an [`@`](compile.md), and see what their file defines.
 
 ## What stays closed

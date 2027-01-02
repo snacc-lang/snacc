@@ -74,7 +74,7 @@ f := () -> str { use notes }
 ```
 
 ## `grammar.attribute.place`
-An attribute stands where nothing can read it.
+An attribute stands where nothing can read it. One of your own goes on a type, a variant or a field.
 
 ```
 @1 Shape := interface { @2 area: (&self) -> int }
