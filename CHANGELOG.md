@@ -107,6 +107,7 @@
 - `x25519`, `x448` and `ecdh`: `shared` gives a `keys.Shared(n)`, which no cipher takes: `hkdf` makes a key of it. This breaks programs that used it as a `Key(n)`, or name its type.
 - `std.crypto`: `from_pem` of a private key, and the key of `tls.Identity.from`, are the bytes of the file and no `str`, of which nobody can wipe the copies. This breaks programs: write `from_pem(&sys.fs.read(path)?)`, or `&text.bytes()` for a text.
 - `hmac`, `hkdf`, `Blake2b.keyed` and `blake3.derive` take their key as a `Secret`, a `Key(n)` or a `Shared(n)`, and `argon2.of` its `secret` as an `Option` of a `Secret`, so that key and message cannot change places. An empty key of HMAC is a panic. This breaks programs: write `&Secret.from(bytes)` for `&bytes`, and `&key` for `key.reveal()`.
+- `std.crypto`: `from_der` and `from_pem` of a key say why they refuse a file with a `keys.Refusal`: `Locked` with a password, `OtherKind`, such as "a public key of Ed25519", or `Unreadable`. `tls.Identity.from` says it with a `tls.Mismatch`. This breaks programs that take the `Option`: add `.ok()`, or match `Ok` and `Err`.
 
 ### Fixed
 - The layout of some C records: on Windows `@c.Packed` no longer undoes the `@c.Align` of a member, and on a Mac with Apple silicon a bit field of no width no longer aligns the whole record.

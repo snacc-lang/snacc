@@ -137,7 +137,7 @@ test "signed, checked and kept" {
     // From a file: `pem.parse(&text)?[0].bytes`. 27 is SLH-DSA-SHAKE-128f.
     mut file: List(u8) = [0x30, 48, 0x30, 11, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 3, 27, 3, 33, 0]
     file.extend(&[u8(7)].concat(&List.repeat(u8(7), 31)))
-    slhdsa.PublicKey.from_der(&file) is Some(_)
+    slhdsa.PublicKey.from_der(&file) is Ok(_)
     slhdsa.PrivateKey.from_pem(key.pem().reveal())? == key
     slhdsa.PublicKey.from_pem(&key.public().pem())? == key.public()
 }

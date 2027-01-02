@@ -95,6 +95,6 @@ test "a key from a file" {
     ecdsa.PrivateKey256.from_pem(key.pem().reveal())? == key
     ecdsa.PublicKey256.from_pem(&key.public().pem())? == key.public()
     // It says which curve it is for.
-    ecdsa.PrivateKey384.from_der(&file) is None
+    ecdsa.PrivateKey384.from_der(&file) is Err(_)
 }
 ```

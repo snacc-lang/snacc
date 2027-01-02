@@ -50,7 +50,7 @@ test "from the DER of a file" {
     file.extend(&List.repeat(u8(1), 64))
     key := mlkem.DecapsulationKey512.from_der(&file)?
     key == mlkem.DecapsulationKey512.from(&List.repeat(u8(1), 64))?
-    mlkem.EncapsulationKey512.from_der(&file) is None
+    mlkem.EncapsulationKey512.from_der(&file) is Err(_)
     mlkem.DecapsulationKey512.from_pem(key.pem().reveal())? == key
     mlkem.EncapsulationKey512.from_pem(&key.public().pem())? == key.public()
 }

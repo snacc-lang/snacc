@@ -54,7 +54,7 @@ True hello by Some("echo") from ["example.org"]
 use std.crypto.tls
 
 test "an identity needs both" {
-    tls.Identity.from("no certificate", &"no key".bytes()) is None
+    tls.Identity.from("no certificate", &"no key".bytes()) == Err(tls.Mismatch.Chain)
     tls.Alert.from(40).str() == "the two sides have nothing in common"
 }
 ```

@@ -20,7 +20,7 @@ RSA signatures (RFC 8017), for certificates and keys that already exist. **For a
 
 ## Keys that are refused
 
-`from_der` returns `None` for:
+`from_der` returns `Err(keys.Unreadable)` for:
 
 - a modulus below 2048 or above 8192 bits
 - an exponent that is even, below 3 or above 32 bits
@@ -76,7 +76,7 @@ test "a signature with PSS" {
     rsa.PublicKey.from(&modulus, exponent)?.der() == public.der()
 }
 test "what is no key" {
-    rsa.PublicKey.from_der(&[0x30, 0]) is None
+    rsa.PublicKey.from_der(&[0x30, 0]) is Err(_)
     // 1024 bits, and one bit less.
     rsa.PublicKey.from(&List.repeat(u8(255), 128), 0x10001) is None
     rsa.WeakKey.from(&List.repeat(u8(255), 128), 0x10001)?.bits() == 1024

@@ -1,5 +1,6 @@
 pub(std.crypto)
 
+use std.crypto.keys
 use std.crypto.pem
 use std.crypto.secrets
 use std.lists
@@ -12,22 +13,42 @@ written := use std.secret.text
 // Keys as PEM has them: which block is one, and a block of a secret, of which no copy stays.
 
 // The bytes of the first `BEGIN PUBLIC KEY`, or an older block whose label ends like that.
-pub public := (text: &str) -> Option(List(u8)) { first(text, "PUBLIC KEY") }
-first := (text: &str, label: str) -> Option(List(u8)) {
-    mut all := pem.parse(text).ok()?
-    at := all.find((block) { block.label.ends_with(label) })?
-    pem.Block(_, bytes) := all.swap_remove(at)
-    Some(bytes)
+pub public := (text: &str) -> Result(List(u8), keys.Refusal) {
+    all := pem.parse(text).map_err((_) { keys.Refusal.Unreadable })?
+    for block in &all {
+        if block.label.ends_with("PUBLIC KEY") { return Ok(block.bytes.copy()) }
+    }
+    Err(instead(&all.map((block) { block.label.copy() })))
 }
 // The same for `BEGIN PRIVATE KEY`, in a time that shows nothing of it.
-pub private := (text: &List(u8)) -> Option(secret.Secret(List(u8))) {
+pub private := (text: &List(u8)) -> Result(secret.Secret(List(u8)), keys.Refusal) {
     mut out: Option(secret.Secret(List(u8))) = None
-    for (label, lines, _) in &pem.framed(text).ok()? {
+    mut labels: List(str) = []
+    for (label, lines, _) in &pem.framed(text).map_err((_) { keys.Refusal.Unreadable })? {
+        is_key := label.ends_with("PRIVATE KEY")
+        is_key and label.starts_with("OPENSSH") => return Err(keys.OtherKind("a key of OpenSSH"))
         digits := secret.Secret.from(pem.joined(text, lines))
-        bytes := written.parse(&digits, written.Base64)?
-        if label.ends_with("PRIVATE KEY") and out is None { out = Some(bytes) }
+        Some(bytes) := written.parse(&digits, written.Base64) else => {
+            return Err({ is_key and is_locked(text, lines) => keys.Locked, keys.Unreadable })
+        }
+        if is_key and out is None { out = Some(bytes) }
+        labels.push(label.copy())
     }
-    out
+    { out } is { Some(it) => Ok(it), None => Err(instead(&labels)) }
+}
+// Whether the block says so, as OpenSSL once wrote it, RFC 1421.
+is_locked := (text: &List(u8), lines: &List(pem.Line)) -> bool {
+    lines.len() > 0
+        and str.from(&text.slice(lines[0].from, lines[0].to)) == "Proc-Type: 4,ENCRYPTED"
+}
+// What is there, when it is not what was looked for.
+instead := (labels: &List(str)) -> keys.Refusal {
+    for label in labels {
+        if label.ends_with("PRIVATE KEY") { return keys.OtherKind("a private key") }
+        if label.ends_with("PUBLIC KEY") { return keys.OtherKind("a public key") }
+        if label == "CERTIFICATE" { return keys.OtherKind("a certificate") }
+    }
+    keys.Unreadable
 }
 // A public key as text.
 pub print := (key: List(u8)) -> str { pem.Block("PUBLIC KEY", key).str() }
@@ -60,5 +81,17 @@ test "the first block that is a key" {
     block := (label: str, byte: u8) -> str { pem.Block(label, [byte]).str() }
     text := "{block("EC PARAMETERS", 1)}{block("EC PRIVATE KEY", 2)}{block("PUBLIC KEY", 3)}"
     private(&text.bytes())?.reveal() == [2] and public(&text)? == [3]
-    public(&block("CERTIFICATE", 1)) is None and private(&[]) is None
+    public(&block("CERTIFICATE", 1)) == Err(keys.OtherKind("a certificate"))
+    private(&[]) == Err(keys.Refusal.Unreadable)
+}
+test "why a block is refused" {
+    block := (label: str, lines: str) -> List(u8) {
+        "-----BEGIN {label}-----\n{lines}\n-----END {label}-----".bytes()
+    }
+    private(&block("RSA PRIVATE KEY", "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\nAQ=="))
+        == Err(keys.Locked)
+    private(&block("PRIVATE KEY", "Proc-Type: 4,CLEAR\n\nAQ==")) == Err(keys.Refusal.Unreadable)
+    private(&block("OPENSSH PRIVATE KEY", "AQ==")) == Err(keys.OtherKind("a key of OpenSSH"))
+    private(&block("PUBLIC KEY", "AQ==")) == Err(keys.OtherKind("a public key"))
+    public(&str.from(&block("PRIVATE KEY", "AQ=="))) == Err(keys.OtherKind("a private key"))
 }

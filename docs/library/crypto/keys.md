@@ -40,7 +40,8 @@ Every asymmetric key type of `std.crypto` is read and written in the same way, a
 | DER | `T.from_der(&bytes)`, `der()` | `T.from_der(&bytes)`, `der()` |
 | PEM, which is DER as text | `T.from_pem(&text)`, `pem()` | `T.from_pem(&bytes)`, `pem()` |
 
-- `from` and the others return an `Option`. `from_pem` takes the first block that fits, and ignores text around it.
+- `from` returns an `Option`, and the others a `Result` with a `keys.Refusal`: `Locked` for a key with a password on it, which `openssl pkey` takes off, `OtherKind(what)` for another key or a certificate, and `Unreadable` for a damaged or weak one.
+- `from_pem` takes the first block that fits, and ignores text around it.
 - `der()` of a public key is a SubjectPublicKeyInfo (`BEGIN PUBLIC KEY`), and that of a private key is PKCS #8 (`BEGIN PRIVATE KEY`).
 - **A private key comes out as a [`Secret`](secret.md)**: it cannot be printed, and only its `reveal()` gives the bytes, which is the word to search for in a program. What `reveal` lends is not wiped once you copy it, and a file is as secret as whoever may read it.
 - **A private key is read from the bytes of its file**, as `sys.fs.read` gives them, and not from a `str`, which nobody can wipe.
@@ -61,6 +62,7 @@ There is no JSON Web Key here, since it is JSON with rules about its use. `parts
 
 ```test
 use std.crypto.ed25519
+use std.crypto.keys
 use std.strings
 use std.testing
 
@@ -74,7 +76,7 @@ test "a key as a file" {
     ed25519.PrivateKey.from_pem(secret.reveal())? == key
     // The one is not taken for the other.
     text := str.from(secret.reveal())
-    text.starts_with("-----BEGIN PRIVATE KEY-----\n") and ed25519.PublicKey.from_pem(&text) is None
-    ed25519.PrivateKey.from_pem(&public.bytes()) is None
+    text.starts_with("-----BEGIN PRIVATE KEY-----\n") and ed25519.PublicKey.from_pem(&text) is Err(_)
+    ed25519.PrivateKey.from_pem(&public.bytes()) == Err(keys.OtherKind("a public key"))
 }
 ```
