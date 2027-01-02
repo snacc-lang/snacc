@@ -37,9 +37,9 @@ main := (sys: System) -> Result(()) {
     listener := sys.net.listen(0)?
     port := listener.port()?
     sides := ["server", "client"]
-    for said in sys.tasks.over(&sides, 2, (side) {
+    for said in sys.tasks.together(&sides, (side) {
         { side == "server" => serve(&sys, &listener), ask(&sys, port) }
-    }) {
+    })? {
         text := said?
         if text != "" { sys.stdout.print("{text}") }
     }

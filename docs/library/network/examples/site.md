@@ -112,7 +112,7 @@ main := (sys: System) -> Result(()) {
     rate := http.Rate.new(&sys.clock, 1000)
     door := sys.net.listen(0)?
     port := door.port()?
-    for done in sys.tasks.over(&[True, False], 2, (side) -> Result(()) {
+    for done in sys.tasks.together(&[True, False], (side) -> Result(()) {
         if side {
             server := http.Server(&sys.tasks, &sys.clock, served = Some((one: &http.Served) {
                 http.log(&logger, one)
@@ -129,7 +129,7 @@ main := (sys: System) -> Result(()) {
             asked?
         }
         Ok(())
-    }) { done? }
+    })? { done? }
     Ok(())
 }
 ```

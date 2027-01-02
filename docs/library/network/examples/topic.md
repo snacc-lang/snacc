@@ -26,7 +26,7 @@ main := (sys: System) -> Result(()) {
     news := http.Topic.new()
     door := sys.net.listen(0)?
     base := "http://127.0.0.1:{door.port()?}"
-    for done in sys.tasks.over(&[True, False], 2, (side) -> Result(()) {
+    for done in sys.tasks.together(&[True, False], (side) -> Result(()) {
         if side {
             http.Server(&sys.tasks, &sys.clock).run(door.incoming(), (request) {
                 answer(request, &news)
@@ -41,7 +41,7 @@ main := (sys: System) -> Result(()) {
         sys.stdout.print(str.from(&live.read(100)?).trim().copy())
         door.close()
         Ok(())
-    }) { done? }
+    })? { done? }
     Ok(())
 }
 ```

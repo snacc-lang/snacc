@@ -9,7 +9,7 @@ Complete programs are in [examples/tasks.md](examples/tasks.md).
 |---|---|
 | `over(&items, count, (item) { .. })` | a loop over the results, each as soon as it is ready. `count` items run at once, and the function gets a `&` of each |
 | `from(source, count, (item) { .. })` | the same for anything with `next`, such as a `net.Listener`. The function gets the item by value, and it holds no references |
-| `together(&items, (item) { .. })` | a `Result` of such a loop, with one task per item. None starts before all exist, so tasks can depend on each other |
+| `together(&items, (item) { .. })` | a `Result` of such a loop, with one task per item. None starts before all exist. Tasks that wait for each other need it: with `over` they can wait for ever. For parts that do different things, `together(&[make, take], (work) { work() })` runs a function each |
 | `shared(value)` | a [`Shared(T)`](#tasksshared), for data that several tasks change |
 | `queue(most)` | a [`Queue(T)`](#tasksqueue), for passing items from some tasks to others |
 | `semaphore(most)` | a [`Semaphore`](#taskssemaphore), for a part of the work that only `most` tasks may do at once |
@@ -44,7 +44,7 @@ The loop ends when all tasks are done. **Leaving it early stops the other tasks 
 - When as many results are waiting as there are tasks, no new item starts until the loop takes one.
 - A panic in a task ends the program.
 - Tasks that write to the same stream interleave their output.
-- `count` is an upper limit, and below 1 it panics. If the system gives fewer threads, fewer items run at once. With none, the loop runs each item itself when you ask for its result. A thread freed by one loop goes to another that is short.
+- `count` is an upper limit, and below 1 it panics. If the system gives fewer threads, fewer items run at once. With none, the loop runs one item after the other itself, each when you ask for its result, so an item that waits for a later one waits for ever. A thread freed by one loop goes to another that is short.
 - Windows asks the console something for each new thread of a program that has one. That takes 0.2 ms, but 80 ms when other programs keep all cores busy. Later loops get the threads that are there already.
 - `together` needs all its threads, so it returns an `io.Error` that says why it couldn't get them.
 - Under a memory limit, thread stacks together use half of what `main`'s stack leaves.

@@ -46,9 +46,9 @@ main := (sys: System) -> Result(()) {
     port := udp.port()?
     socket := quic.Socket.new(udp)?
     mut all: List(str) = []
-    for said in sys.tasks.over(&[True, False], 2, (side) {
+    for said in sys.tasks.together(&[True, False], (side) {
         { side => serve(&sys, &socket), ask(&sys, port) }
-    }) { all.push(said?) }
+    })? { all.push(said?) }
     // Either can be done first.
     for said in all.sorted() { sys.stdout.print(said) }
     Ok(())

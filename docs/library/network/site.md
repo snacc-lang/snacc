@@ -134,7 +134,7 @@ main := (sys: System) -> Result(()) {
         host := one.peer.map((it) { it.host.copy() }).or("-")
         sys.stdout.print("{host} {one.method} {one.target} {one.status} {one.size} {one.is_whole}")
     }))
-    for done in sys.tasks.over(&[True, False], 2, (is_server) -> Result(()) {
+    for done in sys.tasks.together(&[True, False], (is_server) -> Result(()) {
         if is_server {
             server.run(Door(&listener, &is_closed), (request) {
                 // It is closed while this one is answered.
@@ -147,7 +147,7 @@ main := (sys: System) -> Result(()) {
         client := http.Client.new(&sys.net, &roots, &sys.random, &sys.clock)
         _ = client.get("http://127.0.0.1:{port}/a")?.body(100)?
         Ok(())
-    }) { done? }
+    })? { done? }
     Ok(())
 }
 ```

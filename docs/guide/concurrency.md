@@ -55,26 +55,30 @@ To give up after a while, set a timeout where the waiting happens: on the stream
 
 ## Hand work over through a queue
 ```
+use std.io
 use std.tasks
 
-main := (sys: System) {
-    jobs: tasks.Queue(str) = sys.tasks.queue(8)
-    for count in sys.tasks.over(&[True, False], 2, (makes) -> int {
-        mut taken := 0
-        if makes {
-            for job in ["a", "b", "c"] { jobs.push(job).expect("open") }
-            jobs.close()
-        } else {
-            while jobs.pop().expect("not stopped") is Some(_) { taken += 1 }
-        }
-        taken
-    }) {
-        if count > 0 { sys.stdout.print("{count} done") }
+main := (sys: System) -> Result(()) {
+    jobs: tasks.Queue(str) = sys.tasks.queue(2)
+    make := () -> Result((), io.Error) {
+        for job in ["a", "b", "c"] { jobs.push(job)? }
+        jobs.close()
+        Ok(())
     }
+    take := () -> Result((), io.Error) {
+        mut taken := 0
+        while jobs.pop()? is Some(_) { taken += 1 }
+        sys.stdout.print("{taken} done")
+        Ok(())
+    }
+    for done in sys.tasks.together(&[make, take], (work) { work() })? { done? }
+    Ok(())
 }
 ```
 ```output
 3 done
 ```
+
+`together` has one task for each item, here a function each, and begins once all of them are there. Use it whenever tasks wait for each other. `over` can have fewer tasks than you ask for, or none beside your own, and then the one that fills the queue would wait for ever.
 
 `sys.tasks.shared(value)` is a value that several tasks change, and `sys.tasks.pool` is for work that finds more work, like a tree of directories.

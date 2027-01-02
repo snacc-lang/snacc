@@ -77,12 +77,12 @@ main := (sys: System) -> Result {
     here := net.Addr("127.0.0.1", udp.port()?)
     // `dns.resolver(&sys.net)?` asks the servers of the system.
     names := dns.resolver(&sys.net, servers = Some([here.copy()]))?
-    for said in sys.tasks.over(&[True, False], 2, (serves) -> Result(List(str)) {
+    for said in sys.tasks.together(&[True, False], (serves) -> Result(List(str)) {
         serves => { serve(&udp)?, Ok([]) }
         out := ask(&names)
         sys.net.udp()?.send(&[], &here)?
         Ok(out?)
-    }) { for line in &said? { sys.stdout.print("{line}") } }
+    })? { for line in &said? { sys.stdout.print("{line}") } }
     Ok(())
 }
 ```

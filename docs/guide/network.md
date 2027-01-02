@@ -109,7 +109,7 @@ use std.time
 Job := Serves | Ticks
 
 both := (all: &tasks.Tasks, clock: &time.Clock, listener: &net.Listener) -> Result(()) {
-    for done in all.over(&[Serves, Ticks], 2, (job) -> Result(()) {
+    for done in all.together(&[Serves, Ticks], (job) -> Result(()) {
         job is {
             Serves => http.Server(all, clock).run(listener.incoming(), (_request) {
                 http.Response.plain("hello")
@@ -117,7 +117,7 @@ both := (all: &tasks.Tasks, clock: &time.Clock, listener: &net.Listener) -> Resu
             Ticks => while { clock.sleep(time.second)? }
         }
         Ok(())
-    }) { done? }
+    })? { done? }
     Ok(())
 }
 ```

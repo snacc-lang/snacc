@@ -98,7 +98,7 @@ main := (sys: System) -> Result(()) {
     listener := sys.net.listen(0)?
     listener.set_timeout(Some(20 * time.second))?
     port := listener.port()?
-    for said in sys.tasks.over(&[True, False], 2, (side) -> Result(str) {
+    for said in sys.tasks.together(&[True, False], (side) -> Result(str) {
         if side {
             server := http.Server(&sys.tasks, &sys.clock)
             server.run(Door(&listener, True), (request) { request.socket(greet, protocols = ["greet"]) })?
@@ -112,7 +112,7 @@ main := (sys: System) -> Result(()) {
         socket.close()
         _ = socket.read()
         Ok("{answer} {socket.protocol} {socket.closing().map((it) { it.code })}")
-    }) {
+    })? {
         text := said?
         if text != "" { sys.stdout.print("{text}") }
     }

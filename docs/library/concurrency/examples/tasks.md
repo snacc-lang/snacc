@@ -20,13 +20,13 @@ first := (all: &tasks.Tasks) -> Option(int) {
 main := (sys: System) -> Result((), io.Error) {
     // Threads that wait keep their memory for a minute.
     sys.tasks.trim_after(Some(time.minute))
-    // Each waits for all four, so it ends only when they run at once.
+    // Each waits for all four, so all of them have to be there.
     here := sys.tasks.shared(0)
     mut sum := 0
-    for n in sys.tasks.over(&[1, 2, 3, 4], 4, (n) {
+    for n in sys.tasks.together(&[1, 2, 3, 4], (n) {
         here.change((all) { all += 1 })
         here.when((all) { all == 4 }, (_all) { n * 10 }, timeout = Some(time.minute)).or(0)
-    }) { sum += n }
+    })? { sum += n }
     sys.stdout.print("{sum}")
     sys.stdout.print("{first(&sys.tasks) is Some(_)}, stopped: {sys.tasks.stopped()}")
     // What several tasks change.
@@ -39,12 +39,12 @@ main := (sys: System) -> Result((), io.Error) {
     // What some make and others take, 2 at once.
     words: tasks.Queue(str) = sys.tasks.queue(2)
     sys.stdout.print("{words.len()}")
-    for taken in sys.tasks.over(&[True, False], 2, (makes) -> int {
+    for taken in sys.tasks.together(&[True, False], (makes) -> int {
         mut taken := 0
         if makes { for word in ["a", "b", "c", "d"] { words.push(word).expect("open") }, words.close() }
         else { while words.pop().expect("in time") is Some(_) { taken += 1 } }
         taken
-    }) { if taken > 0 { sys.stdout.print("{taken}") } }
+    })? { if taken > 0 { sys.stdout.print("{taken}") } }
     // Work that leads to more: 5 is 2 and 3, and so on down to 1.
     pool := sys.tasks.pool([5])
     mut ones := 0
@@ -82,7 +82,7 @@ main := (sys: System) -> Result((), io.Error) {
     // Two at a time, of six that are all started.
     gate := sys.tasks.semaphore(2)
     inside := sys.tasks.shared((0, 0))
-    for _ in sys.tasks.over(&[1, 2, 3, 4, 5, 6], 6, (n) {
+    for _ in sys.tasks.together(&[1, 2, 3, 4, 5, 6], (n) {
         _permit := gate.acquire()
         inside.change((it) {
             (now, most) := it.copy()
@@ -96,7 +96,7 @@ main := (sys: System) -> Result((), io.Error) {
             it = (now - 1, most)
         })
         n
-    }) { }
+    })? { }
     sys.stdout.print("{inside.get()}")
     Ok(())
 }

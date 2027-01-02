@@ -10,19 +10,21 @@ Part of [`std.process`](process.md). `sys.signals` is the right to wait for a si
 `wait` returns `io.TimedOut` after the timeout, or `io.Stopped` in a [task](../concurrency/tasks.md) that is stopped. `Some(0)` asks whether one is there.
 
 ```parts
+use std.io
 use std.net
 use std.process
 use std.tasks
 
 Part := Serves | Ends
 // Answers until it is asked to end, and then finishes what it began.
-serve := (all: &tasks.Tasks, door: &net.Listener, caught: &process.Caught, answer: (net.Stream) -> ()) {
-    for _ in all.over(&[Serves, Ends], 2, (part) {
+serve := (all: &tasks.Tasks, door: &net.Listener, caught: &process.Caught, answer: (net.Stream) -> ()) -> Result((), io.Error) {
+    for _ in all.together(&[Serves, Ends], (part) {
         part is {
             Serves => { while door.accept() is Ok(stream) { answer(stream) } }
             Ends => { _ = caught.wait() }
         }
-    }) { break }
+    })? { break }
+    Ok(())
 }
 ```
 

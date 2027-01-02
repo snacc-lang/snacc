@@ -49,11 +49,11 @@ main := (sys: System) -> Result(()) {
     listener := sys.net.listen(0)?
     listener.set_timeout(Some(20 * time.second))?
     port := listener.port()?
-    for said in sys.tasks.over(&[True, False], 2, (side) -> Result(str) {
+    for said in sys.tasks.together(&[True, False], (side) -> Result(str) {
         not side => ask(&sys, port)
         http.Server(&sys.tasks, &sys.clock).run(Door(&listener, True), (one) { answer(one) })?
         Ok("")
-    }) {
+    })? {
         text := said?
         if text != "" { sys.stdout.print("{text}") }
     }

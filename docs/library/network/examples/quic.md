@@ -69,9 +69,9 @@ main := (sys: System) -> Result(()) {
     // Where a `preferred` address of this server would lead.
     socket.listen(sys.net.udp()?)
     sides := ["server", "client"]
-    for said in sys.tasks.over(&sides, 2, (side) {
+    for said in sys.tasks.together(&sides, (side) {
         { side == "server" => serve(&sys, &socket), ask(&sys, port) }
-    }) {
+    })? {
         text := said?
         if text != "" { sys.stdout.print(text) }
     }

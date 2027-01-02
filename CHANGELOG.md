@@ -194,6 +194,7 @@
 - `snacc query names` says so when the place that it is asked about is not in the file, also in a program with a mistake, and no longer checks the program first.
 - A program with tasks gives the memory of a burst back to the system also when most of it was in pieces of a few sizes. Before, all of that stayed.
 - After `sys.tasks.trim_after(None)` a later `trim_after(Some(time))` works again. Before, one waiting task could switch it off for good.
+- The examples whose tasks wait for each other use `together`. With `over` they could wait for ever when the system gave fewer threads.
 
 ## 0.1.0-alpha.1, 2027-01-01
 The first version. It is an alpha: a program that works today may need changes for the next one, so note the version you use.
